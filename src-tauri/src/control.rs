@@ -859,7 +859,12 @@ where
             )
             .to_string())),
             Ok(envelope) => {
-                let caller = crate::control_identity::resolve_socket_caller(envelope.client, peer_pid);
+                // Peer verification reads the OS process table, which blocks;
+                // keep it off the async workers. A failed check closes the connection.
+                let client = envelope.client;
+                let caller = tokio::task::spawn_blocking(move || crate::control_identity::resolve_socket_caller(client, peer_pid))
+                    .await
+                    .map_err(|error| format!("Failed to verify control peer: {error}"))?;
                 let request = envelope.request;
                 if !may_park(&request) {
                     dispatch_request_as(&app, &caller, request).await
