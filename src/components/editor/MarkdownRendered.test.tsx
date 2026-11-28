@@ -2,13 +2,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 
+const mockOpenExternalUrl = vi.hoisted(() => vi.fn().mockResolvedValue("browser"));
+
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (path: string) => `mock-asset:${path}`,
 }));
+vi.mock("@/lib/open-url", () => ({ openExternalUrl: mockOpenExternalUrl }));
 
 import { MarkdownRendered } from "./MarkdownRendered";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  mockOpenExternalUrl.mockClear();
+});
 
 describe("MarkdownRendered", () => {
   it("rewrites relative image paths against the markdown file's dir", () => {
@@ -276,6 +282,95 @@ describe("MarkdownRendered", () => {
     const imgs = container.querySelectorAll("img");
     expect(imgs[0].getAttribute("src")).toBe("mock-asset:C:\\repo\\logo.png");
     expect(imgs[1].getAttribute("src")).toBe("data:image/png;base64,AAAA");
+  });
+
+  it("renders forge image descriptions without fetching image URLs", () => {
+    const { container, getByText } = render(
+      <MarkdownRendered
+        untrusted
+        filePath="/repo/README.md"
+        content={[
+          "![Screenshot](https://example.com/screenshot.png)",
+          "![Local picture](/pictures/sample.png)",
+          "![Relative picture](./sample.png)",
+          "![In-app picture](/api/sample.png)",
+          "![Same-origin picture](" + window.location.origin + "/sample.png)",
+          '<img src="http://asset.localhost/pictures/sample.png" alt="Asset picture">',
+          '<picture><source srcset="https://example.com/another.png 2x"><img src="/sample.png" alt="Picture fallback"></picture>',
+        ].join("\n\n")}
+      />,
+    );
+    expect(container.querySelector("img, picture, source, [srcset]")).toBeNull();
+    expect(getByText("Screenshot")).toBeInTheDocument();
+    expect(getByText("Local picture")).toBeInTheDocument();
+    expect(getByText("Picture fallback")).toBeInTheDocument();
+  });
+
+  it("gives forge markdown links only web or in-document destinations", () => {
+    const { getByText } = render(
+      <MarkdownRendered
+        untrusted
+        content={[
+          "[Docs](https://example.com/docs)",
+          "[Section](#section)",
+          "[Relative](./other.md)",
+          "[App](/settings)",
+          "[Asset](http://asset.localhost/pictures/sample.png)",
+        ].join("\n\n")}
+      />,
+    );
+    expect(getByText("Docs")).toHaveAttribute("href", "https://example.com/docs");
+    expect(getByText("Docs")).toHaveAttribute("rel", "noopener noreferrer");
+    expect(getByText("Section")).toHaveAttribute("href", "#section");
+    for (const label of ["Relative", "App", "Asset"]) {
+      expect(getByText(label)).not.toHaveAttribute("href");
+    }
+  });
+
+  it.each([
+    "[relative](./notes.md)",
+    "[absolute](/tmp/notes.md)",
+    "[protocol-relative](//example.com/notes)",
+    "[mail](mailto:reader@example.com)",
+    "[opaque HTTP](http:example.com)",
+    '<a href="./notes.md" target="_blank">raw relative</a>',
+  ])("keeps a local document link from navigating the webview: %s", (content) => {
+    const { container } = render(<MarkdownRendered content={content} filePath="/repo/README.md" />);
+    const link = container.querySelector("a");
+    expect(link).not.toBeNull();
+    expect(link).not.toHaveAttribute("href");
+    expect(link).not.toHaveAttribute("target");
+    expect(fireEvent.click(link!)).toBe(false);
+    expect(fireEvent(link!, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))).toBe(false);
+    expect(mockOpenExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("keeps app and asset URLs inert with untrusted=%s", (untrusted) => {
+    const { getByText } = render(
+      <MarkdownRendered
+        untrusted={untrusted}
+        content={[
+          `[App](${window.location.origin}/settings)`,
+          "[Asset](http://asset.localhost/pictures/sample.png)",
+          "[Tauri](http://tauri.localhost/pictures/sample.png)",
+        ].join("\n\n")}
+      />,
+    );
+    for (const label of ["App", "Asset", "Tauri"]) {
+      expect(getByText(label)).not.toHaveAttribute("href");
+    }
+  });
+
+  it.each([false, true])("opens an absolute external URL deliberately with untrusted=%s", (untrusted) => {
+    const href = "https://example.com/notes";
+    const { getByText } = render(<MarkdownRendered content={`[web](${href})`} untrusted={untrusted} />);
+    const link = getByText("web");
+    expect(link).toHaveAttribute("href", href);
+    expect(fireEvent.click(link)).toBe(false);
+    expect(fireEvent(link, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))).toBe(false);
+    expect(mockOpenExternalUrl).toHaveBeenCalledTimes(2);
+    expect(mockOpenExternalUrl).toHaveBeenNthCalledWith(1, href, expect.objectContaining({ event: expect.any(Object) }));
+    expect(mockOpenExternalUrl).toHaveBeenNthCalledWith(2, href, expect.objectContaining({ event: expect.any(Object) }));
   });
 
   it.each([
