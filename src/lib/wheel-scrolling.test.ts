@@ -269,10 +269,7 @@ describe("responsive wheel animation", () => {
   });
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe("WebKit mouse source recognition", () => {
   it.each([
@@ -375,12 +372,20 @@ describe("wheel input ownership", () => {
   });
 
   it("does not animate forwarded rail input with reduced motion enabled", () => {
-    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({
+    vi.stubGlobal("matchMedia", vi.fn(() => ({
       matches: true,
-      addEventListener: vi.fn(), removeEventListener: vi.fn(),
-    } as unknown as MediaQueryList));
-    const stop = installWheelScrolling();
-    expect(tryAnimatedWheelScroll(document.body, 100)).toBe(false);
-    stop();
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
+    try {
+      const stop = installWheelScrolling();
+      try {
+        expect(tryAnimatedWheelScroll(document.body, 100)).toBe(false);
+      } finally {
+        stop();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
