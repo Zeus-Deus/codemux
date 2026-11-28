@@ -9,9 +9,9 @@ pub(crate) const VERIFIED_HOST_ARGS: [&str; 9] = [
     "-o",
     "StrictHostKeyChecking=yes",
     "-o",
-    "ControlPath=none",
-    "-o",
     "ForwardAgent=no",
+    "-o",
+    "ControlPath=none",
 ];
 
 pub(crate) fn verified_command_args() -> impl Iterator<Item = &'static str> {
@@ -25,10 +25,11 @@ const PROXY_JUMP_ERROR: &str =
 
 // OpenSSH uses the first proxy directive it encounters. A leading
 // ProxyCommand pins the checked route and suppresses any later ProxyJump.
+// `$0` names the OpenSSH client to check and run.
 const CHECKED_SSH: &str = r#"
 # Forwarding rules are irrelevant to route selection. OpenSSH 7.2 also
 # cannot dump Unix-socket forwards safely.
-config=$(ssh -G -o ClearAllForwardings=yes "$@" </dev/null) || exit 255
+config=$("$0" -G -o ClearAllForwardings=yes "$@" </dev/null) || exit 255
 cr=$(printf "\r")
 proxycommand=none
 while IFS= read -r setting; do
@@ -45,17 +46,17 @@ while IFS= read -r setting; do
 done <<CODEMUX_SSH_CONFIG
 $config
 CODEMUX_SSH_CONFIG
-exec ssh -o "ProxyCommand=$proxycommand" "$@"
+exec "$0" -o "ProxyCommand=$proxycommand" "$@"
 "#;
 
 #[cfg(unix)]
 pub(crate) fn checked_ssh_args() -> [&'static str; 3] {
-    ["-c", CHECKED_SSH, "codemux-ssh"]
+    ["-c", CHECKED_SSH, "ssh"]
 }
 
 #[cfg(unix)]
 pub(crate) fn checked_ssh() -> std::process::Command {
-    let mut command = std::process::Command::new("sh");
+    let mut command = crate::execution::host_command("sh");
     command.args(checked_ssh_args());
     command
 }
@@ -63,6 +64,14 @@ pub(crate) fn checked_ssh() -> std::process::Command {
 #[cfg(unix)]
 pub(crate) fn checked_ssh_tokio() -> tokio::process::Command {
     checked_ssh().into()
+}
+
+/// Run the checked route through a specific OpenSSH client.
+#[cfg(unix)]
+pub(crate) fn checked_ssh_program_tokio(program: &std::path::Path) -> tokio::process::Command {
+    let mut command = crate::execution::host_command_tokio("sh");
+    command.args(["-c", CHECKED_SSH]).arg(program);
+    command
 }
 
 /// Prepare a managed SSH command for call sites shared by Unix and Windows.
@@ -130,15 +139,12 @@ pub(crate) async fn checked_native_ssh(
     Ok(command)
 }
 
-/// rsync parses its remote-shell string itself. It escapes quotes by
-/// doubling them inside a quoted argument.
+/// The checked SSH client as an rsync remote shell. rsync parses this
+/// string itself and escapes quotes by doubling them inside a quoted
+/// argument. Callers append the SSH options.
 #[cfg(unix)]
-pub(crate) fn verified_shell_command() -> String {
-    format!(
-        "sh -c '{}' codemux-ssh {}",
-        CHECKED_SSH.replace('\'', "''"),
-        verified_command_args().collect::<Vec<_>>().join(" ")
-    )
+pub(crate) fn checked_rsync_shell() -> String {
+    format!("sh -c '{}' ssh", CHECKED_SSH.replace('\'', "''"))
 }
 
 /// Single-quote a value for a POSIX or fish login shell. Write `'` and
@@ -167,7 +173,7 @@ fn shell_quote(value: &str) -> String {
 
 fn git_ssh_command() -> String {
     format!(
-        "sh -c {} codemux-ssh {}",
+        "sh -c {} ssh {}",
         shell_quote(CHECKED_SSH),
         verified_command_args().collect::<Vec<_>>().join(" ")
     )

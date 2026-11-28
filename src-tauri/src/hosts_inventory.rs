@@ -116,7 +116,7 @@ use crate::database::{DatabaseStore, HostRecord};
 use crate::hosts_status::{HostFacts, HostStatusStore, Observation, HOSTS_STATUS_CHANGED_EVENT};
 use crate::hosts_upgrade::{auto_upgrade_for, is_older, AutoUpgrade};
 use crate::remote::host_status::{DISK_WALK_BUDGET, SKIP_DISK_ENV};
-use crate::ssh::exec::codemux_remote_command;
+use crate::ssh::exec::{codemux_remote_command, one_shot_args};
 use crate::ssh::probe::{probe_host, ProbeOptions, ProbeOutcome};
 
 /// How often the poller runs after the first 5-second warm-up.
@@ -518,9 +518,10 @@ async fn fetch_inventory(ssh_target: &str, walk_disk: bool) -> Result<String, St
         INVENTORY_BUDGET
     };
     let argv = build_inventory_argv(ssh_target, INVENTORY_BUDGET.as_secs(), walk_disk);
-    let mut cmd = crate::ssh_policy::checked_ssh_with_args(&argv)
-        .await
-        .map_err(|error| format!("ssh: {error}"))?;
+    let mut cmd = crate::ssh_policy::checked_ssh_tokio();
+    for arg in &argv {
+        cmd.arg(arg);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -560,12 +561,8 @@ pub fn build_inventory_argv(ssh_target: &str, timeout_secs: u64, walk_disk: bool
     } else {
         format!("export {SKIP_DISK_ENV}=1 ; ")
     };
-    let mut args: Vec<_> = crate::ssh_policy::verified_command_args()
-        .map(str::to_owned)
-        .collect();
+    let mut args = one_shot_args(timeout_secs);
     args.extend([
-        "-o".into(),
-        format!("ConnectTimeout={timeout_secs}"),
         // Ends option parsing: a target can never be read as a flag.
         "--".into(),
         ssh_target.into(),

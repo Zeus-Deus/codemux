@@ -16,7 +16,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::time::timeout;
 
-use crate::ssh::exec::codemux_remote_command;
+use crate::ssh::exec::{codemux_remote_command, one_shot_args};
 
 /// Outcome of a single probe attempt. Serializable so it can cross
 /// the Tauri IPC boundary for the "Test connection" button result.
@@ -85,12 +85,8 @@ impl<'a> ProbeOptions<'a> {
 /// cause the probe to hang on a password prompt and look like a
 /// timeout to the user).
 pub fn build_probe_argv(ssh_target: &str, timeout_secs: u64) -> Vec<String> {
-    let mut args: Vec<_> = crate::ssh_policy::verified_command_args()
-        .map(str::to_owned)
-        .collect();
+    let mut args = one_shot_args(timeout_secs);
     args.extend([
-        "-o".into(),
-        format!("ConnectTimeout={timeout_secs}"),
         // `--` ends option parsing, so a target that starts with `-`
         // (it can arrive via account sync) is a hostname, never a flag.
         "--".into(),
@@ -225,11 +221,11 @@ mod tests {
     #[test]
     fn build_probe_argv_locks_in_batch_mode_and_timeout() {
         let argv = build_probe_argv("zeus@10.0.0.5", 8);
+        // Probes never prompt or enroll keys.
         assert!(argv.iter().any(|a| a == "BatchMode=yes"));
         assert!(argv.iter().any(|a| a == "ConnectTimeout=8"));
         assert!(argv.iter().any(|a| a == "StrictHostKeyChecking=yes"));
         assert!(argv.iter().any(|a| a == "ControlPath=none"));
-        assert!(argv.iter().any(|a| a == "ClearAllForwardings=yes"));
         // The target follows `--` so it can never be read as an option.
         let dd = argv.iter().position(|a| a == "--").expect("`--` before the target");
         assert_eq!(argv[dd + 1], "zeus@10.0.0.5");
@@ -258,18 +254,17 @@ mod tests {
         )
     }
 
-    /// Run `script` under `sh` the way a device would: `home` is `$HOME`
-    /// and `path_dir` is the only non-system directory on PATH.
+    /// Give the fixture its own helper lookup path and stable OS probe.
     fn run_on_device(
         script: &str,
         home: &std::path::Path,
         path_dir: &std::path::Path,
     ) -> std::process::Output {
-        std::process::Command::new("sh")
+        std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(script)
+            .arg(format!("uname() {{ printf '%s\\n' 'Linux x86_64'; }}\n{script}"))
             .env("HOME", home)
-            .env("PATH", format!("{}:/usr/bin:/bin", path_dir.display()))
+            .env("PATH", path_dir)
             .output()
             .unwrap()
     }

@@ -12,8 +12,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
+use tokio::process::Command;
 use tokio::time::timeout;
 
+use super::tunnel_paths::verified_ssh_args;
 use crate::json_rpc_child::SpawnConfig;
 pub use crate::ssh_policy::sh_quote;
 
@@ -70,18 +72,34 @@ fn is_env_key(key: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Flags for a verified device command with a bounded connect time.
+/// Verify the saved host key for unattended device commands.
 pub fn one_shot_args(connect_timeout_secs: u64) -> Vec<String> {
-    let mut args: Vec<_> = crate::ssh_policy::verified_command_args()
-        .map(str::to_owned)
-        .collect();
+    let mut args: Vec<String> = verified_ssh_args().into_iter().map(String::from).collect();
     args.extend([
+        "-o".into(),
+        "ClearAllForwardings=yes".into(),
         "-o".into(),
         format!("ConnectTimeout={connect_timeout_secs}"),
         "-o".into(),
         "LogLevel=ERROR".into(),
     ]);
     args
+}
+
+pub(crate) fn verified_ssh_command(target: &str, connect_timeout_secs: u64) -> Command {
+    let mut command = crate::ssh_policy::checked_ssh_tokio();
+    command
+        .args(one_shot_args(connect_timeout_secs))
+        .args(["--", target]);
+    command
+}
+
+pub(crate) fn rsync_transport() -> String {
+    format!(
+        "{} {}",
+        crate::ssh_policy::checked_rsync_shell(),
+        one_shot_args(10).join(" ")
+    )
 }
 
 /// Build the remote command string that runs `program args` in `cwd` with
@@ -134,11 +152,12 @@ pub fn stdio_spawn_config(
     let script = remote_exec_script(program, args, env, cwd)?;
     let mut ssh_args: Vec<String> = crate::ssh_policy::checked_ssh_args()
         .into_iter()
-        .map(str::to_owned)
+        .map(String::from)
         .collect();
-    ssh_args.extend(["-e".into(), "none".into()]);
     ssh_args.extend(one_shot_args(15));
     ssh_args.extend([
+        "-e".into(),
+        "none".into(),
         "-o".into(),
         "ServerAliveInterval=15".into(),
         "-o".into(),
@@ -169,16 +188,11 @@ pub async fn run_remote(
 ) -> Result<String, String> {
     validate_ssh_target(ssh_target)?;
     let connect_timeout = budget.as_secs().clamp(1, 15);
-    let mut cmd = crate::ssh_policy::checked_ssh_tokio();
-    cmd.args(one_shot_args(connect_timeout))
-        .arg("--")
-        .arg(ssh_target)
-        .arg(crate::ssh_policy::remote_sh_command(script))
-        .stdin(Stdio::null())
+    let mut cmd = remote_command(ssh_target, script, connect_timeout);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    crate::execution::sanitize_appimage_env_tokio(&mut cmd);
     let output = timeout(budget, cmd.output())
         .await
         .map_err(|_| format!("timed out after {}s", budget.as_secs()))?
@@ -193,6 +207,12 @@ pub async fn run_remote(
         (Some(code), true) => format!("remote command exited with status {code}"),
         (None, true) => "remote command was terminated".into(),
     })
+}
+
+fn remote_command(ssh_target: &str, script: &str, connect_timeout_secs: u64) -> Command {
+    let mut command = verified_ssh_command(ssh_target, connect_timeout_secs);
+    command.arg(crate::ssh_policy::remote_sh_command(script));
+    command
 }
 
 /// Run `script` and parse the last JSON object line it prints. Login shells
@@ -385,6 +405,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn device_version_probe_requires_a_verified_host_key() {
+        let command = remote_command("fixture", "$HOME/.local/bin/codemux-remote --version", 15);
+        // The checked route rejects implicit ProxyJump before connecting.
+        assert_eq!(command.as_std().get_program(), "sh");
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(&args[..3], crate::ssh_policy::checked_ssh_args().map(std::ffi::OsStr::new));
+        let destination = args.iter().position(|arg| *arg == "--").unwrap();
+        assert!(args[..destination].contains(&std::ffi::OsStr::new("StrictHostKeyChecking=yes")));
+        assert!(args[..destination].contains(&std::ffi::OsStr::new("ControlPath=none")));
+        assert_eq!(args[destination + 1], "fixture");
+        assert!(args[destination + 2].to_string_lossy().contains("codemux-remote --version"));
+    }
+
+    #[test]
     fn rejects_option_like_targets() {
         assert!(validate_ssh_target("-oProxyCommand=evil").is_err());
         assert!(validate_ssh_target("user@host -p 22").is_err());
@@ -544,8 +578,6 @@ mod tests {
         assert_eq!(cfg.args[dd + 1], "deus@zeus");
         assert!(cfg.args[dd + 2].contains("app-server"));
         assert!(cfg.args.contains(&"BatchMode=yes".to_string()));
-        assert!(cfg.args.contains(&"StrictHostKeyChecking=yes".to_string()));
-        assert!(cfg.args.contains(&"ControlPath=none".to_string()));
     }
 
     #[test]
