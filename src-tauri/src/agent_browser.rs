@@ -2783,17 +2783,15 @@ fn browser_daemon_for_open_attempt(session: &str, attempt: &str) -> Option<Brows
         .map(|(_, record)| record)
 }
 
+/// Every live process this app launched for `session` that still carries one
+/// of `attempts`, whether it is a launcher or a daemon it started.
 #[cfg(unix)]
-fn browser_daemons_for_open_attempts(
-    session: &str,
-    attempts: &HashSet<String>,
-) -> Vec<(String, BrowserPidRecord)> {
+fn processes_with_open_attempts(session: &str, attempts: &HashSet<String>) -> Vec<(String, u32)> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
     if attempts.is_empty() {
         return Vec::new();
     }
-    let Some((owner_pid, owner_start_time)) = current_app_process_identity() else { return Vec::new() };
     let owner = format!("CODEMUX_BROWSER_OWNER={}", browser_owner_token());
     let session_env = format!("CODEMUX_BROWSER_SESSION={session}");
     let mut system = System::new();
@@ -2818,7 +2816,20 @@ fn browser_daemons_for_open_attempts(
                 .filter(|attempt| attempts.contains(*attempt))
                 .map(str::to_owned)
         })?;
-        let pid = process.pid().as_u32();
+        Some((attempt, process.pid().as_u32()))
+    }).collect()
+}
+
+#[cfg(unix)]
+fn browser_daemons_for_open_attempts(
+    session: &str,
+    attempts: &HashSet<String>,
+) -> Vec<(String, BrowserPidRecord)> {
+    if attempts.is_empty() {
+        return Vec::new();
+    }
+    let Some((owner_pid, owner_start_time)) = current_app_process_identity() else { return Vec::new() };
+    processes_with_open_attempts(session, attempts).into_iter().filter_map(|(attempt, pid)| {
         let start_time = process_start_time(pid)?;
         let record = BrowserPidRecord {
             pid,
@@ -2894,6 +2905,15 @@ fn stop_failed_stream_daemons_on_close(session: &str) -> bool {
         if !browser_process_matches(&record, session) {
             clear_failed_stream_attempt(session, &attempt);
         }
+    }
+    // An attempt that no live process carries is settled, including one
+    // whose launcher exited without starting a daemon. Retire its marker.
+    let live: HashSet<String> = processes_with_open_attempts(session, &attempts)
+        .into_iter()
+        .map(|(attempt, _)| attempt)
+        .collect();
+    for attempt in attempts.difference(&live) {
+        clear_failed_stream_attempt(session, attempt);
     }
     !attempts.is_empty()
 }
@@ -11176,6 +11196,40 @@ mod tests {
         let _ = daemon.wait();
         let _ = std::fs::remove_file(daemon_pid_path);
         clear_session_pid(&session);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_retires_settled_failed_stream_markers() {
+        let session = format!("browser-settled-quarantine-{}", uuid::Uuid::new_v4().simple());
+        let never_launched = uuid::Uuid::new_v4().simple().to_string();
+        let live = uuid::Uuid::new_v4().simple().to_string();
+        // A launcher-like process that does not look like a daemon keeps its
+        // marker; an attempt with no process left is settled.
+        let mut launcher = std::process::Command::new("sleep")
+            .arg("30")
+            .env("CODEMUX_BROWSER_OWNER", browser_owner_token())
+            .env("CODEMUX_BROWSER_SESSION", &session)
+            .env("CODEMUX_BROWSER_OPEN_ATTEMPT", &live)
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        while processes_with_open_attempts(&session, &HashSet::from([live.clone()])).is_empty()
+            && started.elapsed() < Duration::from_secs(3)
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        mark_failed_stream_attempt(&session, &never_launched);
+        mark_failed_stream_attempt(&session, &live);
+
+        assert!(stop_failed_stream_daemons_on_close(&session));
+        let remaining = failed_stream_attempts().lock().unwrap().get(&session).cloned();
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+        assert_eq!(remaining, Some(HashSet::from([live.clone()])));
+
+        assert!(stop_failed_stream_daemons_on_close(&session));
+        assert!(failed_stream_attempts().lock().unwrap().get(&session).is_none());
     }
 
     #[cfg(target_os = "linux")]
