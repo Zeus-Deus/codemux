@@ -27,7 +27,7 @@ export function AccountBadge({
         size === "sm"
           ? "-right-1.5 -bottom-1 h-[11px] min-w-[11px] px-[2px] text-[7px]"
           : "-right-1.5 -bottom-1.5 h-[13px] min-w-[13px] px-[2px] text-[8px]",
-        current ? "bg-primary text-primary-foreground" : "bg-surface-2 text-muted-foreground",
+        current ? "bg-foreground text-background" : "bg-line-strong text-muted-foreground",
       )}
     >
       {accountInitials(account)}
@@ -49,7 +49,7 @@ export function AccountListHeader({ view, providerLabel }: { view: ThreadAccount
       <Tooltip>
         <TooltipTrigger asChild>
           <div
-            className="flex items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-label"
+            className="flex h-7.5 items-center gap-2 px-3 text-label"
             data-testid="provider-account-header"
           >
             {moving ? (
@@ -61,13 +61,13 @@ export function AccountListHeader({ view, providerLabel }: { view: ThreadAccount
               <span className="min-w-0 flex-1 truncate">
                 <span className="font-medium text-foreground">{accountName(account)}</span>
                 {account.identity.signed_in === false ? (
-                  <span className="ml-1.5 text-status-attention">Not signed in</span>
+                  <span className="ml-1.5 font-medium text-needs-you">Not signed in</span>
                 ) : account.identity.plan ? (
                   <span className="ml-1.5 text-muted-foreground">{account.identity.plan}</span>
                 ) : null}
               </span>
             )}
-            <span className="shrink-0 rounded-sm border border-border/60 px-1.5 text-caption text-muted-foreground">
+            <span className="shrink-0 rounded-sm bg-sel px-1.5 text-caption text-muted-foreground">
               {providerLabel}
             </span>
             {/* The tooltip is hover-only; screen readers get it here. */}

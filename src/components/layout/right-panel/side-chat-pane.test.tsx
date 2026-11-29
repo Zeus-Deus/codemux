@@ -68,7 +68,7 @@ describe("SideChatPane", () => {
     // strip, so the two boxes line up across the panes.
     const box = screen.getByRole("textbox", { name: "Reply in this side chat" });
     expect(box.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(box.closest("[data-slot=input-group]")).toHaveClass("rounded-[22px]");
+    expect(box.closest("[data-slot=input-group]")).toHaveClass("rounded-lg");
     // The send circle keeps the main composer's 5px inset: the primitive's
     // outward pull on an end button is cancelled, and the line height is a
     // whole pixel so the box stays exactly 44px.

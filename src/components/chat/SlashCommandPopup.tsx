@@ -5,11 +5,13 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollEdgeFade, useScrollEdges } from "@/components/ui/scroll-edge-fade";
 import { cn } from "@/lib/utils";
 import { CommandSourceIcon } from "./CommandSourceIcon";
+import { Kbd } from "@/components/ui/kbd";
 import {
   COMMAND_MENU_GROUP_HEADING,
   COMMAND_MENU_ICON,
   COMMAND_MENU_ROW,
   COMMAND_MENU_SURFACE,
+  commandGroupLabel,
 } from "./command-menu-styles";
 import { useRoomAbove } from "./command-menu-room";
 import { usePopupHighlight, type PopupHighlightStore } from "./popup-highlight-store";
@@ -180,8 +182,8 @@ export function SlashCommandPopup({
             // Scrollbar: solid track + visible thumb in the popover's
             // contrast tier so it reads against the dark popup bg.
             "[&_[data-slot=scroll-area-scrollbar]]:w-2",
-            "[&_[data-slot=scroll-area-thumb]]:bg-foreground/30",
-            "[&_[data-slot=scroll-area-thumb]]:hover:bg-foreground/50",
+            "[&_[data-slot=scroll-area-thumb]]:bg-line-strong",
+            "[&_[data-slot=scroll-area-thumb]]:hover:bg-subtle-foreground",
           )}
         >
           <CommandPrimitive.List
@@ -194,9 +196,9 @@ export function SlashCommandPopup({
               data-testid="slash-popup-footer"
               data-tone={footerNote.tone}
               className={cn(
-                "px-3 py-2 text-label border-t border-hairline",
+                "px-3.5 pt-1 pb-2.5 text-label",
                 footerNote.tone === "error"
-                  ? "text-destructive"
+                  ? "text-bad"
                   : "text-subtle-foreground",
               )}
             >
@@ -278,10 +280,10 @@ export function SlashCommandPopup({
       >
         <div className="relative flex min-h-0 flex-col">
           {list}
-          <ScrollEdgeFade edge="top" visible={edges.top} surface="color-mix(in oklab, var(--muted) 40%, var(--background))" />
-          <ScrollEdgeFade edge="bottom" visible={edges.bottom} surface="color-mix(in oklab, var(--muted) 40%, var(--background))" />
+          <ScrollEdgeFade edge="top" visible={edges.top} />
+          <ScrollEdgeFade edge="bottom" visible={edges.bottom} />
         </div>
-        {items.find((item) => item.id === highlightedId)?.identity && <div data-testid="slash-item-source" className="shrink-0 border-t border-hairline px-3 py-2 text-label text-muted-foreground">
+        {items.find((item) => item.id === highlightedId)?.identity && <div data-testid="slash-item-source" className="shrink-0 px-3.5 pt-1 pb-2.5 text-label text-subtle-foreground">
           {items.find((item) => item.id === highlightedId)?.identity?.label}
         </div>}
       </CommandPrimitive>
@@ -312,12 +314,13 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
             groups.map(({ group, items: groupItems }) => (
               <CommandPrimitive.Group
                 key={group}
-                heading={group}
-                className={cn("p-1", COMMAND_MENU_GROUP_HEADING)}
+                heading={commandGroupLabel(group)}
+                className={cn("p-1.5 pb-0 last:pb-1.5", COMMAND_MENU_GROUP_HEADING)}
               >
                 {groupItems.map((item) => {
                   const Icon = item.icon;
                   const disabled = item.disabled === true;
+                  const isSlashCommand = !item.stacked && /^[/$]/.test(item.command);
                   return (
                     <CommandPrimitive.Item
                       key={item.id}
@@ -337,9 +340,8 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                       data-disabled={disabled || undefined}
                       className={cn(
                         COMMAND_MENU_ROW,
-                        "py-1.5 text-body",
-                        item.stacked && "py-2",
-                        disabled && "opacity-50 cursor-not-allowed",
+                        item.stacked ? "py-1.5" : "h-8",
+                        disabled && "cursor-not-allowed text-subtle-foreground",
                       )}
                     >
                       {item.identity ? <CommandSourceIcon identity={item.identity} /> : Icon && (
@@ -347,7 +349,7 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                           className={cn(
                             "flex w-3.5 shrink-0 items-center",
                             item.stacked &&
-                              "flex size-7 shrink-0 items-center justify-center rounded-md border border-hairline bg-surface-1",
+                              "flex size-7 shrink-0 items-center justify-center rounded-sm bg-sel",
                           )}
                         >
                         <Icon
@@ -363,18 +365,46 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                       )}
                       {item.stacked ? (
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium text-foreground">
+                          <span className={cn("block truncate", disabled ? "text-subtle-foreground" : "text-foreground")}>
                             {item.label}
                           </span>
                           {item.description && (
-                            <span className="mt-0.5 block truncate text-label leading-4 text-muted-foreground">
+                            <span className="mt-0.5 block truncate text-label leading-4 text-subtle-foreground">
                               {item.description}
                             </span>
                           )}
                         </span>
+                      ) : isSlashCommand ? (
+                        // A command reads as what you type, then what it
+                        // does: the mono `/name` in a fixed column so the
+                        // descriptions line up, the label as the fallback.
+                        <>
+                      <span
+                        className={cn(
+                          "w-24 shrink-0 truncate font-mono text-label",
+                          disabled ? "text-subtle-foreground" : "text-foreground",
+                        )}
+                        title={item.command}
+                      >
+                        {item.command}
+                      </span>
+                      {item.argumentHint &&
+                        item.description !==
+                          `${item.command} ${item.argumentHint}` && (
+                          <span className="shrink-0 truncate font-mono text-label text-subtle-foreground">
+                            {item.argumentHint}
+                          </span>
+                        )}
+                      <span
+                        className="min-w-0 flex-1 truncate text-subtle-foreground group-data-[selected=true]/row:text-muted-foreground"
+                        title={item.label}
+                      >
+                        {item.description || item.label}
+                      </span>
+                        </>
                       ) : (
                         <>
-                      <span className="max-w-[40%] shrink-0 truncate text-foreground" title={item.label}>{item.label}</span>
+                      <span className={cn("max-w-[40%] shrink-0 truncate", disabled ? "text-subtle-foreground" : "text-foreground")} title={item.label}>{item.label}</span>
                       {item.argumentHint &&
                         // The description already falls back to
                         // `/<name> <hint>`; don't repeat it.
@@ -385,7 +415,7 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                           </span>
                         )}
                       {item.description && (
-                        <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate text-label text-subtle-foreground">
                           {item.description}
                         </span>
                       )}
@@ -413,8 +443,13 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                         >
                           {item.rightAdornment}
                         </span>
+                      ) : isSlashCommand ? (
+                        // The key that runs the highlighted command.
+                        <Kbd aria-hidden className="ml-auto hidden group-data-[selected=true]/row:inline-flex pointer-coarse:hidden!">
+                          ↵
+                        </Kbd>
                       ) : (
-                        <span className="ml-auto max-w-[30%] shrink-0 truncate font-mono text-label text-subtle-foreground group-data-[selected=true]/row:text-foreground" title={item.command}>
+                        <span className="ml-auto max-w-[30%] shrink-0 truncate font-mono text-caption text-subtle-foreground" title={item.command}>
                           {item.command}
                         </span>
                       )}

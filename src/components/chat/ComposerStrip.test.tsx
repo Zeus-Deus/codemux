@@ -119,7 +119,8 @@ function Harness({
 }
 
 const rows = () => screen.queryAllByTestId("composer-strip-row");
-const spinners = () => document.querySelectorAll('[data-slot="spinner"]');
+/** The Working symbol: the vocabulary's turning arc. */
+const spinners = () => document.querySelectorAll('[data-status-kind="working"]');
 
 describe("ComposerStrip — shell", () => {
   it("renders nothing with no occupants", () => {
@@ -127,32 +128,29 @@ describe("ComposerStrip — shell", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("mirrors the scope-strip chin, flipped above the pill", () => {
+  it("sits above the box as quiet rows: no border, seam or tint", () => {
     render(<Harness monitoring />);
     const strip = screen.getByTestId("composer-strip");
-    // 20px inset each side: 720px inside the 760px column.
-    expect(strip.className).toContain("px-5");
-    const shell = strip.firstElementChild as HTMLElement;
-    expect(shell.className).toContain("rounded-t-[14px]");
-    expect(shell.className).toContain("border-b-0");
-    // 18px seam tucked under the pill.
-    expect(shell.className).toContain("-mb-[18px]");
-    expect(shell.className).toContain("pb-[18px]");
-    // Same neutral surface as the scope strip; never tinted per occupant.
+    const shell = screen.getByTestId("composer-strip-shell");
+    expect(strip).toContainElement(shell);
+    // On the panel itself; never tinted per occupant.
     expect(shell.className).toContain(COMPOSER_STRIP_SURFACE);
-    expect(shell.className).not.toContain("rounded-t-[19px]");
+    for (const cls of shell.className.split(/\s+/)) {
+      expect(cls).not.toMatch(/^(border|rounded|-?mb-|shadow)/);
+    }
     const row = rows()[0];
     expect(row.firstElementChild?.className).toContain(STRIP_ROW_HEIGHT);
   });
 
-  it("colours only the mark: an amber, still monitoring dot", () => {
+  it("marks monitoring with the still Monitoring eye", () => {
     render(<Harness monitoring />);
-    const dot = screen.getByTestId("composer-strip-monitoring-dot");
-    expect(dot.className).toContain("bg-warning");
-    expect(dot.className).not.toContain("animate");
+    const mark = screen.getByTestId("composer-strip-monitoring-dot");
+    const symbol = mark.querySelector('[data-slot="status-symbol"]');
+    expect(symbol).toHaveAttribute("data-status-kind", "monitoring");
+    expect(symbol?.getAttribute("class")).not.toContain("animate");
   });
 
-  it("draws the ember sweep for live work only", () => {
+  it("carries live work in the row's own symbol, with no sweep on the edge", () => {
     const { rerender } = render(<Harness monitoring />);
     expect(screen.queryByTestId("composer-strip-sweep")).toBeNull();
     rerender(
@@ -160,9 +158,8 @@ describe("ComposerStrip — shell", () => {
         messages={[card("run-1", [subagent({ id: "a" })])]}
       />,
     );
-    const sweep = screen.getByTestId("composer-strip-sweep");
-    expect(sweep.className).toContain("h-px");
-    expect(sweep.className).toContain("via-accent-ember");
+    expect(screen.queryByTestId("composer-strip-sweep")).toBeNull();
+    expect(spinners()).toHaveLength(1);
   });
 });
 
@@ -214,9 +211,9 @@ describe("ComposerStrip — list", () => {
       "queued",
     ]);
     const list = screen.getByRole("list", { name: "Pending activity" });
-    expect(list.className).toContain("max-h-[145px]");
+    expect(list.className).toContain("max-h-31.5");
     expect(list.className).toContain("overflow-y-auto");
-    expect(list.className).toContain("gap-[3px]");
+    expect(list.className).toContain("gap-0.5");
 
     fireEvent.click(within(rows()[1]).getByRole("button", { name: "Jump" }));
     expect(onJump).toHaveBeenCalledWith("run-1");
@@ -540,7 +537,7 @@ describe("ComposerStrip — goal", () => {
     expect(screen.getByTestId("composer-strip-goal-more")).toHaveTextContent("+2");
   });
 
-  it("interrupted: amber edge, Resume and the overflow; never folded under another occupant", () => {
+  it("interrupted: said in words, Resume and the overflow; never folded under another occupant", () => {
     const onResume = vi.fn();
     render(
       <ComposerStrip
@@ -549,8 +546,10 @@ describe("ComposerStrip — goal", () => {
       />,
     );
     expect(within(goalRow()).getByText("Goal interrupted")).toBeInTheDocument();
-    expect(screen.getByTestId("composer-strip-goal-tint")).toBeInTheDocument();
-    expect(screen.getByTestId("composer-strip-goal-edge")).toBeInTheDocument();
+    // Said in words and the needs-you ink, not with a tint or an edge.
+    expect(within(goalRow()).getByText("Goal interrupted")).toHaveClass("text-needs-you");
+    expect(screen.queryByTestId("composer-strip-goal-tint")).toBeNull();
+    expect(screen.queryByTestId("composer-strip-goal-edge")).toBeNull();
     expect(screen.queryByTestId("composer-strip-sweep")).toBeNull();
     expect(screen.queryByTestId("composer-strip-goal-age")).toBeNull();
     expect(screen.getByTestId("composer-strip-goal-menu")).toBeInTheDocument();
@@ -568,7 +567,7 @@ describe("ComposerStrip — goal", () => {
       /^set \d{2}:\d{2} · 4m ago$/,
     );
     const details = screen.getByTestId("composer-strip-goal-details");
-    expect(details.className).toContain("pl-9");
+    expect(details.className).toContain("pl-8");
     expect(details).toHaveTextContent(goal.goal.text);
     expect(screen.queryByTestId("composer-strip-goal-sends")).toBeNull();
 
@@ -732,7 +731,7 @@ describe("ComposerStrip — usage limit", () => {
     expect(within(usageRow()).getByText("Usage limit has reset")).toBeInTheDocument();
     expect(within(usageRow()).getByText("5-hour limit")).toBeInTheDocument();
     expect(screen.getByTestId("composer-strip-usage-resume").className).toContain(
-      "bg-status-working",
+      "bg-foreground",
     );
     unmount();
     render(<UsageHarness usageLimit={limit({ window: null })} />);

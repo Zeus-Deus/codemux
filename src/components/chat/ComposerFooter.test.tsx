@@ -22,7 +22,7 @@ vi.mock("./pickers/MultiProviderModelPicker", () => ({
   ),
 }));
 
-import { ComposerChin, ComposerFooter } from "./ComposerFooter";
+import { ComposerFooter } from "./ComposerFooter";
 
 type FooterProps = ComponentProps<typeof ComposerFooter>;
 
@@ -116,18 +116,16 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     expect(btn).toBeInTheDocument();
   });
 
-  it("the + button matches the Send button shape", () => {
+  it("draws + as a quiet 26px square beside the 28px ink-filled send", () => {
     renderFooter({ onAttachClick: vi.fn() });
     const attach = screen.getByTestId("composer-attach-button");
     const send = screen.getByRole("button", { name: "Send" });
-    // Both share the same circle; identical shape is what makes them read
-    // as a visual pair. The pairing is the contract — not the diameter.
-    expect(geometryFingerprint(attach)).toBe(geometryFingerprint(send));
     expect(geometryFingerprint(attach)).not.toBe("");
-    expect(attach.className).toContain("rounded-full");
+    expect(attach).toHaveClass("size-6.5", "rounded-sm");
+    expect(send).toHaveClass("size-7", "rounded-control", "bg-foreground", "text-background");
   });
 
-  it("leads with the session settings and closes with + and send, around a flexible gap", () => {
+  it("leads with + and the session settings and closes with send, around a flexible gap", () => {
     renderFooter({ onAttachClick: vi.fn(), gap: <span>gap text</span> });
     const row = screen.getByTestId("composer-controls-row");
     const gap = screen.getByTestId("composer-gap");
@@ -135,30 +133,12 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     const send = screen.getByRole("button", { name: "Send" });
     expect(gap.className).toContain("flex-1");
     expect(gap).toHaveTextContent("gap text");
-    expect(row.firstElementChild).toContainElement(
+    expect(row.firstElementChild).toBe(attach);
+    expect(attach.nextElementSibling).toContainElement(
       screen.getByRole("button", { name: /Full access/i }),
     );
-    expect(row.firstElementChild?.nextElementSibling).toBe(gap);
-    const right = gap.nextElementSibling;
-    expect(right).toContainElement(attach);
-    expect(attach.nextElementSibling).toBe(send);
-  });
-
-  it("collapsed, keeps only the placeholder, + and send; the chin takes the rest", () => {
-    renderFooter({
-      collapsed: true,
-      onAttachClick: vi.fn(),
-      onWorkflowsClick: vi.fn(),
-      gap: <span>placeholder</span>,
-      contextUsage: { used_tokens: 44_000, max_tokens: 200_000 },
-    });
-    const row = screen.getByTestId("composer-controls-row");
-    expect(row.firstElementChild).toBe(screen.getByTestId("composer-gap"));
-    expect(screen.queryByRole("button", { name: /Full access/i })).toBeNull();
-    expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
-    expect(screen.queryByTestId("composer-workflows-toggle")).toBeNull();
-    expect(screen.getByTestId("composer-attach-button")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(attach.nextElementSibling?.nextElementSibling).toBe(gap);
+    expect(gap.nextElementSibling).toContainElement(send);
   });
 
   it("draws + as a ghost control, with no resting fill", () => {
@@ -167,7 +147,7 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     expect(attach.className.split(/\s+/).some((c) => c.startsWith("bg-"))).toBe(false);
   });
 
-  it("width ladder: access goes icon-only, then both leave the row", () => {
+  it("width ladder: access goes icon-only, then leaves the row", () => {
     const { rerender } = renderFooter({ accessIconOnly: true });
     const access = screen.getByRole("button", { name: /Access: Full access/i });
     expect(access).not.toHaveTextContent("Full access");
@@ -213,13 +193,13 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   });
 
-  it("the streaming Stop button uses the destructive (red) treatment", () => {
-    // Design D10: the interrupt is the one destructive action in the
-    // footer, so it reads red rather than the neutral Send fill.
+  it("the streaming Stop button takes the send slot's ink fill", () => {
+    // Send and stop are the one primary action of the toolbar; the square
+    // glyph, not a colour, says it stops.
     renderFooter({ streaming: true });
     const stop = screen.getByRole("button", { name: "Stop" });
-    expect(stop.className).toContain("bg-destructive");
-    expect(stop.className).toContain("rounded-full");
+    expect(stop).toHaveClass("size-7", "rounded-control", "bg-foreground");
+    expect(stop.className).not.toContain("bg-destructive");
   });
 
   it("controlsDisabled disables the + button", () => {
@@ -256,64 +236,62 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
   });
 });
 
-describe("ComposerFooter — context-window meter", () => {
-  it("renders no meter when the thread has no usage snapshot", () => {
-    // Back-compat: every pre-existing call site omits these props, and
-    // the footer's right cluster must stay exactly as it was.
+describe("ComposerFooter — nearly-full context warning", () => {
+  it("renders no warning when the thread has no usage snapshot", () => {
+    // Back-compat: every pre-existing call site omits these props.
     renderFooter();
     expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
   });
 
-  it("renders no meter when usage is explicitly null", () => {
+  it("renders no warning when usage is explicitly null", () => {
     renderFooter({ contextUsage: null });
     expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
   });
 
-  it("renders the meter at the gap's trailing edge, outside the pinned right cluster", () => {
+  it("stays silent while the window has room (the details card carries the meter)", () => {
+    renderFooter({ contextUsage: { used_tokens: 44_000, max_tokens: 200_000 } });
+    expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
+  });
+
+  it("warns at the gap's trailing edge, outside the pinned right cluster", () => {
     renderFooter({
-      contextUsage: { used_tokens: 44_000, max_tokens: 200_000 },
+      contextUsage: { used_tokens: 188_000, max_tokens: 200_000 },
     });
-    const meter = screen.getByTestId("context-usage-trigger");
+    const warning = screen.getByTestId("context-usage-trigger");
     const gap = screen.getByTestId("composer-gap");
     const send = screen.getByRole("button", { name: "Send" });
-    expect(meter).toHaveAttribute("aria-label", "Context window 22% used");
+    expect(warning).toHaveAttribute("aria-label", "Context window 94% used");
+    expect(warning).toHaveTextContent("Context 94% full");
     // Inside the gap, so showing / hiding it never moves the controls.
-    expect(gap.contains(meter)).toBe(true);
+    expect(gap.contains(warning)).toBe(true);
     expect(gap.contains(send)).toBe(false);
   });
 
   it("stays out of the right cluster while streaming", () => {
     renderFooter({
       streaming: true,
-      contextUsage: { used_tokens: 44_000, max_tokens: 200_000 },
+      contextUsage: { used_tokens: 188_000, max_tokens: 200_000 },
     });
-    const meter = screen.getByTestId("context-usage-trigger");
+    const warning = screen.getByTestId("context-usage-trigger");
     const stop = screen.getByRole("button", { name: "Stop" });
-    expect(screen.getByTestId("composer-gap").contains(meter)).toBe(true);
-    expect(stop.parentElement?.contains(meter)).toBe(false);
-  });
-
-  it("takes the session triggers' 30px hover plate, not the send circle", () => {
-    renderFooter({ contextUsage: { used_tokens: 1_000, max_tokens: 200_000 } });
-    const meter = screen.getByTestId("context-usage-trigger");
-    expect(meter).toHaveClass("size-[30px]", "rounded-md");
-    expect(meter.className).not.toContain("rounded-full");
+    expect(screen.getByTestId("composer-gap").contains(warning)).toBe(true);
+    expect(stop.parentElement?.contains(warning)).toBe(false);
   });
 
   it("uses the capability seed when the snapshot has no window", () => {
     renderFooter({
-      contextUsage: { used_tokens: 44_000 },
+      contextUsage: { used_tokens: 188_000 },
       contextUsageSeedMaxTokens: 200_000,
     });
     expect(screen.getByTestId("context-usage-trigger")).toHaveAttribute(
       "aria-label",
-      "Context window 22% used",
+      "Context window 94% used",
     );
   });
 
   it("forwards the provider label into the compaction note", () => {
     renderFooter({
-      contextUsage: { used_tokens: 44_000, compacts_automatically: true },
+      contextUsage: { used_tokens: 188_000, max_tokens: 200_000, compacts_automatically: true },
       contextUsageProviderLabel: "Claude",
     });
     fireEvent.click(screen.getByTestId("context-usage-trigger"));
@@ -355,71 +333,5 @@ describe("provider steering capability", () => {
     expect(screen.getByRole("option", { name: /Steer \/steer/ })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText(/Safe steering is unavailable for this provider/)).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^Interrupt and send/ })).not.toHaveAttribute("aria-disabled", "true");
-  });
-});
-
-
-describe("ComposerChin", () => {
-  function chinProps(): ComponentProps<typeof ComposerChin> {
-    const { streaming: _s, canSubmit: _c, onSubmit: _o, onStop: _t, controlsDisabled: _d, ...settings } = baseProps();
-    return settings;
-  }
-
-  function renderChin(props: Partial<ComponentProps<typeof ComposerChin>> = {}) {
-    return render(
-      <TooltipProvider>
-        <ComposerChin {...chinProps()} {...props} />
-      </TooltipProvider>,
-    );
-  }
-
-  it("carries the session settings, workflows toggle and context ring", () => {
-    const onWorkflowsClick = vi.fn();
-    renderChin({
-      onWorkflowsClick,
-      contextUsage: { used_tokens: 44_000, max_tokens: 200_000 },
-    });
-    const chin = screen.getByTestId("composer-chin");
-    expect(chin).toContainElement(screen.getByRole("button", { name: /Full access/i }));
-    expect(chin).toContainElement(screen.getByTestId("context-usage-trigger"));
-    fireEvent.click(screen.getByTestId("composer-workflows-toggle"));
-    expect(onWorkflowsClick).toHaveBeenCalledOnce();
-  });
-
-  it("drops labels when the settings group overflows inside a row that still fits", () => {
-    // The settings group shrinks first, so its triggers can spill over the
-    // trailing controls while the row as a whole reports no overflow.
-    const settingsOverflow = function (this: HTMLElement) {
-      return this.dataset.testid === "composer-chin-settings" ? 400 : 300;
-    };
-    const scroll = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(settingsOverflow);
-    const client = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
-    try {
-      renderChin({
-        onWorkflowsClick: vi.fn(),
-        contextUsage: { used_tokens: 44_000, max_tokens: 200_000 },
-      });
-      const access = screen.getByRole("button", { name: /Access: Full access/i });
-      expect(access).not.toHaveTextContent("Full access");
-      expect(screen.getByTestId("composer-workflows-toggle")).toBeInTheDocument();
-      expect(screen.getByTestId("context-usage-trigger")).toBeInTheDocument();
-    } finally {
-      scroll.mockRestore();
-      client.mockRestore();
-    }
-  });
-
-  it("drops labels instead of overflowing a narrow chin", () => {
-    // jsdom has no layout: report every element as overflowing.
-    const scroll = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(500);
-    const client = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
-    try {
-      renderChin();
-      const access = screen.getByRole("button", { name: /Access: Full access/i });
-      expect(access).not.toHaveTextContent("Full access");
-    } finally {
-      scroll.mockRestore();
-      client.mockRestore();
-    }
   });
 });
