@@ -75,7 +75,7 @@ index 4efd513..64ce8d1 100644
 +    }
  }
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
-index 719543c..740c500 100644
+index d853e46..d890643 100644
 --- a/cli/src/codemux_auth.rs
 +++ b/cli/src/codemux_auth.rs
 @@ -5,7 +5,7 @@ use std::sync::OnceLock;
@@ -83,12 +83,12 @@ index 719543c..740c500 100644
  pub const HEADER: &str = "x-codemux-browser-token";
  pub const FIELD: &str = "codemuxToken";
 -pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
-+pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.2");
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.3");
  
  pub fn expected_token() -> Option<&'static str> {
      static TOKEN: OnceLock<Option<String>> = OnceLock::new();
 diff --git a/cli/src/connection.rs b/cli/src/connection.rs
-index 40e8f4a..bdbf2b0 100644
+index 6bd3b54..2171dc6 100644
 --- a/cli/src/connection.rs
 +++ b/cli/src/connection.rs
 @@ -23,6 +23,7 @@ use windows_sys::Win32::System::Threading::{
@@ -197,7 +197,7 @@ index 40e8f4a..bdbf2b0 100644
  }
  
  /// Marks this process's stdout and stderr non-inheritable so a detached child cannot hold a reader's pipes open.
-@@ -1070,7 +1133,7 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+@@ -1094,7 +1157,7 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
              match ready_existing_daemon_result(session, opts, Duration::from_secs(1)) {
                  Some(result) => return Ok(result),
                  None => {
@@ -206,7 +206,7 @@ index 40e8f4a..bdbf2b0 100644
                      restarted = true;
                  }
              }
-@@ -1408,6 +1471,9 @@ fn has_os_error(error: &str, code: u32) -> bool {
+@@ -1438,6 +1501,9 @@ fn has_os_error(error: &str, code: u32) -> bool {
  }
  
  /// Socket read timeout for one request. Ordinary commands get a 30s floor.
@@ -216,7 +216,7 @@ index 40e8f4a..bdbf2b0 100644
  /// Commands carrying an operation timeout (the wait family, which
  /// parse_command stamps with AGENT_BROWSER_DEFAULT_TIMEOUT when no explicit
  /// --timeout is given) get that timeout plus margin, so the daemon can report
-@@ -1422,10 +1488,19 @@ fn has_os_error(error: &str, code: u32) -> bool {
+@@ -1452,10 +1518,19 @@ fn has_os_error(error: &str, code: u32) -> bool {
  /// avoiding the daemon's spawn-time env snapshot drifting from the client.
  pub(crate) fn read_timeout_for(cmd: &Value) -> Duration {
      let mut op_ms = cmd.get("timeout").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -238,7 +238,7 @@ index 40e8f4a..bdbf2b0 100644
  }
  
  fn send_command_once(cmd: &Value, session: &str) -> Result<Response, SendError> {
-@@ -1438,8 +1513,8 @@ fn send_command_once(cmd: &Value, session: &str) -> Result<Response, SendError>
+@@ -1468,8 +1543,8 @@ fn send_command_once(cmd: &Value, session: &str) -> Result<Response, SendError>
          .ok_or_else(|| SendError::NotSent("Codemux browser token is missing".into()))?;
      let mut authenticated = cmd.clone();
      authenticated[crate::codemux_auth::FIELD] = Value::String(token.to_owned());
@@ -249,7 +249,7 @@ index 40e8f4a..bdbf2b0 100644
      json_str.push('\n');
  
      let stream = connect(session).map_err(SendError::NotSent)?;
-@@ -1488,6 +1563,68 @@ mod tests {
+@@ -1518,6 +1593,68 @@ mod tests {
      use super::*;
      use crate::test_utils::EnvGuard;
  
@@ -318,7 +318,7 @@ index 40e8f4a..bdbf2b0 100644
      #[cfg(unix)]
      #[test]
      fn unrelated_process_is_not_agent_browser() {
-@@ -1701,6 +1838,22 @@ mod tests {
+@@ -1801,6 +1938,22 @@ mod tests {
          );
      }
  

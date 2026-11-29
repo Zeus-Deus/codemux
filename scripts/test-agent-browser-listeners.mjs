@@ -1,7 +1,7 @@
 // Exercises the real patched sidecar listeners without launching Chromium.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm, chmod } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, chmod, rename, unlink } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -79,6 +79,29 @@ if (process.platform !== 'win32') await chmod(directory, 0o700);
 const policyPath = join(directory, 'policy.json');
 await writeFile(policyPath, '{"confirm":["screenshot"]}');
 const children = [];
+const daemonPids = [];
+
+// Run one managed CLI command and collect its combined output.
+function runCli(args, env) {
+  return new Promise((done, reject) => {
+    const child = spawn(binary, args, {
+      env: { ...process.env, AGENT_BROWSER_SOCKET_DIR: directory, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk.toString(); });
+    child.stderr.on('data', (chunk) => { output += chunk.toString(); });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 20000);
+    child.once('error', reject);
+    child.once('exit', (code) => { clearTimeout(timer); done({ code, output }); });
+  });
+}
+
+// Linux native start ticks, as Codemux records them (field 22 of /proc stat).
+async function linuxStartTicks(pid) {
+  const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+}
 
 try {
   const sessions = [];
@@ -166,8 +189,60 @@ try {
   const denied = await daemonCommand({ id: 'decision-4', action: 'deny', confirmationId });
   assert.equal(denied.data.denied, true);
 
-  console.log('Browser WS, HTTP API, and daemon listeners enforce tokens; wrong confirmation IDs preserve the pending command.');
+  // The managed CLI must send command bytes only to the daemon Codemux names.
+  if (process.platform !== 'win32') {
+    const session = 'peer-a';
+    const token = randomBytes(32).toString('hex');
+    const status = (peer) => runCli(['stream', 'status', '--json', '--session', session],
+      { CODEMUX_BROWSER_SECRET: token, CODEMUX_BROWSER_DAEMON_PEER: peer });
+    const spawned = await status('spawn');
+    const pid = Number(await readFile(join(directory, `${session}.pid`), 'utf8'));
+    daemonPids.push(pid);
+    assert.equal(spawned.code, 0, spawned.output);
+    assert.equal(JSON.parse(spawned.output).success, true, spawned.output);
+
+    const adopted = await status('spawn');
+    assert.notEqual(adopted.code, 0);
+    assert.match(adopted.output, /already running/);
+    const staleStart = await status(`${pid}:1`);
+    assert.notEqual(staleStart.code, 0);
+    assert.match(staleStart.output, /peer verification failed/);
+    const missing = await status(`${pid + 100000}:1`);
+    assert.notEqual(missing.code, 0);
+    assert.match(missing.output, /peer verification failed/);
+
+    const named = process.platform === 'linux' ? `${pid}:${await linuxStartTicks(pid)}` : `${pid}:1`;
+    if (process.platform === 'linux') {
+      const verified = await status(named);
+      assert.equal(verified.code, 0, verified.output);
+      assert.equal(JSON.parse(verified.output).success, true, verified.output);
+    }
+
+    // Swap the socket path to an impostor after the daemon was verified.
+    const socketPath = join(directory, `${session}.sock`);
+    const movedPath = join(directory, `${session}.moved`);
+    await rename(socketPath, movedPath);
+    let impostorBytes = 0;
+    const impostor = createServer((socket) => socket.on('data', (data) => { impostorBytes += data.length; }));
+    await new Promise((done, reject) => impostor.listen(socketPath, done).once('error', reject));
+    try {
+      const swapped = await status(named);
+      assert.notEqual(swapped.code, 0);
+      assert.match(swapped.output, /peer verification failed/);
+      await new Promise((done) => setTimeout(done, 100));
+      assert.equal(impostorBytes, 0, 'an impostor socket received command bytes');
+    } finally {
+      await new Promise((done) => impostor.close(done));
+      await unlink(socketPath).catch(() => {});
+      await rename(movedPath, socketPath);
+    }
+  }
+
+  console.log('Browser WS, HTTP API, and daemon listeners enforce tokens; wrong confirmation IDs preserve the pending command; the CLI sends only to the named daemon peer.');
 } finally {
+  for (const pid of daemonPids) {
+    try { process.kill(pid); } catch {}
+  }
   await Promise.all(children.map(async (child) => {
     if (child.exitCode !== null) return;
     child.kill();

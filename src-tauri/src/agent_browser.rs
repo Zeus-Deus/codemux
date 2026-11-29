@@ -122,7 +122,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interactive DOM actions (click, fill, screenshot, snapshot, eval, …).
 /// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
-const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.2";
+const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.3";
 
 // The MCP browser relay has a 105-second budget. Leave room for its initial
 // CLI call and response transport while a screenshot waits for host approval.
@@ -1831,6 +1831,26 @@ fn hex_token(bytes: &[u8; 32]) -> String {
     token
 }
 
+/// Names the only daemon a Unix CLI invocation may send command bytes to.
+/// The patched CLI compares the kernel-reported peer PID of each connection,
+/// and that PID's native start time, before writing; see
+/// `scripts/patches/agent-browser-v0.44-codemux.patch`.
+#[cfg(unix)]
+const BROWSER_DAEMON_PEER_ENV: &str = "CODEMUX_BROWSER_DAEMON_PEER";
+
+/// `<pid>:<native start>` for this app's verified live daemon. Otherwise
+/// `spawn`: the CLI may then talk only to a daemon it starts itself, and it
+/// refuses to start one while any daemon already answers on the socket.
+#[cfg(unix)]
+fn expected_browser_daemon_peer(session: &str) -> String {
+    match read_agent_browser_daemon_pid(session).and_then(|pid| owned_browser_pid(session, pid)) {
+        Some(record) if record.native_start && record.token == browser_owner_token() => {
+            format!("{}:{}", record.pid, record.start_time)
+        }
+        _ => "spawn".into(),
+    }
+}
+
 fn set_browser_owner_env(command: &mut std::process::Command, session: &str) -> Result<(), String> {
     let socket_dir = run_dir_for_session(session).ok_or("Cannot prepare private browser control directory")?;
     #[cfg(unix)]
@@ -1839,6 +1859,8 @@ fn set_browser_owner_env(command: &mut std::process::Command, session: &str) -> 
             "Browser session {session} exceeds the 103-byte Unix control socket path limit"
         ));
     }
+    #[cfg(unix)]
+    command.env(BROWSER_DAEMON_PEER_ENV, expected_browser_daemon_peer(session));
     command
         .env("CODEMUX_BROWSER_OWNER", browser_owner_token())
         .env("CODEMUX_BROWSER_SECRET", hex_token(&browser_listener_token_bytes(session)))
@@ -9779,8 +9801,10 @@ mod tests {
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         std::fs::write(&version_file, "0.44.0").unwrap();
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
-        std::fs::write(&version_file, "0.44.0+codemux.1").unwrap();
-        assert!(!browser_daemon_has_protected_stream("session", temp.path()));
+        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2"] {
+            std::fs::write(&version_file, unverifying).unwrap();
+            assert!(!browser_daemon_has_protected_stream("session", temp.path()));
+        }
         std::fs::write(&version_file, PATCHED_BROWSER_VERSION).unwrap();
         assert!(browser_daemon_has_protected_stream("session", temp.path()));
         std::fs::write(&version_file, "invalid").unwrap();
@@ -11021,7 +11045,7 @@ mod tests {
         let app_dir = temp.path().join("app");
         std::fs::create_dir(&app_dir).unwrap();
         let binary = app_dir.join("agent-browser");
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.2'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.3'\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(bundled_browser_binary_name(), "agent-browser");
         let candidates = native_binary_candidates(
@@ -11050,7 +11074,11 @@ mod tests {
         std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.1'\n").unwrap();
         assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
 
+        // `.2` authenticates listeners but does not verify the daemon peer.
         std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.2'\n").unwrap();
+        assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
+
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.3'\n").unwrap();
         assert_eq!(resolve_verified_candidate(&[binary.clone()]).unwrap(), binary.to_string_lossy());
     }
 
@@ -15017,6 +15045,76 @@ mod tests {
             }
             stream.write_all(b"{\"success\":false,\"code\":\"managed_chrome_cleanup_pending\"}\n").unwrap();
         }
+    }
+
+    /// Every Unix CLI command names the daemon its bytes may reach: this
+    /// app's verified daemon by PID and native start, otherwise `spawn`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unix_cli_commands_name_only_the_verified_daemon_peer() {
+        use std::process::{Child, Command, Stdio};
+
+        struct ChildGuard(Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let peer_of = |command: &Command| command.get_envs()
+            .find(|(name, _)| *name == std::ffi::OsStr::new(BROWSER_DAEMON_PEER_ENV))
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned());
+
+        let session = format!("cmx-peer-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let dir = run_dir_for_session(&session).unwrap();
+        let argv = build_agent_browser_argv_groups(&session, "snapshot", &serde_json::json!({}))
+            .unwrap().remove(0);
+        let command = browser_action_command("/bin/false", &argv, &session, 9223).unwrap();
+        assert_eq!(peer_of(&command).as_deref(), Some("spawn"));
+
+        let socket = dir.join(format!("{session}.sock"));
+        let executable = std::env::current_exe().unwrap();
+        let temp = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
+        let binary = temp.path().join("agent-browser");
+        std::fs::hard_link(&executable, &binary).unwrap();
+        let mut fixture = Command::new(&binary);
+        fixture.args(["--exact", "agent_browser::tests::cleanup_pending_daemon_fixture", "--nocapture"])
+            .env("CODEMUX_TEST_PENDING_DAEMON_SOCKET", &socket)
+            .env("CODEMUX_TEST_PENDING_DAEMON_MARKER", temp.path().join("requests"))
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        set_browser_owner_env(&mut fixture, &session).unwrap();
+        let mut daemon = ChildGuard(fixture.spawn().unwrap());
+        let started = Instant::now();
+        let start_time = loop {
+            if let Some(start_time) = browser_process_start(daemon.0.id(), &session, browser_owner_token()) {
+                break start_time;
+            }
+            assert!(daemon.0.try_wait().unwrap().is_none(), "daemon fixture exited early");
+            assert!(started.elapsed() < Duration::from_secs(5), "daemon fixture did not start");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let pid_path = dir.join(format!("{session}.pid"));
+        let staged = dir.join(format!("{session}.pid.tmp"));
+        std::fs::write(&staged, daemon.0.id().to_string()).unwrap();
+        std::fs::rename(&staged, &pid_path).unwrap();
+
+        for command in [
+            browser_action_command("/bin/false", &argv, &session, 9223).unwrap(),
+            browser_open_command("/bin/false", &session, 9223).unwrap(),
+        ] {
+            assert_eq!(peer_of(&command), Some(format!("{}:{start_time}", daemon.0.id())));
+        }
+
+        // A live PID without this app's daemon markers is never named.
+        std::fs::write(&staged, std::process::id().to_string()).unwrap();
+        std::fs::rename(&staged, &pid_path).unwrap();
+        let command = browser_action_command("/bin/false", &argv, &session, 9223).unwrap();
+        assert_eq!(peer_of(&command).as_deref(), Some("spawn"));
+
+        drop(daemon);
+        let _ = std::fs::remove_file(pid_path);
+        let _ = std::fs::remove_file(socket);
     }
 
     #[cfg(target_os = "linux")]
