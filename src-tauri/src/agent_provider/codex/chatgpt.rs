@@ -262,6 +262,25 @@ impl Owner {
         disk.epoch += 1;
         self.write(&disk).unwrap();
     }
+    /// [`Self::begin`] once a dropped runtime lock has actually unlocked.
+    /// The lock belongs to an open file, and a sibling test thread that forks
+    /// while that file is open holds a copy until its child execs, so the
+    /// unlock can land just after the last holder here drops it.
+    #[cfg(test)]
+    pub(crate) async fn testing_begin_once_released(
+        self: &std::sync::Arc<Self>,
+        profile: Option<String>,
+    ) -> Result<AttemptLaunch, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match self.begin(profile.clone()).await {
+                Err(_) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await
+                }
+                started => return started,
+            }
+        }
+    }
     #[cfg(test)]
     pub(crate) async fn testing_revoke(&self) {
         let _file = self.disk_lock().await.unwrap();
@@ -1539,7 +1558,7 @@ mod tests {
             .cancel(&start.status.attempt_id.unwrap())
             .await
             .unwrap();
-        let next = owner.begin(None).await.unwrap();
+        let next = owner.testing_begin_once_released(None).await.unwrap();
         fixture.release.notify_one();
         for _ in 0..100 {
             if fixture.revoked.load(std::sync::atomic::Ordering::SeqCst) > 0 {
@@ -1596,7 +1615,7 @@ mod tests {
         );
         assert!(owner.usable().await.is_err());
         assert_eq!(owner.status().await.unwrap().phase, "error");
-        let reconnect = owner.begin(Some("oaiapp_fixture".into())).await.unwrap();
+        let reconnect = owner.testing_begin_once_released(Some("oaiapp_fixture".into())).await.unwrap();
         let p: std::collections::HashMap<_, _> = url::Url::parse(&reconnect.url)
             .unwrap()
             .query_pairs()
@@ -1812,7 +1831,7 @@ mod tests {
             "disk-only logout cannot revoke tokens held in a child"
         );
         drop(lease);
-        let start = owner.begin(None).await.unwrap();
+        let start = owner.testing_begin_once_released(None).await.unwrap();
         assert!(
             other.acquire_runtime().is_err(),
             "pending sign-in must fence new Codex launches"
@@ -1821,6 +1840,11 @@ mod tests {
             .cancel(&start.status.attempt_id.unwrap())
             .await
             .unwrap();
+        // Cancelling drops the sign-in's lock; see `testing_begin_once_released`.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while other.acquire_runtime().is_err() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         assert!(other.acquire_runtime().is_ok());
     }
     #[tokio::test]
@@ -1856,7 +1880,7 @@ mod tests {
         assert_eq!(d.host_id, "urn:uuid:fixture-host");
         assert!(d.profiles["oaiapp_fixture"].welcomed);
         assert!(owner.usable().await.unwrap().is_none());
-        let start = owner.begin(Some("oaiapp_fixture".into())).await.unwrap();
+        let start = owner.testing_begin_once_released(Some("oaiapp_fixture".into())).await.unwrap();
         let params: std::collections::HashMap<_, _> = url::Url::parse(&start.url)
             .unwrap()
             .query_pairs()
@@ -1913,7 +1937,7 @@ mod tests {
         );
         assert_eq!(owner.status().await.unwrap().phase, "connected");
         assert_eq!(owner.read().unwrap().profiles.len(), 1);
-        let next = owner.begin(None).await.unwrap();
+        let next = owner.testing_begin_once_released(None).await.unwrap();
         let p: std::collections::HashMap<_, _> = url::Url::parse(&next.url)
             .unwrap()
             .query_pairs()

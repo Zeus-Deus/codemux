@@ -423,8 +423,9 @@ describe("PaneTabStrip — overflow", () => {
       Object.defineProperty(Element.prototype, "clientWidth", original.clientWidth);
       Object.defineProperty(HTMLElement.prototype, "offsetWidth", original.offsetWidth);
     }
-    // ~280 renders: slow CI runners need more than the default 5s.
-  }, 20_000);
+    // ~280 mounts of pure CPU work (about 8s on a loaded Linux desktop);
+    // a shared Windows runner has taken longer than 20s.
+  }, 60_000);
 
   // A count can grow in place (Changes, Tasks) without a new tab set or a
   // pane switch; a compact row must fit the active tab against its current
