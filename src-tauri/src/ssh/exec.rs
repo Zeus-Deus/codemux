@@ -17,6 +17,7 @@ use tokio::time::timeout;
 
 use super::tunnel_paths::verified_ssh_args;
 use crate::json_rpc_child::SpawnConfig;
+pub use crate::ssh_policy::sh_quote;
 
 /// Where Codemux installs its helper binaries on a host.
 pub const REMOTE_BIN_DIR: &str = "~/.local/bin";
@@ -40,27 +41,6 @@ pub fn validate_ssh_target(target: &str) -> Result<(), String> {
         return Err("SSH target can't contain spaces or control characters".into());
     }
     Ok(())
-}
-
-/// Single-quote a value for a remote shell.
-///
-/// `'` and `\` are written outside the quotes (`\'`, `\\`), so no backslash
-/// ever sits inside a quoted run. POSIX shells and fish then read the result
-/// the same way — fish treats `\'` and `\\` as escapes even inside single
-/// quotes — which keeps nested quoting intact whatever the device's login
-/// shell is.
-pub fn sh_quote(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('\'');
-    for c in value.chars() {
-        match c {
-            '\'' => out.push_str(r"'\''"),
-            '\\' => out.push_str(r"'\\'"),
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
 }
 
 /// Quote a host path, keeping a leading `~` expandable as `"$HOME"`.
@@ -106,16 +86,23 @@ pub fn one_shot_args(connect_timeout_secs: u64) -> Vec<String> {
     args
 }
 
-pub(crate) fn verified_ssh_command(target: &str, connect_timeout_secs: u64) -> Command {
-    let mut command = crate::execution::host_command_tokio("ssh");
-    command
-        .args(one_shot_args(connect_timeout_secs))
-        .args(["--", target]);
-    command
+/// Check the route to `target` and return the SSH client for it. Callers
+/// append the remote command.
+pub(crate) async fn verified_ssh_command(
+    target: &str,
+    connect_timeout_secs: u64,
+) -> std::io::Result<Command> {
+    let mut args = one_shot_args(connect_timeout_secs);
+    args.extend(["--".into(), target.into()]);
+    crate::ssh_policy::checked_ssh(&args).await
 }
 
 pub(crate) fn rsync_transport() -> String {
-    format!("ssh {}", one_shot_args(10).join(" "))
+    format!(
+        "{} {}",
+        crate::ssh_policy::checked_rsync_shell(),
+        one_shot_args(10).join(" ")
+    )
 }
 
 /// Build the remote command string that runs `program args` in `cwd` with
@@ -154,6 +141,34 @@ pub fn remote_exec_script(
     Ok(format!("exec sh -lc {}", sh_quote(&inner)))
 }
 
+/// An `ssh -T` provider spawn whose route has not been checked yet. Only
+/// [`StdioSpawn::checked`] yields a config that can be spawned.
+#[derive(Debug)]
+pub struct StdioSpawn(SpawnConfig);
+
+impl std::ops::Deref for StdioSpawn {
+    type Target = SpawnConfig;
+
+    fn deref(&self) -> &SpawnConfig {
+        &self.0
+    }
+}
+
+impl StdioSpawn {
+    /// Check the route right before the spawn and pin it in the client.
+    pub async fn checked(self) -> Result<SpawnConfig, String> {
+        let mut config = self.0;
+        let proxy_command = crate::ssh_policy::checked_proxy_command(&config.program, &config.args)
+            .await
+            .map_err(|error| format!("SSH route check failed: {error}"))?;
+        config.args.splice(
+            0..0,
+            ["-o".to_string(), format!("ProxyCommand={proxy_command}")],
+        );
+        Ok(config)
+    }
+}
+
 /// Turn a provider spawn into an `ssh -T` spawn that runs it on a host. The
 /// JSON-RPC stdio stream flows over the SSH channel unchanged.
 pub fn stdio_spawn_config(
@@ -163,7 +178,7 @@ pub fn stdio_spawn_config(
     env: &HashMap<String, String>,
     cwd: Option<&str>,
     default_timeout: Duration,
-) -> Result<SpawnConfig, String> {
+) -> Result<StdioSpawn, String> {
     validate_ssh_target(ssh_target)?;
     let script = remote_exec_script(program, args, env, cwd)?;
     let mut ssh_args = one_shot_args(15);
@@ -178,7 +193,7 @@ pub fn stdio_spawn_config(
         ssh_target.into(),
         script,
     ]);
-    Ok(SpawnConfig {
+    Ok(StdioSpawn(SpawnConfig {
         program: PathBuf::from("ssh"),
         args: ssh_args,
         // Nothing to overlay on the local ssh client; the workspace env is
@@ -187,7 +202,7 @@ pub fn stdio_spawn_config(
         // Never the host path: it does not exist locally.
         cwd: None,
         default_timeout,
-    })
+    }))
 }
 
 /// Run the POSIX `script` on the host and return stdout. Failures carry
@@ -200,15 +215,18 @@ pub async fn run_remote(
 ) -> Result<String, String> {
     validate_ssh_target(ssh_target)?;
     let connect_timeout = budget.as_secs().clamp(1, 15);
-    let mut cmd = remote_command(ssh_target, script, connect_timeout);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output = timeout(budget, cmd.output())
-        .await
-        .map_err(|_| format!("timed out after {}s", budget.as_secs()))?
-        .map_err(|e| format!("couldn't run ssh: {e}"))?;
+    let output = timeout(budget, async {
+        let mut cmd = remote_command(ssh_target, script, connect_timeout).await?;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output()
+            .await
+    })
+    .await
+    .map_err(|_| format!("timed out after {}s", budget.as_secs()))?
+    .map_err(|e| format!("couldn't run ssh: {e}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -221,10 +239,14 @@ pub async fn run_remote(
     })
 }
 
-fn remote_command(ssh_target: &str, script: &str, connect_timeout_secs: u64) -> Command {
-    let mut command = verified_ssh_command(ssh_target, connect_timeout_secs);
-    command.arg(format!("exec sh -c {}", sh_quote(script)));
-    command
+async fn remote_command(
+    ssh_target: &str,
+    script: &str,
+    connect_timeout_secs: u64,
+) -> std::io::Result<Command> {
+    let mut command = verified_ssh_command(ssh_target, connect_timeout_secs).await?;
+    command.arg(crate::ssh_policy::remote_sh_command(script));
+    Ok(command)
 }
 
 /// Run `script` and parse the last JSON object line it prints. Login shells
@@ -416,10 +438,16 @@ pub fn codemux_remote_command(args: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn device_version_probe_requires_a_verified_host_key() {
-        let command = remote_command("fixture", "$HOME/.local/bin/codemux-remote --version", 15);
+    #[tokio::test]
+    async fn device_version_probe_requires_a_verified_host_key() {
+        let command = remote_command("fixture", "$HOME/.local/bin/codemux-remote --version", 15)
+            .await
+            .unwrap();
+        // The route check pins the checked ProxyCommand ahead of any config.
+        assert_eq!(command.as_std().get_program(), "ssh");
         let args: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(args[0], "-o");
+        assert!(args[1].to_string_lossy().starts_with("ProxyCommand="), "{args:?}");
         let destination = args.iter().position(|arg| *arg == "--").unwrap();
         assert!(args[..destination].contains(&std::ffi::OsStr::new("StrictHostKeyChecking=yes")));
         assert!(args[..destination].contains(&std::ffi::OsStr::new("ControlPath=none")));

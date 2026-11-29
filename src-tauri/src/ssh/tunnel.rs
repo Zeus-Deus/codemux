@@ -217,8 +217,12 @@ fn build_forward_argv(
 }
 
 /// Keep SSH in the foreground and preserve the probe's stdin. Check which
-/// options exist without changing IgnoreUnknown on the real connection.
-pub(super) async fn supervised_ssh_command(program: &Path) -> Command {
+/// options exist without changing IgnoreUnknown on the real connection,
+/// then check the route for `argv`.
+pub(super) async fn supervised_ssh_command(
+    program: &Path,
+    argv: &[String],
+) -> Result<Command, String> {
     let mut probe = crate::execution::host_command_tokio(program);
     probe.args([
         "-G",
@@ -240,16 +244,19 @@ pub(super) async fn supervised_ssh_command(program: &Path) -> Command {
         .as_ref()
         .map(|output| String::from_utf8_lossy(&output.stdout))
         .filter(|config| config.lines().any(|line| line == "hostname localhost"));
-    let mut command = crate::execution::host_command_tokio(program);
+    let mut args = Vec::new();
     // If detection fails, preserve the overrides and let SSH report errors.
     for (setting, option) in FORWARD_PROCESS_OPTIONS {
         if settings.as_ref().is_none_or(|config| {
             config.lines().any(|line| line.starts_with(setting))
         }) {
-            command.args(["-o", option]);
+            args.extend(["-o".to_string(), option.to_string()]);
         }
     }
-    command
+    args.extend_from_slice(argv);
+    crate::ssh_policy::checked_ssh_program(program, &args)
+        .await
+        .map_err(|error| format!("SSH route check failed: {error}"))
 }
 
 fn build_existing_daemon_command(remote_socket: &str) -> String {
@@ -355,9 +362,47 @@ pub(super) fn verify_daemon_protocol(version: &str, protocol: u32) -> Result<(),
     if protocol == PROTOCOL_VERSION {
         return Ok(());
     }
-    Err(format!(
-        "The device's running terminal daemon ({version}) uses PTY protocol {protocol}, but this desktop requires {PROTOCOL_VERSION}. Close its terminals and set up the device again before retrying."
-    ))
+    Err(protocol_mismatch(ProbedDaemon::Running, version, protocol))
+}
+
+fn protocol_mismatch(probed: ProbedDaemon, version: &str, protocol: u32) -> String {
+    incompatible_daemon(
+        probed,
+        version,
+        &format!("uses PTY protocol {protocol}, but this desktop requires {PROTOCOL_VERSION}"),
+    )
+}
+
+/// Reinstalling replaces the helper on disk but never stops a running PTY
+/// daemon, so its sessions survive. An incompatible daemon is retired only
+/// by its own idle reaper: one hour after its last terminal closes.
+pub(crate) const RUNNING_DAEMON_RECOVERY: &str = "Setting up the device again does not restart a daemon that is already running. It exits on its own once it has had no open terminals for about an hour; retry the move after that. Other workspaces' terminals on the device are not affected.";
+
+/// The cold probe's scratch daemon has already exited, so waiting changes
+/// nothing: the next probe would start the same binary. Setting the device
+/// up again installs this desktop's helper, which the next probe starts.
+pub(crate) const INSTALLED_HELPER_RECOVERY: &str =
+    "Set up the device again to install a compatible helper, then retry the move.";
+
+/// Which daemon a preflight probe reached, so its error names a step that
+/// can clear it.
+#[derive(Clone, Copy)]
+enum ProbedDaemon {
+    /// The workspace's live daemon, which reinstalling leaves running.
+    Running,
+    /// A scratch daemon started from the installed helper and then stopped.
+    Installed,
+}
+
+fn incompatible_daemon(probed: ProbedDaemon, version: &str, problem: &str) -> String {
+    match probed {
+        ProbedDaemon::Running => format!(
+            "The device's running terminal daemon for this workspace ({version}) {problem}. {RUNNING_DAEMON_RECOVERY}"
+        ),
+        ProbedDaemon::Installed => format!(
+            "The device's installed codemux-remote ({version}) {problem}. {INSTALLED_HELPER_RECOVERY}"
+        ),
+    }
 }
 
 /// Check the live daemon that normal discovery would reuse. This probe
@@ -376,7 +421,7 @@ pub(crate) async fn verify_workspace_daemon(
         build_existing_daemon_command(&remote_socket),
     )
     .await?;
-    let result = verify_daemon_forward(&local_socket.path, &mut child).await;
+    let result = verify_daemon_forward(&local_socket.path, &mut child, ProbedDaemon::Running).await;
     let _ = child.kill().await;
     result.map(|()| true)
 }
@@ -394,7 +439,8 @@ pub(crate) async fn verify_installed_workspace_daemon(ssh_target: &str) -> Resul
         build_installed_daemon_probe_command(&directory_name, INSTALLED_PROBE_POLL_LIMIT),
     )
     .await?;
-    let result = verify_daemon_forward(&local_socket.path, &mut child).await;
+    let result =
+        verify_daemon_forward(&local_socket.path, &mut child, ProbedDaemon::Installed).await;
     match timeout(PROBE_CLEANUP_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) if status.success() => result,
         _ => {
@@ -411,9 +457,8 @@ async fn spawn_daemon_probe(
 ) -> Result<(LocalSocket, Child), String> {
     let local_socket = LocalSocket::allocate()?;
     let argv = build_forward_argv(ssh_target, remote_socket, &local_socket.path, remote_command);
-    let mut command = supervised_ssh_command(Path::new("ssh")).await;
+    let mut command = supervised_ssh_command(Path::new("ssh"), &argv).await?;
     command
-        .args(argv)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -424,7 +469,11 @@ async fn spawn_daemon_probe(
     Ok((local_socket, child))
 }
 
-async fn verify_daemon_forward(path: &Path, child: &mut Child) -> Result<(), String> {
+async fn verify_daemon_forward(
+    path: &Path,
+    child: &mut Child,
+    probed: ProbedDaemon,
+) -> Result<(), String> {
     // Child::wait closes its stdin immediately. Keep the probe command's
     // lifetime bound to this handle until we finish checking the listener.
     let _stdin = child.stdin.take();
@@ -432,10 +481,14 @@ async fn verify_daemon_forward(path: &Path, child: &mut Child) -> Result<(), Str
         wait_for_socket(path, child, PROBE_TIMEOUT).await?;
         let client = PtyDaemonClient::connect(path).await.map_err(|e| e.to_string())?;
         let (_, version, protocol) = client.hello().await.map_err(|e| e.to_string())?;
-        verify_daemon_protocol(&version, protocol)?;
+        if protocol != PROTOCOL_VERSION {
+            return Err(protocol_mismatch(probed, &version, protocol));
+        }
         if !client.supports_prepared_spawn() {
-            return Err(format!(
-                "The device's running terminal daemon ({version}) does not support prepared terminal spawns. Close its terminals and set up the device again before retrying."
+            return Err(incompatible_daemon(
+                probed,
+                &version,
+                "does not support prepared terminal spawns",
             ));
         }
         Ok(())
@@ -496,9 +549,8 @@ pub async fn spawn_ssh_tunnel(
     }
     prepare_local_socket(opts.local_socket)?;
     let argv = build_tunnel_argv(&opts);
-    let mut cmd = supervised_ssh_command(Path::new("ssh")).await;
-    cmd.args(&argv)
-        .kill_on_drop(true)
+    let mut cmd = supervised_ssh_command(Path::new("ssh"), &argv).await?;
+    cmd.kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -584,7 +636,9 @@ mod tests {
         fs::write(
             &ssh,
             r#"#!/bin/sh
-[ "$1" = -G ] && [ "$2" = -F ] && [ "$3" = /dev/null ] || exit 1
+[ "$1" = -G ] || exit 1
+# The route check reads the user's config; report a direct route.
+[ "$2" = -F ] && [ "$3" = /dev/null ] || exit 0
 printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
 "#,
         )
@@ -592,8 +646,9 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
 
         let (_, opts) = options();
-        let mut command = supervised_ssh_command(&ssh).await;
-        command.args(build_tunnel_argv(&opts));
+        let command = supervised_ssh_command(&ssh, &build_tunnel_argv(&opts))
+            .await
+            .unwrap();
         let args: Vec<_> = command.as_std().get_args().collect();
         let has_arg = |value: &str| args.iter().any(|arg| *arg == value);
         assert!(has_arg("StrictHostKeyChecking=yes"), "{args:?}");
@@ -621,12 +676,16 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         }
         fs::write(fixture.path(), saved_config).unwrap();
 
-        let output = supervised_ssh_command(Path::new("ssh"))
+        let mut argv = vec![
+            "-G".to_string(),
+            "-F".to_string(),
+            fixture.path().to_str().unwrap().to_string(),
+        ];
+        argv.extend(verified_ssh_args().map(String::from));
+        argv.push("localhost".into());
+        let output = supervised_ssh_command(Path::new("ssh"), &argv)
             .await
-            .args(["-G", "-F"])
-            .arg(fixture.path())
-            .args(verified_ssh_args())
-            .arg("localhost")
+            .unwrap()
             .output()
             .await
             .unwrap();
@@ -915,7 +974,10 @@ exec sleep 60
                 assert_eq!(stream.read_line(&mut request).await.unwrap(), 0);
             };
             let result = timeout(PROBE_TIMEOUT, async {
-                tokio::join!(verify_daemon_forward(&socket.path, &mut child), serve)
+                tokio::join!(
+                    verify_daemon_forward(&socket.path, &mut child, ProbedDaemon::Running),
+                    serve
+                )
             })
             .await
             .expect("Probe must connect and close its client");
@@ -923,6 +985,10 @@ exec sleep 60
             if let Some(expected_error) = expected_error {
                 let error = result.0.unwrap_err();
                 assert!(error.contains(expected_error), "{error}");
+                // Reinstalling never restarts a running daemon, so the
+                // message must not send the user to "set up again" as a fix.
+                assert!(error.contains(RUNNING_DAEMON_RECOVERY), "{error}");
+                assert!(!error.contains("Close its terminals and set up"), "{error}");
             } else {
                 result.0.unwrap();
             }

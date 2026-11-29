@@ -46,7 +46,7 @@ pub(crate) enum AccountPairError {
     /// The credentials authenticated, but to a *different* account than the one
     /// the desktop is signed into. → 403.
     Mismatch,
-    /// The verified desktop session changed while finishing pairing. → 409.
+    /// The desktop account session changed during verification. → 409.
     SessionChanged,
     /// An internal failure minting the session row. → 500.
     Internal(String),
@@ -98,12 +98,11 @@ pub(crate) async fn verify_and_mint(
         return Err(AccountPairError::Disabled);
     }
 
-    // 2. The desktop must be signed in — account mode verifies "same account"
-    //    against the desktop's own cached user, and there's nothing to compare
-    //    to when it's signed out.
-    let signed_in = db
+    // 2. Bind verification to the desktop session that started it.
+    let auth_record = db
         .load_auth_token()
-        .and_then(|record| crate::auth::active_account_id_from_record(&record))
+        .ok_or(AccountPairError::DesktopSignedOut)?;
+    let account_id = crate::auth::active_account_id_from_record(&auth_record)
         .ok_or(AccountPairError::DesktopSignedOut)?;
 
     // 3. Server-side sign-in with the client-derived secret. The typed
@@ -114,35 +113,33 @@ pub(crate) async fn verify_and_mint(
         .await
         .map_err(|_| AccountPairError::AuthFailed)?;
 
-    // The owner or admission policy can change while verification is in flight.
+    // 4. Use the current admission policy after the verification request.
     let cfg = shared.config.lock().unwrap();
     if !cfg.account_mode_enabled {
         return Err(AccountPairError::Disabled);
     }
-    if resolved.user.id != signed_in {
+    if resolved.user.id != account_id {
         return Err(AccountPairError::Mismatch);
-    }
-    let current_auth = db.load_auth_token().ok_or(AccountPairError::DesktopSignedOut)?;
-    if crate::auth::active_account_id_from_record(&current_auth).as_deref() != Some(signed_in.as_str()) {
-        return Err(AccountPairError::SessionChanged);
     }
     let approved = super::account_session_approved(&cfg);
 
-    // 5. Mint the session, tagged `source = "account"` + the verified user id,
-    //    returning the plaintext token once (only its hash is stored).
+    // 5. Compare the original auth record and mint in one database operation.
+    //    A sign-out followed by sign-in to the same account changes the record.
     let session_id = uuid::Uuid::new_v4().to_string();
     let session_token = super::auth::random_token();
     let token_hash = super::auth::sha256_hex(&session_token);
     let name = device_name.filter(|s| !s.trim().is_empty());
-    let inserted = db.web_remote_insert_account_session_if_unchanged(
-        &session_id,
-        name.as_deref(),
-        user_agent.as_deref(),
-        &token_hash,
-        approved,
-        &signed_in,
-        &current_auth,
-    ).map_err(AccountPairError::Internal)?;
+    let inserted = db
+        .web_remote_insert_account_session_if_unchanged(
+            &session_id,
+            name.as_deref(),
+            user_agent.as_deref(),
+            &token_hash,
+            approved,
+            &account_id,
+            &auth_record,
+        )
+        .map_err(AccountPairError::Internal)?;
     if !inserted {
         return Err(AccountPairError::SessionChanged);
     }
@@ -189,20 +186,22 @@ mod tests {
         shared
     }
 
+    fn signin_response(user_id: &str) -> String {
+        serde_json::json!({
+            "token": "resolved-token",
+            "expiresAt": "2099-01-01T00:00:00Z",
+            "user": { "id": user_id, "email": "x@example.com", "name": null, "image": null }
+        })
+        .to_string()
+    }
+
     /// Mock `POST /api/auth/desktop/signin` to succeed and resolve to `user_id`.
     async fn mock_signin_ok(server: &mut mockito::Server, user_id: &str) -> mockito::Mock {
         server
             .mock("POST", "/api/auth/desktop/signin")
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(
-                serde_json::json!({
-                    "token": "resolved-token",
-                    "expiresAt": "2099-01-01T00:00:00Z",
-                    "user": { "id": user_id, "email": "x@example.com", "name": null, "image": null }
-                })
-                .to_string(),
-            )
+            .with_body(signin_response(user_id))
             .create_async()
             .await
     }
@@ -223,7 +222,7 @@ mod tests {
         assert!(!insert("stale-owner", "first", &first_auth));
         assert!(insert("current-owner", "second", &second_auth));
 
-        db.clear_auth_token();
+        db.clear_auth_token().unwrap();
         assert!(!insert("signed-out", "second", &second_auth));
         assert!(db.web_remote_get_session("stale-owner").is_none());
         assert!(db.web_remote_get_session("signed-out").is_none());
@@ -300,6 +299,36 @@ mod tests {
             db.web_remote_list_sessions().is_empty(),
             "no session row on mismatch"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn rejects_pairing_if_owner_signs_out_and_back_in_during_verification() {
+        let db = Arc::new(init_test_database());
+        let owner = "desktop-owner";
+        seed_cached_user(&db, owner);
+        let shared = shared_with_account_mode(true, true);
+
+        let mut server = mockito::Server::new_async().await;
+        let mock_db = Arc::clone(&db);
+        let mock = server
+            .mock("POST", "/api/auth/desktop/signin")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |_| {
+                mock_db.clear_auth_token().unwrap();
+                seed_cached_user(&mock_db, owner);
+                signin_response(owner).into_bytes()
+            })
+            .create_async()
+            .await;
+
+        let err = run_verify(&server.url(), &db, &shared, "browser@example.com")
+            .await
+            .expect_err("pairing must still belong to the desktop session that started it");
+        mock.assert_async().await;
+        assert!(matches!(err, AccountPairError::SessionChanged));
+        assert!(db.web_remote_list_sessions().is_empty());
     }
 
     #[tokio::test]

@@ -25,7 +25,6 @@
 
 use serde::Serialize;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
@@ -126,14 +125,19 @@ impl<'a> PullOptions<'a> {
         // Distinguish missing directories from transport failures by an
         // explicit sentinel. Never run rsync --delete against an unconfirmed
         // directory.
-        let remote_check = run_capture_with_timeout(
-            verified_ssh_command(self.ssh_target, 10).arg(format!(
-                "if test -d {} ; then echo CMX_REMOTE_DIR_OK ; else echo CMX_REMOTE_DIR_MISSING ; fi",
-                shell_escape(self.remote_path)
-            )),
-            self.step_timeout,
-        )
-        .await;
+        let remote_check = match verified_ssh_command(self.ssh_target, 10).await {
+            Ok(mut command) => {
+                run_capture_with_timeout(
+                    command.arg(format!(
+                        "if test -d {} ; then echo CMX_REMOTE_DIR_OK ; else echo CMX_REMOTE_DIR_MISSING ; fi",
+                        shell_escape(self.remote_path)
+                    )),
+                    self.step_timeout,
+                )
+                .await
+            }
+            Err(error) => Err(format!("SSH route check failed: {error}")),
+        };
         match remote_check {
             Ok(stdout) if stdout.lines().any(|line| line == "CMX_REMOTE_DIR_MISSING") => {
                 Err(PullResult::RemoteNotFound {
@@ -242,12 +246,16 @@ pub async fn push_workspace(opts: PushOptions<'_>) -> PushResult {
 
     // Pre-create the remote directory so rsync's first transfer doesn't
     // race against a missing parent. mkdir -p is idempotent.
-    let mkdir = run_with_timeout(
-        verified_ssh_command(opts.ssh_target, 10)
-            .arg(format!("mkdir -p {}", shell_escape(opts.remote_path))),
-        opts.step_timeout,
-    )
-    .await;
+    let mkdir = match verified_ssh_command(opts.ssh_target, 10).await {
+        Ok(mut command) => {
+            run_with_timeout(
+                command.arg(format!("mkdir -p {}", shell_escape(opts.remote_path))),
+                opts.step_timeout,
+            )
+            .await
+        }
+        Err(error) => Err(format!("SSH route check failed: {error}")),
+    };
     if let Err(reason) = mkdir {
         return PushResult::HostUnreachable {
             reason: format!("mkdir failed: {reason}"),
@@ -400,11 +408,8 @@ async fn run_with_timeout(
     deadline: Duration,
 ) -> Result<(), String> {
     // Timeout and caller cancellation must not leave the SSH step running.
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let out = timeout(deadline, async { cmd.output().await })
+    // The process group also covers rsync's checked SSH client.
+    let out = timeout(deadline, crate::ssh_policy::owned_output(cmd, None))
         .await
         .map_err(|_| "operation timed out".to_string())?
         .map_err(|e| format!("spawn failed: {e}"))?;
@@ -423,12 +428,9 @@ async fn run_capture_with_timeout(
     cmd: &mut Command,
     deadline: Duration,
 ) -> Result<String, String> {
-    // In particular, a timed-out rsync --delete must stop before a retry.
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let out = timeout(deadline, async { cmd.output().await })
+    // In particular, a timed-out rsync --delete must stop before a retry,
+    // along with the route check its checked SSH client runs first.
+    let out = timeout(deadline, crate::ssh_policy::owned_output(cmd, None))
         .await
         .map_err(|_| "operation timed out".to_string())?
         .map_err(|e| format!("spawn failed: {e}"))?;

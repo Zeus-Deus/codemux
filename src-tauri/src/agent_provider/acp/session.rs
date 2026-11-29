@@ -495,16 +495,17 @@ impl AcpSession {
             #[cfg(unix)]
             Some(remote) => {
                 let program = crate::ssh::sidecar::device_program(remote, &spawn.binary).await?;
-                JsonRpcChild::spawn(crate::ssh::sidecar::device_spawn_config(
-                    remote,
-                    &program,
-                    &dialect.spawn_args(),
-                    &child_env,
-                    &cwd,
-                    RPC_TIMEOUT,
-                )?)
-                .await
-                .map_err(crate::ssh::sidecar::ssh_spawn_error)?
+                crate::ssh::sidecar::spawn_on_device_checked(
+                    crate::ssh::sidecar::device_spawn_config(
+                        remote,
+                        &program,
+                        &dialect.spawn_args(),
+                        &child_env,
+                        &cwd,
+                        RPC_TIMEOUT,
+                    )?,
+                )
+                .await?
             }
             #[cfg(not(unix))]
             Some(_) => {

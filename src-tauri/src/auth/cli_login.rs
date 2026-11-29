@@ -17,8 +17,7 @@
 //! |-----------------------------------------|-----|-----|
 //! | `derive_auth_secret(password, email)`   | yes | yes |
 //! | POST `/api/auth/desktop/signin`         | yes | yes |
-//! | `save_auth(db, token, expires, user)`   | yes | yes |
-//! | `save_stored_auth_method(db, "email")`  | yes | yes |
+//! | Persist token, cached user, and auth method | yes | yes |
 //! | `AuthState::set_auth_method` (in-memory)| yes | n/a — no live app |
 //! | `auth-state-changed` / `sync-state-changed` events | yes | n/a — no webview |
 //!
@@ -38,9 +37,13 @@ use std::io::{BufRead, IsTerminal, Write};
 use serde::Deserialize;
 
 use crate::auth::{
-    api_base_url, api_client, clear_token, derive_auth_secret, is_token_expired, load_cached_user,
-    load_stored_auth_method, load_token, login_email_api, save_auth, save_stored_auth_method,
-    AuthUser,
+    api_base_url, api_client, derive_auth_secret, is_token_expired, load_auth_record,
+    login_email_api, save_auth_at_revision, AuthApiError, AuthUser, SIGN_IN_SESSION_CHANGED,
+};
+#[cfg(test)]
+use crate::auth::{
+    clear_token, load_cached_user, load_stored_auth_method, load_token, save_auth,
+    save_auth_with_method,
 };
 use crate::database::DatabaseStore;
 
@@ -98,24 +101,26 @@ impl LoginError {
     }
 }
 
-/// Map an `auth::api` error string onto a [`LoginError`].
+/// Map a typed `auth::api` error onto a [`LoginError`].
 ///
-/// `login_email_api` returns three shapes: `"Request failed: …"` for a
-/// transport error, `"Parse response: …"` for a 2xx whose body did not
-/// deserialize, and otherwise the server's own `error` field. Only the
-/// transport case is safe to echo verbatim; the server's message is not,
+/// Only a transport or local configuration error is safe to describe. The
+/// server's rejection message is not,
 /// because Better Auth distinguishes "email not verified" from "invalid
 /// credentials" and repeating that would leak whether an account exists.
-pub(crate) fn classify_api_error(raw: &str) -> LoginError {
-    if let Some(detail) = raw.strip_prefix("Request failed: ") {
-        return LoginError::Network(detail.to_string());
-    }
-    if let Some(detail) = raw.strip_prefix("Parse response: ") {
-        return LoginError::Local(format!(
+pub(crate) fn classify_api_error(error: AuthApiError) -> LoginError {
+    match error {
+        AuthApiError::Transport(detail) => LoginError::Network(detail),
+        AuthApiError::Redirect => LoginError::Config(
+            "The authentication endpoint redirected the request. Check CODEMUX_API_URL or your proxy configuration."
+                .into(),
+        ),
+        AuthApiError::Config(detail) => LoginError::Config(detail),
+        AuthApiError::Client(detail) => LoginError::Local(detail),
+        AuthApiError::Parse(detail) => LoginError::Local(format!(
             "The Codemux API returned an unexpected response ({detail})."
-        ));
+        )),
+        AuthApiError::Rejected(_) => LoginError::Credentials,
     }
-    LoginError::Credentials
 }
 
 // ── Sign-in ──────────────────────────────────────────────────────
@@ -139,6 +144,8 @@ pub(crate) async fn sign_in(
     // rejection of the user's credentials.
     api_base_url().map_err(LoginError::Config)?;
 
+    let revision = db.auth_session_revision().map_err(LoginError::Local)?;
+
     // Same zero-knowledge derivation the GUI runs: the server only ever
     // sees the stretched secret. `login_email_api` takes `&AuthSecret`,
     // so the compiler refuses to let the raw password past this line.
@@ -148,7 +155,7 @@ pub(crate) async fn sign_in(
 
     let api_resp = login_email_api(email, &auth_secret)
         .await
-        .map_err(|e| classify_api_error(&e))?;
+        .map_err(classify_api_error)?;
 
     let user = AuthUser {
         id: api_resp.user.id.clone(),
@@ -157,15 +164,16 @@ pub(crate) async fn sign_in(
         image: api_resp.user.image.clone(),
     };
 
-    save_auth(db, &api_resp.token, &api_resp.expires_at, Some(&user))
-        .map_err(|e| LoginError::Local(format!("Could not persist the session: {e}")))?;
-    // Matches the GUI ordering: `save_auth` preserves any prior
-    // auth_method, so the new value is stamped right after. Non-fatal for
-    // the same reason it is in `signin_email` — the session itself is
-    // already stored, and `auth_method` only tailors Settings copy.
-    if let Err(err) = save_stored_auth_method(db, Some("email")) {
-        eprintln!("[codemux login] persisting auth_method=email failed: {err}");
-    }
+    save_auth_at_revision(
+        db,
+        revision,
+        &api_resp.token,
+        &api_resp.expires_at,
+        Some(&user),
+        "email",
+    )
+    .map_err(|e| LoginError::Local(format!("Could not persist the session: {e}")))?
+    .ok_or_else(|| LoginError::Local(SIGN_IN_SESSION_CHANGED.into()))?;
 
     Ok(user)
 }
@@ -263,18 +271,12 @@ pub(crate) async fn sign_in_with_token(
         return Err(LoginError::Local("A token is required.".to_string()));
     }
 
+    let revision = db.auth_session_revision().map_err(LoginError::Local)?;
     let (user, expires_at) = verify_bearer(token).await?;
 
-    save_auth(db, token, &expires_at, Some(&user))
-        .map_err(|e| LoginError::Local(format!("Could not persist the session: {e}")))?;
-    // `"token"` rather than `"email"`/`"github"`: the Settings → Sync
-    // section keys off this to decide which password form to offer, and a
-    // pasted bearer says nothing about whether the account has a sync
-    // password. An unrecognised value makes it fall through to the
-    // conservative branch, which is the correct answer here.
-    if let Err(err) = save_stored_auth_method(db, Some("token")) {
-        eprintln!("[codemux login] persisting auth_method=token failed: {err}");
-    }
+    save_auth_at_revision(db, revision, token, &expires_at, Some(&user), "token")
+        .map_err(|e| LoginError::Local(format!("Could not persist the session: {e}")))?
+        .ok_or_else(|| LoginError::Local(SIGN_IN_SESSION_CHANGED.into()))?;
 
     Ok(user)
 }
@@ -298,17 +300,19 @@ pub(crate) enum AuthStatusReport {
 }
 
 pub(crate) fn auth_status(db: &DatabaseStore) -> AuthStatusReport {
-    let (_token, expires_at) = match load_token(db) {
-        Some(pair) => pair,
-        None => return AuthStatusReport::SignedOut,
+    let Some(record) = load_auth_record(db) else {
+        return AuthStatusReport::SignedOut;
     };
-    if is_token_expired(&expires_at) {
-        return AuthStatusReport::Expired { expires_at };
+    let stored = record.stored;
+    if is_token_expired(&stored.expires_at) {
+        return AuthStatusReport::Expired {
+            expires_at: stored.expires_at,
+        };
     }
     AuthStatusReport::SignedIn {
-        user: load_cached_user(db),
-        expires_at,
-        method: load_stored_auth_method(db),
+        user: stored.user,
+        expires_at: stored.expires_at,
+        method: stored.auth_method,
     }
 }
 
@@ -364,10 +368,17 @@ pub(crate) fn status_exit_code(report: &AuthStatusReport) -> i32 {
 /// state without also deleting the *real* settings-sync cache: that path
 /// resolves through `dirs::data_dir()` with no test seam, so calling it
 /// from a unit test would clobber the running developer's cache.
-pub(crate) fn clear_session_record(db: &DatabaseStore) -> bool {
-    let had_session = load_token(db).is_some();
-    clear_token(db);
-    had_session
+pub(crate) fn clear_session_record(db: &DatabaseStore) -> Result<bool, String> {
+    clear_session_record_at(db, &crate::auth::token_file_path())
+}
+
+fn clear_session_record_at(
+    db: &DatabaseStore,
+    legacy_token_path: &std::path::Path,
+) -> Result<bool, String> {
+    let had_session = db.load_auth_token().is_some();
+    crate::auth::clear_token_for_sign_out_at(db, legacy_token_path)?;
+    Ok(had_session)
 }
 
 /// Clear the cached session. Mirrors `commands::auth::sign_out`'s
@@ -378,10 +389,10 @@ pub(crate) fn clear_session_record(db: &DatabaseStore) -> bool {
 ///
 /// Returns `true` when there was something to clear, so the command can
 /// say "Signed out" versus "Already signed out" without a second read.
-pub(crate) fn sign_out(db: &DatabaseStore) -> bool {
-    let had_session = clear_session_record(db);
+pub(crate) fn sign_out(db: &DatabaseStore) -> Result<bool, String> {
+    let had_session = clear_session_record(db)?;
     crate::settings_sync::clear_cache();
-    had_session
+    Ok(had_session)
 }
 
 // ── Terminal input ───────────────────────────────────────────────
@@ -585,7 +596,7 @@ pub(crate) async fn ensure_signed_in(
 /// `codemux logout`.
 pub fn run_logout() -> Result<(), String> {
     let db = open_db()?;
-    if sign_out(&db) {
+    if sign_out(&db)? {
         println!("✓ Signed out. The cached session on this machine was cleared.");
     } else {
         println!("Already signed out — no cached session on this machine.");
@@ -701,6 +712,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_email_login_cannot_undo_empty_session_logout() {
+        if crate::test_isolation::isolated(
+            "auth::cli_login::tests::pending_email_login_cannot_undo_empty_session_logout",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let db = DatabaseStore::test_file(&path);
+        let other = DatabaseStore::test_file(&path);
+        let email = "pending@example.test";
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/auth/desktop/signin")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |_| {
+                assert!(other.load_auth_token().is_none());
+                clear_token(&other).unwrap();
+                signin_mock_body(email).into_bytes()
+            })
+            .create_async()
+            .await;
+        let _guard = ApiUrlGuard::set(&server.url());
+
+        let error = sign_in(&db, email, "fixture-password".into())
+            .await
+            .unwrap_err();
+        mock.assert_async().await;
+        assert_eq!(error.user_message(), SIGN_IN_SESSION_CHANGED);
+        assert!(db.load_auth_token().is_none());
+    }
+
+    #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn login_sends_the_derived_secret_not_the_raw_password() {
         // Complements the structural leak tests in `auth/api.rs` by
@@ -797,14 +842,47 @@ mod tests {
         assert!(load_token(&db).is_none());
     }
 
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn redirected_signin_reports_endpoint_configuration_not_bad_password() {
+        let mut origin = mockito::Server::new_async().await;
+        let mut destination = mockito::Server::new_async().await;
+        let leaked = destination
+            .mock("POST", "/capture")
+            .expect(0)
+            .create_async()
+            .await;
+        let redirect_target = format!("{}/capture", destination.url());
+        let redirect = origin
+            .mock("POST", "/api/auth/desktop/signin")
+            .with_status(307)
+            .with_header("location", &redirect_target)
+            .create_async()
+            .await;
+        let _guard = ApiUrlGuard::set(&origin.url());
+
+        let db = test_db();
+        let error = sign_in(&db, "someone@example.com", "pw".into())
+            .await
+            .expect_err("redirects must be refused");
+        assert!(matches!(error, LoginError::Config(_)), "{error:?}");
+        let message = error.user_message();
+        assert!(message.contains("CODEMUX_API_URL"), "{message}");
+        assert!(message.contains("proxy"), "{message}");
+        assert!(!message.contains("Check the email address"), "{message}");
+        assert!(load_token(&db).is_none());
+        redirect.assert_async().await;
+        leaked.assert_async().await;
+    }
+
     #[test]
     fn error_classification_splits_transport_from_credentials() {
         assert!(matches!(
-            classify_api_error("Request failed: error sending request"),
+            classify_api_error(AuthApiError::Transport("error sending request".into())),
             LoginError::Network(_)
         ));
         assert!(matches!(
-            classify_api_error("Parse response: missing field `token`"),
+            classify_api_error(AuthApiError::Parse("missing field `token`".into())),
             LoginError::Local(_)
         ));
         for server_msg in [
@@ -814,10 +892,14 @@ mod tests {
             "Authentication failed",
         ] {
             assert!(
-                matches!(classify_api_error(server_msg), LoginError::Credentials),
+                matches!(classify_api_error(AuthApiError::Rejected(server_msg.into())), LoginError::Credentials),
                 "{server_msg} should collapse into the generic credential error"
             );
         }
+        let redirect = classify_api_error(AuthApiError::Redirect).user_message();
+        assert!(redirect.contains("CODEMUX_API_URL"), "{redirect}");
+        assert!(redirect.contains("proxy"), "{redirect}");
+        assert!(!redirect.contains("Check the email address"), "{redirect}");
     }
 
     #[tokio::test]
@@ -890,6 +972,52 @@ mod tests {
             auth_status(&db),
             AuthStatusReport::SignedIn { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn pending_token_login_cannot_replace_a_newer_session() {
+        if crate::test_isolation::isolated(
+            "auth::cli_login::tests::pending_token_login_cannot_replace_a_newer_session",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let db = DatabaseStore::test_file(&path);
+        let other = DatabaseStore::test_file(&path);
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer pending-token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |_| {
+                let user = AuthUser {
+                    id: "new-account".into(),
+                    email: "new@example.test".into(),
+                    name: None,
+                    image: None,
+                };
+                save_auth_with_method(
+                    &other,
+                    "new-token",
+                    "2099-01-01T00:00:00Z",
+                    Some(&user),
+                    Some("email"),
+                )
+                .unwrap();
+                verify_mock_body("pending@example.test").into_bytes()
+            })
+            .create_async()
+            .await;
+        let _guard = ApiUrlGuard::set(&server.url());
+
+        let error = sign_in_with_token(&db, "pending-token").await.unwrap_err();
+        mock.assert_async().await;
+        assert_eq!(error.user_message(), SIGN_IN_SESSION_CHANGED);
+        assert_eq!(load_token(&db).unwrap().0, "new-token");
+        assert_eq!(load_cached_user(&db).unwrap().id, "new-account");
+        assert_eq!(load_stored_auth_method(&db).as_deref(), Some("email"));
     }
 
     #[tokio::test]
@@ -1098,7 +1226,10 @@ mod tests {
             .await;
         let _guard = ApiUrlGuard::set(&server.url());
 
-        let db = test_db();
+        let dir = tempfile::tempdir().unwrap();
+        let db = DatabaseStore::test_file(&dir.path().join("auth.sqlite"));
+        let legacy_token = dir.path().join("auth-token.enc");
+        std::fs::write(&legacy_token, b"legacy fixture").unwrap();
         sign_in(&db, email, "pw".to_string()).await.unwrap();
         assert!(load_token(&db).is_some());
 
@@ -1107,18 +1238,41 @@ mod tests {
         // with no test seam. The session record is the part that matters
         // here — everything `codemux login` wrote.
         assert!(
-            clear_session_record(&db),
+            clear_session_record_at(&db, &legacy_token).unwrap(),
             "reports that a session was cleared"
         );
         assert!(load_token(&db).is_none());
         assert!(load_cached_user(&db).is_none());
         assert!(load_stored_auth_method(&db).is_none());
         assert!(matches!(auth_status(&db), AuthStatusReport::SignedOut));
+        assert!(!legacy_token.exists());
 
         assert!(
-            !clear_session_record(&db),
+            !clear_session_record_at(&db, &legacy_token).unwrap(),
             "second logout reports nothing to clear"
         );
+    }
+
+    #[test]
+    fn logout_reports_database_failure_and_retains_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let db = DatabaseStore::test_file(&path);
+        let legacy_token = dir.path().join("auth-token.enc");
+        std::fs::write(&legacy_token, b"legacy fixture").unwrap();
+        save_auth(&db, "tok", "2099-01-01T00:00:00Z", None).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER prevent_fixture_logout BEFORE DELETE ON auth_tokens
+                 BEGIN SELECT RAISE(ABORT, 'fixture rejected logout'); END;",
+            )
+            .unwrap();
+
+        let error = clear_session_record_at(&db, &legacy_token).unwrap_err();
+        assert!(error.contains("fixture rejected logout"));
+        assert_eq!(load_token(&db).unwrap().0, "tok");
+        assert!(legacy_token.exists());
     }
 
     // ── Status / whoami ──────────────────────────────────────────
@@ -1141,8 +1295,14 @@ mod tests {
             name: Some("Who Ami".to_string()),
             image: None,
         };
-        save_auth(&db, "tok", "2099-03-04T05:06:07Z", Some(&user)).unwrap();
-        save_stored_auth_method(&db, Some("email")).unwrap();
+        save_auth_with_method(
+            &db,
+            "tok",
+            "2099-03-04T05:06:07Z",
+            Some(&user),
+            Some("email"),
+        )
+        .unwrap();
 
         let report = auth_status(&db);
         assert_eq!(status_exit_code(&report), 0);

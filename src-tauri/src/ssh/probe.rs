@@ -12,9 +12,7 @@
 //!   it's a DNS issue, a permission denied, etc.
 
 use serde::{Deserialize, Serialize};
-use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::ssh::exec::{codemux_remote_command, one_shot_args};
@@ -127,20 +125,11 @@ fn probe_script() -> String {
 /// `ConnectTimeout`).
 pub async fn probe_host(opts: ProbeOptions<'_>) -> ProbeOutcome {
     let argv = build_probe_argv(opts.ssh_target, opts.timeout.as_secs());
-    let mut cmd = Command::new("ssh");
-    for arg in &argv {
-        cmd.arg(arg);
-    }
-    // Killed on drop so a probe that outlives the backstop timeout
-    // below does not leave an ssh process hanging around until its
-    // own ConnectTimeout fires.
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
     let result = timeout(opts.timeout + Duration::from_secs(2), async {
-        cmd.output().await
+        let mut cmd = crate::ssh_policy::checked_ssh(&argv).await?;
+        // A probe that outlives the backstop timeout stops with its process
+        // group, including helpers such as a stalled `Match exec` command.
+        crate::ssh_policy::owned_output(&mut cmd, None).await
     })
     .await;
 

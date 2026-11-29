@@ -1,10 +1,10 @@
-use std::time::Instant;
-use tauri::{Emitter, State};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager, State};
 
 use crate::auth::{
-    api_base_url, api_client, clear_token, derive_auth_secret, is_token_expired, load_cached_user,
-    load_stored_auth_method, load_token, login_email_api, save_auth, save_stored_auth_method,
-    signup_email_api, AuthResponse, AuthState, AuthStatePayload, AuthUser,
+    api_base_url, api_client, derive_auth_secret, is_token_expired, load_auth_record,
+    login_email_api, save_auth_at_revision, signup_email_api, AuthResponse, AuthState,
+    AuthStatePayload, AuthUser, SIGN_IN_SESSION_CHANGED,
 };
 use crate::database::DatabaseStore;
 
@@ -85,12 +85,172 @@ async fn verify_token(token: &str) -> VerifyOutcome {
     }
 }
 
+/// A backend process must not trust account browser sessions until the account
+/// API has validated this host's exact stored token. Keep watching the file
+/// database: a CLI login can write a new record after this process starts,
+/// but its verification state belongs to the CLI's separate DatabaseStore.
+pub(crate) async fn verify_stored_account_for_remote<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) {
+    let db = app.state::<DatabaseStore>();
+    let auth_state = app.state::<AuthState>();
+    let notifying_app = app.clone();
+    let cleanup_app = app.clone();
+    verify_stored_account_for_remote_with_poll(
+        &db,
+        &auth_state,
+        Duration::from_secs(5),
+        crate::database::ACCOUNT_AUTH_VERIFICATION_TTL / 2,
+        move |db, generation, expected, cleanup_pending| {
+            notify_rejected_local_session(&notifying_app, db, generation, expected, cleanup_pending)
+        },
+        move |db, assigned| {
+            clear_rejected_local_session_warning(&cleanup_app, db, assigned);
+        },
+    )
+    .await;
+}
+
+async fn verify_stored_account_for_remote_with_poll<F, C>(
+    db: &DatabaseStore,
+    auth_state: &AuthState,
+    poll: Duration,
+    renew_after: Duration,
+    on_rejected: F,
+    on_cleanup_complete: C,
+) where
+    F: Fn(&DatabaseStore, u64, &[u8], bool) -> Option<u64> + Send + Sync,
+    C: Fn(&DatabaseStore, u64) + Send + Sync,
+{
+    let mut attempted_record: Option<Vec<u8>> = None;
+    let mut retry_after = Instant::now();
+    let mut retry_delay = poll;
+    loop {
+        let (generation, record) = auth_state.session_snapshot(|| load_auth_record(db));
+        if let Some(record) = record.filter(|record| record.stored.user.is_some()) {
+            if attempted_record.as_deref() != Some(record.encrypted()) {
+                attempted_record = Some(record.encrypted().to_vec());
+                retry_after = Instant::now();
+                retry_delay = poll;
+            }
+            if Instant::now() >= retry_after {
+                if !record.is_current(db) {
+                    attempted_record = None;
+                    tokio::time::sleep(poll).await;
+                    continue;
+                }
+                let expired = is_token_expired(&record.stored.expires_at);
+                let outcome = if expired {
+                    VerifyOutcome::Unauthorized
+                } else {
+                    verify_token(&record.stored.token).await
+                };
+                match outcome {
+                    VerifyOutcome::Verified(user) if record.stored.user.as_ref().is_some_and(|cached| cached.id == user.id) => {
+                        if db.mark_account_auth_verified_if_current(record.encrypted()) {
+                            // Renew before the database's verification lease expires.
+                            retry_after = Instant::now() + renew_after;
+                            retry_delay = poll;
+                        } else {
+                            attempted_record = None;
+                        }
+                    }
+                    VerifyOutcome::Verified(_) | VerifyOutcome::Unauthorized => {
+                        reject_stored_account(
+                            db,
+                            record.encrypted(),
+                            generation,
+                            &on_rejected,
+                            &on_cleanup_complete,
+                        ).await;
+                        attempted_record = None;
+                    }
+                    VerifyOutcome::Offline => {
+                        retry_after = Instant::now() + retry_delay;
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+                    }
+                }
+            }
+        } else {
+            attempted_record = None;
+            retry_delay = poll;
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
+async fn reject_stored_account<F, C>(
+    db: &DatabaseStore,
+    expected: &[u8],
+    generation: u64,
+    on_rejected: &F,
+    on_cleanup_complete: &C,
+) where
+    F: Fn(&DatabaseStore, u64, &[u8], bool) -> Option<u64>,
+    C: Fn(&DatabaseStore, u64),
+{
+    match db.clear_auth_token_if_current(expected) {
+        Ok(true) => {
+            on_rejected(db, generation, expected, false);
+        }
+        Ok(false) => {} // Sign-out or replacement already changed this record.
+        Err(error) => {
+            let assigned = on_rejected(db, generation, expected, true);
+            log::warn!("[auth] Could not persist account session cleanup: {error}");
+            retry_auth_revocation(db, expected).await;
+            if let Some(assigned) = assigned {
+                if matches!(db.load_raw_auth_token(), Ok(None)) {
+                    on_cleanup_complete(db, assigned);
+                }
+            }
+        }
+    }
+}
+
+async fn retry_auth_revocation(db: &DatabaseStore, expected: &[u8]) {
+    let mut delay = std::time::Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(delay).await;
+        // A new CLI or GUI sign-in owns the row now. The old rejection must
+        // never clear it, even if this process still cannot start a write.
+        match db.load_raw_auth_token() {
+            Ok(None) => return,
+            Ok(Some(current)) if current != expected => return,
+            _ => {}
+        }
+        match db.clear_auth_token_if_current(expected) {
+            Ok(_) => return,
+            Err(error) => {
+                log::warn!("[auth] Retrying account session cleanup: {error}");
+                // An in-memory fallback has no durable database to recover.
+                if db.require_persistent_auth_storage().is_err() {
+                    return;
+                }
+            }
+        }
+        delay = (delay * 2).min(std::time::Duration::from_secs(60));
+    }
+}
+
 fn emit_signed_out<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    emit_signed_out_with_storage_error(app, None);
+}
+
+fn emit_auth_storage_error_cleared<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let _ = app.emit("auth-storage-error-cleared", AUTH_CLEANUP_PENDING);
+}
+
+fn emit_signed_out_with_storage_error<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    storage_error: Option<String>,
+) {
     let _ = app.emit(
         "auth-state-changed",
         &AuthStatePayload {
             authenticated: false,
             user: None,
+            storage_error,
+            pending_verification: None,
         },
     );
     let _ = app.emit(
@@ -100,6 +260,125 @@ fn emit_signed_out<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             auth_method: None,
         },
     );
+}
+
+const AUTH_CLEANUP_PENDING: &str =
+    "Account access is disabled, but local sign-out cleanup could not be saved. Codemux will retry.";
+
+fn notify_rejected_local_session<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &DatabaseStore,
+    generation: u64,
+    expected: &[u8],
+    cleanup_pending: bool,
+) -> Option<u64> {
+    let auth_state = app.state::<AuthState>();
+    match finish_rejected_local_session(
+        app, db, &auth_state, generation, expected, cleanup_pending,
+    ) {
+        Ok(assigned) => assigned,
+        Err(error) => {
+            log::warn!("[auth] Could not finish rejected local sign-out: {error}");
+            None
+        }
+    }
+}
+
+fn clear_rejected_local_session_warning<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &DatabaseStore,
+    assigned: u64,
+) {
+    let auth_state = app.state::<AuthState>();
+    auth_state.commit_if_session_current(assigned, || {
+        if matches!(db.load_raw_auth_token(), Ok(None)) {
+            emit_auth_storage_error_cleared(app);
+        }
+    });
+}
+
+/// A definitive rejection ends this local session even if SQLite could not
+/// commit its revocation. Inspect the raw row because the rejection set hides
+/// the old record; a different row belongs to a newer CLI sign-in.
+fn finish_rejected_local_session<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &DatabaseStore,
+    auth_state: &AuthState,
+    generation: u64,
+    expected: &[u8],
+    cleanup_pending: bool,
+) -> Result<Option<u64>, String> {
+    auth_state
+        .replace_session_if_current(generation, || {
+            // A read error cannot prove that another account replaced this
+            // one. Fail closed for the rejected local session and keep the
+            // cleanup warning until storage can be inspected again.
+            let (persisted, inspection_failed) = match db.load_raw_auth_token() {
+                Ok(persisted) => (persisted, false),
+                Err(error) => {
+                    log::warn!("[auth] Could not inspect rejected auth record: {error}");
+                    (Some(expected.to_vec()), true)
+                }
+            };
+            if persisted.as_deref().is_some_and(|current| current != expected) {
+                return Ok(None);
+            }
+            auth_state.clear_local_session();
+            emit_signed_out_with_storage_error(
+                app,
+                ((cleanup_pending || inspection_failed) && persisted.is_some())
+                    .then(|| AUTH_CLEANUP_PENDING.to_string()),
+            );
+            Ok(Some(()))
+        })
+        .map(|replaced| replaced.map(|(assigned, ())| assigned))
+}
+
+/// End a definitively rejected local session now and retry its exact-record
+/// SQLite revocation in the background. The assigned generation owns only the
+/// pending-cleanup warning, so a retry cannot sign out a replacement account.
+pub(crate) fn start_rejected_auth_cleanup_retry<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    db: &DatabaseStore,
+    auth_state: &AuthState,
+    generation: u64,
+    expected: Vec<u8>,
+) -> Result<Option<u64>, String> {
+    let local_transition = finish_rejected_local_session(
+        app, db, auth_state, generation, &expected, true,
+    );
+    let retry_transition = local_transition.clone();
+    let retry_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let db = retry_app.state::<DatabaseStore>();
+        retry_auth_revocation(&db, &expected).await;
+        let auth_state = retry_app.state::<AuthState>();
+        match db.load_raw_auth_token() {
+            Ok(None) => {
+                if let Ok(Some(assigned)) = retry_transition {
+                    clear_rejected_local_session_warning(&retry_app, &db, assigned);
+                } else if let Err(error) = finish_rejected_local_session(
+                    &retry_app, &db, &auth_state, generation, &expected, false,
+                ) {
+                    log::warn!("[auth] Could not finish rejected local sign-out: {error}");
+                }
+            }
+            Ok(Some(current)) if current == expected => {
+                // The retry stopped without durable cleanup. Keep the warning
+                // until the row is actually gone.
+                if !matches!(retry_transition, Ok(Some(_))) {
+                    if let Err(error) = finish_rejected_local_session(
+                        &retry_app, &db, &auth_state, generation, &expected, true,
+                    ) {
+                        log::warn!("[auth] Could not finish rejected local sign-out: {error}");
+                    }
+                }
+            }
+            Ok(Some(_)) => {} // A newer CLI sign-in owns the row.
+            Err(error) => log::warn!("[auth] Could not inspect auth cleanup: {error}"),
+        }
+    });
+    local_transition
 }
 
 fn signed_out_refresh() -> SessionRefresh {
@@ -137,40 +416,31 @@ fn unreachable_verify_refresh(
     }
 }
 
-/// Re-read whichever local account is current after a stale remote operation.
-/// The session-generation guard is held while the token/user/cache owner are
-/// paired, so an old refresh can never return user A with user B's settings.
+/// Re-read the current persisted account after a stale remote operation.
 fn current_local_refresh(db: &DatabaseStore, auth_state: &AuthState) -> SessionRefresh {
-    let (_, refresh) = auth_state.session_snapshot(|| {
-        let Some((_token, expires_at)) = load_token(db) else {
-            crate::settings_sync::set_cache_owner(None);
-            auth_state.set_auth_method(None);
-            return signed_out_refresh();
-        };
-        if is_token_expired(&expires_at) {
-            crate::settings_sync::set_cache_owner(None);
-            auth_state.set_auth_method(None);
-            return signed_out_refresh();
-        }
-        let user = load_cached_user(db);
-        crate::settings_sync::set_cache_owner(user.as_ref().map(|user| user.id.as_str()));
-        let auth_method = load_stored_auth_method(db);
-        auth_state.set_auth_method(auth_method.as_deref());
-        // A valid token with no cached user has not established identity
-        // yet; report it pending so post-paint verification keeps retrying.
-        SessionRefresh {
-            authenticated: user.is_some(),
-            settings: crate::settings_sync::load_cache().unwrap_or_default(),
-            status: if user.is_some() {
-                "local"
-            } else {
-                "pending-verification"
-            },
-            user,
-            auth_method,
-        }
-    });
-    refresh
+    auth_state
+        .session_snapshot(|| {
+            let record =
+                load_auth_record(db).filter(|record| !is_token_expired(&record.stored.expires_at));
+            let Some(record) = record else {
+                auth_state.set_local_session(None);
+                return signed_out_refresh();
+            };
+            auth_state.set_local_session(Some(&record.stored));
+            let user = record.stored.user;
+            SessionRefresh {
+                authenticated: user.is_some(),
+                settings: auth_state.cached_settings().unwrap_or_default(),
+                status: if user.is_some() {
+                    "local"
+                } else {
+                    "pending-verification"
+                },
+                user,
+                auth_method: record.stored.auth_method,
+            }
+        })
+        .1
 }
 
 /// Local-only first-stage startup. No socket, subprocess, or remote request is
@@ -179,83 +449,53 @@ fn current_local_refresh(db: &DatabaseStore, auth_state: &AuthState) -> SessionR
 pub fn bootstrap_session(
     db: State<'_, DatabaseStore>,
     auth_state: State<'_, AuthState>,
-) -> SessionBootstrap {
+) -> Result<SessionBootstrap, String> {
     let auth_started = Instant::now();
     loop {
-        let (session_generation, stored_token) =
-            auth_state.session_snapshot(|| load_token(&db));
-        let bootstrap = match stored_token {
-            None => auth_state.commit_if_session_current(session_generation, || {
-                crate::settings_sync::set_cache_owner(None);
-                auth_state.set_auth_method(None);
-                let settings_started = Instant::now();
-                let settings = crate::settings_sync::load_cache().unwrap_or_default();
-                crate::diagnostics::record_perf_timing(
-                    "settings.local-cache-load",
-                    settings_started.elapsed(),
-                );
-                SessionBootstrap {
-                    authenticated: false,
-                    user: None,
-                    settings,
-                    auth_method: None,
-                    status: "signed-out",
-                }
-            }),
-            Some((_token, expires_at)) if is_token_expired(&expires_at) => auth_state
-                .replace_session_if_current(session_generation, || {
-                    clear_token(&db);
-                    crate::settings_sync::clear_cache();
-                    crate::settings_sync::set_cache_owner(None);
-                    auth_state.set_auth_method(None);
-                    SessionBootstrap {
-                        authenticated: false,
-                        user: None,
-                        settings: Default::default(),
-                        auth_method: None,
-                        status: "signed-out",
-                    }
-                })
-                .map(|(_, bootstrap)| bootstrap),
-            Some(_) => auth_state.commit_if_session_current(session_generation, || {
-                // Pair identity, owner scope, auth method, and cached settings
-                // while the same generation guard is held. A concurrent
-                // sign-out/sign-in cannot make bootstrap return user A with
-                // account B's settings or reset the global cache owner to A.
-                let user = load_cached_user(&db);
-                crate::settings_sync::set_cache_owner(
-                    user.as_ref().map(|user| user.id.as_str()),
-                );
-                let auth_method = load_stored_auth_method(&db);
-                auth_state.set_auth_method(auth_method.as_deref());
-                let settings_started = Instant::now();
-                let settings = crate::settings_sync::load_cache().unwrap_or_default();
-                crate::diagnostics::record_perf_timing(
-                    "settings.local-cache-load",
-                    settings_started.elapsed(),
-                );
-                SessionBootstrap {
-                    authenticated: user.is_some(),
-                    status: if user.is_some() {
-                        "local"
-                    } else {
-                        "pending-verification"
-                    },
-                    user,
-                    settings,
-                    auth_method,
-                }
-            }),
-        };
-        if let Some(bootstrap) = bootstrap {
-            crate::diagnostics::record_perf_timing(
-                "auth.local-bootstrap",
-                auth_started.elapsed(),
-            );
-            return bootstrap;
+        let (session_generation, record) = auth_state.session_snapshot(|| load_auth_record(&db));
+        if let Some(record) = record
+            .as_ref()
+            .filter(|r| is_token_expired(&r.stored.expires_at))
+        {
+            if !auth_state.clear_session_if_current(&db, session_generation, record, || ())? {
+                continue;
+            }
+            crate::diagnostics::record_perf_timing("auth.local-bootstrap", auth_started.elapsed());
+            return Ok(SessionBootstrap {
+                authenticated: false,
+                user: None,
+                settings: Default::default(),
+                auth_method: None,
+                status: "signed-out",
+            });
         }
-        // The account changed between the token read and the guarded commit.
-        // Re-read the new generation instead of publishing mixed local state.
+        let bootstrap = auth_state.commit_if_session_current(session_generation, || {
+            let stored = record.map(|record| record.stored);
+            auth_state.set_local_session(stored.as_ref());
+            let settings_started = Instant::now();
+            let settings = auth_state.cached_settings().unwrap_or_default();
+            crate::diagnostics::record_perf_timing(
+                "settings.local-cache-load",
+                settings_started.elapsed(),
+            );
+            let status = match &stored {
+                Some(stored) if stored.user.is_some() => "local",
+                Some(_) => "pending-verification",
+                None => "signed-out",
+            };
+            let user = stored.as_ref().and_then(|stored| stored.user.clone());
+            SessionBootstrap {
+                authenticated: user.is_some(),
+                user,
+                settings,
+                auth_method: stored.and_then(|stored| stored.auth_method),
+                status,
+            }
+        });
+        if let Some(bootstrap) = bootstrap {
+            crate::diagnostics::record_perf_timing("auth.local-bootstrap", auth_started.elapsed());
+            return Ok(bootstrap);
+        }
     }
 }
 
@@ -267,71 +507,69 @@ pub async fn refresh_session<R: tauri::Runtime>(
     db: State<'_, DatabaseStore>,
     auth_state: State<'_, AuthState>,
 ) -> Result<SessionRefresh, String> {
-    let (session_generation, (stored_token, auth_method)) =
-        auth_state.session_snapshot(|| (load_token(&db), load_stored_auth_method(&db)));
-    let Some((token, expires_at)) = stored_token else {
-        return Ok(auth_state
-            .commit_if_session_current(session_generation, || {
-                crate::settings_sync::set_cache_owner(None);
-                auth_state.set_auth_method(None);
-                signed_out_refresh()
-            })
-            .unwrap_or_else(|| current_local_refresh(&db, &auth_state)));
+    let (session_generation, record) = auth_state.session_snapshot(|| load_auth_record(&db));
+    let Some(record) = record else {
+        return Ok(current_local_refresh(&db, &auth_state));
     };
-    if is_token_expired(&expires_at) {
-        let cleared = auth_state.replace_session_if_current(session_generation, || {
-            clear_token(&db);
-            crate::settings_sync::clear_cache();
-            crate::settings_sync::set_cache_owner(None);
-            auth_state.set_auth_method(None);
-            emit_signed_out(&app);
-            signed_out_refresh()
-        });
-        return Ok(cleared
-            .map(|(_, refresh)| refresh)
-            .unwrap_or_else(|| current_local_refresh(&db, &auth_state)));
-    }
-    let verify_started = Instant::now();
-    let verify_outcome = verify_token(&token).await;
-    crate::diagnostics::record_perf_timing("auth.remote-verify", verify_started.elapsed());
+    let verify_outcome = if is_token_expired(&record.stored.expires_at) {
+        VerifyOutcome::Unauthorized
+    } else {
+        let verify_started = Instant::now();
+        let outcome = verify_token(&record.stored.token).await;
+        crate::diagnostics::record_perf_timing("auth.remote-verify", verify_started.elapsed());
+        if is_token_expired(&record.stored.expires_at) {
+            VerifyOutcome::Unauthorized
+        } else {
+            outcome
+        }
+    };
 
     match verify_outcome {
         VerifyOutcome::Verified(user) => {
-            let committed = auth_state.commit_if_session_current(session_generation, || {
-                // Remote verification is authoritative. A transient local
-                // DB/keyring write failure must not sign out a session the
-                // server just accepted; log it and proceed verified.
-                if let Err(err) = save_auth(&db, &token, &expires_at, Some(&user)) {
-                    eprintln!("[refresh_session] persist verified session failed: {err}");
-                }
-                crate::settings_sync::set_cache_owner(Some(&user.id));
-            });
-            if committed.is_none() {
+            let saved = auth_state
+                .commit_if_session_current(session_generation, || {
+                    let Some(saved) = record.save_verified_user(&db, &user)? else {
+                        return Ok::<_, String>(None);
+                    };
+                    if !saved.is_current(&db) {
+                        return Ok(None);
+                    }
+                    auth_state.set_local_session(Some(&saved.stored));
+                    Ok(Some(saved))
+                })
+                .transpose()?
+                .flatten();
+            let Some(saved) = saved else {
                 return Ok(current_local_refresh(&db, &auth_state));
-            }
+            };
             let settings_sync_started = Instant::now();
             let settings_result =
-                crate::settings_sync::sync_settings_for_owner(&token, &user.id).await;
+                crate::settings_sync::sync_settings_for_owner(&saved.stored.token, &user.id).await;
             crate::diagnostics::record_perf_timing(
                 "settings.remote-sync",
                 settings_sync_started.elapsed(),
             );
-            let (settings, status, settings_synced) = match settings_result {
-                Ok(settings) => (settings, "verified", true),
-                Err(_) => (
-                    crate::settings_sync::load_cache().unwrap_or_default(),
-                    "degraded",
-                    false,
-                ),
-            };
-            Ok(auth_state
+            let refresh = auth_state
                 .commit_if_session_current(session_generation, || {
-                    if settings_synced {
-                        let _ = app.emit(
-                            "settings-synced",
-                            &crate::settings_sync::SettingsPersistence::synced(settings.clone()),
-                        );
+                    if !saved.is_current(&db) || is_token_expired(&saved.stored.expires_at) {
+                        return None;
                     }
+                    let (settings, status) = match settings_result {
+                        Ok(settings) => {
+                            let _ = app.emit(
+                                "settings-synced",
+                                &crate::settings_sync::SettingsPersistence::synced(
+                                    settings.clone(),
+                                ),
+                            );
+                            (settings, "verified")
+                        }
+                        Err(_) => (
+                            auth_state.cached_settings().unwrap_or_default(),
+                            "degraded",
+                        ),
+                    };
+                    let auth_method = saved.stored.auth_method;
                     let _ = app.emit(
                         "sync-state-changed",
                         &SyncStatus {
@@ -339,48 +577,69 @@ pub async fn refresh_session<R: tauri::Runtime>(
                             auth_method: auth_method.clone(),
                         },
                     );
-                    SessionRefresh {
+                    Some(SessionRefresh {
                         authenticated: true,
                         user: Some(user),
                         settings,
                         auth_method,
                         status,
-                    }
+                    })
                 })
-                .unwrap_or_else(|| current_local_refresh(&db, &auth_state)))
+                .flatten();
+            Ok(refresh.unwrap_or_else(|| current_local_refresh(&db, &auth_state)))
         }
-        VerifyOutcome::Unauthorized => Ok(auth_state
-            .replace_session_if_current(session_generation, || {
-                clear_token(&db);
-                crate::settings_sync::clear_cache();
-                crate::settings_sync::set_cache_owner(None);
-                auth_state.set_auth_method(None);
+        VerifyOutcome::Unauthorized => {
+            let cleared = auth_state.clear_session_if_current(&db, session_generation, &record, || {
                 emit_signed_out(&app);
-                signed_out_refresh()
-            })
-            .map(|(_, refresh)| refresh)
-            .unwrap_or_else(|| current_local_refresh(&db, &auth_state))),
-        VerifyOutcome::Offline => Ok(auth_state
-            .commit_if_session_current(session_generation, || {
-                let user = load_cached_user(&db);
-                crate::settings_sync::set_cache_owner(user.as_ref().map(|user| user.id.as_str()));
-                unreachable_verify_refresh(
-                    user,
-                    crate::settings_sync::load_cache().unwrap_or_default(),
-                    auth_method,
-                )
-            })
-            .unwrap_or_else(|| current_local_refresh(&db, &auth_state))),
+            });
+            match cleared {
+                Ok(true) => Ok(signed_out_refresh()),
+                Ok(false) => Ok(current_local_refresh(&db, &auth_state)),
+                Err(error) => {
+                    match start_rejected_auth_cleanup_retry(
+                        &app,
+                        &db,
+                        &auth_state,
+                        session_generation,
+                        record.encrypted().to_vec(),
+                    ) {
+                        Ok(Some(_)) => Ok(signed_out_refresh()),
+                        Ok(None) => Ok(current_local_refresh(&db, &auth_state)),
+                        Err(inspect_error) => Err(format!("{error}; {inspect_error}")),
+                    }
+                }
+            }
+        }
+        VerifyOutcome::Offline => {
+            let refresh = auth_state
+                .commit_if_session_current(session_generation, || {
+                    if !record.is_current(&db) || is_token_expired(&record.stored.expires_at) {
+                        return None;
+                    }
+                    auth_state.set_local_session(Some(&record.stored));
+                    Some(unreachable_verify_refresh(
+                        record.stored.user,
+                        auth_state.cached_settings().unwrap_or_default(),
+                        record.stored.auth_method,
+                    ))
+                })
+                .flatten();
+            Ok(refresh.unwrap_or_else(|| current_local_refresh(&db, &auth_state)))
+        }
     }
 }
 
 #[tauri::command]
 pub async fn start_oauth_flow<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    db: State<'_, DatabaseStore>,
     auth_state: State<'_, AuthState>,
 ) -> Result<(), String> {
     let base = api_base_url()?;
-    let csrf_state = auth_state.generate_csrf_state();
+    let (csrf_state, cleaned_rejection) = auth_state.generate_csrf_state(&db)?;
+    if cleaned_rejection {
+        emit_auth_storage_error_cleared(&app);
+    }
 
     // The callback server reads the managed AuthState through the AppHandle.
     // Keeping CSRF and session-generation state in that one instance makes an
@@ -411,6 +670,15 @@ pub async fn signin_email<R: tauri::Runtime>(
         return Err("Email and password are required".into());
     }
 
+    let (generation, launch) = auth_state.session_snapshot(|| {
+        let cleaned_rejection = db.settle_rejected_auth_before_sign_in()?;
+        Ok::<_, String>((db.auth_session_revision()?, cleaned_rejection))
+    });
+    let (revision, cleaned_rejection) = launch?;
+    if cleaned_rejection {
+        emit_auth_storage_error_cleared(&app);
+    }
+
     // Bitwarden-style zero-knowledge derivation: stretch
     // (password, email) locally into a high-entropy AuthSecret that
     // goes to Better Auth in place of the raw password. Must produce
@@ -434,40 +702,42 @@ pub async fn signin_email<R: tauri::Runtime>(
         image: api_resp.user.image.clone(),
     };
 
-    auth_state.replace_session(|| -> Result<(), String> {
-        save_auth(&db, &api_resp.token, &api_resp.expires_at, Some(&user))?;
-        crate::settings_sync::set_cache_owner(Some(&user.id));
-        // Persist auth_method so a cold-start `check_auth` can restore it
-        // and keep the value going through `sync-state-changed` in sync
-        // with the persisted record.
-        auth_state.set_auth_method(Some("email"));
-        if let Err(err) = save_stored_auth_method(&db, Some("email")) {
-            eprintln!("[signin_email] persist auth_method=email failed: {err}");
-        }
-        Ok(())
+    let result = auth_state.replace_session_if_current(generation, || {
+        let Some(record) = save_auth_at_revision(
+            &db,
+            revision,
+            &api_resp.token,
+            &api_resp.expires_at,
+            Some(&user),
+            "email",
+        )?
+        else {
+            return Ok(None);
+        };
+        auth_state.set_local_session(Some(&record.stored));
+        let payload = AuthStatePayload {
+            authenticated: true,
+            user: Some(user.clone()),
+            storage_error: None,
+            pending_verification: None,
+        };
+        let _ = app.emit("auth-state-changed", &payload);
+        let _ = app.emit(
+            "sync-state-changed",
+            &SyncStatus {
+                sync_available: true,
+                auth_method: record.stored.auth_method,
+            },
+        );
+        Ok(Some(AuthResponse {
+            token: api_resp.token,
+            expires_at: api_resp.expires_at,
+            user,
+        }))
     })?;
-
-    let auth_response = AuthResponse {
-        token: api_resp.token.clone(),
-        expires_at: api_resp.expires_at.clone(),
-        user: user.clone(),
-    };
-
-    let payload = AuthStatePayload {
-        authenticated: true,
-        user: Some(auth_response.user.clone()),
-    };
-    let _ = app.emit("auth-state-changed", &payload);
-    // Signed in → skills sync is available (server-side, no key).
-    let _ = app.emit(
-        "sync-state-changed",
-        &SyncStatus {
-            sync_available: true,
-            auth_method: auth_state.auth_method(),
-        },
-    );
-
-    Ok(auth_response)
+    result
+        .map(|(_, response)| response)
+        .ok_or_else(|| SIGN_IN_SESSION_CHANGED.into())
 }
 
 #[tauri::command]
@@ -566,36 +836,18 @@ pub fn sign_out<R: tauri::Runtime>(
     db: State<'_, DatabaseStore>,
     auth_state: State<'_, AuthState>,
 ) -> Result<(), String> {
-    auth_state.replace_session(|| {
-        clear_token(&db);
-        crate::settings_sync::clear_cache();
-        crate::settings_sync::set_cache_owner(None);
-
-        // Clear the session's provider tag alongside auth.
-        auth_state.set_auth_method(None);
-    });
-
-    // Reset frontend settings store to defaults before auth-state-changed
-    let _ = app.emit(
-        "settings-synced",
-        &crate::settings_sync::SettingsPersistence::synced(
-            crate::settings_sync::UserSettings::default(),
-        ),
-    );
-
-    let payload = AuthStatePayload {
-        authenticated: false,
-        user: None,
-    };
-    let _ = app.emit("auth-state-changed", &payload);
-    let _ = app.emit(
-        "sync-state-changed",
-        &SyncStatus {
-            sync_available: false,
-            auth_method: None,
-        },
-    );
-    Ok(())
+    auth_state.try_replace_session(|| {
+        crate::auth::clear_token_for_sign_out(&db)?;
+        auth_state.clear_local_session();
+        let _ = app.emit(
+            "settings-synced",
+            &crate::settings_sync::SettingsPersistence::synced(
+                crate::settings_sync::UserSettings::default(),
+            ),
+        );
+        emit_signed_out(&app);
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -604,26 +856,17 @@ pub fn get_auth_token(
     auth_state: State<'_, AuthState>,
 ) -> Result<Option<String>, String> {
     loop {
-        let (session_generation, stored_token) = auth_state.session_snapshot(|| load_token(&db));
-        match stored_token {
-            Some((_token, expires_at)) if is_token_expired(&expires_at) => {
-                if auth_state
-                    .replace_session_if_current(session_generation, || {
-                        clear_token(&db);
-                        crate::settings_sync::clear_cache();
-                        crate::settings_sync::set_cache_owner(None);
-                        auth_state.set_auth_method(None);
-                    })
-                    .is_some()
-                {
-                    return Ok(None);
-                }
-                // A signin replaced the expired record after our snapshot.
-                // Re-read instead of clearing or returning the old account.
-            }
-            Some((token, _)) => return Ok(Some(token)),
-            None => return Ok(None),
+        let (session_generation, record) = auth_state.session_snapshot(|| load_auth_record(&db));
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        if !is_token_expired(&record.stored.expires_at) {
+            return Ok(Some(record.stored.token));
         }
+        if auth_state.clear_session_if_current(&db, session_generation, &record, || ())? {
+            return Ok(None);
+        }
+        // A separate sign-in or sign-out replaced the expired record.
     }
 }
 
@@ -640,12 +883,16 @@ pub fn get_sync_status(
     db: State<'_, DatabaseStore>,
     auth_state: State<'_, AuthState>,
 ) -> SyncStatus {
-    let signed_in =
-        matches!(load_token(&db), Some((_t, ref expires)) if !is_token_expired(expires));
-    SyncStatus {
-        sync_available: signed_in,
-        auth_method: auth_state.auth_method(),
-    }
+    auth_state
+        .session_snapshot(|| {
+            let record =
+                load_auth_record(&db).filter(|record| !is_token_expired(&record.stored.expires_at));
+            SyncStatus {
+                sync_available: record.is_some(),
+                auth_method: record.and_then(|record| record.stored.auth_method),
+            }
+        })
+        .1
 }
 
 // ── Internal types for API deserialization ────────────────────────
@@ -672,6 +919,26 @@ struct VerifyResp {
 mod tests {
     use super::*;
 
+    struct ApiUrlGuard(Option<std::ffi::OsString>);
+
+    impl ApiUrlGuard {
+        fn set(url: &str) -> Self {
+            let previous = std::env::var_os("CODEMUX_API_URL");
+            std::env::set_var("CODEMUX_API_URL", url);
+            Self(previous)
+        }
+    }
+
+    impl Drop for ApiUrlGuard {
+        fn drop(&mut self) {
+            if let Some(previous) = &self.0 {
+                std::env::set_var("CODEMUX_API_URL", previous);
+            } else {
+                std::env::remove_var("CODEMUX_API_URL");
+            }
+        }
+    }
+
     fn cached_user() -> AuthUser {
         AuthUser {
             id: "u1".into(),
@@ -679,6 +946,420 @@ mod tests {
             name: None,
             image: None,
         }
+    }
+
+    async fn wait_for_account_browser(db: &DatabaseStore, browser_token: &str) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if crate::web_remote::auth::authenticate(db, browser_token).is_some() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("host should verify the account browser");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn fresh_host_verification_restores_account_browser_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let browser_token = "browser-token";
+        let db = DatabaseStore::test_file(&path);
+        crate::auth::save_auth(
+            &db, "host-token", "2099-01-01T00:00:00Z", Some(&cached_user()),
+        ).unwrap();
+        db.web_remote_insert_account_session(
+            "account-browser", None, None,
+            &crate::web_remote::auth::sha256_hex(browser_token), true, "u1",
+        ).unwrap();
+        drop(db);
+
+        let reopened = std::sync::Arc::new(DatabaseStore::test_file(&path));
+        assert!(crate::web_remote::auth::authenticate(&reopened, browser_token).is_none());
+        let mut server = mockito::Server::new_async().await;
+        let mock = server.mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer host-token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(serde_json::json!({
+                "user": { "id": "u1", "email": "u1@example.com", "name": null, "image": null }
+            }).to_string())
+            .create_async().await;
+        let _api = ApiUrlGuard::set(&server.url());
+        let verifier_db = reopened.clone();
+        let verifier = tokio::spawn(async move {
+            let auth_state = AuthState::default();
+            verify_stored_account_for_remote_with_poll(
+                &verifier_db, &auth_state, Duration::from_millis(20), Duration::from_secs(30),
+                |_, _, _, _| None, |_, _| {},
+            ).await;
+        });
+        wait_for_account_browser(&reopened, browser_token).await;
+        verifier.abort();
+        let _ = verifier.await;
+        mock.assert_async().await;
+        assert!(crate::web_remote::auth::authenticate(&reopened, browser_token).is_some());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn running_host_verifies_cli_login_without_reopening_its_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let host = std::sync::Arc::new(DatabaseStore::test_file(&path));
+        let cli = DatabaseStore::test_file(&path);
+        let browser_token = "new-cli-browser";
+        assert!(load_auth_record(&host).is_none());
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server.mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer cli-host-token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(serde_json::json!({
+                "user": { "id": "u1", "email": "u1@example.com", "name": null, "image": null }
+            }).to_string())
+            .create_async().await;
+        let _api = ApiUrlGuard::set(&server.url());
+        let verifier_db = host.clone();
+        let verifier = tokio::spawn(async move {
+            let auth_state = AuthState::default();
+            verify_stored_account_for_remote_with_poll(
+                &verifier_db, &auth_state, Duration::from_millis(20), Duration::from_secs(30),
+                |_, _, _, _| None, |_, _| {},
+            ).await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        crate::auth::save_auth(
+            &cli, "cli-host-token", "2099-01-01T00:00:00Z", Some(&cached_user()),
+        ).unwrap();
+        cli.web_remote_insert_account_session(
+            "cli-account-browser", None, None,
+            &crate::web_remote::auth::sha256_hex(browser_token), true, "u1",
+        ).unwrap();
+        assert!(crate::web_remote::auth::authenticate(&host, browser_token).is_none());
+
+        wait_for_account_browser(&host, browser_token).await;
+        verifier.abort();
+        let _ = verifier.await;
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn running_host_renews_proof_after_peer_rejects_without_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let host = std::sync::Arc::new(DatabaseStore::test_file(&path));
+        let peer = DatabaseStore::test_file(&path);
+        crate::auth::save_auth(
+            &host, "host-token", "2099-01-01T00:00:00Z", Some(&cached_user()),
+        ).unwrap();
+        let record = host.load_auth_token().unwrap();
+        let browser_token = "peer-rejection-browser";
+        host.web_remote_insert_account_session(
+            "account-browser", None, None,
+            &crate::web_remote::auth::sha256_hex(browser_token), true, "u1",
+        ).unwrap();
+
+        let mut valid_server = mockito::Server::new_async().await;
+        let _valid = valid_server.mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer host-token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(serde_json::json!({
+                "user": { "id": "u1", "email": "u1@example.com", "name": null, "image": null }
+            }).to_string())
+            .create_async().await;
+        let _api = ApiUrlGuard::set(&valid_server.url());
+        let verifier_db = host.clone();
+        let verifier = tokio::spawn(async move {
+            let auth_state = AuthState::default();
+            verify_stored_account_for_remote_with_poll(
+                &verifier_db, &auth_state, Duration::from_millis(20), Duration::from_millis(100),
+                |_, _, _, _| None, |_, _| {},
+            ).await;
+        });
+        wait_for_account_browser(&host, browser_token).await;
+
+        peer.test_set_query_only(true);
+        assert!(peer.clear_auth_token_if_current(&record).is_err());
+        assert!(crate::web_remote::auth::authenticate(&host, browser_token).is_some());
+
+        let mut rejecting_server = mockito::Server::new_async().await;
+        let rejected = rejecting_server.mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer host-token")
+            .with_status(401)
+            .create_async().await;
+        std::env::set_var("CODEMUX_API_URL", rejecting_server.url());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if host.load_raw_auth_token().unwrap().is_none()
+                    && crate::web_remote::auth::authenticate(&host, browser_token).is_none()
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("running host should reject the token on renewal");
+        verifier.abort();
+        let _ = verifier.await;
+        rejected.assert_async().await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn rejected_session_signs_out_locally_while_sqlite_cleanup_retries() {
+        use tauri::Listener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let settings_dir = dir.path().join("settings");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        let cache = settings_dir.join("settings-cache.json");
+        let dirty = settings_dir.join("settings-dirty");
+        let unrelated = dir.path().join("unrelated.json");
+        std::fs::write(&cache, "cached settings").unwrap();
+        std::fs::write(&dirty, "dirty").unwrap();
+        std::fs::write(&unrelated, "keep").unwrap();
+        let app = tauri::test::mock_app();
+        assert!(app.manage(DatabaseStore::test_file(&path)));
+        assert!(app.manage(AuthState::with_test_settings_cache_dir(settings_dir)));
+        let db = app.state::<DatabaseStore>();
+        let auth_state = app.state::<AuthState>();
+        let record = crate::auth::save_auth_with_method(
+            &db, "rejected-token", "2099-01-01T00:00:00Z", Some(&cached_user()), Some("email"),
+        ).unwrap();
+        auth_state.set_auth_method(Some("email"));
+
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::<AuthStatePayload>::new()));
+        let captured = received.clone();
+        app.listen("auth-state-changed", move |event| {
+            captured.lock().unwrap().push(serde_json::from_str(event.payload()).unwrap());
+        });
+        let warnings_cleared = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cleared = warnings_cleared.clone();
+        app.listen("auth-storage-error-cleared", move |_| {
+            cleared.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut server = mockito::Server::new_async().await;
+        let mock = server.mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer rejected-token")
+            .with_status(401)
+            .create_async().await;
+        let _api = ApiUrlGuard::set(&server.url());
+        db.test_set_query_only(true);
+
+        let result = refresh_session(
+            app.handle().clone(), app.state::<DatabaseStore>(), app.state::<AuthState>(),
+        ).await.unwrap();
+        mock.assert_async().await;
+        assert_eq!(result.status, "signed-out");
+        assert!(!result.authenticated);
+        assert_eq!(auth_state.auth_method(), None);
+        assert!(!cache.exists());
+        assert!(!dirty.exists());
+        assert!(unrelated.exists());
+        assert!(db.load_auth_token().is_none());
+        assert_eq!(db.load_raw_auth_token().unwrap().as_deref(), Some(record.encrypted()));
+        assert_eq!(received.lock().unwrap().last().unwrap().storage_error.as_deref(), Some(AUTH_CLEANUP_PENDING));
+
+        db.test_set_query_only(false);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if db.load_raw_auth_token().unwrap().is_none()
+                    && warnings_cleared.load(std::sync::atomic::Ordering::SeqCst) > 0
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("background revocation should persist after write recovery");
+        assert_eq!(received.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn background_rejection_signs_out_an_offline_session_and_clears_its_warning() {
+        use tauri::Listener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let settings_dir = dir.path().join("settings");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        let cache = settings_dir.join("settings-cache.json");
+        let dirty = settings_dir.join("settings-dirty");
+        std::fs::write(&cache, "cached settings").unwrap();
+        std::fs::write(&dirty, "dirty").unwrap();
+        let app = tauri::test::mock_app();
+        assert!(app.manage(DatabaseStore::test_file(&path)));
+        assert!(app.manage(AuthState::with_test_settings_cache_dir(settings_dir)));
+        let db = app.state::<DatabaseStore>();
+        let auth_state = app.state::<AuthState>();
+        let record = crate::auth::save_auth_with_method(
+            &db, "rejected-token", "2099-01-01T00:00:00Z", Some(&cached_user()), Some("email"),
+        ).unwrap();
+        auth_state.set_auth_method(Some("email"));
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::<AuthStatePayload>::new()));
+        let captured = received.clone();
+        app.listen("auth-state-changed", move |event| {
+            captured.lock().unwrap().push(serde_json::from_str(event.payload()).unwrap());
+        });
+        let warnings_cleared = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cleared = warnings_cleared.clone();
+        app.listen("auth-storage-error-cleared", move |_| {
+            cleared.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        let mut offline_server = mockito::Server::new_async().await;
+        let offline_mock = offline_server.mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer rejected-token")
+            .with_status(503).create_async().await;
+        {
+            let _api = ApiUrlGuard::set(&offline_server.url());
+            let result = refresh_session(
+                app.handle().clone(), app.state::<DatabaseStore>(), app.state::<AuthState>(),
+            ).await.unwrap();
+            assert_eq!(result.status, "offline");
+            assert!(result.authenticated);
+        }
+        offline_mock.assert_async().await;
+        assert_eq!(auth_state.auth_method().as_deref(), Some("email"));
+
+        let mut rejecting_server = mockito::Server::new_async().await;
+        let rejecting_mock = rejecting_server.mock("GET", "/api/auth/desktop/verify")
+            .match_header("authorization", "Bearer rejected-token")
+            .with_status(401).create_async().await;
+        let _api = ApiUrlGuard::set(&rejecting_server.url());
+        db.test_set_query_only(true);
+        let verifier_app = app.handle().clone();
+        let verifier = tokio::spawn(async move {
+            let db = verifier_app.state::<DatabaseStore>();
+            let auth_state = verifier_app.state::<AuthState>();
+            let notifying_app = verifier_app.clone();
+            let cleanup_app = verifier_app.clone();
+            verify_stored_account_for_remote_with_poll(
+                &db, &auth_state, Duration::from_millis(20), Duration::from_secs(30),
+                move |db, generation, expected, pending| {
+                    notify_rejected_local_session(&notifying_app, db, generation, expected, pending)
+                },
+                move |db, assigned| clear_rejected_local_session_warning(&cleanup_app, db, assigned),
+            ).await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if received.lock().unwrap().last().is_some_and(|event| {
+                    event.storage_error.as_deref() == Some(AUTH_CLEANUP_PENDING)
+                }) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("watcher should sign out locally after a 401");
+        let signed_out_generation = auth_state.session_snapshot(|| ()).0;
+        assert_eq!(auth_state.auth_method(), None);
+        assert!(db.load_auth_token().is_none());
+        assert_eq!(db.load_raw_auth_token().unwrap().as_deref(), Some(record.encrypted()));
+        assert!(!cache.exists());
+        assert!(!dirty.exists());
+
+        db.test_set_query_only(false);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if db.load_raw_auth_token().unwrap().is_none()
+                    && warnings_cleared.load(std::sync::atomic::Ordering::SeqCst) > 0
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("watcher should clear the warning after revocation persists");
+        assert_eq!(received.lock().unwrap().len(), 1);
+        assert_eq!(auth_state.session_snapshot(|| ()).0, signed_out_generation);
+        verifier.abort();
+        let _ = verifier.await;
+        rejecting_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn stale_watcher_rejection_after_sign_out_preserves_new_oauth_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let settings_dir = dir.path().join("settings");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        let app = tauri::test::mock_app();
+        assert!(app.manage(DatabaseStore::test_file(&path)));
+        assert!(app.manage(AuthState::with_test_settings_cache_dir(settings_dir.clone())));
+        let db = app.state::<DatabaseStore>();
+        let auth_state = app.state::<AuthState>();
+        let old = crate::auth::save_auth_with_method(
+            &db, "old-token", "2099-01-01T00:00:00Z", Some(&cached_user()), Some("email"),
+        ).unwrap();
+        auth_state.set_auth_method(Some("email"));
+        let (old_generation, ()) = auth_state.session_snapshot(|| ());
+
+        // The verifier captured the old record before the remote 401 arrived.
+        auth_state.try_replace_session(|| {
+            db.clear_auth_token()?;
+            auth_state.clear_local_session();
+            Ok(())
+        }).unwrap();
+        let (csrf, _) = auth_state.generate_csrf_state(&db).unwrap();
+        let (oauth_generation, ()) = auth_state.session_snapshot(|| ());
+        let new_cache = settings_dir.join("settings-cache.json");
+        std::fs::write(&new_cache, "new flow").unwrap();
+
+        reject_stored_account(
+            &db,
+            old.encrypted(),
+            old_generation,
+            &|db, generation, expected, pending| {
+                notify_rejected_local_session(app.handle(), db, generation, expected, pending)
+            },
+            &|db, assigned| clear_rejected_local_session_warning(app.handle(), db, assigned),
+        ).await;
+
+        assert_eq!(auth_state.session_snapshot(|| ()).0, oauth_generation);
+        assert!(new_cache.exists());
+        assert!(auth_state.validate_csrf_state(&csrf));
+        assert!(auth_state.replace_session_if_current(oauth_generation, || Ok(Some(()))).unwrap().is_some());
+        assert!(db.load_raw_auth_token().unwrap().is_none());
+    }
+
+    #[test]
+    #[serial_test::serial(mockserver)]
+    fn rejected_record_does_not_sign_out_a_replacement_cli_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let app = tauri::test::mock_app();
+        assert!(app.manage(DatabaseStore::test_file(&path)));
+        assert!(app.manage(AuthState::with_test_settings_cache_dir(dir.path().join("settings"))));
+        let db = app.state::<DatabaseStore>();
+        let auth_state = app.state::<AuthState>();
+        let old = crate::auth::save_auth_with_method(
+            &db, "old-token", "2099-01-01T00:00:00Z", Some(&cached_user()), Some("email"),
+        ).unwrap();
+        auth_state.set_auth_method(Some("email"));
+        let (generation, ()) = auth_state.session_snapshot(|| ());
+        db.test_set_query_only(true);
+        assert!(db.clear_auth_token_if_current(old.encrypted()).is_err());
+
+        let cli = DatabaseStore::test_file(&path);
+        let replacement = crate::auth::save_auth_with_method(
+            &cli, "new-token", "2099-01-01T00:00:00Z", Some(&cached_user()), Some("email"),
+        ).unwrap();
+        assert_eq!(finish_rejected_local_session(
+            app.handle(), &db, &auth_state, generation, old.encrypted(), true,
+        ).unwrap(), None);
+        assert_eq!(auth_state.auth_method().as_deref(), Some("email"));
+        assert_eq!(db.load_raw_auth_token().unwrap().as_deref(), Some(replacement.encrypted()));
+        db.test_set_query_only(false);
+        assert!(!db.clear_auth_token_if_current(old.encrypted()).unwrap());
+        assert_eq!(db.load_raw_auth_token().unwrap().as_deref(), Some(replacement.encrypted()));
     }
 
     #[test]

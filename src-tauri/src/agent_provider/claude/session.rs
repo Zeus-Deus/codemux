@@ -422,15 +422,16 @@ impl ClaudeSession {
             Some(remote) => {
                 let claude =
                     crate::ssh::sidecar::device_program(remote, &spawn.claude_binary).await?;
-                JsonRpcChild::spawn(crate::ssh::sidecar::claude_spawn_config(
-                    remote,
-                    &claude,
-                    &env,
-                    &input.cwd,
-                    DEFAULT_RPC_TIMEOUT,
-                )?)
-                .await
-                .map_err(crate::ssh::sidecar::ssh_spawn_error)?
+                crate::ssh::sidecar::spawn_on_device_checked(
+                    crate::ssh::sidecar::claude_spawn_config(
+                        remote,
+                        &claude,
+                        &env,
+                        &input.cwd,
+                        DEFAULT_RPC_TIMEOUT,
+                    )?,
+                )
+                .await?
             }
             #[cfg(not(unix))]
             Some(_) => {

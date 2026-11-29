@@ -473,14 +473,15 @@ pub async fn hosts_bootstrap_install<R: tauri::Runtime>(
                     _ => String::new(),
                 };
 
-                // Always provision the headless `serve` daemon. Unlike
-                // the scheduler this needs no auth token or server id —
-                // it's a per-host local control plane. After this
+                // Enable and start the headless `serve` daemon without
+                // restarting an already-running service or its terminals.
+                // Unlike the scheduler this needs no auth token or server
+                // id — it's a per-host local control plane. After this
                 // returns successfully, an MCP-capable agent on the host
                 // that the user points at `codemux-remote mcp` can use it.
                 // Same best-effort contract: a failure logs and is
                 // surfaced in the result message, doesn't fail bootstrap.
-                let serve_note = match crate::ssh::bootstrap::provision_serve(
+                let serve_note = match crate::ssh::bootstrap::ensure_serve_running(
                     &host.ssh_target,
                     "~/.local/bin/codemux-remote",
                     std::time::Duration::from_secs(30),
@@ -545,6 +546,12 @@ pub struct HostBootstrapResult {
     pub message: String,
 }
 
+#[cfg(unix)]
+pub(crate) struct RemoteReinstallOutcome {
+    version: String,
+    serve_enabled: bool,
+}
+
 /// After a successful install the device is ready: show it online now,
 /// then read its facts and workspaces in the background.
 #[cfg(unix)]
@@ -558,15 +565,14 @@ fn mark_host_ready<R: tauri::Runtime>(app: &tauri::AppHandle<R>, host_id: i64) {
 }
 
 /// Force-reinstall `codemux-remote` on a host regardless of the version
-/// already installed there, and restart its pty-daemon so the fresh
-/// binary takes effect immediately.
+/// already installed there. Running terminal daemons keep serving their
+/// sessions and use the new binary when they next start.
 ///
 /// This is the dev-workflow escape hatch behind the "Reinstall agent on
 /// host" button in Settings → Hosts. Rebuilding `codemux-remote` from a
 /// branch keeps the version string the same, so checking the installed
 /// version cannot tell it apart from the previous build. This command always
-/// re-uploads the freshly built bits (and kills the running pty-daemon),
-/// so the next push uses them. No manual `scp` + `pkill` needed.
+/// re-uploads the freshly built bits while preserving live terminal sessions.
 ///
 /// Unix-only — the SSH bootstrap path is `#[cfg(unix)]`. On Windows we
 /// return a clear "not implemented" message.
@@ -585,13 +591,19 @@ pub async fn hosts_reinstall_remote<R: tauri::Runtime>(
     #[cfg(unix)]
     {
         Ok(match force_reinstall_remote_binary(&app, &host).await {
-            Ok(version) => {
+            Ok(outcome) => {
                 mark_host_ready(&app, host.id);
+                let serve_note = if outcome.serve_enabled {
+                    "Stopped headless services are started; running ones use the new binary after restart."
+                } else {
+                    "The headless service could not be enabled; see logs."
+                };
                 HostBootstrapResult {
                     ok: true,
                     message: format!(
-                        "codemux-remote v{version} reinstalled on {} — daemon restarted; \
-                         the next push uses the fresh binary.",
+                        "codemux-remote v{} reinstalled on {}. Active terminal daemons \
+                         keep running and use the new binary when they restart. {serve_note}",
+                        outcome.version,
                         host.name
                     ),
                 }
@@ -1206,7 +1218,7 @@ async fn sync_workspace_history<R: tauri::Runtime>(
     }
     use crate::ssh::history_process::{output, ssh_command, within_deadline};
     let result = within_deadline(WORKSPACE_HISTORY_BUDGET, async {
-        let mut command = ssh_command(ssh_target);
+        let mut command = ssh_command(ssh_target).await?;
         command.arg("echo $HOME");
         let probe = output(&mut command, None)
             .await
@@ -1311,7 +1323,7 @@ async fn sync_claude_projects(
     // Step 3: ensure the remote dest dir exists. rsync creates the
     // LAST path component but not parents; mkdir -p covers the
     // ~/.claude/projects/<encoded>/ chain in one shot.
-    let mut command = ssh_command(ssh_target);
+    let mut command = ssh_command(ssh_target).await?;
     command.arg(format!(
         "mkdir -p ~/.claude/projects/{}",
         shell_word_quote(&remote_dir_name)
@@ -1399,7 +1411,7 @@ async fn pull_claude_projects(
 
     let remote_dir_name = crate::ssh::claude_project_dir_name(remote_cwd);
     // Check the remote dir exists first — if not, nothing to pull.
-    let mut command = ssh_command(ssh_target);
+    let mut command = ssh_command(ssh_target).await?;
     command.arg(format!(
         "test -d ~/.claude/projects/{} && echo EXISTS || echo MISSING",
         shell_word_quote(&remote_dir_name)
@@ -1602,56 +1614,50 @@ async fn install_remote_helper<R: tauri::Runtime>(
     }
 }
 
-/// Restart the device's daemons after a user-requested reinstall succeeds.
+/// Force a freshly built `codemux-remote` onto a host, *without* the
+/// version-skip check in `ensure_remote_binary_current`.
+///
+/// This is the dev-workflow primitive behind the "Reinstall agent on
+/// host" button. Rebuilding `codemux-remote` from a branch keeps the
+/// version string the same, so only a forced reinstall gets freshly built
+/// bits onto the host during development.
+///
+/// Steps: atomically upload and verify the bundled binary → enable and
+/// start the headless `serve` daemon if stopped. Running services and PTY
+/// daemons keep their sessions and use the new binary when restarted.
 #[cfg(unix)]
 async fn force_reinstall_remote_binary<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     host: &crate::database::HostRecord,
-) -> Result<String, String> {
+) -> Result<RemoteReinstallOutcome, String> {
     use std::time::Duration;
 
     let _device = crate::hosts_upgrade::claim_device(&host.ssh_target).await;
+    // The upload replaces the path atomically. A running daemon keeps its
+    // old executable inode and live PTYs; a new daemon uses the new file.
     let reported_version = install_remote_helper(app, host).await?;
 
-    // Existing workspace daemons still run from the old executable. Only
-    // explicit device setup asks them to exit so the new binary takes over.
-    let _ = crate::ssh::exec::run_remote(
-        &host.ssh_target,
-        "pkill -f 'codemux-remote pty-daemon' 2>/dev/null || true",
-        Duration::from_secs(20),
-    )
-    .await;
-
-    // Re-provision the headless `serve` daemon. This is
-    // idempotent — it rewrites the systemd unit (so a unit-content
-    // change in this Codemux version takes effect immediately), runs
-    // daemon-reload, and **restarts** the unit (not just `enable
-    // --now` — restart kills the old process so the new binary on
-    // disk actually starts running). If we skipped this, an upgraded
-    // codemux-remote on disk would coexist with an old `serve`
-    // process in memory until the next host reboot, which would
-    // confuse anyone debugging "why doesn't my new MCP tool show up
-    // after I updated Codemux."
-    //
-    // Best-effort: a failure here doesn't fail the reinstall. The
-    // binary is current; the user can `systemctl --user restart
-    // codemux-remote` themselves if needed.
-    if let Err(error) = crate::ssh::bootstrap::provision_serve(
+    // `enable --now` starts a stopped service, including a missing unit
+    // repaired by this install, but never restarts an active one. A failure
+    // is best-effort because the binary on disk is already current.
+    let serve_enabled = match crate::ssh::bootstrap::ensure_serve_running(
         &host.ssh_target,
         "~/.local/bin/codemux-remote",
         Duration::from_secs(30),
     )
     .await
     {
-        eprintln!(
-            "[hosts] re-provisioning serve on {} after reinstall failed (continuing): {error}",
-            host.name
-        );
-    } else {
-        eprintln!("[hosts] re-provisioned codemux-remote.service on {}", host.name);
-    }
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!(
+                "[hosts] enabling serve on {} after reinstall failed (continuing): {error}",
+                host.name
+            );
+            false
+        }
+    };
 
-    Ok(reported_version)
+    Ok(RemoteReinstallOutcome { version: reported_version, serve_enabled })
 }
 
 /// Stash the synced OpenCode session id into the adapter captures of the
@@ -1775,6 +1781,8 @@ mod tests {
         std::fs::write(
             &ssh,
             r#"#!/bin/sh
+# The checked SSH route reads the effective config first.
+[ "$1" != -G ] || exit 0
 case " $* " in
     *" StrictHostKeyChecking=yes "*" ControlPath=none "*) ;;
     *) exit 255 ;;
