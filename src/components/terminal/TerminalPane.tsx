@@ -8,6 +8,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
 import { Copy, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { shouldLoadWebglAddon } from "./webgl-renderer-probe";
 import { isAppShortcut } from "@/lib/app-shortcuts";
 import { matchesKeyCombo } from "@/lib/keybind-utils";
@@ -103,11 +104,10 @@ const LINK_HINT = "Ctrl+click to open";
 // A shell restart belongs to the session even when its pane is remounted.
 const pendingRestarts = new Map<string, Promise<boolean | null>>();
 
-const EXIT_CHIP_CLASS =
-  "status-meta inline-flex items-center rounded-sm px-1.5 py-0.5 text-label font-mono";
+const EXIT_CHIP_CLASS = "status-meta text-label font-mono";
 const EXIT_CHIP_TONE = {
-  success: "bg-success/12 text-success",
-  danger: "bg-destructive/12 text-destructive",
+  success: "text-ok",
+  danger: "text-bad",
 } as const;
 
 /** Terminal links open on Ctrl/Cmd+click so a plain click still selects text. */
@@ -303,15 +303,17 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
     el.style.opacity = "1";
     // Keep the base classes (positioning, backdrop) and append
     // the state for any state-specific CSS hooks downstream.
-    el.className = `terminal-overlay ${status.state} absolute inset-0 z-0 flex items-center justify-center p-6 bg-background/95 backdrop-blur-sm`;
+    el.className = `terminal-overlay ${status.state} absolute inset-0 z-0 flex items-center justify-center p-6 bg-background`;
     const view = describeTerminalStatus(status);
     const show = (selector: string, shown: boolean, display = "block") => {
       const node = el.querySelector<HTMLElement>(selector);
       if (node) node.style.display = shown ? display : "none";
     };
     show(".status-indicator .spinner", view.indicator === "spinner");
-    show(".status-indicator .warning", view.indicator === "warning", "flex");
-    show(".status-indicator .exited", view.indicator === "exited");
+    // A non-zero exit reads as a failure; a clean one as a pause.
+    const failedExit = view.indicator === "exited" && view.exitCode?.tone === "danger";
+    show(".status-indicator .warning", view.indicator === "warning" || failedExit, "flex");
+    show(".status-indicator .exited", view.indicator === "exited" && !failedExit);
     const h2 = el.querySelector("h2");
     const p = el.querySelector("p");
     const code = el.querySelector<HTMLElement>(".status-meta");
@@ -1475,7 +1477,7 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
       />
       <div
         ref={statusOverlayRef}
-        className="terminal-overlay starting absolute inset-0 z-0 flex items-center justify-center p-6 bg-background/95 backdrop-blur-sm"
+        className="terminal-overlay starting absolute inset-0 z-0 flex items-center justify-center p-6 bg-background"
         style={{ display: statusRef.current.state === "ready" ? "none" : "flex" }}
       >
         {/* Centered status card. The indicator slots, h2, p, exit
@@ -1487,51 +1489,42 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
             failure message includes a "Try Test Connection /
             Pull back" suggestion (see terminal/mod.rs Failed
             emit path). */}
-        <div className="w-full max-w-[420px] rounded-lg border border-border bg-card shadow-lg overflow-hidden">
-          <div className="flex items-center gap-3 px-5 py-4 border-b border-border/60">
-            {/* Spinner while starting, warning dot when failed, a
-                still neutral dot once the process has exited. Only
-                one slot is displayed at a time. */}
-            <div className="status-indicator relative size-4 shrink-0">
-              <div className="spinner absolute inset-0 rounded-full border-2 border-muted border-t-primary motion-safe:animate-spin" />
-              <div
-                className="warning absolute inset-0 rounded-full bg-destructive/90 hidden items-center justify-center text-caption font-bold text-destructive-foreground"
-                aria-hidden
-              >
-                !
+        <div className="flex w-full max-w-[420px] flex-col gap-2.5">
+          <div className="flex items-center gap-2">
+            {/* Spinner while starting, a cross when it failed or exited
+                non-zero, pause bars after a clean exit. Only one slot is
+                displayed at a time. */}
+            <div className="status-indicator relative flex size-4 shrink-0 items-center justify-center">
+              <div className="spinner absolute inset-0.5 rounded-full border-[1.5px] border-line-strong border-t-foreground motion-safe:animate-spin" />
+              <div className="warning hidden items-center justify-center" aria-hidden>
+                <StatusSymbol status="failed" labelled={false} />
               </div>
-              <div
-                className="exited absolute inset-1 hidden rounded-full bg-muted-foreground/60"
-                aria-hidden
-              />
+              <div className="exited hidden" aria-hidden>
+                <StatusSymbol status="idle" labelled={false} />
+              </div>
             </div>
-            <h2 className="text-body font-semibold text-foreground leading-tight">
+            <h2 className="text-body-lg font-semibold leading-tight text-foreground">
               Terminal starting
             </h2>
+            <span className={EXIT_CHIP_CLASS} style={{ display: "none" }} />
           </div>
-          <div className="px-5 py-4 space-y-3">
-            <p className="text-body text-muted-foreground leading-relaxed">
-              {statusRef.current.message ?? "Waiting for shell status…"}
-            </p>
-            <span
-              className="status-meta inline-flex items-center rounded-sm px-1.5 py-0.5 text-label font-mono"
-              style={{ display: "none" }}
-            />
-            <div className="status-actions items-center gap-2" style={{ display: "none" }}>
-              <Button size="sm" className="status-restart" onClick={handleRestart}>
-                <RotateCcw className="size-3.5" />
-                <span className="status-restart-label">Restart shell</span>
+          <p className="break-words font-mono text-label leading-relaxed text-muted-foreground">
+            {statusRef.current.message ?? "Waiting for shell status…"}
+          </p>
+          <div className="status-actions mt-1 items-center gap-1.5" style={{ display: "none" }}>
+            <Button size="sm" className="status-restart" onClick={handleRestart}>
+              <RotateCcw className="size-3.5" />
+              <span className="status-restart-label">Restart shell</span>
+            </Button>
+            <Button size="sm" variant="ghost" className="status-copy" onClick={handleCopyError}>
+              <Copy className="size-3.5" />
+              Copy error
+            </Button>
+            {paneId && (
+              <Button size="sm" variant="ghost" onClick={handleClosePane}>
+                Close pane
               </Button>
-              <Button size="sm" variant="ghost" className="status-copy" onClick={handleCopyError}>
-                <Copy className="size-3.5" />
-                Copy error
-              </Button>
-              {paneId && (
-                <Button size="sm" variant="ghost" onClick={handleClosePane}>
-                  Close pane
-                </Button>
-              )}
-            </div>
+            )}
           </div>
         </div>
       </div>

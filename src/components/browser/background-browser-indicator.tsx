@@ -78,7 +78,7 @@ export function BackgroundBrowserIndicator({
       type="button"
       onClick={() => openPeek(workspaceId)}
       aria-label="Browser running in background — view"
-      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-label font-semibold text-status-remote transition-colors duration-150 hover:bg-surface-2"
+      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-label font-semibold text-status-remote transition-colors duration-150 hover:bg-sel"
     >
       <Globe className="size-3.5" aria-hidden />
       Browser

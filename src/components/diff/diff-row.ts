@@ -28,23 +28,23 @@ export function diffRowStyle(line: DiffLine): DiffRowStyle {
 
   return {
     bgClass: isOursMarker
-      ? "bg-primary/15 border-l-2 border-primary"
+      ? "bg-needs-you-soft border-l-2 border-needs-you"
       : isTheirsMarker
         ? "bg-accent-violet/15 border-l-2 border-accent-violet"
         : isSeparator
-          ? "bg-surface-1 border-l-2 border-muted-foreground"
+          ? "bg-sel border-l-2 border-muted-foreground"
           : line.type === "add"
-            ? "bg-success/10"
+            ? "bg-ok-soft"
             : line.type === "del"
-              ? "bg-danger/10"
+              ? "bg-bad-soft"
               : "",
     prefixChar: line.type === "add" ? "+" : line.type === "del" ? "-" : " ",
     prefixColor: isConflictMarker
       ? "text-muted-foreground"
       : line.type === "add"
-        ? "text-success"
+        ? "text-ok"
         : line.type === "del"
-          ? "text-danger"
+          ? "text-bad"
           : "text-muted-foreground",
     isOursMarker,
     isTheirsMarker,
@@ -80,7 +80,6 @@ export interface DiffSelection {
   renderUnder?: (line: DiffLine, side: DiffRowSide) => ReactNode;
 }
 
-/** Ember tint, ember left rule, ember line numbers — the selected row. */
-export const SELECTED_ROW_CLASS =
-  "bg-accent-ember/[0.13] border-l-2 border-accent-ember";
-export const SELECTED_NUMBER_CLASS = "text-accent-ember";
+/** The selected row: the soft selection fill, an ink rule and ink numbers. */
+export const SELECTED_ROW_CLASS = "bg-sel border-l-2 border-foreground";
+export const SELECTED_NUMBER_CLASS = "text-foreground";

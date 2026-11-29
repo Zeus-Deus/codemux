@@ -2,10 +2,10 @@ import { cn } from "@/lib/utils";
 import type { PeekStatusKind } from "@/stores/browser-peek-store";
 
 const statuses: Record<PeekStatusKind, { className: string; label: string }> = {
-  live: { className: "bg-status-open", label: "Live" },
-  connecting: { className: "bg-muted-foreground/60 motion-safe:animate-pulse", label: "Connecting" },
-  stale: { className: "bg-warning", label: "Stale" },
-  error: { className: "bg-destructive", label: "Error" },
+  live: { className: "bg-ok", label: "Live" },
+  connecting: { className: "bg-subtle-foreground", label: "Connecting" },
+  stale: { className: "bg-needs-you", label: "Stale" },
+  error: { className: "bg-bad", label: "Error" },
 };
 
 /** A status dot with an accessible label; it never adds a row or visible text. */

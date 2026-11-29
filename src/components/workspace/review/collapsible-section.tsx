@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { tzMeta, tzRowTitle } from "./review-ui";
 
 interface Props {
   label: string;
@@ -23,25 +22,25 @@ export function CollapsibleSection({
   const [open, setOpen] = useState(defaultOpen);
 
   return (
-    <div className="py-1">
+    <div className="flex flex-col gap-1">
       <button
-        className="flex w-full items-center justify-between px-1.5 py-1 hover:bg-accent/30 rounded-sm transition-colors duration-150"
+        type="button"
+        aria-expanded={open}
+        className="-mx-2 flex h-7 items-center justify-between gap-2 rounded-sm px-2 text-left transition-colors duration-100 hover:bg-sel"
         onClick={() => setOpen(!open)}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <span className="flex min-w-0 items-center gap-1.5 text-caption font-medium text-subtle-foreground">
+          <span className="truncate">{label}</span>
+          {count !== undefined && <span className="tabular-nums">{count}</span>}
           <ChevronRight
-            className={`size-3 shrink-0 text-muted-foreground transition-transform duration-150 ${open ? "rotate-90" : ""}`}
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 transition-transform duration-150",
+              open && "rotate-90",
+            )}
           />
-          <span className={cn("font-medium text-foreground truncate", tzRowTitle)}>
-            {label}
-          </span>
-          {count !== undefined && (
-            <span className={cn("tabular-nums text-muted-foreground", tzMeta)}>
-              {count}
-            </span>
-          )}
-        </div>
-        {rightSlot && <div className="shrink-0">{rightSlot}</div>}
+        </span>
+        {rightSlot && <span className="shrink-0">{rightSlot}</span>}
       </button>
       {open && children}
     </div>

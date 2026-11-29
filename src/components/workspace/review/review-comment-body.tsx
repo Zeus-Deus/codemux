@@ -105,7 +105,7 @@ function SuggestionBlock({
   return (
     <div
       data-testid="comment-suggestion"
-      className="my-1.5 overflow-hidden rounded-md bg-surface-1"
+      className="my-1.5 overflow-hidden rounded-md bg-popover"
     >
       <div className="flex items-center gap-2 px-2 py-1">
         <Eyebrow tone="strong" className="flex-1">

@@ -53,12 +53,12 @@ export function WorkflowScriptEditor({ draft, scripts, settings, live, pending, 
         <div className="flex flex-wrap items-center gap-1.5">
           <Button variant="outline" size="xs" data-testid="workflow-save-script" disabled={!draft.title.trim() || !draft.source.trim() || saving} onClick={onSave}><Save />{saving ? "Saving…" : "Save script"}</Button>
           <Button variant="ghost" size="xs" onClick={() => onChange({ source: WORKFLOW_STARTER })}><RotateCw />Reset to starter</Button>
-          {saved && <span role="status" className="text-label text-status-open">Saved</span>}
+          {saved && <span role="status" className="text-label text-ok">Saved</span>}
         </div>
         <details className="text-body-sm"><summary className="cursor-pointer py-1 text-label font-medium text-muted-foreground">Script reference</summary><p className="mt-1 text-label leading-relaxed text-muted-foreground">Use <code>agent(prompt, options)</code> for a task and its result, <code>parallel(items, fn)</code> to fan out, and <code>workflow.addTask(spec)</code> / <code>workflow.wait(id)</code> for dependencies. Read <code>goal</code>, <code>routes</code> and <code>args</code>; pick a model with <code>route_id</code>. Await workflow operations before returning. Scripts have no imports, network, files or timers.</p></details>
       </div>
     </div>
-    <div className="sticky bottom-0 space-y-2 border-t border-border/60 bg-background px-3.5 py-3">
+    <div className="sticky bottom-0 space-y-2 bg-background px-3.5 py-3">
       <p className="break-words text-label leading-relaxed text-muted-foreground" data-testid="workflow-script-routes">
         {live.problem ?? `Runs on ${routeNames.join(", ")}`} · {settings.allowWrites ? "edits isolated for review" : "read-only"} · {size.label.toLowerCase()} ({size.concurrency} at once, {size.minutes} min).{" "}
         <button type="button" className="text-foreground underline-offset-2 hover:underline" onClick={onOpenSettings}>Change in Settings</button>

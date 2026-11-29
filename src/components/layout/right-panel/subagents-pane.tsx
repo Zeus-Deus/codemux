@@ -28,7 +28,7 @@
  * titles, the result lines, the frozen durations, and when it settled — so
  * an idle pane still answers "what just happened?" rather than going blank.
  */
-import { Ban, Check, X } from "lucide-react";
+import { Ban, ChevronLeft } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -41,7 +41,7 @@ import {
 import { openDelegatedChat } from "@/components/chat/delegation-actions";
 import { ProviderLogo } from "@/components/chat/provider-logo";
 import { TickingText } from "@/components/chat/TickingText";
-import { Spinner } from "@/components/ui/spinner";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import {
   childThreadIdOf,
   isDelegatedRow,
@@ -155,7 +155,7 @@ export function SubagentsPane({
   if (waves.length === 0) {
     return (
       <div className="flex h-full items-center justify-center px-6 text-center">
-        <p className="text-label text-subtle-foreground">
+        <p className="text-body-sm text-subtle-foreground">
           No subagents in this thread yet.
         </p>
       </div>
@@ -166,7 +166,7 @@ export function SubagentsPane({
     return (
       <div
         data-testid="subagents-pane"
-        className="h-full min-h-0 overflow-y-auto px-3 py-3.5"
+        className="h-full min-h-0 overflow-y-auto pt-1 pr-2.5 pb-4 pl-2.5"
       >
         <HistoryView
           waves={waves}
@@ -193,13 +193,15 @@ export function SubagentsPane({
   return (
     <div
       data-testid="subagents-pane"
-      className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto px-3 py-3.5"
+      className="flex h-full min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-2.5 pb-4 pl-2.5"
     >
       {model.attention.length > 0 && (
         <section aria-label="Needs attention" className="flex flex-col gap-1.5">
-          <SectionHeader
-            label={`Needs attention · ${model.attention.length}`}
-          />
+          <span className="flex items-center gap-1.5 px-2 text-caption font-semibold text-needs-you">
+            <StatusSymbol status="needs-you" size="sm" labelled={false} />
+            Needs you
+            <span className="font-normal tabular-nums">{model.attention.length}</span>
+          </span>
           {model.attention.map((view) => (
             <AttentionCard
               key={view.id}
@@ -215,20 +217,20 @@ export function SubagentsPane({
 
       {liveRows.length > 0 && liveWave ? (
         <section aria-label="Working" className="flex flex-col gap-1.5">
-          <div className="flex items-baseline gap-2">
+          <div className="flex items-baseline gap-2 px-2">
             {model.running.length > 0 && (
-              <SectionHeader label={`WORKING · ${model.running.length}`} />
+              <SectionHeader label={`Working ${model.running.length}`} />
             )}
             <span
               data-testid="live-wave-title"
               title={subagentWaveTitle(liveWave)}
-              className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground"
+              className="min-w-0 flex-1 truncate text-label text-muted-foreground"
             >
               {subagentWaveTitle(liveWave)}
             </span>
             <TickingText
               active={model.running.length > 0}
-              className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground"
+              className="shrink-0 font-mono text-caption tabular-nums text-subtle-foreground"
               compute={(now) => {
                 const ms = subagentGroupRollup(
                   liveWave.subagents,
@@ -397,33 +399,19 @@ function glyphKind(view: SubagentView): GlyphKind {
 
 function RowGlyph({ view }: { view: SubagentView }) {
   const kind = glyphKind(view);
-  if (kind === "running") {
-    return (
-      <span
-        data-row-glyph="running"
-        className="flex size-5 shrink-0 items-center justify-center"
-      >
-        <Spinner className="size-3.5 text-muted-foreground" role="presentation" aria-hidden />
-      </span>
-    );
-  }
-  const Icon = kind === "failed" ? X : kind === "stopped" ? Ban : Check;
   return (
     <span
       data-row-glyph={kind}
-      className="flex size-5 shrink-0 items-center justify-center"
+      className="flex size-4 shrink-0 items-center justify-center"
     >
-      <Icon
-        className={cn(
-          "size-3",
-          kind === "failed"
-            ? "text-status-attention"
-            : kind === "stopped"
-              ? "text-status-working"
-              : "text-status-open",
-        )}
-        aria-hidden
-      />
+      {kind === "stopped" ? (
+        <Ban className="size-3 text-subtle-foreground" aria-hidden />
+      ) : (
+        <StatusSymbol
+          status={kind === "running" ? "working" : kind === "failed" ? "failed" : "done"}
+          labelled={false}
+        />
+      )}
     </span>
   );
 }
@@ -468,7 +456,7 @@ function SubagentRow({
         disabled={!canOpen}
         onClick={onOpen}
         aria-label={`Open ${title} thread`}
-        className="flex w-full flex-col gap-0.5 rounded-lg bg-surface-1 px-2.5 py-2 text-left hover:bg-surface-2 disabled:cursor-default"
+        className="flex w-full flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left transition-colors duration-100 hover:bg-sel disabled:cursor-default disabled:hover:bg-transparent"
       >
         <span className="flex w-full items-center gap-2">
           <RowGlyph view={view} />
@@ -479,14 +467,14 @@ function SubagentRow({
           <SubagentModelBadge model={modelEffortLabel(view) ?? undefined} />
           <TickingText
             active={running}
-            className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground"
+            className="shrink-0 font-mono text-caption tabular-nums text-subtle-foreground"
             compute={(now) => elapsedLabel(view, now)}
           />
         </span>
         <span
           data-subagent-excerpt
           title={activity}
-          className="w-full truncate pl-7 font-mono text-caption leading-[1.45] text-muted-foreground"
+          className="w-full truncate pl-6 font-mono text-caption leading-[1.45] text-subtle-foreground"
         >
           {activity}
         </span>
@@ -518,7 +506,7 @@ function AttentionCard({
     <div
       data-testid="attention-card"
       data-subagent-id={view.id}
-      className="rounded-lg border border-status-attention/25 bg-status-attention/5 px-2.5 py-[7px]"
+      className="rounded-lg bg-popover px-2 py-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]"
     >
       <div className="flex w-full items-center gap-2">
         <RowGlyph view={view} />
@@ -526,21 +514,26 @@ function AttentionCard({
         <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
           {title}
         </span>
+        {glyphKind(view) === "stopped" ? (
+          <span className="shrink-0 text-label font-medium text-muted-foreground">Stopped</span>
+        ) : (
+          <span className="shrink-0 text-label font-medium text-bad">Failed</span>
+        )}
         <SubagentModelBadge model={modelEffortLabel(view) ?? undefined} />
         <TickingText
           active={false}
-          className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground"
+          className="shrink-0 font-mono text-caption tabular-nums text-subtle-foreground"
           compute={(now) => elapsedLabel(view, now)}
         />
       </div>
       <p
         title={activity}
-        className="mt-0.5 truncate pl-7 font-mono text-caption leading-[1.45] text-status-attention"
+        className="mt-0.5 truncate pl-6 font-mono text-caption leading-[1.45] text-muted-foreground"
       >
         {activity}
       </p>
-      <div className="mt-1 flex items-center gap-1 pl-7">
-        <CardAction onClick={onOpen} disabled={!canOpen}>
+      <div className="mt-1.5 -ml-2 flex items-center gap-1 pl-6">
+        <CardAction onClick={onOpen} disabled={!canOpen} strong>
           {isDelegatedRow(view) ? "Open chat" : "Open thread"}
         </CardAction>
         <CardAction onClick={onDismiss}>Dismiss</CardAction>
@@ -552,10 +545,12 @@ function AttentionCard({
 function CardAction({
   onClick,
   disabled,
+  strong = false,
   children,
 }: {
   onClick: () => void;
   disabled?: boolean;
+  strong?: boolean;
   children: string;
 }) {
   return (
@@ -563,7 +558,10 @@ function CardAction({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="rounded-sm px-1.5 py-px font-mono text-caption text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:cursor-default disabled:opacity-50"
+      className={cn(
+        "h-6 rounded-sm px-2 text-label transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:cursor-default disabled:text-subtle-foreground",
+        strong ? "font-semibold text-foreground" : "font-medium text-muted-foreground",
+      )}
     >
       {children}
     </button>
@@ -586,17 +584,17 @@ function IdleReceipt({
 }) {
   const settledAt = subagentWaveSettledAt(wave);
   return (
-    <section aria-label="Last run" className="flex flex-col gap-1.5">
-      <div className="flex items-baseline gap-2">
+    <section aria-label="Last run" className="flex flex-col gap-1">
+      <div className="flex items-baseline gap-2 px-2">
         <span
           data-testid="receipt-title"
           title={subagentWaveTitle(wave)}
-          className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground"
+          className="min-w-0 flex-1 truncate text-label text-muted-foreground"
         >
           {subagentWaveTitle(wave)}
         </span>
         {settledAt != null && (
-          <span className="shrink-0 font-mono text-caption text-muted-foreground">
+          <span className="shrink-0 text-caption text-subtle-foreground">
             {formatSettledAgo(now - settledAt)}
           </span>
         )}
@@ -642,22 +640,23 @@ function HistoryView({
 
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="flex items-center gap-1 font-mono text-caption text-muted-foreground">
+      <div className="flex items-center gap-1 text-body-sm text-muted-foreground">
         <button
           type="button"
           onClick={onBack}
           aria-label="Back to Subagents"
-          className="rounded-sm px-1 py-px hover:bg-surface-2 hover:text-foreground"
+          className="flex h-6.5 items-center gap-1 rounded-sm px-2 transition-colors duration-100 hover:bg-sel hover:text-foreground"
         >
-          ‹ Subagents
+          <ChevronLeft className="size-3.5" aria-hidden />
+          Subagents
         </button>
         <span aria-hidden className="text-subtle-foreground">
           /
         </span>
-        <span className="text-foreground/80">History</span>
+        <span className="font-semibold text-foreground">History</span>
       </div>
 
-      <div role="group" aria-label="History filter" className="flex gap-1">
+      <div role="group" aria-label="History filter" className="flex gap-0.5 px-0.5">
         {HISTORY_FILTERS.map(({ id, label }) => (
           <button
             key={id}
@@ -665,10 +664,10 @@ function HistoryView({
             aria-pressed={filter === id}
             onClick={() => setFilter(id)}
             className={cn(
-              "rounded-sm px-1.5 py-px font-mono text-caption",
+              "h-6.5 rounded-control px-2 text-label transition-colors duration-100",
               filter === id
-                ? "bg-surface-3 text-foreground"
-                : "text-muted-foreground hover:bg-surface-2",
+                ? "bg-sel font-semibold text-foreground"
+                : "text-muted-foreground hover:bg-sel hover:text-foreground",
             )}
           >
             {label}
@@ -695,9 +694,9 @@ function HistoryView({
                   key={wave.id}
                   aria-label={subagentWaveTitle(wave)}
                   data-wave-status={subagentWaveStatus(wave.subagents)}
-                  className="flex flex-col gap-1 rounded-lg bg-surface-1 px-1.5 py-1.5"
+                  className="flex flex-col gap-0.5"
                 >
-                  <span className="truncate px-1 text-body-sm font-semibold text-foreground">
+                  <span className="truncate px-2 text-label text-muted-foreground">
                     {subagentWaveTitle(wave)}
                   </span>
                   {rows.map((view) => (
@@ -726,7 +725,7 @@ function PromptDivider({ text }: { text: string }) {
     <p
       data-testid="wave-prompt"
       title={text}
-      className="mt-2 truncate px-1 text-caption text-subtle-foreground first:mt-0"
+      className="mt-3 truncate px-2 text-caption text-subtle-foreground first:mt-0"
     >
       <span className="mr-1 text-subtle-foreground" aria-hidden>
         ›
@@ -760,13 +759,9 @@ function SubagentModelBadge({ model }: { model?: string }) {
     <span
       data-subagent-model={value}
       title={`Model: ${value}`}
-      className="inline-flex h-[17px] max-w-[96px] min-w-0 shrink-0 items-center gap-1 overflow-hidden rounded-sm border border-hairline bg-background/55 px-1.5 font-mono text-micro text-muted-foreground shadow-[inset_0_1px_0_color-mix(in_oklch,var(--foreground)_2.5%,transparent)]"
+      className="max-w-[120px] min-w-0 shrink-0 truncate text-label text-subtle-foreground"
     >
-      <span
-        className="size-1 shrink-0 rounded-full bg-accent-ember/75"
-        aria-hidden
-      />
-      <span className="truncate">{value}</span>
+      {value}
     </span>
   );
 }

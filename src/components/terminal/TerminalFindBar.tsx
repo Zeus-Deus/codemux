@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { CaseSensitive, ChevronDown, ChevronUp, Regex, X } from "lucide-react";
+import { CaseSensitive, ChevronDown, ChevronUp, Regex, Search, X } from "lucide-react";
 import type { ISearchOptions, SearchAddon } from "@xterm/addon-search";
 
 import { Button } from "@/components/ui/button";
@@ -125,8 +125,9 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
       role="search"
       aria-label="Find in terminal"
       onKeyDown={onBarKeyDown}
-      className="absolute right-3 top-2 z-10 flex items-center gap-1 rounded-md border border-border bg-popover py-1 pl-2 pr-1 text-popover-foreground shadow-md has-[input:focus]:ring-2 has-[input:focus]:ring-focus-ring motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-150"
+      className="absolute right-3 top-2 z-10 flex h-9 items-center gap-0.5 rounded-lg bg-popover pr-1.5 pl-2.5 text-popover-foreground shadow-float has-[input:focus]:ring-1 has-[input:focus]:ring-muted-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-150"
     >
+      <Search className="mr-1 size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
       <input
         ref={inputRef}
         value={query}
@@ -136,13 +137,13 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
         aria-label="Find in terminal"
         aria-invalid={invalid || undefined}
         spellCheck={false}
-        className="h-6 w-40 min-w-0 bg-transparent text-body-sm outline-none placeholder:text-muted-foreground aria-invalid:text-destructive"
+        className="h-6 w-40 min-w-0 bg-transparent text-body-sm outline-none placeholder:text-subtle-foreground aria-invalid:text-bad"
       />
       <span
         aria-live="polite"
         className={cn(
-          "min-w-12 text-right text-label tabular-nums text-muted-foreground",
-          invalid && "text-destructive",
+          "mr-1 min-w-12 text-right text-label tabular-nums text-subtle-foreground",
+          invalid && "text-bad",
         )}
       >
         {status}
@@ -154,7 +155,7 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
         aria-label="Match case"
         aria-pressed={caseSensitive}
         onClick={() => setCaseSensitive((value) => !value)}
-        className={cn(caseSensitive && "bg-surface-3 text-foreground")}
+        className={cn(caseSensitive && "bg-sel text-foreground")}
       >
         <CaseSensitive className="size-3.5" />
       </Button>
@@ -165,7 +166,7 @@ export function TerminalFindBar({ search, focusToken, onClose }: Props) {
         aria-label="Use regular expression"
         aria-pressed={regex}
         onClick={() => setRegex((value) => !value)}
-        className={cn(regex && "bg-surface-3 text-foreground")}
+        className={cn(regex && "bg-sel text-foreground")}
       >
         <Regex className="size-3.5" />
       </Button>

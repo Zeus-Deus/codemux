@@ -827,7 +827,7 @@ describe("reviewers line", () => {
 
     expect(screen.queryByText("Nobody is reviewing this yet")).not.toBeInTheDocument();
     expect(screen.getByText("juliusm")).toBeInTheDocument();
-    expect(screen.getByText("approved")).toBeInTheDocument();
+    expect(screen.getByText("Approved")).toBeInTheDocument();
   });
 });
 
@@ -840,7 +840,7 @@ describe("checks", () => {
     });
     await flush();
 
-    expect(screen.getByText("2 passed")).toBeInTheDocument();
+    expect(screen.getByText("2 of 3 passed")).toBeInTheDocument();
     expect(screen.getByTestId("check-row-rust")).toBeInTheDocument();
     // Green checks are the ones you don't have to read.
     expect(screen.queryByTestId("check-row-build")).not.toBeInTheDocument();
@@ -1029,7 +1029,7 @@ describe("without a workspace (the Pull Requests page)", () => {
     renderDetail({ ...pageProps, existingWorkspaceId: "ws-7" });
 
     expect(screen.getByTestId("detail-checkout")).toHaveTextContent("Switch");
-    expect(screen.getByTestId("checked-out-elsewhere")).toHaveTextContent("checked out");
+    expect(screen.getByTestId("checked-out-elsewhere")).toHaveTextContent("Checked out");
   });
 
   it("checks the branch out into a worktree when there is nowhere to go", async () => {

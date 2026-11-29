@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useMemo, memo } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   AlertCircle,
@@ -24,7 +23,7 @@ import {
   type ProviderPresentation,
 } from "@/lib/source-control";
 import { cn } from "@/lib/utils";
-import { tzBody, tzEyebrow, tzMeta, tzRowTitle } from "./review-ui";
+import { tzBody, tzMeta, tzRowTitle } from "./review-ui";
 import { PanelHeader } from "@/components/ui/panel-header";
 
 // ── Module-level cache ──
@@ -66,19 +65,19 @@ function ChecksIndicator({ status }: { status: string | null }) {
   if (!status) return null;
   switch (status) {
     case "success":
-      return <Check className="size-3 text-success" />;
+      return <Check className="size-3 text-ok" />;
     case "failure":
-      return <X className="size-3 text-danger" />;
+      return <X className="size-3 text-bad" />;
     case "pending":
-      return <Circle className="size-3 fill-warning text-warning" />;
+      return <Circle className="size-3 fill-needs-you text-needs-you" />;
     default:
       return null;
   }
 }
 
 const REVIEW_LABELS: Record<string, { label: string; cls: string }> = {
-  APPROVED: { label: "Approved", cls: "text-success" },
-  CHANGES_REQUESTED: { label: "Changes", cls: "text-warning" },
+  APPROVED: { label: "Approved", cls: "text-ok" },
+  CHANGES_REQUESTED: { label: "Changes", cls: "text-bad" },
 };
 
 interface RowProps {
@@ -139,10 +138,10 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
 
   return (
     <div
-      className="group px-2.5 py-2 hover:bg-muted/40 rounded-sm transition-colors duration-150 cursor-default min-w-0"
+      className="group px-2.5 py-2 hover:bg-sel rounded-sm transition-colors duration-150 cursor-default min-w-0"
       onClick={openOnPage}
     >
-      <div className="flex items-center gap-1.5 min-w-0 h-[22px]">
+      <div className="flex items-center gap-1.5 min-w-0 h-5.5">
         <ChecksIndicator status={pr.checks_status} />
         <span
           className={cn(
@@ -162,12 +161,7 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
           {pr.title}
         </span>
         {pr.is_draft && (
-          <Badge
-            variant="outline"
-            className={cn("h-[17px] px-1.5 leading-none shrink-0", tzEyebrow)}
-          >
-            Draft
-          </Badge>
+          <span className={cn("shrink-0 text-subtle-foreground", tzMeta)}>Draft</span>
         )}
         {review && (
           <span className={cn("shrink-0", tzMeta, review.cls)}>{review.label}</span>
@@ -179,7 +173,7 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
           stacked over the stats rather than replacing them in the flow.
           Swapping them inline made the wider hover state re-truncate the
           branch name beside it, so every row you passed over twitched. */}
-      <div className="flex items-center gap-1.5 mt-1 min-w-0 h-[22px]">
+      <div className="flex items-center gap-1.5 mt-1 min-w-0 h-5.5">
         <span className={cn("text-subtle-foreground shrink-0", tzMeta)}>{pr.author}</span>
         {pr.head_branch && (
           <span
@@ -191,14 +185,14 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
 
         <span
           data-testid="incoming-pr-action-slot"
-          className="relative ml-auto flex h-[22px] w-[136px] shrink-0 items-center justify-end"
+          className="relative ml-auto flex h-5.5 w-[136px] shrink-0 items-center justify-end"
         >
           <span className="flex items-center gap-1.5 tabular-nums group-hover:invisible">
             {pr.additions != null && pr.additions > 0 && (
-              <span className={cn("font-mono text-success", tzMeta)}>+{pr.additions}</span>
+              <span className={cn("font-mono text-ok", tzMeta)}>+{pr.additions}</span>
             )}
             {pr.deletions != null && pr.deletions > 0 && (
-              <span className={cn("font-mono text-danger", tzMeta)}>
+              <span className={cn("font-mono text-bad", tzMeta)}>
                 &minus;{pr.deletions}
               </span>
             )}
@@ -326,7 +320,7 @@ export function IncomingPrsView({
   return (
     <div className="flex flex-col">
       <PanelHeader className="gap-0 pl-2.5 pr-1">
-        <span className={cn("font-medium text-muted-foreground tracking-wide truncate", tzBody)}>
+        <span className={cn("font-medium text-muted-foreground truncate", tzBody)}>
           {provider.nounTitleCase}s
         </span>
         {!loading && prs.length > 0 && (
@@ -340,7 +334,7 @@ export function IncomingPrsView({
         {error && (
           <div
             className={cn(
-              "mx-1.5 mb-2 flex items-start gap-1.5 rounded-sm bg-danger/10 px-2.5 py-2 text-danger",
+              "mx-1.5 mb-2 flex items-start gap-1.5 rounded-sm bg-bad-soft px-2.5 py-2 text-bad",
               tzBody,
             )}
           >
@@ -363,7 +357,7 @@ export function IncomingPrsView({
 
         {!loading && !error && prs.length === 0 && (
           <div className="flex flex-col items-center justify-center py-10 text-muted-foreground">
-            <GitPullRequest className="size-7 opacity-25 mb-2" />
+            <GitPullRequest className="mb-2 size-5 text-subtle-foreground" />
             <p className={tzBody}>No open {provider.nounPlural}</p>
           </div>
         )}

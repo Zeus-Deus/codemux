@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { MoreHorizontal } from "lucide-react";
+import { ChevronDown, MoreHorizontal } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,26 +9,24 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
-import { normalizePrState } from "@/components/github/pr-status-icon";
+import { normalizePrState, PrStatusIcon } from "@/components/github/pr-status-icon";
 import type { PullRequestInfo } from "@/tauri/types";
 import type { ProviderPresentation } from "@/lib/source-control";
 import {
   groupDigits,
   relativeAge,
-  tzBody,
-  tzEyebrow,
   tzMeta,
   tzMetaNum,
   tzPanelTitle,
 } from "./review-ui";
 
-/** State pill tones, matching the sidebar PR icon so one PR reads the
- *  same colour everywhere it appears. */
-const STATE_PILL: Record<string, { label: string; className: string }> = {
-  open: { label: "Open", className: "bg-status-open/12 text-status-open" },
-  draft: { label: "Draft", className: "bg-muted text-muted-foreground" },
-  merged: { label: "Merged", className: "bg-accent-violet/12 text-accent-violet" },
-  closed: { label: "Closed", className: "bg-destructive/12 text-destructive" },
+/** The state word beside its icon. The icon carries the state's colour
+ *  (the same one the sidebar's PR icon uses); the word stays in ink. */
+const STATE_WORD: Record<string, string> = {
+  open: "Open",
+  draft: "Draft",
+  merged: "Merged",
+  closed: "Closed",
 };
 
 /**
@@ -70,7 +68,6 @@ export function ReviewHeader({
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const state = pr.is_draft && pr.state === "OPEN" ? "draft" : normalizePrState(pr.state) ?? "open";
-  const pill = STATE_PILL[state] ?? STATE_PILL.open;
   const age = relativeAge(pr.updated_at);
 
   const openInBrowser = () => {
@@ -86,46 +83,51 @@ export function ReviewHeader({
 
   return (
     <div
-      className="flex flex-col gap-2 border-b border-border/40 px-4 pb-2.5 pt-3"
+      className="flex flex-col gap-1.5 pt-2 pr-2.5 pb-3 pl-4.5"
       data-testid="review-header"
     >
-      <div className="flex items-center gap-1.5">
-        {repoSlug && (
-          <span className={cn("truncate text-muted-foreground", tzMetaNum)}>{repoSlug}</span>
-        )}
-        <span className={cn("shrink-0 font-mono text-foreground/70", tzMetaNum)}>
+      <div className="flex min-h-7 items-center gap-2">
+        <span
+          className={cn("flex shrink-0 items-center gap-1.5 font-medium text-foreground", tzMeta)}
+          data-testid="pr-state-pill"
+        >
+          <PrStatusIcon state={state} />
+          {STATE_WORD[state] ?? STATE_WORD.open}
+        </span>
+        <span className={cn("shrink-0 font-mono text-subtle-foreground", tzMetaNum)}>
           {provider.sigil}
           {pr.number}
         </span>
-        <span
-          className={cn(
-            "shrink-0 rounded-sm px-1.5 py-[3px] font-semibold",
-            tzMeta,
-            pill.className,
-          )}
-          data-testid="pr-state-pill"
-        >
-          {pill.label}
-        </span>
+        {repoSlug && (
+          <span className={cn("min-w-0 truncate text-subtle-foreground", tzMetaNum)}>{repoSlug}</span>
+        )}
         <span className="flex-1" />
+        {checkedOutHere && (
+          <span
+            className={cn("shrink-0 text-subtle-foreground", tzMeta)}
+            data-testid="checked-out-here"
+          >
+            Checked out here
+          </span>
+        )}
         {!checkedOutHere && checkout?.hasWorkspace && (
           <span
-            className={cn("shrink-0 text-status-open", tzMeta)}
+            className={cn("shrink-0 text-subtle-foreground", tzMeta)}
             data-testid="checked-out-elsewhere"
           >
-            checked out
+            Checked out
           </span>
         )}
         {!checkedOutHere && checkout && (
-          <span className="flex shrink-0 items-center overflow-hidden rounded-md bg-card">
+          <span className="flex shrink-0 items-center overflow-hidden rounded-control shadow-[inset_0_0_0_1px_var(--color-line-strong)]">
             {/* One click still checks out. The caret is a second target
                 rather than a wrapper around the first, so the common
                 action never costs two clicks. */}
             <button
               type="button"
               className={cn(
-                "h-[30px] border-0 pl-2.5 pr-1.5 text-foreground/90 transition-colors duration-150 hover:bg-accent/50 disabled:opacity-60",
-                tzBody,
+                "h-7 border-0 pr-1.5 pl-2.5 font-medium text-foreground transition-colors duration-100 hover:bg-sel disabled:text-subtle-foreground",
+                tzMeta,
               )}
               data-testid="detail-checkout"
               disabled={checkout.busy}
@@ -138,12 +140,9 @@ export function ReviewHeader({
                 <button
                   type="button"
                   aria-label="Check out options"
-                  className={cn(
-                    "h-[30px] border-0 pl-0.5 pr-2 text-muted-foreground transition-colors duration-150 hover:bg-accent/50",
-                    tzEyebrow,
-                  )}
+                  className="flex h-7 items-center border-0 pr-2 pl-0.5 text-muted-foreground transition-colors duration-100 hover:bg-sel"
                 >
-                  ▾
+                  <ChevronDown className="size-3.5" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-44">
@@ -170,7 +169,7 @@ export function ReviewHeader({
             <button
               type="button"
               aria-label="Pull request actions"
-              className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-accent/50 hover:text-foreground"
+              className="flex size-6.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground data-[state=open]:bg-sel"
             >
               <MoreHorizontal className="size-3.5" />
             </button>
@@ -187,7 +186,7 @@ export function ReviewHeader({
           starts pushing the checks below the fold. */}
       <h2
         className={cn(
-          "line-clamp-2 font-semibold leading-snug text-foreground",
+          "line-clamp-2 pr-2 font-semibold leading-snug text-foreground",
           tzPanelTitle,
         )}
         title={pr.title}
@@ -197,53 +196,42 @@ export function ReviewHeader({
 
       <div
         className={cn(
-          "flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground",
+          "flex flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground",
           tzMetaNum,
         )}
       >
-        {pr.author && <span className="text-foreground/70">{pr.author}</span>}
-        {age && <span>{age}</span>}
+        {pr.author && <span className="font-medium text-foreground">{pr.author}</span>}
+        {age && <span>updated {age}</span>}
         {pr.changed_files != null && (
-          <>
-            <span className="opacity-40">·</span>
-            <span>
-              {pr.changed_files} {pr.changed_files === 1 ? "file" : "files"}
-            </span>
-          </>
+          <span className="ml-1.5">
+            {pr.changed_files} {pr.changed_files === 1 ? "file" : "files"}
+          </span>
         )}
         {pr.additions != null && (
-          <span className="font-mono text-status-open">+{groupDigits(pr.additions)}</span>
+          <span className="font-mono text-ok">+{groupDigits(pr.additions)}</span>
         )}
         {pr.deletions != null && (
-          <span className="font-mono text-destructive">−{groupDigits(pr.deletions)}</span>
+          <span className="font-mono text-bad">−{groupDigits(pr.deletions)}</span>
         )}
       </div>
 
       <div
         className={cn(
-          "flex min-w-0 items-center gap-1.5 font-mono text-muted-foreground",
+          "flex min-w-0 items-center gap-1.5 pr-2 font-mono text-subtle-foreground",
           tzMetaNum,
         )}
       >
         <span className="shrink-0">{pr.base_branch ?? "main"}</span>
-        <span className="shrink-0 opacity-60">←</span>
+        <span className="shrink-0">←</span>
         {/* Truncated from the LEFT: the tail of a branch name is what
             identifies it, the `agent/` prefix is not. */}
         <span
           dir="rtl"
-          className="min-w-0 flex-1 truncate text-left text-foreground/70"
+          className="min-w-0 flex-1 truncate text-left"
           title={pr.head_branch ?? ""}
         >
           &lrm;{pr.head_branch ?? ""}
         </span>
-        {checkedOutHere && (
-          <span
-            className={cn("shrink-0 font-sans text-status-open", tzMeta)}
-            data-testid="checked-out-here"
-          >
-            checked out here
-          </span>
-        )}
       </div>
     </div>
   );

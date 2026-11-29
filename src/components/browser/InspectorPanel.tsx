@@ -33,9 +33,9 @@ export function InspectorPanel({ element, agentTargetTitle, onDismiss, onTellAge
     : "No agent in this workspace";
 
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-border/50 bg-card px-2 py-1 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-150">
+    <div className="flex shrink-0 items-center gap-2 py-1 pr-2.5 pl-3.5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 motion-safe:duration-150">
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="shrink-0 rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-label font-semibold text-primary">
+        <span className="shrink-0 font-mono text-label font-semibold text-foreground">
           {element.tag}
           {element.id && <span className="text-muted-foreground">#{element.id}</span>}
         </span>
@@ -59,7 +59,7 @@ export function InspectorPanel({ element, agentTargetTitle, onDismiss, onTellAge
           title="Copy Selector"
           onClick={copySelector}
         >
-          {copied ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
+          {copied ? <Check className="size-3.5 text-ok" /> : <Copy className="size-3.5" />}
         </Button>
         {/* The wrapper is the tooltip trigger: a disabled button gets no hover,
             and the reason it is disabled must still be readable. */}
@@ -67,7 +67,6 @@ export function InspectorPanel({ element, agentTargetTitle, onDismiss, onTellAge
           <TooltipTrigger asChild>
             <span className="inline-flex" tabIndex={agentTargetTitle ? undefined : 0}>
               <Button
-                variant="ghost"
                 size="xs"
                 aria-describedby={agentTargetTitle ? undefined : noAgentId}
                 disabled={!agentTargetTitle}
@@ -92,7 +91,7 @@ export function InspectorPanel({ element, agentTargetTitle, onDismiss, onTellAge
           title="Dismiss"
           onClick={onDismiss}
         >
-          <X className="size-3" />
+          <X className="size-3.5" />
         </Button>
       </div>
     </div>

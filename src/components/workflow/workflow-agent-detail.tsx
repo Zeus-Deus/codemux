@@ -85,9 +85,8 @@ export function WorkflowAgentDetail({
     >
       <div
         className={cn(
-          "flex items-center gap-2.5 rounded-md border px-2.5 py-2.5",
+          "flex items-center gap-2.5 rounded-md px-2.5 py-2.5",
           tone.softBg,
-          tone.border,
         )}
       >
         {running ? (
@@ -110,8 +109,8 @@ export function WorkflowAgentDetail({
         {badge && (
           <span
             className={cn(
-              "shrink-0 rounded-sm px-2 py-0.5 text-caption font-bold uppercase",
-              tone.chipBg,
+              "shrink-0 text-label font-medium",
+              tone.text,
             )}
           >
             {badge.label}
@@ -121,7 +120,7 @@ export function WorkflowAgentDetail({
 
       <section>
         <SectionLabel>Prompt</SectionLabel>
-        <div className="break-words rounded-md border border-hairline bg-surface-1 px-2.5 py-2.5 text-body-sm leading-[1.55] text-foreground/90">
+        <div className="break-words rounded-md bg-popover px-3 py-2.5 text-body-sm leading-[1.55] text-foreground">
           {derivePrompt(agent)}
         </div>
       </section>
@@ -140,7 +139,7 @@ export function WorkflowAgentDetail({
                   className="flex min-w-0 items-center gap-2.5 px-0.5 py-1 font-mono text-label"
                 >
                   <span className="shrink-0 text-subtle-foreground">{d.verb}</span>
-                  <span className="min-w-0 flex-1 truncate text-foreground/80">{d.target}</span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{d.target}</span>
                   {d.meta && <span className="shrink-0 text-subtle-foreground">{d.meta}</span>}
                 </div>
               );
@@ -152,14 +151,14 @@ export function WorkflowAgentDetail({
       <section>
         <SectionLabel>Result</SectionLabel>
         {running ? (
-          <div className="rounded-md border border-hairline bg-surface-1 px-2.5 py-2.5 text-body-sm text-muted-foreground">
+          <div className="rounded-md bg-popover px-3 py-2.5 text-body-sm text-muted-foreground">
             <span className="shimmer font-mono text-body-sm">{subagentActivityLine(agent)}</span>
           </div>
         ) : (
           <div
             className={cn(
-              "break-words rounded-md border px-2.5 py-2.5 text-body-sm leading-[1.55] text-foreground/90",
-              badge?.tone === "red" ? cn(tone.softBg, tone.border) : "border-hairline bg-surface-1",
+              "break-words rounded-md px-2.5 py-2.5 text-body-sm leading-[1.55] text-foreground",
+              badge?.tone === "red" ? tone.softBg : "bg-popover",
             )}
           >
             {agent.resultText ?? "No result yet."}

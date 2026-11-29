@@ -1264,7 +1264,7 @@ export function ReviewDetail(props: ReviewDetailProps) {
       /* Full width, like the rest of the app's surfaces: the detail is
          a working pane, not a document page. Only the border gutters
          hold it off the edges. */
-      <div className="flex flex-1 flex-col gap-3 px-4 py-3">
+      <div className="flex flex-1 flex-col gap-6 pt-2 pr-2.5 pb-5 pl-4.5">
         <ReviewChecks
           checks={checks}
           isLoading={checksLoading}
@@ -1334,6 +1334,15 @@ export function ReviewDetail(props: ReviewDetailProps) {
         draftKey={key}
         sentence={barSentence}
         blockedByConflicts={conflicted}
+        blockedKind={
+          conflicted
+            ? "needs-you"
+            : failedCount > 0
+              ? "failed"
+              : runningCount > 0
+                ? "working"
+                : "idle"
+        }
         merging={merging}
         submitting={submitting}
         mergeStrategy={strategy}

@@ -24,8 +24,8 @@ import { Spinner } from "@/components/ui/spinner";
 
 /** Row geometry, in one place because the "empty" caption has to line up
  *  with the children it stands in for. */
-const ROW_PAD_LEFT = 6;
-const INDENT = 11;
+const ROW_PAD_LEFT = 8;
+const INDENT = 14;
 
 function indentOf(depth: number): string {
   return `${ROW_PAD_LEFT + depth * INDENT}px`;
@@ -92,7 +92,7 @@ const TreeNode = memo(function TreeNode({
   const selected = selectedPath === entry.path;
 
   const row =
-    "flex h-[22px] w-full items-center gap-1.5 rounded-sm pr-1.5 text-left text-label transition-colors duration-100";
+    "flex h-7 w-full items-center gap-2 rounded-sm pr-2 text-left text-body-sm transition-colors duration-100";
   const activate = () => {
     onFocusItem(entry.path);
     if (entry.is_dir) onToggleDir(entry.path);
@@ -118,13 +118,12 @@ const TreeNode = memo(function TreeNode({
         data-selected={!entry.is_dir && selected ? "true" : undefined}
         className={cn(
           row,
-          entry.is_dir
-            ? "text-foreground/62 hover:bg-surface-2 hover:text-foreground/80"
-            : selected
-              ? "bg-surface-3 text-foreground"
-              : "text-subtle-foreground hover:bg-surface-2 hover:text-foreground/70",
-          entry.is_gitignored && "opacity-50",
-          activePath === entry.path && "group-focus-visible/files:ring-2 group-focus-visible/files:ring-inset group-focus-visible/files:ring-focus-ring",
+          selected
+            ? "bg-sel font-semibold text-foreground"
+            : entry.is_gitignored
+              ? "text-subtle-foreground hover:bg-sel"
+              : "text-foreground hover:bg-sel",
+          activePath === entry.path && "group-focus-visible/files:ring-2 group-focus-visible/files:ring-inset group-focus-visible/files:ring-ring/60",
         )}
         style={{ paddingLeft: indentOf(depth) }}
         onClick={activate}
@@ -137,7 +136,7 @@ const TreeNode = memo(function TreeNode({
                 isExpanded && "rotate-90",
               )}
             />
-            <Folder className="size-3.5 shrink-0 text-primary/70" />
+            <Folder className="size-3.5 shrink-0 text-subtle-foreground" />
             <span className="truncate">{entry.name}</span>
             {isLoading && (
               <Spinner className="ml-auto size-3 shrink-0 text-subtle-foreground" />
@@ -146,7 +145,7 @@ const TreeNode = memo(function TreeNode({
         ) : (
           <>
             <span className="w-3 shrink-0" />
-            <FileTypeIcon filename={entry.name} className="size-3.5 shrink-0 opacity-80" />
+            <FileTypeIcon filename={entry.name} className="size-3.5 shrink-0" />
             <span className="truncate">{entry.name}</span>
           </>
         )}
@@ -414,7 +413,7 @@ export function FileTreePanel({
           aria-label="Files"
           aria-activedescendant={activeId}
           tabIndex={0}
-          className="group/files px-[5px] pb-1 pt-[3px] outline-none"
+          className="group/files px-2.5 pb-2 outline-none"
           onKeyDown={handleKeyDown}
           onPointerDownCapture={() => { pointerFocus.current = true; }}
           onFocus={scrollActiveIntoView}
