@@ -66,12 +66,12 @@ describe("Appearance theme row", () => {
     mocks.settings.appearance.theme = "graphite-light";
     render(<ThemeSettings />);
     expect(screen.getByText("Graphite Light")).toBeInTheDocument();
-    expect(screen.getByText("light")).toBeInTheDocument();
+    expect(screen.getByText("Light")).toBeInTheDocument();
 
     cleanup();
     mocks.settings.appearance.theme = "ember";
     render(<ThemeSettings />);
-    expect(screen.getByText("dark")).toBeInTheDocument();
+    expect(screen.getByText("Dark")).toBeInTheDocument();
   });
 
   it("shows the palette shortcut as bound, not a hardcoded Mac glyph", () => {

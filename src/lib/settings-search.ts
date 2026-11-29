@@ -134,9 +134,9 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Git
   { section: "git", label: "Default base branch", keywords: "main master branch" },
-  { section: "git", label: "AI Tools" },
+  { section: "git", label: "AI tools" },
   { section: "git", label: "AI commit messages", keywords: "generate commit" },
-  { section: "git", label: "Merge Conflict Resolver", keywords: "conflicts merge rebase" },
+  { section: "git", label: "Merge conflict resolver", keywords: "conflicts merge rebase" },
 
   // Outside assistants (the remote client shows only a pointer to the desktop)
   { section: "outside_assistants", label: "On this computer", keywords: "local stdio command", desktopOnly: true },

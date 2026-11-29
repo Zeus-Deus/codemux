@@ -127,16 +127,16 @@ export function HermesSetting() {
       title="Profiles"
       description="Create profiles, credentials and ACP dependencies in Hermes. Use one active interface per profile."
     >
-      <div className="space-y-2">
-        {profiles === null && <p className="text-body-sm text-muted-foreground">Looking for profiles…</p>}
+      <div className="space-y-1">
+        {profiles === null && <p className="text-body-sm text-subtle-foreground">Looking for profiles…</p>}
         {profiles?.length === 0 && <p className="text-body-sm text-muted-foreground">No Hermes profiles found. Check where Hermes is installed under Advanced.</p>}
         {profiles?.map(p => {
           const key = hermesProfileKey(p);
           const ps = profileStatus(catalogs[key]);
           return <DetailRow key={p.home}>
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-body font-medium">
+            <div className="flex min-w-0 flex-1 items-baseline gap-2 text-body-sm font-medium text-foreground">
               <span className="truncate">{p.id}</span>
-              {defaultId === p.id && <span className="rounded-full border border-border px-2 text-label font-normal text-muted-foreground">Default</span>}
+              {defaultId === p.id && <span className="shrink-0 text-caption font-normal text-subtle-foreground">Default</span>}
             </div>
             {busy === key ? spinner : ps && <StatusLine status={ps} />}
             <DropdownMenu>
@@ -154,10 +154,10 @@ export function HermesSetting() {
             </DropdownMenu>
           </DetailRow>;
         })}
-        <div className="flex items-center justify-between gap-4 pt-2">
+        <div className="flex items-center justify-between gap-4 pt-3">
           <div className="min-w-0">
-            <div className="text-body font-medium">Default profile</div>
-            <div className="text-label text-muted-foreground">New Hermes chats start here. A project remembers the profile you last picked.</div>
+            <div className="text-body-sm font-medium text-foreground">Default profile</div>
+            <div className="text-label text-subtle-foreground">New Hermes chats start here. A project remembers the profile you last picked.</div>
           </div>
           <HermesDefaultProfileSetting />
         </div>

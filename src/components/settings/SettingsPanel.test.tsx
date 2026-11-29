@@ -299,8 +299,11 @@ describe("SettingsPanel", () => {
 
   it("lists one nav row per page, without group captions", () => {
     const view = render(<SettingsView />);
-    const nav = view.container.querySelector("nav") as HTMLElement;
-    const rows = within(nav).getAllByRole("button").map((row) => row.textContent);
+    const nav = view.getByRole("navigation", { name: "Settings" });
+    const rows = within(nav)
+      .getAllByRole("button")
+      .filter((row) => !row.closest('nav[aria-label="On this page"]') && row.textContent)
+      .map((row) => row.textContent);
     expect(rows).toEqual([
       "General", "Appearance", "Agents", "Providers", "Usage", "Extensions",
       "Workspaces", "Tools", "Git", "Connections", "System",
@@ -311,17 +314,17 @@ describe("SettingsPanel", () => {
     view.unmount();
   });
 
-  it("stacks a page's sections under the page title, each listed beside it", () => {
+  it("stacks a page's sections under the page title, each listed under its nav row", () => {
     const view = render(<SettingsView />);
     fireEvent.click(within(view.container.querySelector("nav")!).getByRole("button", { name: "Agents" }));
-    expect(view.getByRole("heading", { level: 2, name: "Agents" })).toBeInTheDocument();
+    expect(view.getByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
     const sections = Array.from(
       view.container.querySelectorAll<HTMLElement>("[data-settings-section]"),
       (el) => el.dataset.settingsSection,
     );
     expect(sections).toEqual(["interface", "agent", "permissions", "workflows"]);
     for (const name of ["Chat interface", "Models & behavior", "Permissions", "Workflows"]) {
-      expect(view.getByRole("heading", { level: 3, name })).toBeInTheDocument();
+      expect(view.getByRole("heading", { level: 2, name })).toBeInTheDocument();
     }
     const onThisPage = view.getByRole("navigation", { name: "On this page" });
     expect(within(onThisPage).getAllByRole("button").map((b) => b.textContent)).toEqual([
@@ -340,7 +343,7 @@ describe("SettingsPanel", () => {
     expect(within(onThisPage).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Devices", "Remote Access", "Outside assistants",
     ]);
-    expect(view.getByRole("heading", { level: 3, name: "Outside assistants" })).toBeInTheDocument();
+    expect(view.getByRole("heading", { level: 2, name: "Outside assistants" })).toBeInTheDocument();
     view.unmount();
   });
 
@@ -382,13 +385,13 @@ describe("SettingsPanel", () => {
     // The shell is one tree with a per-section width, so locate the
     // content wrapper by the padding it always carries.
     const wrapper = () =>
-      container.querySelector("div.px-11.pt-8.pb-20") as HTMLElement;
-    // Every page starts at the same left edge (the stacked page's), so
-    // moving between pages never slides the column sideways.
-    const sharedLeftEdge = "ml-[max(0px,calc((100%-61rem)/2))]";
+      container.querySelector("div.px-6.pt-3.pb-20") as HTMLElement;
 
-    // Default section (Account) is a form — reading measure.
-    expect(wrapper()).toHaveClass("max-w-3xl", sharedLeftEdge, "mr-auto");
+    // Default section (Account) is a form — reading measure. Every page
+    // starts at the same left edge, so moving between pages never slides
+    // the column sideways.
+    expect(wrapper()).toHaveClass("max-w-3xl");
+    expect(wrapper()).not.toHaveClass("mx-auto");
 
     // Scope every query to THIS render: the file has no per-test
     // cleanup, so earlier renders are still mounted and a `screen`
@@ -398,7 +401,8 @@ describe("SettingsPanel", () => {
     });
     fireEvent.click(usageButtons[0]);
     // Usage is a dashboard — wide column.
-    expect(wrapper()).toHaveClass("max-w-[1400px]", sharedLeftEdge);
+    expect(wrapper()).toHaveClass("max-w-[1400px]");
+    expect(wrapper()).not.toHaveClass("mx-auto");
     expect(wrapper()).not.toHaveClass("max-w-3xl");
 
     // Switching away restores the reading measure.
@@ -1079,7 +1083,7 @@ describe("Settings destructive actions", () => {
     );
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't clear cookies: profile locked");
-    expect(alert.querySelector(".bg-destructive")).not.toBeNull();
+    expect(alert.querySelector('[data-status-kind="failed"]')).not.toBeNull();
   });
 });
 

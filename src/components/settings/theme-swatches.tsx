@@ -46,11 +46,11 @@ export function ThemeSchemeBadge({
   return (
     <span
       className={cn(
-        "flex-none rounded-full border border-border/70 px-1.5 py-px font-mono text-micro tracking-[0.06em] text-subtle-foreground uppercase",
+        "flex-none text-caption font-normal text-subtle-foreground",
         className,
       )}
     >
-      {scheme}
+      {scheme === "light" ? "Light" : "Dark"}
     </span>
   );
 }

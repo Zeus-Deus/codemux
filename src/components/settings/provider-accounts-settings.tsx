@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MoreHorizontal, Plus } from "lucide-react";
+import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -49,11 +49,6 @@ async function signIn(account: ProviderAccount) {
   } catch (error) {
     toast.failure("Couldn't open a terminal to sign in", error);
   }
-}
-
-function initials(account: ProviderAccount): string {
-  const source = account.label ?? account.identity.email ?? "D";
-  return source.trim().charAt(0).toUpperCase() || "?";
 }
 
 /**
@@ -134,10 +129,10 @@ export function ProviderAccountsSettings({ provider }: { provider: AccountProvid
         )
       }
     >
-      <div className="space-y-2">
-        {all === null && !loadError && <p className="text-body-sm text-muted-foreground">Loading accounts…</p>}
+      <div className="space-y-1">
+        {all === null && !loadError && <p className="text-body-sm text-subtle-foreground">Loading accounts…</p>}
         {all === null && loadError && (
-          <p role="alert" className="text-body-sm text-destructive">Couldn't load accounts: {loadError}</p>
+          <p role="alert" className="text-body-sm text-bad">Couldn't load accounts: {loadError}</p>
         )}
         {accounts.map((account) => {
           const isDefault = account.id === appDefault;
@@ -160,23 +155,16 @@ export function ProviderAccountsSettings({ provider }: { provider: AccountProvid
           return (
             <div key={account.id} className="space-y-1.5">
               <DetailRow>
-                <span
-                  aria-hidden
-                  className={cn(
-                    "flex size-7 shrink-0 items-center justify-center rounded-full border border-hairline bg-surface-2 text-label font-medium",
-                    signedOut ? "text-muted-foreground" : "text-foreground",
-                  )}
-                >
-                  {initials(account)}
-                </span>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-body font-medium">
+                  <div className="flex items-baseline gap-2 text-body-sm font-medium text-foreground">
                     <span className="truncate">{accountName(account)}</span>
                     {isDefault && (
-                      <span className="rounded-full border border-border px-2 text-label font-normal text-muted-foreground">Default for new chats</span>
+                      <span className="shrink-0 text-caption font-normal text-subtle-foreground">Default for new chats</span>
                     )}
                   </div>
-                  <div className={cn("truncate text-label", signedOut ? "text-status-attention" : "text-muted-foreground")}>
+                  <div className={cn("flex min-w-0 items-center gap-1.5 text-label", signedOut ? "text-muted-foreground" : "text-subtle-foreground")}>
+                    {signedOut && <KeyRound aria-hidden className="size-3 shrink-0" />}
+                    <span className="truncate">
                     {signedOut
                       ? "Not signed in"
                       : account.identity.signed_in === null
@@ -184,6 +172,7 @@ export function ProviderAccountsSettings({ provider }: { provider: AccountProvid
                         : [account.identity.email, account.identity.plan, account.identity.organization]
                           .filter(Boolean)
                           .join(" · ") || (extra ? "Signed in" : `The ${PROVIDER_NAME[provider]} CLI's own sign-in`)}
+                    </span>
                   </div>
                 </div>
                 {!remote && signedOut && (
@@ -237,7 +226,7 @@ export function ProviderAccountsSettings({ provider }: { provider: AccountProvid
           </DetailRow>
         )}
         {accounts.length > 1 && (
-          <p className="pt-1 text-label text-muted-foreground">
+          <p className="max-w-prose pt-2 text-label leading-relaxed text-subtle-foreground">
             Extra accounts share your {PROVIDER_NAME[provider]} settings, MCP servers, skills, and instructions. Each keeps its own sign-in, limits, and history.
           </p>
         )}
