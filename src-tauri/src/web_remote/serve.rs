@@ -5,8 +5,8 @@
 //! server, state restore, background loops, and the web-remote config
 //! hydration — because nothing else will: Tauri only runs `setup` from an
 //! event loop, and serve never enters one) with no display attached, binds the
-//! web-remote server through the **same** shared enable path the GUI uses,
-//! prints a scannable pairing QR + link, and
+//! web-remote server through the **same** shared enable path the GUI and the
+//! `codemux remote enable` CLI use, prints a scannable pairing QR + link, and
 //! then blocks until SIGINT / SIGTERM. This is the away-from-home SSH flow:
 //! expose the desktop's UI to a phone or laptop without a desktop session.
 //!
@@ -74,7 +74,7 @@ impl ShutdownAdmission {
 }
 
 /// Options parsed from `codemux serve [--scope …] [--port N] [--relay]`.
-/// Explicit flags override the persisted remote-access settings.
+/// Flag semantics mirror `codemux remote enable` exactly.
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
     /// Bind scope: `all` | `tailscale` | `loopback`. `None` = fall back to the
@@ -104,8 +104,8 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
     //    The lock also covers startup before the socket is listening.
     if crate::control::control_server_is_running() {
         return Err(
-            "Codemux is already running on this machine (GUI or serve). Stop it first, \
-             or change remote access in desktop Settings."
+            "Codemux is already running on this machine (GUI or serve) — stop it first, \
+             or use `codemux remote enable` to control the running instance."
                 .to_string(),
         );
     }
@@ -120,9 +120,10 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
     //    web_remote restore_on_boot, every background loop) on MockRuntime.
     //    `build_headless_app` runs the Tauri `setup` hook explicitly — Tauri
     //    itself only runs it from the event loop, which serve never enters —
-    //    so the control server is listening for read-only status calls and
-    //    mutual exclusion. The persisted web-remote config is hydrated before
-    //    the enable below merges the CLI flags into it.
+    //    so the control server is listening (mutual exclusion in both
+    //    directions, `codemux remote pair`, `codemux connect status`,
+    //    `web_remote_set_relay`) and the persisted web-remote config is
+    //    hydrated before the enable below merges the CLI flags into it.
     let app = match crate::build_headless_app() {
         Ok(app) => app,
         Err(e) => return Err(format!("failed to boot the headless backend: {e}")),
@@ -151,7 +152,7 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         // 4. Startup banner + pairing code. Relay-only has no pairing link:
         //    nothing listens on the network for it to point at.
         print_banner(&handle, &result);
-        let pairing_ready = if !result.status.lan_enabled && result.status.relay_mode_enabled {
+        let listening = if !result.status.lan_enabled && result.status.relay_mode_enabled {
             println!();
             println!(
                 "Open https://app.codemux.org in a browser signed into your Codemux account \
@@ -160,7 +161,7 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
             false
         } else if !result.status.lan_enabled {
             println!();
-            println!("No remote transport is enabled. Stop this server and use desktop Settings to change access.");
+            println!("No remote transport is enabled. Run `codemux remote enable` or `codemux connect` from another session to turn one on.");
             false
         } else {
             match web_remote::control_pair(&handle, None) {
@@ -170,12 +171,13 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
                     true
                 }
                 Err(e) => {
-                    // Keep serving even if the trusted startup pairing call fails.
+                    // Shouldn't happen once the server is enabled — keep serving so
+                    // `codemux remote pair` from another session can still work.
                     eprintln!(
                         "[codemux serve] could not mint a pairing code: {e} \
-                         (the server is still running; stop it and use desktop Settings to manage pairing)"
+                         (the server is still running — run `codemux remote pair` to try again)"
                     );
-                    false
+                    true
                 }
             }
         };
@@ -185,8 +187,12 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         if let Some(line) = connector.as_ref().and_then(connector_line) {
             println!("  {line}");
         }
-        print_footer(pairing_ready, result.status.relay_mode_enabled && !result.status.lan_enabled,
-            connector.is_some_and(|status| status.enabled));
+        print_footer(
+            listening,
+            result.status.relay_mode_enabled && !result.status.lan_enabled,
+            connector.is_some_and(|status| status.enabled),
+            crate::owner_auth::lock_enabled(),
+        );
 
         // 5. Keep-alive: block until SIGINT / SIGTERM. Still no `app.run()` —
         //    `MockRuntime::run` is an infinite polling loop with no windowing
@@ -374,7 +380,8 @@ fn print_banner<R: tauri::Runtime>(
         return;
     }
 
-    // Enumerate the reachable endpoints (the same list as the Settings pane).
+    // Enumerate the reachable endpoints (the same list the Settings pane and
+    // `codemux remote enable` surface).
     let endpoints = web_remote::web_remote_list_endpoints(handle.clone());
     if !endpoints.is_empty() {
         println!("  Reachable at:");
@@ -404,21 +411,25 @@ fn connector_line(status: &crate::mcp_connector::ConnectorStatus) -> Option<Stri
     })
 }
 
-/// Print the closing lines with the supported management path and stop hint.
-fn print_footer(pairing_ready: bool, relay_only: bool, connector_enabled: bool) {
+/// Print the closing lines: how to mint more codes (or, relay-only, how to add
+/// the network listener), how to turn the connector on, what the owner lock
+/// asks of those commands, the account-mode note, and the stop hint. A
+/// pairing link from another session prints only to that session's terminal.
+fn print_footer(listening: bool, relay_only: bool, connector_enabled: bool, owner_locked: bool) {
     println!();
-    if pairing_ready {
-        println!("Use the pairing code above to connect from a browser.");
-    }
     if relay_only {
-        println!("Remote Access is using the saved relay setting; stop serve to change its network scope in desktop Settings.");
-    } else if pairing_ready {
-        println!("Foreground serve prints a fresh pairing link when restarted; this disconnects active sessions.");
+        println!("Run `codemux remote enable` from another SSH session to also listen on your network.");
+    } else if listening {
+        println!("Run `codemux remote pair` from another SSH session to mint more pairing codes.");
     }
     if !connector_enabled {
-        println!("The agent connector is off; enable it in desktop Settings before starting headless serve.");
+        println!("Run `codemux connector enable` to let outside agents connect over HTTP.");
     }
-    println!("Stop this server and use desktop Settings to change pairing, network, or connector access.");
+    if owner_locked {
+        println!("The owner lock is on: those commands ask for the owner passphrase.");
+    } else {
+        println!("Any `codemux` command you run can change these settings; run `codemux owner passphrase set` to require a passphrase.");
+    }
     println!("Account-mode / hosted access continues to work if it was configured.");
     println!("Press Ctrl-C (or send SIGTERM) to stop the server.");
 }

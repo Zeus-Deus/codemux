@@ -488,6 +488,10 @@ pub struct ControlEnvelope {
     pub request: ControlRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<ControlClient>,
+    /// The owner passphrase for this one request, when the owner lock is on.
+    /// The CLI sends it only after a hidden terminal prompt; nothing stores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<crate::owner_auth::OwnerProof>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -752,6 +756,9 @@ pub fn spawn_control_server<R: Runtime>(app: AppHandle<R>) {
         return;
     }
 
+    // The owner lock this server enforces until it next starts.
+    crate::owner_auth::load_for_server();
+
     tauri::async_runtime::spawn(async move {
         let listener = match transport::bind(&socket_path) {
             Ok(listener) => listener,
@@ -859,21 +866,27 @@ where
             )
             .to_string())),
             Ok(envelope) => {
-                // Peer verification reads the OS process table, which blocks;
-                // keep it off the async workers. A failed check closes the connection.
-                let client = envelope.client;
-                let caller = tokio::task::spawn_blocking(move || crate::control_identity::resolve_socket_caller(client, peer_pid))
-                    .await
-                    .map_err(|error| format!("Failed to verify control peer: {error}"))?;
+                // Peer verification reads the OS process table and an owner
+                // proof runs argon2, both blocking; keep them off the async
+                // workers. A failed task closes the connection.
+                let (client, proof) = (envelope.client, envelope.owner_proof);
+                let resolved = tokio::task::spawn_blocking(move || {
+                    crate::control_identity::resolve_socket_request(client, peer_pid, proof)
+                })
+                .await
+                .map_err(|error| format!("Failed to verify control peer: {error}"))?;
                 let request = envelope.request;
-                if socket_admin_request(&request) {
-                    control_response(Err(crate::agent_control::ControlError::new(
-                        crate::agent_control::ErrorCode::AdminRefused,
-                        "Administrative socket commands are disabled until socket callers can be independently authenticated; use the app's Settings when available",
-                    ).to_string()))
+                let refused = match &resolved {
+                    Err(refused) => Some(refused.clone()),
+                    Ok(caller) => locked_nested_write(caller, &request),
+                };
+                if let Some(refused) = refused {
+                    control_response(Err(refused.to_string()))
                 } else if !may_park(&request) {
+                    let caller = resolved.expect("refusals were answered above");
                     dispatch_request_as(&app, &caller, request).await
                 } else {
+                    let caller = resolved.expect("refusals were answered above");
                     let work = dispatch_request_as(&app, &caller, request);
                     tokio::pin!(work);
                     loop {
@@ -944,6 +957,16 @@ pub async fn send_control_request_as(
     send_control_request_to(&control_socket_candidates(), request, client).await
 }
 
+/// The passphrase this `codemux` process was given, so a command that sends
+/// several owner requests (such as `connect`) asks only once. It lives in this
+/// process's memory only and is gone when the command exits; nothing writes
+/// it anywhere, so the next command asks again.
+static COMMAND_PROOF: std::sync::Mutex<Option<crate::owner_auth::OwnerProof>> = std::sync::Mutex::new(None);
+
+/// With the owner lock on, a request that needs more than read access is
+/// refused with `owner_proof_required`. At an interactive terminal the CLI
+/// then asks for the passphrase and resends that request. Elsewhere (a
+/// script, a pipe, `codemux mcp`) the refusal stands.
 async fn send_control_request_to(
     candidates: &[PathBuf],
     request: ControlRequest,
@@ -953,7 +976,42 @@ async fn send_control_request_to(
     if client.is_some_and(ControlClient::narrows) {
         ensure_server_enforces_access(&mut connection).await?;
     }
-    connection.exchange(&ControlEnvelope { request, client: client.cloned() }).await
+    let envelope = ControlEnvelope { request, client: client.cloned(), owner_proof: None };
+    let response = connection.exchange(&envelope).await?;
+    if !needs_owner_proof(&response) {
+        return Ok(response);
+    }
+    let remembered = COMMAND_PROOF.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let proof = match remembered {
+        Some(proof) => proof,
+        None if crate::owner_auth::can_prompt() => {
+            crate::owner_auth::OwnerProof::new(crate::owner_auth::prompt("Owner passphrase: ")?)
+        }
+        None => return Ok(response),
+    };
+    let response = connection.exchange(&ControlEnvelope { owner_proof: Some(proof.clone()), ..envelope }).await?;
+    let mut remembered = COMMAND_PROOF.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *remembered = (!refused_with_code(&response, crate::agent_control::ErrorCode::OwnerProofRejected)).then_some(proof);
+    Ok(response)
+}
+
+fn refused_with_code(response: &ControlResponse, code: crate::agent_control::ErrorCode) -> bool {
+    !response.ok && response.error.as_deref().is_some_and(|error| error.starts_with(&format!("{code}: ")))
+}
+
+fn needs_owner_proof(response: &ControlResponse) -> bool {
+    refused_with_code(response, crate::agent_control::ErrorCode::OwnerProofRequired)
+}
+
+/// Send one request with an owner proof the caller already asked for (the
+/// `codemux owner passphrase` commands, which need the current passphrase).
+pub(crate) async fn send_control_request_with_proof(
+    request: ControlRequest,
+    proof: crate::owner_auth::OwnerProof,
+) -> Result<ControlResponse, String> {
+    let mut connection = Connection::open(&control_socket_candidates()).await?;
+    let envelope = ControlEnvelope { request, client: ControlClient::current(), owner_proof: Some(proof) };
+    connection.exchange(&envelope).await
 }
 
 /// MCP callers need a finite exchange even when the endpoint accepts but
@@ -1045,6 +1103,7 @@ async fn ensure_server_enforces_access<S: AsyncRead + AsyncWrite + Unpin>(connec
     let probe = ControlEnvelope {
         request: ControlRequest { command: "status".into(), params: serde_json::json!({}) },
         client: None,
+        owner_proof: None,
     };
     let status = connection.exchange(&probe).await?;
     if status.protocol_version < CONTROL_PROTOCOL_VERSION {
@@ -1127,7 +1186,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if client.is_some_and(ControlClient::narrows) {
                 ensure_server_enforces_access(&mut self).await?;
             }
-            self.exchange_admitted(&ControlEnvelope { request, client: client.cloned() }, &mut admitted, &mut pending_write).await
+            self.exchange_admitted(&ControlEnvelope { request, client: client.cloned(), owner_proof: None }, &mut admitted, &mut pending_write).await
         }).await;
         match result {
             Ok(Ok(response)) => Ok(response),
@@ -1204,7 +1263,7 @@ pub(crate) async fn dispatch_request<R: Runtime>(app: &AppHandle<R>, request: Co
 fn registry_caller(caller: &SocketCaller) -> Result<crate::agent_control::ControlCaller, String> {
     match caller {
         SocketCaller::Local(caller) => Ok(caller.clone()),
-        SocketCaller::Unverified => Ok(crate::agent_control::ControlCaller::unverified_socket()),
+        SocketCaller::OwnerLocked | SocketCaller::Unverified => Ok(crate::agent_control::ControlCaller::unverified_socket()),
         SocketCaller::Agent { .. } => Err(crate::agent_control::ControlError::new(
             crate::agent_control::ErrorCode::AgentIdentityRequired,
             "This process runs under a Codemux agent; use your chat's own Codemux tools for thread control",
@@ -1213,29 +1272,28 @@ fn registry_caller(caller: &SocketCaller) -> Result<crate::agent_control::Contro
     }
 }
 
-/// A same-user process can escape process-tree classification. Until the
-/// socket has an independent owner proof, it cannot grant administrative
-/// authority, including through a registry tool nested in `tool_call`.
-fn socket_admin_request(request: &ControlRequest) -> bool {
+/// With the owner lock on, a registry write nested in `tool_call` (or a bare
+/// socket alias) would only reach the registry as a read-only caller and be
+/// refused there. Refuse it here instead, so the CLI knows to ask for the
+/// passphrase.
+fn locked_nested_write(caller: &SocketCaller, request: &ControlRequest) -> Option<crate::agent_control::ControlError> {
     use crate::agent_control::Access;
 
-    if crate::control_identity::command_access(&request.command, &request.params) == Access::Admin {
-        return true;
+    if !matches!(caller, SocketCaller::OwnerLocked) {
+        return None;
     }
     let (tool, arguments) = if request.command == "tool_call" {
         (request.params.get("name").and_then(Value::as_str), request.params.get("arguments"))
     } else if crate::agent_control::registry::is_socket_alias(&request.command) {
         (Some(request.command.as_str()), Some(&request.params))
     } else {
-        (None, None)
+        return None;
     };
-    tool.is_some_and(|name| {
-        crate::agent_control::registry::lookup(name).is_some_and(|(_, spec)| spec.access() == Access::Admin)
-            || (name == "worktree_create"
-                && arguments
-                    .and_then(|args| args.get("agent_preset_id"))
-                    .is_some_and(|preset| !preset.is_null()))
-    })
+    let name = tool?;
+    let writes = crate::agent_control::registry::lookup(name).is_some_and(|(_, spec)| spec.access() != Access::Read)
+        || (name == "worktree_create"
+            && arguments.and_then(|args| args.get("agent_preset_id")).is_some_and(|preset| !preset.is_null()));
+    writes.then(|| crate::control_identity::owner_proof_required(name))
 }
 
 /// Absent or null params read as `{}`.
@@ -1276,10 +1334,7 @@ fn tools_list(caller: &crate::agent_control::ControlCaller, params: &Value) -> R
         crate::agent_control::ControlError::new(crate::agent_control::ErrorCode::InvalidArguments, error.to_string()).to_string()
     })?;
     Ok(serde_json::json!({
-        "tools": crate::agent_control::registry::tools_for(caller).into_iter().filter(|tool| {
-            crate::agent_control::registry::lookup(tool.name)
-                .is_some_and(|(_, spec)| spec.access() != crate::agent_control::Access::Admin)
-        }).collect::<Vec<_>>(),
+        "tools": crate::agent_control::registry::tools_for(caller),
         "caller": { "principal": caller.principal, "access": caller.access },
     }))
 }
@@ -1302,9 +1357,8 @@ fn control_response(result: Result<Value, String>) -> ControlResponse {
 }
 
 /// Runs a request for `caller`: the access gate (`command_access` then
-/// `SocketCaller::permits`), then the command's handler. The socket entrypoint
-/// withholds Admin requests before reaching this dispatcher.
-async fn dispatch_request_as<R: Runtime>(
+/// `SocketCaller::permits`), then the command's handler.
+pub(crate) async fn dispatch_request_as<R: Runtime>(
     app: &AppHandle<R>,
     caller: &SocketCaller,
     request: ControlRequest,
@@ -2477,9 +2531,11 @@ async fn dispatch_request_as<R: Runtime>(
         })(),
         // ── Web remote access ──
         //
-        // Mint a one-time web-remote pairing code through the owner gate.
-        // External socket peers have no owner proof and are refused before
-        // reaching this handler. Reuses the token path and endpoint
+        // Mint a one-time web-remote pairing code from the terminal (the
+        // `codemux remote pair` CLI, typically over SSH). The link goes back
+        // to that caller only. It is Admin: agent processes are refused, and
+        // with the owner lock on the caller must send the owner passphrase.
+        // Reuses the exact token path + endpoint
         // enumeration the Settings pane uses (`web_remote::control_pair`).
         "web_remote_pair" => {
             let name = request
@@ -2492,6 +2548,25 @@ async fn dispatch_request_as<R: Runtime>(
             crate::web_remote::control_pair(app, name)
                 .and_then(|res| serde_json::to_value(res).map_err(|error| error.to_string()))
         }
+        // The optional owner lock (`codemux owner passphrase …`). Setting,
+        // replacing or clearing it is Admin: with the lock on that needs the
+        // current passphrase, and agent processes are always refused.
+        "owner_lock_status" => Ok(crate::owner_auth::server_status()),
+        "owner_lock_set" => {
+            #[derive(Deserialize)] #[serde(deny_unknown_fields)]
+            struct Args { verifier: String, #[serde(default)] replace: bool }
+            match serde_json::from_value::<Args>(request.params.clone()) {
+                Ok(args) => tokio::task::spawn_blocking(move || crate::owner_auth::server_set(&args.verifier, args.replace))
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result),
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        "owner_lock_clear" => tokio::task::spawn_blocking(crate::owner_auth::server_clear)
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result),
         // Review and approve the MCP servers a project's own files define
         // (`codemux mcp-approve`). Paired devices cannot approve, so this is
         // how a headless `serve` host does.
@@ -2873,36 +2948,42 @@ mod tests {
     }
 
     #[test]
-    fn socket_admin_gate_classifies_direct_and_nested_commands() {
-        for (command, params) in [
-            ("web_remote_enable", serde_json::json!({"scope":"all"})),
-            ("agent_connector_approve", serde_json::json!({"request_id":"x"})),
-            ("automation_create", serde_json::json!({})),
-            ("create_worktree_workspace", serde_json::json!({"agent_preset_id":"p"})),
-        ] {
-            assert!(socket_admin_request(&request(command, params)), "{command}");
-        }
+    fn locked_peers_are_asked_for_proof_for_nested_registry_writes() {
+        let locked = SocketCaller::OwnerLocked;
         // A registry tool's own class must be consulted even though the
         // outer `tool_call` command is classified as a read.
         for (name, _, _) in crate::agent_control::registry::outside_tool_index() {
             let nested = request("tool_call", serde_json::json!({"name":name}));
-            let expected = crate::agent_control::registry::lookup(name)
-                .is_some_and(|(_, spec)| spec.access() == crate::agent_control::Access::Admin);
-            assert_eq!(socket_admin_request(&nested), expected, "{name}");
+            let writes = crate::agent_control::registry::lookup(name)
+                .is_some_and(|(_, spec)| spec.access() != crate::agent_control::Access::Read);
+            let refused = locked_nested_write(&locked, &nested);
+            assert_eq!(refused.is_some(), writes, "{name}");
+            if let Some(refused) = refused {
+                assert_eq!(refused.code, crate::agent_control::ErrorCode::OwnerProofRequired, "{name}");
+            }
         }
-        assert!(socket_admin_request(&request("tool_call", serde_json::json!({
+        assert!(locked_nested_write(&locked, &request("tool_call", serde_json::json!({
             "name": "worktree_create", "arguments": {"agent_preset_id": "p"}
-        }))));
-        assert!(!socket_admin_request(&request("tool_call", serde_json::json!({
-            "name": "worktree_create", "arguments": {"branch": "feature"}
-        }))));
-        for (command, params) in [
-            ("status", serde_json::json!({})),
-            ("notify", serde_json::json!({"message":"hi"})),
-            ("tool_call", serde_json::json!({"name":"thread_list"})),
-        ] {
-            assert!(!socket_admin_request(&request(command, params)), "{command}");
+        }))).is_some());
+        assert!(locked_nested_write(&locked, &request("tool_call", serde_json::json!({"name":"thread_list"}))).is_none());
+        // Top-level commands are gated by `SocketCaller::permits`.
+        assert!(locked_nested_write(&locked, &request("notify", serde_json::json!({"message":"hi"}))).is_none());
+        // Callers that are not waiting on a passphrase reach the registry gate.
+        for caller in [SocketCaller::Unverified, SocketCaller::owner(), agent(crate::agent_control::ControlAccess::FullAccess)] {
+            assert!(locked_nested_write(&caller, &request("tool_call", serde_json::json!({"name":"workspace_create"}))).is_none());
         }
+    }
+
+    #[test]
+    fn owner_proof_is_optional_on_the_wire_and_never_debug_printed() {
+        let bare: ControlEnvelope = serde_json::from_str(r#"{"command":"status","params":{}}"#).unwrap();
+        assert!(bare.owner_proof.is_none());
+        let line = serde_json::to_string(&bare).unwrap();
+        assert!(!line.contains("owner_proof"), "absent proofs are not sent: {line}");
+        let proven: ControlEnvelope =
+            serde_json::from_str(r#"{"command":"notify","params":{},"owner_proof":"correct horse battery"}"#).unwrap();
+        assert!(proven.owner_proof.is_some());
+        assert!(!format!("{proven:?}").contains("correct horse"), "the passphrase never reaches a log line");
     }
 
     #[tokio::test]
@@ -3193,33 +3274,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn socket_admin_is_refused_for_a_verified_same_user_peer() {
+    async fn socket_admin_is_refused_to_agent_processes() {
         let app = tauri::test::mock_app();
         app.manage(AppStateStore::default());
         let (client, server) = tokio::io::duplex(4096);
         let served = tokio::spawn(handle_client(app.handle().clone(), server, Some(std::process::id())));
         let (reader, mut writer) = tokio::io::split(client);
         let mut replies = BufReader::new(reader).lines();
-        for command in ["web_remote_disable", "agent_connector_revoke_all"] {
-            let line = serde_json::json!({"command":command,"params":{}});
+        // Whatever it sends, including an owner proof.
+        for command in ["web_remote_disable", "agent_connector_revoke_all", "owner_lock_set", "owner_lock_clear"] {
+            let line = serde_json::json!({
+                "command": command, "params": {}, "client": {"agent": {"kind": "1"}}, "owner_proof": "correct horse battery",
+            });
             writer.write_all(format!("{line}\n").as_bytes()).await.unwrap();
             assert!(refused_with(&reply(&mut replies).await, "admin_refused"), "{command}");
         }
-        let preset = serde_json::json!({
-            "command":"tool_call",
-            "params":{"name":"worktree_create","arguments":{"agent_preset_id":"p"}}
-        });
-        writer.write_all(format!("{preset}\n").as_bytes()).await.unwrap();
-        assert!(refused_with(&reply(&mut replies).await, "admin_refused"));
-        let ordinary = serde_json::json!({
-            "command":"tool_call",
-            "params":{"name":"worktree_create","arguments":{"repo_path":"relative","branch":"feature"}}
-        });
-        writer.write_all(format!("{ordinary}\n").as_bytes()).await.unwrap();
-        let ordinary = reply(&mut replies).await;
-        assert!(ordinary.ok, "ordinary worktree creation reaches its own validation: {:?}", ordinary.error);
-        writer.write_all(b"{\"command\":\"status\",\"params\":{}}\n").await.unwrap();
-        assert!(reply(&mut replies).await.ok, "the socket still serves ordinary reads");
+        writer.write_all(b"{\"command\":\"status\",\"params\":{},\"client\":{\"agent\":{\"kind\":\"1\"}}}\n").await.unwrap();
+        assert!(reply(&mut replies).await.ok, "agents keep reads");
         drop((writer, replies));
         assert_eq!(served.await.unwrap(), Ok(()));
     }
@@ -3365,7 +3436,7 @@ mod tests {
         assert_eq!(old_client.request.params, Value::Null, "params keep their default");
         let today = request("notify", serde_json::json!({"message":"hi","n":1}));
         let bare = serde_json::to_string(&today).unwrap();
-        let wrapped = serde_json::to_string(&ControlEnvelope { request: today, client: None }).unwrap();
+        let wrapped = serde_json::to_string(&ControlEnvelope { request: today, client: None, owner_proof: None }).unwrap();
         assert_eq!(wrapped, bare, "an owner's line is byte-identical to a bare request");
     }
 
@@ -3584,7 +3655,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn mcp_deadline_partial_write_recovers_without_duplicating_bytes() {
         use std::time::Duration;
-        let envelope = ControlEnvelope { request: request("notify", serde_json::json!({})), client: None };
+        let envelope = ControlEnvelope { request: request("notify", serde_json::json!({})), client: None, owner_proof: None };
         // Fit all the JSON, but not the newline, before the writer stalls.
         let capacity = serde_json::to_vec(&envelope).unwrap().len();
         let (stream, peer) = tokio::io::duplex(capacity);
@@ -4519,61 +4590,187 @@ mod tests {
         server.abort();
     }
 
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "only run as a child of test_named_pipe_external_owner_claim_is_read_only"]
-    fn named_pipe_external_owner_claim_worker() {
-        let path = PathBuf::from(std::env::var_os("CODEMUX_TEST_CONTROL_PIPE").expect("test pipe path"));
+    // ── Owner access from a separate process, with and without the lock ──
+    //
+    // The worker is this test binary run again as another process. On
+    // Windows it is started through a launcher that exits before the worker
+    // connects, so its ancestry cannot be walked, as for a CLI whose
+    // terminal or script has finished.
+
+    /// A fresh endpoint path for one test.
+    fn owner_test_endpoint(dir: &std::path::Path) -> PathBuf {
+        #[cfg(windows)]
+        { let _ = dir; random_pipe_path() }
+        #[cfg(unix)]
+        { dir.join("owner.sock") }
+    }
+
+    /// Start the `worker` test as a separate process and return its pid. The
+    /// worker waits for the `go` file before it connects.
+    fn launch_owner_worker(worker: &str, endpoint: &std::path::Path, dir: &std::path::Path) -> u32 {
+        #[cfg(windows)]
+        let pid = {
+            let pid_path = dir.join("worker.pid");
+            let status = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "$child = Start-Process -FilePath $env:CODEMUX_TEST_EXE -ArgumentList '--exact',$env:CODEMUX_TEST_WORKER,'--ignored','--nocapture' -PassThru -RedirectStandardOutput $env:CODEMUX_TEST_OUT -RedirectStandardError $env:CODEMUX_TEST_ERR; [System.IO.File]::WriteAllText($env:CODEMUX_TEST_PID_PATH, [string]$child.Id)"])
+                .env("CODEMUX_TEST_EXE", std::env::current_exe().unwrap())
+                .env("CODEMUX_TEST_WORKER", worker)
+                .env("CODEMUX_TEST_CONTROL_PIPE", endpoint)
+                .env("CODEMUX_TEST_GO", dir.join("go"))
+                .env("CODEMUX_TEST_PID_PATH", &pid_path)
+                .env("CODEMUX_TEST_OUT", dir.join("out.txt"))
+                .env("CODEMUX_TEST_ERR", dir.join("err.txt"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("run the launcher");
+            assert!(status.success(), "launcher failed");
+            // The launcher has exited by now.
+            std::fs::read_to_string(&pid_path).unwrap().trim().parse().unwrap()
+        };
+        #[cfg(unix)]
+        let pid = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", worker, "--ignored", "--nocapture"])
+            .env("CODEMUX_TEST_CONTROL_PIPE", endpoint)
+            .env("CODEMUX_TEST_GO", dir.join("go"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::fs::File::create(dir.join("out.txt")).unwrap())
+            .stderr(std::fs::File::create(dir.join("err.txt")).unwrap())
+            .spawn()
+            .expect("start the worker")
+            .id();
+        std::fs::write(dir.join("go"), "").unwrap();
+        pid
+    }
+
+    /// Serve the worker's one connection and wait for its verdict.
+    async fn serve_owner_worker(worker: &str) -> tauri::App<tauri::test::MockRuntime> {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = owner_test_endpoint(dir.path());
+        let listener = transport::bind(&endpoint).expect("bind the control endpoint");
+        let worker_pid = launch_owner_worker(worker, &endpoint, dir.path());
+        let (stream, peer_pid) = tokio::time::timeout(std::time::Duration::from_secs(30), listener.accept())
+            .await.expect("client connected in time").expect("accept the client");
+        assert_eq!(peer_pid, Some(worker_pid), "the endpoint must report the external client's kernel PID");
+
+        let app = operation_app();
+        app.manage(crate::web_remote::WebRemoteState::default());
+        let served = tokio::spawn(handle_client(app.handle().clone(), stream, peer_pid));
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(60), served).await.unwrap().unwrap(), Ok(()));
+        let out = dir.path().join("out.txt");
+        let err = || std::fs::read_to_string(dir.path().join("err.txt")).unwrap_or_default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let verdict = loop {
+            let text = std::fs::read_to_string(&out).unwrap_or_default();
+            if text.contains("test result:") { break text; }
+            assert!(std::time::Instant::now() < deadline, "worker never finished:\n{text}\n{}", err());
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        assert!(verdict.contains("1 passed"), "worker failed:\n{verdict}\n{}", err());
+        app
+    }
+
+    /// The worker side: wait for the go-ahead, then connect.
+    fn owner_worker_connection() -> (tokio::runtime::Runtime, Connection) {
+        let go = PathBuf::from(std::env::var_os("CODEMUX_TEST_GO").expect("go file"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !go.exists() {
+            assert!(std::time::Instant::now() < deadline, "never told to connect");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let path = PathBuf::from(std::env::var_os("CODEMUX_TEST_CONTROL_PIPE").expect("endpoint path"));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let connection = runtime.block_on(Connection::open(&[path])).expect("connect to the endpoint");
+        (runtime, connection)
+    }
+
+    fn envelope(command: &str, params: Value, proof: Option<&str>) -> ControlEnvelope {
+        ControlEnvelope {
+            request: request(command, params),
+            client: None,
+            owner_proof: proof.map(|proof| crate::owner_auth::OwnerProof::new(proof.into())),
+        }
+    }
+
+    /// An admin request got past the access gate (its handler may still fail
+    /// on this test app's missing state).
+    fn admitted(response: &ControlResponse) -> bool {
+        ["access_denied", "admin_refused", "owner_proof_required", "owner_proof_rejected"]
+            .iter()
+            .all(|code| !refused_with(response, code))
+    }
+
+    #[test]
+    #[ignore = "only run as a child of separate_cli_owner_writes_and_administers_with_the_lock_off"]
+    fn unlocked_owner_worker() {
+        let (runtime, mut connection) = owner_worker_connection();
         runtime.block_on(async {
-            let mut connection = Connection::open(&[path]).await.expect("connect to test pipe");
-            let client = Some(ControlClient {
-                name: Some("owner".into()),
-                access: Some(crate::agent_control::ControlAccess::FullAccess),
-                agent: None,
-            });
-            let read = connection.exchange(&ControlEnvelope {
-                request: request("status", serde_json::json!({})), client: client.clone(),
-            }).await.unwrap();
-            assert!(read.ok, "an unverified peer can read: {:?}", read.error);
-            let write = connection.exchange(&ControlEnvelope {
-                request: request("notify", serde_json::json!({"message":"must not appear"})), client: client.clone(),
-            }).await.unwrap();
-            assert!(refused_with(&write, "access_denied"), "owner claim cannot write: {:?}", write.error);
-            assert!(write.error.as_deref().is_some_and(|error| error.contains("cannot prove owner authority")), "write refusal should explain the limit: {:?}", write.error);
-            let admin = connection.exchange(&ControlEnvelope {
-                request: request("web_remote_enable", serde_json::json!({})), client,
-            }).await.unwrap();
-            assert!(refused_with(&admin, "admin_refused"), "owner claim cannot administer: {:?}", admin.error);
+            let read = connection.exchange(&envelope("status", serde_json::json!({}), None)).await.unwrap();
+            assert!(read.ok, "{:?}", read.error);
+            let write = connection.exchange(&envelope("notify", serde_json::json!({"message":"from my terminal"}), None)).await.unwrap();
+            assert!(write.ok, "the owner's own CLI can write: {:?}", write.error);
+            let status = connection.exchange(&envelope("owner_lock_status", serde_json::json!({}), None)).await.unwrap();
+            assert_eq!(status.data, Some(serde_json::json!({"enabled": false})), "{:?}", status.error);
+            let clear = connection.exchange(&envelope("owner_lock_clear", serde_json::json!({}), None)).await.unwrap();
+            assert!(clear.ok, "the owner's own CLI can administer: {:?}", clear.error);
+            let pair = connection.exchange(&envelope("web_remote_pair", serde_json::json!({}), None)).await.unwrap();
+            assert!(admitted(&pair), "pairing passes the owner gate: {:?}", pair.error);
         });
     }
 
-    #[cfg(windows)]
+    /// With the owner lock off (the default), a separate CLI is the owner, as
+    /// it was before the lock existed. On Windows its launcher has exited.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn test_named_pipe_external_owner_claim_is_read_only() {
-        let path = random_pipe_path();
-        let listener = transport::bind(&path).expect("bind named pipe");
-        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "control::tests::named_pipe_external_owner_claim_worker", "--ignored", "--nocapture"])
-            .env("CODEMUX_TEST_CONTROL_PIPE", &path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("launch separate pipe client");
-        let child_pid = child.id().expect("client pid");
-        let (stream, peer_pid) = tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept())
-            .await.expect("client connected in time").expect("accept named-pipe client");
-        assert_eq!(peer_pid, Some(child_pid), "the pipe must report the external client's kernel PID");
+    async fn separate_cli_owner_writes_and_administers_with_the_lock_off() {
+        if crate::test_isolation::isolated("control::tests::separate_cli_owner_writes_and_administers_with_the_lock_off") {
+            return;
+        }
+        let app = serve_owner_worker("control::tests::unlocked_owner_worker").await;
+        assert_eq!(app.state::<AppStateStore>().snapshot().notifications.len(), 1, "the owner's write landed");
+    }
 
-        let app = operation_app();
-        let served = tokio::spawn(handle_client(app.handle().clone(), stream, peer_pid));
-        let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
-            .await.expect("client finished in time").expect("wait for pipe client");
-        assert!(output.status.success(), "client failed:\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), served).await.unwrap().unwrap(), Ok(()));
-        assert!(app.state::<AppStateStore>().snapshot().notifications.is_empty(), "denied write changed app state");
+    #[test]
+    #[ignore = "only run as a child of separate_cli_needs_the_passphrase_with_the_lock_on"]
+    fn locked_owner_worker() {
+        const RIGHT: &str = "correct horse battery";
+        let (runtime, mut connection) = owner_worker_connection();
+        runtime.block_on(async {
+            let read = connection.exchange(&envelope("status", serde_json::json!({}), None)).await.unwrap();
+            assert!(read.ok, "reads need no passphrase: {:?}", read.error);
+            let write = connection.exchange(&envelope("notify", serde_json::json!({"message":"must not appear"}), None)).await.unwrap();
+            assert!(refused_with(&write, "owner_proof_required"), "{:?}", write.error);
+            let admin = connection.exchange(&envelope("web_remote_pair", serde_json::json!({}), None)).await.unwrap();
+            assert!(refused_with(&admin, "owner_proof_required"), "{:?}", admin.error);
+            let wrong = connection.exchange(&envelope("notify", serde_json::json!({"message":"must not appear"}), Some("wrong horse battery"))).await.unwrap();
+            assert!(refused_with(&wrong, "owner_proof_rejected"), "{:?}", wrong.error);
+            let write = connection.exchange(&envelope("notify", serde_json::json!({"message":"proven"}), Some(RIGHT))).await.unwrap();
+            assert!(write.ok, "a proven write: {:?}", write.error);
+            let pair = connection.exchange(&envelope("web_remote_pair", serde_json::json!({}), Some(RIGHT))).await.unwrap();
+            assert!(admitted(&pair), "a proven admin request passes the gate: {:?}", pair.error);
+            let after = connection.exchange(&envelope("notify", serde_json::json!({"message":"must not appear"}), None)).await.unwrap();
+            assert!(refused_with(&after, "owner_proof_required"), "a proof covers one request only: {:?}", after.error);
+            let clear = connection.exchange(&envelope("owner_lock_clear", serde_json::json!({}), Some(RIGHT))).await.unwrap();
+            assert!(clear.ok, "a proven owner turns the lock off: {:?}", clear.error);
+            let write = connection.exchange(&envelope("notify", serde_json::json!({"message":"unlocked"}), None)).await.unwrap();
+            assert!(write.ok, "with the lock off again no passphrase is needed: {:?}", write.error);
+        });
+    }
+
+    /// With the owner lock on, the same separate CLI can read, is asked for
+    /// the passphrase for writes and Admin, and gets owner access for one
+    /// request with the right one. On Windows its launcher has exited.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn separate_cli_needs_the_passphrase_with_the_lock_on() {
+        if crate::test_isolation::isolated("control::tests::separate_cli_needs_the_passphrase_with_the_lock_on") {
+            return;
+        }
+        crate::owner_auth::test_lock_with("correct horse battery");
+        let app = serve_owner_worker("control::tests::locked_owner_worker").await;
+        let notes = app.state::<AppStateStore>().snapshot().notifications;
+        assert_eq!(notes.len(), 2, "only the proven and the unlocked writes landed");
+        assert!(!crate::owner_auth::lock_enabled());
     }
 
     #[cfg(windows)]

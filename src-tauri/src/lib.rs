@@ -62,6 +62,7 @@ pub mod memory;
 pub mod notifications;
 pub mod observability;
 pub mod os_input;
+pub mod owner_auth;
 pub mod plugins;
 pub mod ports;
 pub mod presets;

@@ -167,7 +167,7 @@ impl ControlCaller {
             _ => None,
         }
     }
-    /// Trusted in-app calls and verified requests from this app process.
+    /// Trusted in-app calls, and socket callers with the owner's access.
     pub fn trusted() -> Self {
         Self {
             admitted: None,
@@ -180,8 +180,9 @@ impl ControlCaller {
         }
     }
 
-    /// A verified local client. Unnamed callers are the owner; a named one
-    /// has its own receipts and attribution, still governed by `access`.
+    /// A same-user client on the control socket with the owner's access.
+    /// Unnamed callers are the owner; a named one is an outside assistant
+    /// with its own receipts and attribution, still governed only by `access`.
     pub fn local(name: Option<&ClientName>, access: ControlAccess) -> Self {
         match name {
             None => Self { access, ..Self::trusted() },
@@ -195,8 +196,9 @@ impl ControlCaller {
         }
     }
 
-    /// A socket peer without owner proof may use only the outside read
-    /// catalog. It has no owner identity or connector grant.
+    /// A socket peer without the owner's access (the owner lock is on and it
+    /// sent no passphrase, or it runs under a marked Git command) may use
+    /// only the outside read catalog. It has no owner identity or grant.
     pub(crate) fn unverified_socket() -> Self {
         Self {
             admitted: None,

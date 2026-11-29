@@ -13,6 +13,7 @@ pub mod connector;
 mod docs_tests;
 mod door;
 mod output;
+pub mod owner;
 pub mod ports;
 pub mod thread;
 mod tools;
@@ -79,8 +80,7 @@ pub enum CommandSet {
         #[command(subcommand)]
         command: thread::ThreadCommand,
     },
-    /// Network connector administration is temporarily unavailable via CLI;
-    /// use Settings in the desktop app
+    /// Run the network door that assistants on other devices sign in to
     Connector {
         #[command(subcommand)]
         command: connector::ConnectorCommand,
@@ -91,8 +91,7 @@ pub enum CommandSet {
         /// client's own name).
         #[arg(long, value_name = "NAME", value_parser = args::client_name)]
         client: Option<String>,
-        /// Requested access ceiling (default: full-access). The running app
-        /// keeps unverified local socket peers read-only.
+        /// The most this client's calls may do (default: full-access).
         #[arg(long, value_enum, value_name = "LEVEL")]
         access: Option<args::AccessArg>,
     },
@@ -136,7 +135,7 @@ pub enum CommandSet {
         #[command(subcommand)]
         command: IssueCommand,
     },
-    /// Web remote management via CLI is temporarily unavailable; use Settings
+    /// Web remote-access operations
     Remote {
         #[command(subcommand)]
         command: RemoteCommand,
@@ -192,12 +191,12 @@ pub enum CommandSet {
     },
     /// Set this machine up for remote access in one command: sign in, turn on
     /// from-anywhere (relay) access, and install a background service so
-    /// Codemux stays reachable after you log out. Run it while no backend owns
-    /// this machine's configuration.
+    /// Codemux stays reachable after you log out. Safe to re-run — it reports
+    /// the steps that were already done instead of undoing them.
     ///
-    /// If a desktop or manually started server is running, change access in
-    /// desktop Settings or stop that server before running this command.
-    /// `connect off` can stop a managed headless service itself.
+    /// With a Codemux instance already running here it drives that instance
+    /// over the control socket instead of installing a service (two backends
+    /// on one machine would fight over the port and the database).
     Connect {
         #[command(subcommand)]
         command: Option<ConnectCommand>,
@@ -212,6 +211,13 @@ pub enum CommandSet {
         /// Port to bind. Leave unset to keep the current port (default 4377).
         #[arg(long)]
         port: Option<u16>,
+    },
+    /// Turn the optional owner lock on or off. With it on, separate `codemux`
+    /// processes can only read until you type the owner passphrase at a
+    /// hidden prompt, once per command
+    Owner {
+        #[command(subcommand)]
+        command: owner::OwnerCommand,
     },
     /// Sign this machine into a Codemux account. Works from a bare shell —
     /// no GUI, no display, and no running Codemux instance required — so a
@@ -307,19 +313,22 @@ pub enum ConnectCommand {
 
 #[derive(Subcommand)]
 pub enum RemoteCommand {
-    /// Request a one-time pairing code for the web remote server. Standalone
-    /// CLI callers currently lack owner authentication and are refused; use
-    /// desktop Settings. With a LAN listener, foreground `serve` prints an
-    /// initial link at startup; the managed service discards stdout.
+    /// Mint a one-time pairing code for the web remote server and print a
+    /// scannable link + terminal QR. Requires remote access to be enabled in
+    /// Settings first. Handy over SSH: pair a phone/laptop without opening
+    /// the desktop GUI, also while `codemux serve` runs as a background
+    /// service. The link is printed only here. With the owner lock on, asks
+    /// for the owner passphrase first.
     Pair {
         /// Optional label for the paired device. Used as a fallback name if
         /// the connecting browser doesn't provide one of its own.
         #[arg(long)]
         name: Option<String>,
     },
-    /// Turn web remote access on and optionally select its scope and port.
-    /// Standalone CLI callers currently lack owner authentication and are
-    /// refused; use desktop Settings.
+    /// Turn web remote access on (binds the server), optionally selecting which
+    /// interfaces to expose it on and the port. Prints the resulting status and
+    /// the recommended endpoint so you can immediately run `codemux remote pair`.
+    /// Requires the desktop app to be running.
     Enable {
         /// Which interfaces to expose the server on: `all` (every interface),
         /// `tailscale` (tailnet + loopback only), or `loopback` (this machine
@@ -330,9 +339,8 @@ pub enum RemoteCommand {
         #[arg(long)]
         port: Option<u16>,
     },
-    /// Turn web remote access off and sever live connections. Standalone CLI
-    /// callers currently lack owner authentication and are refused; use
-    /// desktop Settings.
+    /// Turn web remote access off — unbinds the server and severs every live
+    /// connection immediately. Requires the desktop app to be running.
     Disable,
 }
 
@@ -640,6 +648,7 @@ impl CommandSet {
             | CommandSet::Remote { .. }
             | CommandSet::Monitor { .. }
             | CommandSet::Connect { .. }
+            | CommandSet::Owner { .. }
             | CommandSet::ReloadUi
             | CommandSet::Json { .. } => true,
             // The app, `serve` and the internal children must start whatever
@@ -664,7 +673,7 @@ impl CommandSet {
 /// flags first, then the root's. Commands that call the control socket fill
 /// the rest from the env (`var`); no other command reads it, so a blank or
 /// misspelled variable cannot stop the app, `serve` or a child from
-/// starting. An unnamed external socket peer remains unverified.
+/// starting. Unnamed calls run as the owner.
 fn caller_of(cli: &Cli, var: impl Fn(&str) -> Option<String>) -> Result<args::CallerArgs, String> {
     let flags = match &cli.command {
         Some(CommandSet::Mcp { client, access }) => args::CallerArgs {
@@ -1248,8 +1257,9 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
             crate::auth::cli_login::run_login(email, token, status).await?;
             Ok(Exit::Done)
         }
-        // `connect` sets up an idle machine. It checks backend ownership before
-        // credential verification and again before saving account and relay state.
+        // `connect` is local for the same reason `login` is — it exists to set
+        // up a machine that has nothing running yet. It reaches for the control
+        // socket only when it detects a live instance (see `web_remote::connect`).
         Some(CommandSet::Connect {
             command,
             email,
@@ -1266,6 +1276,10 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
                     .await?
                 }
             }
+            Ok(Exit::Done)
+        }
+        Some(CommandSet::Owner { command }) => {
+            owner::run(command).await?;
             Ok(Exit::Done)
         }
         Some(CommandSet::Logout) => {
@@ -1399,8 +1413,10 @@ pub(crate) fn print_pairing(data: &Value) {
     }
 }
 
-/// Print the port, bind scope, and recommended endpoint from the
-/// `ControlEnableResult` returned by `web_remote_enable`.
+/// Print the outcome of `codemux remote enable`: the port + bind scope the
+/// server is now on, the recommended reachable endpoint, and a nudge toward
+/// `codemux remote pair`. Reads the `ControlEnableResult` JSON the
+/// `web_remote_enable` control command returns.
 fn print_enable_result(data: &Value) {
     let status = &data["status"];
     let port = status["port"].as_u64().unwrap_or(0);
@@ -1448,7 +1464,7 @@ fn print_enable_result(data: &Value) {
         println!("               {endpoint_host} ({endpoint_kind}, {secure})");
     }
     println!();
-    println!("Use desktop Settings to mint a pairing code for a phone or laptop.");
+    println!("Run `codemux remote pair` to mint a pairing code for a phone or laptop.");
 }
 
 /// Render `text` to a compact terminal QR using the pure-Rust `qrcode`

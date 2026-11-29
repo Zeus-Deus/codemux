@@ -1423,6 +1423,11 @@ async fn spawn_prepared_session<R: Runtime>(
         ("CODEMUX_SESSION_ID".into(), session_id.clone()),
         ("CODEMUX_BROWSER_CMD".into(), "codemux browser".into()),
     ];
+    // `codemux browser open` is a socket write: with the owner lock on it
+    // would stop to ask for the passphrase, so keep the user's own opener.
+    if !crate::owner_auth::lock_enabled() {
+        env.push(("BROWSER".into(), "codemux browser open".into()));
+    }
     env.push(("CODEMUX_WORKSPACE_ID".into(), workspace_id.clone()));
     for kv in workspace_env.iter() {
         env.push(kv.clone());

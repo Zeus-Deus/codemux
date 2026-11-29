@@ -100,7 +100,7 @@ async fn hooks_and_fsmonitor_run_with_the_agent_marker() {
 #[test]
 fn hook_clearing_its_marker_cannot_claim_control_socket_owner() {
     use crate::agent_control::Access;
-    use crate::control_identity::{resolve_socket_caller, SocketCaller};
+    use crate::control_identity::{resolve_socket_caller, OwnerCheck, PeerAncestry, SocketCaller};
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
@@ -145,16 +145,19 @@ fn hook_clearing_its_marker_cannot_claim_control_socket_owner() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(std::fs::read_to_string(marker_file).unwrap(), "unset");
-    assert_eq!(crate::control_identity::peer_agent_status(hook_pid), None,
+    assert_eq!(crate::control_identity::peer_ancestry(hook_pid), PeerAncestry::SourceControlMarked,
         "the marked live Git ancestor must remain visible after the hook clears its own marker");
-    let caller = resolve_socket_caller(None, Some(hook_pid));
-    assert!(
-        matches!(&caller, SocketCaller::Unverified),
-        "cleared hook marker claimed write access through Git: {caller:?}"
-    );
-    assert!(caller.permits("notify", Access::Write).is_err());
-    assert!(caller.permits("create_workspace", Access::Machine).is_err());
-    assert!(caller.permits("web_remote_enable", Access::Admin).is_err());
+    // With or without the owner lock, and whatever it sends.
+    for owner in [OwnerCheck::Unlocked, OwnerCheck::Unproven, OwnerCheck::Proven] {
+        let caller = resolve_socket_caller(None, Some(hook_pid), owner);
+        assert!(
+            matches!(&caller, SocketCaller::Unverified),
+            "cleared hook marker claimed write access through Git: {caller:?}"
+        );
+        assert!(caller.permits("notify", Access::Write).is_err());
+        assert!(caller.permits("create_workspace", Access::Machine).is_err());
+        assert!(caller.permits("web_remote_enable", Access::Admin).is_err());
+    }
     drop(release);
     let output = run.join().unwrap().unwrap();
     assert!(output.status.success(), "checkout: {}", String::from_utf8_lossy(&output.stderr));
@@ -165,7 +168,7 @@ fn hook_clearing_its_marker_cannot_claim_control_socket_owner() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn registered_agent_root_outweighs_marked_git_ancestor() {
-    use crate::control_identity::{peer_agent_status, register_agent_process};
+    use crate::control_identity::{peer_ancestry, register_agent_process, PeerAncestry};
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
@@ -217,18 +220,20 @@ fn registered_agent_root_outweighs_marked_git_ancestor() {
         assert!(Instant::now() < deadline, "registered root never reached its Git hook");
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(peer_agent_status(hook_pid), Some(true), "the registered root above Git wins");
+    assert_eq!(peer_ancestry(hook_pid), PeerAncestry::Agent, "the registered root above Git wins");
     drop(release);
     assert!(root.0.wait().unwrap().success(), "Git checkout failed");
 }
 
-/// The hook can survive after Git and its marked ancestry have exited. Its
-/// request must remain read-only even if it claims to be an owner or agent.
+/// The hook can survive after Git and its marked ancestry have exited. With
+/// the owner lock on, its request stays read-only even if it claims to be an
+/// owner or agent. With the lock off it is indistinguishable from a command
+/// the person typed — the residual risk the lock exists to close.
 #[cfg(target_os = "linux")]
 #[test]
 fn detached_git_hook_cannot_reclaim_owner_socket_access() {
     use crate::agent_control::{Access, ControlAccess};
-    use crate::control_identity::{AgentProcess, ControlClient, SocketCaller, resolve_socket_caller};
+    use crate::control_identity::{AgentProcess, ControlClient, OwnerCheck, SocketCaller, resolve_socket_caller};
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
@@ -285,12 +290,20 @@ fn detached_git_hook_cannot_reclaim_owner_socket_access() {
             agent: Some(AgentProcess { kind: "claimed-agent".into() }),
         }),
     ] {
-        let caller = resolve_socket_caller(client, Some(hook_pid));
-        assert!(matches!(&caller, SocketCaller::Unverified), "detached hook gained a caller identity: {caller:?}");
+        let claims_agent = client.as_ref().is_some_and(|client| client.agent.is_some());
+        let caller = resolve_socket_caller(client.clone(), Some(hook_pid), OwnerCheck::Unproven);
+        assert!(
+            matches!(&caller, SocketCaller::OwnerLocked | SocketCaller::Unverified),
+            "detached hook gained a caller identity with the lock on: {caller:?}"
+        );
         assert!(caller.permits("status", Access::Read).is_ok());
         assert!(caller.permits("notify", Access::Write).is_err());
         assert!(caller.permits("create_workspace", Access::Machine).is_err());
         assert!(caller.permits("web_remote_enable", Access::Admin).is_err());
+        // Lock off: the documented residual. A claimed marker still keeps it
+        // from Admin; a silent hook is the owner.
+        let unlocked = resolve_socket_caller(client, Some(hook_pid), OwnerCheck::Unlocked);
+        assert_eq!(unlocked.permits("web_remote_enable", Access::Admin).is_ok(), !claims_agent, "{unlocked:?}");
     }
     drop(release);
     let stopped = Instant::now() + Duration::from_secs(5);
