@@ -121,7 +121,7 @@ export function DevicesSection() {
     <div className="thin-scrollbar h-full min-h-0 overflow-y-auto px-6 pb-6 pt-2">
       <div className="mx-auto flex max-w-[720px] flex-col gap-7">
         <div className="flex flex-col gap-3">
-          <p className="text-label leading-[18px] text-subtle-foreground">
+          <p className="text-label leading-4.5 text-subtle-foreground">
             Remote Control lets you{" "}
             <span className="font-medium text-muted-foreground">use</span> another device —
             this page moves work{" "}
@@ -268,8 +268,12 @@ function DeviceCardView({
           className="group/device flex min-w-0 flex-1 items-center gap-3 rounded-sm text-left"
         >
           <span className="flex w-4 shrink-0 justify-center">
-            <DeviceGlyph
-              className={cn("size-4", reachable ? "text-muted-foreground" : "text-subtle-foreground")}
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                "size-3.5 text-subtle-foreground transition-[transform,color] duration-150 group-hover/device:text-foreground",
+                expanded && "rotate-90",
+              )}
             />
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -307,15 +311,6 @@ function DeviceCardView({
               )}
             </span>
           </span>
-          {!card.remoteControlServing && (
-            <ChevronRight
-              aria-hidden
-              className={cn(
-                "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-150 group-hover/device:text-foreground",
-                expanded && "rotate-90",
-              )}
-            />
-          )}
         </button>
 
         {card.remoteControlServing && (
@@ -488,7 +483,7 @@ function WorkspaceRow({
 
   return (
     <li
-      className="flex h-8 items-center gap-2.5 rounded-control pl-[18px] pr-2 transition-colors duration-100 hover:bg-sel"
+      className="group/row flex h-8 items-center gap-2.5 rounded-control pl-5 pr-2 transition-colors duration-100 hover:bg-sel"
       data-device-sync-row
     >
       <span className="min-w-0 shrink truncate text-body-sm font-medium text-foreground">
@@ -518,7 +513,9 @@ function WorkspaceRow({
           )}
         </span>
       ) : (
-        <span className="flex shrink-0 items-center">
+        // Revealed on hover or focus, so a long list is not a column of
+        // repeated buttons; always shown where there is no hover.
+        <span className="flex shrink-0 items-center opacity-0 transition-opacity duration-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100">
           {canOpenOnHost && (
             <Button
               type="button"
@@ -588,24 +585,6 @@ function LaptopGlyph({ className }: { className?: string }) {
     >
       <rect x="2.5" y="3" width="11" height="7" rx="1.2" />
       <path d="M1 12.5h14" />
-    </svg>
-  );
-}
-
-function DeviceGlyph({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      aria-hidden
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      className={className}
-    >
-      <rect x="3" y="1.8" width="10" height="12.4" rx="1.4" />
-      <circle cx="8" cy="11.6" r="0.9" fill="currentColor" stroke="none" />
-      <path d="M5.5 4.4h5M5.5 6.6h5" />
     </svg>
   );
 }

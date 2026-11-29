@@ -293,7 +293,7 @@ export function WebhookPanel({
       )}
       {listening === false && (
         <div role="status" data-testid="webhook-listener-off" className="flex items-start gap-2.5">
-          <StatusSymbol status="needs-you" labelled={false} className="mt-[3px]" />
+          <StatusSymbol status="needs-you" labelled={false} className="mt-0.75" />
           <p className="min-w-0 max-w-[620px] flex-1 text-body-sm leading-5 text-muted-foreground">
             <span className="font-semibold text-foreground">
               Remote access is off, so nothing can reach this URL yet.

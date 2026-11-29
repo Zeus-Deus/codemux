@@ -115,7 +115,13 @@ function ChecksStatus({
   if (!entry) return null;
   if (symbolOnly) {
     return (
-      <span role="img" aria-label={entry.word} data-state={checks} className="flex shrink-0">
+      <span
+        role="img"
+        aria-label={entry.word}
+        title={entry.word}
+        data-state={checks}
+        className="flex shrink-0"
+      >
         <StatusSymbol status={entry.kind} size="sm" labelled={false} />
       </span>
     );
@@ -231,7 +237,7 @@ function PrRowImpl({
       data-focused={focused}
       onClick={onSelect}
       className={cn(
-        "group relative flex cursor-pointer flex-col gap-[3px] rounded-control p-2 transition-colors duration-150",
+        "group relative flex cursor-pointer flex-col gap-0.75 rounded-control p-2 transition-colors duration-150",
         rowTone,
       )}
     >

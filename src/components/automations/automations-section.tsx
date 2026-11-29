@@ -501,7 +501,7 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
   );
 
   return frame(
-    mobile || draft !== null ? null : newButton,
+    mobile || (draft !== null && creating) ? null : newButton,
     <div
       data-mobile-automations
       className={cn(
@@ -536,11 +536,11 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
       <nav
         aria-label="Automations"
         style={{ display: mobile ? "none" : undefined }}
-        className="flex w-[280px] min-w-[200px] shrink flex-col self-start pl-4 pr-3 pt-1"
+        className="flex w-70 min-w-50 shrink flex-col self-start pl-4 pr-3 pt-1"
       >
         <ul className="flex flex-col">
           {automations.map((automation) => {
-            const active = selectedId === automation.id && draft === null;
+            const active = selectedId === automation.id && (draft === null || !creating);
             const status = listStatus(automation);
             return (
               <li key={automation.id}>
@@ -552,14 +552,16 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
                     setDraft(null);
                   }}
                   className={cn(
-                    "flex w-full flex-col gap-[3px] rounded-control p-2 text-left transition-colors duration-150",
+                    "flex w-full flex-col gap-0.75 rounded-control p-2 text-left transition-colors duration-150",
                     active ? "bg-sel" : "hover:bg-sel",
                   )}
                 >
                   <span
                     className={cn(
                       "truncate text-body-sm",
-                      active ? "font-semibold text-foreground" : "text-subtle-foreground",
+                      active || status?.kind === "failed"
+                        ? "font-semibold text-foreground"
+                        : "text-subtle-foreground",
                     )}
                   >
                     {automation.name}
@@ -773,7 +775,7 @@ function AutomationDetail({
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex min-h-7.5 items-center gap-2.5">
-      <dt className="w-[76px] shrink-0 text-subtle-foreground">{label}</dt>
+      <dt className="w-19 shrink-0 text-subtle-foreground">{label}</dt>
       <dd className="flex min-w-0 flex-1 items-center gap-2 text-foreground tabular-nums">
         {children}
       </dd>
@@ -854,7 +856,7 @@ function RunHistory({ automationId }: { automationId: number }) {
                 title={run.error ?? undefined}
                 className="flex h-7.5 items-center gap-3.5 text-label"
               >
-                <span className="w-[156px] shrink-0 truncate tabular-nums text-subtle-foreground">
+                <span className="w-39 shrink-0 truncate tabular-nums text-subtle-foreground">
                   {formatStamp(run.scheduled_for)}
                 </span>
                 <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -1223,7 +1225,7 @@ function ScheduleField({
         </div>
       )}
 
-      <div className="flex items-center gap-3 text-label leading-[18px] text-subtle-foreground">
+      <div className="flex items-center gap-3 text-label leading-4.5 text-subtle-foreground">
         <span className="min-w-0 flex-1 truncate">
           Runs {describeSchedule(composed).toLowerCase()}
         </span>
@@ -1347,7 +1349,7 @@ function RepoAccessRow({
   if (hostId === null) return null;
 
   return (
-    <div className="flex items-start gap-2 text-label leading-[18px]">
+    <div className="flex items-start gap-2 text-label leading-4.5">
       {checking ? (
         <>
           <Spinner className="mt-0.5 size-3 shrink-0 text-subtle-foreground" />
@@ -1361,7 +1363,7 @@ function RepoAccessRow({
             status={result.ok ? "done" : "needs-you"}
             size="sm"
             labelled={false}
-            className="mt-[3px]"
+            className="mt-0.75"
           />
           <span
             className={cn(
@@ -1404,7 +1406,7 @@ function Field({
     <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-4">
       <Label
         htmlFor={htmlFor}
-        className="text-body-sm font-normal text-muted-foreground sm:w-[132px] sm:shrink-0 sm:leading-8"
+        className="text-body-sm font-normal text-muted-foreground sm:w-33 sm:shrink-0 sm:leading-8"
       >
         {label}
       </Label>
@@ -1416,7 +1418,7 @@ function Field({
       >
         {children}
         {(hint || inlineHint) && (
-          <p className="text-label leading-[18px] text-subtle-foreground">
+          <p className="text-label leading-4.5 text-subtle-foreground">
             {hint ?? inlineHint}
           </p>
         )}

@@ -274,10 +274,10 @@ function SweepProgressSurface({
   return (
     <>
       <div className="px-4 pt-3.5">
-        <div className="flex h-[18px] items-center gap-2.5">
+        <div className="flex h-4.5 items-center gap-2.5">
           <DialogTitle
             className={cn(
-              "truncate text-body leading-[18px]",
+              "truncate text-body leading-4.5",
               settled && !stopped ? "text-ok" : "text-foreground",
             )}
           >
@@ -300,19 +300,19 @@ function SweepProgressSurface({
       </div>
 
       <div className="flex items-end gap-6 px-4 pt-2.5 pb-4">
-        <div className="flex flex-col gap-[3px]">
+        <div className="flex flex-col gap-0.75">
           <span className="text-title leading-none font-semibold text-foreground tabular-nums">
             {total - index}
           </span>
-          <span className="text-label leading-[14px] text-muted-foreground">
+          <span className="text-label leading-3.5 text-muted-foreground">
             of {total} left
           </span>
         </div>
-        <div className="flex flex-col gap-[3px] pb-0.5">
+        <div className="flex flex-col gap-0.75 pb-0.5">
           <span className="text-body-lg leading-[21px] font-medium text-foreground tabular-nums">
             {formatBytes(outcome.freedBytes)}
           </span>
-          <span className="text-label leading-[14px] text-muted-foreground">
+          <span className="text-label leading-3.5 text-muted-foreground">
             {settled ? "freed" : "freed so far"}
           </span>
         </div>

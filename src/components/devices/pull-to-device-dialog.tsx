@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
-  GitBranch,
   Settings2,
 } from "lucide-react";
 
@@ -522,10 +521,7 @@ function CloneFallbackBlock({
             {syncRow.project_remote ?? "—"}
           </span>
         </SummaryRow>
-        <SummaryRow
-          label="Branch"
-          icon={<GitBranch className="size-3.5 text-subtle-foreground" />}
-        >
+        <SummaryRow label="Branch">
           <span className="font-mono text-label">
             {syncRow.git_branch ?? "main"}
           </span>
@@ -644,7 +640,7 @@ function SummaryRow({
 }) {
   return (
     <div className="flex min-h-7 items-center gap-2.5">
-      <dt className="w-[76px] shrink-0 text-body-sm text-subtle-foreground">
+      <dt className="w-19 shrink-0 text-body-sm text-subtle-foreground">
         {label}
       </dt>
       <dd className="flex min-w-0 flex-1 items-center gap-1.5 text-body-sm text-foreground">
@@ -665,7 +661,7 @@ function Notice({
 }) {
   return (
     <div className="flex items-start gap-2.5 text-body-sm leading-relaxed text-muted-foreground">
-      <StatusSymbol status={tone} labelled={false} className="mt-[3px]" />
+      <StatusSymbol status={tone} labelled={false} className="mt-0.75" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">{children}</div>
     </div>
   );

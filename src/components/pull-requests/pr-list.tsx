@@ -375,7 +375,7 @@ export function PrList({
                     ) : (
                       <p
                         id="pr-group-watching-hint"
-                        className="pl-[25px] pr-2 text-caption leading-[17px] text-subtle-foreground"
+                        className="pl-7 pr-2 text-caption leading-4.5 text-subtle-foreground"
                       >
                         Repositories you have open but aren&apos;t involved in.
                       </p>

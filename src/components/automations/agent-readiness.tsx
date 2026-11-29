@@ -78,7 +78,7 @@ export function AgentReadinessRow({
       <p
         data-testid="automation-agent-readiness"
         data-readiness="unknown"
-        className="text-label leading-[18px] text-subtle-foreground"
+        className="text-label leading-4.5 text-subtle-foreground"
       >
         {label} sign-in on a remote host is checked when the automation runs.
       </p>
@@ -91,7 +91,7 @@ export function AgentReadinessRow({
       <div
         data-testid="automation-agent-readiness"
         data-readiness="checking"
-        className="flex items-center gap-1.5 text-label leading-[18px] text-subtle-foreground"
+        className="flex items-center gap-1.5 text-label leading-4.5 text-subtle-foreground"
       >
         <Spinner className="size-3" aria-hidden />
         Checking {label} on this machine…
@@ -111,13 +111,13 @@ export function AgentReadinessRow({
     <div
       data-testid="automation-agent-readiness"
       data-readiness={readiness}
-      className="flex items-start gap-1.5 text-label leading-[18px]"
+      className="flex items-start gap-1.5 text-label leading-4.5"
     >
       <StatusSymbol
         status={readiness === "ready" ? "done" : blocked ? "needs-you" : "idle"}
         size="sm"
         labelled={false}
-        className="mt-[3px]"
+        className="mt-0.75"
       />
       <span
         className={cn(
