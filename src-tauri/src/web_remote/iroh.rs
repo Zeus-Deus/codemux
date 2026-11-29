@@ -74,7 +74,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 use super::server::OutboundRx;
@@ -2815,15 +2815,26 @@ async fn accept_loop<R: Runtime>(
             incoming.refuse();
             continue;
         };
-        let app = app.clone();
-        let shared = shared.clone();
-        let life = life.clone();
-        tauri::async_runtime::spawn(async move {
-            let _permit = permit;
-            if let Ok(Ok(conn)) = timeout(HANDSHAKE_TIMEOUT, incoming).await {
-                handle_connection(app, shared, conn, life).await;
-            }
-        });
+        tauri::async_runtime::spawn(serve_incoming(
+            app.clone(),
+            shared.clone(),
+            incoming,
+            life.clone(),
+            permit,
+        ));
+    }
+}
+
+/// Serve one admitted connection, holding its relay permit until it ends.
+async fn serve_incoming<R: Runtime>(
+    app: AppHandle<R>,
+    shared: Arc<Shared>,
+    incoming: iroh::endpoint::Incoming,
+    life: ListenerLife,
+    _permit: OwnedSemaphorePermit,
+) {
+    if let Ok(Ok(conn)) = timeout(HANDSHAKE_TIMEOUT, incoming).await {
+        handle_connection(app, shared, conn, life).await;
     }
 }
 
@@ -2912,9 +2923,14 @@ async fn handle_bi_stream<R: Runtime>(
         };
         let admit = {
             let db = app.state::<DatabaseStore>();
+            // The verifier call is not tied to the QUIC connection, so watch
+            // for the browser leaving. The database is only touched in the
+            // poll that completes verification, so cancelling here writes
+            // nothing.
             tokio::select! {
                 biased;
                 _ = life.stopped() => return,
+                _ = conn.closed() => return,
                 result = authorize_account_handshake(
                     &db, &shared, &own_node_id, &hello, HANDSHAKE_TIMEOUT,
                 ) => result,
@@ -4865,6 +4881,70 @@ mod tests {
                 std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, v6.port()))
             }
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn relay_permit_is_released_when_browser_leaves_during_grant_verification() {
+        let app = tauri::test::mock_app();
+        let db = init_test_database();
+        seed_owner(&db);
+        app.manage(db);
+        app.manage(super::super::WebRemoteState::default());
+        let shared = shared_with_trust(true);
+
+        // A verifier that accepts the request and never answers.
+        let verifier = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let prev = std::env::var("CODEMUX_API_URL").ok();
+        std::env::set_var("CODEMUX_API_URL", format!("http://{}", verifier.local_addr().unwrap()));
+
+        let server_ep = Endpoint::builder(presets::Minimal)
+            .alpns(vec![IROH_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client_ep = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let dial = iroh::EndpointAddr::new(server_ep.id()).with_ip_addr(loopback_addr(&server_ep));
+        let permits = Arc::new(Semaphore::new(1));
+        let permit = permits.clone().try_acquire_owned().unwrap();
+        let (_shutdown, life) = watch::channel(false);
+        let server = {
+            let handle = app.handle().clone();
+            let shared = shared.clone();
+            let server_ep = server_ep.clone();
+            tokio::spawn(async move {
+                let incoming = server_ep.accept().await.unwrap();
+                serve_incoming(handle, shared, incoming, ListenerLife(life), permit).await;
+            })
+        };
+
+        let conn = client_ep.connect(dial, IROH_ALPN).await.unwrap();
+        let (mut send, _recv) = conn.open_bi().await.unwrap();
+        let hello = json!({
+            "t": "hello-account",
+            "grant": "fixture-grant",
+            "nonce": "fixture-nonce",
+            "browser_key": random_token(),
+        });
+        write_frame(&mut send, KIND_TEXT, hello.to_string().as_bytes()).await.unwrap();
+        // Verification is pending once the desktop has reached the verifier.
+        let (_pending_request, _) = timeout(Duration::from_secs(5), verifier.accept())
+            .await
+            .expect("desktop calls the verifier")
+            .unwrap();
+        assert_eq!(permits.available_permits(), 0);
+
+        conn.close(0u32.into(), b"browser left");
+        let released = timeout(HANDSHAKE_TIMEOUT / 5, permits.acquire()).await;
+        match prev {
+            Some(v) => std::env::set_var("CODEMUX_API_URL", v),
+            None => std::env::remove_var("CODEMUX_API_URL"),
+        }
+        assert!(released.is_ok(), "permit held until the verifier timeout");
+        timeout(Duration::from_secs(1), server).await.unwrap().unwrap();
+        let db = app.state::<DatabaseStore>();
+        assert!(db.web_remote_list_sessions().is_empty(), "no session for a departed browser");
+        assert_eq!(shared.connections.active_count(), 0);
     }
 
     #[tokio::test]
