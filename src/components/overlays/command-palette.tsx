@@ -60,7 +60,8 @@ import {
   ThemeCoins,
   ThemeSchemeBadge,
 } from "@/components/settings/theme-swatches";
-import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
+import { StatusIndicator } from "@/components/ui/status-indicator";
 import {
   selectActiveWorkspaceId,
   useAppStore,
@@ -79,9 +80,7 @@ import { useProjectAppearance } from "@/components/layout/use-project-appearance
 import { useCoarseClock } from "@/lib/use-coarse-clock";
 import {
   getWorkspaceStatus,
-  STATUS_DOT_CLASS,
   STATUS_LABEL,
-  STATUS_TEXT_CLASS,
 } from "@/lib/pane-status";
 import { shortenPath } from "@/lib/shorten-path";
 import { cn } from "@/lib/utils";
@@ -142,7 +141,6 @@ import {
   workspaceRowBranch,
   workspaceSearchText,
 } from "./command-palette-model";
-import { Eyebrow } from "@/components/ui/eyebrow";
 import { Spinner } from "@/components/ui/spinner";
 import { useFeatureFlags } from "@/stores/feature-flags";
 import { useAuthStore } from "@/stores/auth-store";
@@ -603,7 +601,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
       motion="quick"
       // Mobile's generic dialog rule centers at mid-screen; this top-anchored
       // palette must instead leave room for its reserved results and keyboard.
-      className="top-24 w-full gap-0 border border-border p-0 sm:max-w-[640px] in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]! in-[[data-mobile]]:p-0!"
+      className="top-24 w-full gap-0 rounded-xl! p-0 sm:max-w-[640px] in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]! in-[[data-mobile]]:p-0!"
     >
       {/* Radix unmounts dialog content while closed, so the body's stores,
           clock, and avatar loads cost nothing until the palette opens. */}
@@ -1346,23 +1344,11 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
       className="flex w-full flex-col overflow-hidden bg-popover text-popover-foreground"
     >
       {/* Header */}
-      <div className="flex h-[52px] flex-none items-center gap-2.5 border-b border-hairline pr-3.5 pl-4">
+      <div className="flex h-12.5 flex-none items-center gap-2.5 px-3.5">
         <Search className="size-4 shrink-0 text-subtle-foreground" />
-        {commandsOnly && (
-          <span className="flex h-[22px] flex-none items-center rounded-sm bg-accent-ember/15 px-2 text-caption font-medium text-accent-ember">
-            Commands
-          </span>
-        )}
-        {prsOnly && (
-          <span className="flex h-[22px] flex-none items-center rounded-sm bg-accent-ember/15 px-2 text-caption font-medium text-accent-ember">
-            Pull requests
-          </span>
-        )}
-        {previewTheme && (
-          <span className="flex h-[22px] flex-none items-center rounded-sm bg-accent-ember/15 px-2 text-caption font-medium text-accent-ember">
-            Themes
-          </span>
-        )}
+        {commandsOnly && <ModeChip>Commands</ModeChip>}
+        {prsOnly && <ModeChip>Pull requests</ModeChip>}
+        {previewTheme && <ModeChip>Themes</ModeChip>}
         <CommandPrimitive.Input
           autoFocus
           value={rawQuery}
@@ -1371,7 +1357,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
             setRawQuery(value);
           }}
           placeholder={`Search workspaces, conversations, commands… (${COMMAND_MODE_PREFIX} for commands)`}
-          className="h-8 min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-subtle-foreground"
+          className="h-8.5 min-w-0 flex-1 bg-transparent text-body-lg text-foreground outline-none placeholder:text-subtle-foreground"
         />
         <Kbd>esc</Kbd>
       </div>
@@ -1382,13 +1368,13 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
           ref={listRef}
           // Reserve the viewport rather than resizing the dialog/footer for
           // every debounce, empty state, and asynchronously added section.
-          className="thin-scrollbar [scrollbar-gutter:stable] h-[352px] max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))] scroll-py-8 overflow-x-hidden overflow-y-auto py-1.5 pr-0.5 pl-1.5"
+          className="thin-scrollbar [scrollbar-gutter:stable] h-104 max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))] scroll-py-8 overflow-x-hidden overflow-y-auto pr-0.5 pb-1.5 pl-1.5"
         >
           {totalShown === 0 && prEmpty && <PrModeEmpty state={prEmpty} needle={query.needle} />}
           {totalShown === 0 && !prEmpty && (
-            <div className="flex flex-col items-center gap-1.5 px-5 py-11 text-center">
-              <span className="text-body text-muted-foreground">
-                {inboxSearching ? (
+            <PaletteEmpty
+              headline={
+                inboxSearching ? (
                   "Loading workspaces…"
                 ) : conversationSearching ? (
                   <span className="inline-flex items-center gap-2">
@@ -1399,16 +1385,17 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
                   "Nothing to show yet"
                 ) : (
                   <>
-                    No matches for{" "}
-                    <span className="font-mono text-foreground">{query.needle}</span>
+                    No matches for <Needle>{query.needle}</Needle>
                   </>
-                )}
-              </span>
-              <span className="text-label text-subtle-foreground">
-                Try a branch name, a repo, or{" "}
-                <span className="font-mono">{COMMAND_MODE_PREFIX}</span> for commands
-              </span>
-            </div>
+                )
+              }
+              hint={
+                <>
+                  Try a branch name, a repo, or{" "}
+                  <span className="font-mono text-caption">{COMMAND_MODE_PREFIX}</span> for commands
+                </>
+              }
+            />
           )}
 
           {/* Groups that change place (themes and commands move to the top
@@ -1506,13 +1493,13 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
           of the palette, because that is the only moment Esc does something
           other than close. Narrow screens wrap whole hints onto a second
           row instead of squeezing a label or pushing the count out. */}
-      <div className="flex min-h-[34px] flex-none flex-wrap items-center gap-x-3.5 gap-y-1.5 border-t border-hairline bg-surface-1 px-3.5 py-1.5">
+      <div className="flex min-h-9.5 flex-none flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-background px-3.5 py-2">
         {previewTheme ? (
           <>
             <KeyHint keys="↑↓" label="preview" />
             <KeyHint keys="↵" label="keep it" />
             <KeyHint keys="esc" label={`back to ${appliedTheme.label}`} />
-            <span className="ml-auto text-caption text-muted-foreground">
+            <span className="ml-auto text-label text-subtle-foreground">
               {previewTheme.id === OMARCHY_THEME_ID ? "follows this desktop" : "syncs to your account"}
             </span>
           </>
@@ -1522,7 +1509,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
             <KeyHint keys="↵" label="open" />
             <KeyHint keys={COMMAND_MODE_PREFIX} label="commands" />
             <KeyHint keys={PR_MODE_PREFIX.trim()} label="pull requests" />
-            <span className="ml-auto text-caption text-muted-foreground tabular-nums">
+            <span className="ml-auto text-label tabular-nums text-subtle-foreground">
               {resultCountLabel(totalShown)}
             </span>
           </>
@@ -1533,6 +1520,32 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
 }
 
 // ── Row primitives ───────────────────────────────────────────────────────
+
+/** The mode the query prefix switched into, in front of the input. */
+function ModeChip({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="flex h-5.5 flex-none items-center rounded-sm bg-line-strong px-2 text-label font-medium text-foreground">
+      {children}
+    </span>
+  );
+}
+
+/** A typed query echoed back in an empty state: code-like, so mono. */
+function Needle({ children }: { children: React.ReactNode }) {
+  return <span className="font-mono text-label text-foreground">{children}</span>;
+}
+
+function PaletteEmpty({ headline, hint }: { headline: React.ReactNode; hint: React.ReactNode }) {
+  return (
+    <div
+      role="status"
+      className="flex h-full min-h-24 flex-col items-center justify-center gap-1.5 px-5 text-center"
+    >
+      <span className="text-body text-muted-foreground">{headline}</span>
+      <span className="text-label text-subtle-foreground">{hint}</span>
+    </div>
+  );
+}
 
 function GroupHeader({
   label,
@@ -1547,24 +1560,19 @@ function GroupHeader({
     <div
       data-palette-group={label}
       className={cn(
-        "sticky top-0 z-10 flex h-7 items-center gap-2.5 bg-popover px-2.5",
-        !first && "mt-2",
+        "sticky top-0 z-10 flex items-baseline gap-2 bg-popover px-2 pb-1 text-caption text-subtle-foreground",
+        first ? "pt-1.5" : "pt-3",
       )}
     >
-      <Eyebrow>
-        {label}
-      </Eyebrow>
-      <span className="h-px flex-1 bg-border/60" />
-      <span className="text-caption text-subtle-foreground tabular-nums">{count}</span>
+      <span className="flex-1 font-medium">{label}</span>
+      <span className="tabular-nums">{count}</span>
     </div>
   );
 }
 
-/** Shared row chrome: the 40px selectable line every group renders. The
- *  selected row takes the theme's highlight surface, so a themed palette
- *  stays dark and its color lands on the row you are about to open. Its
- *  text inks are rebound to that surface's own foreground, since a theme may
- *  pair a light highlight with dark text; every label inherits the swap. */
+/** Shared row chrome: the 32px selectable line every group renders. The
+ *  highlighted row takes the soft selection fill and its title the heavier
+ *  weight (`pal-title`); the inks stay as they are. */
 function PaletteItem({
   value,
   onSelect,
@@ -1581,7 +1589,7 @@ function PaletteItem({
       value={value}
       onSelect={onSelect}
       className={cn(
-        "group/pal-row flex h-10 cursor-pointer items-center gap-2.5 rounded-md px-2.5 outline-none select-none data-selected:bg-accent data-selected:[--foreground:var(--accent-foreground)] data-selected:[--muted-foreground:color-mix(in_oklch,var(--accent-foreground)_70%,var(--accent))] data-selected:[--subtle-foreground:var(--muted-foreground)]",
+        "group/pal-row flex h-8 cursor-pointer items-center gap-2.25 rounded-sm px-2 text-body-sm outline-none select-none data-selected:bg-sel",
         className,
       )}
     >
@@ -1590,45 +1598,30 @@ function PaletteItem({
   );
 }
 
-/** The "press enter" affordance that replaces a row's keybind hint while the
- *  row is selected — the palette's one moving part. The shared neutral
- *  keycap, like the footer's: the row's fill already says which one it is. */
-/** Reserves its slot on every row (invisible, not hidden) so the status
- *  column doesn't jump sideways as the selection moves. */
+/** A row's title: semibold while the row is highlighted. */
+const TITLE_CLASS = "truncate group-data-selected/pal-row:font-semibold";
+
+/** The "press enter" key on the highlighted row. Reserves its slot on every
+ *  row (invisible, not hidden) so the status column doesn't jump sideways as
+ *  the selection moves. */
 function EnterBadge() {
-  return <Kbd className="invisible group-data-selected/pal-row:visible">↵</Kbd>;
-}
-
-/** "project · branch" under a row's title: the name is prose, the branch is
- *  code, so only the branch is mono. One truncating run of inline spans, so a
- *  long name ellipsizes inside the 220px budget instead of spilling past it,
- *  and the run still shrinks beside the title in a narrow (mobile) palette. */
-function RowLocation({ name, branch }: { name: string | undefined; branch: string | null }) {
-  if (!name && !branch) return null;
   return (
-    <span className="min-w-0 max-w-[220px] truncate text-label text-subtle-foreground">
-      {name}
-      {name && branch && <span className="mx-1.5">·</span>}
-      {branch && <span className="font-mono">{branch}</span>}
-    </span>
+    <Kbd aria-hidden className="invisible w-3.5 justify-end group-data-selected/pal-row:visible">
+      ↵
+    </Kbd>
   );
 }
 
-/** Avatars need a per-project hook, so each row owns its own component rather
- *  than the parent looping hooks (same pattern as the inbox rail). */
-function RowAvatar({ name, path }: { name: string; path: string }) {
+/** A bare row icon in quiet ink. */
+function RowIcon({ icon: Icon }: { icon: React.ComponentType<{ className?: string }> }) {
+  return <Icon className="size-3.5 flex-none text-subtle-foreground" />;
+}
+
+/** Project tags need a per-project hook, so each row owns its own component
+ *  rather than the parent looping hooks (same pattern as the inbox rail). */
+function RowProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return (
-    <ProjectAvatar
-      name={name}
-      color={appearance.customColor}
-      imageUrl={appearance.imageUrl}
-      cacheBust={appearance.imageVersion}
-      size="md"
-      shape="square"
-      className="flex-none"
-    />
-  );
+  return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
 function WorkspaceItem({
@@ -1649,39 +1642,40 @@ function WorkspaceItem({
     row.status || row.activityAt === undefined
       ? null
       : formatElapsed(Math.max(0, now - row.activityAt));
+  const branch = workspaceRowBranch(row.workspace);
   return (
     <PaletteItem value={row.key} onSelect={onSelect}>
-      <RowAvatar name={row.projectName} path={row.projectPath} />
-      <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
-        <span
-          className={cn(
-            "truncate text-body font-medium",
-            row.parked ? "text-muted-foreground" : "text-foreground/90",
-          )}
-        >
-          {row.workspace.title}
-        </span>
-        <RowLocation name={row.projectName} branch={workspaceRowBranch(row.workspace)} />
+      <RowProjectTag name={row.projectName} path={row.projectPath} />
+      <span
+        className={cn(
+          "min-w-0 shrink",
+          TITLE_CLASS,
+          row.parked ? "text-subtle-foreground" : "text-foreground",
+        )}
+      >
+        {row.workspace.title}
       </span>
-      {current && (
-        <span className="flex-none text-label text-subtle-foreground">
-          current
+      {branch && (
+        <span className="min-w-0 shrink-[2] truncate font-mono text-caption text-subtle-foreground">
+          {branch}
         </span>
       )}
-      {row.status && (
-        <span
-          className={cn(
-            "flex flex-none items-center gap-1.5 text-label",
-            STATUS_TEXT_CLASS[row.status],
+      <span className="flex-1" />
+      {current && <span className="flex-none text-caption text-subtle-foreground">Current</span>}
+      {row.status ? (
+        <StatusIndicator
+          status={row.status}
+          label={STATUS_LABEL[row.status]}
+          showLabel
+          size="sm"
+          className="flex-none text-label"
+        />
+      ) : (
+        <span className="flex flex-none items-center gap-1.5">
+          <StatusIndicator status="idle" showLabel size="sm" className="text-label" />
+          {idleFor && (
+            <span className="text-caption tabular-nums text-subtle-foreground">{idleFor}</span>
           )}
-        >
-          <span className={cn("size-1.5 rounded-full", STATUS_DOT_CLASS[row.status])} />
-          {STATUS_LABEL[row.status]}
-        </span>
-      )}
-      {!row.status && idleFor && (
-        <span className="flex-none text-label tabular-nums text-subtle-foreground">
-          {idleFor}
         </span>
       )}
       <EnterBadge />
@@ -1700,17 +1694,16 @@ function ProjectItem({
 }) {
   return (
     <PaletteItem value={row.key} onSelect={onSelect}>
-      <RowAvatar name={row.group.projectName} path={row.group.projectPath} />
-      <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
-        <span className="truncate text-body font-medium text-foreground/90">
-          {row.group.projectName}
-        </span>
-        <span className="flex-none truncate font-mono text-label text-subtle-foreground">
-          {shortenPath(row.group.projectPath, homeDir)}
-        </span>
+      <RowProjectTag name={row.group.projectName} path={row.group.projectPath} />
+      <span className={cn("min-w-0 shrink text-foreground", TITLE_CLASS)}>
+        {row.group.projectName}
       </span>
-      <span className="flex-none text-label tabular-nums text-subtle-foreground">
-        {row.activeCount > 0 ? `${row.activeCount} active` : "idle"}
+      <span className="min-w-0 shrink-[2] truncate font-mono text-caption text-subtle-foreground">
+        {shortenPath(row.group.projectPath, homeDir)}
+      </span>
+      <span className="flex-1" />
+      <span className="flex-none text-caption tabular-nums text-subtle-foreground">
+        {row.activeCount > 0 ? `${row.activeCount} active` : "Idle"}
       </span>
       <EnterBadge />
     </PaletteItem>
@@ -1732,24 +1725,29 @@ function ConversationItem({
     row.role === "user" ? UserRound : row.role === "assistant" ? Bot : MessageSquareText;
   const roleLabel = row.role === "user" ? "You" : row.role === "assistant" ? "Agent" : "Title";
   const branch = workspace?.git_branch ?? null;
+  const location = workspace?.title;
   return (
     <PaletteItem
       value={`conversation:${row.thread_id}:${row.message_id ?? "title"}`}
       onSelect={onSelect}
-      className="h-[58px] py-1.5"
+      className="h-12.5"
     >
-      <span className="flex size-6 flex-none items-center justify-center rounded-md border border-border/60 bg-surface-1 text-subtle-foreground">
-        <Icon className="size-3" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <RowIcon icon={Icon} />
+      <span className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-body-sm font-medium text-foreground/90">
+          <span className={cn("min-w-0 shrink text-foreground", TITLE_CLASS)}>
             {row.session_title || "Untitled chat"}
           </span>
-          <RowLocation name={workspace?.title} branch={branch} />
+          {(location || branch) && (
+            <span className="min-w-0 shrink-[2] truncate text-label text-subtle-foreground">
+              {location}
+              {location && branch && <span aria-hidden> · </span>}
+              {branch && <span className="font-mono text-caption">{branch}</span>}
+            </span>
+          )}
         </span>
-        <span className="flex min-w-0 items-baseline gap-1.5 text-label text-muted-foreground">
-          <span className="flex-none font-medium text-subtle-foreground">{roleLabel}</span>
+        <span className="flex min-w-0 items-baseline gap-1.5 text-label text-subtle-foreground">
+          <span className="flex-none font-medium text-muted-foreground">{roleLabel}</span>
           <span className="truncate">
             <HighlightedSearchText text={row.snippet} query={query} />
           </span>
@@ -1772,7 +1770,7 @@ function HighlightedSearchText({ text, query }: { text: string; query: string })
     escaped.some((term) => part.toLocaleLowerCase().startsWith(term.replace(/\\/g, ""))) ? (
       <mark
         key={`${index}:${part}`}
-        className="rounded-sm bg-accent-ember/15 px-0.5 text-foreground"
+        className="bg-transparent font-semibold text-foreground"
       >
         {part}
       </mark>
@@ -1800,17 +1798,17 @@ function ThemeItemRow({
 }) {
   return (
     <PaletteItem value={row.key} onSelect={onSelect}>
-      <ThemeCoins theme={row.theme} size={22} />
-      <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground/90">
+      <ThemeCoins theme={row.theme} size={20} />
+      <span className={cn("min-w-0 flex-1 text-foreground", TITLE_CLASS)}>
         {row.theme.id === OMARCHY_THEME_ID ? "Follow Omarchy" : row.theme.label}
         {row.theme.id === OMARCHY_THEME_ID && (
-          <span className="ml-2 text-label font-normal text-muted-foreground">Automatic · {row.theme.label.replace("Omarchy · ", "")}</span>
+          <span className="ml-2 text-label font-normal text-subtle-foreground">Automatic · {row.theme.label.replace("Omarchy · ", "")}</span>
         )}
       </span>
       <ThemeSchemeBadge scheme={row.theme.scheme} />
       {applied && (
-        <span className="flex-none text-label text-subtle-foreground">
-          current
+        <span className="flex-none text-caption text-subtle-foreground">
+          Current
         </span>
       )}
       <ThemeAnsiDots theme={row.theme} />
@@ -1826,13 +1824,10 @@ function ThemeStudioItemRow({
   row: ThemeStudioRow;
   onSelect: () => void;
 }) {
-  const Icon = row.icon;
   return (
     <PaletteItem value={row.key} onSelect={onSelect}>
-      <span className="flex size-5 flex-none items-center justify-center rounded-sm border border-border/60 text-subtle-foreground">
-        <Icon className="size-3" />
-      </span>
-      <span className="min-w-0 flex-1 truncate text-body text-muted-foreground">
+      <RowIcon icon={row.icon} />
+      <span className={cn("min-w-0 flex-1 text-muted-foreground", TITLE_CLASS)}>
         {row.label}
       </span>
       <EnterBadge />
@@ -1841,54 +1836,52 @@ function ThemeStudioItemRow({
 }
 
 function CommandItemRow({ row, onSelect }: { row: CommandRow; onSelect: () => void }) {
-  const Icon = row.command.icon;
   return (
     <PaletteItem value={row.key} onSelect={onSelect}>
-      <span className="flex size-5 flex-none items-center justify-center rounded-sm border border-border/60 text-subtle-foreground">
-        <Icon className="size-3" />
-      </span>
-      <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground/90">
+      <RowIcon icon={row.command.icon} />
+      <span className={cn("min-w-0 flex-1 text-foreground", TITLE_CLASS)}>
         {row.command.label}
       </span>
       {row.keys && (
-        <span className="flex-none rounded-sm border border-border/60 px-1.5 py-0.5 font-mono text-caption text-muted-foreground group-data-selected/pal-row:hidden">
-          {formatKeyCombo(row.keys)}
-        </span>
+        <Kbd className="group-data-selected/pal-row:hidden">{formatKeyCombo(row.keys)}</Kbd>
       )}
       <EnterBadge />
     </PaletteItem>
   );
 }
 
-/** A pull request in `pr ` mode: dot, number, title, repository. */
+/** What a pull request's checks are doing, in the status vocabulary. */
+const PR_CHECKS_STATUS = {
+  failing: { status: "failed", label: "Checks failing" },
+  pending: { status: "working", label: "Checks running" },
+  passing: { status: "done", label: "Checks passing" },
+} as const;
+
+/** A pull request in `pr ` mode: number, title, repository, checks. */
 function PrPaletteItem({ row, onSelect }: { row: PrRow; onSelect: () => void }) {
+  const checks = row.checks ? PR_CHECKS_STATUS[row.checks as keyof typeof PR_CHECKS_STATUS] : undefined;
   return (
     <PaletteItem value={`pr:${rowKey(row)}`} onSelect={onSelect}>
-      <span className="flex size-5 flex-none items-center justify-center">
-        <span
-          aria-hidden
-          className={cn(
-            "size-2 rounded-full",
-            row.checks === "failing"
-              ? "bg-destructive"
-              : row.checks === "pending"
-                ? "bg-status-working"
-                : row.checks === "passing"
-                  ? "bg-status-open"
-                  : "bg-border",
-          )}
-        />
-      </span>
-      <span className="flex-none font-mono text-label text-muted-foreground">
+      <span className="w-9.5 flex-none font-mono text-caption tabular-nums text-muted-foreground">
         {providerRef(resolveProvider(row.providerKind), row.number)}
       </span>
-      <span className="min-w-0 flex-1 truncate text-body text-foreground/90">
+      <span className={cn("min-w-0 shrink text-foreground", TITLE_CLASS)}>
         {row.title}
       </span>
       {row.repo && (
-        <span className="flex-none truncate text-label text-subtle-foreground">
+        <span className="min-w-0 shrink-[2] truncate text-label text-subtle-foreground">
           {row.repo}
         </span>
+      )}
+      <span className="flex-1" />
+      {checks && (
+        <StatusIndicator
+          status={checks.status}
+          label={checks.label}
+          showLabel
+          size="sm"
+          className="flex-none text-label"
+        />
       )}
       <EnterBadge />
     </PaletteItem>
@@ -1912,8 +1905,7 @@ function PrModeEmpty({ state, needle }: { state: PrModeEmptyState; needle: strin
       "No open pull requests"
     ) : (
       <>
-        No pull requests match{" "}
-        <span className="font-mono text-foreground">{needle}</span>
+        No pull requests match <Needle>{needle}</Needle>
       </>
     );
   const hint =
@@ -1922,10 +1914,5 @@ function PrModeEmpty({ state, needle }: { state: PrModeEmptyState; needle: strin
       : state.kind === "unreachable"
         ? "Check your connection or sign-in, then open Pull requests to retry"
         : "Search by number, title, repository, or author";
-  return (
-    <div className="flex flex-col items-center gap-1.5 px-5 py-11 text-center">
-      <span className="text-body text-muted-foreground">{headline}</span>
-      <span className="text-label text-subtle-foreground">{hint}</span>
-    </div>
-  );
+  return <PaletteEmpty headline={headline} hint={hint} />;
 }
