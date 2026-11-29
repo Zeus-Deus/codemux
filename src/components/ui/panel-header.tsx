@@ -15,8 +15,12 @@ import { cn } from "@/lib/utils"
  * compromise between them — they are the two the app genuinely needs:
  *
  * - `floating` (40px) is GUI chrome that overlaps content and reaches the
- *   window's top edge, so it carries no rule of its own.
- * - `inline` (36px) is in-flow and ruled off from the content beneath it.
+ *   window's top edge.
+ * - `inline` (36px) is in-flow, above the content it titles.
+ *
+ * Neither draws a rule: space and type separate a header from its content.
+ * A caller whose content genuinely needs a divider adds `border-b
+ * border-line` itself.
  *
  * Deliberately not one height: `right-panel.test.tsx` pins both, because
  * the panel is 40px tall when it sits in the frameless titlebar band and
@@ -26,7 +30,7 @@ import { cn } from "@/lib/utils"
  * 32px button and `icon-sm` is 28px, neither of which breathes inside the
  * 28px bars these headers used to be.
  *
- * Padding, gap and the border alpha are part of the contract — a caller
+ * Padding and gap are part of the contract — a caller
  * that needs tighter insets can still override them through `className`
  * (`cn` resolves the conflict in the caller's favour), but it then owns
  * the reason.
@@ -37,7 +41,7 @@ const panelHeaderVariants = cva(
     variants: {
       variant: {
         floating: "h-10",
-        inline: "h-9 border-b border-hairline",
+        inline: "h-9",
       },
     },
     defaultVariants: {

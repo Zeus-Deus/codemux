@@ -5,40 +5,45 @@ import { Slot } from "radix-ui"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  // Press feedback is a 3% shrink rather than a 1px drop, so it reads the same
-  // on a 24px icon button and a 40px primary action. Menu triggers skip it:
-  // the menu opening is their feedback. Disabled sits at 64% so a disabled
-  // label stays legible. The focus ring is drawn inside the border with a
-  // 1px gap, so it can't be clipped by a scrolling parent or bleed into a
-  // neighbouring control.
+  // Flat by design: no bevels or cast shadows, a 7px corner and weight 600
+  // for the filled actions. Press feedback is a 3% shrink, so it reads the
+  // same on a 24px icon button and a 32px primary action. Menu triggers skip
+  // it: the menu opening is their feedback. The focus ring is drawn inside
+  // the border with a 1px gap, so it can't be clipped by a scrolling parent
+  // or bleed into a neighbouring control.
   //
-  // Icons take `--control-icon-color`. Outline, toolbar and ghost buttons
-  // with a label dim the glyph to 72% of the label's colour, so the label
-  // leads and the icon still follows hover and tone changes. Icon-only sizes
-  // reset it: with no label beside it, a dimmed glyph is just a weaker one.
-  "group/button inline-flex shrink-0 items-center justify-center rounded-control border border-transparent text-body font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,scale] duration-100 outline-none select-none [--control-icon-color:currentColor] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:ring-offset-1 focus-visible:ring-offset-background active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none disabled:opacity-64 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-(--control-icon-color)",
+  // Icons take `--control-icon-color`. Text buttons with a label dim the
+  // glyph to the secondary ink, so the label leads and the icon still
+  // follows hover and tone changes. Icon-only sizes reset it: with no label
+  // beside it, a dimmed glyph is just a weaker one.
+  "group/button inline-flex shrink-0 items-center justify-center rounded-control border border-transparent text-body-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,scale] duration-100 outline-none select-none [--control-icon-color:currentColor] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:ring-offset-1 focus-visible:ring-offset-background active:not-aria-[haspopup]:scale-[0.97] disabled:pointer-events-none aria-invalid:border-bad aria-invalid:ring-3 aria-invalid:ring-bad/20 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-(--control-icon-color)",
   {
     variants: {
       variant: {
+        // The primary action: ink-filled, whatever the palette's accent is,
+        // so a coloured theme never turns every button into a hot spot.
+        // Disabled swaps to the stronger line with quiet ink rather than
+        // fading, so the label stays readable.
         default:
-          "bg-primary text-primary-foreground shadow-xs shadow-primary/24 dark:shadow-black/40 inset-shadow-highlight hover:bg-primary/90 active:inset-shadow-pressed active:shadow-none disabled:shadow-none disabled:inset-shadow-none",
-        // Ink-on-canvas decisions (Allow, Accept & execute, Run once). Uses
-        // the foreground/background pair instead of `--primary`, so an
-        // accent theme never tints a choice inside the conversation, with
-        // the same highlight and pressed craft as `default`.
+          "bg-foreground font-semibold text-background hover:bg-foreground/90 disabled:bg-line-strong disabled:text-subtle-foreground",
+        // Ink-on-canvas decisions (Allow, Accept & execute, Run once). The
+        // same ink fill as `default`; kept as its own name for call sites
+        // that must stay ink-filled whatever the default becomes.
         inverse:
-          "bg-foreground text-background shadow-xs shadow-black/12 dark:shadow-black/40 inset-shadow-highlight hover:bg-foreground/90 active:inset-shadow-pressed active:shadow-none disabled:shadow-none disabled:inset-shadow-none",
+          "bg-foreground font-semibold text-background hover:bg-foreground/90 disabled:bg-line-strong disabled:text-subtle-foreground",
+        // A secondary action that must read as a button: a 1px ring, no fill.
         outline:
-          "border-input bg-popover text-foreground shadow-xs/5 [--control-icon-color:color-mix(in_oklch,currentColor_72%,transparent)] inset-shadow-bevel hover:bg-surface-2 hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground active:shadow-none active:inset-shadow-none disabled:shadow-none disabled:inset-shadow-none dark:bg-input/32 dark:hover:bg-input/64",
+          "border-line-strong bg-transparent text-foreground [--control-icon-color:var(--color-muted-foreground)] hover:bg-sel aria-expanded:bg-sel disabled:text-subtle-foreground",
         toolbar:
-          "border-border bg-secondary/50 text-muted-foreground [--control-icon-color:color-mix(in_oklch,currentColor_72%,transparent)] inset-shadow-bevel active:inset-shadow-none disabled:inset-shadow-none hover:bg-secondary hover:text-foreground aria-expanded:bg-secondary aria-expanded:text-foreground",
+          "border-line-strong bg-transparent text-muted-foreground [--control-icon-color:var(--color-muted-foreground)] hover:bg-sel hover:text-foreground aria-expanded:bg-sel aria-expanded:text-foreground disabled:text-subtle-foreground",
+        // Quiet text button: secondary ink, a soft fill on hover.
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/90 active:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+          "text-muted-foreground [--control-icon-color:var(--color-muted-foreground)] hover:bg-sel hover:text-foreground aria-expanded:bg-sel aria-expanded:text-foreground disabled:text-subtle-foreground",
         ghost:
-          "[--control-icon-color:color-mix(in_oklch,currentColor_72%,transparent)] hover:bg-surface-2 hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
+          "[--control-icon-color:var(--color-muted-foreground)] hover:bg-sel hover:text-foreground aria-expanded:bg-sel aria-expanded:text-foreground disabled:text-subtle-foreground",
         destructive:
-          "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:ring-destructive/60 dark:bg-destructive/20 dark:hover:bg-destructive/30",
-        link: "text-primary underline-offset-4 hover:underline active:scale-100",
+          "text-bad hover:bg-bad-soft focus-visible:ring-bad/60 aria-expanded:bg-bad-soft disabled:text-subtle-foreground",
+        link: "text-foreground underline underline-offset-4 decoration-line-strong hover:decoration-current active:scale-100 disabled:text-subtle-foreground",
       },
       size: {
         // Control-height scale: xs 24, sm 28, default 32, lg 36. A desktop
