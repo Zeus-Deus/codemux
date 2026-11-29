@@ -5,6 +5,7 @@ import {
   type DeviceTone,
 } from "@/components/devices/use-device-cards";
 import { CommandItem } from "@/components/ui/command";
+import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicator";
 import { cn } from "@/lib/utils";
 import { useAddDeviceDialogStore } from "@/stores/add-device-dialog-store";
 import { useHostStatuses } from "@/stores/host-status-store";
@@ -17,7 +18,7 @@ import type { HostView } from "@/tauri/commands";
 // inline check when selected, and its status on the right. The SSH address
 // lives in the row's tooltip.
 export const DEVICE_ROW =
-  "flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-left text-label font-medium text-foreground data-selected:bg-surface-2";
+  "flex h-7.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-foreground data-selected:bg-sel";
 
 const TONE_LABEL: Record<DeviceTone, string> = {
   online: "Online",
@@ -27,19 +28,19 @@ const TONE_LABEL: Record<DeviceTone, string> = {
   checking: "Checking…",
 };
 
-const TONE_DOT: Record<DeviceTone, string> = {
-  online: "bg-status-open",
-  updating: "bg-status-remote motion-safe:animate-pulse",
-  attention: "bg-status-working",
-  offline: "bg-muted-foreground/60",
-  checking: "bg-muted-foreground/40",
+const TONE_STATUS: Record<DeviceTone, StatusKind> = {
+  online: "done",
+  updating: "working",
+  attention: "needs-you",
+  offline: "idle",
+  checking: "working",
 };
 
-/** The accent check. Wrapped so the highlighted row's icon recolouring
+/** The selected check. Wrapped so the highlighted row's icon recolouring
  *  (which targets the item's direct `svg` children) leaves it alone. */
 export function SelectedMark() {
   return (
-    <span className="flex shrink-0 text-accent-ember" aria-label="Selected">
+    <span className="flex shrink-0 text-foreground" aria-label="Selected">
       <Check className="size-3.5" />
     </span>
   );
@@ -131,13 +132,16 @@ export function DeviceOptions({
               {host.name}
             </span>
             {hostId === host.id && <SelectedMark />}
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-caption text-subtle-foreground">
-              <span
-                aria-hidden
-                className={cn("size-1.5 rounded-full", TONE_DOT[tone])}
-              />
-              {TONE_LABEL[tone].toLowerCase()}
-            </span>
+            <StatusIndicator
+              status={TONE_STATUS[tone]}
+              label={TONE_LABEL[tone].toLowerCase()}
+              showLabel
+              size="sm"
+              className={cn(
+                "ml-auto shrink-0 text-caption",
+                tone === "offline" || tone === "checking" ? "text-subtle-foreground" : undefined,
+              )}
+            />
           </CommandItem>
         );
       })}
@@ -159,7 +163,7 @@ export function DeviceMenuFooter({ onDone }: { onDone: () => void }) {
     <button
       type="button"
       onClick={openDeviceSettings}
-      className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-left text-label text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
+      className="flex h-7.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
     >
       {hosts.length === 0 ? (
         <Plus className="size-3.5" />

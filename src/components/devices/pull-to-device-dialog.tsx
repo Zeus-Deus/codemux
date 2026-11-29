@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
 import {
-  AlertTriangle,
   ArrowDownToLine,
   ChevronDown,
   ChevronRight,
@@ -18,7 +17,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
@@ -36,7 +34,7 @@ import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { useHostsStore } from "@/stores/hosts-store";
 
 import { remoteProjectName } from "./use-device-cards";
-import { eyebrowVariants } from "@/components/ui/eyebrow";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { Spinner } from "@/components/ui/spinner";
 
 interface Props {
@@ -307,13 +305,11 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="sm:max-w-[480px] bg-popover p-0 gap-0 overflow-hidden"
+        className="sm:max-w-[480px]"
       >
-        <DialogHeader className="px-5 pt-4 pb-2">
-          <DialogTitle className="text-body-lg font-semibold">
-            Pull workspace to this device
-          </DialogTitle>
-          <DialogDescription className="text-body-sm text-subtle-foreground">
+        <DialogHeader>
+          <DialogTitle>Pull workspace to this device</DialogTitle>
+          <DialogDescription>
             Bring{" "}
             <span className="font-medium text-foreground">
               {syncRow.title}
@@ -322,12 +318,12 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="px-5 pb-4 space-y-3">
+        <div className="flex flex-col gap-3">
           {previewError ? (
             <ErrorBlock message={previewError} />
           ) : !preview ? (
-            <div className="flex items-center gap-2 py-3 text-body-sm text-muted-foreground">
-              <Spinner className="size-3.5" />
+            <div className="flex items-center gap-2 py-2 text-body-sm text-muted-foreground">
+              <StatusSymbol status="working" size="sm" labelled={false} />
               Checking…
             </div>
           ) : alreadyAdopted ? (
@@ -360,10 +356,9 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
             <NoOptionsBlock />
           )}
 
-          <div className="flex justify-end gap-2 pt-1 border-t border-border/40">
+          <div className="flex justify-end gap-2 pt-2">
             <Button
-              variant="ghost"
-              size="sm"
+              variant="secondary"
               onClick={() => onOpenChange(false)}
               disabled={submitting}
             >
@@ -375,15 +370,13 @@ export function PullToDeviceDialog({ syncRow, onOpenChange }: Props) {
               !preview.is_path_in_use &&
               (preview.can_host_adopt || isCloneMode) && (
                 <Button
-                  variant="secondary"
-                  size="sm"
                   onClick={() => void handleSubmit()}
                   disabled={submitting}
                 >
                   {submitting ? (
                     <Spinner className="size-3" aria-hidden />
                   ) : (
-                    <ArrowDownToLine className="size-3" />
+                    <ArrowDownToLine className="size-3.5" />
                   )}
                   {isCloneMode ? "Clone and open" : "Pull workspace"}
                 </Button>
@@ -410,10 +403,10 @@ function HostBackedAdoptionForm({
 }) {
   return (
     <>
-      <dl className="rounded-md border border-border/60 bg-muted/30 px-3 py-2.5 text-body space-y-1.5">
+      <dl className="flex flex-col">
         <SummaryRow
           label="From"
-          icon={<Cloud className="size-3 text-status-remote" />}
+          icon={<Cloud className="size-3.5 text-muted-foreground" />}
         >
           {preview.host_label ?? "—"}
         </SummaryRow>
@@ -421,7 +414,7 @@ function HostBackedAdoptionForm({
           {remoteProjectName(syncRow) ?? "—"}
         </SummaryRow>
         <SummaryRow label="Branch">
-          <span className="font-mono text-body-sm">
+          <span className="font-mono text-label">
             {syncRow.git_branch ?? "—"}
           </span>
         </SummaryRow>
@@ -435,31 +428,32 @@ function HostBackedAdoptionForm({
       <button
         type="button"
         onClick={onToggleDisclosure}
-        className="flex w-full items-center gap-1 text-body-sm text-subtle-foreground hover:text-foreground transition-colors duration-150"
+        aria-expanded={disclosureOpen}
+        className="flex w-fit items-center gap-1.5 rounded-sm text-label font-medium text-muted-foreground transition-colors duration-100 hover:text-foreground"
       >
         {disclosureOpen ? (
-          <ChevronDown className="size-3" />
+          <ChevronDown aria-hidden className="size-3.5" />
         ) : (
-          <ChevronRight className="size-3" />
+          <ChevronRight aria-hidden className="size-3.5" />
         )}
         What this does
       </button>
 
       {disclosureOpen && (
-        <ul className="rounded-md bg-muted/20 border border-border/40 px-3 py-2 text-body-sm text-muted-foreground leading-relaxed space-y-1">
+        <ul className="flex list-disc flex-col gap-1 pl-5 text-label leading-relaxed text-muted-foreground">
           <li>
-            • Copies the workspace files from{" "}
-            <span className="font-medium text-foreground/90">
+            Copies the workspace files from{" "}
+            <span className="font-medium text-foreground">
               {preview.host_label}
             </span>{" "}
             to this device via rsync.
           </li>
           <li>
-            • The copy on {preview.host_label} stays in place and goes
+            The copy on {preview.host_label} stays in place and goes
             idle until you push back.
           </li>
           <li>
-            • You can push it back to any of your devices anytime from
+            You can push it back to any of your devices anytime from
             the workspace menu.
           </li>
         </ul>
@@ -476,8 +470,8 @@ function HostNotConfiguredBlock({
   onClose: () => void;
 }) {
   return (
-    <div className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2.5 text-body-sm text-warning leading-relaxed space-y-2">
-      <p>
+    <Notice tone="needs-you">
+      <p className="font-medium text-foreground">
         This workspace lives on a device you haven't configured here
         yet
         {hostServerId ? (
@@ -489,22 +483,22 @@ function HostNotConfiguredBlock({
           "."
         )}
       </p>
-      <p className="text-warning">
+      <p>
         Add the device in Settings → Connections → Devices, then come back and pull.
       </p>
       <Button
         variant="outline"
         size="sm"
-        className="border-warning/30 hover:bg-warning/15"
+        className="mt-1 self-start"
         onClick={() => {
           onClose();
           // TODO: deep-link to Settings → Devices when that route lands.
         }}
       >
-        <Settings2 className="size-3" />
+        <Settings2 aria-hidden />
         Open settings
       </Button>
-    </div>
+    </Notice>
   );
 }
 
@@ -517,22 +511,22 @@ function CloneFallbackBlock({
 }) {
   return (
     <>
-      <p className="text-body-sm text-muted-foreground leading-relaxed">
+      <p className="text-body-sm leading-relaxed text-muted-foreground">
         This workspace lives only on another device (no shared host).
         We'll clone it from git.
       </p>
 
-      <dl className="rounded-md border border-border/60 bg-muted/30 px-3 py-2.5 text-body space-y-1.5">
+      <dl className="flex flex-col">
         <SummaryRow label="Clone from">
-          <span className="font-mono text-body-sm break-all">
+          <span className="font-mono text-label break-all">
             {syncRow.project_remote ?? "—"}
           </span>
         </SummaryRow>
         <SummaryRow
           label="Branch"
-          icon={<GitBranch className="size-3 text-subtle-foreground" />}
+          icon={<GitBranch className="size-3.5 text-subtle-foreground" />}
         >
-          <span className="font-mono text-body-sm">
+          <span className="font-mono text-label">
             {syncRow.git_branch ?? "main"}
           </span>
         </SummaryRow>
@@ -543,46 +537,43 @@ function CloneFallbackBlock({
         </SummaryRow>
       </dl>
 
-      <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-body-sm text-warning leading-relaxed">
-        <AlertTriangle className="size-3.5 shrink-0 mt-0.5" />
+      <Notice tone="needs-you">
         <div>
-          <p className="font-medium text-warning">
+          <p className="font-semibold text-foreground">
             Uncommitted work on the other device will NOT come over.
           </p>
-          <p className="text-warning">
+          <p>
             Only committed history clones. If you want the in-flight
             edits, open the other device first and commit (or push
             the workspace to a shared device instead, then pull from
             here).
           </p>
         </div>
-      </div>
+      </Notice>
     </>
   );
 }
 
 function NoOptionsBlock() {
   return (
-    <div className="rounded-md border border-border/60 bg-muted/30 px-3 py-2.5 text-body-sm text-muted-foreground leading-relaxed">
+    <p className="text-body-sm leading-relaxed text-muted-foreground">
       We don't have a way to bring this workspace over yet — no shared
       host, no git remote URL. Open the device it lives on and push
       it to a shared device first, then pull from here.
-    </div>
+    </p>
   );
 }
 
 function PathInUseBlock({ path }: { path: string }) {
   return (
-    <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-body-sm text-destructive leading-relaxed">
-      <p className="mb-1">A different workspace is already using:</p>
-      <p className="font-mono text-label text-destructive break-all">
-        {path}
-      </p>
-      <p className="mt-2 text-destructive">
+    <Notice tone="failed">
+      <p className="font-medium text-bad">A different workspace is already using:</p>
+      <p className="font-mono text-label break-all text-foreground">{path}</p>
+      <p>
         Close that workspace first, or wait for the upcoming "choose
         different path" picker.
       </p>
-    </div>
+    </Notice>
   );
 }
 
@@ -597,8 +588,8 @@ function SameBranchProjectBlock({
   // is "you have a logically-equivalent workspace open — same
   // branch of the same project — just at a different path."
   return (
-    <div className="rounded-md border border-border/60 bg-muted/30 px-3 py-2.5 text-body-sm text-muted-foreground leading-relaxed space-y-2">
-      <p>
+    <div className="flex flex-col gap-2 text-body-sm leading-relaxed text-muted-foreground">
+      <p className="text-foreground">
         You already have this branch open on this device, just at a
         different path.
       </p>
@@ -607,8 +598,9 @@ function SameBranchProjectBlock({
         doing. Open the existing workspace instead.
       </p>
       <Button
-        variant="secondary"
+        variant="outline"
         size="sm"
+        className="self-start"
         onClick={onOpenExisting}
       >
         Open the existing workspace
@@ -619,11 +611,12 @@ function SameBranchProjectBlock({
 
 function AlreadyAdoptedBlock({ onOpen }: { onOpen: () => void }) {
   return (
-    <div className="rounded-md border border-border/60 bg-muted/30 px-3 py-2.5 text-body-sm text-muted-foreground leading-relaxed space-y-2">
+    <div className="flex flex-col gap-2 text-body-sm leading-relaxed text-foreground">
       <p>You've already pulled this workspace to this device.</p>
       <Button
-        variant="secondary"
+        variant="outline"
         size="sm"
+        className="self-start"
         onClick={onOpen}
       >
         Open it
@@ -634,9 +627,9 @@ function AlreadyAdoptedBlock({ onOpen }: { onOpen: () => void }) {
 
 function ErrorBlock({ message }: { message: string }) {
   return (
-    <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-body-sm text-destructive">
-      {message}
-    </div>
+    <Notice tone="failed">
+      <p className="text-bad">{message}</p>
+    </Notice>
   );
 }
 
@@ -650,18 +643,30 @@ function SummaryRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-baseline gap-2">
-      <dt className={cn(eyebrowVariants(), "w-[68px] shrink-0")}>
+    <div className="flex min-h-7 items-center gap-2.5">
+      <dt className="w-[76px] shrink-0 text-body-sm text-subtle-foreground">
         {label}
       </dt>
-      <dd
-        className={cn(
-          "min-w-0 flex-1 text-body-sm text-foreground/90 flex items-center gap-1",
-        )}
-      >
+      <dd className="flex min-w-0 flex-1 items-center gap-1.5 text-body-sm text-foreground">
         {icon}
         <span className="min-w-0 truncate">{children}</span>
       </dd>
+    </div>
+  );
+}
+
+/** A note inside the dialog: the status symbol, then what to know. */
+function Notice({
+  tone,
+  children,
+}: {
+  tone: "needs-you" | "failed";
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-start gap-2.5 text-body-sm leading-relaxed text-muted-foreground">
+      <StatusSymbol status={tone} labelled={false} className="mt-[3px]" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">{children}</div>
     </div>
   );
 }

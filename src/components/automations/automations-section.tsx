@@ -506,7 +506,7 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
       data-mobile-automations
       className={cn(
         "thin-scrollbar flex min-h-0 flex-1 overflow-y-auto",
-        mobile ? "flex-col gap-4 px-4 pb-6" : "flex-wrap gap-x-4",
+        mobile ? "flex-col gap-4 px-4 pb-6" : "gap-x-4",
       )}
     >
       {mobile && (
@@ -536,7 +536,7 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
       <nav
         aria-label="Automations"
         style={{ display: mobile ? "none" : undefined }}
-        className="flex min-w-0 shrink grow-0 basis-[280px] flex-col self-start pl-4 pr-3 pt-1"
+        className="flex w-[280px] min-w-[200px] shrink flex-col self-start pl-4 pr-3 pt-1"
       >
         <ul className="flex flex-col">
           {automations.map((automation) => {
@@ -589,7 +589,7 @@ export function AutomationsSection({ frame = defaultFrame, onClose }: Automation
         </ul>
       </nav>
 
-      <main className="min-w-0 shrink grow-[999] basis-[520px] pb-6 pl-3 pr-6 pt-1">
+      <main className="min-w-0 flex-[999_1_0%] pb-6 pl-3 pr-6 pt-1">
         <div className="flex w-full max-w-[720px] flex-col gap-4">
           {error && <ErrorLine message={error} />}
 
