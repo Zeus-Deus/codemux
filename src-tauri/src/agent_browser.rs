@@ -12831,6 +12831,66 @@ mod tests {
         assert!(!record_path.exists());
     }
 
+    /// Drives `close` through the automation handler: a CLI that reports
+    /// success before its daemon exits must leave the ownership record, and a
+    /// later open must work once the old PID belongs to an unrelated process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn automation_close_handler_keeps_record_until_exit_and_reopens_after_pid_reuse() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let session = format!("automation-close-handler-{}", uuid::Uuid::new_v4().simple());
+        let dir = run_dir_for_session(&session).unwrap();
+        let (temp, mut daemon, record) = browser_identity_fixture_with_attempt_and_dir(
+            &session, browser_owner_token(), None, Some(&dir),
+        );
+        let pid_path = dir.join(format!("{session}.pid"));
+        let record_path = session_pid_path(&session).unwrap();
+        std::fs::write(&pid_path, record.pid.to_string()).unwrap();
+        write_session_pid(&session, &record).unwrap();
+
+        // The CLI records which daemon Codemux named, then reports success.
+        let peers = temp.path().join("peers");
+        let staged = temp.path().join("cli.tmp");
+        std::fs::write(&staged, format!(
+            "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$CODEMUX_BROWSER_DAEMON_PEER\" >> {}\n\
+             printf '%s' '{{\"success\":true,\"data\":{{\"closed\":true}}}}'\n",
+            shell_quote(peers.to_str().unwrap()),
+        )).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cli = temp.path().join("cli");
+        std::fs::rename(&staged, &cli).unwrap();
+        let cli = cli.to_str().unwrap().to_owned();
+
+        let closed = execute_agent_browser_action_with_binary(
+            &session, "close", serde_json::json!({}), 9223, None, cli.clone(),
+        );
+        assert!(closed.is_ok(), "{:?}", closed.err().map(|failure| failure.message));
+        assert_eq!(read_daemon_pid_file(&pid_path), Some(record.pid), "close retired a live daemon's PID file");
+        assert_eq!(read_browser_pid_record(&record_path), Some(record.clone()),
+            "close retired the ownership record before the daemon exited");
+
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        // The old daemon PID now names an unrelated live process.
+        let reused = std::process::id();
+        let reused_start = process_start_time(reused).unwrap();
+        std::fs::write(&pid_path, reused.to_string()).unwrap();
+        write_session_pid(&session, &test_browser_record(reused, reused_start + 1, browser_owner_token().to_owned())).unwrap();
+
+        let reopened = execute_agent_browser_action_with_binary(
+            &session, "open", serde_json::json!({"url": "about:blank"}), 9223, None, cli,
+        );
+        assert!(reopened.is_ok(), "{:?}", reopened.err().map(|failure| failure.message));
+        assert_eq!(process_start_time(reused), Some(reused_start), "the unrelated process was affected");
+        let peers = std::fs::read_to_string(&peers).unwrap();
+        let peers: Vec<_> = peers.lines().collect();
+        assert_eq!(peers, [format!("close {}:{}", record.pid, record.start_time), "open spawn".to_owned()]);
+
+        let _ = std::fs::remove_file(pid_path);
+        clear_session_pid(&session);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn recycled_daemon_pid_file_allows_provisional_spawn_and_pane_retries() {
