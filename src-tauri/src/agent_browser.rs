@@ -3489,23 +3489,67 @@ fn browser_daemon_for_open_attempt(session: &str, attempt: &str) -> Option<Brows
 /// of `attempts`, whether it is a launcher or a daemon it started.
 #[cfg(unix)]
 fn processes_with_open_attempts(session: &str, attempts: &HashSet<String>) -> Vec<(String, u32)> {
+    scan_processes_with_open_attempts(session, attempts).processes
+}
+
+#[cfg(unix)]
+struct OpenAttemptScan {
+    processes: Vec<(String, u32)>,
+    /// A live process of this user whose environment could not be read may
+    /// still carry an attempt, so absence from `processes` proves nothing.
+    inconclusive: bool,
+}
+
+/// sysinfo reports an unreadable environment as an empty one. Our launchers
+/// and daemons always have an environment, so an empty one from a live
+/// browser process of this user is inconclusive unless the kernel shows that
+/// it really is empty.
+#[cfg(unix)]
+fn process_environment_unreadable(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match std::fs::read(format!("/proc/{pid}/environ")) {
+            Ok(_) => false,
+            Err(_) => !process_exit_confirmed(pid),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        !process_exit_confirmed(pid)
+    }
+}
+
+#[cfg(unix)]
+fn scan_processes_with_open_attempts(session: &str, attempts: &HashSet<String>) -> OpenAttemptScan {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
     if attempts.is_empty() {
-        return Vec::new();
+        return OpenAttemptScan { processes: Vec::new(), inconclusive: false };
     }
     let owner = format!("CODEMUX_BROWSER_OWNER={}", browser_owner_token());
     let session_env = format!("CODEMUX_BROWSER_SESSION={session}");
+    let uid = unsafe { libc::getuid() };
     let mut system = System::new();
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing()
             .with_exe(UpdateKind::Always)
-            .with_environ(UpdateKind::Always),
+            .with_environ(UpdateKind::Always)
+            .with_user(UpdateKind::Always),
     );
-    system.processes().values().filter_map(|process| {
+    let mut inconclusive = false;
+    let processes = system.processes().values().filter_map(|process| {
         let env = process.environ();
+        // The process name stays readable when its environment is not.
+        if env.is_empty() && process.thread_kind().is_none()
+            && process.user_id().is_some_and(|user| **user == uid)
+            && process.name().to_string_lossy().starts_with("agent-browser")
+            && process_environment_unreadable(process.pid().as_u32())
+        {
+            inconclusive = true;
+            return None;
+        }
         if ![&owner, &session_env]
             .iter()
             .all(|expected| env.iter().any(|entry| entry.to_string_lossy() == expected.as_str()))
@@ -3519,7 +3563,8 @@ fn processes_with_open_attempts(session: &str, attempts: &HashSet<String>) -> Ve
                 .map(str::to_owned)
         })?;
         Some((attempt, process.pid().as_u32()))
-    }).collect()
+    }).collect();
+    OpenAttemptScan { processes, inconclusive }
 }
 
 #[cfg(unix)]
@@ -3602,20 +3647,19 @@ fn stop_failed_stream_daemons_on_close(session: &str) -> bool {
         .get(session)
         .cloned()
         .unwrap_or_default();
-    for (attempt, record) in browser_daemons_for_open_attempts(session, &attempts) {
+    for (_, record) in browser_daemons_for_open_attempts(session, &attempts) {
         kill_verified_browser_pid(&record, session);
-        if !browser_process_matches(&record, session) {
-            clear_failed_stream_attempt(session, &attempt);
-        }
     }
-    // An attempt that no live process carries is settled, including one
-    // whose launcher exited without starting a daemon. Retire its marker.
-    let live: HashSet<String> = processes_with_open_attempts(session, &attempts)
-        .into_iter()
-        .map(|(attempt, _)| attempt)
-        .collect();
-    for attempt in attempts.difference(&live) {
-        clear_failed_stream_attempt(session, attempt);
+    // An attempt is settled only when a conclusive scan finds no live process
+    // carrying it, launcher or detached daemon, including a launcher that
+    // exited without starting a daemon. A failed process inspection keeps
+    // every marker for a later close.
+    let scan = scan_processes_with_open_attempts(session, &attempts);
+    if !scan.inconclusive {
+        let live: HashSet<String> = scan.processes.into_iter().map(|(attempt, _)| attempt).collect();
+        for attempt in attempts.difference(&live) {
+            clear_failed_stream_attempt(session, attempt);
+        }
     }
     !attempts.is_empty()
 }
@@ -18170,6 +18214,46 @@ mod tests {
         let _ = launcher.kill();
         let _ = launcher.wait();
         assert_eq!(remaining, Some(HashSet::from([live.clone()])));
+
+        assert!(stop_failed_stream_daemons_on_close(&session));
+        assert!(failed_stream_attempts().lock().unwrap().get(&session).is_none());
+    }
+
+    /// sysinfo reports an unreadable environment as empty. A live launcher
+    /// whose environment cannot be read must keep its quarantine marker.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn close_keeps_failed_stream_marker_when_process_environment_is_unreadable() {
+        let session = format!("browser-unreadable-env-{}", uuid::Uuid::new_v4().simple());
+        let attempt = uuid::Uuid::new_v4().simple().to_string();
+        // A non-dumpable process's /proc environ is owned by root, so this
+        // user's inspection of the launcher fails while it keeps running. The
+        // link gives it the launcher's process name.
+        let temp = tempfile::tempdir().unwrap();
+        let python = temp.path().join("agent-browser");
+        std::os::unix::fs::symlink(which::which("python3").unwrap(), &python).unwrap();
+        let mut launcher = std::process::Command::new(&python)
+            .args(["-c", "import ctypes, sys, time\nctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\nprint('ready', flush=True)\ntime.sleep(30)"])
+            .env("CODEMUX_BROWSER_OWNER", browser_owner_token())
+            .env("CODEMUX_BROWSER_SESSION", &session)
+            .env("CODEMUX_BROWSER_OPEN_ATTEMPT", &attempt)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(launcher.stdout.take().unwrap()), &mut ready,
+        ).unwrap();
+        assert_eq!(ready.trim(), "ready");
+        assert!(std::fs::read(format!("/proc/{}/environ", launcher.id())).is_err(),
+            "fixture environment stayed readable");
+        mark_failed_stream_attempt(&session, &attempt);
+
+        assert!(stop_failed_stream_daemons_on_close(&session));
+        let remaining = failed_stream_attempts().lock().unwrap().get(&session).cloned();
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+        assert_eq!(remaining, Some(HashSet::from([attempt])), "an inconclusive scan retired the marker");
 
         assert!(stop_failed_stream_daemons_on_close(&session));
         assert!(failed_stream_attempts().lock().unwrap().get(&session).is_none());
