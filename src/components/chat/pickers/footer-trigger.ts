@@ -17,7 +17,7 @@ export const FOOTER_SEPARATOR =
  *  cap — so a menu that fits on screen shows every row without a
  *  scrollbar, and only scrolls when the window genuinely is too short. */
 export const PICKER_CONTENT =
-  "flex w-[368px] max-w-[calc(100vw-16px)] max-h-(--radix-popover-content-available-height) flex-col overflow-hidden p-0";
+  "flex w-92 max-w-[calc(100vw-16px)] max-h-(--radix-popover-content-available-height) flex-col overflow-hidden p-0";
 
 /** Gap kept between a picker menu and the window edge. */
 export const PICKER_COLLISION_PADDING = 8;

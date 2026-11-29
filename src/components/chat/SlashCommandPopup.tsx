@@ -348,8 +348,8 @@ const CommandRows = memo(function CommandRows({ items, onSelect }: Pick<Props, "
                         <span
                           className={cn(
                             "flex w-3.5 shrink-0 items-center",
-                            item.stacked &&
-                              "flex size-7 shrink-0 items-center justify-center rounded-sm bg-sel",
+                            // Two-line rows keep the icon on the title line.
+                            item.stacked && "h-5 self-start",
                           )}
                         >
                         <Icon

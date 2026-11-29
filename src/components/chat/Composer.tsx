@@ -1647,7 +1647,7 @@ export function Composer({
                 <span className="text-caption font-medium text-muted-foreground">
                   {sessionProviderLabel(session.provider)}
                 </span>
-                <span className="mt-1 whitespace-nowrap font-mono text-micro text-subtle-foreground">
+                <span className="mt-1 whitespace-nowrap text-caption tabular-nums text-subtle-foreground">
                   {when}
                 </span>
               </span>

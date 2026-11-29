@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Grid2x2Plus } from "lucide-react";
 import { ChatGptConnectionErrors } from "@/components/auth/chatgpt-connection";
 import { Button } from "@/components/ui/button";
 import { installProvider, signInToProvider } from "@/lib/agent-chat/provider-sign-in";
@@ -9,7 +10,6 @@ import { useUIStore } from "@/stores/ui-store";
 import type { AgentChatProviderKind, ProviderHealthReport } from "@/tauri/types";
 import { AGENT_NAME, dismissConnectAgent, type FirstRunAgents } from "./first-run-agents";
 import { ProviderLogo } from "./provider-logo";
-import { ProviderLogoStack } from "@/components/ui/provider-logo-stack";
 import { cn } from "@/lib/utils";
 import { CHAT_COLUMN } from "./chat-column";
 
@@ -44,9 +44,7 @@ export function ConnectAgentCard({ agents }: { agents: FirstRunAgents }) {
             <AgentRow key={provider} provider={provider} report={agents.reports[provider]} />
           ))}
           <Row
-            logo={
-              <ProviderLogoStack providers={["cursor", "grok", "antigravity"]} />
-            }
+            logo={<Grid2x2Plus className="size-5 text-muted-foreground" />}
             name="More agents"
             detail="Cursor, Grok, Antigravity, Hermes, or any ACP agent"
           >
@@ -103,7 +101,9 @@ function AgentRow({
   } else if (readiness === "not_installed") {
     detail = provider === "opencode" ? "Not installed · has free models" : "Not installed";
     action = (
-      <Button size="sm" disabled={opening} onClick={() => run(() => installProvider(provider, name))}>
+      // Install only types a command into a terminal: a secondary step, so
+      // the one ink-filled button on the card stays the sign-in.
+      <Button variant="outline" size="sm" disabled={opening} onClick={() => run(() => installProvider(provider, name))}>
         Install
       </Button>
     );

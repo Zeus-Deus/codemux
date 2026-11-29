@@ -88,7 +88,7 @@ export function ContextUsageMeter({
             Context window
           </span>
           <span
-            className="font-mono text-label tabular-nums text-foreground"
+            className="text-label tabular-nums text-foreground"
             data-testid="context-usage-readout"
           >
             {readout}
@@ -112,7 +112,7 @@ export function ContextUsageMeter({
             <span className="text-label text-muted-foreground">
               Total processed
             </span>
-            <span className="font-mono text-label tabular-nums text-foreground">
+            <span className="text-label tabular-nums text-foreground">
               {formatContextTokens(totalProcessedTokens)}
             </span>
           </div>

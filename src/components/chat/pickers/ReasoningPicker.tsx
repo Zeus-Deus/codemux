@@ -262,7 +262,7 @@ export function ReasoningPicker({
               <Zap
                 aria-hidden
                 data-testid="fast-mode-indicator"
-                className="size-3.5 fill-current text-foreground/80"
+                className="size-3.5 fill-current text-foreground"
               />
             ) : reasoningLabel ? (
               <Brain className="size-3.5" />
@@ -272,7 +272,7 @@ export function ReasoningPicker({
               // effort itself; a label with no icon keeps its text.
               <span
                 className={cn(
-                  "max-w-[200px] truncate",
+                  "max-w-50 truncate",
                   (accelerated || reasoningLabel) && CONTEXT_ROW_HIDE_EFFORT,
                 )}
               >
@@ -291,7 +291,7 @@ export function ReasoningPicker({
             ) : (
               !showIconOnly && (
                 <>
-                  <span className="max-w-[200px] truncate">{triggerLabel}</span>
+                  <span className="max-w-50 truncate">{triggerLabel}</span>
                   <ChevronDown className="size-3 text-subtle-foreground" />
                 </>
               )

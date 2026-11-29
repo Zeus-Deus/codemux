@@ -940,7 +940,9 @@ function StripMarkView({ mark }: { mark: StripMark }) {
     case "input":
       return <MessageCircleQuestion className="size-3.5 text-needs-you" aria-hidden />;
     case "waiting":
-      return <StatusSymbol status="needs-you" labelled={false} />;
+      // The agent idles while its subagents work: live work, not a
+      // question for the person.
+      return <StatusSymbol status="working" labelled={false} />;
     case "monitoring":
       // Calm background presence: the eye, never a pulse.
       return (
@@ -953,7 +955,8 @@ function StripMarkView({ mark }: { mark: StripMark }) {
     case "queued":
       return <Clock className="size-3.5 text-muted-foreground" aria-hidden />;
     case "usage":
-      return <Hourglass className="size-3.5 text-needs-you" aria-hidden />;
+      // Resumes on its own once the limit resets: quiet, not a call to act.
+      return <Hourglass className="size-3.5 text-muted-foreground" aria-hidden />;
     case "error":
       return <StatusSymbol status="failed" labelled={false} />;
   }
