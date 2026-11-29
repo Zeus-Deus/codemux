@@ -101,7 +101,6 @@
 #![cfg(unix)]
 
 use std::collections::HashSet;
-use std::process::Stdio;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -519,14 +518,9 @@ async fn fetch_inventory(ssh_target: &str, walk_disk: bool) -> Result<String, St
     };
     let argv = build_inventory_argv(ssh_target, INVENTORY_BUDGET.as_secs(), walk_disk);
     let output = match timeout(budget, async {
-        crate::ssh_policy::checked_ssh(&argv)
-            .await?
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output()
-            .await
+        // A timed-out poll stops the client's whole process group.
+        let mut cmd = crate::ssh_policy::checked_ssh(&argv).await?;
+        crate::ssh_policy::owned_output(&mut cmd, None).await
     })
     .await
     {

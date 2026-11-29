@@ -29,8 +29,20 @@ const PROXY_JUMP_ERROR: &str =
 // whole process group. `$0` names the OpenSSH client to check and run.
 const CHECKED_SSH: &str = r#"
 # Forwarding rules are irrelevant to route selection. OpenSSH 7.2 also
-# cannot dump Unix-socket forwards safely.
-config=$("$0" -G -o ClearAllForwardings=yes "$@" </dev/null) || exit 255
+# cannot dump Unix-socket forwards safely. The check gets the same 5
+# seconds as the native one, even when nothing else bounds the caller.
+# The timer is stopped as soon as the check is reaped.
+config=$(
+    "$0" -G -o ClearAllForwardings=yes "$@" </dev/null &
+    check=$!
+    (sleep 5; kill -KILL "$check") </dev/null >/dev/null 2>&1 &
+    timer=$!
+    wait "$check"
+    status=$?
+    kill "$timer" 2>/dev/null
+    [ "$status" -ne 137 ] || echo "SSH configuration check timed out" >&2
+    exit "$status"
+) || exit 255
 cr=$(printf "\r")
 proxycommand=none
 while IFS= read -r setting; do
@@ -649,13 +661,25 @@ printf 'transport started\n'
     /// like a `Match exec` command that never returns. It records its own
     /// PID and the helper's once both run.
     fn stalling_ssh(root: &Path) -> std::path::PathBuf {
+        fake_ssh(root, r#"[ "$1" = -G ] || exit 3"#)
+    }
+
+    /// A fake OpenSSH client that passes the route check, then stalls in a
+    /// helper during the live connection.
+    fn stalling_live_ssh(root: &Path) -> std::path::PathBuf {
+        fake_ssh(root, r#"[ "$1" != -G ] || exit 0"#)
+    }
+
+    fn fake_ssh(root: &Path, before_stall: &str) -> std::path::PathBuf {
         let ssh = root.join("ssh");
         fs::write(
             &ssh,
             format!(
                 r#"#!/bin/sh
-[ "$1" = -G ] || exit 3
-sleep 60 &
+{before_stall}
+# Detached from the client's pipes so an unowned caller can still collect
+# output once the client itself stops.
+sleep 60 </dev/null >/dev/null 2>&1 &
 printf '%s\n' "$$" "$!" > '{dir}/pids.tmp'
 mv '{dir}/pids.tmp' '{dir}/pids'
 wait
@@ -721,6 +745,44 @@ wait
             pids = stalled_check_pids(root.path()) => pids,
         };
         assert_stopped(&pids).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_live_clients_stop_their_helpers() {
+        let root = tempfile::tempdir().unwrap();
+        let ssh = stalling_live_ssh(root.path());
+        let mut client = checked_ssh_program(&ssh, &["--", "fixture"]).await.unwrap();
+        let pids = tokio::select! {
+            output = owned_output(&mut client, None) => panic!("the stalled client finished: {output:?}"),
+            pids = stalled_check_pids(root.path()) => pids,
+        };
+        assert_stopped(&pids).await;
+    }
+
+    #[test]
+    fn the_shell_route_check_is_bounded_without_an_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let ssh = stalling_ssh(root.path());
+        let started = std::time::Instant::now();
+        let output = Command::new("sh")
+            .args(["-c", CHECKED_SSH])
+            .arg(&ssh)
+            .args(["--", "fixture"])
+            .output()
+            .unwrap();
+        let pids: Vec<i32> = fs::read_to_string(root.path().join("pids"))
+            .unwrap()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        // Nothing owns this group, so the stalled helper is left to the
+        // test; it is the only process the test stops itself.
+        // SAFETY: plain syscall on the helper this test started.
+        unsafe { libc::kill(pids[1], libc::SIGKILL) };
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "{:?}", started.elapsed());
+        assert_eq!(output.status.code(), Some(255), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("timed out"), "{output:?}");
+        assert!(stopped(pids[0]), "the configuration check outlived its timeout");
     }
 
     #[tokio::test]

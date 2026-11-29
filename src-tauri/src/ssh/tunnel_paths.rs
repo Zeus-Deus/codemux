@@ -383,13 +383,13 @@ async fn find_remote_socket(
         .map_err(|error| format!("SSH route check failed: {error}"))?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .stderr(Stdio::null());
     crate::execution::sanitize_appimage_env_tokio(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    // A timeout stops the client's whole process group.
+    let mut child = crate::ssh_policy::ProcessGroup::spawn(&mut cmd)
         .map_err(|error| format!("Could not run SSH socket discovery: {error}"))?;
     let mut stdout = child
+        .0
         .stdout
         .take()
         .ok_or("Missing SSH discovery output pipe")?
@@ -400,7 +400,7 @@ async fn find_remote_socket(
         if output.len() as u64 > MAX_DISCOVERY_OUTPUT {
             return Err(std::io::Error::other("output limit exceeded"));
         }
-        child.wait().await
+        child.0.wait().await
     })
     .await
     .map_err(|_| "SSH socket discovery timed out")?
