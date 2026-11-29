@@ -2113,6 +2113,11 @@ fn fast_forward_checkout(checkout: &Path, base_branch: &str, commit: &str) -> Re
     }
     ensure_checkout_idle(checkout)?;
     verify_checkout_merge_policy(checkout, base_branch, commit)?;
+    // `read-tree -m` trusts the index's stat data, so refresh it first as
+    // `git merge` does. A file whose bytes are unchanged but whose ctime moved
+    // (a refused attempt renames files out and back) would otherwise be
+    // reported as a local edit. Unmerged entries are left to read-tree.
+    run_git_with_index(checkout, &lock, &["update-index", "-q", "--unmerged", "--ignore-submodules", "--refresh"])?;
     run_git_with_index(checkout, &lock, &["read-tree", "-n", "-u", "-m", &old, commit])?;
     let mut files = checkout::PreparedCheckout::new(checkout, &lock, &old, commit)?;
     let update = advance_checkout_head(checkout, &base_ref, &old, commit, || {

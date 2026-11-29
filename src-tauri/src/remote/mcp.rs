@@ -351,11 +351,25 @@ mod tests {
             }
         }
 
+        /// Returns once the port refuses connections, as after a `serve` exit.
+        /// Dropping the listener is not enough: a process another test is
+        /// spawning at that moment holds a copy of the socket until it execs,
+        /// and a connection queued on it then is reset instead of refused.
         fn stop(mut self) {
             self.runtime
                 .take()
                 .unwrap()
                 .shutdown_timeout(Duration::from_secs(5));
+            let addr: std::net::SocketAddr =
+                self.manifest.endpoint.trim_start_matches("http://").parse().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the stopped daemon's port still accepts connections"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 
