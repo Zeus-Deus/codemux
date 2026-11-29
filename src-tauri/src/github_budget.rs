@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::git_provider::exec::{TimedFailure, TimedOutput};
+use crate::git_provider::exec::{
+    capture_pipe, CapturedPipe, TimedFailure, TimedOutput, MAX_CAPTURE_BYTES,
+};
 
 #[path = "github_http.rs"]
 mod http;
@@ -291,7 +293,9 @@ fn remote_repository(url: &str) -> Option<String> {
     })?;
     let (host, path) = if url.contains("://") {
         let parsed = url::Url::parse(url).ok()?;
-        let host = if matches!(parsed.scheme(), "http" | "https") {
+        // github.com's web origin has no port, so `:443` must not turn it
+        // into a different (untrusted) host.
+        let host = if matches!(parsed.scheme(), "http" | "https") && endpoint.host != "github.com" {
             parsed.port().map_or_else(
                 || endpoint.host.clone(),
                 |port| format!("{}:{port}", endpoint.host),
@@ -351,12 +355,14 @@ fn context(path: &Path, args: &[&str]) -> Result<(String, Vec<String>), String> 
         }
     });
     let env_host = std::env::var("GH_HOST").ok();
-    let host = explicit_host
+    let configured_host = explicit_host
         .map(str::to_string)
         .or(repo_host)
         .or_else(|| env_host.filter(|h| !h.trim().is_empty()))
         // OWNER/REPO selects the default host, not a host named OWNER.
-        .or_else(|| selected_repo.map(|_| "github.com".to_string()))
+        .or_else(|| selected_repo.map(|_| "github.com".to_string()));
+    let inferred_from_remote = configured_host.is_none();
+    let host = configured_host
         .or_else(|| {
             repository
                 .as_ref()
@@ -365,6 +371,15 @@ fn context(path: &Path, args: &[&str]) -> Result<(String, Vec<String>), String> 
         .or_else(|| detected.and_then(|d| d.host))
         .unwrap_or_else(|| "github.com".into());
     let host = clean_host(&host).ok_or("Invalid GitHub hostname")?;
+    // gh keys credentials and quota by `github.com`, never its service hosts.
+    let host =
+        crate::git_provider::detect::github_canonical_host(&host).map_or(host, str::to_string);
+    // A remote URL comes from the repository, not the user. Pinning gh to
+    // an unconfigured host would hand it an enterprise env token, so such a
+    // host is refused before any gh call or credential lookup.
+    if inferred_from_remote && !crate::github::gh_host_is_trusted(&host) {
+        return Err(untrusted_host_message(&host));
+    }
     let mut pinned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     if let (Some(explicit), Some(repo)) = (explicit_repo, repository.as_ref()) {
         let repo_path = if repo.split('/').count() == 3 {
@@ -409,6 +424,17 @@ fn context(path: &Path, args: &[&str]) -> Result<(String, Vec<String>), String> 
         }
     }
     Ok((host, pinned))
+}
+
+/// The host comes from repository content, so it is named only as data and
+/// never spliced into the suggested command: a copy-pasted
+/// `gh auth login --hostname <attacker host>` would hand that host a login.
+fn untrusted_host_message(host: &str) -> String {
+    format!(
+        "GitHub host \"{host}\" from this repository's remote is not configured, so no \
+         GitHub credential is used for it. If you trust it, sign in with \
+         `gh auth login --hostname <host>` or map it to GitHub in Settings → Source Control."
+    )
 }
 
 /// Auth and budget probes must use the same offline host resolution as reads.
@@ -1290,6 +1316,8 @@ fn execute(
     crate::execution::sanitize_gui_env_std_keep_dbus(&mut command);
     let output = if let Some(body) = stdin {
         run_with_stdin(command, body, timeout)
+    } else if is_full_pr_diff(args) {
+        crate::git_provider::exec::run_timed_stdout_prefix(command, timeout)
     } else {
         crate::git_provider::exec::run_timed(command, timeout)
     }
@@ -1297,8 +1325,24 @@ fn execute(
         TimedFailure::Timeout => format!("gh command timed out after {}s", timeout.as_secs()),
         TimedFailure::Spawn(_) => "Failed to start GitHub CLI".into(),
         TimedFailure::Wait(_) => "Failed to wait for GitHub CLI".into(),
+        TimedFailure::OutputTooLarge { stream, limit_bytes } => {
+            format!("gh {stream} exceeded the {} MiB output limit", limit_bytes / (1024 * 1024))
+        }
     })?;
     output_result(args, output)
+}
+
+/// Full patches are rendered as labelled prefixes by their callers. Keep
+/// name-only and all other responses strict so incomplete data is never parsed.
+fn is_full_pr_diff(args: &[&str]) -> bool {
+    if args.first() != Some(&"pr")
+        || args.get(1) != Some(&"diff")
+        || args.get(2).and_then(|number| number.parse::<u32>().ok()).is_none()
+    {
+        return false;
+    }
+    let suffix = &args[3..];
+    suffix.is_empty() || (suffix.len() == 2 && suffix[0] == "--repo")
 }
 
 fn output_result(args: &[&str], output: TimedOutput) -> Result<String, String> {
@@ -1335,7 +1379,11 @@ fn output_result(args: &[&str], output: TimedOutput) -> Result<String, String> {
             ));
         }
     }
-    Ok(output.stdout.trim_end().to_string())
+    if output.stdout_truncated {
+        Ok(output.stdout)
+    } else {
+        Ok(output.stdout.trim_end().to_string())
+    }
 }
 
 /// API errors are never retried through gh: that would double-charge quota
@@ -1698,11 +1746,8 @@ fn run_with_stdin(
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+            let captured = pipe.map(capture_pipe).unwrap_or_default();
+            let _ = tx.send(captured);
         });
         rx
     };
@@ -1725,14 +1770,23 @@ fn run_with_stdin(
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .map_err(|_| TimedFailure::Timeout)?;
                 written.map_err(TimedFailure::Wait)?;
+                let stdout: CapturedPipe = out
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|_| TimedFailure::Timeout)?;
+                let stderr: CapturedPipe = err
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|_| TimedFailure::Timeout)?;
+                if stdout.exceeded_limit || stderr.exceeded_limit {
+                    return Err(TimedFailure::OutputTooLarge {
+                        stream: if stdout.exceeded_limit { "stdout" } else { "stderr" },
+                        limit_bytes: MAX_CAPTURE_BYTES,
+                    });
+                }
                 return Ok(TimedOutput {
                     success: status.success(),
-                    stdout: out
-                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                        .map_err(|_| TimedFailure::Timeout)?,
-                    stderr: err
-                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                        .map_err(|_| TimedFailure::Timeout)?,
+                    stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
+                    stdout_truncated: false,
                 });
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
@@ -1751,6 +1805,74 @@ fn run_with_stdin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_full_pr_diffs_allow_a_stdout_prefix() {
+        assert!(is_full_pr_diff(&["pr", "diff", "42"]));
+        assert!(is_full_pr_diff(&["pr", "diff", "42", "--repo", "github.com/o/r"]));
+        assert!(!is_full_pr_diff(&["pr", "diff", "42", "--name-only"]));
+        assert!(!is_full_pr_diff(&["pr", "diff", "not-a-number"]));
+        assert!(!is_full_pr_diff(&["pr", "view", "42"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_diff_keeps_bounded_prefix_but_name_only_remains_strict() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if std::env::var_os("CODEMUX_BUDGET_DIFF_PREFIX_FIXTURE").is_none() {
+            let fixture = tempfile::tempdir().unwrap();
+            let gh = fixture.path().join("gh");
+            std::fs::write(
+                &gh,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = pr ] && [ \"$2\" = diff ]; then printf x; head -c {} /dev/zero | tr '\\000' ' '; else exit 99; fi\n",
+                    MAX_CAPTURE_BYTES + 200_000
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "github_budget::tests::full_diff_keeps_bounded_prefix_but_name_only_remains_strict",
+                    "--nocapture",
+                ])
+                .env("CODEMUX_BUDGET_DIFF_PREFIX_FIXTURE", fixture.path())
+                .env(
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        fixture.path().display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let root = PathBuf::from(std::env::var_os("CODEMUX_BUDGET_DIFF_PREFIX_FIXTURE").unwrap());
+        let output = execute(&root, &["pr", "diff", "42"], Duration::from_secs(20), None)
+            .unwrap();
+        assert_eq!(output.len(), MAX_CAPTURE_BYTES);
+        assert!(output.starts_with('x'));
+        assert!(output.ends_with(' '));
+        let error = execute(
+            &root,
+            &["pr", "diff", "42", "--name-only"],
+            Duration::from_secs(20),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("stdout exceeded the 8 MiB output limit"));
+    }
 
     #[test]
     fn review_reservation_pause_recovers_graphql_headroom() {
@@ -3060,6 +3182,7 @@ mod tests {
             success: false,
             stdout: stdout.into(),
             stderr: stderr.into(),
+            stdout_truncated: false,
         };
         assert!(output_result(&["pr", "checks"], output("", "API rate limit exceeded")).is_err());
         assert!(output_result(&["pr", "checks"], output("[]", "authentication failed")).is_err());
@@ -3255,7 +3378,11 @@ mod tests {
             "ssh://git@github-personal/a/b.git",
             "https://github.com/a/b",
         ] {
-            assert_eq!(remote_repository(alias), Some("github.com/a/b".into()), "{alias}");
+            assert_eq!(
+                remote_repository(alias),
+                Some("github.com/a/b".into()),
+                "{alias}"
+            );
         }
         for real in ["github.mycorp.com", "github.com-work.corp.example"] {
             assert_eq!(
@@ -3268,6 +3395,56 @@ mod tests {
         assert_eq!(retry_epoch("x-ratelimit-reset: 2000", 1000), Some(2000));
         assert_eq!(retry_epoch("Retry after 2 seconds", 1000), Some(1060));
         assert_eq!(retry_epoch("x-ratelimit-reset: 999", 1000), None);
+    }
+
+    #[test]
+    fn github_service_host_remotes_are_github_com_repositories() {
+        for url in [
+            "ssh://git@ssh.github.com:443/a/b.git",
+            "git@ssh.github.com:a/b.git",
+            "https://www.github.com/a/b.git",
+            "https://WWW.GitHub.com:8443/a/b",
+            "https://api.github.com/a/b",
+            "https://github.com:443/a/b.git",
+        ] {
+            assert_eq!(
+                remote_repository(url),
+                Some("github.com/a/b".into()),
+                "{url}"
+            );
+        }
+        // Lookalikes keep their own host, so the trust gate still sees them.
+        for (url, expected) in [
+            ("https://github.com.evil.io/a/b", "github.com.evil.io/a/b"),
+            ("https://evilgithub.com/a/b", "evilgithub.com/a/b"),
+            (
+                "https://www.github.com.evil.io:8443/a/b",
+                "www.github.com.evil.io:8443/a/b",
+            ),
+            (
+                "git@ssh.github.com.evil.io:a/b.git",
+                "ssh.github.com.evil.io/a/b",
+            ),
+        ] {
+            assert_eq!(remote_repository(url), Some(expected.into()), "{url}");
+            let host = expected.rsplit_once("/a/b").unwrap().0;
+            assert!(!crate::github::gh_host_is_trusted(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn untrusted_host_hint_never_puts_the_remote_host_in_a_command() {
+        let message = untrusted_host_message("github-mirror.attacker.example");
+        assert!(
+            message.contains("\"github-mirror.attacker.example\""),
+            "{message}"
+        );
+        assert!(
+            message.contains("`gh auth login --hostname <host>`"),
+            "{message}"
+        );
+        let command = message.split('`').nth(1).unwrap();
+        assert!(!command.contains("attacker"), "{message}");
     }
 
     #[test]
@@ -3368,5 +3545,28 @@ mod tests {
             .unwrap();
         // Our runner owns this PID and has reaped it before returning.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdin_runner_rejects_oversized_stdout_and_stderr() {
+        for (stream, redirect) in [("stdout", ""), ("stderr", " 1>&2")] {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args([
+                "-c",
+                &format!(
+                    "head -c {} /dev/zero{redirect}",
+                    MAX_CAPTURE_BYTES + 200_000
+                ),
+            ]);
+            let result = run_with_stdin(command, "", Duration::from_secs(20));
+            match result {
+                Err(TimedFailure::OutputTooLarge { stream: actual, limit_bytes }) => {
+                    assert_eq!(actual, stream);
+                    assert_eq!(limit_bytes, MAX_CAPTURE_BYTES);
+                }
+                _ => panic!("{stream} overflow was not reported"),
+            }
+        }
     }
 }

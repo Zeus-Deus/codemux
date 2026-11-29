@@ -649,16 +649,8 @@ async fn forget_fallback_for_listed_shell<R: Runtime>(
 /// once, which is what enables the one-List invariant.
 pub(crate) async fn spawn_pty_for_session_via_daemon<R: Runtime>(
     app: AppHandle<R>,
-    session_id: String,
+    plan: PtyHydrationPlan,
 ) -> Result<(), DaemonHydrationFailure> {
-    let state: State<'_, AppStateStore> = app.state();
-    let plan = state
-        .pty_hydration_plan_for_session(&session_id)
-        .ok_or_else(|| {
-            DaemonHydrationFailure::SafeToFallback(
-                "terminal session has no owning workspace".to_string(),
-            )
-        })?;
     let failures = hydrate_workspace_via_daemon(app, plan, None).await?;
     failures.failures
         .into_iter()
@@ -1115,6 +1107,7 @@ async fn spawn_prepared_session<R: Runtime>(
         false
     };
     let reattached = existing.is_some();
+    let shell = shell_for_daemon_session(existing.as_ref(), &shell);
     let shell_id = match (&existing, client.supports_guarded_shells()) {
         (Some(existing), true) => existing.shell_id,
         (Some(_), false) => None,
@@ -1651,15 +1644,10 @@ async fn spawn_prepared_session<R: Runtime>(
                             "command -v {} >/dev/null 2>&1 && echo OK || echo MISSING",
                             crate::commands::hosts::shell_word_quote(&binary)
                         );
-                        let check = tokio::process::Command::new("ssh")
-                            .arg("-o")
-                            .arg("BatchMode=yes")
-                            .arg("-o")
-                            .arg("ConnectTimeout=5")
-                            .arg(&host.ssh_target)
-                            .arg(&check_cmd)
-                            .output()
-                            .await;
+                        let check = match crate::ssh::exec::verified_ssh_command(&host.ssh_target, 5).await {
+                            Ok(mut command) => command.arg(&check_cmd).output().await,
+                            Err(error) => Err(error),
+                        };
                         if let Ok(out) = check {
                             let result = String::from_utf8_lossy(&out.stdout).trim().to_string();
                             if result == "MISSING" {
@@ -1793,6 +1781,13 @@ async fn spawn_prepared_session<R: Runtime>(
     });
 
     Ok(DaemonSpawnOutcome::DaemonShell)
+}
+
+fn shell_for_daemon_session(existing: Option<&DaemonSessionInfo>, default_shell: &str) -> String {
+    existing
+        .and_then(|session| session.argv.first())
+        .filter(|shell| !shell.is_empty())
+        .map_or_else(|| default_shell.to_string(), Clone::clone)
 }
 
 pub(super) struct PreparedDaemonClose {
@@ -1955,9 +1950,11 @@ async fn drain_pending_daemon_closes<R: Runtime>(
                             if let Some(ssh_target) = &route.ssh_target {
                                 let mut tunnel = cleanup_tunnel.lock().await;
                                 if tunnel.is_none() {
-                                    *tunnel = Some(crate::ssh::registry::CleanupDaemonTunnel::start(
+                                    let started = crate::ssh::registry::CleanupDaemonTunnel::start(
                                         &route.workspace_id, ssh_target,
-                                    ).await);
+                                    ).await;
+                                    let Ok(started) = started else { return false };
+                                    *tunnel = Some(started);
                                 }
                                 tunnel.as_mut().expect("cleanup tunnel initialized")
                                     .client(&route.workspace_id).await
@@ -2128,6 +2125,32 @@ mod tests {
     use crate::pty_daemon::{DaemonSessionInfo, PtyDaemonClient, PtyDaemonError};
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn reattached_shell_comes_from_daemon_argv() {
+        let mut session = DaemonSessionInfo {
+            session_id: "session".into(),
+            shell_id: None,
+            workspace_id: "workspace".into(),
+            pid: 123,
+            argv: vec!["/usr/bin/fish".into()],
+            cwd: "/workspace".into(),
+            rows: 24,
+            cols: 80,
+            created_at: 0,
+        };
+        assert_eq!(
+            super::shell_for_daemon_session(Some(&session), "bash"),
+            "/usr/bin/fish"
+        );
+
+        // Remote panes retain Bash even when the desktop's default is Fish.
+        session.argv = vec!["bash".into()];
+        assert_eq!(
+            super::shell_for_daemon_session(Some(&session), "/usr/bin/fish"),
+            "bash"
+        );
+    }
 
     /// Read one `Write` request off the fake daemon socket.
     async fn read_test_write(

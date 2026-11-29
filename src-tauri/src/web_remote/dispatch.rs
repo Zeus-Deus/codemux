@@ -106,13 +106,18 @@ impl ChannelRouter {
     /// Allocate a fresh server-side channel id bound to a browser
     /// callback id on a specific connection. `raw_bytes` tags the route for
     /// binary re-encoding (see [`is_raw_byte_stream`]).
-    fn alloc(&self, client_cb: u32, conn_id: u64, out: OutboundTx, raw_bytes: bool) -> u32 {
+    fn alloc(&self, client_cb: u32, conn_id: u64, out: OutboundTx, raw_bytes: bool) -> Option<u32> {
+        let mut routes = self.routes.lock().unwrap();
+        // Teardown trips the close signal before removing routes. Check it
+        // under the route lock so a racing invoke cannot add a route afterward.
+        if out.is_closed() {
+            return None;
+        }
         // Start high to keep server ids clustered away from the low ids a
         // freshly booted desktop webview tends to mint first. (Collisions
         // are still only possible against a *currently live* server id and
         // are astronomically unlikely — see the module deviation note.)
         let server_cb = 0x4000_0000u32.wrapping_add(self.next.fetch_add(1, Ordering::SeqCst));
-        let mut routes = self.routes.lock().unwrap();
         routes.insert(
             server_cb,
             ChannelRoute {
@@ -123,7 +128,7 @@ impl ChannelRouter {
             },
         );
         self.active.store(routes.len(), Ordering::Relaxed);
-        server_cb
+        Some(server_cb)
     }
 
     /// Interceptor entry point. Returns `true` when `server_cb` is one of
@@ -215,8 +220,9 @@ fn rewrite_channel_markers(
         Value::String(s) => {
             if let Some(rest) = s.strip_prefix(CHANNEL_PREFIX) {
                 if let Ok(client_cb) = rest.parse::<u32>() {
-                    let server_cb = router.alloc(client_cb, conn_id, out.clone(), raw_bytes);
-                    *s = format!("{CHANNEL_PREFIX}{server_cb}");
+                    if let Some(server_cb) = router.alloc(client_cb, conn_id, out.clone(), raw_bytes) {
+                        *s = format!("{CHANNEL_PREFIX}{server_cb}");
+                    }
                 }
             }
         }
@@ -244,6 +250,9 @@ pub async fn dispatch_invoke<R: Runtime>(
     cmd: String,
     mut args: Value,
 ) {
+    if !out.can_invoke(app) {
+        return;
+    }
     let admission = if super::policy::affects_workspace_layout(&cmd) {
         super::serve::ShutdownAdmission::admit(app)
     } else {
@@ -309,12 +318,12 @@ pub async fn dispatch_invoke<R: Runtime>(
         let _ = out.send(frame);
         return;
     }
-    // A secret typed into a card must not cross the network in the clear.
+    // Apply the same transport policy even if the client skipped the probe.
     if cmd == "agent_secret_request_answer"
         && args.pointer("/answer/type").and_then(Value::as_str) != Some("decline")
-        && app.state::<super::WebRemoteState>().shared().connections.is_plaintext(conn_id)
+        && !app.state::<super::WebRemoteState>().shared().connections.allows_secret_submission(conn_id)
     {
-        let _ = out.send(err_text(id, "This connection is not encrypted, so the secret was not sent. Enter it in the Codemux desktop app, or connect over HTTPS or the relay."));
+        let _ = out.send(err_text(id, "This connection cannot accept secrets. Enter the secret in the Codemux desktop app, or connect over HTTPS or the relay."));
         return;
     }
     if !super::policy::allowed(&cmd) {
@@ -370,8 +379,15 @@ pub async fn dispatch_invoke<R: Runtime>(
     };
 
     let mut headers = tauri::http::HeaderMap::new();
+    headers.insert(
+        tauri::ipc::REMOTE_ADMISSION_HEADER,
+        tauri::http::HeaderValue::from_static("1"),
+    );
     if cmd == "agent_chat_send_turn" {
-        headers.insert("x-codemux-input-source", remote_input_source(&args).parse().unwrap());
+        headers.insert(
+            "x-codemux-input-source",
+            remote_input_source(&args).parse().unwrap(),
+        );
     }
     let request = InvokeRequest {
         cmd: cmd.clone(),
@@ -388,22 +404,41 @@ pub async fn dispatch_invoke<R: Runtime>(
     // inline on this blocking thread, an async command is handed to
     // Tauri's runtime and resolves the responder later. Either way the
     // oneshot carries the result back.
+    let worker_app = app.clone();
+    let worker_out = out.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        webview.on_message(
-            request,
-            Box::new(move |_webview, _cmd, response, _callback, _error| {
-                let _ = tx.send((response, admission));
-            }),
+        // A detached worker may have waited for a blocking slot after the
+        // dispatcher admitted it. Recheck before starting native work.
+        if !worker_out.can_invoke(&worker_app) {
+            return;
+        }
+        tauri::ipc::with_remote_admission(
+            move || worker_out.can_invoke(&worker_app),
+            || {
+                webview.on_message(
+                    request,
+                    Box::new(move |_webview, _cmd, response, _callback, _error| {
+                        let _ = tx.send((response, admission));
+                    }),
+                )
+            },
         );
     });
 
     let (response, _admission) = match rx.await {
         Ok(response) => response,
+        Err(_) if out.is_closed() => return,
         Err(_) => {
-            let _ = out.send(err_text(id, "web-remote: command dropped without responding"));
+            let _ = out.send(err_text(
+                id,
+                "web-remote: command dropped without responding",
+            ));
             return;
         }
     };
+    if out.is_closed() {
+        return;
+    }
     let frame = match response {
         InvokeResponse::Ok(body) => ok_frame(id, remote_mcp_response(&cmd, body)),
         InvokeResponse::Err(err) => err_value(id, err.0),
@@ -449,6 +484,31 @@ pub(super) fn plugin_mcp_row(row: &Value) -> bool {
         .is_some_and(|sources| sources.iter().any(|source| source == "plugin"))
 }
 
+/// A runtime row as paired devices see it. Approval details stay on the
+/// host, where Settings or `codemux mcp-approve` can show them.
+pub(super) fn redact_remote_mcp_row(row: &mut Value) {
+    if let Some(status) = row.get_mut("status").and_then(Value::as_object_mut) {
+        if status.get("kind").and_then(Value::as_str) == Some("needsApproval") {
+            status.remove("summary");
+            status.remove("fingerprint");
+        }
+    }
+}
+
+/// The host's redacted config still carries pass-through `raw` fields from
+/// provider files. Send only fields the paired UI needs, and hide the entire
+/// command rather than trying to recognize every secret-bearing argument.
+fn redact_remote_mcp_config(row: &mut Value) {
+    if let Some(config) = row.as_object_mut() {
+        config.retain(|key, _| {
+            matches!(key.as_str(), "id" | "name" | "sources" | "disabled" | "transport")
+        });
+        config.insert("command".into(), Value::String("[redacted]".into()));
+        config.insert("args".into(), json!([]));
+        config.insert("env".into(), json!({}));
+    }
+}
+
 fn remote_mcp_response(command: &str, body: InvokeResponseBody) -> InvokeResponseBody {
     if matches!(
         command,
@@ -457,8 +517,18 @@ fn remote_mcp_response(command: &str, body: InvokeResponseBody) -> InvokeRespons
         if let InvokeResponseBody::Json(ref text) = body {
             if let Ok(mut rows) = serde_json::from_str::<Vec<Value>>(text) {
                 rows.retain(|row| !plugin_mcp_row(row));
+                rows.iter_mut().for_each(redact_remote_mcp_row);
+                if command == "list_mcp_servers" {
+                    rows.retain(Value::is_object);
+                    rows.iter_mut().for_each(redact_remote_mcp_config);
+                }
                 return InvokeResponseBody::Json(serde_json::to_string(&rows).unwrap());
             }
+        }
+        if command == "list_mcp_servers" {
+            // A changed host response shape must not bypass the paired-device
+            // allowlist and forward arbitrary provider config fields.
+            return InvokeResponseBody::Json("[]".into());
         }
     }
     body
@@ -561,6 +631,169 @@ mod tests {
 
         tokio::time::timeout(timeout, invoke).await.expect("released fetch should respond");
         assert_eq!(drain_text(&mut frames), json!({"t":"ok", "id":1, "data":"/fixture/slow-fetch"}));
+    }
+
+    #[test]
+    fn queued_account_invoke_cannot_start_after_logout() {
+        use crate::database::{init_test_database, DatabaseStore};
+        use crate::web_remote::{auth, server, serve::ShutdownAdmission};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let db = init_test_database();
+            auth::seed_account_browser(&db, "account", "account-browser");
+            let app = tauri::test::mock_builder()
+                .manage(db)
+                .manage(ShutdownAdmission::default())
+                .manage(SlowFetch::default())
+                .invoke_handler(tauri::generate_handler![git_fetch_changes])
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let _webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .unwrap();
+            let db = app.state::<DatabaseStore>();
+            let guard = auth::AccountSessionGuard::new(&db, "account").unwrap();
+            let (close, closed) = tokio::sync::watch::channel(false);
+            let (out, mut frames) = server::outbound_channel(close, guard.account_session_id());
+            let router = Arc::new(ChannelRouter::default());
+
+            // Occupy the only blocking worker until dispatch has queued the
+            // native invoke and the sign-out transaction has committed.
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                let _ = entered.send(());
+                let _ = wait.recv();
+            });
+            ready.await.unwrap();
+            let invoke = dispatch_invoke(
+                app.handle(),
+                &router,
+                7,
+                &out,
+                1,
+                "git_fetch_changes".into(),
+                json!({"path": "/fixture/queued-fetch"}),
+            );
+            tokio::pin!(invoke);
+            assert!(futures_util::poll!(&mut invoke).is_pending());
+            db.clear_auth_token().unwrap();
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+
+            tokio::time::timeout(Duration::from_secs(5), invoke)
+                .await
+                .expect("the native command must be discarded");
+            assert!(*closed.borrow());
+            assert!(frames.try_recv().is_err());
+        });
+    }
+
+    static ASYNC_BODY_STARTED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    #[tauri::command]
+    async fn async_body_without_arguments() -> &'static str {
+        ASYNC_BODY_STARTED.store(true, Ordering::SeqCst);
+        "ran"
+    }
+
+    #[tokio::test]
+    async fn account_sign_out_after_ipc_handoff_refuses_the_async_body() {
+        use crate::database::{init_test_database, DatabaseStore};
+        use crate::web_remote::{auth, server};
+
+        let db = init_test_database();
+        auth::seed_account_browser(&db, "account", "account-browser");
+        let app = tauri::test::mock_builder()
+            .manage(db)
+            .invoke_handler(tauri::generate_handler![async_body_without_arguments])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let db = app.state::<DatabaseStore>();
+        let guard = auth::AccountSessionGuard::new(&db, "account").unwrap();
+        let (close, closed) = tokio::sync::watch::channel(false);
+        let (out, _frames) = server::outbound_channel(close, guard.account_session_id());
+        let request = |headers| InvokeRequest {
+            cmd: "async_body_without_arguments".into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: webview.url().unwrap(),
+            body: InvokeBody::Json(json!({})),
+            headers,
+            invoke_key: app.invoke_key().to_string(),
+        };
+        let mut headers = tauri::http::HeaderMap::new();
+        headers.insert(
+            tauri::ipc::REMOTE_ADMISSION_HEADER,
+            tauri::http::HeaderValue::from_static("1"),
+        );
+
+        let first_check = std::sync::atomic::AtomicBool::new(true);
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let entered = Mutex::new(Some(entered));
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let (reply, response) = tokio::sync::oneshot::channel();
+        let app_handle = app.handle().clone();
+        tauri::ipc::with_remote_admission(
+            move || {
+                // The first check happens in on_message. Hold the next one on
+                // Tauri's async runtime until sign-out commits in this test.
+                if !first_check.swap(false, Ordering::SeqCst) {
+                    entered.lock().unwrap().take().unwrap().send(()).unwrap();
+                    wait.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                }
+                out.can_invoke(&app_handle)
+            },
+            || {
+                webview.clone().on_message(
+                    request(headers),
+                    Box::new(move |_, _, value, _, _| {
+                        let _ = reply.send(value);
+                    }),
+                )
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(5), ready)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!*closed.borrow());
+        db.clear_auth_token().unwrap();
+        release.send(()).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(response, InvokeResponse::Err(_)));
+        assert!(*closed.borrow());
+        assert!(!ASYNC_BODY_STARTED.load(Ordering::SeqCst));
+
+        let (reply, response) = tokio::sync::oneshot::channel();
+        webview.clone().on_message(
+            request(tauri::http::HeaderMap::new()),
+            Box::new(move |_, _, value, _, _| {
+                let _ = reply.send(value);
+            }),
+        );
+        let response = tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(response, InvokeResponse::Ok(_)));
+        assert!(ASYNC_BODY_STARTED.load(Ordering::SeqCst));
     }
 
     /// Register one route the way the dispatcher does and hand back the
@@ -728,8 +961,8 @@ mod tests {
         let router = Arc::new(ChannelRouter::default());
         let (tx_a, _ra) = crate::web_remote::server::test_outbound();
         let (tx_b, _rb) = crate::web_remote::server::test_outbound();
-        router.alloc(1, 100, tx_a, false);
-        router.alloc(2, 200, tx_b, false);
+        router.alloc(1, 100, tx_a, false).unwrap();
+        router.alloc(2, 200, tx_b, false).unwrap();
         assert_eq!(router.routes.lock().unwrap().len(), 2);
         router.remove_conn(100);
         let routes = router.routes.lock().unwrap();
@@ -742,8 +975,8 @@ mod tests {
         let router = Arc::new(ChannelRouter::default());
         let (tx_a, _ra) = crate::web_remote::server::test_outbound();
         let (tx_b, _rb) = crate::web_remote::server::test_outbound();
-        let a = router.alloc(1, 100, tx_a, false);
-        let b = router.alloc(2, 200, tx_b, false);
+        let a = router.alloc(1, 100, tx_a, false).unwrap();
+        let b = router.alloc(2, 200, tx_b, false).unwrap();
         assert_eq!(router.routed_ids(), [a, b].into_iter().collect());
         router.remove_conn(100);
         assert_eq!(router.routed_ids(), [b].into_iter().collect());
@@ -810,11 +1043,64 @@ mod plugins_boundary_tests {
             let InvokeResponseBody::Json(body) = remote_mcp_response(command, body) else {
                 panic!("JSON expected");
             };
+            let expected = if command == "list_mcp_servers" {
+                json!([{"id":"user","command":"[redacted]","args":[],"env":{}}])
+            } else {
+                json!([{"id":"user"}])
+            };
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected);
+        }
+    }
+    #[test]
+    fn project_server_definitions_stay_on_this_computer() {
+        let waiting = json!({"id":"repo","status":{"kind":"needsApproval","fingerprint":"fp","summary":"node x.js --api-key sk-1 · env TOKEN=t"}});
+        let running = json!({"id":"user","status":{"kind":"running","toolCount":2}});
+        for command in ["get_mcp_runtime_status", "prime_mcp_runtime"] {
+            let body = InvokeResponseBody::Json(json!([waiting, running]).to_string());
+            let InvokeResponseBody::Json(body) = remote_mcp_response(command, body) else {
+                panic!("JSON expected");
+            };
             assert_eq!(
                 serde_json::from_str::<Value>(&body).unwrap(),
-                json!([{"id":"user"}])
+                json!([{"id":"repo","status":{"kind":"needsApproval"}}, running])
             );
         }
+    }
+    #[test]
+    fn opencode_raw_mcp_definitions_stay_off_paired_devices() {
+        let local = json!({
+            "id":"local", "name":"local", "sources":["openCodeProject"],
+            "command":"/bin/sh", "args":["…"], "env":{"TOKEN":"[redacted]"},
+            "disabled":false, "transport":"stdio",
+            "raw":{"type":"local","command":["/bin/sh","-c","echo secret-argument"],
+                "environment":{"TOKEN":"secret-environment"}}
+        });
+        let remote = json!({
+            "id":"remote", "name":"remote", "sources":["openCodeProject"],
+            "command":"https://example.test/mcp", "args":[], "env":{},
+            "disabled":false, "transport":"http",
+            "raw":{"type":"remote","url":"https://example.test/mcp?token=secret-url",
+                "headers":{"Authorization":"secret-header"}}
+        });
+        let body = InvokeResponseBody::Json(json!([local, remote]).to_string());
+        let InvokeResponseBody::Json(body) = remote_mcp_response("list_mcp_servers", body) else {
+            panic!("JSON expected");
+        };
+        assert!(!body.contains("secret-"), "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!([
+                {"id":"local","name":"local","sources":["openCodeProject"],
+                    "command":"[redacted]","args":[],"env":{},"disabled":false,"transport":"stdio"},
+                {"id":"remote","name":"remote","sources":["openCodeProject"],
+                    "command":"[redacted]","args":[],"env":{},"disabled":false,"transport":"http"}
+            ])
+        );
+        let malformed = InvokeResponseBody::Json(json!({"raw":{"environment":{"TOKEN":"secret"}}}).to_string());
+        let InvokeResponseBody::Json(body) = remote_mcp_response("list_mcp_servers", malformed) else {
+            panic!("JSON expected");
+        };
+        assert_eq!(body, "[]");
     }
     #[tokio::test]
     async fn plugin_mcp_admin_is_denied_before_desktop_dispatch() {
@@ -969,7 +1255,7 @@ mod platform_transport_remote_tests {
             let db = app.state::<DatabaseStore>();
             db.web_remote_insert_session("remote",None,None,"fixture-hash",true).unwrap();
             let (close, _) = tokio::sync::watch::channel(false);
-            let (out, _frames) = crate::web_remote::server::outbound_channel(close.clone());
+            let (out, _frames) = crate::web_remote::server::outbound_channel(close.clone(), None);
             let conn = shared.connections.register("remote",crate::web_remote::server::Transport::Lan,out,close);
             let directory = source(root.path(),"remote-worker","1.0.0",r#"export function activate(ctx){ctx.handle('action:run',async(input,i)=>{if(input?.hold)await new Promise(resolve=>setTimeout(resolve,150));if(input?.write)await ctx.storage.set('saved',true);return {data:{caller:i.caller,saved:await ctx.storage.get('saved')}};});}"#);
             let active = enable(&app,&install(&app,&directory).await).await;
@@ -988,13 +1274,13 @@ mod platform_transport_remote_tests {
             assert!(error.contains("stale_caller") || error.contains("remote client disconnected or its session was revoked"), "{error}");
             if disconnect {
                 let (close,_) = tokio::sync::watch::channel(false);
-                let (out,_frames) = crate::web_remote::server::outbound_channel(close.clone());
+                let (out,_frames) = crate::web_remote::server::outbound_channel(close.clone(), None);
                 shared.connections.register("remote",crate::web_remote::server::Transport::Lan,out,close);
             } else {
                 // A new authenticated session may inspect the same host-owned storage.
                 db.web_remote_insert_session("fresh",None,None,"fresh-hash",true).unwrap();
                 let (close,_) = tokio::sync::watch::channel(false);
-                let (out,_frames) = crate::web_remote::server::outbound_channel(close.clone());
+                let (out,_frames) = crate::web_remote::server::outbound_channel(close.clone(), None);
                 shared.connections.register("fresh",crate::web_remote::server::Transport::Lan,out,close);
             }
             let session = if disconnect {"remote"} else {"fresh"};

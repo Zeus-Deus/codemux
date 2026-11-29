@@ -3,6 +3,7 @@ import type {
   HostStatusView,
   HostView,
   LocalChatSession,
+  McpServerRuntime,
   StaleWorktree,
 } from "@/tauri/commands";
 import type {
@@ -175,6 +176,7 @@ import type {
   UserSettings,
   WebRemoteBindScope,
   WebRemoteRegistrationStatus,
+  BlockedRelayBrowser,
   WebRemoteSessionView,
   WebRemoteStatus,
   WorkspaceSnapshot,
@@ -1067,11 +1069,22 @@ const MOCK_MCP_SERVERS = [
     transport: "stdio",
     raw: null,
   },
+  {
+    id: "repo-lint",
+    name: "repo-lint",
+    sources: ["claudeProject"],
+    command: "node",
+    args: ["…"],
+    env: {},
+    disabled: false,
+    transport: "stdio",
+    raw: null,
+  },
 ] as const;
 
 /** Live runtime rows keyed to the configs above. Tool counts sum to
  *  86 (> the advisory threshold) so the "many tools" note renders. */
-const MOCK_MCP_RUNTIMES = [
+const MOCK_MCP_RUNTIMES: McpServerRuntime[] = [
   {
     id: "codemux-self",
     name: "codemux",
@@ -1115,6 +1128,21 @@ const MOCK_MCP_RUNTIMES = [
     toolsCount: 0,
     errorMessage: "spawn uvx ENOENT",
     stderrTail: "uvx: command not found",
+    startedAtMs: 0,
+  },
+  {
+    // Defined in the project's `.mcp.json`; waits for Settings → Approve.
+    id: "repo-lint",
+    name: "repo-lint",
+    status: {
+      kind: "needsApproval",
+      fingerprint: "mock-fingerprint",
+      summary:
+        "node scripts/lint-mcp.js --fix · env LINT_CACHE=.cache/lint · cwd ./tools",
+    },
+    toolsCount: 0,
+    errorMessage: null,
+    stderrTail: null,
     startedAtMs: 0,
   },
 ];
@@ -4342,7 +4370,7 @@ function resourceMetrics(): ResourceMetricsSnapshot {
 let webRemotePort = MOCK_WEB_REMOTE_PORT;
 let webRemoteEnabled = false;
 let webRemoteRequireApproval = true;
-let webRemoteBindScope: WebRemoteBindScope = "all";
+let webRemoteBindScope: WebRemoteBindScope = "loopback";
 // Account mode (Stage A): on by default in the mock so the Settings → Remote
 // Access "Account access" subsection is exercisable under `npm run dev`.
 // `accountSignedIn` mirrors the desktop being signed into a Codemux account
@@ -4430,6 +4458,25 @@ function buildWebRemoteRegistration(): WebRemoteRegistrationStatus {
   };
 }
 let webRemoteSessions: WebRemoteSessionView[] = mockWebRemoteSessions();
+let webRemoteBlockedRelayBrowsers: BlockedRelayBrowser[] =
+  new URLSearchParams(location.search).get("webRemoteMock") === "approval-recovery"
+    ? [{ id: "mock-blocked-relay", name: "Relay browser 7C91AB23" }]
+    : [];
+const mockRelayBrowserIds = new Set(webRemoteBlockedRelayBrowsers.map((browser) => browser.id));
+
+function blockMockRemoteBrowser(sessionId: string): WebRemoteStatus {
+  const session = webRemoteSessions.find((session) => session.id === sessionId);
+  if (session && mockRelayBrowserIds.has(sessionId)) {
+    webRemoteBlockedRelayBrowsers = [
+      ...webRemoteBlockedRelayBrowsers,
+      { id: session.id, name: session.name },
+    ];
+  }
+  webRemoteSessions = webRemoteSessions.filter((session) => session.id !== sessionId);
+  emitWebRemoteState();
+  return buildWebRemoteStatus();
+}
+
 let webRemoteLiveSeq = 0;
 
 function buildWebRemoteStatus(): WebRemoteStatus {
@@ -4772,16 +4819,17 @@ const mockLocalProviders: MockProviderReport[] = [
   mockReport("cursor", "2026.09.28-6e1f2a4", "2026.09.28-6e1f2a4", "Omarchy system package", false, "This provider is owned by the system. Run `omarchy update` in a terminal, then restart Codemux."),
   mockReport("opencode", "1.18.35", "1.18.35", "Omarchy · mise"),
 ];
-const mockDeviceProviders = new Map<number, { helper: string; providers: MockProviderReport[] }>([
-  [2, { helper: "0.23.2", providers: [
+const mockDeviceProviders = new Map<number, { helper: string; running: string; providers: MockProviderReport[] }>([
+  [2, { helper: "0.23.2", running: "0.23.2", providers: [
     mockReport("claude", "2.3.9", "2.3.14", "Claude updater"),
     mockReport("codex", "0.161.0", "0.163.0", "npm"),
     mockReport("opencode", "1.18.30", "1.18.35", "npm"),
   ] }],
-  [3, { helper: "0.24.0", providers: [
+  [3, { helper: "0.24.0", running: "0.24.0", providers: [
     mockReport("codex", "0.163.0", "0.163.0", "npm"),
   ] }],
 ]);
+const mockDeviceRefreshFailures = new Set<number>();
 
 const mockHostStatus = new Map<number, HostStatusView>([
   [1, {
@@ -5218,6 +5266,10 @@ const handlers: Record<string, Handler> = {
       protected: true,
       archived_at: 0,
     });
+    workspace.tabs = [];
+    workspace.surfaces = [];
+    workspace.active_tab_id = "";
+    workspace.active_surface_id = "";
     appState = { ...appState, workspaces: [...appState.workspaces, workspace] };
     emitAppState();
     return id;
@@ -6067,17 +6119,20 @@ const handlers: Record<string, Handler> = {
     if (new URLSearchParams(location.search).get("providerUpdate") === "error") throw new Error("Update failed: the package registry could not be reached. Check your connection and try again.");
     return { provider: a.provider, installed_version: "0.158.0", latest_version: "0.158.0", available: false, manager: "Omarchy · mise", can_update: true, message: null };
   },
-  // Settings → Updates. Synthetic per-machine inventories; `?updateAll=fail`
-  // makes one device update fail so the partial-failure summary shows.
+  // Settings → Updates. `?updateAll=doubleFail` makes an installer fail and
+  // its subsequent status check lose the connection.
   provider_updates_local: () => mockLocalProviders.map((p) => ({ ...p })),
   provider_updates_device: (a) => {
     const hostId = Number(a.hostId);
     const host = mockHosts.find((h) => h.id === hostId);
+    if (mockDeviceRefreshFailures.has(hostId)) {
+      return { host_id: hostId, helper_version: null, running_version: null, serve_alive: null, app_version: "0.24.0", providers: null, error: "SSH connection timed out" };
+    }
     if (!host || hostId === 1) {
-      return { host_id: hostId, helper_version: null, app_version: "0.24.0", providers: null, error: `couldn't connect to ${host?.name ?? "the device"} over SSH` };
+      return { host_id: hostId, helper_version: null, running_version: null, serve_alive: null, app_version: "0.24.0", providers: null, error: `couldn't connect to ${host?.name ?? "the device"} over SSH` };
     }
     const device = mockDeviceProviders.get(hostId)!;
-    return { host_id: hostId, helper_version: device.helper, app_version: "0.24.0", providers: device.providers.map((p) => ({ ...p })), error: null };
+    return { host_id: hostId, helper_version: device.helper, running_version: device.running, serve_alive: true, app_version: "0.24.0", providers: device.providers.map((p) => ({ ...p })), error: null };
   },
   provider_update_local: async (a) => {
     await new Promise((resolve) => setTimeout(resolve, 1600));
@@ -6087,7 +6142,9 @@ const handlers: Record<string, Handler> = {
   },
   provider_update_device: async (a) => {
     await new Promise((resolve) => setTimeout(resolve, 1600));
-    if (new URLSearchParams(location.search).get("updateAll") === "fail" && a.provider === "opencode") {
+    const scenario = new URLSearchParams(location.search).get("updateAll");
+    if ((scenario === "fail" || scenario === "doubleFail") && a.provider === "opencode") {
+      if (scenario === "doubleFail") mockDeviceRefreshFailures.add(Number(a.hostId));
       throw new Error("npm exited with exit status: 1: EACCES: permission denied, rename '/usr/lib/node_modules/opencode-ai'");
     }
     const device = mockDeviceProviders.get(Number(a.hostId))!;
@@ -6100,7 +6157,13 @@ const handlers: Record<string, Handler> = {
     const device = mockDeviceProviders.get(Number(a.hostId))!;
     const from = device.helper;
     device.helper = "0.24.0";
-    return { host_id: a.hostId, status: "upgraded", from, to: "0.24.0", message: null };
+    return {
+      host_id: a.hostId,
+      status: "upgraded",
+      from,
+      to: "0.24.0",
+      message: "An already running headless service keeps its previous version until restarted.",
+    };
   },
   // Opens the sign-in terminal tab like the backend, then treats the
   // sign-in as done: the next probe (Re-check, window focus, or a send)
@@ -6619,12 +6682,8 @@ const handlers: Record<string, Handler> = {
     return undefined;
   },
   /**
-   * Records the launch instead of spawning anything.
-   *
-   * The prompt is the whole point of the agent-handoff surfaces, and in
-   * dev there is no PTY to type it into — so it is echoed to the console
-   * and kept on `window.__codemuxAgentHandoffs`, which makes "did the
-   * prompt survive the route?" answerable from the browser console.
+   * Records the launch instead of spawning a PTY. The starting prompt stays
+   * in Drafts; the record lets the mock UI show which preset was selected.
    */
   apply_preset: (a) => {
     const record = {
@@ -6638,7 +6697,7 @@ const handlers: Record<string, Handler> = {
       `[mock] apply_preset → ${record.presetId} in ${record.workspaceId} (${record.overrideMode})`,
       record.prompt ?? "(no prompt)",
     );
-    return undefined;
+    return null;
   },
 
   // ── Editors / tooling ──
@@ -7339,8 +7398,9 @@ const handlers: Record<string, Handler> = {
     return {
       ok: true,
       message:
-        `codemux-remote v${MOCK_REMOTE_VERSION} reinstalled on ${host.name} — daemon restarted; ` +
-        "the next push uses the fresh binary.",
+        `codemux-remote v${MOCK_REMOTE_VERSION} reinstalled on ${host.name}. ` +
+        "Active terminal daemons keep running and use the new binary when they restart. " +
+        "Stopped headless services are started; running ones use the new binary after restart.",
     };
   },
 
@@ -7413,10 +7473,30 @@ const handlers: Record<string, Handler> = {
   web_remote_iroh_node_id: () =>
     webRemoteRelayEnabled && !webRemoteRelayDown ? MOCK_RELAY_NODE_ID : null,
   web_remote_create_pairing: () => mockWebRemotePairing(),
-  web_remote_list_endpoints: () => mockWebRemoteEndpoints(webRemotePort),
+  web_remote_list_endpoints: () =>
+    mockWebRemoteEndpoints(webRemotePort).filter((endpoint) => {
+      if (webRemoteBindScope === "all") return true;
+      if (webRemoteBindScope === "tailscale") {
+        return ["loopback", "tailnet", "magicdns"].includes(endpoint.kind);
+      }
+      return endpoint.kind === "loopback";
+    }),
   web_remote_list_sessions: () => webRemoteSessions,
-  web_remote_revoke_session: (a) => {
-    webRemoteSessions = webRemoteSessions.filter((s) => s.id !== a.sessionId);
+  web_remote_revoke_session: (a) => blockMockRemoteBrowser(String(a.sessionId)),
+  web_remote_list_blocked_relay_browsers: () => webRemoteBlockedRelayBrowsers,
+  web_remote_restore_relay_browser: (a) => {
+    const browser = webRemoteBlockedRelayBrowsers.find((browser) => browser.id === a.sessionId);
+    if (!browser) throw new Error("Blocked relay browser is no longer available.");
+    webRemoteBlockedRelayBrowsers = webRemoteBlockedRelayBrowsers.filter((entry) => entry !== browser);
+    webRemoteSessions = [...webRemoteSessions, {
+      ...browser,
+      user_agent: null,
+      created_at: new Date().toISOString(),
+      last_seen_at: null,
+      approved: false,
+      connected: false,
+      source: "account",
+    }];
     emitWebRemoteState();
     return buildWebRemoteStatus();
   },
@@ -7427,11 +7507,7 @@ const handlers: Record<string, Handler> = {
     emitWebRemoteState();
     return buildWebRemoteStatus();
   },
-  web_remote_reject_session: (a) => {
-    webRemoteSessions = webRemoteSessions.filter((s) => s.id !== a.sessionId);
-    emitWebRemoteState();
-    return buildWebRemoteStatus();
-  },
+  web_remote_reject_session: (a) => blockMockRemoteBrowser(String(a.sessionId)),
 
   // ── Cross-device workspace sync registry ──
   //
@@ -7641,6 +7717,18 @@ const handlers: Record<string, Handler> = {
   }),
   restart_mcp_server_cmd: (args: Args) =>
     MOCK_MCP_RUNTIMES.find((r) => r.id === args.id) ?? MOCK_MCP_RUNTIMES[0],
+  approve_mcp_server: (args: Args) => {
+    const index = MOCK_MCP_RUNTIMES.findIndex((r) => r.id === args.id);
+    if (index < 0) throw new Error(`no such server: ${String(args.id)}`);
+    const row: McpServerRuntime = {
+      ...MOCK_MCP_RUNTIMES[index],
+      status: { kind: "running", toolCount: 3 },
+      toolsCount: 3,
+    };
+    MOCK_MCP_RUNTIMES[index] = row;
+    emitEvent("mcp-status-changed", row);
+    return row;
+  },
   list_mcp_tools: () =>
     MOCK_MCP_RUNTIMES.flatMap((r) => mockMcpToolsForServer(r.id)),
   list_mcp_tools_for_server: (args: Args) =>
@@ -7746,17 +7834,28 @@ const handlers: Record<string, Handler> = {
   // No mock project has a `.codemux/config.json`; like the backend, that
   // reads as null, so the DB scripts below are the effective config.
   get_workspace_config: () => null,
-  get_project_scripts: (a) =>
-    mockProjectScripts.get(a.path as string) ?? {
-      setup: [],
-      teardown: [],
-      run: null,
-      worktree_includes: [],
-    },
+  get_project_scripts: (a) => mockProjectScripts.get(a.path as string) ?? {
+    setup: [],
+    teardown: [],
+    run: null,
+    worktree_includes: [],
+  },
+  get_project_scripts_for_review: (a) => ({
+    ...(handlers.get_project_scripts(a) as ProjectScripts),
+    review_id: `fixture-project:${a.path}`,
+  }),
+  discard_project_scripts_review: () => null,
   // Kept in memory so the titlebar Run button flips from "Set Run" to
   // "Run" after a command is picked in its popover.
   set_project_scripts: (a) => {
     mockProjectScripts.set(a.path as string, a.scripts as ProjectScripts);
+    return null;
+  },
+  set_project_run_script: (a) => {
+    mockProjectScripts.set(a.path as string, {
+      ...(handlers.get_project_scripts(a) as ProjectScripts),
+      run: a.run as string,
+    });
     return null;
   },
   detect_run_candidates: () => [
@@ -8149,6 +8248,12 @@ const handlers: Record<string, Handler> = {
       String(a.repoPath ?? `${MOCK_HOME_DIR}/projects/codemux`),
       String(a.branch ?? "mock-branch"),
     );
+    if (a.layout === "empty" && !a.initialChat) {
+      ws.tabs = [];
+      ws.surfaces = [];
+      ws.active_tab_id = "";
+      ws.active_surface_id = "";
+    }
     if (a.initialChat && ws.surfaces[0].root.kind === "agent_chat") {
       const chat = a.initialChat as { provider: AgentChatProviderKind; thread_id: string };
       ws.surfaces[0].root.provider = chat.provider;
@@ -8159,6 +8264,27 @@ const handlers: Record<string, Handler> = {
     // snapshot is asynchronous. Follow-up rename/activate must find it.
     appState = { ...appState, workspaces: [...appState.workspaces, ws] };
     setTimeout(() => emitAppState(), 0);
+    return {
+      workspace_id: ws.workspace_id,
+      cwd: ws.cwd,
+      adopted: false,
+      initial_tab_id: ws.tabs[0]?.tab_id ?? null,
+    };
+  },
+  import_worktree_workspace: (a) => {
+    const path = String(a.worktreePath ?? "");
+    const branch = String(a.branch ?? "mock-branch");
+    const ws = buildWorktreeWorkspace(path, branch);
+    ws.cwd = path;
+    ws.worktree_path = path;
+    if (a.layout === "empty") {
+      ws.tabs = [];
+      ws.surfaces = [];
+      ws.active_tab_id = "";
+      ws.active_surface_id = "";
+    }
+    appState = { ...appState, workspaces: [...appState.workspaces, ws] };
+    emitAppState();
     return ws.workspace_id;
   },
   // Reuses the Home workspace or adds one rooted at the mock home dir, so
@@ -8272,10 +8398,8 @@ const handlers: Record<string, Handler> = {
   /**
    * A real extra terminal tab, so an agent handoff is visible in dev.
    *
-   * The handoff opens a fresh tab and then applies the preset to it
-   * (the only `apply_preset` path that carries a prompt), so a mock that
-   * returned a bare id would make the most important half of the
-   * interaction invisible in the browser.
+   * The handoff opens a fresh tab and then applies the preset to it, so a
+   * mock that returned a bare id would hide the terminal in the browser.
    */
   create_tab: (a) => {
     const ws = findWorkspace(a.workspaceId);
@@ -8662,6 +8786,7 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return archiveId;
   },
+  archive_workspace_without_teardown: (a) => handlers.archive_workspace(a),
   unarchive_workspace: (a) => {
     const entries = appState.archived_workspaces ?? [];
     const entry = entries.find((e) => e.archive_id === a.archiveId);

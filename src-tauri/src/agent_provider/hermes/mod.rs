@@ -713,6 +713,7 @@ impl Inner {
                     self.emit(ProviderRuntimeEvent::ContextUsageUpdated {
                         thread_id: thread,
                         usage: ContextUsageSnapshot {
+                            provider: None,
                             used_tokens: used,
                             max_tokens: update.get("size").and_then(Value::as_u64),
                             total_processed_tokens: None,
@@ -1240,6 +1241,7 @@ impl AgentProvider for HermesProvider {
                 vec![],
                 false,
             )
+            .for_project(Some(&input.cwd))
         });
         // Hermes 0.21.5 advertises no `mcpCapabilities` but takes HTTP servers.
         let mcp_servers = match &mcp {

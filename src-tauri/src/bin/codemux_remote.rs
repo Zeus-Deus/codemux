@@ -185,8 +185,12 @@ enum WorktreeSubcommand {
     /// Create (or reuse) a worktree for `--branch` under
     /// ~/.codemux/worktrees and register it. An existing branch (local or
     /// on origin) is checked out; otherwise a new one starts from
-    /// `--base`, default the repo's default branch. Runs through the
-    /// `serve` daemon when it is up, so it owns the setup commands.
+    /// `--base`, default the repo's default branch. Repository setup
+    /// commands run only when requested separately with `worktree setup`.
+    ///
+    /// To get the workspace ID and name for setup, match the returned path
+    /// to an entry in `codemux-remote workspace list`. Use the same
+    /// `--state-dir` for both commands when selecting a custom registry.
     ///
     /// Stable contract: the last stdout line is one JSON object
     /// `{"path","branch","repo_root","created"}`. On failure: non-zero
@@ -206,9 +210,9 @@ enum WorktreeSubcommand {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Run a new worktree's setup commands. `worktree create` starts this
-    /// detached when no daemon is up to own them.
-    #[command(hide = true)]
+    /// Run an existing worktree's repository setup commands after reviewing them.
+    ///
+    /// Use the ID and name from the matching `workspace list` entry.
     Setup {
         #[arg(long)]
         path: PathBuf,
@@ -323,6 +327,8 @@ fn main() -> ExitCode {
                 "name": "codemux-remote",
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol_version": codemux_lib::pty_daemon::PROTOCOL_VERSION,
+                "guarded_shells": codemux_lib::pty_daemon::protocol::GUARDED_SHELLS_SUPPORTED,
+                "prepared_spawn": codemux_lib::pty_daemon::protocol::PREPARED_SPAWN_SUPPORTED,
             });
             println!("{}", payload);
             ExitCode::SUCCESS
@@ -592,8 +598,23 @@ fn resolve_state_dir(arg: Option<PathBuf>) -> PathBuf {
 }
 
 #[cfg(unix)]
+fn checked_existing_state_dir(state_dir: &std::path::Path) -> Result<bool, String> {
+    codemux_lib::remote::config::private_dir_exists(state_dir).map_err(|e| {
+        format!(
+            "state directory {} cannot be trusted: {e}. If its daemon is running, stop it through the service manager before recovering the state; do not use `serve stop` on this directory",
+            state_dir.display()
+        )
+    })
+}
+
+#[cfg(unix)]
 fn run_serve(port: Option<u16>, state_dir_arg: Option<PathBuf>) -> ExitCode {
     let state_dir = resolve_state_dir(state_dir_arg);
+
+    if let Err(e) = codemux_lib::remote::config::ensure_private_dir(&state_dir) {
+        eprintln!("[codemux-remote] state directory: {e}. If a daemon is running, stop it through the service manager before recovering the state");
+        return ExitCode::from(2);
+    }
 
     // Singleton check: if a live daemon already owns the manifest,
     // refuse to start a second one. A stale manifest (pid not alive)
@@ -640,7 +661,7 @@ fn run_serve(port: Option<u16>, state_dir_arg: Option<PathBuf>) -> ExitCode {
 async fn run_serve_async(port: Option<u16>, state_dir: PathBuf) -> Result<(), String> {
     use codemux_lib::remote::{config, manifest, pty::PtyManager, server, workspace::WorkspaceStore};
 
-    std::fs::create_dir_all(&state_dir).map_err(|e| format!("create state dir: {e}"))?;
+    config::ensure_private_dir(&state_dir).map_err(|e| format!("create state dir: {e}"))?;
 
     // Bind first so we know what port to write into the manifest.
     let listener = server::bind_listener(port).await?;
@@ -746,26 +767,25 @@ async fn run_serve_async(port: Option<u16>, state_dir: PathBuf) -> Result<(), St
 fn run_serve_status(state_dir_arg: Option<PathBuf>) -> ExitCode {
     let state_dir = resolve_state_dir(state_dir_arg);
     let manifest_path = codemux_lib::remote::config::manifest_path(&state_dir);
-    match codemux_lib::remote::manifest::read(&manifest_path) {
-        Ok(None) => {
-            eprintln!(
-                "[codemux-remote] no daemon manifest at {}. Not running.",
-                manifest_path.display()
-            );
-            ExitCode::from(1)
+    match checked_existing_state_dir(&state_dir) {
+        Ok(true) => {}
+        Ok(false) => return report_serve_status_unknown(&manifest_path),
+        Err(e) => {
+            eprintln!("[codemux-remote] {e}");
+            return ExitCode::from(2);
         }
+    }
+    match codemux_lib::remote::manifest::read(&manifest_path) {
+        Ok(None) => report_serve_status_unknown(&manifest_path),
         Ok(Some(m)) => {
             let alive = codemux_lib::remote::manifest::pid_alive(m.pid);
-            // When alive, ask the running daemon how many live PTY sessions
-            // it has. The desktop auto-upgrade reads `live_terminals` to
-            // DEFER a daemon restart that would otherwise kill host-side
-            // agents — the "don't end my work when I close my laptop"
-            // guarantee. `app_status` has been in the tool catalog since the
-            // daemon shipped, so this probe works even against an OLD running
-            // daemon during the first upgrade after this change. Best-effort:
-            // a probe failure reports null.
-            let live_terminals = if alive {
-                probe_live_terminals(&m.endpoint, &m.secret)
+            // The installed binary can be newer than a running daemon after
+            // a session-safe upgrade. Ask the daemon for its own version so
+            // Settings can keep showing that restart requirement after a
+            // desktop relaunch. A failed probe reports null, never the
+            // installed version as though it were running.
+            let running = if alive {
+                probe_running_status(&m.endpoint, &m.secret)
             } else {
                 None
             };
@@ -775,7 +795,8 @@ fn run_serve_status(state_dir_arg: Option<PathBuf>) -> ExitCode {
                 "started_at": m.started_at,
                 "host_id": m.host_id,
                 "alive": alive,
-                "live_terminals": live_terminals,
+                "live_terminals": running.as_ref().and_then(|status| status.live_terminals),
+                "running_version": running.as_ref().and_then(|status| status.version.as_deref()),
             });
             println!("{}", payload);
             if alive {
@@ -791,11 +812,30 @@ fn run_serve_status(state_dir_arg: Option<PathBuf>) -> ExitCode {
     }
 }
 
-/// Best-effort probe of the running daemon's live PTY-session count via its
-/// `app_status` tool (`terminal_count`). Returns `None` on any failure
-/// (timeout, decode, daemon down) — callers treat `None` as "unknown".
+/// No manifest where this CLI looks. It may resolve a different
+/// XDG_DATA_HOME than the background service, so absence here does not
+/// prove the service stopped.
 #[cfg(unix)]
-fn probe_live_terminals(endpoint: &str, secret: &str) -> Option<u64> {
+fn report_serve_status_unknown(manifest_path: &std::path::Path) -> ExitCode {
+    eprintln!(
+        "[codemux-remote] no daemon manifest at {}. Running status unknown.",
+        manifest_path.display()
+    );
+    println!(
+        "{}",
+        serde_json::json!({
+            "alive": null,
+            "live_terminals": null,
+            "running_version": null,
+        })
+    );
+    ExitCode::from(1)
+}
+
+/// Best-effort probe of the running daemon's own version and live terminals
+/// via `app_status`. A failed probe leaves both values unknown.
+#[cfg(unix)]
+fn probe_running_status(endpoint: &str, secret: &str) -> Option<RunningServeStatus> {
     let http = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -807,12 +847,33 @@ fn probe_live_terminals(endpoint: &str, secret: &str) -> Option<u64> {
         .send()
         .ok()?;
     let body: serde_json::Value = res.json().ok()?;
-    body.get("data")?.get("terminal_count")?.as_u64()
+    let data = body.get("data")?;
+    Some(RunningServeStatus {
+        live_terminals: data.get("terminal_count").and_then(serde_json::Value::as_u64),
+        version: data.get("version").and_then(serde_json::Value::as_str).map(str::to_owned),
+    })
+}
+
+#[cfg(unix)]
+struct RunningServeStatus {
+    live_terminals: Option<u64>,
+    version: Option<String>,
 }
 
 #[cfg(unix)]
 fn run_serve_stop(state_dir_arg: Option<PathBuf>) -> ExitCode {
     let state_dir = resolve_state_dir(state_dir_arg);
+    match checked_existing_state_dir(&state_dir) {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("[codemux-remote] no daemon to stop");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("[codemux-remote] {e}");
+            return ExitCode::from(2);
+        }
+    }
     let manifest_path = codemux_lib::remote::config::manifest_path(&state_dir);
     let manifest = match codemux_lib::remote::manifest::read(&manifest_path) {
         Ok(Some(m)) => m,
@@ -887,17 +948,24 @@ fn run_workspace_register(
         }
     };
 
-    let Some(manifest) = wait_for_healthy_daemon(
+    let manifest = match wait_for_healthy_daemon(
         &manifest_path,
         &client,
         std::time::Duration::from_secs(connect_timeout_secs.max(1)),
-    ) else {
-        eprintln!(
-            "[codemux-remote] daemon at {} did not become healthy within {}s",
-            manifest_path.display(),
-            connect_timeout_secs
-        );
-        return ExitCode::from(1);
+    ) {
+        Ok(Some(manifest)) => manifest,
+        Ok(None) => {
+            eprintln!(
+                "[codemux-remote] daemon at {} did not become healthy within {}s",
+                manifest_path.display(),
+                connect_timeout_secs
+            );
+            return ExitCode::from(1);
+        }
+        Err(e) => {
+            eprintln!("[codemux-remote] {e}");
+            return ExitCode::from(2);
+        }
     };
 
     // POST workspace_create.
@@ -1021,26 +1089,31 @@ fn wait_for_healthy_daemon(
     manifest_path: &std::path::Path,
     client: &reqwest::blocking::Client,
     timeout: std::time::Duration,
-) -> Option<codemux_lib::remote::manifest::Manifest> {
+) -> Result<Option<codemux_lib::remote::manifest::Manifest>, String> {
     use codemux_lib::remote::manifest;
 
+    let state_dir = manifest_path
+        .parent()
+        .ok_or_else(|| "manifest path has no state directory".to_string())?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if let Ok(Some(m)) = manifest::read(manifest_path) {
-            if manifest::pid_alive(m.pid) {
-                let healthy = client
-                    .get(format!("{}/health", m.endpoint))
-                    .timeout(std::time::Duration::from_secs(5))
-                    .send()
-                    .map(|r| r.status().is_success())
-                    .unwrap_or(false);
-                if healthy {
-                    return Some(m);
+        if checked_existing_state_dir(state_dir)? {
+            if let Ok(Some(m)) = manifest::read(manifest_path) {
+                if manifest::pid_alive(m.pid) {
+                    let healthy = client
+                        .get(format!("{}/health", m.endpoint))
+                        .timeout(std::time::Duration::from_secs(5))
+                        .send()
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false);
+                    if healthy {
+                        return Ok(Some(m));
+                    }
                 }
             }
         }
         if std::time::Instant::now() > deadline {
-            return None;
+            return Ok(None);
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -1086,20 +1159,7 @@ fn run_project_ensure(
     }
 }
 
-/// How long `worktree create` waits on a daemon whose process is up but
-/// isn't answering yet. A daemon that isn't running at all gets no wait.
-#[cfg(unix)]
-const DAEMON_STARTUP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Cap on one `worktree_create` call through the daemon, the same cap
-/// `codemux-remote mcp` applies to every tool call.
-#[cfg(unix)]
-const DAEMON_TOOL_TIMEOUT: std::time::Duration = codemux_lib::remote::tools::CALL_TIMEOUT;
-
-/// Implementation for `codemux-remote worktree create`. Prefers the
-/// `serve` daemon, which outlives this call and so can own the setup
-/// commands; without one, creates the worktree in-process and starts the
-/// setup commands detached.
+/// Run checkout creation against this host's workspace registry.
 #[cfg(unix)]
 fn run_worktree_create(
     repo: PathBuf,
@@ -1114,12 +1174,10 @@ fn run_worktree_create(
         Err(e) => return fail_one_line(e),
     };
     let state_dir = resolve_state_dir(state_dir_arg);
-    let data = match call_daemon_tool(&state_dir, "worktree_create", &args) {
-        Ok(Some(data)) => Ok(data),
-        Ok(None) => create_worktree_in_process(&state_dir, &args),
-        Err(e) => Err(e),
-    };
-    match data.and_then(|data| checkout::worktree_create_output(&data)) {
+    // Use this binary's lifecycle policy even if an older daemon is running.
+    match create_worktree_in_process(&state_dir, &args)
+        .and_then(|data| checkout::worktree_create_output(&data))
+    {
         Ok(output) => {
             println!("{output}");
             ExitCode::SUCCESS
@@ -1128,61 +1186,7 @@ fn run_worktree_create(
     }
 }
 
-/// Call one tool on the local `serve` daemon. `Ok(None)` means nothing
-/// was done — no daemon is running, it went away before the call, or it
-/// predates the tool — so the caller can do the work itself.
-#[cfg(unix)]
-fn call_daemon_tool(
-    state_dir: &std::path::Path,
-    tool: &str,
-    arguments: &serde_json::Value,
-) -> Result<Option<serde_json::Value>, String> {
-    use codemux_lib::remote::{config, manifest};
-    use serde_json::Value;
-
-    let manifest_path = config::manifest_path(state_dir);
-    let running = matches!(manifest::read(&manifest_path), Ok(Some(m)) if manifest::pid_alive(m.pid));
-    if !running {
-        return Ok(None);
-    }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(DAEMON_TOOL_TIMEOUT)
-        .build()
-        .map_err(|e| format!("couldn't reach the codemux-remote daemon: {e}"))?;
-    let Some(manifest) = wait_for_healthy_daemon(&manifest_path, &client, DAEMON_STARTUP_WAIT) else {
-        return Ok(None);
-    };
-
-    let response = match client
-        .post(format!("{}/tools/call", manifest.endpoint))
-        .bearer_auth(&manifest.secret)
-        .json(&serde_json::json!({ "name": tool, "arguments": arguments }))
-        .send()
-    {
-        Ok(response) => response,
-        Err(e) if e.is_connect() => return Ok(None),
-        Err(e) => return Err(format!("the codemux-remote daemon didn't finish {tool}: {e}")),
-    };
-    let payload: Value = response
-        .json()
-        .map_err(|e| format!("unexpected reply from the codemux-remote daemon: {e}"))?;
-    if payload.get("ok") == Some(&Value::Bool(true)) {
-        return Ok(Some(payload.get("data").cloned().unwrap_or(Value::Null)));
-    }
-    let error = payload.get("error");
-    let kind = error.and_then(|e| e.get("kind")).and_then(Value::as_str);
-    let message = error
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("the codemux-remote daemon reported an error");
-    if kind == Some("not_found") && message.starts_with("unknown tool") {
-        return Ok(None);
-    }
-    Err(message.to_string())
-}
-
-/// The `worktree_create` tool run in this process, with setup commands
-/// handed to a detached `worktree setup` so they outlive this call.
+/// Use the same workspace registry and checkout implementation as the daemon.
 #[cfg(unix)]
 fn create_worktree_in_process(
     state_dir: &std::path::Path,
@@ -1196,16 +1200,10 @@ fn create_worktree_in_process(
         config::workspaces_root(state_dir),
     )
     .map_err(|e| format!("couldn't open the workspace registry: {e}"))?;
-    let exe = std::env::current_exe().map_err(|e| format!("couldn't locate codemux-remote: {e}"))?;
-    let runner = tools::SetupRunner::Detached {
-        exe,
-        log_dir: config::logs_dir(state_dir),
-    };
-    tools::worktree_create_with(args, &store, &runner).map_err(|e| e.message)
+    tools::worktree_create(args, &store).map_err(|e| e.message)
 }
 
-/// Implementation for the hidden `codemux-remote worktree setup`. Output
-/// goes to the log file `worktree create` opened for it.
+/// Run repository setup when requested explicitly from the host CLI.
 #[cfg(unix)]
 fn run_worktree_setup(
     path: PathBuf,

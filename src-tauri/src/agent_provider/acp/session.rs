@@ -144,6 +144,7 @@ fn chat_mcp(
     dialect: AcpDialect,
     registry: Option<&crate::mcp::registry::McpRegistry>,
     remote: Option<&crate::agent_provider::types::RemoteSpawnTarget>,
+    cwd: Option<&std::path::Path>,
     thread_id: &str,
     workspace_id: Option<String>,
     permission_mode: Option<String>,
@@ -160,6 +161,7 @@ fn chat_mcp(
             dialect.native_mcp_sources().to_vec(),
             dialect.is_grok(),
         )
+        .for_project(cwd)
     })
 }
 
@@ -483,6 +485,7 @@ impl AcpSession {
             dialect,
             spawn.mcp_registry.as_ref(),
             remote.as_ref(),
+            Some(&cwd),
             &thread_id.0,
             spawn.workspace_id.clone(),
             permission_mode.clone(),
@@ -495,16 +498,17 @@ impl AcpSession {
             #[cfg(unix)]
             Some(remote) => {
                 let program = crate::ssh::sidecar::device_program(remote, &spawn.binary).await?;
-                JsonRpcChild::spawn(crate::ssh::sidecar::device_spawn_config(
-                    remote,
-                    &program,
-                    &dialect.spawn_args(),
-                    &child_env,
-                    &cwd,
-                    RPC_TIMEOUT,
-                )?)
-                .await
-                .map_err(crate::ssh::sidecar::ssh_spawn_error)?
+                crate::ssh::sidecar::spawn_on_device_checked(
+                    crate::ssh::sidecar::device_spawn_config(
+                        remote,
+                        &program,
+                        &dialect.spawn_args(),
+                        &child_env,
+                        &cwd,
+                        RPC_TIMEOUT,
+                    )?,
+                )
+                .await?
             }
             #[cfg(not(unix))]
             Some(_) => {
@@ -2736,6 +2740,35 @@ impl AcpSession {
             self.slash_command_cache
                 .replace_from_value(self.dialect, &self.cwd, &params)
                 .await;
+            return;
+        }
+        if kind == "usage_update" && self.dialect.is_antigravity() {
+            // Antigravity reports live context occupancy, including outside
+            // a prompt. Child sessions have their own context windows.
+            if params.get("sessionId").and_then(Value::as_str)
+                != Some(self.provider_session_id.0.as_str())
+            {
+                return;
+            }
+            let (Some(used_tokens), Some(size)) = (
+                update.get("used").and_then(Value::as_u64),
+                update.get("size").and_then(Value::as_u64).filter(|size| *size > 0),
+            ) else {
+                return;
+            };
+            let usage = {
+                let mut state = self.state.lock().await;
+                state.context.observe_max_tokens(Some(size));
+                state
+                    .context
+                    .snapshot_for_reported_occupancy(used_tokens, None, None)
+            };
+            if let Some(usage) = usage {
+                let _ = self.event_tx.send(ProviderRuntimeEvent::ContextUsageUpdated {
+                    thread_id: self.thread_id.clone(),
+                    usage,
+                });
+            }
             return;
         }
         if kind == "current_mode_update" {
@@ -5664,8 +5697,8 @@ mod mcp_delivery_tests {
             host_name: "box".into(),
         };
         for dialect in [AcpDialect::Cursor, AcpDialect::Grok] {
-            assert!(chat_mcp(dialect, Some(&registry), Some(&device), "t", None, None).is_none());
-            let local = chat_mcp(dialect, Some(&registry), None, "t", None, None).unwrap();
+            assert!(chat_mcp(dialect, Some(&registry), Some(&device), None, "t", None, None).is_none());
+            let local = chat_mcp(dialect, Some(&registry), None, None, "t", None, None).unwrap();
             let servers = local.servers(super::super::mcp::Transport::Http).await;
             assert_eq!(servers.as_array().map(Vec::len), Some(1), "{dialect:?}: {servers}");
             assert_eq!(servers[0]["type"], "http");

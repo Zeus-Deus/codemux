@@ -343,11 +343,22 @@ fn blocked_check(catalog: &super::catalog::Catalog, id: &str, sha: &str) -> Resu
     }
 }
 
+/// Adds what the user can do when the commit's origin could not be confirmed
+/// within the search limit; other errors pass through unchanged.
+fn provenance_hint(error: String, hint: &str) -> String {
+    if error.starts_with(install::PROVENANCE_UNCONFIRMED) {
+        format!("{error} {hint}")
+    } else {
+        error
+    }
+}
+
 fn plan_git(root: &std::path::Path, catalog: &super::catalog::Catalog, url: &str, git_ref: Option<&str>) -> Result<Plan, String> {
     let repo = install::parse_repo(url)?;
     let git = install::Git::new()?;
     let tree = if git_ref.is_some() { None } else { repo.tree.as_deref() };
-    let fetched = install::fetch_plugin(&git, &format!("{}.git", repo.repo), tree, git_ref, None)?;
+    let fetched = install::fetch_plugin(&git, &format!("{}.git", repo.repo), tree, git_ref, None)
+        .map_err(|e| provenance_hint(e, "Install a newer commit, or a branch or tag."))?;
     let id = install::folder_id(&fetched.meta, &repo.name)?;
     blocked_check(catalog, &id, &fetched.sha)?;
     finish_plan(root, id, "git", repo.repo, "unverified".into(), None, fetched)
@@ -357,7 +368,13 @@ fn plan_catalog(root: &std::path::Path, catalog: &super::catalog::Catalog, id: &
     let entry = catalog.entry(id).ok_or_else(|| format!("\"{id}\" is not in the plugin catalog"))?;
     blocked_check(catalog, &entry.id, &entry.sha)?;
     let git = install::Git::new()?;
-    let fetched = install::fetch_plugin(&git, &format!("{}.git", entry.repo), None, Some(&entry.sha), entry.subdir.as_deref())?;
+    let fetched = install::fetch_plugin(&git, &format!("{}.git", entry.repo), None, Some(&entry.sha), entry.subdir.as_deref())
+        .map_err(|e| {
+            provenance_hint(
+                e,
+                "The catalog pins this commit. Ask the catalog maintainers to update the entry or retain a release tag at the pin.",
+            )
+        })?;
     if fetched.meta.id.as_deref().is_some_and(|found| found != entry.id) {
         return Err(format!(
             "The plugin at that commit says its id is \"{}\", not \"{}\"",
@@ -438,6 +455,9 @@ pub enum InstallSource {
 }
 
 fn plan_for(root: &std::path::Path, catalog: &super::catalog::Catalog, source: &InstallSource) -> Result<Plan, String> {
+    // Every source in this legacy installer resolves through a network Git
+    // repository, including catalog updates. Refuse before creating one.
+    super::require_bounded_network_git_install()?;
     match source {
         InstallSource::Git { url, git_ref } => plan_git(root, catalog, url, git_ref.as_deref()),
         InstallSource::Catalog { id } => plan_catalog(root, catalog, id),
@@ -457,7 +477,7 @@ fn plan_for(root: &std::path::Path, catalog: &super::catalog::Catalog, source: &
                         None,
                         Some(marker.git_ref.as_deref().unwrap_or("HEAD")),
                         marker.subdir.as_deref(),
-                    )?;
+                    ).map_err(|e| provenance_hint(e, "Install a newer commit, or a branch or tag."))?;
                     blocked_check(catalog, id, &fetched.sha)?;
                     let mut plan = finish_plan(root, id.clone(), "git", repo.repo, marker.tier.clone(), None, fetched)?;
                     plan.marker.git_ref = marker.git_ref.clone();
@@ -476,6 +496,7 @@ pub async fn plugins_preview_install<R: Runtime>(
     source: InstallSource,
 ) -> Result<InstallPreview, String> {
     gui(&app)?;
+    super::require_bounded_network_git_install()?;
     let root = root()?;
     let catalog = state.catalog_fresh(&app, false).await.catalog;
     tauri::async_runtime::spawn_blocking(move || plan_for(&root, &catalog, &source).map(|p| p.preview))
@@ -495,6 +516,7 @@ pub async fn plugins_install<R: Runtime>(
     enable: bool,
 ) -> Result<InstallPreview, String> {
     gui(&app)?;
+    super::require_bounded_network_git_install()?;
     let _one = state.installing.lock().await;
     let root = root()?;
     let catalog = state.catalog_fresh(&app, false).await.catalog;
@@ -553,6 +575,33 @@ pub async fn plugins_remove<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provenance_hint_only_extends_the_unconfirmed_error() {
+        let unconfirmed = format!("{} abc is from x within the last 5000 commits.", install::PROVENANCE_UNCONFIRMED);
+        assert_eq!(provenance_hint(unconfirmed.clone(), "Fix it."), format!("{unconfirmed} Fix it."));
+        assert_eq!(provenance_hint("Git took too long".into(), "Fix it."), "Git took too long");
+    }
+
+    #[test]
+    fn network_git_install_preview_and_update_refuse_before_fetching() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = super::super::catalog::Catalog {
+            schema_version: 1,
+            revision: 0,
+            plugins: Vec::new(),
+            blocked: Vec::new(),
+        };
+        for source in [
+            InstallSource::Catalog { id: "example".into() },
+            InstallSource::Update { id: "example".into() },
+            InstallSource::Git { url: "https://github.com/example/plugin".into(), git_ref: None },
+        ] {
+            let error = plan_for(root.path(), &catalog, &source).err().unwrap();
+            assert!(error.contains("Network Git plugin installs are temporarily disabled"), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
 
     fn plan(root: &std::path::Path, source: &str, repo: &str) -> Result<Plan, String> {
         finish_plan(

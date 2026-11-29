@@ -48,12 +48,36 @@ fn isolate_env(tmp: &std::path::Path) {
     std::env::remove_var("WAYLAND_DISPLAY");
 }
 
-fn free_loopback_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .expect("local addr")
-        .port()
+/// Two distinct loopback ports that are free now. They are picked below the
+/// kernel's ephemeral range: a port is released here before `serve` binds
+/// it, and in that gap the kernel can hand an ephemeral number to any
+/// outgoing loopback connection as its source port, so serve's bind fails.
+fn free_loopback_ports() -> (u16, u16) {
+    const FIRST: u16 = 20_000;
+    let ephemeral = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|range| range.split_whitespace().next()?.parse::<u16>().ok())
+        .unwrap_or(32_768);
+    let span = ephemeral.saturating_sub(FIRST);
+    let mut held = Vec::new();
+    if span > 0 {
+        let offset = (std::process::id() % u32::from(span)) as u16;
+        for i in 0..span {
+            let port = FIRST + (offset + i) % span;
+            if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                held.push(listener);
+                if held.len() == 2 {
+                    break;
+                }
+            }
+        }
+    }
+    // A machine whose ephemeral range starts low leaves only ephemeral ports.
+    while held.len() < 2 {
+        held.push(std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port"));
+    }
+    let port = |listener: &std::net::TcpListener| listener.local_addr().expect("local addr").port();
+    (port(&held[0]), port(&held[1]))
 }
 
 fn wait_healthy(base: &str) {
@@ -61,7 +85,8 @@ fn wait_healthy(base: &str) {
         .timeout(Duration::from_secs(5))
         .build()
         .expect("http client");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // The listener is already bound; this only waits for a loaded machine.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(resp) = client.get(format!("{base}/api/health")).send() {
             if resp.status().is_success() {
@@ -80,8 +105,7 @@ fn serve_flags_override_the_persisted_config() {
     let tmp = tempfile::tempdir().expect("tempdir");
     isolate_env(tmp.path());
 
-    let persisted_port = free_loopback_port();
-    let flag_port = free_loopback_port();
+    let (persisted_port, flag_port) = free_loopback_ports();
     assert_ne!(persisted_port, flag_port);
 
     // A box configured for all-interfaces, no relay.
@@ -118,6 +142,9 @@ fn serve_flags_override_the_persisted_config() {
         "--scope wins"
     );
     assert!(result.status.relay_mode_enabled, "--relay forces relay on");
+    // `--relay` keeps serve up without its listener; a failed bind must say so
+    // here rather than as a health check that never passes.
+    assert_eq!(result.status.bind_error, None, "the --port listener must bind");
     wait_healthy(&format!("http://127.0.0.1:{flag_port}"));
 
     // The persisted port was never bound — the override replaced it rather

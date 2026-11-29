@@ -52,10 +52,6 @@ fn isolate(cmd: &mut Command, root: &Path) {
     }
 }
 
-fn free_loopback_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 impl Serve {
     fn start(env: &[(&str, &str)]) -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -68,7 +64,9 @@ impl Serve {
             .env("CODEMUX_API_URL", "http://127.0.0.1:1")
             .env("SHELL", "/bin/sh")
             .envs(env.iter().copied())
-            .args(["serve", "--scope", "loopback", "--port", &free_loopback_port().to_string()])
+            // The tests talk to the Unix socket. Let the OS allocate and bind
+            // the HTTP port when the child starts.
+            .args(["serve", "--scope", "loopback", "--port", "0"])
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log);
@@ -133,6 +131,27 @@ impl Serve {
         }
         let reply = std::fs::read_to_string(&out).unwrap();
         serde_json::from_str(&reply).unwrap_or_else(|_| panic!("`codemux json {command}` printed {reply:?}:\n{}", self.log()))
+    }
+
+    fn save_project_scripts(&self, project: &Path, mut scripts: Value) {
+        use std::os::unix::fs::MetadataExt;
+
+        let project = dunce::canonicalize(project).unwrap();
+        let directory = std::fs::metadata(&project).unwrap();
+        scripts["reviewed_directory"] = json!({
+            "device": directory.dev(),
+            "inode": directory.ino(),
+            "created": directory.created().ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()),
+        });
+        let db_path = self.root.path().join("config").join(codemux_lib::APP_DIR_NAME).join("codemux.db");
+        let db = rusqlite::Connection::open(db_path).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute(
+            "INSERT INTO settings (user_id, key, value) VALUES ('local', ?1, ?2)
+             ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![format!("project.scripts:{}", project.display()), scripts.to_string()],
+        ).unwrap();
     }
 
     /// Stops the serve and keeps its home. This test started it; stop it by

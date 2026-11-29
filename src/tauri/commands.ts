@@ -6,6 +6,7 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 
 import { bytesToBase64 } from "@/lib/agent-chat/attachment-block";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { PartialPresetLaunchError, type PartialPresetLaunchResponse } from "@/lib/partial-preset-launch";
 import { useEditorStore } from "@/stores/editor-store";
 import {
   noteLocalActivationFallback,
@@ -88,6 +89,7 @@ import type {
   RunCandidate,
   WebRemoteStatus,
   WebRemoteEndpoint,
+  BlockedRelayBrowser,
   WebRemoteSessionView,
   WebRemotePairingInfo,
   WebRemoteBindScope,
@@ -373,6 +375,7 @@ export interface WorkspaceCreateResult {
   workspaceId: string;
   cwd: string | null;
   adopted: boolean;
+  initialTabId?: string | null;
 }
 
 /** Coerce the create_* response, which is either the legacy bare
@@ -381,17 +384,20 @@ export interface WorkspaceCreateResult {
  *  shape so the frontend never breaks on the sibling backend's rollout
  *  order. */
 function normalizeWorkspaceCreate(raw: unknown): WorkspaceCreateResult {
-  if (typeof raw === "string") return { workspaceId: raw, cwd: null, adopted: false };
+  if (typeof raw === "string") return { workspaceId: raw, cwd: null, adopted: false, initialTabId: null };
   const obj = (raw ?? {}) as {
     workspace_id?: string;
     workspaceId?: string;
     cwd?: string | null;
     adopted?: boolean;
+    initial_tab_id?: string | null;
+    initialTabId?: string | null;
   };
   return {
     workspaceId: obj.workspace_id ?? obj.workspaceId ?? "",
     cwd: obj.cwd ?? null,
     adopted: obj.adopted === true,
+    initialTabId: obj.initial_tab_id ?? obj.initialTabId ?? null,
   };
 }
 
@@ -727,6 +733,15 @@ export const archiveWorkspace = (workspaceId: string) => {
   return invoke<string>("archive_workspace", { workspaceId });
 };
 
+/** Archive on the desktop after the user explicitly chooses to skip teardown. */
+export const archiveWorkspaceWithoutTeardown = (workspaceId: string) => {
+  if (isRemoteClient()) {
+    return Promise.reject(new Error("Archiving without teardown requires the desktop app."));
+  }
+  noteLocalActivationFallback();
+  return invoke<string>("archive_workspace_without_teardown", { workspaceId });
+};
+
 /** Restore an archived workspace. Resolves with the restored workspace id;
  *  the backend also activates it unless `select` is false (an Undo of an
  *  archive the user wasn't looking at). Rejects (entry kept) when nothing is
@@ -769,8 +784,24 @@ export const runWorkspaceSetup = (workspaceId: string) =>
 export const getProjectScripts = (path: string) =>
   invoke<ProjectScripts | null>("get_project_scripts", { path });
 
-export const setProjectScripts = (path: string, scripts: ProjectScripts) =>
-  invoke<void>("set_project_scripts", { path, scripts });
+export const getProjectScriptsForReview = (path: string) =>
+  invoke<(ProjectScripts & { review_root?: string; review_id?: string }) | null>(
+    "get_project_scripts_for_review",
+    { path },
+  );
+
+export const discardProjectScriptsReview = (reviewId: string) =>
+  invoke<void>("discard_project_scripts_review", { reviewId });
+
+export const setProjectScripts = (
+  path: string,
+  scripts: ProjectScripts,
+  reviewId?: string,
+  reviewed?: boolean,
+) => invoke<void>("set_project_scripts", { path, scripts, reviewId, reviewed });
+
+export const setProjectRunScript = (path: string, run: string) =>
+  invoke<void>("set_project_run_script", { path, run });
 
 export const runProjectDevCommand = (workspaceId: string, forceNew?: boolean) =>
   invoke<void>("run_project_dev_command", { workspaceId, forceNew: forceNew ?? false });
@@ -1430,16 +1461,30 @@ export const applyPreset = async (
   overrideMode?: LaunchMode | "current_terminal" | "existing_panes",
   initialPrompt?: string | null,
   modelSelection?: ModelSelection | null,
+  /** Confirm the command reaches a terminal tab the caller just created. */
+  freshTerminal?: boolean,
+  /** Pin the command and tab metadata to this tab even if selection changes. */
+  targetTabId?: string,
 ) => {
   const sequence = beginRemoteNavigation();
-  await invoke("apply_preset", {
+  const partial = await invoke<PartialPresetLaunchResponse | null>("apply_preset", {
     workspaceId,
     presetId,
     overrideMode,
     initialPrompt,
     modelSelection: modelSelection ?? null,
+    ...(freshTerminal !== undefined ? { freshTerminal } : {}),
+    ...(targetTabId !== undefined ? { targetTabId } : {}),
   });
-  if (isRemoteClient()) await refreshRemoteWorkspaceView(workspaceId, undefined, undefined, sequence);
+  if (isRemoteClient()) {
+    try {
+      await refreshRemoteWorkspaceView(workspaceId, targetTabId, undefined, sequence);
+    } catch {
+      // Refresh can fail after the preset command reached its PTY. The
+      // backend launch result remains authoritative for caller guidance.
+    }
+  }
+  if (partial) throw new PartialPresetLaunchError(partial);
 };
 
 export const setPresetBarVisible = (visible: boolean) =>
@@ -2117,6 +2162,8 @@ export interface AgentChatSessionRecord {
   imported_from?: string | null;
   thread_id: string;
   sdk_session_id: string | null;
+  /** Persisted catalog binding for a Codex native thread. */
+  codex_tool_catalog_key?: string | null;
   workspace_id: string;
   cwd: string | null;
   provider: AgentChatProviderKind;
@@ -2565,8 +2612,21 @@ export interface PermissionRule {
   source_path: string;
 }
 
-export const listToolPermissions = (projectRoot: string | null) =>
-  invoke<PermissionRule[]>("list_tool_permissions", { projectRoot });
+export interface ToolPermissionList {
+  rules: PermissionRule[];
+  scope_errors: { scope: PermissionRule["scope"]; message: string }[];
+  read_only_scopes?: PermissionRule["scope"][];
+}
+
+export const listToolPermissions = async (
+  projectRoot: string | null,
+): Promise<ToolPermissionList> => {
+  const result = await invoke<ToolPermissionList | PermissionRule[]>(
+    "list_tool_permissions",
+    { projectRoot, includeScopeErrors: true },
+  );
+  return Array.isArray(result) ? { rules: result, scope_errors: [] } : result;
+};
 
 export const removeToolPermission = (
   rule: PermissionRule,
@@ -3048,6 +3108,7 @@ export const MCP_STATUS_CHANGED_EVENT = "mcp-status-changed";
 
 export type McpServerStatusKind =
   | "discovered"
+  | "needsApproval"
   | "starting"
   | "stopping"
   | "running"
@@ -3058,6 +3119,11 @@ export type McpServerStatusKind =
  *  arms in the UI. Mirrors the Rust `McpServerStatus` enum. */
 export type McpServerStatus =
   | { kind: "discovered" }
+  /** Defined by the project's own files and not approved for this project,
+   *  or changed since. `summary` is what approving would start. Paired
+   *  devices get neither field: the definition and its approval stay on
+   *  the host. */
+  | { kind: "needsApproval"; fingerprint?: string; summary?: string }
   | { kind: "starting" }
   | { kind: "stopping" }
   | { kind: "running"; toolCount: number }
@@ -3105,6 +3171,11 @@ export const stopMcpServerCmd = (id: string) =>
 
 export const restartMcpServerCmd = (id: string) =>
   invoke<McpServerRuntime>("restart_mcp_server_cmd", { id });
+
+/** Approve a project-defined server's exact definition (the fingerprint its
+ *  `needsApproval` row showed) on this computer, then start it. */
+export const approveMcpServer = (id: string, fingerprint: string) =>
+  invoke<McpServerRuntime>("approve_mcp_server", { id, fingerprint });
 
 export const listMcpTools = () => invoke<McpTool[]>("list_mcp_tools");
 
@@ -3212,8 +3283,8 @@ export const hostsBootstrapInstall = (id: number, uname: string) =>
   invoke<HostBootstrapResult>("hosts_bootstrap_install", { id, uname });
 
 /** Force-reinstall `codemux-remote` on a host regardless of the version
- *  already installed, and restart its pty-daemon so the fresh binary
- *  takes effect immediately. The dev-workflow escape hatch: rebuilding
+ *  already installed. Active terminal daemons keep their sessions and use
+ *  the new binary when they restart. The dev-workflow escape hatch: rebuilding
  *  `codemux-remote` keeps the version string the same, so the push-time
  *  version check would otherwise skip the upgrade and leave the host on
  *  a stale binary. The backend re-probes the uname itself, so no prior
@@ -3428,11 +3499,6 @@ export const workspacePushToHost = (workspaceId: string, hostId: number) =>
 /** Pull a remote workspace back to local. Clears host_id on success. */
 export const workspacePullBack = (workspaceId: string) =>
   invoke<WorkspacePullOutcome>("workspace_pull_back", { workspaceId });
-
-/** Assign (or clear) the host a workspace runs on. `null` clears
- *  the assignment (back to local). */
-export const setWorkspaceHost = (workspaceId: string, hostId: number | null) =>
-  invoke<void>("set_workspace_host", { workspaceId, hostId });
 
 // ── Workspaces sync (cross-device workspace registry) ──
 //
@@ -3731,6 +3797,12 @@ export const webRemoteListSessions = () =>
 
 /** Revoke a device: deletes its session and immediately closes any live
  *  sockets it holds. */
+export const webRemoteListBlockedRelayBrowsers = () =>
+  invoke<BlockedRelayBrowser[]>("web_remote_list_blocked_relay_browsers");
+
+export const webRemoteRestoreRelayBrowser = (sessionId: string) =>
+  invoke<WebRemoteStatus>("web_remote_restore_relay_browser", { sessionId });
+
 export const webRemoteRevokeSession = (sessionId: string) =>
   invoke<WebRemoteStatus>("web_remote_revoke_session", { sessionId });
 

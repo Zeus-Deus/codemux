@@ -456,6 +456,10 @@ export type SessionRefresh = SessionBootstrap;
 export interface AuthStatePayload {
   authenticated: boolean;
   user: AuthUser | null;
+  /** A rejected account is inactive while durable local cleanup retries. */
+  storageError?: string | null;
+  /** The OAuth callback saved a token whose account verification is pending. */
+  pendingVerification?: boolean;
 }
 
 // ── Terminal ──
@@ -1720,7 +1724,9 @@ export interface FolderAttachmentInfo {
    *  `max_depth`. Truncated at 100 entries with a trailing
    *  "… N more entries" marker. */
   tree: string;
+  /** Exact unless the backend stopped at its folder-walk limit. */
   itemCount: number;
+  itemCountLowerBound?: boolean;
 }
 
 /** Backend response for `read_file_for_attachment` (Step 8 Stage 2).
@@ -1732,8 +1738,9 @@ export interface FileAttachmentInfo {
   absolutePath: string;
   /** Path relative to `cwd` if the file is under it; else null. */
   relativePath: string | null;
-  /** Total line count of the file (not of the truncated preview). */
+  /** Total line count, or count of the scanned prefix when bounded. */
   lineCount: number;
+  lineCountLowerBound?: boolean;
   /** File size in bytes. */
   bytes: number;
   /** File extension as a hint for code fences. `null` for extension-less files. */
@@ -1806,6 +1813,11 @@ export interface WebRemoteSessionView {
    *  (signed into the desktop's Codemux account). Optional so legacy fixtures
    *  need not enumerate it; the Rust payload always sends it. */
   source?: string;
+}
+
+export interface BlockedRelayBrowser {
+  id: string;
+  name: string | null;
 }
 
 /** Live server + device state. Returned by `web_remote_status` and

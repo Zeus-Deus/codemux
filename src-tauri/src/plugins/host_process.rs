@@ -958,10 +958,17 @@ mod tests {
         assert!(result.pipes_held_open);
         assert!(!result.truncated);
         wait_for(&heartbeat).await;
-        let before = std::fs::metadata(&heartbeat).unwrap().len();
         host.release("demo", "test").await;
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        assert!(std::fs::metadata(&heartbeat).unwrap().len() > before);
+        // Measured after the release, so any growth proves the child outlived
+        // it. A loaded runner can starve the child well past a few beats.
+        let before = std::fs::metadata(&heartbeat).unwrap().len();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while std::fs::metadata(&heartbeat).unwrap().len() <= before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the detached child stopped beating after the release");
         // Only this fixture's deliberately detached process is ours to stop.
         let pid: u32 = std::fs::read_to_string(heartbeat.with_extension("pid"))
             .unwrap()
