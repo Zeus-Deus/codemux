@@ -15062,7 +15062,7 @@ mod tests {
 
         let close = || close_verified_unix_browser_peer(
             &socket, std::process::id(), Instant::now() + Duration::from_secs(2),
-            &"a".repeat(64), || true, || {},
+            BrowserCloseCredential::Token(&"a".repeat(64)), || true, || {},
         );
         assert_eq!(close().unwrap(), VerifiedBrowserCloseOutcome::CleanupPending);
         assert!(close().is_err());
