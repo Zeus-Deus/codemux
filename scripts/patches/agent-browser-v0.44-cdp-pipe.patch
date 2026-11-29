@@ -527,7 +527,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..5d56b8b 100644
+index 6b70830..14ae2ff 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -1378,11 +1378,16 @@ index 6b70830..5d56b8b 100644
              state.restore_status = "loaded_but_invalid".to_string();
              state.restore_status_detail = Some(err);
              state.restore_load_failed = true;
-@@ -5656,7 +6056,12 @@ pub(crate) async fn maybe_autosave_restore_state(state: &mut DaemonState, interv
+@@ -5656,7 +6056,17 @@ pub(crate) async fn maybe_autosave_restore_state(state: &mut DaemonState, interv
          return;
      }
      state.last_autosave_attempt = Some(std::time::Instant::now());
 -    let _ = auto_save_restore_state(state).await;
++    // A stalled publication still owns the only worker. Collecting another
++    // snapshot now would only replace the waiting one, so try next interval.
++    if state::auto_state_publication_busy() {
++        return;
++    }
 +    let _ = auto_save_restore_state_with_managed_budget(
 +        state,
 +        std::time::Duration::from_secs(5),
@@ -1392,7 +1397,7 @@ index 6b70830..5d56b8b 100644
  }
  
  pub(crate) async fn auto_save_restore_state(
-@@ -5730,6 +6135,44 @@ pub(crate) async fn auto_save_restore_state(
+@@ -5730,6 +6140,44 @@ pub(crate) async fn auto_save_restore_state(
      }
  }
  
@@ -1437,7 +1442,7 @@ index 6b70830..5d56b8b 100644
  /// Load storage state if a path is configured.
  ///
  /// Explicit launch should surface this error. Best-effort callers can ignore
-@@ -5855,19 +6298,56 @@ async fn handle_launch_with_deadline(
+@@ -5855,17 +6303,54 @@ async fn handle_launch_with_deadline(
      state: &mut DaemonState,
      deadline: std::time::Duration,
  ) -> Result<Value, String> {
@@ -1452,8 +1457,6 @@ index 6b70830..5d56b8b 100644
 -        Box::pin(start_flow_capture(state)).await?;
 -    }
 -    result
--}
--
 +    handle_launch_with_managed_budget(
 +        cmd,
 +        state,
@@ -1502,12 +1505,10 @@ index 6b70830..5d56b8b 100644
 +        }
 +    }
 +    result
-+}
-+
+ }
+ 
  /// Starts flow capture on a freshly launched browser when the session's
- /// `capture` setting asks for it. A session that already captures keeps its
- /// steps.
-@@ -5884,6 +6364,35 @@ async fn start_flow_capture(state: &mut DaemonState) -> Result<(), String> {
+@@ -5884,6 +6369,35 @@ async fn start_flow_capture(state: &mut DaemonState) -> Result<(), String> {
      Ok(())
  }
  
@@ -1543,7 +1544,7 @@ index 6b70830..5d56b8b 100644
  /// Rejects capture modes the daemon cannot record, before they are stored.
  fn check_capture_setting(patch: &Patch) -> Result<(), String> {
      match patch.value(Key::Capture) {
-@@ -5913,6 +6422,7 @@ async fn handle_launch_for_target(
+@@ -5913,6 +6427,7 @@ async fn handle_launch_for_target(
      cmd: &Value,
      state: &mut DaemonState,
      deadline: std::time::Duration,
@@ -1551,7 +1552,7 @@ index 6b70830..5d56b8b 100644
  ) -> Result<Value, String> {
      if cmd.get("cdpUrl").and_then(Value::as_str).is_some()
          || cmd.get("cdpPort").and_then(Value::as_u64).is_some()
-@@ -5922,12 +6432,17 @@ async fn handle_launch_for_target(
+@@ -5922,12 +6437,17 @@ async fn handle_launch_for_target(
              .and_then(Value::as_str)
              .is_some_and(provider_is_browser_use)
      {
@@ -1571,7 +1572,7 @@ index 6b70830..5d56b8b 100644
          Ok(result) => result,
          Err(_) => Err(browser_use_setup_timeout(state).await),
      };
-@@ -6244,15 +6759,25 @@ fn with_rollback_error(error: &str, rollback: Option<String>) -> String {
+@@ -6244,15 +6764,25 @@ fn with_rollback_error(error: &str, rollback: Option<String>) -> String {
  /// CA trust is compared by content, not by path: the same certificates from
  /// another path change nothing, and an edited file at the same path is a
  /// change.
@@ -1600,7 +1601,7 @@ index 6b70830..5d56b8b 100644
      let digest = |ca: &Option<EffectiveCaCert>| ca.as_ref().map(|ca| *ca.bundle.digest());
      let running_path = state.settings.get(Key::CaCert).and_then(Value::as_str);
      match ca_trust_change(
-@@ -6268,7 +6793,7 @@ fn adjust_ca_patch(state: &mut DaemonState, patch: &mut Patch) -> Result<(), Str
+@@ -6268,7 +6798,7 @@ fn adjust_ca_patch(state: &mut DaemonState, patch: &mut Patch) -> Result<(), Str
          CaTrustChange::EditedInPlace => patch.mark_changed_in_place(Key::CaCert),
          CaTrustChange::Replaced => {}
      }
@@ -1609,7 +1610,7 @@ index 6b70830..5d56b8b 100644
  }
  
  /// Writes `pin` into the session's tab binding, when one exists.
-@@ -6307,12 +6832,35 @@ async fn apply_settings_patch(
+@@ -6307,12 +6837,35 @@ async fn apply_settings_patch(
      state: &mut DaemonState,
      patch: &Patch,
      launches: bool,
@@ -1647,7 +1648,7 @@ index 6b70830..5d56b8b 100644
  
      let full = state.settings.plan(&patch);
      if full.is_empty() && full.ignored.is_empty() {
-@@ -6331,15 +6879,23 @@ async fn apply_settings_patch(
+@@ -6331,15 +6884,23 @@ async fn apply_settings_patch(
          let live = patch.without_launch_settings_for(state.session_name.as_deref());
          (state.settings.plan(&live), deferred)
      };
@@ -1676,7 +1677,7 @@ index 6b70830..5d56b8b 100644
      } else {
          None
      };
-@@ -6482,18 +7038,39 @@ async fn apply_settings_patch(
+@@ -6482,18 +7043,39 @@ async fn apply_settings_patch(
      state.settings = next;
  
      if relaunch && had_browser {
@@ -1721,7 +1722,7 @@ index 6b70830..5d56b8b 100644
          }
          state.ref_map.invalidate_all_documents();
      }
-@@ -6570,6 +7147,15 @@ fn attach_settings_outcome(resp: &mut Value, outcome: &SettingsOutcome) {
+@@ -6570,6 +7152,15 @@ fn attach_settings_outcome(resp: &mut Value, outcome: &SettingsOutcome) {
  }
  
  async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
@@ -1737,7 +1738,7 @@ index 6b70830..5d56b8b 100644
      let engine = cmd
          .get("engine")
          .and_then(Value::as_str)
-@@ -6578,14 +7164,30 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
+@@ -6578,14 +7169,30 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
      let patch = launch_envelope_patch(cmd, engine.as_deref())?;
      check_capture_setting(&patch)?;
      let had_browser_before_launch = has_active_browser_session(state);
@@ -1773,7 +1774,7 @@ index 6b70830..5d56b8b 100644
      if reusable {
          return Ok(json!({ "launched": true, "reused": true, "relaunchedBrowser": false }));
      }
-@@ -6594,8 +7196,35 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
+@@ -6594,8 +7201,35 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
      let strict_state = patch.value(Key::StorageState).is_some()
          || Patch::from_wire(cmd.get("settings"))
              .is_ok_and(|settings| settings.value(Key::StorageState).is_some());
@@ -1810,7 +1811,7 @@ index 6b70830..5d56b8b 100644
              let mut result = json!({
                  "launched": true,
                  "relaunchedBrowser": had_browser_before_launch,
-@@ -6708,6 +7337,18 @@ async fn launch_local_driver(
+@@ -6708,6 +7342,18 @@ async fn launch_local_driver(
      }))
  }
  
@@ -1829,7 +1830,7 @@ index 6b70830..5d56b8b 100644
  async fn handle_navigate(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
      let url = cmd
          .get("url")
-@@ -6910,6 +7551,9 @@ async fn handle_read(cmd: &Value, state: &DaemonState) -> Result<Value, String>
+@@ -6910,6 +7556,9 @@ async fn handle_read(cmd: &Value, state: &DaemonState) -> Result<Value, String>
  
  async fn handle_cdp_url(state: &DaemonState) -> Result<Value, String> {
      let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
@@ -1839,7 +1840,7 @@ index 6b70830..5d56b8b 100644
      if !mgr.is_connection_alive().await {
          return Err("Browser not launched".to_string());
      }
-@@ -6918,6 +7562,9 @@ async fn handle_cdp_url(state: &DaemonState) -> Result<Value, String> {
+@@ -6918,6 +7567,9 @@ async fn handle_cdp_url(state: &DaemonState) -> Result<Value, String> {
  
  async fn handle_inspect(state: &mut DaemonState) -> Result<Value, String> {
      let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
@@ -1849,7 +1850,7 @@ index 6b70830..5d56b8b 100644
  
      // Shut down any existing inspect server so we always target the current page
      if let Some(server) = state.inspect_server.take() {
-@@ -7021,12 +7668,21 @@ async fn handle_close(state: &mut DaemonState) -> Result<Value, String> {
+@@ -7021,12 +7673,21 @@ async fn handle_close(state: &mut DaemonState) -> Result<Value, String> {
  /// forgotten only when `forget_settings` is set and the close succeeded: the
  /// daemon restarts the CLI asks for (upgrade, changed options) keep them.
  async fn close_session(state: &mut DaemonState, forget_settings: bool) -> Result<Value, String> {
@@ -1872,7 +1873,7 @@ index 6b70830..5d56b8b 100644
      state.attached_target = None;
  
      // Stop background Fetch handler
-@@ -16484,6 +17140,8 @@ fn error_response(id: &str, error: &str) -> Value {
+@@ -16484,6 +17145,8 @@ fn error_response(id: &str, error: &str) -> Value {
          resp["code"] = json!("tab_gone");
      } else if error.starts_with(super::browser::PAGE_WEDGED_PREFIX) {
          resp["code"] = json!("page_wedged");
@@ -1881,7 +1882,7 @@ index 6b70830..5d56b8b 100644
      } else if let Some(code) = interaction::form_error_code(error) {
          resp["code"] = json!(code);
      } else if let Some(code) = super::browser::precondition_code(error) {
-@@ -16938,15 +17596,9 @@ mod tests {
+@@ -16938,15 +17601,9 @@ mod tests {
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_attached_download_fails_before_browser_or_filesystem_changes() {
@@ -1899,7 +1900,7 @@ index 6b70830..5d56b8b 100644
          let dir = tempfile::tempdir().unwrap();
          let destination = dir.path().join("new-directory").join("output.bin");
  
-@@ -16958,7 +17610,6 @@ mod tests {
+@@ -16958,7 +17615,6 @@ mod tests {
          .unwrap_err();
          assert!(error.contains("--cdp"), "{error}");
          assert!(!destination.parent().unwrap().exists());
@@ -1907,7 +1908,7 @@ index 6b70830..5d56b8b 100644
      }
  
      async fn start_finished_download(
-@@ -17101,17 +17752,37 @@ mod tests {
+@@ -17101,17 +17757,37 @@ mod tests {
          let dir = tempfile::tempdir().unwrap();
          let download_dir = dir.path().join("downloads");
          std::fs::create_dir_all(&download_dir).unwrap();
@@ -1954,7 +1955,7 @@ index 6b70830..5d56b8b 100644
  
          let mut attached = super::DaemonState::new();
          for cmd in [
-@@ -20959,6 +21630,7 @@ mod tests {
+@@ -20959,6 +21635,7 @@ mod tests {
              Vec::new(),
              &cmd,
              false,
@@ -1962,7 +1963,7 @@ index 6b70830..5d56b8b 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,84 +21639,1837 @@ mod tests {
+@@ -20967,86 +21644,2027 @@ mod tests {
          );
      }
  
@@ -2254,6 +2255,8 @@ index 6b70830..5d56b8b 100644
 -        .await;
 -
 -        assert_eq!(second["success"], true);
+-        assert_eq!(
+-            second["data"]["result"]["data"]["confirmation_required"],
 +        .await
 +        .unwrap();
 +        let error = navigate_cold_managed_until(&cmd, &mut state, start + Duration::from_secs(8))
@@ -3197,7 +3200,7 @@ index 6b70830..5d56b8b 100644
 +
 +        let (release, stalled) = std::sync::mpsc::channel();
 +        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
-+            Some(("pipe-fs-stall".into(), stalled));
++            Some(("pipe-fs-stall".into(), state::PublicationStall::BeforeWrite, stalled));
 +        let started = Instant::now();
 +        let response = tokio::time::timeout(
 +            Duration::from_secs(8),
@@ -3219,6 +3222,193 @@ index 6b70830..5d56b8b 100644
 +        let _ = release.send(());
 +    }
 +
++    /// A save that stalls at promotion must leave the prior snapshot where
++    /// restore discovery finds it, while periodic autosaves and close share
++    /// the one stalled worker instead of starting more.
++    #[cfg(unix)]
++    #[tokio::test]
++    #[allow(clippy::await_holding_lock)]
++    async fn pipe_stalled_promotion_keeps_prior_snapshot_and_one_worker() {
++        use std::os::unix::fs::PermissionsExt;
++        use std::sync::atomic::Ordering as AtomicOrdering;
++        use std::time::{Duration, Instant};
++
++        let (_env, mut state, saved, original) = isolated_home_restore_session("pipe-promote");
++        state.restore_save = "always".into();
++        let dir = tempfile::tempdir().unwrap();
++        let staged = dir.path().join("chrome.tmp");
++        fs::write(
++            &staged,
++            r#"#!/bin/sh
++set -eu
++exec perl -e '
++use strict;
++use warnings;
++open my $input, "<&=3" or die $!;
++open my $output, ">&=4" or die $!;
++while (1) {
++    my $frame = "";
++    my $byte;
++    while (sysread($input, $byte, 1)) {
++        last if $byte eq "\0";
++        $frame .= $byte;
++    }
++    last unless length $frame;
++    my ($id) = $frame =~ /"id":(\d+)/;
++    my ($method) = $frame =~ /"method":"([^"]+)"/;
++    die "missing command id or method" unless defined $id && defined $method;
++    my $result = $method eq "Target.createTarget" ? q({"targetId":"page-1"})
++        : $method eq "Target.attachToTarget" ? q({"sessionId":"session-1"})
++        : $method eq "Network.getAllCookies" ? q({"cookies":[]})
++        : q({});
++    syswrite($output, "{\"id\":$id,\"result\":$result}\0") or die $!;
++    last if $method eq "Browser.close";
++}
++'
++"#,
++        )
++        .unwrap();
++        fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
++        let executable = dir.path().join("chrome");
++        fs::rename(&staged, &executable).unwrap();
++        let options = LaunchOptions {
++            executable_path: Some(executable.to_string_lossy().into_owned()),
++            cleanup_tracker: Some(state.managed_chrome_cleanup.clone()),
++            ..LaunchOptions::default()
++        };
++        let mut chrome =
++            tokio::task::spawn_blocking(move || super::super::cdp::chrome::launch_chrome(&options))
++                .await
++                .unwrap()
++                .unwrap();
++        let (reader, writer) = chrome.take_pipe().unwrap();
++        let mut manager = BrowserManager::for_test_with_chrome(
++            CdpClient::connect_pipe(reader, writer, None),
++            Arc::new(std::sync::Mutex::new(chrome)),
++        );
++        manager.ensure_page().await.unwrap();
++        state.browser = Some(manager);
++
++        let candidates = || {
++            fs::read_dir(saved.parent().unwrap().join(".tmp"))
++                .map(|entries| {
++                    entries
++                        .filter_map(Result::ok)
++                        .filter(|entry| entry.file_name().to_string_lossy().contains("pipe-promote"))
++                        .count()
++                })
++                .unwrap_or(0)
++        };
++        let workers = state::AUTO_STATE_WORKERS_STARTED.load(AtomicOrdering::SeqCst);
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-promote".into(), state::PublicationStall::AtPromotion, stalled));
++
++        maybe_autosave_restore_state(&mut state, 1).await;
++        assert!(state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_none(),
++            "the first autosave must reach promotion");
++        assert_eq!(state.restore_save_status, "error");
++        let started = Instant::now();
++        for _ in 0..3 {
++            state.last_autosave_attempt = None;
++            maybe_autosave_restore_state(&mut state, 1).await;
++        }
++        assert!(started.elapsed() < Duration::from_secs(1), "a busy publisher must skip autosaves");
++        assert_eq!(state::AUTO_STATE_WORKERS_STARTED.load(AtomicOrdering::SeqCst), workers + 1);
++        assert_eq!(candidates(), 1);
++
++        let started = Instant::now();
++        let response = tokio::time::timeout(
++            Duration::from_secs(8),
++            execute_command(&json!({ "id": "close-promote-stall", "action": "close" }), &mut state),
++        )
++        .await
++        .expect("managed close waited on a stalled promotion");
++        assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
++        assert_eq!(response["data"]["closed"], true, "{response}");
++        assert_eq!(response["data"]["saveStatus"], "error", "{response}");
++        assert!(state.browser.is_none());
++        assert_eq!(state::AUTO_STATE_WORKERS_STARTED.load(AtomicOrdering::SeqCst), workers + 1);
++        assert_eq!(candidates(), 1, "the waiting close snapshot must not write yet");
++
++        // What a reopen would restore if the daemon exited now.
++        assert_eq!(fs::read(&saved).unwrap(), original);
++        assert_eq!(
++            state::find_auto_state_file("pipe-promote").as_deref(),
++            Some(saved.to_str().unwrap())
++        );
++        assert!(!saved.with_extension("json.previous").exists());
++
++        release.send(()).unwrap();
++        let drained = Instant::now();
++        while state::auto_state_publication_busy() {
++            assert!(drained.elapsed() < Duration::from_secs(5), "publisher did not drain");
++            std::thread::sleep(Duration::from_millis(10));
++        }
++        assert_ne!(fs::read(&saved).unwrap(), original, "the newest snapshot was not published");
++        state::validate_state_file(saved.to_str().unwrap()).unwrap();
++        assert_eq!(candidates(), 0);
++    }
++
++    /// While the worker is busy only the newest snapshot waits; older ones are
++    /// answered as superseded without touching the filesystem.
++    #[test]
++    fn pipe_busy_publisher_keeps_only_the_newest_waiting_snapshot() {
++        use std::sync::atomic::Ordering as AtomicOrdering;
++
++        let (_env, state, saved, _original) = isolated_home_restore_session("pipe-coalesce");
++        let publication = |sequence: u64| state::AutoStatePublication {
++            session_name: "pipe-coalesce".into(),
++            session_id: state.session_id.clone(),
++            sequence,
++            json: format!(r#"{{"cookies":[],"origins":[{{"origin":"https://s{sequence}.example","localStorage":[]}}]}}"#),
++            encryption_key: None,
++        };
++        let sequences: Vec<u64> = (0..4).map(|_| state::next_auto_state_sequence()).collect();
++        let workers = state::AUTO_STATE_WORKERS_STARTED.load(AtomicOrdering::SeqCst);
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-coalesce".into(), state::PublicationStall::BeforeWrite, stalled));
++
++        let mut first = state::submit_auto_state_publication(publication(sequences[0]));
++        while state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_some() {
++            std::thread::yield_now();
++        }
++        let mut second = state::submit_auto_state_publication(publication(sequences[1]));
++        let mut newest = state::submit_auto_state_publication(publication(sequences[3]));
++        // Arriving after a newer waiting snapshot, this one is rejected at once.
++        let mut late_older = state::submit_auto_state_publication(publication(sequences[2]));
++        for superseded in [&mut second, &mut late_older] {
++            assert_eq!(superseded.try_recv().unwrap(), Err(state::SUPERSEDED_AUTO_STATE.to_string()));
++        }
++        assert!(first.try_recv().is_err() && newest.try_recv().is_err(), "both must still be pending");
++        assert_eq!(state::AUTO_STATE_WORKERS_STARTED.load(AtomicOrdering::SeqCst), workers + 1);
++
++        release.send(()).unwrap();
++        let first = first.blocking_recv().unwrap();
++        let newest = newest.blocking_recv().unwrap();
++        assert_eq!(first.as_deref(), Ok(saved.to_str().unwrap()));
++        assert_eq!(newest.as_deref(), Ok(saved.to_str().unwrap()));
++        assert!(fs::read_to_string(&saved).unwrap().contains(&format!("s{}.example", sequences[3])));
++        let leftovers = fs::read_dir(saved.parent().unwrap().join(".tmp"))
++            .unwrap()
++            .filter_map(Result::ok)
++            .filter(|entry| entry.file_name().to_string_lossy().contains("pipe-coalesce"))
++            .count();
++        assert_eq!(leftovers, 0);
++        while state::auto_state_publication_busy() {
++            std::thread::yield_now();
++        }
++
++        // An older snapshot that reaches the worker after a newer one was
++        // published gives way and removes its candidate.
++        let stale = state::submit_auto_state_publication(publication(sequences[0]))
++            .blocking_recv()
++            .unwrap();
++        assert_eq!(stale, Err(state::SUPERSEDED_AUTO_STATE.to_string()));
++        assert!(fs::read_to_string(&saved).unwrap().contains(&format!("s{}.example", sequences[3])));
++    }
++
 +    /// An expired publication that resumes after a newer snapshot was saved
 +    /// must give way rather than overwrite it.
 +    #[test]
@@ -3237,7 +3427,8 @@ index 6b70830..5d56b8b 100644
 +        let newer_json = r#"{"cookies":[],"origins":[{"origin":"https://new.example","localStorage":[]}]}"#;
 +
 +        let (release, stalled) = std::sync::mpsc::channel();
-+        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() = Some(("pipe-order".into(), stalled));
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-order".into(), state::PublicationStall::BeforeWrite, stalled));
 +        let expired = std::thread::spawn({
 +            let publication = publication(older, older_json);
 +            move || state::publish_auto_state(publication)
@@ -3848,10 +4039,12 @@ index 6b70830..5d56b8b 100644
 +        .await;
 +
 +        assert_eq!(second["success"], true);
-         assert_eq!(
-             second["data"]["result"]["data"]["confirmation_required"],
++        assert_eq!(
++            second["data"]["result"]["data"]["confirmation_required"],
              true
-@@ -21443,15 +23868,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+         );
+         assert_eq!(
+@@ -21443,15 +24061,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -3870,7 +4063,7 @@ index 6b70830..5d56b8b 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +24842,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +25035,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -9033,7 +9226,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..fd8e8fe 100644
+index 791691f..ec7d3ee 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -9254,7 +9447,7 @@ index 791691f..fd8e8fe 100644
  ) -> Result<String, String> {
      let cookies = cookies::get_all_cookies(client, session_id).await?;
  
-@@ -298,47 +427,28 @@ pub async fn save_state(
+@@ -298,47 +427,29 @@ pub async fn save_state(
      all_origins.remove(&current_origin);
      if !all_origins.is_empty() {
          let remaining: Vec<String> = all_origins.into_iter().collect();
@@ -9303,21 +9496,22 @@ index 791691f..fd8e8fe 100644
 +    serde_json::to_string_pretty(&state).map_err(|e| format!("Failed to serialize state: {}", e))
  }
  
-+/// Collect a restore snapshot, then publish it from a dedicated thread.
++/// Collect a restore snapshot, then publish it from the daemon's publication
++/// worker.
 +///
 +/// Directory creation, the candidate write, validation and the rename are
 +/// blocking filesystem calls that a tokio timeout cannot interrupt. Running
 +/// them off the command path lets close and relaunch stop waiting at their
-+/// budget and still reach Chrome cleanup. A publication that outlives its
-+/// caller keeps running, but a sequence check under one lock makes it give
-+/// way to any snapshot collected after it.
++/// budget and still reach Chrome cleanup. At most one worker runs; while it
++/// is busy only the newest waiting snapshot is kept, and a sequence check
++/// makes an older publication give way to a newer one.
  pub async fn save_auto_state_transactional(
 -    client: &CdpClient,
 +    client: &Arc<CdpClient>,
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,6 +457,82 @@ pub async fn save_auto_state_transactional(
+@@ -347,6 +458,176 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
@@ -9330,16 +9524,96 @@ index 791691f..fd8e8fe 100644
 +        json: json_str,
 +        encryption_key: std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").ok(),
 +    };
-+    let (reply, published) = oneshot::channel();
-+    std::thread::Builder::new()
-+        .name("agent-browser-state-save".into())
-+        .spawn(move || {
-+            let _ = reply.send(publish_auto_state(publication));
-+        })
-+        .map_err(|e| format!("Failed to start state save: {}", e))?;
-+    published
++    submit_auto_state_publication(publication)
 +        .await
 +        .map_err(|_| "State save stopped before reporting a result".to_string())?
++}
++
++pub(crate) const SUPERSEDED_AUTO_STATE: &str = "A newer restore state snapshot was already saved";
++
++type PublicationReply = oneshot::Sender<Result<String, String>>;
++
++/// The daemon's only publication worker and the newest snapshot waiting for
++/// it. A stalled filesystem therefore holds at most one thread, one snapshot
++/// in flight and one waiting, however many saves are attempted.
++struct AutoStatePublisher {
++    running: bool,
++    pending: Option<(AutoStatePublication, PublicationReply)>,
++}
++
++static AUTO_STATE_PUBLISHER: Mutex<AutoStatePublisher> = Mutex::new(AutoStatePublisher {
++    running: false,
++    pending: None,
++});
++
++#[cfg(test)]
++pub(crate) static AUTO_STATE_WORKERS_STARTED: std::sync::atomic::AtomicUsize =
++    std::sync::atomic::AtomicUsize::new(0);
++
++fn auto_state_publisher() -> std::sync::MutexGuard<'static, AutoStatePublisher> {
++    AUTO_STATE_PUBLISHER
++        .lock()
++        .unwrap_or_else(|poison| poison.into_inner())
++}
++
++/// Whether a publication is still running, for example on a stalled disk.
++/// Periodic autosave skips collection meanwhile.
++pub(crate) fn auto_state_publication_busy() -> bool {
++    auto_state_publisher().running
++}
++
++/// Hand a snapshot to the worker, starting one if none runs. While one runs,
++/// the snapshot waits in the single pending slot; whichever of it and the
++/// current occupant is older is answered as superseded right away.
++pub(crate) fn submit_auto_state_publication(
++    publication: AutoStatePublication,
++) -> oneshot::Receiver<Result<String, String>> {
++    let (reply, published) = oneshot::channel();
++    let mut publisher = auto_state_publisher();
++    if publisher.running {
++        let keep_new = publisher
++            .pending
++            .as_ref()
++            .is_none_or(|(waiting, _)| waiting.sequence < publication.sequence);
++        if keep_new {
++            if let Some((_, older)) = publisher.pending.replace((publication, reply)) {
++                let _ = older.send(Err(SUPERSEDED_AUTO_STATE.into()));
++            }
++        } else {
++            let _ = reply.send(Err(SUPERSEDED_AUTO_STATE.into()));
++        }
++        return published;
++    }
++    publisher.running = true;
++    drop(publisher);
++    #[cfg(test)]
++    AUTO_STATE_WORKERS_STARTED.fetch_add(1, Ordering::SeqCst);
++    let started = std::thread::Builder::new()
++        .name("agent-browser-state-save".into())
++        .spawn(move || run_auto_state_publisher(publication, reply));
++    if started.is_err() {
++        // The job and its reply were dropped with the closure, which tells the
++        // caller the save stopped. Let a later save try again.
++        auto_state_publisher().running = false;
++    }
++    published
++}
++
++fn run_auto_state_publisher(mut publication: AutoStatePublication, mut reply: PublicationReply) {
++    loop {
++        let _ = reply.send(publish_auto_state(publication));
++        let mut publisher = auto_state_publisher();
++        match publisher.pending.take() {
++            Some((next, next_reply)) => {
++                publication = next;
++                reply = next_reply;
++            }
++            None => {
++                publisher.running = false;
++                return;
++            }
++        }
++    }
 +}
 +
 +/// Snapshot order across this daemon. Assigned once collection finishes, so a
@@ -9347,7 +9621,7 @@ index 791691f..fd8e8fe 100644
 +static AUTO_STATE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 +
 +/// Highest sequence promoted to each final path. Its lock also serializes
-+/// the rotate and rename of every publication.
++/// the promotion of every publication.
 +fn published_auto_states() -> &'static Mutex<HashMap<PathBuf, u64>> {
 +    static PUBLISHED: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
 +    PUBLISHED.get_or_init(|| Mutex::new(HashMap::new()))
@@ -9366,11 +9640,39 @@ index 791691f..fd8e8fe 100644
 +    AUTO_STATE_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1
 +}
 +
-+/// Test-only stand-in for a filesystem that stops answering: the next
-+/// publication for this session waits for a release before its first write.
 +#[cfg(test)]
-+pub(crate) static STALL_AUTO_STATE_PUBLICATION: Mutex<Option<(String, std::sync::mpsc::Receiver<()>)>> =
-+    Mutex::new(None);
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(crate) enum PublicationStall {
++    BeforeWrite,
++    AtPromotion,
++}
++
++/// Test-only stand-in for a filesystem that stops answering: the next
++/// publication for this session waits for a release at the chosen step.
++#[cfg(test)]
++pub(crate) static STALL_AUTO_STATE_PUBLICATION: Mutex<
++    Option<(String, PublicationStall, std::sync::mpsc::Receiver<()>)>,
++> = Mutex::new(None);
++
++#[cfg(test)]
++fn stall_auto_state_publication(session_name: &str, point: PublicationStall) {
++    let stall = {
++        let mut stall = STALL_AUTO_STATE_PUBLICATION
++            .lock()
++            .unwrap_or_else(|poison| poison.into_inner());
++        if stall
++            .as_ref()
++            .is_some_and(|(name, at, _)| name == session_name && *at == point)
++        {
++            stall.take()
++        } else {
++            None
++        }
++    };
++    if let Some((_, _, release)) = stall {
++        let _ = release.recv();
++    }
++}
 +
 +pub(crate) fn publish_auto_state(publication: AutoStatePublication) -> Result<String, String> {
 +    let AutoStatePublication {
@@ -9382,25 +9684,11 @@ index 791691f..fd8e8fe 100644
 +    } = publication;
 +
 +    #[cfg(test)]
-+    {
-+        let stall = {
-+            let mut stall = STALL_AUTO_STATE_PUBLICATION
-+                .lock()
-+                .unwrap_or_else(|poison| poison.into_inner());
-+            if stall.as_ref().is_some_and(|(name, _)| *name == session_name) {
-+                stall.take()
-+            } else {
-+                None
-+            }
-+        };
-+        if let Some((_, release)) = stall {
-+            let _ = release.recv();
-+        }
-+    }
++    stall_auto_state_publication(&session_name, PublicationStall::BeforeWrite);
  
      let dir = get_sessions_dir();
      fs::create_dir_all(&dir)
-@@ -361,46 +547,52 @@ pub async fn save_auto_state_transactional(
+@@ -361,53 +642,49 @@ pub async fn save_auto_state_transactional(
          )
      })?;
  
@@ -9445,45 +9733,47 @@ index 791691f..fd8e8fe 100644
          return Err(err);
      }
  
+-    let previous_path = PathBuf::from(format!("{}.previous", final_path.to_string_lossy()));
+-    if final_path.exists() {
+-        let _ = fs::remove_file(&previous_path);
+-        fs::rename(&final_path, &previous_path).map_err(|e| {
+-            format!(
+-                "Failed to rotate previous state {} to {}: {}",
+-                final_path.display(),
+-                previous_path.display(),
+-                e
+-            )
+-        })?;
 +    let mut published = published_auto_states()
 +        .lock()
 +        .unwrap_or_else(|poison| poison.into_inner());
 +    if published.get(&final_path).is_some_and(|newest| *newest >= sequence) {
 +        let _ = fs::remove_file(&candidate_path);
-+        return Err("A newer restore state snapshot was already saved".to_string());
-+    }
-+
-     let previous_path = PathBuf::from(format!("{}.previous", final_path.to_string_lossy()));
-     if final_path.exists() {
-         let _ = fs::remove_file(&previous_path);
--        fs::rename(&final_path, &previous_path).map_err(|e| {
--            format!(
-+        if let Err(e) = fs::rename(&final_path, &previous_path) {
-+            let _ = fs::remove_file(&candidate_path);
-+            return Err(format!(
-                 "Failed to rotate previous state {} to {}: {}",
-                 final_path.display(),
-                 previous_path.display(),
-                 e
--            )
--        })?;
-+            ));
-+        }
++        return Err(SUPERSEDED_AUTO_STATE.to_string());
      }
  
++    #[cfg(test)]
++    stall_auto_state_publication(&session_name, PublicationStall::AtPromotion);
++
++    // One rename replaces the live snapshot with the validated candidate. The
++    // live path is never moved away first, so a daemon that exits at any
++    // point leaves either the old or the new snapshot where restore looks.
      let candidate = PathBuf::from(&candidate_path);
-@@ -408,6 +600,7 @@ pub async fn save_auto_state_transactional(
-         if previous_path.exists() && !final_path.exists() {
-             let _ = fs::rename(&previous_path, &final_path);
-         }
+     if let Err(err) = fs::rename(&candidate, &final_path) {
+-        if previous_path.exists() && !final_path.exists() {
+-            let _ = fs::rename(&previous_path, &final_path);
+-        }
 +        let _ = fs::remove_file(&candidate);
          return Err(format!(
              "Failed to promote state {} to {}: {}",
              candidate.display(),
-@@ -418,27 +611,69 @@ pub async fn save_auto_state_transactional(
-     if previous_path.exists() {
-         let _ = fs::remove_file(&previous_path);
+@@ -415,30 +692,69 @@ pub async fn save_auto_state_transactional(
+             err
+         ));
      }
+-    if previous_path.exists() {
+-        let _ = fs::remove_file(&previous_path);
+-    }
 +    published.insert(final_path.clone(), sequence);
  
      Ok(final_path.to_string_lossy().to_string())
@@ -9554,7 +9844,7 @@ index 791691f..fd8e8fe 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +703,15 @@ pub async fn load_state(
+@@ -468,10 +784,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -9574,7 +9864,7 @@ index 791691f..fd8e8fe 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -855,6 +1095,730 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +1176,730 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
