@@ -628,6 +628,11 @@ pub struct WebRemoteSessionRecord {
 }
 
 fn database_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = crate::test_isolation::isolated_root() {
+        return Some(root.join("config").join(crate::APP_DIR_NAME).join("codemux.db"));
+    }
+
     let config = dirs::config_dir()?;
     Some(config.join(crate::APP_DIR_NAME).join("codemux.db"))
 }
@@ -1301,6 +1306,9 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
         // reads back as a paired device; account sessions set it to 'account'.
         "ALTER TABLE web_remote_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'pair'",
         "ALTER TABLE web_remote_sessions ADD COLUMN account_user_id TEXT",
+        "ALTER TABLE web_remote_sessions ADD COLUMN relay_browser_hash TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_web_remote_relay_browser \
+             ON web_remote_sessions(account_user_id, relay_browser_hash)",
         // Backfill permission_mode for rows created before the column above
         // existed. Those rows read back NULL, which makes backend
         // auto-resume rebuild the live session with no permissionMode (SDK
@@ -6263,33 +6271,48 @@ impl DatabaseStore {
         .map(|inserted| inserted.is_some())
     }
 
-    /// Resolve an approved or pending relay session against the same active
-    /// sign-in, including when the row already exists.
-    pub(crate) fn web_remote_get_or_insert_relay_account_session_if_unchanged(
+    /// Resolve or create the account session for a relay browser's credential,
+    /// against the active sign-in that predates verification. The auth record
+    /// comparison, lookup and insert share one transaction. Revoked rows retain
+    /// their browser binding so reconnecting cannot re-enroll the same browser.
+    /// Concurrent dials resolve to the same row.
+    pub(crate) fn web_remote_relay_session_if_unchanged(
         &self,
-        id: &str,
-        token_hash: &str,
-        approved: bool,
         account_user_id: &str,
+        relay_browser_hash: &str,
+        name: &str,
+        approved: bool,
         verified_auth: &[u8],
-    ) -> Result<Option<(String, bool)>, String> {
+    ) -> Result<Option<WebRemoteSessionRecord>, String> {
         self.with_current_auth(verified_auth, Some(account_user_id), |conn| {
-            let existing = conn.query_row(
-                "SELECT id, approved FROM web_remote_sessions
-                 WHERE revoked = 0 AND source = 'account' AND account_user_id = ?1
-                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                params![account_user_id],
-                |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
-            )
-            .optional()
-            .map_err(|error| format!("Failed to read web_remote relay session: {error}"))?;
-            if let Some(existing) = existing {
-                return Ok(existing);
+            let find_session = || {
+                conn.query_row(
+                    "SELECT id, name, user_agent, token_hash, created_at, last_seen_at, approved, revoked, source, account_user_id
+                     FROM web_remote_sessions WHERE account_user_id = ?1 AND relay_browser_hash = ?2",
+                    params![account_user_id, relay_browser_hash],
+                    Self::row_to_web_remote_session,
+                )
+            };
+            match find_session() {
+                Ok(row) => return Ok(row),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => return Err(format!("Failed to read web_remote relay session: {e}")),
             }
-            Self::insert_web_remote_account_session(
-                conn, id, None, None, token_hash, approved, account_user_id,
-            )?;
-            Ok((id.to_owned(), approved))
+
+            let id = uuid::Uuid::new_v4().to_string();
+            // The relay browser has a separate credential and never receives
+            // this HTTP bearer.
+            let token_hash =
+                crate::web_remote::auth::sha256_hex(&crate::web_remote::auth::random_token());
+            conn.execute(
+                "INSERT INTO web_remote_sessions
+                    (id, token_hash, created_at, last_seen_at, approved, source, account_user_id, relay_browser_hash, name)
+                 VALUES (?1, ?2, datetime('now'), datetime('now'), ?3, 'account', ?4, ?5, ?6)
+                 ON CONFLICT(account_user_id, relay_browser_hash) DO NOTHING",
+                params![id, token_hash, approved as i64, account_user_id, relay_browser_hash, name],
+            )
+            .map_err(|e| format!("Failed to insert web_remote relay session: {e}"))?;
+            find_session().map_err(|e| format!("Failed to read web_remote relay session: {e}"))
         })
     }
 
@@ -6434,10 +6457,59 @@ impl DatabaseStore {
         Ok(removed > 0)
     }
 
-    /// Hard-delete a session row. Used by the reject flow — a rejected
-    /// pending device leaves no trace.
-    pub fn web_remote_delete_session(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn web_remote_blocked_relay_browsers(
+        &self,
+        account_id: &str,
+        auth_record: &[u8],
+    ) -> Result<Vec<(String, Option<String>)>, String> {
         let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name FROM web_remote_sessions
+             WHERE source = 'account' AND relay_browser_hash IS NOT NULL
+               AND revoked = 1 AND account_user_id = ?1
+               AND EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?2)
+             ORDER BY created_at DESC, id",
+        ).map_err(|error| format!("Failed to list blocked relay browsers: {error}"))?;
+        let rows = stmt
+            .query_map(params![account_id, auth_record], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| format!("Failed to list blocked relay browsers: {error}"))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| format!("Failed to list blocked relay browsers: {error}"))
+    }
+
+    /// Restore this exact browser's request. A second, explicit approval is
+    /// still required, even when the host usually trusts new account browsers.
+    pub(crate) fn web_remote_restore_relay_browser(
+        &self,
+        id: &str,
+        account_id: &str,
+        auth_record: &[u8],
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE web_remote_sessions SET approved = 0, revoked = 0
+             WHERE id = ?1 AND source = 'account' AND relay_browser_hash IS NOT NULL
+               AND revoked = 1 AND account_user_id = ?2
+               AND EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?3)",
+            params![id, account_id, auth_record],
+        )
+        .map(|updated| updated != 0)
+        .map_err(|error| format!("Failed to restore blocked relay browser: {error}"))
+    }
+
+    /// Reject a pending device. Keep a revoked row for relay browsers so
+    /// automatic reconnect does not immediately recreate their request.
+    pub fn web_remote_reject_session(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE web_remote_sessions SET revoked = 1 WHERE id = ?1 AND relay_browser_hash IS NOT NULL",
+                params![id],
+            )
+            .map_err(|e| format!("Failed to reject web_remote relay session: {e}"))?;
+        if updated != 0 {
+            return Ok(());
+        }
         conn.execute("DELETE FROM web_remote_sessions WHERE id = ?1", params![id])
             .map_err(|e| format!("Failed to delete web_remote session: {e}"))?;
         Ok(())
@@ -6524,13 +6596,14 @@ mod tests {
         crate::auth::save_auth(&desktop, "first-session", expiry, Some(&owner)).unwrap();
         let first = desktop.load_auth_token().unwrap();
 
-        let admit_relay = |id: &str, snapshot: &[u8]| {
-            desktop.web_remote_get_or_insert_relay_account_session_if_unchanged(
-                id, id, false, &owner.id, snapshot,
+        let admit_relay = |browser: &str, snapshot: &[u8]| {
+            desktop.web_remote_relay_session_if_unchanged(
+                &owner.id, browser, browser, false, snapshot,
             ).unwrap()
         };
-        assert_eq!(admit_relay("old-relay", &first), Some(("old-relay".into(), false)));
-        assert_eq!(admit_relay("duplicate", &first), Some(("old-relay".into(), false)));
+        let old_relay = admit_relay("old-browser", &first).unwrap();
+        assert!(!old_relay.approved && !old_relay.revoked);
+        assert_eq!(admit_relay("old-browser", &first).unwrap().id, old_relay.id);
 
         cli.clear_auth_token().unwrap();
         assert!(!desktop.save_auth_token_if_current(&first, &first, Some(&owner.id)).unwrap());
@@ -6542,17 +6615,21 @@ mod tests {
         assert!(!desktop.web_remote_insert_account_session_if_unchanged(
             "old-direct", None, None, "old-hash", true, &owner.id, &first,
         ).unwrap());
-        assert_eq!(admit_relay("stale-relay", &first), None);
+        assert!(admit_relay("stale-browser", &first).is_none());
         assert_eq!(desktop.load_auth_token(), Some(current.clone()));
-        assert!(desktop.web_remote_get_session("old-relay").unwrap().revoked);
-        assert_eq!(admit_relay("new-relay", &current), Some(("new-relay".into(), false)));
+        assert!(desktop.web_remote_get_session(&old_relay.id).unwrap().revoked);
+        // Sign-out revocation keeps the browser binding, so the same browser
+        // needs the owner to restore it rather than silently re-enrolling.
+        assert!(admit_relay("old-browser", &current).unwrap().revoked);
+        let new_relay = admit_relay("new-browser", &current).unwrap();
+        assert!(!new_relay.approved && !new_relay.revoked);
         assert!(desktop.web_remote_insert_account_session_if_unchanged(
             "new-direct", None, None, "new-hash", true, &owner.id, &current,
         ).unwrap());
 
         crate::auth::save_auth(&cli, "expired", "2000-01-01T00:00:00Z", Some(&owner)).unwrap();
         let expired = desktop.load_auth_token().unwrap();
-        assert_eq!(admit_relay("expired-relay", &expired), None);
+        assert!(admit_relay("expired-browser", &expired).is_none());
         assert!(!desktop.web_remote_insert_account_session_if_unchanged(
             "expired-direct", None, None, "expired-hash", true, &owner.id, &expired,
         ).unwrap());

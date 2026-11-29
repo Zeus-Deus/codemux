@@ -328,12 +328,11 @@ fn reject_frame_bytes(reject: &HandshakeReject) -> Vec<u8> {
 // over the LAN via `/api/pair` or `/api/pair-account`). The **account** (relay)
 // handshake is the from-anywhere path: the browser has no pre-existing device
 // session — it holds a short-lived **connection grant** the control plane signed
-// after verifying it owns this account and this device. The grant IS the
-// credential; the desktop verifies it out-of-band and, on success, mints a fresh
-// `web_remote_sessions` row so everything downstream (`/ws` frames, revocation)
-// is identical to a paired session.
+// after verifying it owns this account and this device. The browser also
+// presents a stable, per-host credential over QUIC so approval and revocation
+// apply to that browser, rather than all browsers signed into the account.
 //
-//   C→S  kind 0  {"t":"hello-account","grant":"<grant>","nonce":"<browserNonce>"}
+//   C→S  kind 0  {"t":"hello-account","grant":"<grant>","nonce":"<browserNonce>","browser_key":"<key>"}
 //   S→C  kind 0  {"t":"welcome","session_id":"<id>"}         (on accept)
 //   S→C  kind 0  {"t":"unauthorized","reason":"<code>"}      (on reject)
 
@@ -344,6 +343,7 @@ struct AccountHello {
     /// the same value is embedded in the grant, so a valid grant echoes it back
     /// through the verify endpoint and the two must agree.
     nonce: String,
+    browser_key: String,
 }
 
 /// Why an account (grant) handshake was refused. Maps to the
@@ -364,8 +364,12 @@ pub enum AccountHandshakeReject {
     /// The grant verified but its bound nonce disagrees with the one the browser
     /// presented in the frame — a replay / grant-substitution signal.
     NonceMismatch,
+    /// The browser needs a client that can present its own identity.
+    BrowserKeyRequired,
+    /// This browser's previously paired session was revoked.
+    Revoked,
     /// The verified session is still pending desktop approval.
-    Pending,
+    Pending { browser_label: String },
     /// Minting the session row failed.
     Internal(String),
 }
@@ -378,16 +382,20 @@ impl AccountHandshakeReject {
             AccountHandshakeReject::WrongNode => "wrong_device",
             AccountHandshakeReject::WrongAccount => "account_mismatch",
             AccountHandshakeReject::NonceMismatch => "nonce_mismatch",
-            AccountHandshakeReject::Pending => "pending_approval",
+            AccountHandshakeReject::BrowserKeyRequired => "client_update_required",
+            AccountHandshakeReject::Revoked => "session_revoked",
+            AccountHandshakeReject::Pending { .. } => "pending_approval",
             AccountHandshakeReject::Internal(_) => "internal_error",
         }
     }
 }
 
 fn account_reject_frame_bytes(reject: &AccountHandshakeReject) -> Vec<u8> {
-    json!({ "t": "unauthorized", "reason": reject.code() })
-        .to_string()
-        .into_bytes()
+    let mut reply = json!({ "t": "unauthorized", "reason": reject.code() });
+    if let AccountHandshakeReject::Pending { browser_label } = reject {
+        reply["browser_label"] = json!(browser_label);
+    }
+    reply.to_string().into_bytes()
 }
 
 /// Whether a first frame is a `hello-account` frame (the account/relay path).
@@ -406,8 +414,8 @@ fn is_account_handshake(frame: &Frame) -> bool {
         == Some("hello-account")
 }
 
-/// Parse a `hello-account` first frame into its grant + nonce. `None` if the
-/// frame is malformed or the grant is empty.
+/// Parse a `hello-account` first frame. `None` if the frame is malformed or
+/// the grant is empty.
 fn parse_account_hello(frame: &Frame) -> Option<AccountHello> {
     if frame.kind != KIND_TEXT {
         return None;
@@ -425,7 +433,12 @@ fn parse_account_hello(frame: &Frame) -> Option<AccountHello> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    Some(AccountHello { grant, nonce })
+    let browser_key = value
+        .get("browser_key")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Some(AccountHello { grant, nonce, browser_key })
 }
 
 /// The `POST /api/devices/grant/verify` response shape. The endpoint returns
@@ -458,7 +471,7 @@ struct GrantIdentity {
 /// the same `CODEMUX_API_URL` base every other API call reads.
 async fn verify_grant(base: &str, grant: &str) -> Result<GrantVerifyResponse, String> {
     let url = format!("{base}/api/devices/grant/verify");
-    let resp = reqwest::Client::new()
+    let resp = crate::auth::api_client(base)?
         .post(&url)
         .json(&json!({ "grant": grant }))
         .send()
@@ -499,15 +512,9 @@ fn evaluate_grant(
         Some(own) if !own.is_empty() && own == uid => {}
         _ => return Err(AccountHandshakeReject::WrongAccount),
     }
-    // Nonce binding: a valid grant carries the browser's per-dial nonce, so the
-    // verify response echoes it. It must equal what the browser presented in the
-    // frame — a mismatch means a grant minted for a different dial was replayed.
-    // Only enforced when the response actually echoes a nonce (never rejects a
-    // legitimate connection, which by construction always matches).
-    if let Some(bound) = resp.nonce.as_deref() {
-        if !bound.is_empty() && bound != presented_nonce {
-            return Err(AccountHandshakeReject::NonceMismatch);
-        }
+    // A verified grant must be bound to the dial's nonempty nonce.
+    if presented_nonce.is_empty() || resp.nonce.as_deref() != Some(presented_nonce) {
+        return Err(AccountHandshakeReject::NonceMismatch);
     }
     Ok(GrantIdentity {
         user_id: uid.to_string(),
@@ -517,7 +524,7 @@ fn evaluate_grant(
 
 /// Admit an account (grant) handshake: verify the grant with the control plane,
 /// run the accept matrix against this desktop's own identity, then mint (or
-/// reuse) an account-tagged session row. Returns the `session_id` to bind the
+/// reuse) the browser's own account-tagged session row. Returns the `session_id` to bind the
 /// stream to, or a reject reason. Approval composes exactly as the token path:
 /// an account session defaults to pending unless `trust_account_browsers` is on,
 /// and a pending session refuses the stream (the desktop approves it in the
@@ -532,39 +539,53 @@ async fn authorize_account_handshake(
     own_node_id: &str,
     hello: &AccountHello,
 ) -> Result<String, AccountHandshakeReject> {
+    if hello.browser_key.len() != auth::TOKEN_BYTES * 2
+        || !hello.browser_key.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(AccountHandshakeReject::BrowserKeyRequired);
+    }
+
     // Bind grant verification to the desktop session that started it.
     let auth_record = db
         .load_auth_token()
         .ok_or(AccountHandshakeReject::WrongAccount)?;
     let own_user_id = crate::auth::active_account_id_from_record(&auth_record)
         .ok_or(AccountHandshakeReject::WrongAccount)?;
-    let base = crate::auth::api_base_url();
+    let base = crate::auth::api_base_url().map_err(|_| AccountHandshakeReject::Unverified)?;
     let resp = verify_grant(&base, &hello.grant)
         .await
         .map_err(|_| AccountHandshakeReject::Unverified)?;
 
     let identity = evaluate_grant(&resp, own_node_id, Some(&own_user_id), &hello.nonce)?;
-
-    // The auth record comparison, lookup, and possible insert are atomic.
-    // Relay streams bind directly to the session ID, so discard the bearer.
-    let id = uuid::Uuid::new_v4().to_string();
-    let token_hash = super::auth::sha256_hex(&super::auth::random_token());
+    // Read approval state after the network await.
     let cfg = shared.config.lock().unwrap();
-    let (session_id, approved) = db
-        .web_remote_get_or_insert_relay_account_session_if_unchanged(
-            &id,
-            &token_hash,
-            super::account_session_approved(&cfg),
+    if !super::relay_wanted(&cfg) {
+        return Err(AccountHandshakeReject::Unverified);
+    }
+    // Use a separate digest for the user-visible label so the label does not
+    // expose any part of the stored credential hash.
+    let label_hash = auth::sha256_hex(&format!("relay-browser-label:{}", hello.browser_key));
+    let browser_label = format!("Relay browser {}", label_hash[..8].to_ascii_uppercase());
+    // The auth record comparison, lookup, and possible insert are atomic.
+    let session = db
+        .web_remote_relay_session_if_unchanged(
             &identity.user_id,
+            &auth::sha256_hex(&hello.browser_key),
+            &browser_label,
+            super::account_session_approved(&cfg),
             &auth_record,
         )
         .map_err(AccountHandshakeReject::Internal)?
         .ok_or(AccountHandshakeReject::WrongAccount)?;
-
-    if !approved {
-        return Err(AccountHandshakeReject::Pending);
+    if session.revoked {
+        return Err(AccountHandshakeReject::Revoked);
     }
-    Ok(session_id)
+    if !session.approved {
+        return Err(AccountHandshakeReject::Pending {
+            browser_label: session.name.unwrap_or(browser_label),
+        });
+    }
+    Ok(session.id)
 }
 
 fn welcome_frame_bytes(session_id: &str) -> Vec<u8> {
@@ -850,6 +871,9 @@ async fn handle_bi_stream<R: Runtime>(
         match admit {
             Ok(id) => id,
             Err(reject) => {
+                if matches!(reject, AccountHandshakeReject::Pending { .. }) {
+                    super::emit_state_changed(&app);
+                }
                 let _ =
                     write_frame(&mut send, KIND_TEXT, &account_reject_frame_bytes(&reject)).await;
                 let _ = send.finish();
@@ -1225,12 +1249,25 @@ mod tests {
     const OWN_NODE: &str = "own-node-id-abc";
     const OWN_UID: &str = "user-owner-1";
 
+    fn account_hello(grant: &str, nonce: &str) -> AccountHello {
+        AccountHello {
+            grant: grant.into(),
+            nonce: nonce.into(),
+            browser_key: random_token(),
+        }
+    }
+
     fn account_hello_frame(grant: &str, nonce: &str) -> Frame {
         Frame {
             kind: KIND_TEXT,
-            payload: json!({ "t": "hello-account", "grant": grant, "nonce": nonce })
-                .to_string()
-                .into_bytes(),
+            payload: json!({
+                "t": "hello-account",
+                "grant": grant,
+                "nonce": nonce,
+                "browser_key": "synthetic-key",
+            })
+            .to_string()
+            .into_bytes(),
         }
     }
 
@@ -1265,6 +1302,7 @@ mod tests {
         let parsed = parse_account_hello(&account_hello_frame("the-grant", "the-nonce")).unwrap();
         assert_eq!(parsed.grant, "the-grant");
         assert_eq!(parsed.nonce, "the-nonce");
+        assert_eq!(parsed.browser_key, "synthetic-key");
         // Missing/empty grant is malformed.
         assert!(parse_account_hello(&account_hello_frame("", "n")).is_none());
         assert!(parse_account_hello(&Frame {
@@ -1329,6 +1367,12 @@ mod tests {
             evaluate_grant(&good_verify("bound"), OWN_NODE, Some(OWN_UID), "other").unwrap_err(),
             AccountHandshakeReject::NonceMismatch
         );
+        let mut missing = good_verify("bound");
+        missing.nonce = None;
+        assert_eq!(
+            evaluate_grant(&missing, OWN_NODE, Some(OWN_UID), "bound").unwrap_err(),
+            AccountHandshakeReject::NonceMismatch
+        );
     }
 
     #[test]
@@ -1338,7 +1382,12 @@ mod tests {
         assert_eq!(AccountHandshakeReject::WrongNode.code(), "wrong_device");
         assert_eq!(AccountHandshakeReject::WrongAccount.code(), "account_mismatch");
         assert_eq!(AccountHandshakeReject::NonceMismatch.code(), "nonce_mismatch");
-        assert_eq!(AccountHandshakeReject::Pending.code(), "pending_approval");
+        let pending = AccountHandshakeReject::Pending {
+            browser_label: "Relay browser 1234ABCD".into(),
+        };
+        assert_eq!(pending.code(), "pending_approval");
+        let reply: Value = serde_json::from_slice(&account_reject_frame_bytes(&pending)).unwrap();
+        assert_eq!(reply["browser_label"], "Relay browser 1234ABCD");
         assert_eq!(
             AccountHandshakeReject::Internal("x".into()).code(),
             "internal_error"
@@ -1422,7 +1471,7 @@ mod tests {
         let mock = mock_verify_admit(&mut server, "nonce-xyz").await;
         let url = server.url();
 
-        let hello = AccountHello { grant: "good-grant".into(), nonce: "nonce-xyz".into() };
+        let hello = account_hello("good-grant", "nonce-xyz");
         let session_id = run_account_admit(&url, &db, &shared, &hello)
             .await
             .expect("a good grant for our node + account is admitted");
@@ -1434,12 +1483,18 @@ mod tests {
         assert_eq!(row.account_user_id.as_deref(), Some(OWN_UID));
         assert!(row.approved, "trust_account_browsers admits immediately");
 
-        // A second dial for the same account REUSES the row (no duplicate).
+        // A second dial from the same browser reuses the row.
         let mock2 = mock_verify_admit(&mut server, "nonce-xyz").await;
         let again = run_account_admit(&url, &db, &shared, &hello).await.unwrap();
         mock2.assert_async().await;
-        assert_eq!(again, session_id, "repeat dials reuse the account session row");
+        assert_eq!(again, session_id, "repeat dials reuse the browser's session row");
         assert_eq!(db.web_remote_list_sessions().len(), 1, "no duplicate rows");
+
+        db.web_remote_revoke_session(&session_id).unwrap();
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &hello).await,
+            Err(AccountHandshakeReject::Revoked)
+        );
     }
 
     #[tokio::test]
@@ -1447,21 +1502,126 @@ mod tests {
     async fn account_handshake_pends_untrusted_account_browser() {
         let db = init_test_database();
         seed_owner(&db);
+        let app = tauri::test::mock_app();
+        app.manage(db);
+        app.manage(super::super::WebRemoteState::default());
+        let db = app.state::<DatabaseStore>();
         let shared = shared_with_trust(false); // approval on (default) → pends
 
         let mut server = mockito::Server::new_async().await;
         let _mock = mock_verify_admit(&mut server, "n").await;
         let url = server.url();
 
-        let hello = AccountHello { grant: "g".into(), nonce: "n".into() };
+        db.web_remote_insert_account_session(
+            "approved-lan", None, None, &sha256_hex(&random_token()), true, OWN_UID,
+        ).unwrap();
+        let hello = account_hello("g", "n");
         let err = run_account_admit(&url, &db, &shared, &hello)
             .await
             .expect_err("an untrusted account browser pends until approved");
-        assert_eq!(err, AccountHandshakeReject::Pending);
+        let AccountHandshakeReject::Pending { browser_label } = err else {
+            panic!("new browser must be pending")
+        };
         // The pending row still exists so the desktop can approve it.
-        let row = db.web_remote_list_sessions().into_iter().next().expect("a pending row");
+        let row = db.web_remote_list_sessions().into_iter().find(|row| !row.approved)
+            .expect("a pending row");
         assert_eq!(row.source, "account");
-        assert!(!row.approved);
+        assert_eq!(row.name.as_deref(), Some(browser_label.as_str()));
+        db.web_remote_set_session_approved(&row.id, true).unwrap();
+        assert_eq!(run_account_admit(&url, &db, &shared, &hello).await, Ok(row.id.clone()));
+
+        let second_browser = account_hello("g", "n");
+        let Err(AccountHandshakeReject::Pending { browser_label: second_label }) =
+            run_account_admit(&url, &db, &shared, &second_browser).await
+        else {
+            panic!("the second browser must be pending")
+        };
+        assert_ne!(browser_label, second_label);
+        assert_eq!(db.web_remote_list_sessions().len(), 3);
+        let pending = db.web_remote_list_sessions().into_iter().find(|row| !row.approved)
+            .expect("the second browser has its own pending row");
+        assert_eq!(pending.name.as_deref(), Some(second_label.as_str()));
+        db.web_remote_reject_session(&pending.id).unwrap();
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &second_browser).await,
+            Err(AccountHandshakeReject::Revoked)
+        );
+        assert_eq!(db.web_remote_list_sessions().len(), 2);
+
+        let blocked = super::super::web_remote_list_blocked_relay_browsers(app.handle().clone())
+            .unwrap();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].id, pending.id);
+        assert_eq!(blocked[0].name.as_deref(), Some(second_label.as_str()));
+
+        // A different signed-in account cannot see or restore this browser.
+        let other_owner = crate::auth::AuthUser {
+            id: "other-owner".into(),
+            email: "other@example.test".into(),
+            name: None,
+            image: None,
+        };
+        crate::auth::save_auth(&db, "other-token", "2099-01-01T00:00:00Z", Some(&other_owner)).unwrap();
+        assert!(super::super::web_remote_list_blocked_relay_browsers(app.handle().clone())
+            .unwrap().is_empty());
+        assert!(super::super::web_remote_restore_relay_browser(app.handle().clone(), pending.id.clone())
+            .is_err());
+        seed_owner(&db);
+
+        // The owner change revoked this account's sessions, including the
+        // approved browser, which now waits in the blocked list.
+        assert!(db.web_remote_get_session("approved-lan").unwrap().revoked);
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &hello).await,
+            Err(AccountHandshakeReject::Revoked)
+        );
+        assert_eq!(
+            super::super::web_remote_list_blocked_relay_browsers(app.handle().clone())
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // A host that changed its default trust policy still needs to approve
+        // this specific browser after moving its blocked request to pending.
+        shared.config.lock().unwrap().trust_account_browsers = true;
+        let status = super::super::web_remote_restore_relay_browser(
+            app.handle().clone(),
+            pending.id.clone(),
+        ).unwrap();
+        assert!(status.sessions.iter().any(|session| session.id == pending.id && !session.approved));
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &second_browser).await,
+            Err(AccountHandshakeReject::Pending { browser_label: second_label.clone() })
+        );
+        super::super::web_remote_restore_relay_browser(app.handle().clone(), row.id.clone()).unwrap();
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &hello).await,
+            Err(AccountHandshakeReject::Pending { browser_label: browser_label.clone() })
+        );
+        db.web_remote_set_session_approved(&row.id, true).unwrap();
+        assert_eq!(run_account_admit(&url, &db, &shared, &hello).await, Ok(row.id));
+
+        db.web_remote_set_session_approved(&pending.id, true).unwrap();
+        db.web_remote_revoke_session(&pending.id).unwrap();
+        super::super::web_remote_restore_relay_browser(app.handle().clone(), pending.id.clone()).unwrap();
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &second_browser).await,
+            Err(AccountHandshakeReject::Pending { browser_label: second_label })
+        );
+    }
+
+    #[tokio::test]
+    async fn account_handshake_requires_browser_key() {
+        let db = init_test_database();
+        let shared = shared_with_trust(true);
+        let mut hello = account_hello("g", "n");
+        hello.browser_key.clear();
+        assert_eq!(
+            authorize_account_handshake(&db, &shared, OWN_NODE, &hello).await,
+            Err(AccountHandshakeReject::BrowserKeyRequired)
+        );
+        assert!(db.web_remote_list_sessions().is_empty());
     }
 
     #[tokio::test]
@@ -1485,10 +1645,7 @@ mod tests {
             .create_async()
             .await;
 
-        let hello = AccountHello {
-            grant: "g".into(),
-            nonce: "n".into(),
-        };
+        let hello = account_hello("g", "n");
         let err = run_account_admit(&server.url(), &db, &shared, &hello)
             .await
             .expect_err("the grant must be verified against an unchanged desktop session");
@@ -1515,7 +1672,7 @@ mod tests {
             .await;
         let url = server.url();
 
-        let hello = AccountHello { grant: "forged".into(), nonce: "n".into() };
+        let hello = account_hello("invalid-grant", "n");
         let err = run_account_admit(&url, &db, &shared, &hello)
             .await
             .expect_err("an invalid grant is rejected");
@@ -1550,7 +1707,7 @@ mod tests {
             .await;
         let url = server.url();
 
-        let hello = AccountHello { grant: "g".into(), nonce: "n".into() };
+        let hello = account_hello("g", "n");
         let err = run_account_admit(&url, &db, &shared, &hello)
             .await
             .expect_err("a grant for another node is rejected");
@@ -1585,7 +1742,7 @@ mod tests {
             .await;
         let url = server.url();
 
-        let hello = AccountHello { grant: "g".into(), nonce: "n".into() };
+        let hello = account_hello("g", "n");
         let err = run_account_admit(&url, &db, &shared, &hello)
             .await
             .expect_err("a grant for a different account is rejected");
