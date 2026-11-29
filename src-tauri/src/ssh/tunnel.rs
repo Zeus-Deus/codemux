@@ -356,9 +356,14 @@ pub(super) fn verify_daemon_protocol(version: &str, protocol: u32) -> Result<(),
         return Ok(());
     }
     Err(format!(
-        "The device's running terminal daemon ({version}) uses PTY protocol {protocol}, but this desktop requires {PROTOCOL_VERSION}. Close its terminals and set up the device again before retrying."
+        "The device's running terminal daemon for this workspace ({version}) uses PTY protocol {protocol}, but this desktop requires {PROTOCOL_VERSION}. {RUNNING_DAEMON_RECOVERY}"
     ))
 }
+
+/// Reinstalling replaces the helper on disk but never stops a running PTY
+/// daemon, so its sessions survive. An incompatible daemon is retired only
+/// by its own idle reaper: one hour after its last terminal closes.
+pub(crate) const RUNNING_DAEMON_RECOVERY: &str = "Setting up the device again does not restart a daemon that is already running. It exits on its own once it has had no open terminals for about an hour; retry the move after that. Other workspaces' terminals on the device are not affected.";
 
 /// Check the live daemon that normal discovery would reuse. This probe
 /// sends only Hello and neither starts daemons nor changes remote paths.
@@ -435,7 +440,7 @@ async fn verify_daemon_forward(path: &Path, child: &mut Child) -> Result<(), Str
         verify_daemon_protocol(&version, protocol)?;
         if !client.supports_prepared_spawn() {
             return Err(format!(
-                "The device's running terminal daemon ({version}) does not support prepared terminal spawns. Close its terminals and set up the device again before retrying."
+                "The device's running terminal daemon for this workspace ({version}) does not support prepared terminal spawns. {RUNNING_DAEMON_RECOVERY}"
             ));
         }
         Ok(())
@@ -923,6 +928,10 @@ exec sleep 60
             if let Some(expected_error) = expected_error {
                 let error = result.0.unwrap_err();
                 assert!(error.contains(expected_error), "{error}");
+                // Reinstalling never restarts a running daemon, so the
+                // message must not send the user to "set up again" as a fix.
+                assert!(error.contains(RUNNING_DAEMON_RECOVERY), "{error}");
+                assert!(!error.contains("Close its terminals and set up"), "{error}");
             } else {
                 result.0.unwrap();
             }
