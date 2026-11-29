@@ -98,12 +98,8 @@ function RailWorkspaceItem({
     !unread &&
     (status === "working" || status === "monitoring" || status === null);
 
-  // Per-workspace status dot: red (pulse) needs-you > amber working > cyan
-  // (steady) monitoring > green review (shared `STATUS_DOT_CLASS`). Idle /
-  // null shows nothing.
-
-  // The dot and the pin are visual only; the button's name has to say the
-  // same things for a screen reader.
+  // The status symbol and the pin are visual only; the button's name has to
+  // say the same things for a screen reader. Idle shows no symbol.
   const label = [
     workspace.title,
     status && STATUS_LABEL[status],

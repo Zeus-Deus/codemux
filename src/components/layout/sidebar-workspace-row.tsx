@@ -350,7 +350,7 @@ export function DeleteWorktreeDialog({
         </DialogHeader>
 
         {(forceMessage !== null || hasWarnings) && (
-          <div className="flex items-center gap-2 rounded-md border border-status-working/20 bg-status-working/10 px-2.5 py-1.5 text-label text-status-working">
+          <div className="flex items-center gap-2 rounded-md bg-bad-soft px-2.5 py-1.5 text-label text-bad">
             <AlertTriangle className="size-3.5 shrink-0" />
             {forceMessage ?? warningMessage}
           </div>
