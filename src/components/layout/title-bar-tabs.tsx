@@ -584,8 +584,9 @@ function ActiveChatTab({
  * The window's heading: the project, quietly, then the workspace title.
  *
  * A workspace with one tab shows no tab strip, so the heading carries what
- * that lone tab offered: its right-click menu (close, split, rename) and,
- * for a chat, the session-history chevron beside the title.
+ * that lone tab offered: its right-click menu (close, split) and, for a chat,
+ * the session-history chevron beside the title. The menu offers no rename:
+ * the lone tab's name is not on screen, so a new one would not show.
  */
 export function TitleBarHeading({
   workspace,
@@ -594,7 +595,6 @@ export function TitleBarHeading({
   workspace: WorkspaceSnapshot;
   projectName: string | null;
 }) {
-  const rename = useTabRename();
   const soleTab = workspace.tabs.length === 1 ? workspace.tabs[0] : null;
   const soleSurface = soleTab?.surface_id
     ? workspace.surfaces.find((s) => s.surface_id === soleTab.surface_id)
@@ -633,45 +633,30 @@ export function TitleBarHeading({
 
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <TabContextMenu
-        workspace={workspace}
-        tabId={soleTab.tab_id}
-        onRename={rename.start}
-      >
+      <TabContextMenu workspace={workspace} tabId={soleTab.tab_id}>
         {heading}
       </TabContextMenu>
-      {rename.renaming ? (
-        <span data-tab-id={soleTab.tab_id} className="flex shrink-0 items-center">
-          <TabTitleInput
-            workspaceId={workspace.workspace_id}
-            tabId={soleTab.tab_id}
-            title={soleTab.title}
-            onDone={rename.stop}
-          />
-        </span>
-      ) : (
-        soleChat && (
-          <ChatHistoryMenu
-            workspace={workspace}
-            pane={soleChat}
-            trigger={(open) => (
-              <button
-                type="button"
-                aria-label="Chat history"
-                title="Chat history"
-                data-testid="titlebar-chat-tab-trigger"
-                className={cn(
-                  "flex size-6 shrink-0 items-center justify-center",
-                  BAND_CONTROL_RADIUS,
-                  "transition-colors duration-100 hover:bg-sel",
-                  open && BAND_ACTIVE_FILL,
-                )}
-              >
-                <HistoryChevron open={open} />
-              </button>
-            )}
-          />
-        )
+      {soleChat && (
+        <ChatHistoryMenu
+          workspace={workspace}
+          pane={soleChat}
+          trigger={(open) => (
+            <button
+              type="button"
+              aria-label="Chat history"
+              title="Chat history"
+              data-testid="titlebar-chat-tab-trigger"
+              className={cn(
+                "flex size-6 shrink-0 items-center justify-center",
+                BAND_CONTROL_RADIUS,
+                "transition-colors duration-100 hover:bg-sel",
+                open && BAND_ACTIVE_FILL,
+              )}
+            >
+              <HistoryChevron open={open} />
+            </button>
+          )}
+        />
       )}
     </div>
   );

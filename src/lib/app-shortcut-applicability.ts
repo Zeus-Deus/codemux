@@ -1,7 +1,6 @@
 import { getJumpTarget } from "@/components/layout/sidebar-inbox-jump";
-import { needsYouWorkspaceIds, nextNeedsYouTarget } from "@/lib/needs-you";
+import { canJumpToNextNeedsYou } from "@/lib/needs-you";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
-import { useSidebarDensityStore } from "@/stores/sidebar-density-store";
 import { useUIStore } from "@/stores/ui-store";
 
 /** Check conditional actions without dispatching them, before a pane yields its input. */
@@ -22,14 +21,7 @@ export function isAppShortcutApplicable(actionId: string): boolean {
   if (jump) return getJumpTarget(Number(jump[1])) != null;
 
   const store = useAppStore.getState();
-  if (actionId === "jumpToNeedsYou") {
-    const ids = needsYouWorkspaceIds(
-      store.appState?.workspaces ?? [],
-      store.appState?.pane_statuses ?? {},
-      useSidebarDensityStore.getState().statusSince,
-    );
-    return nextNeedsYouTarget(ids, selectActiveWorkspaceId(store)) != null;
-  }
+  if (actionId === "jumpToNeedsYou") return canJumpToNextNeedsYou();
 
   if (actionId === "nextTab" || actionId === "prevTab" || actionId === "togglePaneZoom") {
     const workspace = store.appState?.workspaces.find(

@@ -69,7 +69,9 @@ export function HermesProfileModels({ threadId, projectPath, model, onSelect, on
   const usingDefault = model === "profile_default";
   const listRef = useRef<HTMLDivElement | null>(null);
   const listEdges = useScrollEdges(listRef);
-  return <div className="flex min-h-0 flex-1 flex-col py-2.5 pr-2.5 text-label" data-testid="hermes-profile-models">
+  // In a short window the column scrolls as a whole rather than squeezing
+  // the model list under the profile controls down to nothing.
+  return <div className="thin-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto py-2.5 pr-2.5 text-label" data-testid="hermes-profile-models">
     <div className="mb-3 flex items-center justify-between"><strong className="text-body font-semibold">Hermes</strong><span className="text-subtle-foreground">Experimental</span></div>
     <label className="mb-1 text-muted-foreground" htmlFor="hermes-profile">Profile {fixed ? "· fixed for this chat" : ""}</label>
     <Select disabled={fixed || loading || !threadId} value={selection ? hermesProfileKey(selection) : ""} onValueChange={value => {
@@ -109,7 +111,7 @@ export function HermesProfileModels({ threadId, projectPath, model, onSelect, on
         </SelectContent>
       </Select>
     </div>}
-    <div className="relative flex min-h-0 flex-1 flex-col"><div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
+    <div className="relative flex min-h-24 flex-1 flex-col"><div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
       {models && !unavailable && <HermesModelRow title="Use profile default" subtitle={models.currentModelId} selected={usingDefault} disabled={slot?.loading || fixed} onClick={() => onSelect("profile_default")} />}
       {Array.from(groups, ([service, entries]) => <section key={service}>
         <Eyebrow asChild><h3 className="block px-2 pb-1 pt-3">{service}</h3></Eyebrow>

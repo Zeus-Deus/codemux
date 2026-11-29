@@ -5,6 +5,9 @@ import type { ComponentProps } from "react";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 
+const layout = vi.hoisted(() => ({ mobile: false }));
+vi.mock("@/hooks/use-mobile-layout", () => ({ useMobileLayout: () => layout.mobile }));
+
 vi.mock("@/tauri/commands", async (importActual) => {
   const actual = (await importActual()) as Record<string, unknown>;
   return {
@@ -83,6 +86,7 @@ const USAGE = { used_tokens: 188_000, max_tokens: 200_000 };
 
 afterEach(() => {
   cleanup();
+  layout.mobile = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -119,7 +123,7 @@ describe("Composer box", () => {
     expect(queryByTestId("context-usage-trigger")).toBeNull();
   });
 
-  it("compacts until a newly shown context warning fits a 40px gap with 60px of content", () => {
+  function fitGapScenario() {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     const gapWidth = (element: HTMLElement) =>
       element.parentElement?.querySelector('[aria-label^="Model:"]') ? 64 : 40;
@@ -143,11 +147,24 @@ describe("Composer box", () => {
     const gap = result.getByTestId("composer-gap");
     gap.style.minWidth = "0px";
     gap.style.paddingLeft = "8px";
-    // Without the warning, the small phone gap leaves the model label intact.
+    // Without a readout, the small phone gap leaves the model label intact.
     expect(result.getByTitle("Claude Opus 4.8")).toHaveTextContent("Claude Opus 4.8");
+    return { result, gap, props };
+  }
 
+  it("compacts until a newly shown context warning fits a 40px gap with 60px of content", () => {
+    const { result, gap, props } = fitGapScenario();
     result.rerender(ui({ ...props, contextUsage: USAGE }));
     expect(result.getByTestId("context-usage-trigger")).toBeInTheDocument();
+    expect(result.getByRole("button", { name: "Model: Claude Opus 4.8" })).toBeInTheDocument();
+    expect(gap.scrollWidth).toBeLessThanOrEqual(gap.clientWidth);
+  });
+
+  it("compacts for the phone's quiet readout when its first snapshot arrives", () => {
+    layout.mobile = true;
+    const { result, gap, props } = fitGapScenario();
+    result.rerender(ui({ ...props, contextUsage: { used_tokens: 44_000, max_tokens: 200_000 } }));
+    expect(result.getByTestId("context-usage-trigger")).toHaveTextContent("Context 22%");
     expect(result.getByRole("button", { name: "Model: Claude Opus 4.8" })).toBeInTheDocument();
     expect(gap.scrollWidth).toBeLessThanOrEqual(gap.clientWidth);
   });

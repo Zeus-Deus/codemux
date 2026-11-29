@@ -780,7 +780,9 @@ describe("TitleBarHeading", () => {
       />,
     );
     fireEvent.contextMenu(screen.getByTestId("titlebar-heading"));
-    expect(await screen.findByText("Rename tab")).toBeInTheDocument();
+    expect(await screen.findByText("Close tab")).toBeInTheDocument();
+    // The lone tab's name is not on screen, so a rename would not show.
+    expect(screen.queryByText("Rename tab")).toBeNull();
     fireEvent.click(screen.getByText("Close tab"));
     await waitFor(() => expect(mocks.closeTab).toHaveBeenCalledWith("ws-1", "tab-chat"));
   });

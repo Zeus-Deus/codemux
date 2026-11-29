@@ -30,6 +30,26 @@ export function contextNearlyFull(
   return usedPercentage !== null && usedPercentage > WARN_PERCENT;
 }
 
+/** The composer's context readout text, or null when it shows none: on the
+ *  desktop only the nearly-full warning, on a phone (no details card) a
+ *  quiet readout at every level. */
+export function contextReadoutText(
+  usage: ContextUsageSnapshot | null | undefined,
+  seedMaxTokens: number | null,
+  mobile: boolean,
+): string | null {
+  if (!usage) return null;
+  const { usedTokens, usedPercentage } = deriveContextUsageDisplay(usage, seedMaxTokens);
+  const percentText = formatContextPercentage(usedPercentage);
+  if (usedPercentage !== null && usedPercentage > WARN_PERCENT) {
+    return `Context ${percentText} full`;
+  }
+  if (!mobile) return null;
+  return percentText !== null
+    ? `Context ${percentText}`
+    : `${formatContextTokens(usedTokens)} tokens`;
+}
+
 interface Props {
   /** Latest snapshot for the thread. `null` renders nothing. */
   usage: ContextUsageSnapshot | null;
@@ -66,7 +86,8 @@ export function ContextUsageMeter({
 
   const mobile = useMobileLayout();
   const warning = usedPercentage !== null && usedPercentage > WARN_PERCENT;
-  if (!usage || (!warning && !mobile)) return null;
+  const triggerText = contextReadoutText(usage, seedMaxTokens, mobile);
+  if (triggerText === null) return null;
 
   const percentText = formatContextPercentage(usedPercentage);
   const usedText = formatContextTokens(usedTokens);
@@ -95,13 +116,7 @@ export function ContextUsageMeter({
           )}
         >
           {warning && <TriangleAlert className="size-3.5" aria-hidden />}
-          <span className="whitespace-nowrap tabular-nums">
-            {warning
-              ? `Context ${percentText} full`
-              : percentText !== null
-                ? `Context ${percentText}`
-                : `${usedText} tokens`}
-          </span>
+          <span className="whitespace-nowrap tabular-nums">{triggerText}</span>
         </button>
       </PopoverTrigger>
 

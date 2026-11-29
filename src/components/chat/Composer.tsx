@@ -123,7 +123,7 @@ import { ProviderCommandsDialog } from "./ProviderCommandsDialog";
 import { useUIStore } from "@/stores/ui-store";
 import { ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerFooter } from "./ComposerFooter";
-import { contextNearlyFull } from "./ContextUsageMeter";
+import { contextReadoutText } from "./ContextUsageMeter";
 import { ModeTab, type ActivePillMode } from "./pickers/ModeTab";
 import { PermissionModePicker } from "./pickers/PermissionModePicker";
 import { StoreSlashCommandPopup } from "./SlashCommandPopup";
@@ -131,6 +131,7 @@ import { usePopupHighlightSelector, usePopupHighlightStore } from "./popup-highl
 import { CHAT_COLUMN_INNER, CHAT_COLUMN_OUTER } from "./chat-column";
 import { COMPOSER_OVERLAY_CARD } from "./composer-overlay";
 import { interruptUnlessClaimed, isInterruptKey } from "./composer-interrupt";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { matchesKeyCombo } from "@/lib/keybind-utils";
 import { sideChatSupported, sideChatUnavailableMessage } from "@/lib/agent-chat/side-chat";
@@ -2875,6 +2876,7 @@ export function Composer({
 
   // Anything that changes the controls' natural widths. A change re-fits
   // from step 0, so a shorter label can win its text back.
+  const mobileLayout = useMobileLayout();
   const footerKey = [
     provider,
     model,
@@ -2885,9 +2887,9 @@ export function Composer({
     busy,
     delivery.delivery,
     streaming && draft.trim().length > 0,
-    // The nearly-full warning appearing adds width inside the gap without
-    // resizing it, so no observer would notice.
-    contextNearlyFull(contextUsage, contextUsageSeedMaxTokens) ? "context-warning" : "",
+    // The context readout appearing or changing adds width inside the gap
+    // without resizing it, so no observer would notice.
+    contextReadoutText(contextUsage, contextUsageSeedMaxTokens, mobileLayout) ?? "",
   ].join("|");
   // Layout effect: each fit step re-renders and re-measures before paint,
   // so the row never flashes an overflowing intermediate state.

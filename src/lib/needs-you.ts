@@ -1,3 +1,5 @@
+import { remoteWorkspaces } from "@/environments/remote-workspaces";
+import { useEnvironmentsStore } from "@/environments/store";
 import { getWorkspaceStatus } from "@/lib/pane-status";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
@@ -35,18 +37,19 @@ function sortOldestBlockedFirst<T>(
     .map(({ item }) => item);
 }
 
-/** Every workspace waiting on the user, oldest-blocked first. */
+/** Every workspace waiting on the user, oldest-blocked first. `remoteIds`
+ *  are blocked workspaces on the account's other machines, ranked in the
+ *  same queue. */
 export function needsYouWorkspaceIds(
   workspaces: readonly WorkspaceSnapshot[],
   paneStatuses: Readonly<Record<string, PaneStatus>>,
   statusSince: Readonly<Record<string, StatusMark>>,
+  remoteIds: readonly string[] = [],
 ): string[] {
-  const blocked = workspaces.filter(
-    (ws) => getWorkspaceStatus(ws.surfaces, paneStatuses) === "permission",
-  );
-  return sortOldestBlockedFirst(blocked, (ws) => ws.workspace_id, statusSince).map(
-    (ws) => ws.workspace_id,
-  );
+  const local = workspaces
+    .filter((ws) => getWorkspaceStatus(ws.surfaces, paneStatuses) === "permission")
+    .map((ws) => ws.workspace_id);
+  return sortOldestBlockedFirst([...remoteIds, ...local], (id) => id, statusSince);
 }
 
 /**
@@ -65,17 +68,66 @@ export function nextNeedsYouTarget(
   return target === currentId ? null : target;
 }
 
-/** Activate the next workspace that needs the user. False when none does, or
- *  the user is already on the only one. */
-export function jumpToNextNeedsYou(): boolean {
+function inboxCard(workspaceId: string): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  return document.querySelector<HTMLElement>(
+    `[data-inbox-card="${CSS.escape(workspaceId)}"]`,
+  );
+}
+
+/** The last jump that landed on another machine's workspace. Such a jump
+ *  cannot activate its target, so this is what lets the next press walk on
+ *  from it, for as long as the user stays on the workspace they jumped from. */
+let lastRemoteJump: { id: string; from: string | null } | null = null;
+
+function needsYouQueue() {
   const store = useAppStore.getState();
+  const activeId = selectActiveWorkspaceId(store);
+  // Another machine's workspace cannot be opened from here yet, so a jump to
+  // one scrolls to its sidebar card. Only blockers whose card is on screen
+  // are reachable; the collapsed rail and a project filter hide the rest.
+  const remoteIds = remoteWorkspaces(
+    Object.values(useEnvironmentsStore.getState().environments),
+  )
+    .filter((r) => r.status === "permission")
+    .map((r) => r.workspace.workspace_id)
+    .filter((id) => inboxCard(id) !== null);
   const ids = needsYouWorkspaceIds(
     store.appState?.workspaces ?? [],
     store.appState?.pane_statuses ?? {},
     useSidebarDensityStore.getState().statusSince,
+    remoteIds,
   );
-  const target = nextNeedsYouTarget(ids, selectActiveWorkspaceId(store));
+  const current =
+    lastRemoteJump &&
+    lastRemoteJump.from === activeId &&
+    remoteIds.includes(lastRemoteJump.id)
+      ? lastRemoteJump.id
+      : activeId;
+  return { target: nextNeedsYouTarget(ids, current), remoteIds, activeId };
+}
+
+/** Whether the jump has somewhere to go. */
+export function canJumpToNextNeedsYou(): boolean {
+  return needsYouQueue().target !== null;
+}
+
+/** Go to the next workspace that needs the user: activate it, or, for one on
+ *  another machine, scroll its sidebar card into view. False when none does,
+ *  or the user is already on the only one. */
+export function jumpToNextNeedsYou(): boolean {
+  const { target, remoteIds, activeId } = needsYouQueue();
   if (!target) return false;
+  if (remoteIds.includes(target)) {
+    lastRemoteJump = { id: target, from: activeId };
+    try {
+      inboxCard(target)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    } catch {
+      /* jsdom / unsupported */
+    }
+    return true;
+  }
+  lastRemoteJump = null;
   activateWorkspaceInteraction(target).catch(console.error);
   return true;
 }
