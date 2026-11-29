@@ -1417,7 +1417,9 @@ pub(crate) mod test_support {
             .register_plugin_server::<tauri::Wry>(None, "test-plugin", "token".into(), server)
             .await
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        // A cold `python3` start on a loaded Windows runner has taken longer
+        // than 10s; the registry itself allows a stdio server HANDSHAKE_TIMEOUT.
+        tokio::time::timeout(crate::mcp::runtime::HANDSHAKE_TIMEOUT, async {
             while registry
                 .list_tools_for_server("plugin:test-plugin:fixture")
                 .await

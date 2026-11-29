@@ -198,7 +198,7 @@ async fn chatgpt_runtime_renews_idle_child_and_resumes_queued_turn() {
         2
     );
     assert!(
-        owner.begin(None).await.is_ok(),
+        owner.testing_begin_once_released(None).await.is_ok(),
         "Stop must release real runtime owner admission"
     );
 }

@@ -1291,7 +1291,10 @@ return {data:{status:r.status,stdout:r.stdout}};});}"#,
     #[tokio::test]
     async fn cpu_loop_deadline_isolated_from_healthy_siblings() {
         let (_temp, mut config, mut input) = fixture();
-        config.invocation_timeout = Duration::from_millis(100);
+        // The spin never returns, so any deadline ends it; the healthy sibling
+        // gets the same one for its first round trip, which a loaded Windows
+        // runner has taken longer than 100ms to finish.
+        config.invocation_timeout = Duration::from_secs(3);
         let supervisor = PluginSupervisor::new(config);
         input.handler = "action:spin".into();
         assert_eq!(
