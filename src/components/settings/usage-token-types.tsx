@@ -154,7 +154,7 @@ function ShareValue({
     <span
       aria-hidden
       className={cn(
-        "select-text whitespace-nowrap font-mono text-label tabular-nums",
+        "select-text whitespace-nowrap text-label tabular-nums",
         side === "tokens" ? "text-right" : "text-left",
         emphasized ? "text-foreground" : "text-muted-foreground",
       )}
@@ -209,7 +209,7 @@ export function UsageTokenTypes({
         <div className="col-span-2 flex flex-col items-end gap-0.5">
           <span className="flex items-baseline gap-2">
             <Eyebrow tone={tokensEmphasized ? "strong" : "muted"}>Tokens</Eyebrow>
-            <span className="font-mono text-label tabular-nums text-foreground">
+            <span className="text-label tabular-nums text-foreground">
               {totalTokens > 0 ? formatTokens(totalTokens) : "—"}
             </span>
           </span>
@@ -221,7 +221,7 @@ export function UsageTokenTypes({
         <div className="col-span-2 flex flex-col items-start gap-0.5">
           <span className="flex items-baseline gap-2">
             <Eyebrow tone={costEmphasized ? "strong" : "muted"}>Cost</Eyebrow>
-            <span className="font-mono text-label tabular-nums text-foreground">
+            <span className="text-label tabular-nums text-foreground">
               {totalCost > 0 ? formatMoney(totalCost) : "—"}
             </span>
           </span>

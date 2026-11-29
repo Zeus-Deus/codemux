@@ -2742,7 +2742,7 @@ export function SettingsView() {
         // Same defensive guard as Permissions below: the nav row is
         // hidden when the Agent Chat GUI is off, but a stale URL hash
         // can still route here.
-        return enableAgentChat ? <UsageSection /> : <InterfaceSection />;
+        return enableAgentChat ? <UsageSection showTitle={false} /> : <InterfaceSection />;
 
       case "workflows":
         return enableAgentChat ? <WorkflowsSection /> : <InterfaceSection />;

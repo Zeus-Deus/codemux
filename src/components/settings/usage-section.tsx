@@ -138,13 +138,11 @@ const WINDOW_LABEL: Record<PlanWindowKind, string> = {
   other: "limit",
 };
 
-/** Tone thresholds from the design: near the cap reads as attention,
- *  well into the window as ember, otherwise calm. Status tokens only —
- *  no raw palette classes. */
+/** Meter fill by share used: neutral until the window is nearly spent,
+ *  then the needs-you accent, because that is when the person must act. */
 export function meterTone(usedPct: number): string {
-  if (usedPct >= 85) return "bg-status-attention";
-  if (usedPct >= 60) return "bg-accent-ember";
-  return "bg-status-open";
+  if (usedPct >= 85) return "bg-needs-you";
+  return "bg-muted-foreground";
 }
 
 /** "resets 16:40" in the viewer's local time; empty when unknown. */
@@ -478,19 +476,18 @@ export function UsageSection({
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+        {showTitle && <h2 className="text-body font-semibold text-foreground">Usage</h2>}
+        <SegmentedControl
+          value={mode}
+          onChange={setMode}
+          options={MODE_OPTIONS.map(withShortcutTitle(shortcuts))}
+          ariaLabel="Usage view"
+        />
+      </div>
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
-          {showTitle && (
-            // The same page-title size every other settings page's
-            // SectionHeader uses; its filters keep their own wrapping row.
-            <h2 className="text-title font-bold tracking-tight text-foreground">Usage</h2>
-          )}
-          <p
-            className={cn(
-              "flex items-center gap-1.5 text-body-sm text-muted-foreground",
-              showTitle && "mt-1.5",
-            )}
-          >
+          <p className="flex items-center gap-1.5 text-body-sm text-subtle-foreground">
             {view === "limits"
               ? quotaLoading
                 ? "Plan limits · reading…"
@@ -511,14 +508,6 @@ export function UsageSection({
             onShowAll={() => updatePreferences({ hiddenProviders: [] })}
           />
           <SegmentedControl
-            value={mode}
-            onChange={setMode}
-            options={MODE_OPTIONS.map(withShortcutTitle(shortcuts))}
-            ariaLabel="Usage view"
-          />
-          {/* The period does not apply to Limits; it stays in place but
-              disabled, so switching views does not shift the controls. */}
-          <SegmentedControl
             value={period}
             onChange={setPeriod}
             options={PERIOD_OPTIONS.map(withShortcutTitle(shortcuts))}
@@ -531,11 +520,9 @@ export function UsageSection({
             aria-label={view === "limits" ? "Refresh limits" : "Refresh usage"}
             onClick={handleRefresh}
             disabled={busy}
+            aria-busy={busy || undefined}
           >
-            <RefreshCw
-              className={cn("size-3.5", busy && "animate-spin")}
-              aria-hidden
-            />
+            <RefreshCw className="size-3.5" aria-hidden />
           </Button>
           <Button
             variant="outline"
@@ -563,7 +550,7 @@ export function UsageSection({
       ) : (
         <>
           {error && (
-            <p className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-label text-destructive">
+            <p className="mb-4 text-body-sm text-bad">
               Failed to load usage: {error}
             </p>
           )}
@@ -571,7 +558,7 @@ export function UsageSection({
           {summary === null ? (
             !error && <UsageSkeleton />
           ) : summary.totals.total_tokens === 0 && hiddenProviders.size === 0 ? (
-            <div className="rounded-lg border border-border/60 bg-muted/30 px-4 py-10 text-center text-body text-muted-foreground">
+            <div className="py-6 text-body-sm text-subtle-foreground">
               No agent activity in this period.
             </div>
           ) : (
@@ -724,7 +711,7 @@ function ProviderFilter({
           {/* Narrow headers keep just the icon, plus a count when filtered. */}
           <span className="hidden xl:inline">{label}</span>
           {visibleCount < providers.length && (
-            <span className="font-mono text-caption tabular-nums xl:hidden">
+            <span className="text-caption tabular-nums xl:hidden">
               {visibleCount}/{providers.length}
             </span>
           )}
@@ -886,7 +873,7 @@ function HeadlineSection({
       <div className="flex min-w-0 flex-col gap-2">
         <Eyebrow>{metric === "cost" ? "Estimated API value" : "Tokens processed"}</Eyebrow>
         <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span className="select-text font-mono text-[2.25rem] font-semibold leading-none tabular-nums tracking-tight text-foreground">
+          <span className="select-text text-title font-semibold leading-none tabular-nums text-foreground">
             {formatMetric(total, metric)}
           </span>
           <span className="text-body text-muted-foreground">
@@ -909,13 +896,13 @@ function HeadlineSection({
           )}
         </p>
         {metric === "cost" && summary.confidence.unpriced_token_share > 0 && (
-          <p className="text-body-sm text-status-working">
+          <p className="text-body-sm text-muted-foreground">
             Excludes {formatPercent(summary.confidence.unpriced_token_share)} of tokens from
             models with no known price.{" "}
             <button
               type="button"
               onClick={onOpenPrices}
-              className="rounded-sm font-medium text-foreground underline underline-offset-[3px] hover:text-accent-ember focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="rounded-sm font-medium text-foreground underline underline-offset-[3px] hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               Set prices
             </button>
@@ -927,7 +914,7 @@ function HeadlineSection({
       ) : (
         <div className="flex w-[15rem] flex-col gap-1.5">
           <Eyebrow>Reused from cache</Eyebrow>
-          <span className="font-mono text-body-lg font-semibold tabular-nums">
+          <span className="text-body-lg font-semibold tabular-nums">
             {formatPercent(totals.cache_read_share)}
           </span>
           <span className="text-body-sm text-muted-foreground">
@@ -966,7 +953,7 @@ function PricingCoverage({ confidence }: { confidence: CostConfidence }) {
       key: "override",
       label: "Your prices",
       share: confidence.override_priced_share ?? 0,
-      tone: "bg-accent-ember",
+      tone: "bg-foreground/25",
       hint: "Priced from rates you set under Model prices.",
     },
   ];
@@ -974,7 +961,7 @@ function PricingCoverage({ confidence }: { confidence: CostConfidence }) {
   return (
     <div className="flex w-[17rem] flex-col gap-2">
       <Eyebrow>How it&apos;s priced</Eyebrow>
-      <div className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-muted/50" role="img" aria-label={sources.map((s) => `${s.label} ${formatPercent(s.share)}`).join(", ")}>
+      <div className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-line-strong" role="img" aria-label={sources.map((s) => `${s.label} ${formatPercent(s.share)}`).join(", ")}>
         {sources
           .filter((s) => s.share > 0)
           .map((s) => (
@@ -1000,7 +987,7 @@ function PricingCoverage({ confidence }: { confidence: CostConfidence }) {
             </span>
             <span
               className={cn(
-                "font-mono tabular-nums",
+                "tabular-nums",
                 s.key === lead.key ? "text-foreground" : "text-muted-foreground",
               )}
             >
@@ -1097,7 +1084,7 @@ function OverTimeSection({
     }
     if (!best) return null;
     return (
-      <p className="mt-1.5 flex items-center justify-between gap-4 border-t border-border/50 pt-1.5 text-label text-muted-foreground">
+      <p className="mt-1.5 flex items-center justify-between gap-4 pt-1.5 text-label text-muted-foreground">
         <span>Top model</span>
         <span className="truncate font-mono text-foreground">
           {best.model} · {formatMetric(bestValue, metric)}
@@ -1117,7 +1104,7 @@ function OverTimeSection({
             <>
               Busiest {unit}:{" "}
               <span className="font-medium">{buckets[busiest]?.sub_label}</span> ·{" "}
-              <span className="font-mono">{formatMetric(busiestTotal, metric)}</span>
+              <span className="tabular-nums">{formatMetric(busiestTotal, metric)}</span>
               <span className="text-muted-foreground">
                 , {formatPercent(periodTotal > 0 ? busiestTotal / periodTotal : 0)} of the period
               </span>
@@ -1239,7 +1226,7 @@ function DayRows({
 
   if (rows.length === 0) {
     return (
-      <p className="border-t border-border/60 py-6 text-center text-body-sm text-muted-foreground">
+      <p className="py-4 text-body-sm text-subtle-foreground">
         No activity in this period.
       </p>
     );
@@ -1252,7 +1239,7 @@ function DayRows({
         {summary.period === "today" ? "hour" : "day"}, newest first.
       </p>
       <div
-        className="grid items-center gap-x-3 border-b border-border/60 py-2 text-label text-muted-foreground"
+        className="grid items-center gap-x-3 py-2 text-caption text-subtle-foreground"
         style={{ gridTemplateColumns: columns }}
       >
         <span>{summary.period === "today" ? "Hour" : "Day"}</span>
@@ -1273,7 +1260,7 @@ function DayRows({
           key={r.key}
           onPointerEnter={() => onHover(r.index)}
           className={cn(
-            "grid items-center gap-x-3 border-b border-border/40 py-2 transition-colors duration-150 hover:bg-accent/20",
+            "grid items-center gap-x-3 rounded-sm py-1.5 transition-colors duration-100 hover:bg-sel",
             hovered === r.index && "bg-accent/20",
           )}
           style={{ gridTemplateColumns: columns }}
@@ -1284,17 +1271,17 @@ function DayRows({
           {order.map((provider) => (
             <span
               key={provider}
-              className="select-text text-right font-mono text-label tabular-nums text-muted-foreground"
+              className="select-text text-right text-label tabular-nums text-muted-foreground"
             >
               {r.byProvider[provider]
                 ? formatMetric(metricOf(r.byProvider[provider], metric), metric)
                 : "—"}
             </span>
           ))}
-          <span className="select-text text-right font-mono text-body-sm tabular-nums">
+          <span className="select-text text-right text-body-sm tabular-nums">
             {metric === "cost" ? formatMoney(r.cost) : formatTokens(r.tokens)}
           </span>
-          <span className="select-text text-right font-mono text-label tabular-nums text-muted-foreground">
+          <span className="select-text text-right text-label tabular-nums text-muted-foreground">
             {metric === "cost" ? formatTokens(r.tokens) : formatMoney(r.cost)}
           </span>
         </div>
@@ -1369,14 +1356,14 @@ function ToolsSection({
               ) : (
                 <>
                   {seriesLabel(lead.provider)} did{" "}
-                  <span className="font-mono">{formatPercent(share(metricOf(lead, metric)))}</span> of it
+                  <span className="tabular-nums">{formatPercent(share(metricOf(lead, metric)))}</span> of it
                 </>
               )}
               {topModel && (topModel.priced || metric === "tokens") && (
                 <span className="text-muted-foreground">
                   ; <span className="font-mono text-foreground">{topModel.model}</span> was the
                   largest model at{" "}
-                  <span className="font-mono text-foreground">
+                  <span className="tabular-nums text-foreground">
                     {formatMetric(metricOf(topModel, metric), metric)}
                   </span>
                 </span>
@@ -1399,7 +1386,7 @@ function ToolsSection({
         </Button>
       </SectionHeading>
 
-      <div className="divide-y divide-border/50 rounded-lg border border-border/60">
+      <div className="flex flex-col gap-7">
         {lanes.map((provider) => (
           <ToolGroup
             key={provider.provider}
@@ -1524,13 +1511,18 @@ function ToolGroup({
                     <span className="w-9 shrink-0 text-label text-muted-foreground">
                       {WINDOW_LABEL[w.kind]}
                     </span>
-                    <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted-foreground/20">
+                    <span className="h-1 flex-1 overflow-hidden rounded-full bg-line-strong">
                       <span
                         className={cn("block h-full rounded-full", meterTone(w.used_pct))}
                         style={{ width: `${remainingPct(w)}%` }}
                       />
                     </span>
-                    <span className="w-14 shrink-0 text-right font-mono text-label tabular-nums text-muted-foreground">
+                    <span
+                      className={cn(
+                        "w-14 shrink-0 text-right text-label tabular-nums",
+                        w.used_pct >= 85 ? "font-semibold text-needs-you" : "text-muted-foreground",
+                      )}
+                    >
                       {remainingPct(w)}% left
                     </span>
                   </span>
@@ -1543,7 +1535,7 @@ function ToolGroup({
               </Tooltip>
             ))}
             {resetNotes(bars, now).map((note) => (
-              <span key={note} className="pl-11 text-label text-foreground/75">
+              <span key={note} className="pl-11 text-label text-subtle-foreground">
                 {note}
               </span>
             ))}
@@ -1572,13 +1564,13 @@ function ToolGroup({
 
         <span className="flex items-baseline gap-4 justify-self-end">
           <span className="flex flex-col items-end gap-0.5">
-            <span className="font-mono text-body tabular-nums">{formatPercent(share)}</span>
-            <span className="text-label text-foreground/70">
+            <span className="text-body tabular-nums">{formatPercent(share)}</span>
+            <span className="text-label text-muted-foreground">
               of {metric === "cost" ? "value" : "tokens"}
             </span>
           </span>
           <span className="flex w-[6.5rem] flex-col items-end gap-0.5">
-            <span className="select-text font-mono text-body-lg font-semibold tabular-nums tracking-tight">
+            <span className="select-text text-body-lg font-semibold tabular-nums">
               {formatMetric(value, metric)}
             </span>
             <span className="text-label text-muted-foreground">
@@ -1608,12 +1600,12 @@ function ToolGroup({
                   className="group grid w-full grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 py-1.5 pl-8 pr-4 text-left @xl:grid-cols-[minmax(0,1fr)_6rem_4.5rem_6.5rem_1rem] @xl:gap-x-4 @xl:pl-[3.25rem] transition-colors duration-150 hover:bg-accent/20 focus-visible:bg-accent/20 focus-visible:outline-none"
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <span className="truncate font-mono text-body-sm text-foreground/90">{m.model}</span>
+                    <span className="truncate font-mono text-body-sm text-foreground">{m.model}</span>
                     {m.price_overridden && <Pill>your price</Pill>}
                     {!m.priced && <Pill>no price</Pill>}
                     {subagents && <Pill>subagents</Pill>}
                   </span>
-                  <span className="hidden h-1.5 overflow-hidden rounded-full bg-muted/50 @xl:block" aria-hidden>
+                  <span className="hidden h-1 overflow-hidden rounded-full bg-line-strong @xl:block" aria-hidden>
                     <span
                       className={cn("block h-full rounded-full", seriesFill(m.provider))}
                       style={{
@@ -1624,14 +1616,14 @@ function ToolGroup({
                       }}
                     />
                   </span>
-                  <span className="hidden text-right font-mono text-body-sm tabular-nums text-foreground/75 @xl:block">
+                  <span className="hidden text-right text-body-sm tabular-nums text-muted-foreground @xl:block">
                     {/* An unpriced model has no cost share, so under Cost it
                         shows its share of the page's tokens, marked "tok". */}
                     {metric === "cost" && !m.priced
                       ? `${formatPercent(pageTokens > 0 ? m.tokens / pageTokens : 0)} tok`
                       : formatPercent(pageTotal > 0 ? modelValue / pageTotal : 0)}
                   </span>
-                  <span className="select-text text-right font-mono text-body-sm tabular-nums">
+                  <span className="select-text text-right text-body-sm tabular-nums">
                     {metric === "cost" ? (
                       m.priced ? (
                         formatMoney(m.cost_usd)
@@ -1669,7 +1661,7 @@ function ToolGroup({
 
 function Pill({ children }: { children: ReactNode }) {
   return (
-    <span className="shrink-0 rounded-sm bg-muted/60 px-1.5 py-px text-caption text-muted-foreground">
+    <span className="shrink-0 text-caption text-subtle-foreground">
       {children}
     </span>
   );
@@ -1713,8 +1705,8 @@ function TokenTypesSection({ summary, metric }: { summary: UsageSummary; metric:
         answer={
           output && totalCost > 0 ? (
             <>
-              Output was <span className="font-mono">{formatPercent(tokenShare)}</span> of tokens
-              but <span className="font-mono">{formatPercent(costShare)}</span> of the value
+              Output was <span className="tabular-nums">{formatPercent(tokenShare)}</span> of tokens
+              but <span className="tabular-nums">{formatPercent(costShare)}</span> of the value
               <span className="text-muted-foreground">: writing costs far more than reading.</span>
             </>
           ) : undefined
@@ -1722,15 +1714,15 @@ function TokenTypesSection({ summary, metric }: { summary: UsageSummary; metric:
       />
       <UsageTokenTypes rows={rows} emphasis={metric} />
       {c.cache_savings_usd > 0 && (
-        <p className="flex flex-wrap items-baseline gap-x-1.5 rounded-lg bg-status-open/10 px-4 py-3 text-body-sm text-foreground">
+        <p className="flex flex-wrap items-baseline gap-x-1.5 text-body-sm text-foreground">
           <span>
             Caching saved about{" "}
-            <span className="font-mono font-semibold">{formatMoney(c.cache_savings_usd)}</span>
+            <span className="font-semibold tabular-nums">{formatMoney(c.cache_savings_usd)}</span>
             {c.cache_savings_multiplier != null && (
               <>
                 {" "}
                 — the same work would have cost{" "}
-                <span className="font-mono">{c.cache_savings_multiplier.toFixed(1)}×</span> as much
+                <span className="tabular-nums">{c.cache_savings_multiplier.toFixed(1)}×</span> as much
                 without it
               </>
             )}
@@ -1760,7 +1752,7 @@ function ProviderHistoryFooter({
       ? (names[0] ?? "")
       : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return (
-    <div className="border-t border-border/60 pt-4">
+    <div className="pt-2">
       <p className="text-body-sm leading-relaxed text-muted-foreground">
         <span className="font-medium text-foreground">
           Includes {sessionCount.toLocaleString()} session

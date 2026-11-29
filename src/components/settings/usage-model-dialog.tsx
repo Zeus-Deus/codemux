@@ -155,7 +155,7 @@ export function UsageModelDialog({
           {stats.map((stat) => (
             <div key={stat.label} className="flex min-w-0 flex-col gap-1">
               <Eyebrow>{stat.label}</Eyebrow>
-              <span className="select-text font-mono text-[1.375rem] font-semibold leading-none tabular-nums">
+              <span className="select-text text-[1.375rem] font-semibold leading-none tabular-nums">
                 {stat.value}
               </span>
             </div>
@@ -177,7 +177,7 @@ export function UsageModelDialog({
         <UsageTokenTypes rows={modelTokenTypeRows(model)} emphasis={chartMetric} compact />
 
         <DialogFooter className="items-center sm:justify-between">
-          <span className="text-body-sm text-foreground/75">
+          <span className="text-body-sm text-muted-foreground">
             {model.unpriced_tokens > 0
               ? `${formatTokens(model.unpriced_tokens)} tokens have no known price`
               : model.rates
@@ -339,7 +339,7 @@ export function PriceEditorDialog({
                   placeholder={field.key === "input" || field.key === "output" ? "0.00" : "0"}
                   onChange={(e) => setDraft((d) => ({ ...d, [field.key]: e.target.value }))}
                   aria-invalid={invalid === field.key}
-                  className="font-mono tabular-nums"
+                  className="tabular-nums"
                 />
               </div>
             ))}
@@ -411,7 +411,7 @@ export function ModelPricesDialog({
           </DialogDescription>
         </DialogHeader>
         {entries.length === 0 ? (
-          <p className="rounded-lg border border-border/60 bg-muted/30 px-4 py-6 text-center text-body-sm text-muted-foreground">
+          <p className="py-4 text-body-sm text-subtle-foreground">
             No custom prices yet. Open an unpriced model in the breakdown, or add one here.
           </p>
         ) : (
@@ -428,13 +428,13 @@ export function ModelPricesDialog({
             {entries.map(([model, price]) => (
               <div
                 key={model}
-                className="grid grid-cols-[minmax(0,1fr)_repeat(4,4.5rem)_3.5rem] items-center gap-x-2 border-t border-border/40 py-1.5"
+                className="grid grid-cols-[minmax(0,1fr)_repeat(4,4.5rem)_3.5rem] items-center gap-x-2 py-1.5"
               >
                 <span className="truncate font-mono text-label">{model}</span>
                 {RATE_FIELDS.map((f) => (
                   <span
                     key={f.key}
-                    className="text-right font-mono text-label tabular-nums text-muted-foreground"
+                    className="text-right text-label tabular-nums text-muted-foreground"
                   >
                     {formatMoney(price[f.key])}
                   </span>
