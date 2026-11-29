@@ -80,20 +80,20 @@ describe("FileTreePanel", () => {
     expect(screen.queryByText("17K")).toBeNull();
   });
 
-  it("keeps rows on the tight 22px geometry with a rounded row", async () => {
+  it("keeps rows on the 28px geometry with a rounded row", async () => {
     listDirectory.mockResolvedValue([entry({ name: "README.md" })]);
     render(<FileTreePanel workspace={workspace()} />);
 
     const row = await screen.findByTestId("file-tree-row");
-    expect(row).toHaveClass("h-[22px]");
+    expect(row).toHaveClass("h-7");
     // The radius value belongs to the token ladder; that the row is
     // rounded at all is this test's business.
     expect(row.className).toMatch(/\brounded/);
   });
 
-  // 11px per depth level. Asserted through the rendered inline style
+  // 14px per depth level. Asserted through the rendered inline style
   // because the indent is computed, not a class.
-  it("indents 11px per depth level", async () => {
+  it("indents 14px per depth level", async () => {
     listDirectory.mockImplementation((path: string) =>
       Promise.resolve(
         path === "/p"
@@ -105,7 +105,7 @@ describe("FileTreePanel", () => {
 
     await userEvent.click(await screen.findByText("src"));
     const child = await screen.findByTestId("file-tree-row");
-    expect(child).toHaveStyle({ paddingLeft: "17px" }); // 6 + 1 × 11
+    expect(child).toHaveStyle({ paddingLeft: "22px" }); // 8 + 1 × 14
   });
 
   // With no header and no size column, the selected row is the only thing

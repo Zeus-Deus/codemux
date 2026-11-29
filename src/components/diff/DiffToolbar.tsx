@@ -10,7 +10,6 @@ import {
   Pencil,
   X,
 } from "lucide-react";
-import { Separator } from "@/components/ui/separator";
 import { useDiffStore, type DiffTabState } from "@/stores/diff-store";
 import { closeTab } from "@/tauri/commands";
 import { openEditorTab } from "@/lib/open-editor-tab";
@@ -51,7 +50,7 @@ export function DiffToolbar({
   };
 
   return (
-    <PanelHeader className="gap-1 bg-card px-2">
+    <PanelHeader className="gap-0.5 px-2.5">
       {/* File path */}
       <span className="text-label font-mono text-muted-foreground truncate min-w-0">
         {tab.filePath ?? "No file selected"}
@@ -65,7 +64,7 @@ export function DiffToolbar({
           aria-label="Edit file"
           title="Edit file"
         >
-          <Pencil className="size-3" />
+          <Pencil className="size-3.5" />
         </Button>
       )}
 
@@ -78,8 +77,8 @@ export function DiffToolbar({
             <Button
               key={s}
               size="xs"
-              variant={tab.section === s ? "secondary" : "ghost"}
-              className="text-caption"
+              variant="ghost"
+              className={tab.section === s ? "bg-sel font-semibold text-foreground" : undefined}
               onClick={() => setSection(tabId, s)}
             >
               {s === "all" ? "All" : s === "against_base" ? (tab.baseBranch ? `vs ${tab.baseBranch}` : "Base") : s.charAt(0).toUpperCase() + s.slice(1)}
@@ -99,24 +98,29 @@ export function DiffToolbar({
       <div className="flex items-center">
         <Button
           size="icon-xs"
-          variant={tab.layout === "split" ? "secondary" : "ghost"}
+          variant="ghost"
+          aria-label="Split view"
+          aria-pressed={tab.layout === "split"}
+          className={tab.layout === "split" ? "bg-sel text-foreground" : undefined}
           onClick={() => setLayout(tabId, "split")}
           title="Split view"
         >
-          <Columns2 className="size-3" />
+          <Columns2 className="size-3.5" />
         </Button>
         <Button
           size="icon-xs"
-          variant={tab.layout === "unified" ? "secondary" : "ghost"}
+          variant="ghost"
+          aria-label="Unified view"
+          aria-pressed={tab.layout === "unified"}
+          className={tab.layout === "unified" ? "bg-sel text-foreground" : undefined}
           onClick={() => setLayout(tabId, "unified")}
           title="Unified view"
         >
-          <AlignJustify className="size-3" />
+          <AlignJustify className="size-3.5" />
         </Button>
       </div>
 
-      {/* Separator */}
-      <Separator orientation="vertical" className="!h-3.5 !self-auto bg-border/50 mx-0.5" />
+      <span className="w-1.5" aria-hidden />
 
       {/* Hunk nav */}
       <Button
@@ -125,7 +129,7 @@ export function DiffToolbar({
         onClick={onPrevHunk}
         title="Previous change"
       >
-        <ChevronUp className="size-3" />
+        <ChevronUp className="size-3.5" />
       </Button>
       <Button
         size="icon-xs"
@@ -133,11 +137,10 @@ export function DiffToolbar({
         onClick={onNextHunk}
         title="Next change"
       >
-        <ChevronDown className="size-3" />
+        <ChevronDown className="size-3.5" />
       </Button>
 
-      {/* Separator */}
-      <Separator orientation="vertical" className="!h-3.5 !self-auto bg-border/50 mx-0.5" />
+      <span className="w-1.5" aria-hidden />
 
       {/* File nav */}
       <Button
@@ -147,9 +150,9 @@ export function DiffToolbar({
         disabled={fileCount <= 1}
         title="Previous file"
       >
-        <ChevronLeft className="size-3" />
+        <ChevronLeft className="size-3.5" />
       </Button>
-      <span className="text-caption tabular-nums text-muted-foreground min-w-[28px] text-center">
+      <span className="text-caption tabular-nums text-subtle-foreground min-w-7 text-center">
         {fileCount > 0 ? `${fileIndex + 1}/${fileCount}` : "0/0"}
       </span>
       <Button
@@ -159,31 +162,32 @@ export function DiffToolbar({
         disabled={fileCount <= 1}
         title="Next file"
       >
-        <ChevronRight className="size-3" />
+        <ChevronRight className="size-3.5" />
       </Button>
 
-      {/* Separator */}
-      <Separator orientation="vertical" className="!h-3.5 !self-auto bg-border/50 mx-0.5" />
+      <span className="w-1.5" aria-hidden />
 
       {/* Focus mode */}
       <Button
         size="icon-xs"
-        variant={tab.focusMode ? "default" : "ghost"}
+        variant="ghost"
+        aria-label="Focus mode"
+        aria-pressed={tab.focusMode}
+        className={tab.focusMode ? "bg-sel text-foreground" : undefined}
         onClick={() => toggleFocusMode(tabId)}
         title="Focus mode"
       >
-        <Target className="size-3" />
+        <Target className="size-3.5" />
       </Button>
 
       {/* Close */}
       <Button
         size="icon-xs"
         variant="ghost"
-        className="hover:bg-destructive/80"
         onClick={handleClose}
         title="Close diff"
       >
-        <X className="size-3" />
+        <X className="size-3.5" />
       </Button>
     </PanelHeader>
   );

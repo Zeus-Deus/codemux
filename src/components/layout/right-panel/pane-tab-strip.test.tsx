@@ -7,7 +7,6 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { FileText, FolderTree, GitBranch } from "lucide-react";
 import userEvent from "@testing-library/user-event";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -15,27 +14,24 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { PaneTabStrip, type DeckTab } from "./pane-tab-strip";
 
 const TABS: DeckTab[] = [
-  { id: "files", label: "Files", icon: FolderTree, testId: "files-tab" },
+  { id: "files", label: "Files", testId: "files-tab" },
   {
     id: "changes",
     label: "Changes",
-    icon: GitBranch,
     testId: "changes-tab",
     badge: 4,
   },
   {
     id: "doc:/p/README.md",
     label: "README.md",
-    icon: FileText,
     testId: "doc-tab",
   },
 ];
 
-/** Enough extra tabs that the run overflows even with every tab icon-only. */
+/** Enough extra tabs that the run overflows. */
 const EXTRA_TABS: DeckTab[] = Array.from({ length: 20 }, (_, i) => ({
   id: `doc:/p/extra-${i}.md`,
   label: `extra-${i}.md`,
-  icon: FileText,
 }));
 
 function renderStrip(
@@ -94,14 +90,12 @@ function stubRect(el: HTMLElement, left: number, width: number) {
 
 /**
  * jsdom has no layout. Report widths per test id: `scrollWidth` for the
- * scroller, the tab content and the inline pane actions, `clientWidth` for
- * the scroller and header.
+ * scroller and the tab content, `clientWidth` for the scroller and header.
  */
 function stubLayout(widths: {
   header: number;
   tabs: number;
   scroller: number;
-  actions?: number;
 }) {
   const testId = (el: HTMLElement) => el.dataset?.testid;
   const proto = HTMLElement.prototype;
@@ -119,7 +113,6 @@ function stubLayout(widths: {
     configurable: true,
     get() {
       const id = testId(this);
-      if (id === "right-panel-pane-actions") return widths.actions ?? 0;
       return id === "right-panel-tabs-scroll" ||
         id === "right-panel-tabs-content"
         ? widths.tabs
@@ -269,556 +262,86 @@ describe("PaneTabStrip — overflow", () => {
     expect(scroller.scrollLeft).toBe(120);
   });
 
-  it("keeps every label while the row fits", () => {
-    renderStrip();
-    expect(screen.getByText("Files")).toBeInTheDocument();
-    expect(screen.getByText("Changes")).toBeInTheDocument();
-    expect(screen.getByText("README.md")).toBeInTheDocument();
-    expect(screen.getByTestId("right-panel-tabs-header")).not.toHaveAttribute(
-      "data-stacked",
-    );
-  });
-
-  // Labels that scroll away under the top-right cluster are as good as
-  // missing, so a row too narrow for every label drops the inactive ones
-  // and keeps the active tab's.
-  it("drops inactive labels once the labelled tabs outgrow the row", () => {
-    // The header's right padding is the titlebar reserve, so 600px leaves
-    // the tabs about 350.
+  // Tabs are plain text: a row too narrow for them scrolls and lists them,
+  // it never drops a label.
+  it("keeps every label and close button when the row overflows", () => {
     const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
     try {
-      const { onSelect } = renderStrip();
-      expect(screen.getByText("Files")).toBeInTheDocument();
-      expect(screen.queryByText("Changes")).toBeNull();
-      const changes = screen.getByRole("button", { name: "Changes", pressed: false });
-      expect(changes.closest("[data-compact]")).toHaveAttribute("data-state", "inactive");
-      // The icon selects; an icon-only tab has no close button to hit.
-      expect(screen.queryByLabelText("Close Changes")).toBeNull();
-      fireEvent.click(changes);
-      expect(onSelect).toHaveBeenCalledWith("changes");
-    } finally {
-      restore();
-    }
-  });
-
-  // Rather than truncate the active label to a stub, a row with no room for
-  // it shows the active tab icon-only too: still filled, still closable,
-  // still named.
-  it("goes icon-only on the active tab too when its label cannot fit", () => {
-    // Narrower than the titlebar reserve leaves the active tab no room.
-    const restore = stubLayout({ header: 200, tabs: 700, scroller: 100 });
-    try {
-      const { onClose } = renderStrip();
-      const active = screen.getByTestId("files-tab");
-      // No visible label, just the icon (the name is screen-reader text).
-      expect(active.querySelector(".truncate")).toBeNull();
-      expect(active).toHaveAttribute("data-state", "active");
-      expect(active).toHaveAttribute("data-fit", "icon");
-      expect(active).toHaveTextContent("Files (current tab)");
-      fireEvent.click(screen.getByLabelText("Close Files"));
-      expect(onClose).toHaveBeenCalledWith("files");
-    } finally {
-      restore();
-    }
-  });
-
-  // Hiding labels is what lets folded pane actions come back inline, and
-  // labels coming back is what folds them again. Each hook must budget for
-  // the other's next layout, or the two flip together forever.
-  it("settles instead of alternating labels and folded actions", () => {
-    const proto = HTMLElement.prototype;
-    const original = {
-      scrollWidth: Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth")!,
-      clientWidth: Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!,
-      offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!,
-    };
-    let header = 0;
-    let run = { labelled: 0, compact: 0 };
-    // The row's other children, as the tab fit measures them.
-    Object.defineProperty(proto, "offsetWidth", {
-      configurable: true,
-      get() {
-        const id = (this as HTMLElement).dataset?.testid;
-        if (id === "right-panel-pane-actions") return 110;
-        if (
-          id === "right-panel-add-pane" ||
-          id === "right-panel-pane-actions-more" ||
-          id === "right-panel-tabs-overflow"
-        ) {
-          return 24;
-        }
-        return 0;
-      },
-    });
-    Object.defineProperty(proto, "scrollWidth", {
-      configurable: true,
-      get() {
-        const id = (this as HTMLElement).dataset?.testid;
-        if (id === "right-panel-pane-actions") return 110;
-        if (id === "right-panel-tabs-scroll" || id === "right-panel-tabs-content") {
-          // Compact, the run depends on how the active tab is fitted too:
-          // with its count, or 40px narrower without.
-          if (!document.querySelector("[data-compact]")) return run.labelled;
-          return document.querySelector('[data-state="active"][data-fit]')
-            ? run.compact - 40
-            : run.compact;
-        }
-        return 0;
-      },
-    });
-    Object.defineProperty(proto, "clientWidth", {
-      configurable: true,
-      get() {
-        const id = (this as HTMLElement).dataset?.testid;
-        if (id === "right-panel-tabs-header") return header;
-        if (id === "right-panel-tabs-scroll") return 100;
-        return 0;
-      },
-    });
-    // The active chip measures 120px with its count, 80px without.
-    const rect = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
-    Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value(this: Element) {
-        const el = this as HTMLElement;
-        const width = el.hasAttribute("data-tab-badge")
-          ? 33
-          : el.getAttribute("data-state") === "active" && el.hasAttribute("data-tab-id")
-            ? el.querySelector("[data-tab-badge]") ? 120 : 80
-            : 0;
-        return { left: 0, right: width, width, top: 0, bottom: 26, height: 26, x: 0, y: 0, toJSON() {} } as DOMRect;
-      },
-    });
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      // The cycles live on narrow boundaries, so sweep 1px apart across the
-      // band where these runs and 110px of actions flip either fit (every
-      // past loop here sat between 517 and 554px). Two runs: one where the
-      // labels come back while the actions fold, one where the active
-      // tab's count does.
-      for (run of [
-        { labelled: 220, compact: 132 },
-        { labelled: 260, compact: 172 },
-      ]) {
-        for (header = 500; header <= 570; header += 1) {
-          for (const activeTab of ["files", "changes"] as const) {
-            const { unmount } = renderStrip({
-              activeTab,
-              actions: <button type="button" aria-label="Refresh">R</button>,
-            });
-            unmount();
-          }
-        }
+      renderStrip();
+      for (const label of ["Files", "Changes", "README.md"]) {
+        expect(screen.getByText(label)).toBeInTheDocument();
+        expect(screen.getByLabelText(`Close ${label}`)).toBeInTheDocument();
       }
-      const loops = errors.mock.calls.filter((call) =>
-        String(call[0]).includes("Maximum update depth"),
-      );
-      expect(loops).toEqual([]);
     } finally {
-      Object.defineProperty(Element.prototype, "getBoundingClientRect", rect);
-      errors.mockRestore();
-      delete (proto as unknown as Record<string, unknown>).scrollWidth;
-      delete (proto as unknown as Record<string, unknown>).clientWidth;
-      Object.defineProperty(Element.prototype, "scrollWidth", original.scrollWidth);
-      Object.defineProperty(Element.prototype, "clientWidth", original.clientWidth);
-      Object.defineProperty(HTMLElement.prototype, "offsetWidth", original.offsetWidth);
-    }
-    // ~280 renders: slow CI runners need more than the default 5s.
-  }, 20_000);
-
-  // A count can grow in place (Changes, Tasks) without a new tab set or a
-  // pane switch; a compact row must fit the active tab against its current
-  // width, not the one it measured when the labels were last shown.
-  it("refits the active tab when its count grows in place", () => {
-    const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
-    const rect = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
-    let badgeWidth = 10;
-    Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value(this: Element) {
-        const el = this as HTMLElement;
-        const width = el.hasAttribute("data-tab-badge")
-          ? badgeWidth
-          : el.getAttribute("data-state") === "active" && el.hasAttribute("data-tab-id")
-            ? 80 + badgeWidth
-            : 0;
-        return { left: 0, right: width, width, top: 0, bottom: 26, height: 26, x: 0, y: 0, toJSON() {} } as DOMRect;
-      },
-    });
-    try {
-      // A fresh element each time, so the rerender actually commits.
-      const strip = () => (
-        <TooltipProvider>
-          <PaneTabStrip
-            tabs={TABS}
-            activeTab="changes"
-            onSelect={() => {}}
-            onClose={() => {}}
-            onCloseMany={() => {}}
-            onReorder={() => {}}
-            surfaces={[]}
-            onOpenFile={() => {}}
-            openFileKeys=""
-            inTitlebar
-            onToggleExpand={() => {}}
-            expanded={false}
-            onCollapsePanel={() => {}}
-          />
-        </TooltipProvider>
-      );
-      const { rerender } = render(strip());
-      const active = () => screen.getByTestId("changes-tab");
-      expect(active()).not.toHaveAttribute("data-fit");
-      // Same tabs, same badge prop: only its rendered width grew.
-      badgeWidth = 400;
-      rerender(strip());
-      expect(active()).toHaveAttribute("data-fit");
-    } finally {
-      Object.defineProperty(Element.prototype, "getBoundingClientRect", rect);
       restore();
     }
   });
 
-  // A component badge (Review's PR status) is sized by what its props point
-  // at. Hidden by the fit, it can't be measured, so a different PR or
-  // workspace has to count as a new badge and be measured afresh.
-  it("re-measures a hidden component badge when its props change", () => {
-    const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
-    const rect = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
-    const widths: Record<string, number> = { "1": 400, "2": 10 };
-    Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value(this: Element) {
-        const el = this as HTMLElement;
-        const badge = el.querySelector?.("[data-pr]") as HTMLElement | null;
-        const own = el.hasAttribute("data-tab-badge")
-          ? widths[(el.querySelector("[data-pr]") as HTMLElement | null)?.dataset.pr ?? ""] ?? 0
-          : el.getAttribute("data-state") === "active" && el.hasAttribute("data-tab-id")
-            ? 80 + (badge ? widths[badge.dataset.pr ?? ""] ?? 0 : 0)
-            : 0;
-        return { left: 0, right: own, width: own, top: 0, bottom: 26, height: 26, x: 0, y: 0, toJSON() {} } as DOMRect;
-      },
-    });
-    function PrBadge({ prNumber }: { prNumber: number }) {
-      return <span data-pr={String(prNumber)}>#{prNumber}</span>;
-    }
-    const strip = (prNumber: number) => (
-      <TooltipProvider>
-        <PaneTabStrip
-          tabs={TABS.map((tab) =>
-            tab.id === "changes" ? { ...tab, badge: <PrBadge prNumber={prNumber} /> } : tab,
-          )}
-          activeTab="changes"
-          onSelect={() => {}}
-          onClose={() => {}}
-          onCloseMany={() => {}}
-          onReorder={() => {}}
-          surfaces={[]}
-          onOpenFile={() => {}}
-          openFileKeys=""
-          inTitlebar
-          onToggleExpand={() => {}}
-          expanded={false}
-          onCollapsePanel={() => {}}
-        />
-      </TooltipProvider>
-    );
-    try {
-      const { rerender } = render(strip(1));
-      const active = () => screen.getByTestId("changes-tab");
-      // PR 1's badge is too wide: the fit hides it.
-      expect(active()).toHaveAttribute("data-fit");
-      expect(active().querySelector("[data-pr]")).toBeNull();
-      // Another PR, same tab set: its narrower badge is measured and shown.
-      rerender(strip(2));
-      expect(active()).not.toHaveAttribute("data-fit");
-      expect(active().querySelector('[data-pr="2"]')).not.toBeNull();
-    } finally {
-      Object.defineProperty(Element.prototype, "getBoundingClientRect", rect);
-      restore();
-    }
-  });
-
-  it("brings the labels back once the row has room for them", () => {
-    const widths = { header: 600, tabs: 700, scroller: 100 };
-    const restore = stubLayout(widths);
-    try {
-      const { rerender } = renderStrip();
-      expect(screen.queryByText("Changes")).toBeNull();
-      // Wide enough for the labels plus the hysteresis: the next layout
-      // pass shows them again.
-      widths.header = 1200;
-      rerender(
-        <TooltipProvider>
-          <PaneTabStrip
-            tabs={TABS}
-            activeTab="files"
-            onSelect={() => {}}
-            onClose={() => {}}
-            onCloseMany={() => {}}
-            onReorder={() => {}}
-            surfaces={[]}
-            onOpenFile={() => {}}
-            openFileKeys=""
-            inTitlebar
-            onToggleExpand={() => {}}
-            expanded={false}
-            onCollapsePanel={() => {}}
-          />
-        </TooltipProvider>,
-      );
-      expect(screen.getByText("Changes")).toBeInTheDocument();
-    } finally {
-      restore();
-    }
+  it("marks the selected tab with the soft fill and weight, the rest muted", () => {
+    renderStrip({ activeTab: "changes" });
+    const active = screen.getByTestId("changes-tab");
+    expect(active).toHaveAttribute("data-state", "active");
+    expect(active).toHaveClass("bg-sel", "font-semibold", "text-foreground");
+    expect(screen.getByRole("button", { name: /^Changes/, pressed: true })).toBeInTheDocument();
+    const inactive = screen.getByTestId("files-tab");
+    expect(inactive).toHaveClass("text-muted-foreground");
+    expect(inactive).not.toHaveClass("bg-sel");
   });
 
   // A count the user has to deal with reads the same whether or not its
   // pane is in front — otherwise a failure dims itself the moment you look
   // at another pane.
-  it("paints an attention badge on the attention token, active or not", () => {
-    renderStrip({
-      tabs: TABS.map((tab) =>
-        tab.id === "changes"
-          ? { ...tab, badge: 2, badgeTone: "attention" as const }
-          : tab,
-      ),
-    });
-    expect(screen.getByText("2")).toHaveClass("text-status-attention");
-  });
+  it.each(["files", "changes"] as const)(
+    "draws an attention badge as Needs you with its symbol (active: %s)",
+    (activeTab) => {
+      renderStrip({
+        activeTab,
+        tabs: TABS.map((tab) =>
+          tab.id === "changes"
+            ? { ...tab, badge: 2, badgeTone: "attention" as const }
+            : tab,
+        ),
+      });
+      const badge = screen.getByText("2");
+      expect(badge).toHaveClass("text-needs-you");
+      expect(
+        badge.querySelector('[data-slot="status-symbol"][data-status-kind="needs-you"]'),
+      ).not.toBeNull();
+    },
+  );
 
-  // A badge can be a count plus a status icon (Review); the two sit in one
-  // row instead of stacking out of the 26px chip.
-  it("lays a badge's count and icon out in a row", () => {
+  // A badge can be a count plus a status symbol (Review); the two sit in
+  // one row instead of stacking out of the chip.
+  it("lays a badge's count and symbol out in a row, in quiet ink", () => {
     renderStrip();
-    expect(screen.getByText("4")).toHaveClass("inline-flex", "items-center");
+    expect(screen.getByText("4")).toHaveClass(
+      "inline-flex",
+      "items-center",
+      "text-subtle-foreground",
+    );
   });
 
-  // At the default panel width the top-right reserve leaves the row about
-  // 160px. The tabs keep their floor and the actions fold into "…" instead
-  // of being squeezed or clipped out of reach.
-  describe("pane actions in a narrow row", () => {
-    const onRefresh = vi.fn();
-    const actions = (
-      <>
-        <button type="button" onClick={onRefresh}>
-          Refresh
-        </button>
-        <button type="button">Filter</button>
-      </>
-    );
-
-    it("keeps the actions inline while they fit beside the tabs", () => {
-      const restore = stubLayout({
-        header: 2000,
-        tabs: 300,
-        scroller: 300,
-        actions: 50,
-      });
-      try {
-        renderStrip({ actions });
-        expect(screen.getByTestId("right-panel-pane-actions")).toHaveTextContent(
-          "RefreshFilter",
-        );
-        expect(screen.queryByLabelText("Pane actions")).toBeNull();
-        expect(
-          screen.getByTestId("right-panel-tabs-header"),
-        ).toContainElement(screen.getByLabelText("Open pane"));
-      } finally {
-        restore();
-      }
-    });
-
-    it("folds them and the + into one button whose popover holds the same controls", async () => {
-      const restore = stubLayout({
-        header: 300,
-        tabs: 300,
-        scroller: 100,
-        actions: 120,
-      });
-      try {
-        renderStrip({ actions });
-        expect(screen.queryByTestId("right-panel-pane-actions")).toBeNull();
-        expect(screen.queryByText("Refresh")).toBeNull();
-        // The "+" leaves the row too, so the tabs keep its width.
-        expect(screen.queryByLabelText("Open pane")).toBeNull();
-
-        fireEvent.click(screen.getByLabelText("Pane actions"));
-        const popover = await screen.findByTestId(
-          "right-panel-pane-actions-popover",
-        );
-        expect(popover).toHaveTextContent("RefreshFilter");
-        // First in the row, ahead of the pane's own actions.
-        expect(popover.querySelector("button")).toHaveAttribute(
-          "aria-label",
-          "Open pane",
-        );
-        fireEvent.click(screen.getByText("Refresh"));
-        expect(onRefresh).toHaveBeenCalledTimes(1);
-      } finally {
-        restore();
-      }
-    });
-
-    it("unfolds them once the row has room again, and holds the tabs' floor", () => {
-      const widths = { header: 300, tabs: 300, scroller: 100, actions: 120 };
-      const restore = stubLayout(widths);
-      try {
-        const view = renderStrip({ actions });
-        expect(screen.getByLabelText("Pane actions")).toBeInTheDocument();
-        // A compact row: the "…" and its gaps, no drag-gap floor.
-        expect(screen.getByTestId("right-panel-tabs-scroll").style.minWidth).toBe(
-          "min(140px, calc(100% - 28px))",
-        );
-
-        widths.header = 2000;
-        view.rerender(
-          <TooltipProvider>
-            <PaneTabStrip
-              tabs={TABS}
-              activeTab="files"
-              onSelect={() => {}}
-              onClose={() => {}}
-              onCloseMany={() => {}}
-              onReorder={() => {}}
-              surfaces={[]}
-              onOpenFile={() => {}}
-              openFileKeys=""
-              inTitlebar
-              onToggleExpand={() => {}}
-              expanded={false}
-              onCollapsePanel={() => {}}
-              actions={actions}
-            />
-          </TooltipProvider>,
-        );
-        expect(screen.queryByLabelText("Pane actions")).toBeNull();
-        expect(screen.getByTestId("right-panel-pane-actions")).toBeInTheDocument();
-        expect(screen.getByLabelText("Open pane")).toBeInTheDocument();
-        expect(screen.getByTestId("right-panel-tabs-scroll").style.minWidth).toBe(
-          "min(140px, calc(100% - 49px))",
-        );
-      } finally {
-        restore();
-      }
-    });
-
-    const stripWith = (paneActions: React.ReactNode) => (
-      <TooltipProvider>
-        <PaneTabStrip
-          tabs={TABS}
-          activeTab="files"
-          onSelect={() => {}}
-          onClose={() => {}}
-          onCloseMany={() => {}}
-          onReorder={() => {}}
-          surfaces={[]}
-          onOpenFile={() => {}}
-          openFileKeys=""
-          inTitlebar
-          onToggleExpand={() => {}}
-          expanded={false}
-          onCollapsePanel={() => {}}
-          actions={paneActions}
-        />
-      </TooltipProvider>
-    );
-    const oneAction = <button type="button">Split view</button>;
-
-    // A toggle can swap a pane's buttons without a pane switch (the Diff
-    // layout); a folded row must not keep deciding on the old width.
-    it("measures folded actions again when they change in place", () => {
-      const widths = { header: 600, tabs: 300, scroller: 100, actions: 200 };
-      const restore = stubLayout(widths);
-      try {
-        const view = render(stripWith(actions));
-        expect(screen.getByLabelText("Pane actions")).toBeInTheDocument();
-
-        widths.actions = 50;
-        view.rerender(stripWith(oneAction));
-        expect(screen.queryByLabelText("Pane actions")).toBeNull();
-        expect(screen.getByTestId("right-panel-pane-actions")).toHaveTextContent(
-          "Split view",
-        );
-      } finally {
-        restore();
-      }
-    });
-
-    it("waits for the popover to close before measuring a change made inside it", async () => {
-      const widths = { header: 600, tabs: 300, scroller: 100, actions: 200 };
-      const restore = stubLayout(widths);
-      try {
-        const view = render(stripWith(actions));
-        fireEvent.click(screen.getByLabelText("Pane actions"));
-        await screen.findByTestId("right-panel-pane-actions-popover");
-
-        widths.actions = 50;
-        view.rerender(stripWith(oneAction));
-        const popover = screen.getByTestId("right-panel-pane-actions-popover");
-        expect(popover).toHaveAccessibleName("Pane actions");
-        expect(popover).toHaveTextContent("Split view");
-
-        fireEvent.keyDown(popover, { key: "Escape" });
-        expect(screen.queryByTestId("right-panel-pane-actions-more")).toBeNull();
-        expect(screen.getByTestId("right-panel-pane-actions")).toHaveTextContent(
-          "Split view",
-        );
-      } finally {
-        restore();
-      }
-    });
-
-    // The interface-size setting rescales rem: the drag gap's floor and the
-    // "…" grow with it, and the budget has to as well.
-    it("budgets the row in the current root font size", () => {
-      const restore = stubLayout({
-        header: 300,
-        tabs: 300,
-        scroller: 100,
-        actions: 120,
-      });
-      document.documentElement.style.fontSize = "20px";
-      try {
-        renderStrip({ actions });
-        expect(screen.getByLabelText("Pane actions")).toBeInTheDocument();
-        // 30px "…" + two 2px gaps; a compact row reserves no drag gap.
-        expect(screen.getByTestId("right-panel-tabs-scroll").style.minWidth).toBe(
-          "min(140px, calc(100% - 34px))",
-        );
-      } finally {
-        document.documentElement.style.fontSize = "";
-        restore();
-      }
-    });
-  });
-
-  // Panning alone left the tabs behind the fade hard to find: at the
-  // default width the row shows about one and a half. While any are out of
-  // view the row lists them all, so every open tab is one pick away.
   describe("tab list while tabs are out of view", () => {
-    const actions = <button type="button">Refresh</button>;
     const listRow = (list: HTMLElement, label: string) =>
       within(list).getByText(label).closest("button") as HTMLButtonElement;
 
-    it("lists every open tab in the folded \u2026 and selects a hidden one", async () => {
-      const restore = stubLayout({
-        header: 300,
-        tabs: 300,
-        scroller: 100,
-        actions: 120,
-      });
+    it("shows no Open tabs button while the tabs fit", () => {
+      const restore = stubLayout({ header: 2000, tabs: 300, scroller: 300 });
       try {
-        const { onSelect } = renderStrip({ actions });
-        // Too narrow for every label: the hidden tab is icon-only in the
-        // strip, still named for assistive tech.
-        expect(
-          screen.getByRole("button", { name: "README.md", pressed: false }),
-        ).toBeInTheDocument();
+        renderStrip();
+        expect(screen.queryByLabelText("Open tabs")).toBeNull();
+      } finally {
+        restore();
+      }
+    });
 
-        fireEvent.click(screen.getByLabelText("Pane actions"));
+    it("lists every open tab and selects a hidden one", async () => {
+      const restore = stubLayout({ header: 300, tabs: 300, scroller: 100 });
+      try {
+        const { onSelect } = renderStrip();
+        fireEvent.click(screen.getByLabelText("Open tabs"));
         const popover = await screen.findByTestId(
-          "right-panel-pane-actions-popover",
+          "right-panel-tabs-overflow-popover",
         );
         const list = within(popover).getByRole("group", { name: "Open tabs" });
         expect(
@@ -827,95 +350,26 @@ describe("PaneTabStrip — overflow", () => {
             .map((row) => row.textContent),
         ).toEqual(["Files", "Changes4", "README.md"]);
         expect(listRow(list, "Files")).toHaveAttribute("aria-current", "true");
-        // The pane actions are still there, ahead of the list.
-        expect(within(popover).getByText("Refresh")).toBeInTheDocument();
 
         fireEvent.click(listRow(list, "README.md"));
         expect(onSelect).toHaveBeenCalledWith("doc:/p/README.md");
         expect(
-          screen.queryByTestId("right-panel-pane-actions-popover"),
+          screen.queryByTestId("right-panel-tabs-overflow-popover"),
         ).toBeNull();
       } finally {
         restore();
       }
     });
 
-    it("leaves the list out of the \u2026 while every tab is in view", async () => {
-      const restore = stubLayout({
-        header: 300,
-        tabs: 100,
-        scroller: 100,
-        actions: 400,
-      });
-      try {
-        renderStrip({ actions });
-        fireEvent.click(screen.getByLabelText("Pane actions"));
-        const popover = await screen.findByTestId(
-          "right-panel-pane-actions-popover",
-        );
-        expect(within(popover).queryByRole("group")).toBeNull();
-      } finally {
-        restore();
-      }
-    });
-
-    it("adds an All tabs button beside inline actions, budgeted in the row", async () => {
-      const restore = stubLayout({
-        header: 600,
-        tabs: 2500,
-        scroller: 400,
-        actions: 50,
-      });
-      try {
-        const { onSelect } = renderStrip({
-          actions,
-          tabs: [...EXTRA_TABS, ...TABS],
-        });
-        // The actions stay inline; only the tabs needed help.
-        expect(screen.getByTestId("right-panel-pane-actions")).toHaveTextContent(
-          "Refresh",
-        );
-        expect(screen.queryByLabelText("Pane actions")).toBeNull();
-        // Too many tabs even icon-only: the "+", the row gaps and the 24px
-        // button + its gap (a compact row reserves no drag gap).
-        expect(screen.getByTestId("right-panel-tabs-scroll").style.minWidth).toBe(
-          "min(140px, calc(100% - 59px))",
-        );
-
-        // A keyboard open lands on the active tab; arrows walk the list.
-        fireEvent.click(screen.getByLabelText("All tabs"));
-        const popover = await screen.findByTestId(
-          "right-panel-tabs-overflow-popover",
-        );
-        const list = within(popover).getByRole("group", { name: "Open tabs" });
-        expect(listRow(list, "Files")).toHaveFocus();
-        fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-        expect(listRow(list, "Changes")).toHaveFocus();
-        fireEvent.keyDown(document.activeElement!, { key: "End" });
-        expect(listRow(list, "README.md")).toHaveFocus();
-
-        fireEvent.click(listRow(list, "Changes"));
-        expect(onSelect).toHaveBeenCalledWith("changes");
-      } finally {
-        restore();
-      }
-    });
-
     it("starts keyboard navigation from the active tab when it is not first", async () => {
-      const restore = stubLayout({
-        header: 600,
-        tabs: 2500,
-        scroller: 400,
-        actions: 50,
-      });
+      const restore = stubLayout({ header: 600, tabs: 2500, scroller: 400 });
       try {
         const user = userEvent.setup();
         const { onSelect } = renderStrip({
-          actions,
           tabs: [...EXTRA_TABS, ...TABS],
           activeTab: "doc:/p/README.md",
         });
-        screen.getByLabelText("All tabs").focus();
+        screen.getByLabelText("Open tabs").focus();
         await user.keyboard("{Enter}");
         const popover = await screen.findByTestId(
           "right-panel-tabs-overflow-popover",
@@ -924,24 +378,13 @@ describe("PaneTabStrip — overflow", () => {
         expect(listRow(list, "README.md")).toHaveFocus();
         await user.keyboard("{ArrowUp}");
         expect(listRow(list, "Changes")).toHaveFocus();
-        await user.keyboard("{Enter}");
+        await user.keyboard("{Home}");
+        expect(listRow(list, "extra-0.md")).toHaveFocus();
+        await user.keyboard("{End}");
+        expect(listRow(list, "README.md")).toHaveFocus();
+        await user.keyboard("{ArrowUp}{Enter}");
         expect(onSelect).toHaveBeenCalledWith("changes");
         expect(screen.queryByTestId("right-panel-tabs-overflow-popover")).toBeNull();
-      } finally {
-        restore();
-      }
-    });
-
-    it("shows no All tabs button while the tabs fit", () => {
-      const restore = stubLayout({
-        header: 2000,
-        tabs: 300,
-        scroller: 300,
-        actions: 50,
-      });
-      try {
-        renderStrip({ actions });
-        expect(screen.queryByLabelText("All tabs")).toBeNull();
       } finally {
         restore();
       }
@@ -959,7 +402,7 @@ describe("PaneTabStrip — overflow", () => {
       try {
         const { chip } = renderStrip({ tabs: [...EXTRA_TABS, ...TABS] });
         scrollIntoView.mockClear();
-        fireEvent.click(screen.getByLabelText("All tabs"));
+        fireEvent.click(screen.getByLabelText("Open tabs"));
         const popover = await screen.findByTestId(
           "right-panel-tabs-overflow-popover",
         );
@@ -976,22 +419,11 @@ describe("PaneTabStrip — overflow", () => {
     });
   });
 
-  it("names the band as the container narrow pane actions query", () => {
-    renderStrip();
-    expect(screen.getByTestId("right-panel-tabs-header")).toHaveClass(
-      "@container/pane-band",
-    );
-  });
-
-  it("keeps every tab full-size and fades the clipped edge on overflow", () => {
+  it("fades the clipped edge on overflow", () => {
     const restore = stubLayout({ header: 2000, tabs: 800, scroller: 400 });
     try {
       renderStrip();
       const scroller = screen.getByTestId("right-panel-tabs-scroll");
-      // Inactive tabs keep their labels and close affordances.
-      expect(screen.getByText("Changes")).toBeInTheDocument();
-      expect(screen.getByLabelText("Close Changes")).toBeInTheDocument();
-      expect(screen.getByText("4")).toBeInTheDocument();
       // Content is clipped on the right, so that edge fades.
       expect(scroller.style.maskImage).toMatch(/transparent\)$/);
       expect(scroller.style.maskImage).toMatch(
@@ -1002,40 +434,40 @@ describe("PaneTabStrip — overflow", () => {
     }
   });
 
-  // The row used to drop its tabs into a second row whenever they didn't all
-  // fit beside the titlebar cluster, so the header jumped mid-drag. Narrow
-  // or not, it stays one row and the tabs scroll; a narrow row folds the
-  // pane actions and the `+` behind "…" in that same row.
+  // The row never wraps into a second row, narrow or not: the tabs scroll
+  // and the "+" stays in the same row beside them.
   it.each([
-    ["narrow", true, 360, true],
-    ["wide", true, 900, false],
-    ["legacy chrome", false, 200, true],
-  ])("keeps one row in a %s panel", (_name, inTitlebar, header, folded) => {
+    ["narrow", true, 360],
+    ["wide", true, 900],
+    ["legacy chrome", false, 200],
+  ])("keeps one row in a %s panel", (_name, inTitlebar, header) => {
     const restore = stubLayout({ header, tabs: 300, scroller: 100 });
     try {
-      renderStrip({ inTitlebar, actions: <button type="button">act</button> });
+      renderStrip({ inTitlebar });
       const row = screen.getByTestId("right-panel-tabs-header");
       expect(row).not.toHaveAttribute("data-stacked");
-      const shared = folded
-        ? [screen.getByLabelText("Pane actions")]
-        : [screen.getByText("act"), screen.getByTestId("right-panel-add-pane")];
       for (const node of [
         screen.getByTestId("right-panel-tabs-scroll"),
-        ...shared,
+        screen.getByTestId("right-panel-add-pane"),
       ]) {
         expect(row).toContainElement(node);
       }
+      // Legacy chrome keeps the panel's own controls in the row.
+      expect(screen.queryByLabelText("Close panel") != null).toBe(!inTitlebar);
     } finally {
       restore();
     }
   });
 
-  it("puts the close affordance at the start of the tab, before the label", () => {
+  // The close button sits over the tab's trailing edge, so it never pushes
+  // the label or the neighbours when it appears.
+  it("puts the close affordance after the label, over the tab's trailing edge", () => {
     renderStrip();
     const close = screen.getByLabelText("Close Changes");
     const label = screen.getByText("Changes");
     expect(
-      close.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING,
+      label.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(close).toHaveClass("absolute");
   });
 });

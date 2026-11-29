@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Circle, Copy, CornerDownLeft, PanelRight, Square, Workflow as WorkflowIcon, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { StatusIndicator } from "@/components/ui/status-indicator";
 import { ChatMarkdown } from "@/components/chat/ChatMarkdown";
 import { TickingText } from "@/components/chat/TickingText";
 import { modelLabel } from "@/lib/agent-chat/capability-defaults";
@@ -66,21 +67,22 @@ function headline(run: WorkflowRunSnapshot): string {
 
 function StatusPill({ run }: { run: WorkflowRunSnapshot }) {
   const active = ACTIVE.has(run.status);
-  const tone = run.status === "completed" ? "border-status-open/35 bg-status-open/8 text-status-open"
-    : run.status === "failed" || run.status === "unknown" ? "border-status-attention/35 bg-status-attention/8 text-status-attention"
-      : run.status === "cancelled" ? "border-hairline-strong text-muted-foreground"
-        : "border-status-working/35 bg-status-working/8 text-status-working";
+  const kind = run.status === "completed" ? "done"
+    : run.status === "failed" ? "failed"
+      : run.status === "unknown" ? "needs-you"
+        : run.status === "cancelled" || run.status === "paused" ? "idle"
+          : "working";
   const label = { running: "Running", paused: "Paused", stopping: "Stopping", unknown: "Needs you", completed: "Done", failed: "Failed", cancelled: "Stopped" }[run.status];
-  return <span data-testid="chat-workflow-status" data-status={run.status} className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-label", tone)}>
-    {run.status === "running" || run.status === "stopping" ? <Spinner className="size-3" aria-hidden /> : run.status === "completed" ? <Check className="size-3" aria-hidden /> : null}
-    {label}<TickingText active={active} className="font-mono text-caption opacity-80" compute={(now) => formatElapsed((active ? now : run.updated_at_ms) - run.created_at_ms)} />
+  return <span data-testid="chat-workflow-status" data-status={run.status} className="inline-flex shrink-0 items-center gap-2 text-label">
+    <StatusIndicator status={kind} showLabel label={label} size="sm" />
+    <TickingText active={active} className="font-mono text-caption tabular-nums text-subtle-foreground" compute={(now) => formatElapsed((active ? now : run.updated_at_ms) - run.created_at_ms)} />
   </span>;
 }
 
 function TaskIcon({ task }: { task: WorkflowTaskSnapshot }) {
-  if (task.status === "succeeded") return <Check className="size-3.5 text-status-open" aria-label="Done" />;
-  if (LIVE_TASK.has(task.status)) return <Spinner className="size-3.5 text-status-working" label="Running" />;
-  if (task.status === "failed" || task.status === "unknown") return <X className="size-3.5 text-status-attention" aria-label="Failed" />;
+  if (task.status === "succeeded") return <Check className="size-3.5 text-ok" aria-label="Done" />;
+  if (LIVE_TASK.has(task.status)) return <Spinner className="size-3.5 text-foreground" label="Running" />;
+  if (task.status === "failed" || task.status === "unknown") return <X className="size-3.5 text-bad" aria-label="Failed" />;
   if (task.status === "cancelled" || task.status === "blocked") return <X className="size-3.5 text-muted-foreground" aria-label="Stopped" />;
   return <Circle className="size-2.5 text-subtle-foreground" aria-label="Queued" />;
 }
@@ -125,7 +127,7 @@ export function ChatWorkflowCard({ runId, workspaceId, threadId }: { runId: stri
   };
 
   if (!run) {
-    return <div data-testid="chat-workflow-card" className="flex items-center gap-2.5 rounded-lg border border-hairline-strong bg-surface-1 px-3.5 py-3 text-body-sm text-muted-foreground">
+    return <div data-testid="chat-workflow-card" className="flex items-center gap-2.5 rounded-lg border border-hairline-strong bg-popover px-3.5 py-3 text-body-sm text-muted-foreground">
       <WorkflowIcon className="size-4 shrink-0" aria-hidden />
       {query.isLoading ? <span className="flex items-center gap-2"><Spinner className="size-3.5" />Loading workflow…</span> : "This workflow is no longer available on this device."}
     </div>;
@@ -146,9 +148,9 @@ export function ChatWorkflowCard({ runId, workspaceId, threadId }: { runId: stri
     void navigator.clipboard.writeText(report).then(() => toast.success("Report copied"), (err: unknown) => toast.failure("Couldn't copy the report", err));
   };
 
-  return <section data-testid="chat-workflow-card" aria-label={`Workflow: ${run.spec.title}`} className="overflow-hidden rounded-lg border border-hairline-strong bg-surface-1">
-    <header className="flex items-center gap-2.5 border-b border-hairline px-3.5 py-3">
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-accent-ember/15 text-accent-ember"><WorkflowIcon className="size-3.5" aria-hidden /></span>
+  return <section data-testid="chat-workflow-card" aria-label={`Workflow: ${run.spec.title}`} className="overflow-hidden rounded-lg bg-popover shadow-[inset_0_0_0_1px_var(--color-line-strong)]">
+    <header className="flex items-center gap-2.5 px-3.5 py-3">
+      <WorkflowIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1">
         <h3 className="truncate text-body font-semibold text-foreground" title={run.spec.goal}>{run.spec.title}</h3>
         <p className="truncate text-label text-muted-foreground">Workflow · {headline(run)}</p>
@@ -173,13 +175,13 @@ export function ChatWorkflowCard({ runId, workspaceId, threadId }: { runId: stri
           {key !== "work" && tasks[0] && (done || !["queued"].includes(tasks[0].status)) && <span className="ml-auto flex"><TaskIcon task={tasks[0]} /></span>}
         </div>
         {key === "work" && tasks.length > 0 && <ul className="mt-1.5 space-y-0.5">
-          {tasks.map((task) => <li key={task.spec.id} className={cn("grid grid-cols-[16px_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-md py-1 pl-6 pr-1 text-body-sm", LIVE_TASK.has(task.status) && "bg-surface-2")}>
+          {tasks.map((task) => <li key={task.spec.id} className={cn("grid grid-cols-[16px_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-md py-1 pl-6 pr-1 text-body-sm", LIVE_TASK.has(task.status) && "bg-sel")}>
             <span className="flex justify-center"><TaskIcon task={task} /></span>
-            <span className="truncate text-foreground/90" title={task.error ?? task.spec.title}>{task.spec.title}</span>
+            <span className="truncate text-foreground" title={task.error ?? task.spec.title}>{task.spec.title}</span>
             <span className="truncate text-label text-muted-foreground">{routeName(run, task)}</span>
             <TickingText
               active={active && task.status !== "failed"}
-              className={cn("min-w-14 text-right font-mono text-caption", task.status === "succeeded" ? "text-status-open" : LIVE_TASK.has(task.status) ? "text-status-working" : "text-muted-foreground")}
+              className={cn("min-w-14 text-right font-mono text-caption", task.status === "succeeded" ? "text-ok" : LIVE_TASK.has(task.status) ? "text-foreground" : "text-muted-foreground")}
               compute={(now) => task.status === "failed" ? "failed" : taskDuration(task, now) ?? "queued"}
             />
           </li>)}
@@ -197,9 +199,9 @@ export function ChatWorkflowCard({ runId, workspaceId, threadId }: { runId: stri
       </Button>
     </div>}
 
-    {error && run.status !== "completed" && <p role="alert" className="border-b border-hairline px-3.5 py-2.5 text-body-sm break-words text-status-attention">{workflowError(error)}</p>}
+    {error && run.status !== "completed" && <p role="alert" className="border-b border-hairline px-3.5 py-2.5 text-body-sm break-words text-bad">{workflowError(error)}</p>}
 
-    <footer className="flex flex-wrap items-center gap-2 bg-surface-1 px-3.5 py-2.5">
+    <footer className="flex flex-wrap items-center gap-2 bg-popover px-3.5 py-2.5">
       {report && <Button size="sm" onClick={continueInChat} title="Put the report in the message box so this chat's agent can act on it"><CornerDownLeft />Continue in chat</Button>}
       <Button size="sm" variant="outline" onClick={openDetails}><PanelRight />{changedFiles > 0 ? `Review ${changedFiles} file ${changedFiles === 1 ? "change" : "changes"}` : "Details"}</Button>
       {report && <Button size="sm" variant="ghost" onClick={copyReport}><Copy />Copy</Button>}

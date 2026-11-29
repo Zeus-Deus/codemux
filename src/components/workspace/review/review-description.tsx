@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Eyebrow } from "@/components/ui/eyebrow";
 import { toast } from "@/lib/toast";
 import { MarkdownRendered } from "@/components/editor/MarkdownRendered";
 import { updatePullRequest } from "@/tauri/commands";
@@ -9,7 +10,6 @@ import {
   btnCardXs,
   btnEmberSolid,
   tzBody,
-  tzEyebrow,
   tzMeta,
 } from "./review-ui";
 import {
@@ -125,16 +125,9 @@ export function ReviewDescription({
   };
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="review-description">
-      <div className="flex items-center gap-1.5">
-        <span
-          className={cn(
-            "font-medium text-muted-foreground",
-            tzEyebrow,
-          )}
-        >
-          Description
-        </span>
+    <div className="flex flex-col gap-2" data-testid="review-description">
+      <div className="flex min-h-6 items-center gap-1.5">
+        <Eyebrow>Description</Eyebrow>
         {foldable && !editing && (
           <button
             type="button"
@@ -148,18 +141,18 @@ export function ReviewDescription({
             />
           </button>
         )}
-        <span className="h-px flex-1 bg-border/40" />
+        <span className="flex-1" />
         {canEdit && !readOnly && !editing && (
           <button
             type="button"
             onClick={startEdit}
             className={cn(
-              "text-muted-foreground transition-colors duration-150 hover:text-foreground",
+              "-mr-2 rounded-sm px-2 py-0.5 font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
               tzMeta,
             )}
             data-testid="edit-description"
           >
-            edit
+            Edit
           </button>
         )}
       </div>
@@ -173,7 +166,7 @@ export function ReviewDescription({
             onChange={(e) => onChange(e.target.value)}
             rows={10}
             className={cn(
-              "w-full resize-y rounded-md border-0 bg-muted/40 px-2 py-2 font-mono leading-relaxed text-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+              "w-full resize-y rounded-md border border-line-strong bg-popover px-2.5 py-2 font-mono leading-relaxed text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
               tzBody,
             )}
             data-testid="description-editor"
@@ -224,7 +217,7 @@ export function ReviewDescription({
           )}
         </div>
       ) : (
-        <p className={cn("text-muted-foreground", tzBody)}>No description.</p>
+        <p className={cn("text-subtle-foreground", tzBody)}>No description.</p>
       )}
     </div>
   );

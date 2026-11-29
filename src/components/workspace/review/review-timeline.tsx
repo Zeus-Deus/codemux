@@ -56,10 +56,10 @@ function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
       data-tone={tone}
       className={cn(
         "size-[10px] flex-none rounded-full",
-        tone === "neutral" && "border-[1.5px] border-border bg-card",
-        tone === "warn" && "bg-status-working",
-        tone === "green" && "bg-status-open",
-        tone === "ember" && "bg-accent-ember",
+        tone === "neutral" && "border-[1.5px] border-line-strong bg-background",
+        tone === "warn" && "bg-needs-you",
+        tone === "green" && "bg-ok",
+        tone === "ember" && "bg-foreground",
         tone === "violet" && "bg-accent-violet",
       )}
     />
@@ -99,7 +99,7 @@ function Row({
             data-rail-tone={emberRail ? "ember" : "neutral"}
             className={cn(
               "mt-1 w-[1.5px] flex-1 rounded-full",
-              emberRail ? "bg-accent-ember/60" : "bg-border",
+              emberRail ? "bg-muted-foreground" : "bg-line",
             )}
           />
         )}
@@ -116,7 +116,7 @@ const Actor = ({ name }: { name: string | null }) => (
 );
 
 const Line = ({ children }: { children: React.ReactNode }) => (
-  <span className={cn("text-foreground/80", tzBodyLg)}>{children}</span>
+  <span className={cn("text-muted-foreground", tzBodyLg)}>{children}</span>
 );
 
 const Meta = ({ children }: { children: React.ReactNode }) => (
@@ -129,12 +129,12 @@ function QuotedCard({ anchor, body }: { anchor?: string | null; body: string }) 
   return (
     // Capped: on the full-width page a quote stretched to 1,400px, and
     // a line of prose that long stops being readable as a quote.
-    <div className="flex max-w-[760px] flex-col gap-1 rounded-md bg-muted/40 px-3 py-2">
+    <div className="flex max-w-[760px] flex-col gap-1 rounded-md bg-popover px-3 py-2">
       {anchor && (
         <span className={cn("font-mono text-muted-foreground", tzEyebrow)}>{anchor}</span>
       )}
       {body && (
-        <span className={cn("whitespace-pre-wrap leading-relaxed text-foreground/80", tzBody)}>
+        <span className={cn("whitespace-pre-wrap leading-relaxed text-muted-foreground", tzBody)}>
           {body}
         </span>
       )}
@@ -329,11 +329,11 @@ function AgentEntry({
   return (
     <Row tone="ember" emberRail last={last} testId="timeline-entry-agent">
       <Line>
-        <span className="font-semibold text-accent-ember">Agent run</span> ·{" "}
+        <span className="font-semibold text-foreground">Agent run</span> ·{" "}
         {runVerb(run.kind)}
       </Line>
-      <div className="flex max-w-[760px] flex-col gap-1.5 rounded-md bg-accent-ember/[0.07] px-3 py-2">
-        <span className={cn("leading-relaxed text-foreground/80", tzBody)}>
+      <div className="flex max-w-[760px] flex-col gap-1.5 rounded-md bg-popover px-3 py-2">
+        <span className={cn("leading-relaxed text-muted-foreground", tzBody)}>
           {run.summary}
         </span>
         <div className="flex items-center gap-1.5">
@@ -347,7 +347,7 @@ function AgentEntry({
             data-testid="timeline-open-thread"
             onClick={() => onOpenThread(run)}
             className={cn(
-              "rounded-sm border-0 bg-card px-2 py-1 text-foreground/90 outline-none transition-colors duration-150 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-focus-ring",
+              "rounded-sm border-0 bg-transparent px-2 py-1 text-foreground outline-none transition-colors duration-150 hover:bg-sel focus-visible:ring-2 focus-visible:ring-ring/60",
               tzMeta,
             )}
           >
@@ -399,7 +399,7 @@ export function TimelineFilterPicker({
           type="button"
           data-testid="timeline-filter"
           className={cn(
-            "border-0 bg-transparent py-2 text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring",
+            "border-0 bg-transparent py-2 text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
             tzMetaNum,
           )}
         >

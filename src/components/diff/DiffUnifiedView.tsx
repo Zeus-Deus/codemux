@@ -52,7 +52,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
 
     // Review's taller row and slightly larger gutter, or the Changes
     // pane's original density.
-    const rowHeight = flow ? "min-h-[22px]" : "min-h-[18px]";
+    const rowHeight = flow ? "min-h-[22px]" : "min-h-5";
     const gutterSize = flow ? "text-body-sm" : "text-label";
 
     return (
@@ -63,8 +63,8 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
         // measured from the app shell above the toolbar.
         className={
           flow
-            ? "code-surface select-text bg-card"
-            : "code-surface select-text relative flex-1 overflow-auto bg-card"
+            ? "code-surface select-text"
+            : "code-surface select-text relative flex-1 overflow-auto"
         }
       >
         {/* Review reads a diff the way you read prose — top to bottom,
@@ -79,7 +79,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                   key={i}
                   data-diff-hunk
                   className={cn(
-                    "flex bg-muted/30 mt-1 first:mt-0",
+                    "flex mt-1 first:mt-0",
                     // Wrapped like the code rows, so the function context
                     // after the range stays readable in a narrow pane.
                     wrap ? "whitespace-pre-wrap" : "whitespace-pre",
@@ -131,7 +131,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                     data-diff-line={selectable ? `${side}:${lineNo}` : undefined}
                     className={cn(
                       "flex w-[72px] shrink-0 select-none",
-                      selectable && "cursor-pointer hover:bg-accent-ember/10",
+                      selectable && "cursor-pointer hover:bg-sel",
                     )}
                     onMouseDown={
                       selectable
@@ -158,10 +158,10 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                   </span>
                   <span className={cn("flex-1 min-w-0 pr-4", wrap && "break-words")}>
                     {style.isOursMarker && (
-                      <span className="text-micro font-bold text-primary mr-2">OURS</span>
+                      <span className="text-micro font-semibold text-needs-you mr-2">OURS</span>
                     )}
                     {style.isTheirsMarker && (
-                      <span className="text-micro font-bold text-accent-violet mr-2">
+                      <span className="text-micro font-semibold text-accent-violet mr-2">
                         THEIRS
                       </span>
                     )}

@@ -89,7 +89,7 @@ function SideChatModelRow({ chat }: { chat: SideChatState }) {
     >
       <ProviderLogo provider={chat.provider} className="size-3.5" />
       <span className="sr-only">Answered by </span>
-      <span className="truncate font-medium text-foreground/85">{modelName}</span>
+      <span className="truncate font-medium text-foreground">{modelName}</span>
       {effortName && (
         <>
           <span aria-hidden>·</span>
@@ -166,7 +166,7 @@ export function SideChatPane({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-3 pb-3.5 pt-3"
+        className="min-h-0 flex-1 overflow-y-auto px-4.5 pb-4 pt-2"
       >
         <div className="flex flex-col gap-4">
           {chat.turns.map((turn, index) => (
@@ -202,7 +202,7 @@ export function SideChatPane({
                 </div>
               ) : null}
               {turn.status === "error" && (
-                <p role="alert" className="flex items-start gap-1.5 text-label text-danger">
+                <p role="alert" className="flex items-start gap-1.5 text-label text-bad">
                   <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
                   <span>{turn.error ?? "The side chat failed."}</span>
                 </p>
@@ -211,23 +211,21 @@ export function SideChatPane({
           ))}
         </div>
       </div>
-      <div className="shrink-0 px-3 pt-2">
+      <div className="shrink-0 px-2.5 pt-2 pb-1">
         {/* The main composer's own surface and 34px send circle, so the two
             boxes read as one control family side by side. */}
         <InputGroup
           className={cn(
             // The primitive's field chrome gives way to the composer card;
             // its focus ring too, since the card shows focus by surface.
-            "h-auto min-h-11 items-end border-border/80",
-            // Its dark-mode field tint outranks the card's surface; restate it.
-            "dark:bg-[color-mix(in_oklab,var(--muted)_40%,var(--background))] dark:focus-within:bg-[color-mix(in_oklab,var(--muted)_60%,var(--background))]",
+            "h-auto min-h-11 items-end border-line-strong",
             // The primitive dims the whole group when ANY child is disabled,
             // which includes the send button on an empty reply. Dim only
             // when the box itself is closed (the side chat has ended).
-            "has-disabled:bg-[color-mix(in_oklab,var(--muted)_40%,var(--background))] has-disabled:opacity-100",
-            "dark:has-disabled:bg-[color-mix(in_oklab,var(--muted)_40%,var(--background))] has-[textarea:disabled]:opacity-60",
-            "has-[[data-slot=input-group-control]:focus-visible]:border-border/80 has-[[data-slot=input-group-control]:focus-visible]:ring-0",
+            "has-disabled:opacity-100",
+            "has-[[data-slot=input-group-control]:focus-visible]:border-line-strong has-[[data-slot=input-group-control]:focus-visible]:ring-0",
             COMPOSER_CARD,
+            "bg-popover dark:bg-popover",
           )}
         >
           <InputGroupTextarea

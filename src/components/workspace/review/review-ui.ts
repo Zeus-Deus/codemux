@@ -1,11 +1,10 @@
 /**
  * Shared surface vocabulary for the review surfaces.
  *
- * Buttons here are borderless tinted fills only. A 1px outline reads as
- * a second border against the panel's own dividers at this density, and
- * the design canvas drops them everywhere — so the variants below are
- * the whole set, and `@/components/ui/button`'s `outline` variant is
- * deliberately not used on this surface.
+ * One primary per surface is ink-filled; a secondary that must still read
+ * as a button carries a 1px inset ring; everything else is quiet text with
+ * a soft fill on hover. No tinted fills: the one hot colour means "needs
+ * you", and green and red stay on words and symbols.
  */
 
 /**
@@ -36,7 +35,7 @@ export const tzRowTitle = "text-body";
 /** Section and panel headers. */
 export const tzPanelHeader = "text-body-lg";
 /** The PR title in a panel. */
-export const tzPanelTitle = "text-[1rem]";
+export const tzPanelTitle = "text-lead";
 /** The PR title on the full-screen page, where there is room for it. */
 export const tzPageTitle = "text-[1.0625rem]";
 /** Check-log excerpts — mono, quieter than the diff it explains. */
@@ -63,53 +62,40 @@ export const underRowInset = "ml-3 mr-3 @md:ml-[72px]";
  */
 
 const BASE =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border-0 " +
-  "px-3.5 text-body font-medium transition-colors duration-150 outline-none " +
-  "focus-visible:ring-2 focus-visible:ring-focus-ring";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-control border-0 " +
+  "px-3 text-body-sm font-medium transition-colors duration-100 outline-none " +
+  "focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none";
 
-/** Neutral secondary — sits on the bar's card background. */
-export const btnCard = `${BASE} bg-card text-foreground/90 hover:bg-accent/50`;
+const RING = "shadow-[inset_0_0_0_1px_var(--color-line-strong)]";
+const INK = "bg-foreground font-semibold text-background hover:bg-foreground/90";
+
+/** Neutral secondary that still reads as a button: a 1px inset ring. */
+export const btnCard = `${BASE} ${RING} bg-transparent text-foreground hover:bg-sel`;
 
 /** Emphasized neutral (e.g. "Ready for review"). */
-export const btnCardStrong = `${BASE} bg-card font-semibold text-foreground hover:bg-accent/50`;
+export const btnCardStrong = `${BASE} ${RING} bg-transparent font-semibold text-foreground hover:bg-sel`;
 
-/** Ember tint — agent handoffs and secondary primaries. */
-export const btnEmber = `${BASE} bg-accent-ember/15 font-semibold text-accent-ember hover:bg-accent-ember/25`;
+/** Agent handoffs ("Fix with agent") — the surface's primary. */
+export const btnEmber = `${BASE} ${INK}`;
 
-/**
- * Ember solid — the one primary on a create/retry surface.
- *
- * `--accent-ember` is the *theme's* brand accent, so the ink on it cannot be
- * a literal: a light palette picks a darker ember (Graphite Light lands on
- * `oklch(0.58 …)`, where a near-black label only reaches 4:1). Every theme
- * already ships the ink that belongs on that accent — `sidebarPrimary` is the
- * brand accent and `sidebarPrimaryForeground` is `readableOn()` of it — so
- * that pair is the token-relative version of what the literal was hand-picked
- * to be.
- */
-export const btnEmberSolid = `${BASE} bg-accent-ember font-semibold text-sidebar-primary-foreground hover:bg-accent-ember/90`;
+/** The one primary on a create/retry surface. */
+export const btnEmberSolid = `${BASE} ${INK}`;
 
-/** Green tint — Approve. A verdict, not a merge. */
-export const btnGreenTint = `${BASE} bg-status-open/15 font-semibold text-status-open hover:bg-status-open/25`;
+/** Approve. A verdict, not a merge: ringed, with the done ink. */
+export const btnGreenTint = `${BASE} ${RING} bg-transparent font-semibold text-ok hover:bg-ok-soft`;
 
-/**
- * Green solid — Merge, and only Merge.
- *
- * `--status-open` is fixed across palettes but differs by scheme (a deeper
- * green on light), so its ink is the paired `--status-open-foreground` token
- * rather than a literal.
- */
-export const btnGreenSolid = `${BASE} bg-status-open font-semibold text-status-open-foreground hover:bg-status-open/90`;
+/** Merge, and only Merge — the action bar's primary. */
+export const btnGreenSolid = `${BASE} ${INK}`;
 
 /**
  * Merge while blocked. Same box as {@link btnGreenSolid} — same height,
  * same padding, same slot — because the reason it can't run lives in
- * words beside it, not in the button's geometry (binding rule 1).
+ * words beside it, not in the button's geometry.
  */
-export const btnGreenMuted = `${BASE} bg-card text-muted-foreground`;
+export const btnGreenMuted = `${BASE} ${RING} bg-transparent text-foreground hover:bg-sel`;
 
 /** Bare text action (the strategy dropdown trigger). */
-export const btnQuiet = `${BASE} bg-transparent text-muted-foreground hover:text-foreground`;
+export const btnQuiet = `${BASE} bg-transparent text-muted-foreground hover:bg-sel hover:text-foreground`;
 
 /**
  * The in-slot progress ring for a button whose request is in flight.
@@ -120,30 +106,19 @@ export const spinnerRing =
   "size-2.5 shrink-0 rounded-full border-[1.6px] border-current border-r-transparent motion-safe:animate-spin";
 
 /**
- * Comment-sized ember tint, for actions that sit inside a quoted thread.
- *
- * A second, smaller geometry rather than a shrunk {@link btnEmber}: on a
- * quote that is already indented, the full-size button outweighs the
- * comment it belongs to. Same tint, same borderlessness, same rule that
- * its box never changes between states.
+ * The small geometry, for actions inside a quoted thread, where a
+ * full-size button would outweigh the comment it belongs to.
  */
 const BASE_XS =
   "inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-sm border-0 " +
-  "px-2 text-body-sm font-medium transition-colors duration-150 outline-none " +
-  "focus-visible:ring-2 focus-visible:ring-focus-ring";
+  "px-2 text-body-sm font-medium transition-colors duration-100 outline-none " +
+  "focus-visible:ring-2 focus-visible:ring-ring/60";
 
-export const btnEmberXs = `${BASE_XS} bg-accent-ember/15 font-semibold text-accent-ember hover:bg-accent-ember/25`;
+/** "Send to agent": the thread's strongest action, in full ink. */
+export const btnEmberXs = `${BASE_XS} bg-transparent font-semibold text-foreground hover:bg-sel`;
 
-/**
- * Neutral at the same small geometry — the reply's own send button.
- *
- * Ember on this surface means "an agent will do something". A thread
- * that offered `Send to agent` and `Reply` in the same tint would say
- * they were the same kind of act, and there would be two ember chips per
- * thread in a list of threads. Replying is ordinary work, so it looks
- * ordinary.
- */
-export const btnCardXs = `${BASE_XS} bg-card font-medium text-foreground/90 hover:bg-accent/50`;
+/** Reply and the other ordinary thread actions: quiet text. */
+export const btnCardXs = `${BASE_XS} bg-transparent text-muted-foreground hover:bg-sel hover:text-foreground`;
 
 /** Relative age in the panel's voice: "38m ago", "3d ago", "just now". */
 export function relativeAge(iso: string | null | undefined): string | null {

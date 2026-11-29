@@ -66,19 +66,19 @@ function ChecksIndicator({ status }: { status: string | null }) {
   if (!status) return null;
   switch (status) {
     case "success":
-      return <Check className="size-3 text-success" />;
+      return <Check className="size-3 text-ok" />;
     case "failure":
-      return <X className="size-3 text-danger" />;
+      return <X className="size-3 text-bad" />;
     case "pending":
-      return <Circle className="size-3 fill-warning text-warning" />;
+      return <Circle className="size-3 fill-needs-you text-needs-you" />;
     default:
       return null;
   }
 }
 
 const REVIEW_LABELS: Record<string, { label: string; cls: string }> = {
-  APPROVED: { label: "Approved", cls: "text-success" },
-  CHANGES_REQUESTED: { label: "Changes", cls: "text-warning" },
+  APPROVED: { label: "Approved", cls: "text-ok" },
+  CHANGES_REQUESTED: { label: "Changes", cls: "text-bad" },
 };
 
 interface RowProps {
@@ -139,7 +139,7 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
 
   return (
     <div
-      className="group px-2.5 py-2 hover:bg-muted/40 rounded-sm transition-colors duration-150 cursor-default min-w-0"
+      className="group px-2.5 py-2 hover:bg-sel rounded-sm transition-colors duration-150 cursor-default min-w-0"
       onClick={openOnPage}
     >
       <div className="flex items-center gap-1.5 min-w-0 h-[22px]">
@@ -195,10 +195,10 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
         >
           <span className="flex items-center gap-1.5 tabular-nums group-hover:invisible">
             {pr.additions != null && pr.additions > 0 && (
-              <span className={cn("font-mono text-success", tzMeta)}>+{pr.additions}</span>
+              <span className={cn("font-mono text-ok", tzMeta)}>+{pr.additions}</span>
             )}
             {pr.deletions != null && pr.deletions > 0 && (
-              <span className={cn("font-mono text-danger", tzMeta)}>
+              <span className={cn("font-mono text-bad", tzMeta)}>
                 &minus;{pr.deletions}
               </span>
             )}
@@ -326,7 +326,7 @@ export function IncomingPrsView({
   return (
     <div className="flex flex-col">
       <PanelHeader className="gap-0 pl-2.5 pr-1">
-        <span className={cn("font-medium text-muted-foreground tracking-wide truncate", tzBody)}>
+        <span className={cn("font-medium text-muted-foreground truncate", tzBody)}>
           {provider.nounTitleCase}s
         </span>
         {!loading && prs.length > 0 && (
@@ -340,7 +340,7 @@ export function IncomingPrsView({
         {error && (
           <div
             className={cn(
-              "mx-1.5 mb-2 flex items-start gap-1.5 rounded-sm bg-danger/10 px-2.5 py-2 text-danger",
+              "mx-1.5 mb-2 flex items-start gap-1.5 rounded-sm bg-bad-soft px-2.5 py-2 text-bad",
               tzBody,
             )}
           >

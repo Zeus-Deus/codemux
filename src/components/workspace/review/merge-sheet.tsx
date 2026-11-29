@@ -85,12 +85,12 @@ export function MergeSheet({
       }}
     >
       <DialogContent showCloseButton={false} className="gap-0 p-0 sm:max-w-md">
-        <div className="flex items-center gap-2 border-b border-border/40 px-3.5 pb-2.5 pt-3">
+        <div className="flex items-center gap-2 border-b border-line px-3.5 pb-2.5 pt-3">
           <DialogTitle className={cn("flex-1 font-semibold", tzPanelHeader)}>
             Merge #{prNumber}
           </DialogTitle>
           <div
-            className="flex gap-px rounded-lg bg-muted/60 p-0.5"
+            className="flex gap-0.5"
             role="radiogroup"
             aria-label="Merge strategy"
           >
@@ -106,7 +106,7 @@ export function MergeSheet({
                   "rounded-md px-2.5 py-1.5 transition-colors duration-150",
                   tzMetaNum,
                   method === strategy.id
-                    ? "bg-card font-semibold text-foreground"
+                    ? "bg-sel font-semibold text-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -121,11 +121,11 @@ export function MergeSheet({
             role="status"
             data-testid="merge-blocked-reason"
             className={cn(
-              "flex items-center gap-2 border-b border-border/40 bg-status-working/10 px-3.5 py-2.5 leading-snug text-foreground/85",
+              "flex items-center gap-2 mx-3.5 mt-1 rounded-md bg-needs-you-soft px-3 py-2.5 leading-snug text-foreground",
               tzBody,
             )}
           >
-            <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-working" />
+            <span aria-hidden className="size-2 shrink-0 rounded-full bg-needs-you" />
             {blockedReason} — the host may refuse this merge.
           </p>
         )}
@@ -145,7 +145,7 @@ export function MergeSheet({
               onChange={(e) => setTitle(e.target.value)}
               data-testid="merge-commit-title"
               className={cn(
-                "h-[34px] rounded-md border-0 bg-muted/50 px-2.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                "h-[34px] rounded-md border border-line-strong bg-popover px-2.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                 tzBodyLg,
               )}
             />
@@ -166,7 +166,7 @@ export function MergeSheet({
               rows={4}
               data-testid="merge-commit-body"
               className={cn(
-                "resize-y rounded-md border-0 bg-muted/50 px-2.5 py-2 leading-relaxed text-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+                "resize-y rounded-md border border-line-strong bg-popover px-2.5 py-2 leading-relaxed text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                 tzBody,
               )}
             />
@@ -184,13 +184,13 @@ export function MergeSheet({
               className={cn(
                 "flex size-3.5 shrink-0 items-center justify-center rounded-sm",
                 deleteBranch
-                  ? "bg-status-open/20 text-status-open ring-1 ring-status-open"
+                  ? "bg-ok-soft text-ok"
                   : "bg-muted ring-1 ring-border",
               )}
             >
               {deleteBranch && <Check className="size-3" />}
             </span>
-            <span className={cn("flex-1 text-foreground/80", tzBodyLg)}>
+            <span className={cn("flex-1 text-muted-foreground", tzBodyLg)}>
               Delete <span className={cn("font-mono", tzBody)}>{headBranch ?? "the branch"}</span>{" "}
               after merging
             </span>
@@ -207,7 +207,7 @@ export function MergeSheet({
             role="alert"
             data-testid="merge-error"
             className={cn(
-              "flex items-start gap-2 border-t border-border/40 bg-destructive/10 px-3.5 py-2.5 leading-snug text-foreground/85 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150",
+              "flex items-start gap-2 border-t border-line bg-bad-soft px-3.5 py-2.5 leading-snug text-foreground motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150",
               tzBody,
             )}
           >
@@ -216,7 +216,7 @@ export function MergeSheet({
           </p>
         )}
 
-        <div className="flex items-center gap-1.5 border-t border-border/40 bg-muted/30 px-3 py-2.5">
+        <div className="flex items-center gap-2 px-3.5 pt-1 pb-3.5">
           <span className="flex-1" />
           <button type="button" className={btnCard} onClick={onCancel} disabled={merging}>
             Cancel

@@ -69,7 +69,7 @@ export function DocPane({
   }, [filePath, onRequestRawView, raw, revealNonce]);
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="relative flex h-full min-h-0">
       <div className="min-w-0 flex-1">
         <EditorPane
           tabId={tabId}
@@ -81,17 +81,17 @@ export function DocPane({
       {treeOpen && (
         <div
           data-testid="doc-pane-tree"
-          className="flex w-[196px] shrink-0 flex-col border-l border-border/60 bg-surface-1"
+          className="absolute top-0 right-2.5 z-20 flex h-[min(420px,75%)] w-[260px] max-w-[calc(100%-20px)] flex-col overflow-hidden rounded-lg bg-popover p-1.5 shadow-float"
         >
           <button
             type="button"
             onClick={onSearchFiles}
-            className="flex h-[31px] shrink-0 items-center gap-[7px] border-b border-border/60 px-2.5 text-body-sm text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground/80"
+            className="flex h-7.5 shrink-0 items-center gap-2 rounded-sm px-2 text-body-sm text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-muted-foreground"
           >
-            <Search className="size-3" aria-hidden />
+            <Search className="size-3.5" aria-hidden />
             Search files
           </button>
-          <div className="min-h-0 flex-1">
+          <div className="-mx-1.5 min-h-0 flex-1">
             <FileTreePanel
               workspace={workspace}
               onOpenFile={onOpenFile}

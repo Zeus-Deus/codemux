@@ -47,12 +47,12 @@ function SplitSideLine({
    *  placeholder included — or the two columns stop lining up. */
   flow?: boolean;
 }) {
-  const rowHeight = flow ? "min-h-[22px]" : "min-h-[18px]";
+  const rowHeight = flow ? "min-h-[22px]" : "min-h-5";
   const gutterSize = flow ? "text-body-sm" : "text-label";
 
   if (!line) {
     return (
-      <div className={cn("flex whitespace-pre bg-muted/5", rowHeight)}>
+      <div className={cn("flex whitespace-pre", rowHeight)}>
         <span className="w-10 shrink-0 select-none" />
         <span className="flex-1" />
       </div>
@@ -63,7 +63,7 @@ function SplitSideLine({
     return (
       <div
         data-diff-hunk
-        className={cn("flex bg-surface-1 whitespace-pre mt-1 first:mt-0", rowHeight)}
+        className={cn("flex whitespace-pre mt-1 first:mt-0", rowHeight)}
       >
         <span className="w-10 shrink-0 select-none" />
         <span className={cn("text-subtle-foreground px-2 truncate", gutterSize)}>
@@ -97,7 +97,7 @@ function SplitSideLine({
           "inline-block w-10 shrink-0 text-right pr-2 tabular-nums select-none",
           gutterSize,
           selected ? SELECTED_NUMBER_CLASS : "text-muted-foreground",
-          selectable && "cursor-pointer hover:bg-accent-ember/10",
+          selectable && "cursor-pointer hover:bg-sel",
         )}
         onMouseDown={selectable ? (e) => { if (e.shiftKey) e.preventDefault(); } : undefined}
         onClick={
@@ -113,10 +113,10 @@ function SplitSideLine({
       </span>
       <span className="flex-1 min-w-0 pr-4">
         {style.isOursMarker && (
-          <span className="text-micro font-bold text-primary mr-2">OURS</span>
+          <span className="text-micro font-semibold text-needs-you mr-2">OURS</span>
         )}
         {style.isTheirsMarker && (
-          <span className="text-micro font-bold text-accent-violet mr-2">THEIRS</span>
+          <span className="text-micro font-semibold text-accent-violet mr-2">THEIRS</span>
         )}
         {line.content}
       </span>
@@ -269,13 +269,13 @@ export const DiffSplitView = forwardRef<DiffViewHandle, Props>(
         });
       };
 
-    const columnClass = flow ? "bg-card" : "relative overflow-auto bg-card";
+    const columnClass = flow ? "" : "relative overflow-auto";
 
     return (
       <div
         className={cn(
           "code-surface select-text grid grid-cols-[1fr_1px_1fr]",
-          flow ? "bg-card" : "flex-1 min-h-0 overflow-hidden",
+          flow ? "" : "flex-1 min-h-0 overflow-hidden",
         )}
       >
         {/* Left — deletions / old. `relative` is load-bearing outside flow
@@ -311,7 +311,7 @@ export const DiffSplitView = forwardRef<DiffViewHandle, Props>(
         </div>
 
         {/* Divider */}
-        <Separator orientation="vertical" className="bg-border/50" />
+        <Separator orientation="vertical" className="bg-line" />
 
         {/* Right — additions / new */}
         <div

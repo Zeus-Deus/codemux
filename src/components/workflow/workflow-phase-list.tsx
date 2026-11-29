@@ -145,7 +145,7 @@ function PhaseCard({
         <div className="truncate text-label text-muted-foreground">{subLine}</div>
       </div>
       <div className="shrink-0 text-right">
-        <div className="font-mono text-label text-foreground/80">{agentCountLabel}</div>
+        <div className="font-mono text-label text-muted-foreground">{agentCountLabel}</div>
         <div className="font-mono text-caption text-muted-foreground">{metaLabel}</div>
       </div>
     </>
@@ -154,7 +154,7 @@ function PhaseCard({
   if (!hasAgents) {
     return (
       <div
-        className="overflow-hidden rounded-lg border border-border/60 bg-surface-1"
+        className="overflow-hidden rounded-lg border border-line bg-popover"
         data-testid="workflow-phase-row"
       >
         <div className="flex items-center gap-2.5 px-3 py-2.5">{headerBody}</div>
@@ -166,14 +166,14 @@ function PhaseCard({
     <Collapsible
       open={open}
       onOpenChange={onToggle}
-      className="overflow-hidden rounded-lg border border-border/60 bg-surface-1"
+      className="overflow-hidden rounded-lg border border-line bg-popover"
       data-testid="workflow-phase-row"
     >
       <CollapsibleTrigger asChild>
         <div
           role="button"
           tabIndex={0}
-          className="flex cursor-pointer items-center gap-2.5 px-3 py-2.5 hover:bg-surface-2"
+          className="flex cursor-pointer items-center gap-2.5 px-3 py-2.5 hover:bg-sel"
         >
           {headerBody}
         </div>
@@ -201,7 +201,7 @@ function PhaseAgents({
   });
 
   return (
-    <div className="border-t border-border/60 p-1.5">
+    <div className=" p-1.5">
       <div className="flex items-center gap-1.5 px-1.5 py-1">
         <Eyebrow>
           Agents
@@ -218,8 +218,8 @@ function PhaseAgents({
               className={cn(
                 "rounded-full px-2 py-0.5 text-caption font-semibold",
                 filter === f
-                  ? "bg-surface-3 text-foreground"
-                  : "text-muted-foreground hover:text-foreground/80",
+                  ? "bg-sel text-foreground"
+                  : "text-muted-foreground hover:text-muted-foreground",
               )}
             >
               {f}
@@ -268,7 +268,7 @@ function AgentRow({ agent, onSelect }: { agent: SubagentView; onSelect: () => vo
           onSelect();
         }
       }}
-      className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-surface-2"
+      className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 hover:bg-sel"
       data-testid="workflow-agent-row"
     >
       <span className="flex size-4 shrink-0 items-center justify-center">

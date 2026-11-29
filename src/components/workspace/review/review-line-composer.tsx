@@ -81,12 +81,12 @@ export function ReviewLineComposer({
     <div
       data-testid="line-composer"
       className={cn(
-        "my-1 overflow-hidden rounded-lg bg-muted/40 ring-1 ring-accent-ember/30",
+        "my-1 overflow-hidden rounded-lg bg-popover ring-1 ring-line-strong",
         underRowInset,
       )}
     >
-      <div className="flex items-center gap-2 border-b border-border/40 px-2.5 py-2">
-        <span className={cn("font-mono text-accent-ember", tzMeta)}>{label}</span>
+      <div className="flex items-center gap-2 border-b border-line px-2.5 py-2">
+        <span className={cn("font-mono text-muted-foreground", tzMeta)}>{label}</span>
         <span className="flex-1" />
         <span className={cn("text-muted-foreground", tzMeta)}>esc to cancel</span>
       </div>
@@ -110,7 +110,7 @@ export function ReviewLineComposer({
           }}
           data-testid="line-composer-body"
           className={cn(
-            "w-full resize-y rounded-md border-0 bg-background px-2 py-2 font-sans leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-focus-ring",
+            "w-full resize-y rounded-md border-0 bg-background px-2 py-2 font-sans leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
             tzBodyLg,
           )}
         />

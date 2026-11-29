@@ -201,7 +201,7 @@ function DeferredLocalImage({
       alt={alt}
       loading="lazy"
       data-testid="markdown-image"
-      className="my-2 max-h-[360px] w-auto max-w-full cursor-zoom-in rounded-md border border-border/60 object-contain"
+      className="my-2 max-h-[360px] w-auto max-w-full cursor-zoom-in rounded-md border border-line object-contain"
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -425,7 +425,7 @@ function MarkdownRenderedImpl({
               alt={label}
               loading="lazy"
               data-testid="markdown-image"
-              className="my-2 max-h-[360px] w-auto max-w-full cursor-zoom-in rounded-md border border-border/60 object-contain"
+              className="my-2 max-h-[360px] w-auto max-w-full cursor-zoom-in rounded-md border border-line object-contain"
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();

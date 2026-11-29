@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { btnCard, btnCardStrong, btnEmberSolid, spinnerRing, tzBody } from "./review-ui";
 
 /**
@@ -50,15 +51,14 @@ export interface DriftNotice {
   actions: DriftAction[];
 }
 
-const TONE_DOT: Record<DriftTone, string> = {
-  violet: "bg-accent-violet",
-  warn: "bg-status-working",
-  // `status-remote` is the sky token, and it is the right one here for
-  // more than its hue: a remote that moved under you is nearly always
-  // another device or an agent pushing.
-  sky: "bg-status-remote",
-  fail: "bg-destructive",
-  muted: "bg-muted-foreground",
+const TONE_SYMBOL: Record<DriftTone, "needs-you" | "monitoring" | "failed" | "idle"> = {
+  violet: "monitoring",
+  warn: "needs-you",
+  // A remote that moved under you is nearly always another device or an
+  // agent pushing: something to watch rather than act on.
+  sky: "monitoring",
+  fail: "failed",
+  muted: "idle",
 };
 
 /** Pick the most severe notice from everything that currently applies. */
@@ -90,13 +90,10 @@ export function ReviewDriftNotice({ notice }: { notice: DriftNotice }) {
       // 20px is the one thing this notice may never do — the reason a
       // control is blocked has to stay readable in words (binding rule
       // 5). So the buttons drop to a second line instead.
-      className="flex flex-wrap items-center gap-2 border-t border-border/40 bg-muted/30 px-3 py-2"
+      className="mx-2.5 mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5"
     >
-      <span
-        aria-hidden
-        className={cn("size-2 shrink-0 rounded-full", TONE_DOT[notice.tone])}
-      />
-      <span className={cn("min-w-[11rem] flex-1 leading-snug text-foreground/80", tzBody)}>
+      <StatusSymbol status={TONE_SYMBOL[notice.tone]} labelled={false} />
+      <span className={cn("min-w-[11rem] flex-1 leading-snug text-foreground", tzBody)}>
         {notice.message}
       </span>
       {notice.actions.map((action) => (

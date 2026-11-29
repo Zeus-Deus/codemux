@@ -158,7 +158,7 @@ export function BrowserToolbar({
 
   return (
     <>
-      <PanelHeader className="gap-0.5 bg-card px-1">
+      <PanelHeader className="gap-0.5 px-2.5">
         <Button
           variant="ghost"
           size="icon-xs"
@@ -166,7 +166,7 @@ export function BrowserToolbar({
           title="Back (Alt+Left)"
           onClick={() => runNav("back")}
         >
-          <ArrowLeft className="size-3" />
+          <ArrowLeft className="size-3.5" />
         </Button>
         <Button
           variant="ghost"
@@ -175,7 +175,7 @@ export function BrowserToolbar({
           title="Forward (Alt+Right)"
           onClick={() => runNav("forward")}
         >
-          <ArrowRight className="size-3" />
+          <ArrowRight className="size-3.5" />
         </Button>
         {navigating ? (
           <Button
@@ -185,7 +185,7 @@ export function BrowserToolbar({
             title="Stop loading"
             onClick={stop}
           >
-            <X className="size-3" />
+            <X className="size-3.5" />
           </Button>
         ) : (
           <Button
@@ -197,9 +197,9 @@ export function BrowserToolbar({
             onClick={() => runNav("reload")}
           >
             {loading ? (
-              <Spinner className="size-3" />
+              <Spinner className="size-3.5" />
             ) : (
-              <RotateCw className="size-3" />
+              <RotateCw className="size-3.5" />
             )}
           </Button>
         )}
@@ -208,10 +208,10 @@ export function BrowserToolbar({
           size="icon-xs"
           aria-label="Element Inspector"
           title="Element Inspector (Ctrl+Shift+I)"
-          className={inspectorActive ? "bg-primary/20 text-primary" : ""}
+          className={inspectorActive ? "bg-sel text-foreground" : ""}
           onClick={onInspectorToggle}
         >
-          <Crosshair className="size-3" />
+          <Crosshair className="size-3.5" />
         </Button>
         <Input
           ref={urlInputRef}
@@ -227,7 +227,7 @@ export function BrowserToolbar({
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
           list={portSuggestions.length > 0 ? portsListId : undefined}
-          className="h-6 flex-1 text-label bg-background border-none px-2 aria-invalid:ring-1 [&::-webkit-calendar-picker-indicator]:hidden"
+          className="mx-1 h-7 flex-1 font-mono text-label aria-invalid:ring-1 [&::-webkit-calendar-picker-indicator]:hidden"
         />
         {portSuggestions.length > 0 && (
           <datalist id={portsListId}>
@@ -240,7 +240,7 @@ export function BrowserToolbar({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-xs" aria-label="More browser actions">
-                <Ellipsis className="size-3" />
+                <Ellipsis className="size-3.5" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
@@ -286,7 +286,7 @@ export function BrowserToolbar({
           id={errorId}
           role="alert"
           title={error}
-          className="shrink-0 truncate border-b border-hairline bg-card px-2.5 py-1 text-label text-destructive"
+          className="shrink-0 truncate px-3.5 pb-1.5 text-label text-bad"
         >
           {error}
         </p>

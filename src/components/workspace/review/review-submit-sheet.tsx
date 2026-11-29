@@ -121,7 +121,7 @@ export function ReviewSubmitSheet({
         className="gap-0 p-0 sm:max-w-md"
         data-testid="submit-sheet"
       >
-        <div className="flex items-center gap-2 border-b border-border/40 px-3.5 pb-2.5 pt-3">
+        <div className="flex items-center gap-2 border-b border-line px-3.5 pb-2.5 pt-3">
           <DialogTitle className={cn("flex-1 font-semibold", tzPanelHeader)}>
             Submit review on #{prNumber}
           </DialogTitle>
@@ -156,7 +156,7 @@ export function ReviewSubmitSheet({
             onChange={(e) => editBody(e.target.value)}
             data-testid="submit-sheet-body"
             className={cn(
-              "w-full resize-y rounded-md border-0 bg-background px-2.5 py-2 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-focus-ring",
+              "w-full resize-y rounded-md border-0 bg-background px-2.5 py-2 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
               tzBodyLg,
             )}
           />
@@ -175,9 +175,9 @@ export function ReviewSubmitSheet({
                 <span className={cn("shrink-0 font-mono text-muted-foreground", tzMeta)}>
                   {note.path}:{rangeLabel(note.startLine, note.line).replace(/^lines? /, "")}
                 </span>
-                <span className="min-w-0 flex-1 text-foreground/85">{note.body}</span>
+                <span className="min-w-0 flex-1 text-foreground">{note.body}</span>
                 {note.status === "unanchored" && (
-                  <span className={cn("shrink-0 font-semibold text-status-working", tzMeta)}>
+                  <span className={cn("shrink-0 font-semibold text-needs-you", tzMeta)}>
                     unanchored
                   </span>
                 )}
@@ -192,7 +192,7 @@ export function ReviewSubmitSheet({
               blockedReason ? "submit-blocked-reason" : "submit-body-required"
             }
             className={cn(
-              "border-t border-border/40 bg-status-working/10 px-3.5 py-2.5 leading-snug text-foreground/85",
+              "mx-3.5 rounded-md bg-needs-you-soft px-3 py-2.5 leading-snug text-foreground",
               tzBody,
             )}
           >
@@ -200,7 +200,7 @@ export function ReviewSubmitSheet({
           </p>
         )}
 
-        <div className="flex items-center gap-2 border-t border-border/40 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 border-t border-line px-3.5 py-2.5">
           <span className={cn("flex-1 text-muted-foreground", tzMetaNum)}>
             Sent as one request — all of it, or none of it.
           </span>

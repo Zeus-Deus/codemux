@@ -53,7 +53,7 @@ export function staleListClass(stale: boolean) {
 /** The key hints both dialogs end with, in the palette's footer chrome. */
 export function SearchFooter({ hints }: { hints: Array<{ keys: string; label: string }> }) {
   return (
-    <div className="flex h-[34px] flex-none items-center gap-3.5 border-t border-hairline bg-surface-1 px-3.5">
+    <div className="flex h-9 flex-none items-center gap-3.5 px-3.5">
       {hints.map((hint) => (
         <KeyHint key={hint.keys} keys={hint.keys} label={hint.label} />
       ))}

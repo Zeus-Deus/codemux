@@ -25,7 +25,7 @@ function IssueRow({
       aria-selected={isFocused}
       className={cn(
         "group/row flex items-center gap-2 px-2 py-1.5 cursor-pointer rounded-sm transition-colors duration-150",
-        isFocused ? "bg-accent" : "hover:bg-accent/50",
+        isFocused ? "bg-sel" : "hover:bg-sel",
       )}
       onClick={onSelect}
       onMouseEnter={onMouseEnter}

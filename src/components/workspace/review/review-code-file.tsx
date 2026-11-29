@@ -81,7 +81,7 @@ export function ReviewCodeFile({
       data-testid="code-file"
       data-file-path={file.path}
       data-viewed={viewed ? "true" : undefined}
-      className="border-b border-border/40 last:border-b-0"
+      className="border-b border-line last:border-b-0"
     >
       {/* Chevron, then the path immediately beside it — the two things
           you scan a file list by sit together on the left, and the
@@ -90,7 +90,7 @@ export function ReviewCodeFile({
           from the left (`dir="rtl"`) that pushed the text itself to the
           far right, where it read as part of the stats cluster. It now
           shrinks to its content and an empty span holds the gap. */}
-      <div className="flex items-center gap-2 bg-muted/30 px-3 py-2">
+      <div className="flex items-center gap-2 bg-popover px-3 py-2">
         <button
           type="button"
           aria-label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
@@ -133,7 +133,7 @@ export function ReviewCodeFile({
           <span
             data-testid="file-pending-count"
             className={cn(
-              "flex shrink-0 items-center gap-1 rounded-sm bg-accent-ember/15 px-1.5 py-0.5 font-semibold text-accent-ember",
+              "flex shrink-0 items-center gap-1 rounded-sm bg-sel px-1.5 py-0.5 font-semibold text-foreground",
               tzMeta,
             )}
           >
@@ -141,10 +141,10 @@ export function ReviewCodeFile({
           </span>
         )}
         <span className="flex-1" />
-        <span className={cn("shrink-0 font-mono text-success", tzMetaNum)}>
+        <span className={cn("shrink-0 font-mono text-ok", tzMetaNum)}>
           +{groupDigits(file.additions)}
         </span>
-        <span className={cn("shrink-0 font-mono text-danger", tzMetaNum)}>
+        <span className={cn("shrink-0 font-mono text-bad", tzMetaNum)}>
           −{groupDigits(file.deletions)}
         </span>
         <button
@@ -156,8 +156,8 @@ export function ReviewCodeFile({
             "shrink-0 rounded-sm border-0 px-2 py-0.5 transition-colors duration-150",
             tzMetaNum,
             viewed
-              ? "bg-status-open/15 font-semibold text-status-open"
-              : "bg-card text-muted-foreground hover:text-foreground",
+              ? "bg-ok-soft font-semibold text-ok"
+              : "bg-transparent text-muted-foreground hover:bg-sel hover:text-foreground",
           )}
         >
           Viewed
@@ -190,7 +190,7 @@ export function ReviewCodeFile({
               data-testid="load-anyway"
               onClick={() => setLoadedAnyway(true)}
               className={cn(
-                "shrink-0 rounded-sm bg-card px-2.5 py-1 font-medium text-foreground hover:bg-accent/50",
+                "shrink-0 rounded-sm bg-transparent px-2.5 py-1 font-medium text-foreground shadow-[inset_0_0_0_1px_var(--color-line-strong)] hover:bg-sel",
                 tzMetaNum,
               )}
             >
