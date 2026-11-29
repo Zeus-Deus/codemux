@@ -75,6 +75,21 @@ const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 // ── Unit file ────────────────────────────────────────────────────────
 
+/// Quote the executable for `ExecStart=`. systemd paths are Unix-style even
+/// when this generator is tested on Windows.
+fn unit_exec_path(path: &str) -> Result<String, String> {
+    if !path.starts_with('/')
+        || path.chars().any(char::is_control)
+        || path.contains('\\')
+        || path.contains('"')
+    {
+        return Err("The Codemux executable path cannot be used in a service unit".into());
+    }
+    // systemd expands % specifiers in the executable path. The first word
+    // does not expand $ variables, so keep dollar signs literal.
+    Ok(format!("\"{}\"", path.replace('%', "%%")))
+}
+
 /// Render the systemd user unit.
 ///
 /// Follows the shape of the `serve` unit in `automations/service.rs`, with
@@ -95,58 +110,18 @@ const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// pointed at a self-hosted API would otherwise get a service that silently
 /// talks to the default host, because a systemd unit inherits nothing from the
 /// shell that installed it.
-fn unit_exec_path(path: &str) -> Result<String, String> {
-    // A systemd path is Unix-style even when this generator is tested on Windows.
-    if !path.starts_with('/')
-        || path.chars().any(char::is_control)
-        || path.contains('\\')
-        || path.contains('"')
-    {
-        return Err("The Codemux executable path cannot be used in a service unit".into());
-    }
-    // systemd expands % specifiers in the executable path. The first word
-    // does not expand $ variables, so keep dollar signs literal.
-    Ok(format!("\"{}\"", path.replace('%', "%%")))
-}
-
-fn unit_api_url(value: &str) -> Result<String, String> {
-    if value.len() > 2048
-        || value.chars().any(char::is_whitespace)
-        || value.chars().any(char::is_control)
-        || value.contains('\\')
-        || value.contains('"')
-    {
-        return Err("CODEMUX_API_URL must be a single HTTP(S) URL".into());
-    }
-    let url = url::Url::parse(value).map_err(|_| "CODEMUX_API_URL is not a valid URL")?;
-    let local = match url.host().ok_or("CODEMUX_API_URL needs a host")? {
-        url::Host::Domain(domain) => domain == "localhost",
-        url::Host::Ipv4(ip) => ip.is_loopback(),
-        url::Host::Ipv6(ip) => ip.is_loopback(),
-    };
-    if !(url.scheme() == "https" || (url.scheme() == "http" && local))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(
-            "CODEMUX_API_URL requires HTTPS (or loopback HTTP), without credentials or query"
-                .into(),
-        );
-    }
-    // systemd expands % specifiers in Environment= values. The quotes keep
-    // a future URL character from becoming another assignment or directive.
-    Ok(format!(
-        "Environment=\"CODEMUX_API_URL={}\"\n",
-        value.replace('%', "%%")
-    ))
-}
-
 pub fn systemd_unit(exec_path: &str, api_url: Option<&str>) -> Result<String, String> {
     let exec_path = unit_exec_path(exec_path)?;
     let environment = match api_url {
-        Some(url) if !url.trim().is_empty() => unit_api_url(url)?,
+        Some(url) if !url.trim().is_empty() => {
+            // systemd expands `%` specifiers even in Environment=. Quote the
+            // assignment and preserve the accepted URL literally for serve.
+            let escaped = url
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('%', "%%");
+            format!("Environment=\"CODEMUX_API_URL={escaped}\"\n")
+        }
         _ => String::new(),
     };
     Ok(format!(
@@ -980,12 +955,7 @@ fn default_host() -> Option<SystemdUserHost> {
 
 /// `codemux connect [--email …] [--scope …] [--port N]`.
 pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
-    // Validate the override before sign-in or any persisted config change:
-    // the same URL carries account credentials during both steps.
-    let api_override = std::env::var("CODEMUX_API_URL").ok();
-    if let Some(url) = api_override.as_deref().filter(|url| !url.trim().is_empty()) {
-        unit_api_url(url)?;
-    }
+    let api_url = crate::auth::api_base_url_override()?;
     let db = crate::database::init_database()?;
 
     // Step 1 — account. Everything downstream (relay registration, discovery
@@ -1007,7 +977,7 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
     // path the unit cannot represent must leave the previous config intact.
     let prepared_unit = if !instance_running && unsupported.is_none() {
         let exec = resolve_exec_path()?;
-        Some(systemd_unit(&exec.display().to_string(), api_override.as_deref())?)
+        Some(systemd_unit(&exec.display().to_string(), api_url.as_deref())?)
     } else {
         None
     };
@@ -1036,7 +1006,9 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
             },
             None => {
                 let host_ref = host_ref.expect("a supported host exists");
-                let unit = prepared_unit.as_deref().expect("the supported service unit was prepared");
+                let unit = prepared_unit
+                    .as_deref()
+                    .expect("the supported service unit was prepared");
                 ServiceReport::Installed(install_service(host_ref, unit)?)
             }
         }
@@ -1317,20 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn unit_rejects_directive_injection_and_insecure_api_urls() {
-        for api_url in [
-            "https://api.example.test\nExecStartPre=/bin/false",
-            "https://api.example.test\r[Service]",
-            "https://api.example.test/\"\nExecStartPre=/bin/false",
-            "https://user:pass@api.example.test",
-            "http://api.example.test",
-            "https://api.example.test?redirect=bad",
-        ] {
-            assert!(
-                systemd_unit("/usr/bin/codemux", Some(api_url)).is_err(),
-                "{api_url:?}"
-            );
-        }
+    fn unit_rejects_exec_paths_it_cannot_represent() {
         assert!(systemd_unit("/tmp/codemux\nExecStartPre=/bin/false", None).is_err());
         assert!(systemd_unit("relative/codemux", None).is_err());
         assert!(systemd_unit("/tmp/code\\mux", None).is_err());
@@ -1346,6 +1305,49 @@ mod tests {
         .unwrap();
         assert!(unit.contains("ExecStart=\"/opt/Code Mux/codemux$%%\" serve"));
         assert!(unit.contains("Environment=\"CODEMUX_API_URL=http://127.0.0.1:3000/api%%20v2\""));
+    }
+
+    #[test]
+    fn unit_escapes_percent_encoded_api_url_for_systemd() {
+        let url = "https://api.example.test/api%2Ftenant";
+        let unit = systemd_unit("/usr/bin/env", Some(url)).unwrap();
+        assert!(unit.contains(
+            "Environment=\"CODEMUX_API_URL=https://api.example.test/api%%2Ftenant\""
+        ));
+    }
+
+    #[tokio::test]
+    async fn signed_in_connect_rejects_insecure_api_before_changing_remote_state() {
+        const TEST: &str = "web_remote::connect::tests::signed_in_connect_rejects_insecure_api_before_changing_remote_state";
+        if crate::test_isolation::isolated(TEST) {
+            return;
+        }
+
+        let db = crate::database::init_database().unwrap();
+        let user = crate::auth::AuthUser {
+            id: "existing-user".into(),
+            email: "existing@example.test".into(),
+            name: None,
+            image: None,
+        };
+        crate::auth::save_auth(&db, "existing-token", "2099-01-01T00:00:00Z", Some(&user)).unwrap();
+        let before = serde_json::to_value(super::super::load_config_from_db(&db)).unwrap();
+        let unit = SystemdUserHost::new().map(|host| host.unit_path());
+        if let Some(path) = &unit {
+            assert!(!path.exists());
+        }
+
+        std::env::set_var("CODEMUX_API_URL", "http://192.0.2.1:8787");
+        let error = run_connect(ConnectOptions::default()).await.unwrap_err();
+        assert!(error.contains("CODEMUX_API_URL requires HTTPS"), "{error}");
+        assert_eq!(
+            serde_json::to_value(super::super::load_config_from_db(&db)).unwrap(),
+            before
+        );
+        assert_eq!(crate::auth::load_token(&db).unwrap().0, "existing-token");
+        if let Some(path) = &unit {
+            assert!(!path.exists());
+        }
     }
 
     // ── Which binary the unit execs ──────────────────────────────
