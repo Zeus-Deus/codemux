@@ -101,7 +101,6 @@
 #![cfg(unix)]
 
 use std::collections::HashSet;
-use std::process::Stdio;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -109,7 +108,6 @@ use futures_util::future::join_all;
 use futures_util::FutureExt;
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tokio::process::Command;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
@@ -519,16 +517,13 @@ async fn fetch_inventory(ssh_target: &str, walk_disk: bool) -> Result<String, St
         INVENTORY_BUDGET
     };
     let argv = build_inventory_argv(ssh_target, INVENTORY_BUDGET.as_secs(), walk_disk);
-    let mut cmd = Command::new("ssh");
-    for arg in &argv {
-        cmd.arg(arg);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let output = match timeout(budget, cmd.output()).await {
+    let output = match timeout(budget, async {
+        // A timed-out poll stops the client's whole process group.
+        let mut cmd = crate::ssh_policy::checked_ssh(&argv).await?;
+        crate::ssh_policy::owned_output(&mut cmd, None).await
+    })
+    .await
+    {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => return Err(format!("ssh: {e}")),
         Err(_) => {

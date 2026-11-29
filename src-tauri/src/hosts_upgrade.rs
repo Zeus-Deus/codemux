@@ -445,6 +445,7 @@ async fn probe_live_host_sessions(ssh_target: &str) -> Option<u64> {
     let cmd_str = live_sessions_script();
     let output = tokio::time::timeout(Duration::from_secs(12), async {
         crate::ssh::exec::verified_ssh_command(ssh_target, 10)
+            .await?
             .arg(&cmd_str)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

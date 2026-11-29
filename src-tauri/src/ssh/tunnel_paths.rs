@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::time::timeout;
 
 use super::exec::{sh_quote, validate_ssh_target};
@@ -120,17 +119,7 @@ fn workspace_socket_key(workspace_id: &str) -> String {
 }
 
 pub(super) fn verified_ssh_args() -> [&'static str; 9] {
-    [
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "ForwardAgent=no",
-        "-o",
-        "ControlPath=none",
-    ]
+    crate::ssh_policy::VERIFIED_HOST_ARGS
 }
 
 /// Discovery and tunnel setup recheck directory ownership independently.
@@ -383,26 +372,24 @@ async fn find_remote_socket(
 ) -> Result<Option<String>, String> {
     validate_ssh_target(ssh_target)?;
     let key = workspace_socket_key(workspace_id);
-    let mut cmd = Command::new("ssh");
-    cmd.args(verified_ssh_args())
-        .args([
-            "-o",
-            "ClearAllForwardings=yes",
-            "-o",
-            "ConnectTimeout=6",
-            "--",
-            ssh_target,
-        ])
-        .arg(discovery_command(&key, Path::new("/tmp"), discovery))
-        .stdin(Stdio::null())
+    let mut args: Vec<String> = verified_ssh_args().into_iter().map(String::from).collect();
+    args.extend(
+        ["-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=6", "--", ssh_target]
+            .map(String::from),
+    );
+    args.push(discovery_command(&key, Path::new("/tmp"), discovery));
+    let mut cmd = crate::ssh_policy::checked_ssh(&args)
+        .await
+        .map_err(|error| format!("SSH route check failed: {error}"))?;
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .stderr(Stdio::null());
     crate::execution::sanitize_appimage_env_tokio(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    // A timeout stops the client's whole process group.
+    let mut child = crate::ssh_policy::ProcessGroup::spawn(&mut cmd)
         .map_err(|error| format!("Could not run SSH socket discovery: {error}"))?;
     let mut stdout = child
+        .0
         .stdout
         .take()
         .ok_or("Missing SSH discovery output pipe")?
@@ -413,7 +400,7 @@ async fn find_remote_socket(
         if output.len() as u64 > MAX_DISCOVERY_OUTPUT {
             return Err(std::io::Error::other("output limit exceeded"));
         }
-        child.wait().await
+        child.0.wait().await
     })
     .await
     .map_err(|_| "SSH socket discovery timed out")?

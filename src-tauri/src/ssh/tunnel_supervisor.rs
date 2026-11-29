@@ -218,9 +218,8 @@ async fn run_supervisor(
                     remote_binary: &remote_binary,
                 });
                 remove_stale_socket(&local_socket);
-                let mut cmd = supervised_ssh_command(&ssh_program).await;
-                cmd.args(argv)
-                    .stdin(std::process::Stdio::null())
+                let mut cmd = supervised_ssh_command(&ssh_program, &argv).await?;
+                cmd.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
                     .kill_on_drop(true);
@@ -471,7 +470,7 @@ mod tests {
         let fake_ssh = dir.path().join("ssh");
         std::fs::write(
             &fake_ssh,
-            "#!/bin/sh\n[ \"$1\" != -G ] || exit 1\necho $$ > \"$0.pid\"\nprintf 'connection stalled\\n' >&2\nexec /bin/sleep 300\n",
+            "#!/bin/sh\n[ \"$1\" != -G ] || exit 0\necho $$ > \"$0.pid\"\nprintf 'connection stalled\\n' >&2\nexec /bin/sleep 300\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -543,7 +542,7 @@ mod tests {
         let fake_ssh = dir.path().join("ssh");
         std::fs::write(
             &fake_ssh,
-            "#!/bin/sh\n[ \"$1\" != -G ] || exit 1\necho $$ > \"$0.pid\"\nexec /bin/sleep 300\n",
+            "#!/bin/sh\n[ \"$1\" != -G ] || exit 0\necho $$ > \"$0.pid\"\nexec /bin/sleep 300\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -600,7 +599,7 @@ mod tests {
         let dir = private_test_dir();
         // An ssh that never binds the forward (e.g. stuck authenticating).
         let fake_ssh = dir.path().join("ssh");
-        std::fs::write(&fake_ssh, "#!/bin/sh\n[ \"$1\" != -G ] || exit 1\nexec /bin/sleep 300\n").unwrap();
+        std::fs::write(&fake_ssh, "#!/bin/sh\n[ \"$1\" != -G ] || exit 0\nexec /bin/sleep 300\n").unwrap();
         std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let local_socket = dir.path().join("tunnel.sock");
         // Left behind by a previous ssh that died.

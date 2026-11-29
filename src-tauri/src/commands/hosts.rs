@@ -1218,7 +1218,7 @@ async fn sync_workspace_history<R: tauri::Runtime>(
     }
     use crate::ssh::history_process::{output, ssh_command, within_deadline};
     let result = within_deadline(WORKSPACE_HISTORY_BUDGET, async {
-        let mut command = ssh_command(ssh_target);
+        let mut command = ssh_command(ssh_target).await?;
         command.arg("echo $HOME");
         let probe = output(&mut command, None)
             .await
@@ -1323,7 +1323,7 @@ async fn sync_claude_projects(
     // Step 3: ensure the remote dest dir exists. rsync creates the
     // LAST path component but not parents; mkdir -p covers the
     // ~/.claude/projects/<encoded>/ chain in one shot.
-    let mut command = ssh_command(ssh_target);
+    let mut command = ssh_command(ssh_target).await?;
     command.arg(format!(
         "mkdir -p ~/.claude/projects/{}",
         shell_word_quote(&remote_dir_name)
@@ -1411,7 +1411,7 @@ async fn pull_claude_projects(
 
     let remote_dir_name = crate::ssh::claude_project_dir_name(remote_cwd);
     // Check the remote dir exists first — if not, nothing to pull.
-    let mut command = ssh_command(ssh_target);
+    let mut command = ssh_command(ssh_target).await?;
     command.arg(format!(
         "test -d ~/.claude/projects/{} && echo EXISTS || echo MISSING",
         shell_word_quote(&remote_dir_name)
@@ -1781,6 +1781,8 @@ mod tests {
         std::fs::write(
             &ssh,
             r#"#!/bin/sh
+# The checked SSH route reads the effective config first.
+[ "$1" != -G ] || exit 0
 case " $* " in
     *" StrictHostKeyChecking=yes "*" ControlPath=none "*) ;;
     *) exit 255 ;;

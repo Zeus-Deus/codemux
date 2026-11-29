@@ -86,6 +86,8 @@ async fn push_requires_prepared_terminal_spawns_before_copy() {
     executable(
         &root.join("ssh"),
         r#"#!/bin/sh
+# The checked SSH route reads the effective config first.
+[ "$1" != -G ] || exit 0
 strict=no
 multiplex=no
 forward=

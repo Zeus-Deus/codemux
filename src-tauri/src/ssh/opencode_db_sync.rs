@@ -380,7 +380,7 @@ async fn run_remote_login_script(
     script: &str,
     input: Option<&[u8]>,
 ) -> Result<Output, String> {
-    let mut command = ssh_command(ssh_target);
+    let mut command = ssh_command(ssh_target).await?;
     command.arg(format!("bash -lc {}", sh_quote(script)));
     output(&mut command, input)
         .await

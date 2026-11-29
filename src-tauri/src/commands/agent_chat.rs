@@ -14584,6 +14584,8 @@ exit 255
         std::fs::write(
             &ssh,
             r#"#!/bin/sh
+# The checked SSH route reads the effective config first.
+[ "$1" != -G ] || exit 0
 strict=no
 forward=no
 while [ "$#" -gt 0 ]; do

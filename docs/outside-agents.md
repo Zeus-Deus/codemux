@@ -567,7 +567,15 @@ Exit codes: `0` done, `1` failed or error, `2` needs input, `3` timed out, `64` 
 
 When you add a server under **Settings → Connections → Devices**, Codemux installs `codemux-remote` there. An agent on that server can use `codemux-remote mcp` to register folders and git worktrees on the server, run shells there and check the helper. Workspaces it registers show up under Devices in the Codemux app. It can't start or message Codemux chats.
 
-Before testing a new device or moving a workspace, confirm the server's SSH host-key fingerprint with its administrator and add the matching key to your SSH `known_hosts`. Codemux checks that key before connecting, updating the device helper, or copying workspace files.
+Before testing a new device or moving a workspace, confirm the server's SSH host-key fingerprint with its administrator and add the matching key to your SSH `known_hosts`. Codemux checks that key before connecting, updating the device helper, or copying workspace files. To add it, connect once in a terminal on the computer running Codemux using the same SSH target or alias, and compare the fingerprint before accepting the key. Codemux refuses unknown or changed device keys. If the fingerprint changes, confirm the replacement before updating your SSH trust settings.
+
+Codemux rejects OpenSSH `ProxyJump` on managed connections because OpenSSH starts those clients with their own settings. For a device that requires a relay, configure an explicit `ProxyCommand` and verify every relay's key in the initiating client's trust store. Codemux verifies the destination key and runs the configured `ProxyCommand` as supplied. The command's owner manages its relay connections and trust settings.
+
+When Codemux clones or fetches a repository on a device over SSH, its default SSH transport uses the same policy with that device account's configuration and `known_hosts`. Verify the Git forge's key on the device, or use an HTTPS repository URL. Explicit Git SSH overrides such as `core.sshCommand` retain Git's normal precedence and manage their own trust policy. Git versions without `GIT_CONFIG_SYSTEM` support use a shell-invoked fallback when Git selects SSH. The fallback requires Git 2.3 or later for the default SSH transport.
+
+Git 2.3 through 2.9 uses the verified default unless you set an explicit `GIT_SSH_COMMAND` or `GIT_SSH` environment override. Git started using `core.sshCommand` for SSH connections in version 2.10.
+
+On older Git versions that support `core.sshCommand`, a clone using a destination-specific SSH client may report `ssh variant 'simple' does not support setting port`. Set `ssh.variant` alongside `core.sshCommand` in the same destination-specific Git config. For Plink, set `ssh.variant=plink` so Git passes the port as `-P`.
 
 `codemux-remote` writes no agent config on the server. Codemux chats and remote tasks that run Claude Code on the server, and Claude Code typed in a Codemux terminal on it, get that server's `codemux-remote mcp` per session. To use it from another agent there, add it yourself, for example `claude mcp add --scope user codemux -- ~/.local/bin/codemux-remote mcp`. A Vexis entry for it in `~/.vexis/mcp-servers.yaml` keeps working.
 
