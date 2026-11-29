@@ -29,6 +29,7 @@ import {
   type TransportDeps,
 } from "./transport";
 import type { SnapshotSeed } from "./snapshot-seed";
+import { useRemoteConnectionStore } from "./remote-connection-store";
 
 type RawCallback = (payload: unknown) => void;
 type Args = Record<string, unknown>;
@@ -41,6 +42,15 @@ const PTY_ATTACH_COMMAND = "attach_pty_output";
 /** The event carrying a full `AppStateSnapshot` over the WS. A snapshot
  *  delivered on this event supersedes the HTTP seed (the no-stale guard). */
 const APP_STATE_EVENT = "app-state-changed";
+
+function parseOpenerUrl(value: unknown): URL | undefined {
+  if (typeof value !== "string" || !/^(?:https?:\/\/|mailto:|tel:)/i.test(value)) return;
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
+  }
+}
 
 export interface InstallShimOptions {
   viewHost?: string;
@@ -146,6 +156,11 @@ export function installShim(options: InstallShimOptions): ShimHandle {
         dispatchEvent(event, payload);
       },
       onStatusChange: handleStatusChange,
+      onSecretSubmissionChange: (canSubmitSecrets) => {
+        if (win.__TAURI_INTERNALS__ === internals) {
+          useRemoteConnectionStore.setState({ canSubmitSecrets });
+        }
+      },
       onUnauthorized: () => options.onUnauthorized?.(),
     },
   });
@@ -271,12 +286,12 @@ export function installShim(options: InstallShimOptions): ShimHandle {
       return undefined;
     }
 
-    // Opener — open in a new tab (real behavior, unlike the mock's toast).
-    if (cmd === "plugin:opener|open_url" || cmd === "plugin:opener|open_path") {
-      const url = args.url ?? args.path;
-      if (typeof url === "string") {
-        window.open(url, "_blank", "noopener,noreferrer");
-      }
+    // Match the desktop opener's default URL scope. The filesystem opener
+    // has no browser equivalent, and a file path must not become a URL.
+    if (cmd === "plugin:opener|open_url") {
+      const url = parseOpenerUrl(args.url);
+      if (!url) throw new Error("This URL cannot be opened in the remote client");
+      window.open(url.href, "_blank", "noopener,noreferrer");
       return undefined;
     }
     if (cmd.startsWith("plugin:opener|")) return undefined;
@@ -379,6 +394,7 @@ export function installShim(options: InstallShimOptions): ShimHandle {
     __CODEMUX_REMOTE__: boolean;
   };
   win.__TAURI_INTERNALS__ = internals;
+  useRemoteConnectionStore.setState({ canSubmitSecrets: false });
   win.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: removeListener };
   // Set before the app mounts — other subsystems (e.g. the scrollback
   // serializer) key off this to opt out of desktop-only behavior.

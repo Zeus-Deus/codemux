@@ -649,16 +649,8 @@ async fn forget_fallback_for_listed_shell<R: Runtime>(
 /// once, which is what enables the one-List invariant.
 pub(crate) async fn spawn_pty_for_session_via_daemon<R: Runtime>(
     app: AppHandle<R>,
-    session_id: String,
+    plan: PtyHydrationPlan,
 ) -> Result<(), DaemonHydrationFailure> {
-    let state: State<'_, AppStateStore> = app.state();
-    let plan = state
-        .pty_hydration_plan_for_session(&session_id)
-        .ok_or_else(|| {
-            DaemonHydrationFailure::SafeToFallback(
-                "terminal session has no owning workspace".to_string(),
-            )
-        })?;
     let failures = hydrate_workspace_via_daemon(app, plan, None).await?;
     failures.failures
         .into_iter()
@@ -1438,8 +1430,11 @@ async fn spawn_prepared_session<R: Runtime>(
     if let Some(pane_id) = pane_id_for_env.as_ref() {
         env.push(("CODEMUX_PANE_ID".into(), pane_id.clone()));
     }
-    if let Some(port) = crate::hooks::hook_port() {
-        env.push(("CODEMUX_HOOK_PORT".into(), port.to_string()));
+    if !is_remote {
+        if let Some((endpoint, token)) = crate::hooks::hook_endpoint() {
+            env.push(("CODEMUX_HOOK_ENDPOINT".into(), endpoint.to_owned()));
+            env.push(("CODEMUX_HOOK_TOKEN".into(), token.to_owned()));
+        }
     }
     emit_terminal_status_if_current(
         &app,
@@ -1649,15 +1644,10 @@ async fn spawn_prepared_session<R: Runtime>(
                             "command -v {} >/dev/null 2>&1 && echo OK || echo MISSING",
                             crate::commands::hosts::shell_word_quote(&binary)
                         );
-                        let check = tokio::process::Command::new("ssh")
-                            .arg("-o")
-                            .arg("BatchMode=yes")
-                            .arg("-o")
-                            .arg("ConnectTimeout=5")
-                            .arg(&host.ssh_target)
-                            .arg(&check_cmd)
-                            .output()
-                            .await;
+                        let check = match crate::ssh::exec::verified_ssh_command(&host.ssh_target, 5).await {
+                            Ok(mut command) => command.arg(&check_cmd).output().await,
+                            Err(error) => Err(error),
+                        };
                         if let Ok(out) = check {
                             let result = String::from_utf8_lossy(&out.stdout).trim().to_string();
                             if result == "MISSING" {
@@ -1953,9 +1943,11 @@ async fn drain_pending_daemon_closes<R: Runtime>(
                             if let Some(ssh_target) = &route.ssh_target {
                                 let mut tunnel = cleanup_tunnel.lock().await;
                                 if tunnel.is_none() {
-                                    *tunnel = Some(crate::ssh::registry::CleanupDaemonTunnel::start(
+                                    let started = crate::ssh::registry::CleanupDaemonTunnel::start(
                                         &route.workspace_id, ssh_target,
-                                    ).await);
+                                    ).await;
+                                    let Ok(started) = started else { return false };
+                                    *tunnel = Some(started);
                                 }
                                 tunnel.as_mut().expect("cleanup tunnel initialized")
                                     .client(&route.workspace_id).await
