@@ -150,6 +150,24 @@ describe("MarkdownRendered", () => {
     expect(mockOpenUrl).toHaveBeenCalledExactlyOnceWith(src);
   });
 
+  it("requires a fresh confirmation when a document changes the remote image address", () => {
+    const { rerender } = render(
+      <MarkdownRendered content="![Diagram](https://example.com/first.png)" filePath="/repo/README.md" />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /diagram/i }));
+    expect(screen.getByText("https://example.com/first.png")).toBeInTheDocument();
+    rerender(
+      <MarkdownRendered content="![Diagram](https://evil.example/second.png)" filePath="/repo/README.md" />,
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open image" })).toBeNull();
+    expect(mockOpenUrl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /diagram/i }));
+    expect(screen.getByText("https://evil.example/second.png")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open image" }));
+    expect(mockOpenUrl).toHaveBeenCalledExactlyOnceWith("https://evil.example/second.png");
+  });
+
   it("removes raw picture sources that would fetch remotely", () => {
     const { container, getByRole } = render(
       <MarkdownRendered

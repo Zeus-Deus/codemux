@@ -403,8 +403,12 @@ function MarkdownRenderedImpl({
         if (imagePath && isRemoteImageSrc(imagePath) && !isLocalAssetImageSrc(imagePath)) {
           // A protocol-relative reference must open as an absolute HTTPS
           // address. Invalid web URLs stay inert instead of reaching <img>.
+          // Keyed on the address so a reload that swaps it in place drops an
+          // open confirmation rather than letting it open the new one.
           const url = webUrl(imagePath.startsWith("//") ? `https:${imagePath}` : imagePath);
-          return url ? <RemoteImageReference src={url.href} alt={label} /> : label || "Image";
+          return url
+            ? <RemoteImageReference key={url.href} src={url.href} alt={label} />
+            : label || "Image";
         }
         if (!imagePath) return label || "Image";
 
