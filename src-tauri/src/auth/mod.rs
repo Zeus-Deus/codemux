@@ -401,7 +401,7 @@ impl AuthState {
 
 // ── API base URL ─────────────────────────────────────────────────
 
-fn validate_api_base_url(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_api_base_url(raw: &str) -> Result<String, String> {
     if raw.chars().any(char::is_whitespace)
         || raw.chars().any(char::is_control)
         || raw.contains('\\')

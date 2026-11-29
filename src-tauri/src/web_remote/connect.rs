@@ -109,11 +109,13 @@ fn unit_exec_path(path: &str) -> Result<String, String> {
 /// `api_url` mirrors the caller's `CODEMUX_API_URL` when it is set. A user
 /// pointed at a self-hosted API would otherwise get a service that silently
 /// talks to the default host, because a systemd unit inherits nothing from the
-/// shell that installed it.
+/// shell that installed it. It must pass the shared API URL policy here too,
+/// so no caller can write a line break or an insecure origin into the unit.
 pub fn systemd_unit(exec_path: &str, api_url: Option<&str>) -> Result<String, String> {
     let exec_path = unit_exec_path(exec_path)?;
     let environment = match api_url {
         Some(url) if !url.trim().is_empty() => {
+            let url = crate::auth::validate_api_base_url(url)?;
             // systemd expands `%` specifiers even in Environment=. Quote the
             // assignment and preserve the accepted URL literally for serve.
             let escaped = url
@@ -932,6 +934,19 @@ fn manual_fallback() -> String {
     }
 }
 
+/// Render the unit for `exec` before any setting changes. `Path::display`
+/// would replace invalid UTF-8 and validate a different path from the one
+/// systemd would be asked to run, so such a path is refused instead.
+fn prepare_service_unit(exec: &std::path::Path, api_url: Option<&str>) -> Result<String, String> {
+    let exec = exec.to_str().ok_or_else(|| {
+        format!(
+            "The Codemux executable path {} is not valid UTF-8 and cannot be used in a service unit",
+            exec.display()
+        )
+    })?;
+    systemd_unit(exec, api_url)
+}
+
 /// Why no unit could be installed on this machine, when that is the case.
 fn unsupported_reason(host: Option<&dyn ServiceHost>) -> Option<String> {
     match host {
@@ -976,8 +991,7 @@ pub async fn run_connect(opts: ConnectOptions) -> Result<(), String> {
     // Validate the service unit before changing remote-access settings. A
     // path the unit cannot represent must leave the previous config intact.
     let prepared_unit = if !instance_running && unsupported.is_none() {
-        let exec = resolve_exec_path()?;
-        Some(systemd_unit(&exec.display().to_string(), api_url.as_deref())?)
+        Some(prepare_service_unit(&resolve_exec_path()?, api_url.as_deref())?)
     } else {
         None
     };
@@ -1289,6 +1303,29 @@ mod tests {
     }
 
     #[test]
+    fn unit_rejects_directive_injection_and_insecure_api_urls() {
+        for api_url in [
+            "https://api.example.test\nExecStartPre=/bin/false",
+            "https://api.example.test\r[Service]",
+            "https://api.example.test/\"\nExecStartPre=/bin/false",
+            "https://api.example.test/\\x",
+            "https://api.example.test/\u{7f}",
+            "https://user:pass@api.example.test",
+            "http://api.example.test",
+            "http://192.0.2.1:8787",
+            "https://api.example.test?redirect=bad",
+            "https://api.example.test#frag",
+            "ftp://api.example.test",
+            "not a url",
+        ] {
+            assert!(
+                systemd_unit("/usr/bin/codemux", Some(api_url)).is_err(),
+                "{api_url:?}"
+            );
+        }
+    }
+
+    #[test]
     fn unit_rejects_exec_paths_it_cannot_represent() {
         assert!(systemd_unit("/tmp/codemux\nExecStartPre=/bin/false", None).is_err());
         assert!(systemd_unit("relative/codemux", None).is_err());
@@ -1305,6 +1342,19 @@ mod tests {
         .unwrap();
         assert!(unit.contains("ExecStart=\"/opt/Code Mux/codemux$%%\" serve"));
         assert!(unit.contains("Environment=\"CODEMUX_API_URL=http://127.0.0.1:3000/api%%20v2\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_exec_path_is_refused_rather_than_rewritten() {
+        use std::os::unix::ffi::OsStrExt;
+        let exec = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/opt/code\xffmux"));
+        let error = prepare_service_unit(exec, None).unwrap_err();
+        assert!(error.contains("not valid UTF-8"), "{error}");
+        // A UTF-8 path still renders through the same preflight.
+        assert!(prepare_service_unit(std::path::Path::new("/usr/bin/codemux"), None)
+            .unwrap()
+            .contains("ExecStart=\"/usr/bin/codemux\" serve"));
     }
 
     #[test]
