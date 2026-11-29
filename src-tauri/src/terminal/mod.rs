@@ -1512,7 +1512,7 @@ fn windows_user_local_bin() -> Option<String> {
 }
 
 #[cfg(unix)]
-fn default_shell() -> String {
+pub(crate) fn default_shell() -> String {
     env::var("SHELL")
         .ok()
         .filter(|shell| !shell.trim().is_empty())
@@ -1520,7 +1520,7 @@ fn default_shell() -> String {
 }
 
 #[cfg(windows)]
-fn default_shell() -> String {
+pub(crate) fn default_shell() -> String {
     resolve_windows_shell(
         |cmd| which::which(cmd).ok().map(|p| p.display().to_string()),
         env::var("COMSPEC").ok(),
@@ -1565,8 +1565,9 @@ where
 fn ensure_cli_shims() -> Option<(String, String)> {
     let current_exe = std::env::current_exe().ok()?;
     let current_exe = current_exe.display().to_string();
-    let shim_dir = std::env::temp_dir().join(format!("{}-cli-shims", crate::APP_DIR_NAME));
-    std::fs::create_dir_all(&shim_dir).ok()?;
+    // This directory goes first on PATH, so it must be one only this user
+    // can write: a shared /tmp path could be created first by someone else.
+    let shim_dir = crate::private_dir::user_private_dir("cli-shims").ok()?;
 
     let shim_path = shim_dir.join("codemux");
     let script = format!(
@@ -4081,22 +4082,29 @@ pub(crate) fn parse_stat_pgrp_tpgid(stat: &str) -> Option<(i32, i32)> {
 /// or None when the shell itself owns the terminal (idle at a prompt) or the
 /// process can't be read.
 fn read_foreground_job(shell_pid: u32) -> Option<String> {
+    let (pgrp, tpgid) = read_pgrp_tpgid(shell_pid)?;
+    if tpgid <= 0 || tpgid == pgrp {
+        return None;
+    }
+    // The foreground group's id is its leader's pid.
+    let name = std::fs::read_to_string(format!("/proc/{tpgid}/comm"))
+        .map(|comm| comm.trim().to_string())
+        .unwrap_or_default();
+    Some(if name.is_empty() { "process".to_string() } else { name })
+}
+
+/// `(pgrp, tpgid)` of a local process, or None when it can't be read
+/// (process gone, or no `/proc` on this host). Callers pick their own
+/// default for None.
+pub(crate) fn read_pgrp_tpgid(pid: u32) -> Option<(i32, i32)> {
     #[cfg(target_os = "linux")]
     {
-        let stat = std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?;
-        let (pgrp, tpgid) = parse_stat_pgrp_tpgid(&stat)?;
-        if tpgid <= 0 || tpgid == pgrp {
-            return None;
-        }
-        // The foreground group's id is its leader's pid.
-        let name = std::fs::read_to_string(format!("/proc/{tpgid}/comm"))
-            .map(|comm| comm.trim().to_string())
-            .unwrap_or_default();
-        Some(if name.is_empty() { "process".to_string() } else { name })
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        parse_stat_pgrp_tpgid(&stat)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = shell_pid;
+        let _ = pid;
         None
     }
 }
@@ -5085,6 +5093,23 @@ mod tests {
         // even when the pass-through chain is exercised.
         let result = build_child_path("/opt/codemux/shims", "");
         assert_eq!(result, "/opt/codemux/shims");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_shim_dir_is_private_and_not_in_shared_temp() {
+        use std::os::unix::fs::PermissionsExt;
+        let (shim_dir, _) = ensure_cli_shims().expect("shim dir");
+        let shim_dir = std::path::PathBuf::from(shim_dir);
+        assert_ne!(
+            shim_dir,
+            std::env::temp_dir().join(format!("{}-cli-shims", crate::APP_DIR_NAME)),
+        );
+        let mode = |path: &std::path::Path| {
+            std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(mode(&shim_dir), 0o700);
+        assert_eq!(mode(&shim_dir.join("codemux")), 0o755);
     }
 
     #[cfg(windows)]

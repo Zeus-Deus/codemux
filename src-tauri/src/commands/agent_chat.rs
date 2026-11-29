@@ -14466,6 +14466,34 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn pull_rejected_by_rsync_target_leaves_the_device_chat_running() {
+        let thread = "rejected-pull-device-chat";
+        let provider = Arc::new(PlacementProvider::default());
+        let (app, workspace) = placement_app(thread, Some(1), provider.clone()).await;
+        let state = app.state::<AppStateStore>();
+        let host = state.find_workspace(&workspace).unwrap().host_id;
+        // A second colon would switch rsync into daemon-module mode.
+        app.state::<DatabaseStore>()
+            .update_host(host.unwrap(), "ai-node", "deus@ai-node:")
+            .unwrap();
+        provider.live.lock().unwrap().insert(thread.to_string());
+        record_session_host(thread, host);
+
+        let outcome = super::super::hosts::workspace_pull_back_impl(
+            app.handle().clone(),
+            workspace.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.ok);
+        assert!(outcome.message.contains("refusing SSH target"), "{}", outcome.message);
+        assert_eq!(state.find_workspace(&workspace).unwrap().host_id, host);
+        assert!(provider.stopped.lock().unwrap().is_empty());
+        assert!(provider.has_session(&ThreadId(thread.to_string())).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn stale_pull_leaves_the_local_chat_running() {
         let thread = "stale-pull-local-chat";
         let provider = Arc::new(PlacementProvider::default());

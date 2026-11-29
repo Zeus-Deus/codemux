@@ -245,6 +245,9 @@ interface Props {
   /** When set, renders a muted inline banner above the textarea. Used
    *  for draft-send retry affordance (§8). `null` hides the banner. */
   errorMessage?: string | null;
+  /** Informational draft notice without failure or retry wording. */
+  noticeMessage?: string | null;
+  noticeAction?: { label: string; onClick: () => void };
   /** When false, hides the Stop button even while streaming. The draft
    *  surface uses this during materialise because there is no live
    *  session to interrupt. Defaults to true. */
@@ -527,6 +530,8 @@ export function Composer({
   hasActiveGoal = false,
   mode,
   errorMessage = null,
+  noticeMessage = null,
+  noticeAction,
   showStopButton = true,
   zone1Override,
   belowComposerSlot,
@@ -3347,6 +3352,16 @@ export function Composer({
                   <span className="text-subtle-foreground">
                     Press Enter to retry.
                   </span>
+                </div>
+              )}
+              {noticeMessage && (
+                <div role="status" className="px-3.5 pt-3 text-label leading-tight text-muted-foreground">
+                  {noticeMessage}
+                  {noticeAction && (
+                    <button type="button" onClick={noticeAction.onClick} className="ml-2 font-medium text-foreground underline underline-offset-2 hover:text-foreground">
+                      {noticeAction.label}
+                    </button>
+                  )}
                 </div>
               )}
               {unsupportedAcpImages && <p role="alert" className="px-3.5 pt-3 text-body-sm text-muted-foreground">This custom agent does not advertise image support. Remove image attachments to send a text prompt.</p>}

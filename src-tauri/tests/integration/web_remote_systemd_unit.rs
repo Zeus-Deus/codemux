@@ -25,7 +25,7 @@ fn systemd_keeps_percent_encoded_api_url_literal() {
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(
         dir.path().join("codemux-api-env-probe.service"),
-        systemd_unit("/usr/bin/env", Some(url)),
+        systemd_unit("/usr/bin/env", Some(url)).unwrap(),
     )
     .unwrap();
     let output = Command::new(binary)

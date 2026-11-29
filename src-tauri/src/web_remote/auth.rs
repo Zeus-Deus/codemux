@@ -17,7 +17,7 @@
 //! every state-touching request so a page on another site cannot ride a
 //! browser's stored cookie.
 
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -210,55 +210,58 @@ impl TicketStore {
 
 // ── Pairing rate limiter ────────────────────────────────────────────
 
+/// Maximum pairing-rate entries kept for unauthenticated peers.
 const RATE_LIMIT_IP_CAP: usize = 4096;
-const RATE_LIMIT_PRUNE_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct RateLimiter {
-    inner: Mutex<RateLimitBuckets>,
+    inner: Mutex<RateLimitState>,
+}
+
+#[derive(Default)]
+struct RateLimitState {
+    hits: HashMap<IpAddr, usize>,
+    // A record per accepted attempt, capped at IP_CAP times MAX hits.
+    // Recording under one lock keeps expiry in the same order as insertion.
+    attempts: VecDeque<(Instant, IpAddr)>,
 }
 
 impl RateLimiter {
     /// Record an attempt from `ip` and report whether it is allowed. Rejected
     /// attempts never extend the client's rate limit.
     pub fn check_and_record(&self, ip: IpAddr) -> bool {
-        let mut buckets = self.inner.lock().unwrap();
-        buckets.check_and_record(ip, Instant::now())
+        let mut state = self.inner.lock().unwrap();
+        state.check_and_record_at(ip, Instant::now())
     }
 }
 
-#[derive(Default)]
-struct RateLimitBuckets {
-    hits: HashMap<IpAddr, Vec<Instant>>,
-    last_pruned: Option<Instant>,
-}
-
-impl RateLimitBuckets {
-    fn check_and_record(&mut self, ip: IpAddr, now: Instant) -> bool {
-        if self
-            .last_pruned
-            .is_none_or(|last| now.duration_since(last) >= RATE_LIMIT_PRUNE_INTERVAL)
-        {
-            self.hits.retain(|_, hits| {
-                hits.last()
-                    .is_some_and(|hit| now.duration_since(*hit) < RATE_LIMIT_WINDOW)
-            });
-            self.last_pruned = Some(now);
+impl RateLimitState {
+    fn check_and_record_at(&mut self, ip: IpAddr, now: Instant) -> bool {
+        // Reclaim expired attempts first, so capacity frees as soon as a
+        // bucket ages out rather than after a periodic sweep.
+        while let Some(&(recorded, peer)) = self.attempts.front() {
+            if now.duration_since(recorded) < RATE_LIMIT_WINDOW {
+                break;
+            }
+            self.attempts.pop_front();
+            let count = self.hits.get_mut(&peer).expect("queued attempt has a bucket");
+            *count -= 1;
+            if *count == 0 {
+                self.hits.remove(&peer);
+            }
         }
 
-        let full = self.hits.len() >= RATE_LIMIT_IP_CAP;
-        let hits = match self.hits.entry(ip) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            // Preserve established quotas under load. An unseen address can
-            // retry after the next sweep frees capacity.
-            Entry::Vacant(_) if full => return false,
-            Entry::Vacant(entry) => entry.insert(Vec::new()),
-        };
-        hits.retain(|hit| now.duration_since(*hit) < RATE_LIMIT_WINDOW);
-        if hits.len() >= RATE_LIMIT_MAX {
+        // Preserve established quotas under load. An unseen address can retry
+        // once an existing bucket expires.
+        if self.hits.len() >= RATE_LIMIT_IP_CAP && !self.hits.contains_key(&ip) {
             return false;
         }
-        hits.push(now);
+        let count = self.hits.entry(ip).or_default();
+        if *count >= RATE_LIMIT_MAX {
+            return false;
+        }
+        *count += 1;
+        self.attempts.push_back((now, ip));
         true
     }
 }
@@ -526,24 +529,25 @@ mod tests {
         let start = Instant::now();
         let first_ip = std::net::Ipv4Addr::new(198, 18, 0, 0).to_bits();
         let ip = |n: usize| IpAddr::V4(std::net::Ipv4Addr::from_bits(first_ip + n as u32));
-        let mut buckets = RateLimitBuckets::default();
+        let step = Duration::from_secs(5);
+        let mut buckets = RateLimitState::default();
 
         for i in 0..RATE_LIMIT_IP_CAP - 1 {
-            assert!(buckets.check_and_record(ip(i), start));
+            assert!(buckets.check_and_record_at(ip(i), start));
         }
         let active = ip(RATE_LIMIT_IP_CAP - 1);
         for _ in 0..RATE_LIMIT_MAX {
-            assert!(buckets.check_and_record(active, start + RATE_LIMIT_PRUNE_INTERVAL));
+            assert!(buckets.check_and_record_at(active, start + step));
         }
         let newcomer = ip(RATE_LIMIT_IP_CAP);
-        let before_expiry = start + RATE_LIMIT_PRUNE_INTERVAL * 2;
-        assert!(!buckets.check_and_record(newcomer, before_expiry));
-        assert!(!buckets.check_and_record(active, before_expiry));
+        let before_expiry = start + step * 2;
+        assert!(!buckets.check_and_record_at(newcomer, before_expiry));
+        assert!(!buckets.check_and_record_at(active, before_expiry));
         assert_eq!(buckets.hits.len(), RATE_LIMIT_IP_CAP);
 
         let after_expiry = start + RATE_LIMIT_WINDOW;
-        assert!(buckets.check_and_record(newcomer, after_expiry));
-        assert!(!buckets.check_and_record(active, after_expiry));
+        assert!(buckets.check_and_record_at(newcomer, after_expiry));
+        assert!(!buckets.check_and_record_at(active, after_expiry));
         assert_eq!(buckets.hits.len(), 2);
     }
 
@@ -557,6 +561,32 @@ mod tests {
         assert!(!rl.check_and_record(ip), "attempt beyond limit blocked");
         // A different IP is unaffected.
         assert!(rl.check_and_record("203.0.113.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn rate_limiter_reclaims_expired_capacity_without_evicting_active_peers() {
+        let mut state = RateLimitState::default();
+        let start = Instant::now();
+        let oldest = "203.0.113.7".parse().unwrap();
+        let next = "203.0.113.9".parse().unwrap();
+        let later = start + Duration::from_secs(30);
+        assert!(state.check_and_record_at(oldest, start));
+        for i in 0..RATE_LIMIT_IP_CAP - 1 {
+            let peer = IpAddr::V6(std::net::Ipv6Addr::from(i as u128));
+            for _ in 0..RATE_LIMIT_MAX {
+                assert!(state.check_and_record_at(peer, later));
+            }
+        }
+        assert_eq!(state.hits.len(), RATE_LIMIT_IP_CAP);
+        assert!(!state.check_and_record_at(next, later));
+        assert_eq!(state.attempts.len(), 1 + (RATE_LIMIT_IP_CAP - 1) * RATE_LIMIT_MAX);
+
+        let expiry = start + RATE_LIMIT_WINDOW;
+        assert!(state.check_and_record_at(next, expiry));
+        assert_eq!(state.hits.len(), RATE_LIMIT_IP_CAP);
+        assert!(!state.hits.contains_key(&oldest));
+        assert!(!state.check_and_record_at(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), expiry));
+        assert_eq!(state.attempts.len(), 1 + (RATE_LIMIT_IP_CAP - 1) * RATE_LIMIT_MAX);
     }
 
     #[test]
