@@ -697,6 +697,17 @@ pub async fn workspace_push_to_host<R: tauri::Runtime>(
 
     #[cfg(unix)]
     {
+        // Reject a target that rsync would reinterpret before contacting the
+        // host or interrupting any local chat sessions.
+        if let Err(reason) = crate::ssh::push::rsync_ssh_target(&host.ssh_target) {
+            return Ok(WorkspacePushOutcome {
+                ok: false,
+                message: format!("rsync failed: {reason}"),
+                remote_path: None,
+                rsync_summary: None,
+            });
+        }
+
         // Key the host landing path on project_uid so two different repos
         // sharing a basename don't clobber each other on the host. The exact
         // landing path is recorded (origin_path), so pull-back resolves it
@@ -1052,6 +1063,19 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
         // De-dup while preserving order (uid-keyed == basename when no uid).
         candidate_sources.dedup();
 
+        // Validate the sources under the migration gate, before contacting
+        // the host or stopping chats. A registered path that rsync cannot
+        // transfer must leave the existing conversation running on the host.
+        if let Err(reason) = crate::ssh::push::rsync_ssh_target(&host.ssh_target)
+            .and_then(|_| validate_pull_sources(&mut candidate_sources))
+        {
+            return Ok(WorkspacePullOutcome {
+                ok: false,
+                message: format!("rsync failed: {reason}"),
+                rsync_summary: None,
+            });
+        }
+
         // Resolve the source under the migration gate before interrupting
         // active chats. Only a missing directory allows trying a fallback.
         let mut preparation = None;
@@ -1159,6 +1183,18 @@ pub async fn workspace_pull_back_impl<R: tauri::Runtime>(
             rsync_summary: None,
         })
     }
+}
+
+#[cfg(unix)]
+fn validate_pull_sources(sources: &mut Vec<String>) -> Result<(), String> {
+    let first = sources.first().expect("at least one pull source candidate");
+    if !crate::ssh::push::is_transfer_safe_remote_path(first) {
+        return Err(crate::ssh::push::unsafe_remote_path_reason(first));
+    }
+    // Invalid fallbacks cannot be transferred. Keep a valid authoritative
+    // source usable even when a legacy fallback contains unsupported text.
+    sources.retain(|source| crate::ssh::push::is_transfer_safe_remote_path(source));
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -1763,6 +1799,20 @@ mod hosts_push_tests;
 #[cfg(test)]
 mod tests {
     use super::{interpret_github_probe, validate_host_fields};
+
+    #[cfg(unix)]
+    #[test]
+    fn pull_source_validation_rejects_unsupported_registry_path() {
+        let mut sources = vec![
+            "/srv/project with space".to_string(),
+            "~/.codemux/worktrees/proj/main".to_string(),
+        ];
+        let error = super::validate_pull_sources(&mut sources).unwrap_err();
+        assert!(error.contains("/srv/project with space"), "{error}");
+        let mut with_bad_fallback = vec!["/srv/project".into(), "/srv/old project".into()];
+        assert!(super::validate_pull_sources(&mut with_bad_fallback).is_ok());
+        assert_eq!(with_bad_fallback, vec!["/srv/project"]);
+    }
 
     #[cfg(unix)]
     #[tokio::test]
