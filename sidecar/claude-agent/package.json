@@ -18,6 +18,7 @@
     "typescript": "^5.6.0"
   },
   "overrides": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@hono/node-server": "2.1.11"
   }
 }
