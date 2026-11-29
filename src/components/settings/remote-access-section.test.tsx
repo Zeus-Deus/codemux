@@ -310,7 +310,7 @@ describe("RemoteAccessSection — disabled", () => {
     render(<RemoteAccessSection />);
     await waitFor(() => expect(cmds.webRemoteStatus).toHaveBeenCalled());
 
-    expect(screen.getByRole("heading", { name: /^Remote Access$/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /^Remote access$/ })).toBeInTheDocument();
     const toggle = screen.getByRole("switch", { name: /toggle remote access/i });
     expect(toggle).toHaveAttribute("data-state", "unchecked");
     // A legacy config (no `lan_enabled`) still has its listener on, scoped to

@@ -1,5 +1,5 @@
 import { Check, CircleCheck, Copy } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
@@ -74,10 +74,13 @@ export function tasksToMarkdown(snapshot: TasksSnapshot): string {
 export function TasksPanel({
   snapshot,
   updatedAt = null,
+  actions,
 }: {
   snapshot: TasksSnapshot;
   /** Clock time (ms) the snapshot was last applied; null hides the caption. */
   updatedAt?: number | null;
+  /** Pane actions (Copy), at the end of the status row. */
+  actions?: ReactNode;
 }) {
   const total = snapshot.tasks.length;
   const completed = snapshot.tasks.filter(
@@ -122,6 +125,7 @@ export function TasksPanel({
               )}
             </span>
           )}
+          {actions}
         </div>
         <div
           className="h-1 overflow-hidden rounded-full bg-line-strong"
@@ -202,13 +206,8 @@ export function TasksPanel({
 }
 
 /**
- * The tasks pane's actions, rendered into the deck tab row's pane-action
- * slot: Copy-as-markdown, which used to sit in this panel's own footer.
- *
- * The "updates live" caption that travelled with it is gone. It shared the
- * row with the tabs after the deck collapsed to a single band, and the
- * status foot below already reports the live figure it was promising
- * ("3 of 4 done · 1 working").
+ * The tasks pane's actions: Copy-as-markdown, at the end of the panel's own
+ * status row (pass it as `TasksPanel`'s `actions`).
  */
 export function TasksPaneActions({ snapshot }: { snapshot: TasksSnapshot }) {
   const [copied, setCopied] = useState(false);

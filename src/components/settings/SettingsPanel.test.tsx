@@ -341,7 +341,7 @@ describe("SettingsPanel", () => {
     expect(view.getByText("Reach this machine from other devices and outside assistants.")).toBeInTheDocument();
     const onThisPage = view.getByRole("navigation", { name: "On this page" });
     expect(within(onThisPage).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "Devices", "Remote Access", "Outside assistants",
+      "Devices", "Remote access", "Outside assistants",
     ]);
     expect(view.getByRole("heading", { level: 2, name: "Outside assistants" })).toBeInTheDocument();
     view.unmount();
@@ -754,7 +754,7 @@ describe("Settings footer navigation", () => {
       expect(commands.agentConnectorStatus).toHaveBeenCalledTimes(2);
       for (const fn of [commands.listMcpServers, commands.getMcpRuntimeStatus, commands.setMcpDisabledIds, commands.primeMcpRuntime]) expect(fn).not.toHaveBeenCalled();
       expect(view.queryByLabelText("Refresh MCP servers")).not.toBeInTheDocument();
-      expect(view.queryByRole("button", { name: "MCP Servers" })).not.toBeInTheDocument();
+      expect(view.queryByRole("button", { name: "MCP servers" })).not.toBeInTheDocument();
       expect(useFeatureFlags.getState().enableAgentChat).toBe(false);
     } finally { view.unmount(); useFeatureFlags.setState({ enableAgentChat: true }); requestedSection = null; }
   });

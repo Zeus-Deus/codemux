@@ -1813,7 +1813,11 @@ export function SidebarInbox() {
       const rect = row.getBoundingClientRect();
       const header = inbox.querySelector("[data-sidebar-sticky-header]");
       const top = header?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top;
-      return rect.top >= top - 1 && rect.bottom <= scroller.getBoundingClientRect().bottom + 1;
+      // The shelf toggles stick over the bottom of the list, so a row under
+      // them is out of view too.
+      const foot = scroller.querySelector("[data-sidebar-sticky-foot]");
+      const bottom = foot?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+      return rect.top >= top - 1 && rect.bottom <= bottom + 1;
     };
     followUntilRef.current = performance.now() + ACTIVE_FOLLOW_MS;
     let wasInView = inView();

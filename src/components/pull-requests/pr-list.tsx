@@ -645,7 +645,7 @@ function EmptyList({
         </ul>
         {signedOut && (
           <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
-            Check that the host CLI is signed in under Settings ▸ Source Control.
+            Check that the host CLI is signed in under Settings ▸ Source control.
           </p>
         )}
       </div>
@@ -680,7 +680,7 @@ function EmptyList({
         className="mt-1"
         onClick={() => useUIStore.getState().setShowSettings(true, "source_control")}
       >
-        Open Source Control settings
+        Open Source control settings
       </Button>
     </div>
   );

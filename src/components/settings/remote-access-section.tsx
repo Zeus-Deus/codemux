@@ -1578,7 +1578,7 @@ export function RemoteAccessSection() {
       {/* Header + kill switch */}
       <div className="space-y-4">
         <SectionHeader
-          title="Remote Access"
+          title="Remote access"
           action={
             <Switch
               checked={enabled}

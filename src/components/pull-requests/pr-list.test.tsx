@@ -374,7 +374,7 @@ describe("footer and empty states", () => {
     useUIStore.setState({ showSettings: false, settingsSection: null });
     renderList({ rows: [], hostCount: 2 });
     expect(screen.getByText("No open pull requests.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Open Source Control settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Source control settings" }));
     expect(useUIStore.getState()).toMatchObject({ showSettings: true, settingsSection: "source_control" });
   });
 });

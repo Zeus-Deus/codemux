@@ -2055,7 +2055,7 @@ export function Composer({
         },
         {
           id: "attach:mcp",
-          label: "MCP Servers…",
+          label: "MCP servers…",
           description: "Toggle integrations the agent can call",
           command: "",
           icon: Server,

@@ -151,7 +151,7 @@ it("shows a fresh user only the local rows and the network switch", async () => 
   expect(screen.queryByRole("heading", { name: "Assistants with access" })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Create token" })).not.toBeInTheDocument();
-  expect(screen.queryByText(/Remote Access/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Remote access/i)).not.toBeInTheDocument();
   expect(screen.getByText(/only names the assistant on the messages it sends/)).toHaveTextContent(/Hermes starts as Supervised/);
 });
 
@@ -192,7 +192,7 @@ it("reports a listener failure and changes the port by read-back", async () => {
   expect(await screen.findByText("Couldn’t listen on port 4378")).toBeInTheDocument();
   expect(screen.getByText("bind 127.0.0.1:4378: Address already in use")).toBeInTheDocument();
   expect(screen.getByText(/A new port signs out every assistant that has access/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Open Remote Access" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open Remote access" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Create token" })).not.toBeInTheDocument();
   const write = deferred<AgentConnectorStatus>();
   api.config.mockReturnValue(write.promise);

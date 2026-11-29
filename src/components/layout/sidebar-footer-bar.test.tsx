@@ -474,7 +474,7 @@ describe("footer customization", () => {
     const { container } = renderFooter(expanded);
     expect(within(container).getByRole("button", { name: "Menu" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "More footer destinations" }));
-    await userEvent.click(screen.getByRole("button", { name: "Settings · Session Restore" }));
+    await userEvent.click(screen.getByRole("button", { name: "Settings · Session restore" }));
     expect(setShowSettingsMock).toHaveBeenCalledWith(true, "session_restore");
   });
 

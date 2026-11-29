@@ -137,7 +137,7 @@ function OutboundMcpSection({ projectRoot }: Props) {
   return (
     <div>
       <SectionHeader
-        title="MCP Servers"
+        title="MCP servers"
         description="Model Context Protocol servers expose tools to your agent. Configured servers start when needed; plugin servers start when their plugin registers them. Toggle a row off to stop it. Codemux's own MCP is always on."
         action={
           <Button

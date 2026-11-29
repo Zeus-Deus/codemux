@@ -2797,7 +2797,7 @@ export function SettingsView() {
         return (
           <div>
             <SectionHeader
-              title="Source Control"
+              title="Source control"
               description="Codemux reads pull and merge requests through each product's own command-line tool. This is where you check that tooling is installed and signed in, and where you tell Codemux which product a self-hosted server runs."
             />
             <SourceControlSection />
@@ -3063,7 +3063,7 @@ export function SettingsView() {
         return (
           <div>
             <SectionHeader
-              title="Session Restore"
+              title="Session restore"
               description="Restore terminal scrollback when reopening Codemux."
             />
             <div className="space-y-1">

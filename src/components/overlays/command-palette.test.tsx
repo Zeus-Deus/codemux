@@ -1047,7 +1047,7 @@ describe("command palette — settings pages", () => {
     await user.type(screen.getByRole("combobox"), "scrollback");
 
     expect(screen.getByText("Settings pages")).toBeInTheDocument();
-    await user.click(screen.getByText("Settings · Session Restore"));
+    await user.click(screen.getByText("Settings · Session restore"));
     expect(mocks.ui.setShowSettings).toHaveBeenCalledWith(true, "session_restore");
   });
 

@@ -732,16 +732,17 @@ describe("RightPanel Tasks pane", () => {
     ).toBeNull();
   });
 
-  // The tasks pane's Copy button is a pane action in its bar, without the
-  // old "updates live" caption; the task list states its own progress.
-  it("puts the tasks pane's Copy action in its bar, without the caption", () => {
+  // The tasks pane's Copy button sits in the task list's own status row,
+  // without the old "updates live" caption, so the pane needs no bar.
+  it("puts the tasks pane's Copy action in its status row, without the caption", () => {
     mocks.tasks = {
       tasks: [{ task_id: "1", title: "Working", status: "in_progress", blocked_by: [] }],
     };
     renderDeck({ activeTab: "tasks" });
-    const bar = screen.getByTestId("right-panel-pane-bar");
-    expect(bar.contains(screen.getByTestId("tasks-copy"))).toBe(true);
-    expect(bar).not.toHaveTextContent("updates live");
+    const panel = screen.getByTestId("tasks-panel");
+    expect(panel.contains(screen.getByTestId("tasks-copy"))).toBe(true);
+    expect(screen.queryByTestId("right-panel-pane-bar")).toBeNull();
+    expect(panel).not.toHaveTextContent("updates live");
     expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
   });
 });

@@ -1031,8 +1031,8 @@ export const RightPanel = memo(function RightPanel({
         break;
       }
       case "tasks":
-        // The task list states its own progress in its first row.
-        if (tasksSnapshot) actions = <TasksPaneActions snapshot={tasksSnapshot} />;
+        // The task list states its own progress, with Copy, in its first
+        // row, so it needs no bar of its own.
         break;
       case "subagents":
         if (subagentSummary.groups > 0) {
@@ -1238,7 +1238,11 @@ export const RightPanel = memo(function RightPanel({
         ) : activePane === "workflows" ? (
           <WorkflowPanel key={workspaceId} workspaceId={workspaceId} />
         ) : activePane === "tasks" && tasksSnapshot ? (
-          <TasksPanel snapshot={tasksSnapshot} updatedAt={tasksUpdatedAt} />
+          <TasksPanel
+            snapshot={tasksSnapshot}
+            updatedAt={tasksUpdatedAt}
+            actions={<TasksPaneActions snapshot={tasksSnapshot} />}
+          />
         ) : activePane === "orchestration" && workflowRun ? (
           <OrchestrationPanel
             workspace={workspace}

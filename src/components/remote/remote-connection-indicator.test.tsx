@@ -83,7 +83,7 @@ describe("RemoteConnectionChip", () => {
 });
 
 describe("RemoteConnectionBanner", () => {
-  it("shows a loud amber reconnecting banner while backing off", () => {
+  it("shows a centred reconnecting banner with the working symbol while backing off", () => {
     useRemoteConnectionStore.getState().setReconnecting("127.0.0.1:4379");
     render(<RemoteConnectionBanner />);
     const banner = screen.getByTestId("remote-connection-banner");
@@ -93,16 +93,21 @@ describe("RemoteConnectionBanner", () => {
     // Loud = centered fixed overlay, never the old bottom-left anchor.
     expect(banner.className).toContain("fixed");
     expect(banner.className).toContain("-translate-x-1/2");
-    expect(banner.className).toContain("border-status-working/45");
+    expect(
+      banner.querySelector('[data-slot="status-symbol"]'),
+    ).toHaveAttribute("data-status-kind", "working");
   });
 
-  it("shows a loud red banner with the revoked message when offline", () => {
+  it("shows a centred banner in the failed tone with the revoked message when offline", () => {
     useRemoteConnectionStore.getState().setOffline("Remote access revoked");
     render(<RemoteConnectionBanner />);
     const banner = screen.getByTestId("remote-connection-banner");
     expect(banner).toHaveTextContent("Remote access revoked");
     expect(banner).toHaveAttribute("data-state", "offline");
-    expect(banner.className).toContain("border-status-attention/40");
+    expect(banner.className).toContain("text-bad");
+    expect(
+      banner.querySelector('[data-slot="status-symbol"]'),
+    ).toHaveAttribute("data-status-kind", "failed");
   });
 
   it("renders nothing while connected (the quiet chip owns that state)", () => {
