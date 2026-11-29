@@ -1032,3 +1032,94 @@ fn the_cli_asks_for_the_passphrase_at_a_terminal() {
     let (ok, output) = run("wrong horse battery");
     assert!(!ok && output.contains("owner passphrase is incorrect"), "{output}");
 }
+
+/// A Codemux API that answers one email sign-in, as `codemux connect`
+/// verifies it.
+fn one_sign_in_api() -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    let api = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "sign-in request ended before its headers");
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let body = r#"{"token":"live-token","expiresAt":"2099-01-01T00:00:00Z","user":{"id":"live-user","email":"live@example.com","name":null,"image":null}}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        stream.flush().unwrap();
+    });
+    (api_url, api)
+}
+
+/// `codemux connect` against this running instance, signing in as it goes.
+fn live_connect(serve: &Serve, env: &[(&str, &str)]) -> std::process::Output {
+    let (api_url, api) = one_sign_in_api();
+    let mut env = env.to_vec();
+    env.extend([("CODEMUX_API_URL", api_url.as_str()), ("CODEMUX_PASSWORD", "live-password")]);
+    let output = serve.cli(&["connect", "--email", "live@example.com"], &env);
+    api.join().unwrap();
+    output
+}
+
+/// A `connect` that the instance refuses (the owner lock without the
+/// passphrase, or an agent process) changes neither the saved account nor
+/// the remote settings; the owner's `connect` saves both.
+#[test]
+fn a_refused_live_connect_changes_neither_the_account_nor_remote_access() {
+    let marker = [(AGENT_PROCESS, "1")];
+    for (serve, env, refusal) in [
+        (Serve::start_locked(PASSPHRASE), &[][..], "owner passphrase"),
+        (Serve::start(&[]), &marker[..], "admin_refused"),
+    ] {
+        let before = serve.json("web_remote_status", "{}", &[]);
+        let refused = live_connect(&serve, env);
+        assert!(!refused.status.success(), "{}", text(&refused));
+        assert!(text(&refused).contains(refusal), "{}", text(&refused));
+        let account = serve.cli(&["login", "--status"], &[]);
+        assert!(text(&account).contains("Not signed in"), "a refused connect saved the account: {}", text(&account));
+        let after = serve.json("web_remote_status", "{}", &[]);
+        for field in ["enabled", "relay_mode_enabled", "lan_enabled", "port", "bind_scope"] {
+            assert_eq!(after["data"][field], before["data"][field], "{field} changed: {after}");
+        }
+    }
+
+    let serve = Serve::start(&[]);
+    let connected = live_connect(&serve, &[]);
+    assert!(connected.status.success(), "{}\n{}", text(&connected), serve.log());
+    assert!(text(&connected).contains("live@example.com"), "{}", text(&connected));
+    let account = serve.cli(&["login", "--status"], &[]);
+    assert!(text(&account).contains("live@example.com"), "{}", text(&account));
+    let status = serve.json("web_remote_status", "{}", &[]);
+    assert_eq!(status["data"]["relay_mode_enabled"], true, "{status}");
+}
+
+/// Two `owner_lock_set` requests sent together with no lock: exactly one
+/// wins, and the other is told the lock changed.
+#[test]
+fn concurrent_first_passphrases_let_exactly_one_win() {
+    let serve = Serve::start(&[]);
+    let verifiers = ["c2FsdEE", "c2FsdEI", "c2FsdEM", "c2FsdEQ"].map(|salt| {
+        format!("$argon2id$v=19$m=65536,t=3,p=1${salt}$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g")
+    });
+    let serve = &serve;
+    let replies: Vec<Value> = std::thread::scope(|scope| {
+        let threads: Vec<_> = verifiers
+            .iter()
+            .map(|verifier| scope.spawn(move || serve.raw("owner_lock_set", json!({"verifier": verifier}), None, None)))
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    assert_eq!(replies.iter().filter(|reply| reply["ok"] == true).count(), 1, "{replies:?}");
+    for reply in replies.iter().filter(|reply| reply["ok"] != true) {
+        let error = reply["error"].as_str().unwrap();
+        // Authorized before the winner committed: the lock changed. After:
+        // the passphrase is now required.
+        assert!(error.contains("owner lock changed") || error.starts_with("owner_proof_required"), "{reply}");
+    }
+    assert_eq!(serve.json("owner_lock_status", "{}", &[])["data"]["enabled"], true);
+}
+

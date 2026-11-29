@@ -8,7 +8,7 @@
 //! | step | what it does | reuses |
 //! |------|--------------|--------|
 //! | 1 | verify sign-in, then save it (under layout ownership when nothing runs) | [`crate::auth::cli_login::prepare_connect_sign_in`] |
-//! | 2 | persist `enabled` + `relay_mode_enabled` | [`super::update_config_headless`] / the `web_remote_enable` + `web_remote_set_relay` control commands |
+//! | 2 | persist `enabled` + `relay_mode_enabled` | [`super::update_config_headless`] / the owner-gated `web_remote_connect` control command, which also saves the verified account |
 //! | 3 | keep it running across logout/reboot | a systemd **user** unit running `codemux serve` |
 //!
 //! ## Why step 3 branches on a running instance
@@ -1100,15 +1100,36 @@ const CONNECT_RUNNING_BACKEND_GUIDANCE: &str = "A Codemux instance owns this con
 /// control socket instead of installing a service (two backends on one
 /// machine would fight over the port and the database). The running instance
 /// persists `enabled` / `relay_mode_enabled`, so `restore_on_boot` brings the
-/// same state back on its next launch. With the owner lock on, the socket
-/// asks for the owner passphrase once for this command.
+/// same state back on its next launch.
+///
+/// The CLI only verifies the credentials. The session, still unsaved, goes to
+/// the instance inside one owner-gated `web_remote_connect` request, which
+/// saves it (bound to the session revision read before verification) and
+/// configures remote access only after the request is authorized. A refused
+/// request (an agent, or the owner lock without the passphrase) changes
+/// neither the saved account nor the remote settings.
 async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
     let db = crate::database::init_database()?;
     let prepared_sign_in = cli_login::prepare_connect_sign_in(&db, opts.email).await?;
-    let identity = cli_login::commit_connect_sign_in(&db, prepared_sign_in)?
-        .identity()
-        .to_string();
-    let cfg = configure_via_control_socket(opts.scope, opts.port).await?;
+    let mut params = json!({
+        "session": prepared_sign_in.into_request()?,
+        "keep_relay_only": keep_lan_disabled_live(opts.scope.is_some() || opts.port.is_some()).await,
+    });
+    if let Some(scope) = opts.scope {
+        params["scope"] = json!(scope);
+    }
+    if let Some(port) = opts.port {
+        params["port"] = json!(port);
+    }
+    let response = send_control_request(ControlRequest { command: "web_remote_connect".into(), params }).await?;
+    if !response.ok {
+        return Err(response
+            .error
+            .unwrap_or_else(|| "the running Codemux instance refused to set up remote access".into()));
+    }
+    let data = response.data.unwrap_or(json!({}));
+    let identity = data["account"].as_str().unwrap_or("the account stored on this machine").to_owned();
+    let cfg = config_from_enable_status(&data["enable"]["status"]);
     println!();
     print!(
         "{}",
@@ -1125,71 +1146,27 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
     Ok(())
 }
 
-/// Configure a RUNNING instance: flip relay mode on, then enable web remote
-/// (with any scope/port). Two calls because they are two different concerns in
-/// the running app — the parallel iroh endpoint and the LAN listener. Relay
-/// goes first because it does not depend on the listener: with it on, a
-/// listener that can't bind (port taken, no tailnet yet) leaves the instance
-/// serving relay-only instead of rolling the whole enable back.
-async fn configure_via_control_socket(
-    scope: Option<String>,
-    port: Option<u16>,
-) -> Result<WebRemoteConfig, String> {
-    // Decide whether LAN stays off on the instance's switches BEFORE turning
-    // relay mode on below, which would make a config with neither way in look
-    // relay-only. An instance that can't answer gets the listener, as before.
-    let keep_lan_disabled = match send_control_request(ControlRequest {
-        command: "web_remote_status".into(),
-        params: json!({}),
-    })
-    .await
-    {
+/// Whether the running instance's LAN listener stays off: `connect` is about
+/// the relay, so a relay-only setup stays relay-only unless a scope/port flag
+/// asks for the listener. Decided on the switches before relay mode is turned
+/// on. An instance that can't answer gets the listener, as before.
+async fn keep_lan_disabled_live(has_lan_flags: bool) -> bool {
+    match send_control_request(ControlRequest { command: "web_remote_status".into(), params: json!({}) }).await {
         Ok(resp) if resp.ok => resp.data.is_some_and(|s| {
             super::keeps_lan_disabled(
                 s["relay_mode_enabled"].as_bool().unwrap_or(false),
                 s["lan_enabled"].as_bool().unwrap_or(true),
                 false,
-                scope.is_some() || port.is_some(),
+                has_lan_flags,
             )
         }),
         _ => false,
-    };
+    }
+}
 
-    let relay = send_control_request(ControlRequest {
-        command: "web_remote_set_relay".into(),
-        params: json!({ "enabled": true }),
-    })
-    .await?;
-    if !relay.ok {
-        return Err(relay
-            .error
-            .unwrap_or_else(|| "the running Codemux instance refused to enable relay mode".into()));
-    }
-
-    // `keep_relay_only`: this is `connect`, not `remote enable`, so a relay-only
-    // setup stays relay-only unless a scope/port flag asks for the listener.
-    let mut params = json!({ "keep_relay_only": keep_lan_disabled });
-    if let Some(s) = scope {
-        params["scope"] = json!(s);
-    }
-    if let Some(p) = port {
-        params["port"] = json!(p);
-    }
-    let enable = send_control_request(ControlRequest {
-        command: "web_remote_enable".into(),
-        params,
-    })
-    .await?;
-    if !enable.ok {
-        return Err(enable
-            .error
-            .unwrap_or_else(|| "the running Codemux instance refused to enable remote access".into()));
-    }
-
-    // The enable response carries the authoritative post-change status.
-    let data = enable.data.unwrap_or(json!({}));
-    let status = &data["status"];
-    Ok(WebRemoteConfig {
+/// The post-change config from a `ControlEnableResult`'s status.
+fn config_from_enable_status(status: &Value) -> WebRemoteConfig {
+    WebRemoteConfig {
         enabled: status["enabled"].as_bool().unwrap_or(true),
         lan_enabled: status["lan_enabled"].as_bool().unwrap_or(true),
         port: status["port"]
@@ -1202,7 +1179,7 @@ async fn configure_via_control_socket(
             .to_string(),
         relay_mode_enabled: status["relay_mode_enabled"].as_bool().unwrap_or(true),
         ..WebRemoteConfig::default()
-    })
+    }
 }
 
 /// The layout lock covers backends that have not opened a control socket yet.

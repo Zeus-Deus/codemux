@@ -878,16 +878,16 @@ where
                 let request = envelope.request;
                 let refused = match &resolved {
                     Err(refused) => Some(refused.clone()),
-                    Ok(caller) => locked_nested_write(caller, &request),
+                    Ok((caller, _)) => locked_nested_write(caller, &request),
                 };
                 if let Some(refused) = refused {
                     control_response(Err(refused.to_string()))
                 } else if !may_park(&request) {
-                    let caller = resolved.expect("refusals were answered above");
-                    dispatch_request_as(&app, &caller, request).await
+                    let (caller, grant) = resolved.expect("refusals were answered above");
+                    dispatch_socket_request(&app, &caller, grant, request).await
                 } else {
-                    let caller = resolved.expect("refusals were answered above");
-                    let work = dispatch_request_as(&app, &caller, request);
+                    let (caller, grant) = resolved.expect("refusals were answered above");
+                    let work = dispatch_socket_request(&app, &caller, grant, request);
                     tokio::pin!(work);
                     loop {
                         tokio::select! {
@@ -1252,7 +1252,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 }
 
 /// Runs a request as the owner. Only tests call it: every socket request
-/// goes through [`dispatch_request_as`] with the caller it resolved.
+/// goes through [`dispatch_socket_request`] with the caller it resolved.
 #[cfg(test)]
 pub(crate) async fn dispatch_request<R: Runtime>(app: &AppHandle<R>, request: ControlRequest) -> ControlResponse {
     dispatch_request_as(app, &SocketCaller::owner(), request).await
@@ -1356,11 +1356,25 @@ fn control_response(result: Result<Value, String>) -> ControlResponse {
     }
 }
 
-/// Runs a request for `caller`: the access gate (`command_access` then
-/// `SocketCaller::permits`), then the command's handler.
+/// [`dispatch_socket_request`] for a caller tests construct directly, as if
+/// it were this app process.
+#[cfg(test)]
 pub(crate) async fn dispatch_request_as<R: Runtime>(
     app: &AppHandle<R>,
     caller: &SocketCaller,
+    request: ControlRequest,
+) -> ControlResponse {
+    dispatch_socket_request(app, caller, crate::owner_auth::OwnerGrant::App, request).await
+}
+
+/// Runs a request for `caller`: the access gate (`command_access` then
+/// `SocketCaller::permits`), then the command's handler. `grant` is what the
+/// caller's owner access rested on when it was authorized; owner-lock changes
+/// apply only if the lock is still in that state.
+async fn dispatch_socket_request<R: Runtime>(
+    app: &AppHandle<R>,
+    caller: &SocketCaller,
+    grant: crate::owner_auth::OwnerGrant,
     request: ControlRequest,
 ) -> ControlResponse {
     let required = crate::control_identity::command_access(&request.command, &request.params);
@@ -2548,22 +2562,55 @@ pub(crate) async fn dispatch_request_as<R: Runtime>(
             crate::web_remote::control_pair(app, name)
                 .and_then(|res| serde_json::to_value(res).map_err(|error| error.to_string()))
         }
+        // `codemux connect` against this running instance: one Admin request
+        // that saves the account the CLI verified (bound to the session
+        // revision it read first) and turns relay and remote access on. It
+        // runs only after the request was authorized, so a refused `connect`
+        // changes neither the saved session nor the remote settings.
+        "web_remote_connect" => {
+            #[derive(Deserialize)] #[serde(deny_unknown_fields)]
+            struct Args {
+                #[serde(default)] session: Value,
+                #[serde(default)] scope: Option<String>,
+                #[serde(default)] port: Option<u16>,
+                #[serde(default)] keep_relay_only: bool,
+            }
+            match serde_json::from_value::<Args>(request.params.clone()) {
+                Err(error) => Err(error.to_string()),
+                Ok(args) => async {
+                    let prepared = crate::auth::cli_login::PreparedConnectSignIn::from_request(args.session)?;
+                    let account = {
+                        let db: State<'_, crate::database::DatabaseStore> = app.state();
+                        crate::auth::cli_login::commit_connect_sign_in(&db, prepared)?.identity().to_string()
+                    };
+                    crate::web_remote::control_set_relay(app, true).await?;
+                    let enabled = crate::web_remote::control_enable_as_configured(app, args.scope, args.port, args.keep_relay_only).await?;
+                    Ok::<_, String>(serde_json::json!({
+                        "account": account,
+                        "enable": serde_json::to_value(enabled).map_err(|error| error.to_string())?,
+                    }))
+                }.await,
+            }
+        }
         // The optional owner lock (`codemux owner passphrase …`). Setting,
         // replacing or clearing it is Admin: with the lock on that needs the
-        // current passphrase, and agent processes are always refused.
+        // current passphrase, and agent processes are always refused. Each
+        // change applies only while the lock is still in the state the
+        // request was authorized against (`grant`), checked and committed
+        // under one guard.
         "owner_lock_status" => Ok(crate::owner_auth::server_status()),
         "owner_lock_set" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args { verifier: String, #[serde(default)] replace: bool }
             match serde_json::from_value::<Args>(request.params.clone()) {
-                Ok(args) => tokio::task::spawn_blocking(move || crate::owner_auth::server_set(&args.verifier, args.replace))
+                Ok(args) => tokio::task::spawn_blocking(move || crate::owner_auth::server_set(&args.verifier, args.replace, grant))
                     .await
                     .map_err(|error| error.to_string())
                     .and_then(|result| result),
                 Err(error) => Err(error.to_string()),
             }
         }
-        "owner_lock_clear" => tokio::task::spawn_blocking(crate::owner_auth::server_clear)
+        "owner_lock_clear" => tokio::task::spawn_blocking(move || crate::owner_auth::server_clear(grant))
             .await
             .map_err(|error| error.to_string())
             .and_then(|result| result),
@@ -4664,7 +4711,9 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let verdict = loop {
             let text = std::fs::read_to_string(&out).unwrap_or_default();
-            if text.contains("test result:") { break text; }
+            // The summary line ends with the run time; until then the worker
+            // may still be writing it.
+            if text.lines().any(|line| line.starts_with("test result:") && line.contains(" finished in ")) { break text; }
             assert!(std::time::Instant::now() < deadline, "worker never finished:\n{text}\n{}", err());
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         };

@@ -6,6 +6,7 @@
 //! each other.
 
 use crate::agent_control::{Access, CallerView, ClientName, ControlAccess, ControlCaller, ControlError, ErrorCode};
+use crate::owner_auth::OwnerGrant;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -497,7 +498,7 @@ socket_commands! {
     Admin => [
         "apply_preset", "write_terminal", "automation_create", "automation_update",
         "automation_set_enabled", "automation_delete", "web_remote_pair", "web_remote_enable",
-        "web_remote_set_relay", "web_remote_disable", "agent_connector_status",
+        "web_remote_set_relay", "web_remote_disable", "web_remote_connect", "agent_connector_status",
         "agent_connector_set_config", "agent_connector_approve", "agent_connector_deny",
         "agent_connector_revoke", "agent_connector_issue", "agent_connector_revoke_all",
         "delegation_authorize", "delegation_revoke", "delegation_respond",
@@ -681,28 +682,32 @@ pub(crate) enum OwnerCheck {
 }
 
 /// Resolves who sent a socket request (blocking: reads the process table and
-/// may run argon2). A proof is checked only for a peer it could help, so an
-/// identified agent cannot spend the owner's failed-attempt budget. A wrong
-/// or throttled proof refuses the request outright.
+/// may run argon2), with the [`OwnerGrant`] its owner access rests on. A
+/// proof is checked only for a peer it could help, so an identified agent
+/// cannot spend the owner's failed-attempt budget. A wrong or throttled
+/// proof refuses the request outright. The lock state is read once, under
+/// the same guard that checks the proof.
 pub(crate) fn resolve_socket_request(
     client: Option<ControlClient>,
     peer_pid: Option<u32>,
     proof: Option<crate::owner_auth::OwnerProof>,
-) -> Result<SocketCaller, ControlError> {
+) -> Result<(SocketCaller, OwnerGrant), ControlError> {
     let ancestry = peer_pid.map_or(PeerAncestry::Unattested, peer_ancestry);
-    let owner = if !crate::owner_auth::lock_enabled() {
-        OwnerCheck::Unlocked
-    } else {
-        let marked = client.as_ref().is_some_and(|client| client.agent.is_some());
-        match proof {
-            Some(proof) if ancestry.may_prove() && !marked => {
-                crate::owner_auth::verify_proof(&proof)?;
-                OwnerCheck::Proven
-            }
-            _ => OwnerCheck::Unproven,
-        }
+    let marked = client.as_ref().is_some_and(|client| client.agent.is_some());
+    let may_prove = ancestry.may_prove() && !marked;
+    let authorized = crate::owner_auth::authorize(proof.as_ref().filter(|_| may_prove))?;
+    let owner = match authorized.grant {
+        OwnerGrant::Unlocked(_) => OwnerCheck::Unlocked,
+        OwnerGrant::Proven(_) => OwnerCheck::Proven,
+        OwnerGrant::App | OwnerGrant::None => OwnerCheck::Unproven,
     };
-    Ok(classify(client, peer_pid, ancestry, owner))
+    let caller = classify(client, peer_pid, ancestry, owner);
+    let grant = match &caller {
+        SocketCaller::Local(_) if peer_pid == Some(std::process::id()) => OwnerGrant::App,
+        SocketCaller::Local(_) => authorized.grant,
+        _ => OwnerGrant::None,
+    };
+    Ok((caller, grant))
 }
 
 /// [`resolve_socket_request`] for a known lock state.

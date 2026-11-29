@@ -134,50 +134,53 @@ async fn online(command: PassphraseCommand) -> Result<(), String> {
     Ok(())
 }
 
-/// No backend is running, so nothing enforces or caches the lock. Hold the
-/// layout lock so one cannot start halfway through, and refuse a process
-/// that says it runs under an agent.
+/// No backend is running, so nothing enforces or caches the lock. The
+/// prompts run first, without holding the layout lock (a backend may start
+/// meanwhile). The change is then made under the layout lock, which every
+/// offline lock change takes, and only if the file still holds exactly the
+/// verifier the prompts were checked against. A process that says it runs
+/// under an agent is refused.
 fn offline(command: PassphraseCommand) -> Result<(), String> {
     if std::env::var_os(crate::control_identity::AGENT_PROCESS_ENV).is_some() {
         return Err("Agent processes cannot manage the owner lock.".into());
     }
-    let stored = owner_auth::read_stored();
-    if let PassphraseCommand::Status = command {
-        if let owner_auth::Stored::Damaged(reason) = &stored {
-            return Err(format!("The owner lock is on but cannot be checked: {reason}"));
+    let checked = owner_auth::read_stored();
+    let (next, done) = match command {
+        PassphraseCommand::Status => {
+            if let owner_auth::Stored::Damaged(reason) = &checked {
+                return Err(format!("The owner lock is on but cannot be checked: {reason}"));
+            }
+            return print_status(checked != owner_auth::Stored::Off);
         }
-        return print_status(stored != owner_auth::Stored::Off);
-    }
-    let _layout_lock = crate::state::acquire_layout_lock()
-        .map_err(|error| format!("Cannot safely change the owner lock: {error}"))?;
-    if crate::control::control_server_reachable() {
-        return Err("Codemux started while this command ran; run it again.".into());
-    }
-    match command {
-        PassphraseCommand::Status => unreachable!("handled above"),
         PassphraseCommand::Set => {
-            if stored != owner_auth::Stored::Off {
+            if checked != owner_auth::Stored::Off {
                 return Err("An owner passphrase is already set. Use `codemux owner passphrase change`.".into());
             }
-            owner_auth::offline_write(&owner_auth::hash_passphrase(&new_passphrase()?)?)?;
-            println!("✓ The owner lock is on. It takes effect when Codemux starts.");
+            let verifier = owner_auth::hash_passphrase(&new_passphrase()?)?;
+            (Some(verifier), "✓ The owner lock is on. It takes effect when Codemux starts.")
         }
         PassphraseCommand::Change => {
-            owner_auth::offline_matches(&stored, &owner_auth::prompt("Current owner passphrase: ")?)?;
-            owner_auth::offline_write(&owner_auth::hash_passphrase(&new_passphrase()?)?)?;
-            println!("✓ The owner passphrase was changed.");
+            owner_auth::offline_matches(&checked, &owner_auth::prompt("Current owner passphrase: ")?)?;
+            let verifier = owner_auth::hash_passphrase(&new_passphrase()?)?;
+            (Some(verifier), "✓ The owner passphrase was changed.")
         }
         PassphraseCommand::Clear => {
-            if stored == owner_auth::Stored::Off {
+            if checked == owner_auth::Stored::Off {
                 println!("The owner lock is already off.");
                 return Ok(());
             }
-            owner_auth::offline_matches(&stored, &owner_auth::prompt("Current owner passphrase: ")?)?;
+            owner_auth::offline_matches(&checked, &owner_auth::prompt("Current owner passphrase: ")?)?;
             confirm_clear()?;
-            owner_auth::offline_remove()?;
-            println!("✓ The owner lock is off.");
+            (None, "✓ The owner lock is off.")
         }
+    };
+    let _layout_lock = crate::state::acquire_layout_lock()
+        .map_err(|error| format!("Cannot safely change the owner lock: {error}"))?;
+    if crate::control::control_server_reachable() {
+        return Err("Codemux started while this command ran; nothing was changed. Run it again.".into());
     }
+    owner_auth::offline_replace(&checked, next.as_deref())?;
+    println!("{done}");
     Ok(())
 }
 
