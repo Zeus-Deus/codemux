@@ -311,7 +311,7 @@ describe("SidebarRailWorkspaces", () => {
     );
   });
 
-  it("shows a per-workspace status dot (needs-you / working / review), none when idle", async () => {
+  it("shows each workspace's status symbol (needs-you / working / review), none when idle", async () => {
     workspaces = [
       makeWorkspace({ title: "Needs", surfaces: surfaceWithPane("p1") }),
       makeWorkspace({ title: "Working", surfaces: surfaceWithPane("p2") }),
@@ -321,16 +321,20 @@ describe("SidebarRailWorkspaces", () => {
     paneStatuses = { p1: "permission", p2: "working", p3: "review" };
     const { container } = await renderRail();
 
-    const dotIn = (id: string) =>
+    const symbolIn = (id: string) =>
       container
         .querySelector(`[data-rail-ws="${id}"]`)!
-        .querySelector("span.rounded-full");
+        .querySelector('[data-slot="status-symbol"]');
 
-    expect(dotIn("ws-1")).toHaveClass("bg-status-attention", "motion-safe:animate-pulse");
-    expect(dotIn("ws-2")).toHaveClass("bg-status-working");
-    expect(dotIn("ws-3")).toHaveClass("bg-status-open");
-    // Idle workspace carries no dot.
-    expect(dotIn("ws-4")).toBeNull();
+    // A symbol per state, never a bare dot; the button's label names it.
+    expect(symbolIn("ws-1")).toHaveAttribute("data-status-kind", "needs-you");
+    expect(symbolIn("ws-2")).toHaveAttribute("data-status-kind", "working");
+    expect(symbolIn("ws-3")).toHaveAttribute("data-status-kind", "done");
+    expect(
+      container.querySelector('[data-rail-ws="ws-1"]'),
+    ).toHaveAccessibleName(/Needs you/);
+    // Idle workspace carries no symbol.
+    expect(symbolIn("ws-4")).toBeNull();
   });
 
   it("marks a device thread with the device it runs on", async () => {
@@ -353,7 +357,7 @@ describe("SidebarRailWorkspaces", () => {
     ).toBeNull();
   });
 
-  it("marks the active workspace's button with the theme's sidebar highlight", async () => {
+  it("marks the active workspace's button with the soft selected fill", async () => {
     workspaces = [
       makeWorkspace({ title: "Alpha" }),
       makeWorkspace({ title: "Beta" }),
@@ -364,11 +368,10 @@ describe("SidebarRailWorkspaces", () => {
     const active = container.querySelector('[data-rail-ws="ws-2"]')!;
     const inactive = container.querySelector('[data-rail-ws="ws-1"]')!;
     expect(active).toHaveAttribute("data-active", "true");
-    expect(active).toHaveClass("border-transparent", "bg-sidebar-accent");
+    expect(active).toHaveClass("bg-sel");
     expect(inactive).not.toHaveAttribute("data-active");
-    expect(inactive).not.toHaveClass("bg-sidebar-accent");
-    // The highlight comes from the theme's sidebar accent — no ember on any
-    // rail button.
+    expect(inactive).not.toHaveClass("bg-sel");
+    // The fill is the sidebar's selected fill — no ember on any rail button.
     for (const btn of container.querySelectorAll("[data-rail-ws]")) {
       expect(btn.className).not.toMatch(/accent-ember/);
     }

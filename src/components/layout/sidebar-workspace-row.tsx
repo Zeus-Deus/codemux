@@ -121,6 +121,7 @@ import {
 import { useCoarseClock } from "@/lib/use-coarse-clock";
 import { StatusIndicator } from "@/components/ui/status-indicator";
 import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
 import { IssueDetailPopover } from "@/components/github/issue-detail-popover";
 import { toast } from "@/lib/toast";
 import { useForceDelete } from "@/hooks/use-force-delete";
@@ -474,20 +475,11 @@ export interface MenuProject {
   path: string;
 }
 
-/** The avatar in the menu header, resolving the project's chosen colour or
- *  image. Its own component so the appearance hook runs unconditionally. */
+/** The project tag in the menu header, resolving the project's chosen
+ *  colour. Its own component so the appearance hook runs unconditionally. */
 function MenuProjectAvatar({ project }: { project: MenuProject }) {
   const appearance = useProjectAppearance(project.path);
-  return (
-    <ProjectAvatar
-      name={project.name}
-      color={appearance.customColor}
-      imageUrl={appearance.imageUrl}
-      cacheBust={appearance.imageVersion}
-      shape="square"
-      className="size-[23px] rounded-md text-label font-semibold"
-    />
-  );
+  return <ProjectTag name={project.name} color={appearance.customColor} />;
 }
 
 /**
@@ -512,18 +504,14 @@ function WorkspaceMenuHeader({
   const hasStats = additions > 0 || deletions > 0;
 
   return (
-    <div className="mb-1 flex items-center gap-2.5 border-b border-border/70 px-2 pt-2 pb-2.5">
+    <div className="flex items-center gap-2.5 px-2 pt-1.5 pb-2">
       {project ? (
         <MenuProjectAvatar project={project} />
       ) : (
-        <ProjectAvatar
-          name={workspace.title}
-          shape="square"
-          className="size-[23px] rounded-md text-label font-semibold"
-        />
+        <ProjectTag name={workspace.title} />
       )}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-body font-semibold tracking-[-0.01em] text-foreground">
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-body-sm font-semibold text-foreground">
           {workspace.title}
         </span>
         {project && (
@@ -535,10 +523,10 @@ function WorkspaceMenuHeader({
       {hasStats && (
         <span className="flex shrink-0 gap-1.5 font-mono text-caption tabular-nums">
           {additions > 0 && (
-            <span className="text-status-open">+{additions}</span>
+            <span className="text-ok">+{additions}</span>
           )}
           {deletions > 0 && (
-            <span className="text-status-attention">−{deletions}</span>
+            <span className="text-bad">−{deletions}</span>
           )}
         </span>
       )}
@@ -580,7 +568,7 @@ function MoveToDeviceSubmenu({
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate">This device</span>
           </span>
-          <Check className="size-3 shrink-0 text-accent-ember" />
+          <Check className="size-3.5 shrink-0 text-muted-foreground" />
         </div>
         {hosts.length === 0 ? (
           <p className="px-[9px] pt-2 pb-1.5 text-label leading-snug text-subtle-foreground">
@@ -1005,19 +993,20 @@ export function WorkspaceContextMenuItems({
             switch is currently thrown, which the label alone cannot. */}
         <span
           aria-hidden
+          data-mute-switch
           className={cn(
-            "ml-auto flex h-3.5 w-6 shrink-0 items-center rounded-full p-0.5 transition-colors duration-150",
+            "ml-auto flex h-4.5 w-7.5 shrink-0 items-center rounded-full p-0.5 transition-colors duration-150",
             workspace.notifications_muted
-              ? "justify-end bg-accent-ember/70"
-              : "bg-surface-3",
+              ? "justify-end bg-foreground"
+              : "bg-line-strong",
           )}
         >
           <span
             className={cn(
-              "size-2.5 rounded-full",
+              "size-3.5 rounded-full",
               workspace.notifications_muted
                 ? "bg-background"
-                : "bg-muted-foreground/70",
+                : "bg-subtle-foreground",
             )}
           />
         </span>
@@ -1068,7 +1057,7 @@ export function WorkspaceContextMenuItems({
 
       {pluginMenu}
 
-      <ContextMenuSeparator className={MENU_SEPARATOR} />
+      <div aria-hidden className="h-2" />
       <ContextMenuItem className={MENU_ROW} onClick={onArchiveRequest}>
         <Archive />
         <span className="flex-1 text-muted-foreground">

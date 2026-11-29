@@ -8,7 +8,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { startNewHomeAgent } from "@/lib/agent-chat/new-home-agent";
 import { useUIStore } from "@/stores/ui-store";
 import { useFeatureFlags } from "@/stores/feature-flags";
-import { ListTree, Search as SearchIcon, SquarePen } from "lucide-react";
+import { Activity, Folder, Plus, Search as SearchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTitlebarOverlay } from "@/hooks/use-gui-chrome";
 import { cn } from "@/lib/utils";
@@ -59,20 +59,19 @@ export function SidebarActionRow() {
         <div
           data-testid="sidebar-action-row-collapsed"
           className={cn(
-            "flex flex-col items-center gap-1.5 px-1 pb-2",
+            "flex flex-col items-center gap-1 px-1 pb-2",
             titlebarOverlay ? "pt-11" : "pt-2",
           )}
         >
           <Tooltip delayDuration={300}>
             <TooltipTrigger asChild>
               <Button
-                variant="ghost"
+                variant="default"
                 size="icon-sm"
                 aria-label="New agent"
                 onClick={handleNewAgent}
-                className="text-muted-foreground"
               >
-                <SquarePen className="size-[13px]" />
+                <Plus className="size-3.5" />
               </Button>
             </TooltipTrigger>
             <TooltipContent side="right" shortcut="newAgent" hint="Shift-click for a workspace">
@@ -97,7 +96,6 @@ export function SidebarActionRow() {
             </TooltipContent>
           </Tooltip>
 
-          <div className="my-1 h-px w-[26px] bg-border/60" />
         </div>
       </ShadcnSidebarHeader>
     );
@@ -116,38 +114,58 @@ export function SidebarActionRow() {
   );
 }
 
-/** Projects is an optional view: unpressing the toggle returns to Activity. */
+/** The two sidebar views, Activity and Projects, as a pair of pressed icon
+ *  buttons. Pressing the pressed one again returns to Activity, so Projects
+ *  stays the optional view it always was. */
 export function SidebarViewSwitch() {
   const view = useSidebarViewStore((s) => s.view);
   const setView = useSidebarViewStore((s) => s.setView);
 
   return (
-    <Tooltip>
-      <Toggle
-        asChild
-        pressed={view === "projects"}
-        onPressedChange={(pressed) => setView(pressed ? "projects" : "activity")}
-        aria-label="Projects view"
-        data-sidebar-view-switch
-        data-sidebar-view="projects"
-        className="size-8 shrink-0 rounded-md p-0"
-      >
-        <TooltipTrigger>
-          <ListTree className="size-[15px]" />
-        </TooltipTrigger>
-      </Toggle>
-      <TooltipContent side="bottom" shortcut="toggleSidebarView">
-        Projects view
-      </TooltipContent>
-    </Tooltip>
+    <>
+      <Tooltip>
+        <Toggle
+          asChild
+          pressed={view !== "projects"}
+          onPressedChange={() => setView("activity")}
+          aria-label="Activity view"
+          data-sidebar-view="activity"
+          className="size-7 min-w-7 shrink-0 p-0 text-subtle-foreground"
+        >
+          <TooltipTrigger>
+            <Activity className="size-3.5" />
+          </TooltipTrigger>
+        </Toggle>
+        <TooltipContent side="bottom" shortcut="toggleSidebarView">
+          Activity view
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <Toggle
+          asChild
+          pressed={view === "projects"}
+          onPressedChange={(pressed) => setView(pressed ? "projects" : "activity")}
+          aria-label="Projects view"
+          data-sidebar-view-switch
+          data-sidebar-view="projects"
+          className="size-7 min-w-7 shrink-0 p-0 text-subtle-foreground"
+        >
+          <TooltipTrigger>
+            <Folder className="size-3.5" />
+          </TooltipTrigger>
+        </Toggle>
+        <TooltipContent side="bottom" shortcut="toggleSidebarView">
+          Projects view
+        </TooltipContent>
+      </Tooltip>
+    </>
   );
 }
 
-/** View switch + Search + New agent, sized to sit at the end of the expanded
- *  sidebar's project-filter row. Search is icon-only here: the palette
- *  shortcut moves into its tooltip so the project name keeps the row's width.
- *  No outlines: the switch is grouped by its fill and the two actions are
- *  plain ghosts, so the row reads as one calm toolbar. */
+/** View switch + Search + New agent, at the end of the expanded sidebar's
+ *  project-filter row. Search is icon-only here: the palette shortcut moves
+ *  into its tooltip so the project name keeps the row's width. New agent is
+ *  the row's one filled control. */
 export function SidebarHeaderActions() {
   const setShowCommandPalette = useUIStore((s) => s.setShowCommandPalette);
   const handleNewAgent = useNewAgentAction();
@@ -160,12 +178,12 @@ export function SidebarHeaderActions() {
         <TooltipTrigger asChild>
           <Button
             variant="ghost"
-            size="icon"
+            size="icon-sm"
             aria-label="Search"
             onClick={() => setShowCommandPalette(true)}
             className="text-muted-foreground"
           >
-            <SearchIcon className="size-[15px]" />
+            <SearchIcon className="size-3.5" />
           </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom" shortcut="commandPalette">
@@ -175,13 +193,13 @@ export function SidebarHeaderActions() {
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
-            variant="ghost"
-            size="icon"
+            variant="default"
+            size="icon-sm"
             aria-label="New agent"
             onClick={handleNewAgent}
-            className="text-muted-foreground"
+            className="ml-0.5"
           >
-            <SquarePen className="size-[15px]" />
+            <Plus className="size-3.5" />
           </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom" shortcut="newAgent" hint="Shift-click for a workspace">

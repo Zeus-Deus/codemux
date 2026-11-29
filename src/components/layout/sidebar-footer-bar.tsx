@@ -56,6 +56,8 @@ import {
   MENU_SEPARATOR,
   MenuKeycap,
 } from "@/components/ui/menu-chrome";
+import { Eyebrow } from "@/components/ui/eyebrow";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { SidebarPortsPopover } from "./sidebar-ports-popover";
 import { SidebarPullRequestsButton } from "./sidebar-pr-button";
 import { SidebarDevicesButton } from "./sidebar-devices-button";
@@ -77,6 +79,9 @@ import {
 import type { FooterActionId } from "@/lib/footer-actions";
 import { CustomizeFooterDialog } from "./customize-footer-dialog";
 import { useFooterAvailability } from "./footer-availability";
+
+/** One footer icon (32px) plus the gap after it, for working out how many fit. */
+const FOOTER_SLOT = 36;
 
 /**
  * The menu's bottom strip: which build is running, and whether it is the
@@ -103,7 +108,7 @@ function AppMenuFooter({ version }: { version: string | null }) {
   // Copy stays short enough to sit on one line beside the version: the strip
   // is a status readout, not the update flow — the toast owns that.
   let label = "Up to date";
-  let tone = "text-status-open";
+  let tone = "text-ok";
   let action: (() => void) | null = null;
   let title = updateVersion ? `Version ${updateVersion}` : undefined;
   if (state === "checking") {
@@ -116,7 +121,7 @@ function AppMenuFooter({ version }: { version: string | null }) {
     // install cannot be replaced in place either, so it opens the release
     // page, as the toast does.
     label = isRemote ? "Update desktop" : "Update available";
-    tone = "text-status-working";
+    tone = "font-medium text-foreground";
     if (isRemote) {
       action = requestDesktopUpdate;
     } else if (canAutoUpdate) {
@@ -130,29 +135,33 @@ function AppMenuFooter({ version }: { version: string | null }) {
     }
   } else if (state === "downloading") {
     label = "Downloading…";
-    tone = "text-status-working";
+    tone = "text-muted-foreground";
   } else if (state === "ready") {
     label = "Restart to update";
-    tone = "text-status-working";
+    tone = "font-medium text-foreground";
     action = installAndRestart;
   } else if (state === "error") {
     // The strip has room for the action, not the reason; the reason rides in
     // the tooltip and in full on the toast.
     label = "Retry update";
-    tone = "text-status-attention";
+    tone = "text-bad";
     action = retry;
     title = `Update failed${errorMessage ? `: ${errorMessage}` : ""}`;
   }
 
+  // Up to date and a failed update are states, so they carry the status
+  // symbol; the rest are actions or progress and read as words alone.
+  const symbol =
+    state === "error" ? "failed" : state === "update-available" || state === "ready" || state === "checking" || state === "downloading" ? null : "done";
   const status = (
     <>
-      <span className={cn("size-[5px] shrink-0 rounded-full bg-current")} />
+      {symbol && <StatusSymbol status={symbol} size="sm" labelled={false} />}
       {label}
     </>
   );
 
   return (
-    <div className="-mx-1.5 mt-1.5 flex h-8 items-center gap-2 rounded-b-lg border-t border-border/70 bg-background/50 px-3.5">
+    <div className="mt-1 flex h-8 items-center gap-2 px-2">
       <span className="min-w-0 truncate font-mono text-caption text-subtle-foreground">
         Codemux {version ? `v${version}` : ""}
       </span>
@@ -169,7 +178,7 @@ function AppMenuFooter({ version }: { version: string | null }) {
             // `tone` is a fixed status colour, so hover has to *deepen* it on
             // a light rail and *lift* it on a dark one — a single
             // `brightness-125` washes the label out to nothing on white.
-            "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm px-1 text-label transition-colors duration-150 hover:brightness-90 dark:hover:brightness-125",
+            "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm px-1 text-label underline-offset-2 transition-colors duration-150 hover:underline",
             tone,
           )}
         >
@@ -209,13 +218,13 @@ function AppMenu({
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="icon"
               aria-label="Menu"
-              className="text-muted-foreground hover:text-foreground hover:bg-surface-2"
+              className="text-muted-foreground"
             >
               {/* An ellipsis, not a gear: the gear means Settings inside
                   this menu, and this trigger opens a collection of actions. */}
-              <MoreHorizontal className="size-[18px]" />
+              <MoreHorizontal className="size-4" />
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
@@ -225,7 +234,7 @@ function AppMenu({
       </Tooltip>
       {/* Bottom padding is zero so the version/update strip can sit flush in
           the container's bottom corners. */}
-      <DropdownMenuContent side="top" align="start" className="w-auto min-w-[252px] max-w-[320px] pb-0">
+      <DropdownMenuContent side="top" align="start" className="w-auto min-w-[252px] max-w-[320px]">
         <DropdownMenuItem
           className={MENU_ROW}
           onClick={() => setShowSettings(true)}
@@ -344,10 +353,10 @@ function FooterDestination({
   const button = (
     <Button
       variant="ghost"
-      size={labeled ? "sm" : "icon-sm"}
+      size={labeled ? "sm" : "icon"}
       aria-label={action.label}
       className={cn(
-        "shrink-0 text-muted-foreground hover:bg-surface-2 hover:text-foreground",
+        "shrink-0 text-muted-foreground",
         fullWidth && "w-full justify-start",
       )}
       onClick={() =>
@@ -358,7 +367,7 @@ function FooterDestination({
             : setShowAutomations(true)
       }
     >
-      <Icon className={labeled ? "size-[13px]" : "size-[18px]"} />
+      <Icon className={labeled ? "size-3.5" : "size-4"} />
       {labeled && action.label}
     </Button>
   );
@@ -418,12 +427,12 @@ function SidebarBackButton({ collapsed }: { collapsed: boolean }) {
   const button = (
     <Button
       variant="ghost"
-      size={collapsed ? "icon-sm" : "sm"}
+      size={collapsed ? "icon" : "default"}
       aria-label="Back"
       data-testid="sidebar-back"
       className={cn(
-        "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
-        !collapsed && "h-8 flex-1 justify-start gap-2 px-2 font-medium",
+        "text-muted-foreground",
+        !collapsed && "flex-1 justify-start",
       )}
       onClick={closeUtilityPages}
     >
@@ -475,8 +484,8 @@ export function SidebarFooterBar() {
   // Every destination is an icon, so the row is one uniform strip. Reserve
   // space for the permanent menu, then the overflow trigger if needed.
   const capacity = collapsed
-    ? Math.max(1, Math.floor((height * 0.35) / 30) - 1)
-    : Math.max(0, Math.floor((width - 16 - 30) / 30));
+    ? Math.max(1, Math.floor((height * 0.35) / FOOTER_SLOT) - 1)
+    : Math.max(0, Math.floor((width - 16 - FOOTER_SLOT) / FOOTER_SLOT));
   const visibleCount =
     availablePins.length > capacity ? Math.max(0, capacity - 1) : capacity;
   const visible = availablePins.slice(0, visibleCount);
@@ -501,10 +510,10 @@ export function SidebarFooterBar() {
         ref={container}
         data-testid="sidebar-footer"
         className={cn(
-          "flex shrink-0 gap-0.5 border-t border-sidebar-border",
+          "flex shrink-0 gap-1",
           collapsed
             ? "flex-col items-center px-1 py-1.5"
-            : "h-[42px] items-center px-2",
+            : "h-11 items-center px-2 pb-1.5",
         )}
       >
         {pageOpen ? (
@@ -548,7 +557,7 @@ export function SidebarFooterBar() {
                     <PopoverTrigger asChild>
                       <Button
                         variant="ghost"
-                        size="icon-sm"
+                        size="icon"
                         aria-label="More footer destinations"
                         className="text-muted-foreground"
                       >
@@ -565,9 +574,7 @@ export function SidebarFooterBar() {
                   align="start"
                   className="w-64 p-2"
                 >
-                  <p className="px-2 py-1 text-label font-medium text-muted-foreground">
-                    Footer destinations
-                  </p>
+                  <Eyebrow className="px-2 py-1">Footer destinations</Eyebrow>
                   <div className="thin-scrollbar [scrollbar-gutter:stable] max-h-[50vh] overflow-y-auto p-1">
                     {overflow.map((pin) => (
                       <div key={pin.id} className="py-0.5">

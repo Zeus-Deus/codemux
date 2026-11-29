@@ -107,13 +107,13 @@ export function SidebarDevicesButton({
       <TooltipTrigger asChild>
         <Button
           variant="ghost"
-          size={labeled ? "sm" : "icon-sm"}
+          size={labeled ? "sm" : "icon"}
           aria-label={tooltip}
           data-testid="sidebar-devices"
           onClick={() => setShowDevices(true)}
-          className={cn("relative text-muted-foreground hover:bg-surface-2 hover:text-foreground", labeled ? "w-full justify-start gap-2 text-label" : "")}
+          className={cn("relative text-muted-foreground", labeled && "w-full justify-start")}
         >
-          <Icon className="size-[15px]" />
+          <Icon className={labeled ? "size-3.5" : "size-4"} />
           {labeled && "Devices"}
           {dot && (
             <span
@@ -122,8 +122,8 @@ export function SidebarDevicesButton({
               className={cn(
                 // Ringed in the footer's own colour so it reads as sitting on
                 // the icon rather than clipped by it.
-                "absolute right-1 top-1 size-1.5 rounded-full ring-2 ring-sidebar",
-                dot === "amber" ? "bg-status-working" : "bg-status-open",
+                "absolute right-1.5 top-1.5 size-1.5 rounded-full ring-2 ring-sidebar",
+                dot === "amber" ? "bg-needs-you" : "bg-ok",
               )}
             />
           )}

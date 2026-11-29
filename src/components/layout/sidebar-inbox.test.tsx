@@ -337,7 +337,7 @@ afterEach(async () => {
 });
 
 describe("SidebarInbox — cards", () => {
-  it("renders one card per workspace with its repo eyebrow", async () => {
+  it("renders one row per workspace with its project tag", async () => {
     workspaces = [
       makeWorkspace({ title: "Fix scroll pinning" }),
       makeWorkspace({
@@ -350,17 +350,17 @@ describe("SidebarInbox — cards", () => {
 
     expect(screen.getByText("Fix scroll pinning")).toBeInTheDocument();
     expect(screen.getByText("Client connection overhaul")).toBeInTheDocument();
-    // One repo eyebrow per card; the project names live in the (closed) filter
-    // dropdown, not inline, so each appears exactly once.
-    expect(screen.getAllByText("myapp").length).toBe(1);
-    expect(screen.getAllByText("vexis").length).toBe(1);
+    // One project tag per row, named for assistive tech; the project names
+    // themselves live in the (closed) filter dropdown.
+    expect(screen.getAllByRole("img", { name: "myapp" }).length).toBe(1);
+    expect(screen.getAllByRole("img", { name: "vexis" }).length).toBe(1);
     // The filter defaults to All projects.
     expect(
       screen.getByRole("button", { name: "Filter by project" }),
     ).toHaveTextContent("All projects");
   });
 
-  it("shows agent state on the right: Working / Needs you / Done · review", async () => {
+  it("shows each row's status word: Working / Needs you / Done", async () => {
     workspaces = [
       makeWorkspace({ surfaces: surfaceWithPane("p1") }),
       makeWorkspace({ surfaces: surfaceWithPane("p2") }),
@@ -371,31 +371,33 @@ describe("SidebarInbox — cards", () => {
 
     expect(screen.getByText("Working")).toBeInTheDocument();
     expect(screen.getByText("Needs you")).toBeInTheDocument();
-    expect(screen.getByText("Done · review")).toBeInTheDocument();
-    // The generic blocker fallback would only repeat "Needs you", so the card
-    // omits it. The pinned "needs you" strip keeps it in its jump-link's
-    // accessible name, so it stays one click away however far down its card
-    // sits.
+    expect(screen.getByText("Done")).toBeInTheDocument();
+    // The generic blocker fallback would only repeat "Needs you", so the row
+    // omits it.
     expect(screen.queryByText("Waiting for your input")).not.toBeInTheDocument();
+    // No pinned "needs you" strip: the jump shortcut and the screen-reader
+    // announcer carry blocked work instead.
     expect(
-      screen.getByRole("button", { name: /^Jump to .+ — waiting for your input$/ }),
-    ).toBeInTheDocument();
+      screen.queryByRole("region", { name: "Workspaces needing you" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("git stats obey the sidebar.show_git_stats setting (branch always shows)", async () => {
+  it("git stats obey the sidebar.show_git_stats setting on a finished row", async () => {
     workspaces = [
       makeWorkspace({
         git_branch: "cm/scroll-pinning",
         git_ahead: 3,
         git_additions: 124,
         git_deletions: 38,
+        surfaces: surfaceWithPane("p1"),
       }),
     ];
+    paneStatuses = { p1: "review" };
     const { unmount } = await renderInbox();
-    expect(screen.getByText("cm/scroll-pinning")).toBeInTheDocument();
-    expect(screen.getByText("↑3")).toBeInTheDocument();
     expect(screen.getByText("+124")).toBeInTheDocument();
     expect(screen.getByText("−38")).toBeInTheDocument();
+    // The branch and ahead count live in the hover card, not the row.
+    expect(screen.queryByText("cm/scroll-pinning")).not.toBeInTheDocument();
     unmount();
 
     useSettingsStore.setState({
@@ -403,8 +405,6 @@ describe("SidebarInbox — cards", () => {
       settings: { "sidebar.show_git_stats": "false" },
     });
     await renderInbox();
-    expect(screen.getByText("cm/scroll-pinning")).toBeInTheDocument();
-    expect(screen.queryByText("↑3")).not.toBeInTheDocument();
     expect(screen.queryByText("+124")).not.toBeInTheDocument();
   });
 
@@ -474,13 +474,10 @@ describe("SidebarInbox — cards", () => {
     const chip = screen.getByRole("button", {
       name: "Stack of 9 pull requests — 5 open, 4 merged. Opens #372",
     });
-    // The primary is still a specific PR the click opens, so the count reads
-    // as "+8 more" rather than replacing the reference with a total.
-    expect(chip).toHaveTextContent("#372");
-    expect(chip).toHaveTextContent("+8");
-    expect(chip).not.toHaveTextContent("#380");
-    // The set is one stack, so the chip says so with its glyph.
+    // The set is one stack, so the badge shows the stack glyph and its size;
+    // the click still opens the primary, which its accessible name says.
     expect(chip.querySelector("[data-pr-stack-icon]")).not.toBeNull();
+    expect(chip).toHaveTextContent(/^9$/);
   });
 
   it("renders the PR chip icon alone when the number is unknown", async () => {
@@ -928,14 +925,11 @@ describe("SidebarInbox — settle / un-settle", () => {
     expect(title.className).toContain(
       "group-focus-within/settled:text-foreground",
     );
-    // Repo avatar desaturates rather than disappearing, on the same restore.
-    const avatar = within(row).getByText("M");
-    expect(avatar.className).toContain("grayscale");
-    expect(avatar.className).toContain("group-hover/settled:grayscale-0");
-    expect(avatar.className).toContain("group-hover/settled:opacity-100");
-    expect(avatar.className).toContain(
-      "group-focus-within/settled:grayscale-0",
-    );
+    // The project tag quiets rather than disappearing, on the same restore.
+    const tag = within(row).getByRole("img", { name: "myapp" });
+    expect(tag.className).toContain("opacity-60");
+    expect(tag.className).toContain("group-hover/settled:opacity-100");
+    expect(tag.className).toContain("group-focus-within/settled:opacity-100");
     // The PR badge is neutral at rest; its state color is a hover variant, so
     // the settled shelf reads as one grey block until you point at a row. It
     // rests one step brighter than the avatar because "#87" is its only label.
@@ -970,7 +964,7 @@ describe("SidebarInbox — settle / un-settle", () => {
     expect(within(row).getByText("Shipped").className).toContain(
       "text-foreground",
     );
-    expect(within(row).getByText("M").className).not.toContain("grayscale");
+    expect(within(row).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
   });
 
   it("keeps a multi-selected settled row at full prominence", async () => {
@@ -998,7 +992,7 @@ describe("SidebarInbox — settle / un-settle", () => {
     expect(within(ticked).getByText("Ticked").className).toContain(
       "text-foreground",
     );
-    expect(within(ticked).getByText("M").className).not.toContain("grayscale");
+    expect(within(ticked).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
     // The row beside it is untouched by the tick and still recedes.
     const other = container.querySelector(
       '[data-settled-row="ws-2"]',
@@ -1032,7 +1026,7 @@ describe("SidebarInbox — settle / un-settle", () => {
     expect(within(row).getByText("Wants review").className).toContain(
       "text-foreground",
     );
-    expect(within(row).getByText("M").className).not.toContain("grayscale");
+    expect(within(row).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
     // Its PR keeps the state color outright — no hover deferral.
     const badge = within(row).getByRole("button", {
       name: "Open PR #87 on GitHub — open",
@@ -1060,7 +1054,7 @@ describe("SidebarInbox — settle / un-settle", () => {
     expect(within(row).getByText("Unseen news").className).toContain(
       "text-foreground",
     );
-    expect(within(row).getByText("M").className).not.toContain("grayscale");
+    expect(within(row).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
   });
 
   it("hides the Settle button for live / blocked cards, keeps it for idle / review", async () => {
@@ -1135,7 +1129,7 @@ describe("SidebarInbox — settle / un-settle", () => {
     expect(
       container.querySelector('[data-settled-row="ws-1"]'),
     ).not.toBeNull();
-    expect(screen.getByText("Settled")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Settled \(/ })).toBeInTheDocument();
   });
 
   it("auto-settles a freshly merged PR without requiring an idle stamp", async () => {
@@ -1740,12 +1734,12 @@ describe("SidebarInbox — settle / un-settle", () => {
       .getByText("Implement sidebar v2")
       .closest("[data-settled-row]") as HTMLElement;
     expect(row).not.toBeNull();
-    // The grid tracks are the row's only column widths — 56px fits a 4-digit
-    // ref like `#1234`, 48px fits the age label and the Un-settle glyph. The
+    // The grid tracks are the row's only column widths — 48px fits a 4-digit
+    // ref like `#1234`, 52px fits the age label and the Un-settle button. The
     // slots themselves must not restate either number, or the two copies
     // drift.
     expect(row.className).toContain(
-      "grid-cols-[auto_minmax(0,1fr)_56px_48px]",
+      "grid-cols-[auto_minmax(0,1fr)_48px_52px]",
     );
     const prSlot = row.querySelector("[data-settled-pr-slot]") as HTMLElement;
     const metaSlot = row.querySelector(
@@ -2112,7 +2106,7 @@ describe("SidebarInbox — wrapping-up tier", () => {
     ];
     const { container } = await flushRender();
 
-    expect(screen.getByText("Wrapping up")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Wrapping up \(/ })).toBeInTheDocument();
     // Still a full card with its own actions — demoted, not parked.
     expect(belowDivider(container, "ws-1")).toBe(true);
     expect(
@@ -2398,11 +2392,11 @@ describe("SidebarInbox — snooze shelf", () => {
     ];
     const { container } = await flushRender();
 
-    // Collapsed: header + count only. The rows are work the user explicitly
+    // Collapsed: toggle + count only. The rows are work the user explicitly
     // asked not to see, so re-showing them every launch would undo the gesture.
     const header = screen.getByRole("button", { name: "Snoozed (1)" });
     expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(header).toHaveTextContent("(1)");
+    expect(header).toHaveTextContent(/^Snoozed1$/);
     expect(container.querySelector("[data-snoozed-row]")).toBeNull();
     expect(container.querySelector('[data-inbox-card="ws-1"]')).toBeNull();
 
@@ -2640,14 +2634,11 @@ describe("SidebarInbox — settled shelf polish", () => {
   });
 });
 
-describe("SidebarInbox — needs-you strip × settled shelf", () => {
-  it("a blocked settled workspace keeps a strip jump-link AND a rendered card", async () => {
-    // The strip walks every workspace with no settled filter, so a settled
-    // workspace that lands on `permission` gets a jump-link. That link is only
-    // honest because the permission safety net resurfaces the workspace into
-    // the active card list — pin the pair so a future change to either half
-    // (a settled filter on the strip, or narrowing the resurface statuses)
-    // can't leave the strip pointing at a card that never renders.
+describe("SidebarInbox — blocked work on the settled shelf", () => {
+  it("a blocked settled workspace comes back as a rendered row", async () => {
+    // The permission safety net resurfaces a settled workspace that lands on
+    // `permission` into the active list, so the jump-to-needs-you shortcut
+    // never lands on a row that is folded away past the settled page.
     workspaces = [
       ...Array.from({ length: 11 }, () => makeWorkspace()),
       makeWorkspace({
@@ -2663,18 +2654,12 @@ describe("SidebarInbox — needs-you strip × settled shelf", () => {
     });
     const { container } = await flushRender();
 
-    // The pinned strip lists the blocker as a jump-link…
-    const link = screen.getByRole("button", {
-      name: /Jump to Blocked but settled/,
-    });
-    // …and its card is genuinely in the DOM: the safety net pulled it out of
-    // the settled shelf and into the active list.
-    expect(container.querySelector('[data-inbox-card="ws-12"]')).not.toBeNull();
+    const card = container.querySelector('[data-inbox-card="ws-12"]') as HTMLElement;
+    expect(card).not.toBeNull();
     expect(container.querySelector('[data-settled-row="ws-12"]')).toBeNull();
+    expect(within(card).getByText("Needs you")).toBeInTheDocument();
 
-    // Clicking the strip entry activates the workspace, exactly like a card
-    // click would.
-    fireEvent.click(link);
+    fireEvent.click(card);
     await act(async () => {
       await Promise.resolve();
     });
@@ -3198,7 +3183,7 @@ describe("SidebarInbox — unread + woke markers", () => {
     ).not.toHaveAttribute("data-unread");
   });
 
-  it("restores Done · review when a completed workspace is marked unread", async () => {
+  it("restores Done when a completed workspace is marked unread", async () => {
     workspaces = [
       makeWorkspace({
         title: "Completed result",
@@ -3213,7 +3198,7 @@ describe("SidebarInbox — unread + woke markers", () => {
     const completedCard = () =>
       container.querySelector('[data-inbox-card="ws-1"]') as HTMLElement;
     expect(
-      within(completedCard()).getByText("Done · review"),
+      within(completedCard()).getByText("Done"),
     ).toBeInTheDocument();
 
     // Visiting the result acknowledges it, so the backend drops `review`.
@@ -3221,7 +3206,7 @@ describe("SidebarInbox — unread + woke markers", () => {
     paneStatuses = {};
     await rerenderInbox(rerender);
     expect(
-      within(completedCard()).queryByText("Done · review"),
+      within(completedCard()).queryByText("Done"),
     ).not.toBeInTheDocument();
 
     // Once we move away, the explicit inverse gesture restores both claims:
@@ -3235,7 +3220,7 @@ describe("SidebarInbox — unread + woke markers", () => {
 
     expect(completedCard()).toHaveAttribute("data-unread", "true");
     expect(
-      within(completedCard()).getByText("Done · review"),
+      within(completedCard()).getByText("Done"),
     ).toBeInTheDocument();
 
     // Genuine new work supersedes the restored completion, and once that
@@ -3244,13 +3229,13 @@ describe("SidebarInbox — unread + woke markers", () => {
     await rerenderInbox(rerender);
     expect(within(completedCard()).getByText("Working")).toBeInTheDocument();
     expect(
-      within(completedCard()).queryByText("Done · review"),
+      within(completedCard()).queryByText("Done"),
     ).not.toBeInTheDocument();
 
     paneStatuses = {};
     await rerenderInbox(rerender);
     expect(
-      within(completedCard()).queryByText("Done · review"),
+      within(completedCard()).queryByText("Done"),
     ).not.toBeInTheDocument();
   });
 

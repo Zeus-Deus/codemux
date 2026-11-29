@@ -14,11 +14,9 @@ import { useChatDraftStore } from "@/stores/chat-draft-store";
 import { isWorkspaceUnread } from "./sidebar-inbox";
 import { workspaceDeviceName } from "./sidebar-inbox-card";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
-import {
-  getWorkspaceStatus,
-  STATUS_DOT_CLASS,
-  STATUS_LABEL,
-} from "@/lib/pane-status";
+import { getWorkspaceStatus, STATUS_LABEL } from "@/lib/pane-status";
+import { StatusSymbol } from "@/components/ui/status-indicator";
+import { Kbd } from "@/components/ui/kbd";
 import { useProjectAppearance } from "./use-project-appearance";
 import { cn } from "@/lib/utils";
 import type { WorkspaceSnapshot } from "@/tauri/types";
@@ -127,14 +125,9 @@ function RailWorkspaceItem({
           aria-label={label}
           aria-current={isActive ? "page" : undefined}
           className={cn(
-            "relative flex size-7 items-center justify-center rounded-lg border duration-150",
-            "transition-[color,background-color,border-color,opacity] duration-150",
-            isActive
-              ? "border-transparent bg-sidebar-accent"
-              : "border-transparent hover:bg-surface-2",
-            // The status dot inherits the dim along with the avatar, which is
-            // the point: a quietly-working button should read as quieter as a
-            // whole, not as a dim avatar wearing a full-strength badge.
+            "relative flex size-8 items-center justify-center rounded-control",
+            "transition-[background-color,opacity] duration-150",
+            isActive ? "bg-sel" : "hover:bg-sel",
             receded && "opacity-70 hover:opacity-100",
           )}
         >
@@ -150,7 +143,7 @@ function RailWorkspaceItem({
             <span
               aria-hidden
               data-rail-monogram
-              className="absolute -bottom-1 -right-1.5 rounded-sm border border-hairline-strong bg-sidebar px-0.5 py-px text-micro font-medium leading-none text-foreground"
+              className="absolute -bottom-1 -right-1.5 rounded-sm bg-sidebar px-0.5 py-px font-mono text-micro font-semibold leading-none text-muted-foreground"
             >
               {workspaceMonogram(workspace.title)}
             </span>
@@ -159,7 +152,7 @@ function RailWorkspaceItem({
             <Pin
               role="img"
               aria-label="Pinned workspace"
-              className="absolute bottom-0.5 left-0.5 size-3 rounded-sm bg-sidebar p-px text-muted-foreground"
+              className="absolute bottom-0 left-0 size-3 rounded-sm bg-sidebar p-px text-muted-foreground"
             />
           )}
           {/* The corner opposite the pin, so a device thread still reads as
@@ -169,32 +162,31 @@ function RailWorkspaceItem({
               role="img"
               aria-label={`Runs on ${deviceName}`}
               title={`Runs on ${deviceName}`}
-              className="absolute bottom-0.5 right-0.5 flex size-3 rounded-sm bg-sidebar p-px text-muted-foreground"
+              className="absolute bottom-0 right-0 flex size-3 rounded-sm bg-sidebar p-px text-muted-foreground"
             >
               <Server aria-hidden className="size-full" />
             </span>
           )}
+          {/* The workspace's status symbol in the top corner, on a disc of
+              the sidebar so it reads over the avatar. The button's label
+              carries the word. */}
           {status && (
             <span
               aria-hidden
-              className={cn(
-                "absolute right-0.5 top-0.5 size-[7px] rounded-full border-[1.5px] border-sidebar",
-                STATUS_DOT_CLASS[status],
-              )}
-            />
+              data-rail-status={status}
+              className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar"
+            >
+              <StatusSymbol status={status} size="sm" labelled={false} />
+            </span>
           )}
           {jumpHint != null && (
-            <kbd
+            <Kbd
               aria-hidden="true"
               data-rail-jump-hint
-              className={cn(
-                "absolute -bottom-1 -right-1 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-sm px-0.5",
-                "border border-border/80 bg-background font-mono text-micro font-semibold leading-none tabular-nums text-foreground/80",
-                "animate-in fade-in-0 zoom-in-95 duration-100 motion-reduce:animate-none",
-              )}
+              className="absolute -bottom-1 -right-1 h-3.5 min-w-3.5 justify-center rounded-sm bg-sidebar px-0.5 text-micro leading-none text-foreground tabular-nums animate-in fade-in-0 duration-100 motion-reduce:animate-none"
             >
               {jumpHint}
-            </kbd>
+            </Kbd>
           )}
         </button>
     </WorkspaceHoverCard>
@@ -330,7 +322,7 @@ export function SidebarRailWorkspaces() {
   return (
     <div className="flex flex-1 min-h-0 flex-col items-center">
       <RailNeedsYouChip />
-      <div className="no-scrollbar flex w-full flex-1 min-h-0 flex-col items-center gap-1.5 overflow-y-auto py-1">
+      <div className="no-scrollbar flex w-full flex-1 min-h-0 flex-col items-center gap-1 overflow-y-auto py-1">
         <SidebarRailDrafts catalog={sidebarDraftCatalog} />
         {railWorkspaces.map((ws, index) => {
           const repo = repoByWorkspace.get(ws.workspace_id);
@@ -382,15 +374,12 @@ function RailNeedsYouChip() {
       title={keys ? `${label} (${formatKeyCombo(keys)})` : label}
       data-rail-needs-you
       className={cn(
-        "mb-1 flex h-6 w-7 shrink-0 items-center justify-center gap-1 rounded-md",
-        "border border-status-attention/30 bg-status-attention/10 font-mono text-caption font-semibold tabular-nums text-status-attention",
-        "transition-colors duration-100 hover:bg-status-attention/20",
+        "mb-1 flex h-6.5 shrink-0 items-center justify-center gap-1 rounded-control px-1.5",
+        "bg-needs-you-soft text-caption font-semibold tabular-nums text-needs-you",
+        "transition-colors duration-100 hover:bg-needs-you/20",
       )}
     >
-      <span
-        aria-hidden
-        className="size-1.5 shrink-0 rounded-full bg-status-attention motion-safe:animate-pulse"
-      />
+      <StatusSymbol status="needs-you" size="sm" labelled={false} />
       {count}
     </button>
   );

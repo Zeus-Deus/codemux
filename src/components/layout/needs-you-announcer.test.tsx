@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useAppStore } from "@/stores/app-store";
+import { useSidebarDensityStore } from "@/stores/sidebar-density-store";
 import type { AppStateSnapshot, PaneStatus } from "@/tauri/types";
 import { NeedsYouAnnouncer } from "./needs-you-announcer";
 
@@ -53,5 +54,28 @@ describe("NeedsYouAnnouncer", () => {
     const second = screen.getByRole("status").firstElementChild;
     expect(second).toHaveTextContent("Docs needs you");
     expect(second).not.toBe(first);
+  });
+
+  it("stamps when a blocked workspace started waiting, without a mounted row", () => {
+    // A blocker in a folded project never mounts a row, so its per-row
+    // `observeStatus` never runs; the jump-to-needs-you order relies on this.
+    useSidebarDensityStore.setState({ statusSince: {}, settledAt: {}, lastSeenAt: {} });
+    setStatuses({ pa: "permission" });
+    render(<NeedsYouAnnouncer />);
+    const mark = useSidebarDensityStore.getState().statusSince["ws-a"];
+    expect(mark?.status).toBe("permission");
+    expect(typeof mark?.at).toBe("number");
+  });
+
+  it("does not reset a blocker's stamp that a row already made", () => {
+    const stampedAt = Date.now() - 20 * 60_000;
+    useSidebarDensityStore.setState({
+      statusSince: { "ws-a": { status: "permission", at: stampedAt } },
+      settledAt: {},
+      lastSeenAt: {},
+    });
+    setStatuses({ pa: "permission" });
+    render(<NeedsYouAnnouncer />);
+    expect(useSidebarDensityStore.getState().statusSince["ws-a"]?.at).toBe(stampedAt);
   });
 });
