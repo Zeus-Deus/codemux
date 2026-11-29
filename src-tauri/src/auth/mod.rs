@@ -101,7 +101,8 @@ struct StoredAuth {
     auth_method: Option<String>,
 }
 
-/// Extract the owner of an unexpired stored sign-in from an encrypted snapshot.
+/// Extract the owner of an unexpired stored sign-in from an encrypted snapshot:
+/// the account that currently authorizes account-managed remote access.
 pub(crate) fn active_account_id_from_record(record: &[u8]) -> Option<String> {
     let plaintext = decrypt_data(record).ok()?;
     let stored: StoredAuth = serde_json::from_slice(&plaintext).ok()?;
@@ -436,13 +437,6 @@ pub fn load_token(db: &DatabaseStore) -> Option<(String, String)> {
     let decrypted = decrypt_data(&data).ok()?;
     let stored: StoredAuth = serde_json::from_slice(&decrypted).ok()?;
     Some((stored.token, stored.expires_at))
-}
-
-/// Account that currently authorizes account-managed remote access.
-pub(crate) fn active_account_id_from_record(record: &[u8]) -> Option<String> {
-    let decrypted = decrypt_data(record).ok()?;
-    let stored: StoredAuth = serde_json::from_slice(&decrypted).ok()?;
-    (!is_token_expired(&stored.expires_at)).then_some(stored.user?.id)
 }
 
 pub fn load_cached_user(db: &DatabaseStore) -> Option<AuthUser> {
