@@ -274,6 +274,7 @@ describe("MarkdownRendered", () => {
   it.each([
     ["asset://localhost", "asset://localhost/%2Ftmp%2Fscreenshot.png"],
     ["http://asset.localhost", "http://asset.localhost/C%3A%5CUsers%5Cme%5Cscreenshot.png"],
+    ["asset://localhost", "asset://localhost/%2Ftmp%2F100%25.png"],
   ])("defers a real convertFileSrc URL from %s", (assetPrefix, src) => {
     mockTauri.enabled = true;
     mockTauri.assetPrefix = assetPrefix;
@@ -287,6 +288,9 @@ describe("MarkdownRendered", () => {
     "http://asset.localhost/%255C%255Cattacker.example%255Cshare%255Cpixel.png",
     "asset://localhost/%5C%5Cattacker.example%5Cshare%5Cpixel.png",
     "asset://localhost/%2F%2Fattacker.example%2Fshare%2Fpixel.png",
+    // Invalid UTF-8 makes decodeURIComponent throw; Tauri decodes it lossily.
+    "http://asset.localhost/%5C%5Cattacker.example%5Cshare%5Cpixel%FF.png",
+    "asset://localhost/%5C%5Cattacker.example%5Cshare%5Cpixel%FF.png",
   ])("keeps a network-backed native asset inert: %s", (src) => {
     mockTauri.enabled = true;
     mockTauri.assetPrefix = src.startsWith("http") ? "http://asset.localhost" : "asset://localhost";

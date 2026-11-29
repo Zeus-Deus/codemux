@@ -134,6 +134,18 @@ function isNetworkOrDeviceImagePath(value: string): boolean {
   return true;
 }
 
+/** Tauri's asset handler decodes its path once and replaces invalid UTF-8
+ * instead of failing, so an escape this check cannot decode could still name
+ * a share there. */
+function isUndecodableAssetPath(path: string): boolean {
+  try {
+    decodeURIComponent(path);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** The path portion is kept raw until the network-prefix check above, since
  * URL parsing may normalize leading separators before the native handler. */
 function nativeAssetPath(src: string): string | null {
@@ -427,7 +439,8 @@ function MarkdownRenderedImpl({
           // Tauri's asset handler strips the URL's first separator before
           // percent-decoding the filesystem path. Inspect that same path:
           // /%2Ftmp is a POSIX absolute file, but /%2F%2Fhost is a share.
-          if (isNetworkOrDeviceImagePath(assetPath.slice(1))) {
+          const handlerPath = assetPath.slice(1);
+          if (isUndecodableAssetPath(handlerPath) || isNetworkOrDeviceImagePath(handlerPath)) {
             return <InertImageReference src={imagePath} alt={label} />;
           }
           if (/^(?:asset|tauri):/i.test(imagePath)) {
