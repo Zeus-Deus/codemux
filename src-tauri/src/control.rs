@@ -1272,6 +1272,16 @@ fn registry_caller(caller: &SocketCaller) -> Result<crate::agent_control::Contro
     }
 }
 
+/// Whether `caller` may change the owner lock: `owner` now, with the
+/// passphrase (`needs_passphrase`), or never (`refused`: agent processes).
+fn owner_lock_standing(caller: &SocketCaller) -> &'static str {
+    match caller.permits("owner_lock_set", crate::agent_control::Access::Admin) {
+        Ok(()) => "owner",
+        Err(error) if error.code == crate::agent_control::ErrorCode::OwnerProofRequired => "needs_passphrase",
+        Err(_) => "refused",
+    }
+}
+
 /// With the owner lock on, a registry write nested in `tool_call` (or a bare
 /// socket alias) would only reach the registry as a read-only caller and be
 /// refused there. Refuse it here instead, so the CLI knows to ask for the
@@ -2570,21 +2580,24 @@ async fn dispatch_socket_request<R: Runtime>(
         "web_remote_connect" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args {
+                /// Only confirm that this caller may run `connect` here, and
+                /// that this instance supports it; change nothing. The CLI
+                /// asks this before it collects any credentials.
+                #[serde(default)] check: bool,
                 #[serde(default)] session: Value,
                 #[serde(default)] scope: Option<String>,
                 #[serde(default)] port: Option<u16>,
-                #[serde(default)] keep_relay_only: bool,
             }
             match serde_json::from_value::<Args>(request.params.clone()) {
                 Err(error) => Err(error.to_string()),
+                Ok(args) if args.check => Ok(serde_json::json!({ "ready": true })),
                 Ok(args) => async {
                     let prepared = crate::auth::cli_login::PreparedConnectSignIn::from_request(args.session)?;
                     let account = {
                         let db: State<'_, crate::database::DatabaseStore> = app.state();
                         crate::auth::cli_login::commit_connect_sign_in(&db, prepared)?.identity().to_string()
                     };
-                    crate::web_remote::control_set_relay(app, true).await?;
-                    let enabled = crate::web_remote::control_enable_as_configured(app, args.scope, args.port, args.keep_relay_only).await?;
+                    let enabled = crate::web_remote::control_connect(app, args.scope, args.port).await?;
                     Ok::<_, String>(serde_json::json!({
                         "account": account,
                         "enable": serde_json::to_value(enabled).map_err(|error| error.to_string())?,
@@ -2598,7 +2611,14 @@ async fn dispatch_socket_request<R: Runtime>(
         // change applies only while the lock is still in the state the
         // request was authorized against (`grant`), checked and committed
         // under one guard.
-        "owner_lock_status" => Ok(crate::owner_auth::server_status()),
+        // Also says whether this caller may manage the lock, so the CLI asks
+        // for no passphrase when the answer will be no. Only the caller's
+        // own standing, nothing about others; no proof is checked.
+        "owner_lock_status" => {
+            let mut status = crate::owner_auth::server_status();
+            status["caller"] = serde_json::json!(owner_lock_standing(caller));
+            Ok(status)
+        }
         "owner_lock_set" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args { verifier: String, #[serde(default)] replace: bool }
@@ -2655,7 +2675,8 @@ async fn dispatch_socket_request<R: Runtime>(
                 .get("port")
                 .and_then(Value::as_u64)
                 .and_then(|p| u16::try_from(p).ok());
-            // `codemux connect` sends `keep_relay_only`, decided on the config
+            // `codemux connect` before `web_remote_connect` sent
+            // `keep_relay_only`, decided on the config
             // as it was before it turned relay mode on, so a relay-only setup
             // stays off the LAN. `codemux remote enable` omits it — that
             // command opens the listener.
@@ -3018,6 +3039,44 @@ mod tests {
         // Callers that are not waiting on a passphrase reach the registry gate.
         for caller in [SocketCaller::Unverified, SocketCaller::owner(), agent(crate::agent_control::ControlAccess::FullAccess)] {
             assert!(locked_nested_write(&caller, &request("tool_call", serde_json::json!({"name":"workspace_create"}))).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_lock_status_reports_only_the_callers_standing() {
+        let app = operation_app();
+        let standing = |caller: SocketCaller| {
+            let app = app.handle().clone();
+            async move { dispatch_request_as(&app, &caller, request("owner_lock_status", serde_json::json!({}))).await }
+        };
+        for (caller, expected) in [
+            (SocketCaller::owner(), "owner"),
+            (SocketCaller::OwnerLocked, "needs_passphrase"),
+            (SocketCaller::Unverified, "refused"),
+            (agent(crate::agent_control::ControlAccess::FullAccess), "refused"),
+            (local(Some("reader"), crate::agent_control::ControlAccess::ReadOnly), "refused"),
+        ] {
+            let reply = standing(caller).await;
+            let data = reply.data.expect("a read every caller may make");
+            assert_eq!(data["caller"], expected, "{data}");
+            let keys: Vec<&String> = data.as_object().unwrap().keys().collect();
+            assert!(keys.iter().all(|key| ["enabled", "damaged", "caller"].contains(&key.as_str())), "{data}");
+        }
+    }
+
+    #[tokio::test]
+    async fn web_remote_connect_check_changes_nothing_and_takes_no_client_lan_flag() {
+        let app = operation_app();
+        app.manage(crate::web_remote::WebRemoteState::default());
+        let check = dispatch_request(app.handle(), request("web_remote_connect", serde_json::json!({"check": true}))).await;
+        assert_eq!(check.data, Some(serde_json::json!({"ready": true})), "{:?}", check.error);
+        assert!(!crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled, "a check turns nothing on");
+        let flagged = dispatch_request(app.handle(), request("web_remote_connect", serde_json::json!({"keep_relay_only": true}))).await;
+        assert!(flagged.error.as_deref().is_some_and(|error| error.contains("unknown field")), "{:?}", flagged.error);
+        // Refused callers never reach the handler, check or not.
+        for caller in [SocketCaller::OwnerLocked, SocketCaller::Unverified, agent(crate::agent_control::ControlAccess::FullAccess)] {
+            let refused = dispatch_request_as(app.handle(), &caller, request("web_remote_connect", serde_json::json!({"check": true}))).await;
+            assert!(!refused.ok, "{caller:?}");
         }
     }
 
@@ -4761,7 +4820,7 @@ mod tests {
             let write = connection.exchange(&envelope("notify", serde_json::json!({"message":"from my terminal"}), None)).await.unwrap();
             assert!(write.ok, "the owner's own CLI can write: {:?}", write.error);
             let status = connection.exchange(&envelope("owner_lock_status", serde_json::json!({}), None)).await.unwrap();
-            assert_eq!(status.data, Some(serde_json::json!({"enabled": false})), "{:?}", status.error);
+            assert_eq!(status.data, Some(serde_json::json!({"enabled": false, "caller": "owner"})), "{:?}", status.error);
             let clear = connection.exchange(&envelope("owner_lock_clear", serde_json::json!({}), None)).await.unwrap();
             assert!(clear.ok, "the owner's own CLI can administer: {:?}", clear.error);
             let pair = connection.exchange(&envelope("web_remote_pair", serde_json::json!({}), None)).await.unwrap();
@@ -4788,6 +4847,8 @@ mod tests {
         runtime.block_on(async {
             let read = connection.exchange(&envelope("status", serde_json::json!({}), None)).await.unwrap();
             assert!(read.ok, "reads need no passphrase: {:?}", read.error);
+            let standing = connection.exchange(&envelope("owner_lock_status", serde_json::json!({}), None)).await.unwrap();
+            assert_eq!(standing.data, Some(serde_json::json!({"enabled": true, "caller": "needs_passphrase"})), "{:?}", standing.error);
             let write = connection.exchange(&envelope("notify", serde_json::json!({"message":"must not appear"}), None)).await.unwrap();
             assert!(refused_with(&write, "owner_proof_required"), "{:?}", write.error);
             let admin = connection.exchange(&envelope("web_remote_pair", serde_json::json!({}), None)).await.unwrap();

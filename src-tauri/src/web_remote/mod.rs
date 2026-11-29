@@ -703,6 +703,28 @@ pub async fn control_enable_as_configured<R: Runtime>(
     enable_request(app, scope, port, keep_lan_disabled).await
 }
 
+/// `codemux connect` against this running instance: relay mode on, then
+/// remote access up as configured. Whether the LAN listener stays off is
+/// decided here, on this instance's own saved switches (including an explicit
+/// LAN-off choice) as they were before relay mode is turned on, exactly as
+/// the offline `connect` does with [`connect::apply_connect_request`].
+/// Explicit `scope` / `port` still open the listener.
+pub async fn control_connect<R: Runtime>(
+    app: &AppHandle<R>,
+    scope: Option<String>,
+    port: Option<u16>,
+) -> Result<ControlEnableResult, String> {
+    let before = config_snapshot(app);
+    let keep_lan_disabled = keeps_lan_disabled(
+        before.relay_mode_enabled,
+        before.lan_enabled,
+        before.lan_explicitly_disabled,
+        scope.is_some() || port.is_some(),
+    );
+    control_set_relay(app, true).await?;
+    control_enable_as_configured(app, scope, port, keep_lan_disabled).await
+}
+
 async fn enable_request<R: Runtime>(
     app: &AppHandle<R>,
     scope: Option<String>,

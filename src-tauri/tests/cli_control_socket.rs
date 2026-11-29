@@ -1411,9 +1411,11 @@ fn live_connect_hands_the_session_to_the_instance_and_saves_nothing_itself() {
     let (api_url, api) = one_sign_in_api();
     let app = FakeApp::start(|request| match request["command"].as_str() {
         Some("web_remote_status") => ok_reply(json!({"relay_mode_enabled": false, "lan_enabled": true})),
+        // The check before sign-in passes; the real request is refused.
+        Some("web_remote_connect") if request["params"]["check"] == true => ok_reply(json!({"ready": true})),
         Some("web_remote_connect") => json!({
             "ok": false, "protocol_version": 2, "data": null,
-            "error": "owner_proof_required: The owner lock is on: `web_remote_connect` needs the owner passphrase.",
+            "error": "admin_refused: refused after the check, as a changed lock would",
         }),
         _ => ok_reply(json!({})),
     });
@@ -1428,10 +1430,14 @@ fn live_connect_hands_the_session_to_the_instance_and_saves_nothing_itself() {
         .unwrap();
     api.join().unwrap();
     assert_eq!(exit_code(&output), 1, "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("owner passphrase"), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("admin_refused"), "{}", String::from_utf8_lossy(&output.stderr));
 
     let requests = app.requests();
-    let connect = requests.iter().find(|request| request["command"] == "web_remote_connect").expect("one owner-gated request");
+    let connect = requests
+        .iter()
+        .find(|request| request["command"] == "web_remote_connect" && request["params"]["check"].is_null())
+        .expect("one owner-gated request");
+    assert!(connect["params"].get("keep_relay_only").is_none(), "the instance decides the LAN listener: {connect}");
     let session = &connect["params"]["session"];
     assert_eq!(session["token"], "handed-over-token", "{connect}");
     assert_eq!(session["user"]["email"], "live@example.com");
@@ -1442,5 +1448,41 @@ fn live_connect_hands_the_session_to_the_instance_and_saves_nothing_itself() {
     let account = cli_in(app.root.path(), &["login", "--status"]);
     assert_eq!(exit_code(&account), 1, "the CLI saved the session itself");
     assert!(String::from_utf8_lossy(&account.stderr).contains("Not signed in"));
+}
+
+/// Before it asks for or checks any credentials, live `connect` asks the
+/// instance whether this caller may run it there. An agent, or an instance
+/// too old for `web_remote_connect`, is turned away without a sign-in, and
+/// nothing is saved.
+#[test]
+fn live_connect_checks_with_the_instance_before_sign_in() {
+    for (answer, expected) in [
+        ("Unknown control command: web_remote_connect", "Restart it with the updated version"),
+        ("admin_refused: Agent processes cannot run it", "admin_refused"),
+    ] {
+        let app = FakeApp::start(move |request| match request["command"].as_str() {
+            Some("web_remote_connect") => json!({"ok": false, "protocol_version": 2, "data": null, "error": answer}),
+            _ => ok_reply(json!({})),
+        });
+        let mut command = Command::new(CODEMUX);
+        isolate(&mut command, app.root.path());
+        // An API nothing may reach.
+        let output = command
+            .env("CODEMUX_API_URL", "http://127.0.0.1:1")
+            .env("CODEMUX_PASSWORD", "live-password")
+            .args(["connect", "--email", "live@example.com"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(exit_code(&output), 1, "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("127.0.0.1:1"), "sign-in was attempted: {stderr}");
+        let sent: Vec<Value> = app.requests().into_iter().filter(|request| request["command"] == "web_remote_connect").collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["params"], json!({"check": true}), "only the check was sent");
+        let account = cli_in(app.root.path(), &["login", "--status"]);
+        assert!(String::from_utf8_lossy(&account.stderr).contains("Not signed in"));
+    }
 }
 

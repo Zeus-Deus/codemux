@@ -80,16 +80,35 @@ fn data(response: ControlResponse) -> Result<Value, String> {
     }
 }
 
-async fn lock_enabled() -> Result<bool, String> {
+/// The lock's state, and whether the running server lets this process
+/// manage it. Asked before any prompt, so a process that will be refused
+/// (an agent) is never asked for a passphrase.
+struct Standing {
+    enabled: bool,
+    may_manage: bool,
+}
+
+async fn standing() -> Result<Standing, String> {
     let status = data(send_control_request(ControlRequest { command: "owner_lock_status".into(), params: json!({}) }).await?)?;
     if let Some(reason) = status["damaged"].as_str() {
         return Err(format!("The owner lock is on but cannot be checked: {reason}. Stop Codemux, then remove that file to turn the lock off."));
     }
-    Ok(status["enabled"].as_bool().unwrap_or(false))
+    let may_manage = match status["caller"].as_str() {
+        Some("owner" | "needs_passphrase") => true,
+        Some(_) => false,
+        // A running Codemux without the owner lock: it cannot store one.
+        None => return Err("The running Codemux is older than this `codemux` command and has no owner lock. Restart it with the updated version.".into()),
+    };
+    Ok(Standing { enabled: status["enabled"].as_bool().unwrap_or(false), may_manage })
 }
 
+const REFUSED: &str = "admin_refused: This process runs under a Codemux agent, so it cannot manage the owner lock. Run the command in your own terminal.";
+
 async fn online(command: PassphraseCommand) -> Result<(), String> {
-    let enabled = lock_enabled().await?;
+    let Standing { enabled, may_manage } = standing().await?;
+    if !may_manage && !matches!(command, PassphraseCommand::Status) {
+        return Err(REFUSED.into());
+    }
     match command {
         PassphraseCommand::Status => print_status(enabled)?,
         PassphraseCommand::Set => {

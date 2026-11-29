@@ -1107,14 +1107,18 @@ const CONNECT_RUNNING_BACKEND_GUIDANCE: &str = "A Codemux instance owns this con
 /// saves it (bound to the session revision read before verification) and
 /// configures remote access only after the request is authorized. A refused
 /// request (an agent, or the owner lock without the passphrase) changes
-/// neither the saved account nor the remote settings.
+/// neither the saved account nor the remote settings. The instance decides
+/// from its own saved switches whether the LAN listener stays off.
+///
+/// Before any credential prompt, the instance is asked whether this caller
+/// may run `connect` there at all, so an agent or an older instance is turned
+/// away without collecting a password. With the owner lock on, that check is
+/// where the passphrase is asked for, once for the command.
 async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
+    ensure_live_connect_allowed().await?;
     let db = crate::database::init_database()?;
     let prepared_sign_in = cli_login::prepare_connect_sign_in(&db, opts.email).await?;
-    let mut params = json!({
-        "session": prepared_sign_in.into_request()?,
-        "keep_relay_only": keep_lan_disabled_live(opts.scope.is_some() || opts.port.is_some()).await,
-    });
+    let mut params = json!({ "session": prepared_sign_in.into_request()? });
     if let Some(scope) = opts.scope {
         params["scope"] = json!(scope);
     }
@@ -1146,21 +1150,30 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the running instance's LAN listener stays off: `connect` is about
-/// the relay, so a relay-only setup stays relay-only unless a scope/port flag
-/// asks for the listener. Decided on the switches before relay mode is turned
-/// on. An instance that can't answer gets the listener, as before.
-async fn keep_lan_disabled_live(has_lan_flags: bool) -> bool {
-    match send_control_request(ControlRequest { command: "web_remote_status".into(), params: json!({}) }).await {
-        Ok(resp) if resp.ok => resp.data.is_some_and(|s| {
-            super::keeps_lan_disabled(
-                s["relay_mode_enabled"].as_bool().unwrap_or(false),
-                s["lan_enabled"].as_bool().unwrap_or(true),
-                false,
-                has_lan_flags,
-            )
-        }),
-        _ => false,
+const LIVE_CONNECT_UNSUPPORTED: &str = "The running Codemux is older than this `codemux` command and can't set up remote access from the command line. Restart it with the updated version, then run `codemux connect` again.";
+
+/// Ask the running instance, changing nothing, whether this caller may run
+/// `connect` there. An instance older than `web_remote_connect` answers
+/// "Unknown control command"; then nothing is attempted, and in particular
+/// the account is never saved outside the instance's authorization.
+async fn ensure_live_connect_allowed() -> Result<(), String> {
+    let response = send_control_request(ControlRequest {
+        command: "web_remote_connect".into(),
+        params: json!({ "check": true }),
+    })
+    .await?;
+    if response.ok {
+        return Ok(());
+    }
+    let error = response.error.unwrap_or_else(|| "the running Codemux instance refused `connect`".into());
+    Err(live_connect_refusal(error))
+}
+
+fn live_connect_refusal(error: String) -> String {
+    if error.starts_with("Unknown control command") {
+        LIVE_CONNECT_UNSUPPORTED.to_string()
+    } else {
+        error
     }
 }
 
@@ -2496,6 +2509,13 @@ mod tests {
         assert!(text.contains("No background service was installed"));
         assert!(text.contains("already off"));
         assert!(!text.contains('✓'), "nothing was done, so nothing is claimed:\n{text}");
+    }
+
+    #[test]
+    fn an_instance_without_live_connect_is_told_to_restart() {
+        let refusal = live_connect_refusal("Unknown control command: web_remote_connect".into());
+        assert_eq!(refusal, LIVE_CONNECT_UNSUPPORTED);
+        assert_eq!(live_connect_refusal("admin_refused: no".into()), "admin_refused: no");
     }
 
     #[test]

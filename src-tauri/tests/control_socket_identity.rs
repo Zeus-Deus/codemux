@@ -950,87 +950,121 @@ fn agent_processes_cannot_manage_the_owner_lock() {
     assert_eq!(still_on["data"]["enabled"], true, "{still_on}");
 }
 
+/// `codemux <args>` in a real terminal with the isolated env plus `env`.
+/// Each prompt ending in "passphrase: " gets the next of `answers`, typed
+/// once the terminal stopped echoing. Returns success and everything shown.
+fn in_terminal(serve: &Serve, args: &[&str], env: &[(&str, &str)], answers: &[&str]) -> (bool, String) {
+    use portable_pty::{CommandBuilder, PtySize};
+    let pty = portable_pty::native_pty_system()
+        .openpty(PtySize { rows: 40, cols: 200, pixel_width: 0, pixel_height: 0 })
+        .unwrap();
+    let mut cmd = CommandBuilder::new(CODEMUX);
+    cmd.env_clear();
+    cmd.cwd(serve.root.path());
+    let root = serve.root.path();
+    for (key, value) in [
+        ("HOME", root.to_path_buf()),
+        ("PATH", "/usr/bin:/bin".into()),
+        ("LANG", "C.UTF-8".into()),
+        ("TERM", "dumb".into()),
+        ("XDG_CONFIG_HOME", root.join("config")),
+        ("XDG_DATA_HOME", root.join("data")),
+        ("XDG_STATE_HOME", root.join("state")),
+        ("XDG_CACHE_HOME", root.join("cache")),
+        ("XDG_RUNTIME_DIR", root.join("run")),
+    ] {
+        cmd.env(key, value);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.args(args);
+    let mut child = pty.slave.spawn_command(cmd).unwrap();
+    drop(pty.slave);
+    let mut reader = pty.master.try_clone_reader().unwrap();
+    let mut writer = pty.master.take_writer().unwrap();
+    // A prompt is printed before echo is turned off; answer only once the
+    // terminal stopped echoing, as a person typing would.
+    let master_fd = pty.master.as_raw_fd().expect("a pty master fd");
+    let echoing = || {
+        // SAFETY: `termios` is plain data and the fd stays open while `pty` lives.
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        let read = unsafe { libc::tcgetattr(master_fd, &mut termios) };
+        read != 0 || termios.c_lflag & libc::ECHO != 0
+    };
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(read) = reader.read(&mut buffer) {
+            if read == 0 || tx.send(buffer[..read].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut output = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut answered = 0;
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the CLI never finished:\n{}", String::from_utf8_lossy(&output));
+        if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+            output.extend(chunk);
+        }
+        let shown = String::from_utf8_lossy(&output).into_owned();
+        if answered < answers.len() && shown.matches("passphrase: ").count() > answered && !echoing() {
+            writer.write_all(format!("{}\r", answers[answered]).as_bytes()).unwrap();
+            writer.flush().unwrap();
+            answered += 1;
+        }
+    }
+    while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+        output.extend(chunk);
+    }
+    let success = child.wait().unwrap().success();
+    let output = String::from_utf8_lossy(&output).into_owned();
+    for answer in answers {
+        assert!(!output.contains(answer), "a passphrase was echoed:\n{output}");
+    }
+    (success, output)
+}
+
 /// At a real terminal the CLI asks for the passphrase without echo, once,
 /// and the command then runs as the owner. A wrong answer is refused.
 #[test]
 fn the_cli_asks_for_the_passphrase_at_a_terminal() {
     let serve = Serve::start_locked(PASSPHRASE);
-    let run = |answer: &str| -> (bool, String) {
-        use portable_pty::{CommandBuilder, PtySize};
-        let pty = portable_pty::native_pty_system()
-            .openpty(PtySize { rows: 40, cols: 200, pixel_width: 0, pixel_height: 0 })
-            .unwrap();
-        let mut cmd = CommandBuilder::new(CODEMUX);
-        cmd.env_clear();
-        cmd.cwd(serve.root.path());
-        let root = serve.root.path();
-        for (key, value) in [
-            ("HOME", root.to_path_buf()),
-            ("PATH", "/usr/bin:/bin".into()),
-            ("LANG", "C.UTF-8".into()),
-            ("TERM", "dumb".into()),
-            ("XDG_CONFIG_HOME", root.join("config")),
-            ("XDG_DATA_HOME", root.join("data")),
-            ("XDG_STATE_HOME", root.join("state")),
-            ("XDG_CACHE_HOME", root.join("cache")),
-            ("XDG_RUNTIME_DIR", root.join("run")),
-        ] {
-            cmd.env(key, value);
-        }
-        cmd.args(["remote", "pair"]);
-        let mut child = pty.slave.spawn_command(cmd).unwrap();
-        drop(pty.slave);
-        let mut reader = pty.master.try_clone_reader().unwrap();
-        let mut writer = pty.master.take_writer().unwrap();
-        // The prompt is printed before echo is turned off; answer only once
-        // the terminal stopped echoing, as a person typing would.
-        let master_fd = pty.master.as_raw_fd().expect("a pty master fd");
-        let echoing = || {
-            // SAFETY: `termios` is plain data and the fd stays open while `pty` lives.
-            let mut termios: libc::termios = unsafe { std::mem::zeroed() };
-            let read = unsafe { libc::tcgetattr(master_fd, &mut termios) };
-            read != 0 || termios.c_lflag & libc::ECHO != 0
-        };
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        std::thread::spawn(move || {
-            let mut buffer = [0u8; 4096];
-            while let Ok(read) = reader.read(&mut buffer) {
-                if read == 0 || tx.send(buffer[..read].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut output = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let mut answered = false;
-        while child.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the CLI never finished:\n{}", String::from_utf8_lossy(&output));
-            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
-                output.extend(chunk);
-            }
-            if !answered && String::from_utf8_lossy(&output).contains("Owner passphrase:") && !echoing() {
-                writer.write_all(format!("{answer}\r").as_bytes()).unwrap();
-                writer.flush().unwrap();
-                answered = true;
-            }
-        }
-        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
-            output.extend(chunk);
-        }
-        let success = child.wait().unwrap().success();
-        let output = String::from_utf8_lossy(&output).into_owned();
-        assert!(answered, "the CLI never asked:\n{output}");
-        assert_eq!(output.matches("Owner passphrase:").count(), 1, "asked once:\n{output}");
-        assert!(!output.contains(answer), "the passphrase was echoed:\n{output}");
-        (success, output)
-    };
-
-    let (ok, output) = run(PASSPHRASE);
+    let (ok, output) = in_terminal(&serve, &["remote", "pair"], &[], &[PASSPHRASE]);
+    assert_eq!(output.matches("Owner passphrase:").count(), 1, "asked once:\n{output}");
     assert!(ok && output.contains("Pairing link:"), "{output}");
     let token = pairing_token(&output).expect("a pairing token");
     assert!(!serve.log().contains(token), "the new link reached the server's own output");
-    let (ok, output) = run("wrong horse battery");
+    let (ok, output) = in_terminal(&serve, &["remote", "pair"], &[], &["wrong horse battery"]);
     assert!(!ok && output.contains("owner passphrase is incorrect"), "{output}");
+}
+
+/// The owner commands ask the server first whether this process may manage
+/// the lock, so an agent process at a terminal is refused without ever being
+/// shown a passphrase prompt, with the lock off or on.
+#[test]
+fn owner_commands_refuse_an_agent_before_any_prompt() {
+    let marker = [(AGENT_PROCESS, "1")];
+    for (serve, commands) in [
+        (Serve::start(&[]), &["set"][..]),
+        (Serve::start_locked(PASSPHRASE), &["change", "clear"][..]),
+    ] {
+        for command in commands {
+            let (ok, output) = in_terminal(&serve, &["owner", "passphrase", command], &marker, &[]);
+            assert!(!ok, "{command}: {output}");
+            assert!(!output.contains("passphrase: "), "{command} prompted an agent:\n{output}");
+            assert!(output.contains("admin_refused"), "{command}: {output}");
+        }
+    }
+    // The owner is still asked, at the same terminal.
+    let serve = Serve::start_locked(PASSPHRASE);
+    let answers = ["wrong horse battery", "a brand new passphrase", "a brand new passphrase"];
+    let (ok, output) = in_terminal(&serve, &["owner", "passphrase", "change"], &[], &answers);
+    assert!(output.contains("Current owner passphrase:"), "{output}");
+    assert!(!ok && output.contains("owner passphrase is incorrect"), "{output}");
+    assert_eq!(serve.json("owner_lock_status", "{}", &[])["data"]["enabled"], true);
 }
 
 /// A Codemux API that answers one email sign-in, as `codemux connect`
@@ -1066,8 +1100,9 @@ fn live_connect(serve: &Serve, env: &[(&str, &str)]) -> std::process::Output {
 }
 
 /// A `connect` that the instance refuses (the owner lock without the
-/// passphrase, or an agent process) changes neither the saved account nor
-/// the remote settings; the owner's `connect` saves both.
+/// passphrase, or an agent process) is turned away before it asks for or
+/// checks any credentials, and changes neither the saved account nor the
+/// remote settings; the owner's `connect` saves both.
 #[test]
 fn a_refused_live_connect_changes_neither_the_account_nor_remote_access() {
     let marker = [(AGENT_PROCESS, "1")];
@@ -1076,9 +1111,13 @@ fn a_refused_live_connect_changes_neither_the_account_nor_remote_access() {
         (Serve::start(&[]), &marker[..], "admin_refused"),
     ] {
         let before = serve.json("web_remote_status", "{}", &[]);
-        let refused = live_connect(&serve, env);
+        // An API nothing should reach: the refusal comes before sign-in.
+        let mut env = env.to_vec();
+        env.extend([("CODEMUX_API_URL", "http://127.0.0.1:1"), ("CODEMUX_PASSWORD", "live-password")]);
+        let refused = serve.cli(&["connect", "--email", "live@example.com"], &env);
         assert!(!refused.status.success(), "{}", text(&refused));
         assert!(text(&refused).contains(refusal), "{}", text(&refused));
+        assert!(!text(&refused).contains("127.0.0.1:1"), "sign-in was attempted: {}", text(&refused));
         let account = serve.cli(&["login", "--status"], &[]);
         assert!(text(&account).contains("Not signed in"), "a refused connect saved the account: {}", text(&account));
         let after = serve.json("web_remote_status", "{}", &[]);
