@@ -15700,6 +15700,124 @@ mod tests {
         assert!(path.exists());
     }
 
+    /// Explains which check rejected a legacy daemon, for assertion messages.
+    #[cfg(unix)]
+    fn legacy_close_diagnostics(record: &BrowserPidRecord, session: &str) -> String {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let pid = Pid::from_u32(record.pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_environ(UpdateKind::Always),
+        );
+        let (exe, codemux_env) = system.process(pid).map(|process| (
+            process.exe().map(|exe| exe.display().to_string()),
+            process.environ().iter()
+                .map(|entry| entry.to_string_lossy().split('=').next().unwrap_or_default().to_owned())
+                .filter(|name| name.starts_with("CODEMUX_"))
+                .collect::<Vec<_>>(),
+        )).unwrap_or_default();
+        format!(
+            "matches={} exited={} control_dir={} from_process={:?} start={:?}/{} run_dir={:?} record_path={:?} exe={exe:?} env={codemux_env:?}",
+            browser_process_matches(record, session),
+            previous_app_has_exited(record),
+            browser_record_matches_control_dir(record, session),
+            verified_browser_listener_auth_from_process(record, session),
+            process_start_time(record.pid), record.start_time,
+            run_dir_for_session(session),
+            session_pid_path(session),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_daemon_fixture() {
+        use std::os::unix::net::UnixListener;
+        let Ok(session) = std::env::var("CODEMUX_TEST_LEGACY_CLASSIFY_SESSION") else { return };
+        let dir = run_dir_for_session(&session).unwrap();
+        let _listener = UnixListener::bind(dir.join(format!("{session}.sock"))).unwrap();
+        let staged = dir.join(format!("{session}.pid.tmp"));
+        std::fs::write(&staged, std::process::id().to_string()).unwrap();
+        std::fs::rename(&staged, dir.join(format!("{session}.pid"))).unwrap();
+        std::thread::sleep(Duration::from_secs(20));
+    }
+
+    /// A daemon from the pre-auth build (no listener secret) is classified for
+    /// the migration-only close once its previous app has exited, and only
+    /// then; one with a secret still needs that token.
+    #[cfg(unix)]
+    #[test]
+    fn verified_legacy_daemon_without_a_secret_is_classified_for_migration_close() {
+        use std::os::unix::net::UnixStream;
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        for secret in [None, Some("b".repeat(64))] {
+            let session = format!("browser-legacy-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+            let old_owner = uuid::Uuid::new_v4().simple().to_string();
+            let mut prior_app = ChildGuard(std::process::Command::new(which::which("sleep").unwrap())
+                .arg("30").spawn().unwrap());
+            let owner_pid = prior_app.0.id();
+            let started = Instant::now();
+            let owner_start_time = loop {
+                if let Some(start) = process_start_time(owner_pid) { break start; }
+                assert!(started.elapsed() < Duration::from_secs(3), "prior app identity unavailable");
+                std::thread::sleep(Duration::from_millis(25));
+            };
+            let executable = std::env::current_exe().unwrap();
+            let temp = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
+            let daemon_binary = temp.path().join("agent-browser");
+            std::fs::hard_link(executable, &daemon_binary).unwrap();
+            let mut command = std::process::Command::new(&daemon_binary);
+            command.args(["--exact", "agent_browser::tests::legacy_daemon_fixture", "--nocapture"])
+                .env("CODEMUX_TEST_LEGACY_CLASSIFY_SESSION", &session)
+                .env("CODEMUX_BROWSER_OWNER", &old_owner)
+                .env("CODEMUX_BROWSER_SESSION", &session)
+                .env_remove("CODEMUX_BROWSER_SECRET")
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            if let Some(secret) = &secret {
+                command.env("CODEMUX_BROWSER_SECRET", secret);
+            }
+            let daemon = ChildGuard(command.spawn().unwrap());
+            let dir = run_dir_for_session(&session).unwrap();
+            let socket = dir.join(format!("{session}.sock"));
+            let pid_path = dir.join(format!("{session}.pid"));
+            let started = Instant::now();
+            while read_daemon_pid_file(&pid_path) != Some(daemon.0.id()) || UnixStream::connect(&socket).is_err() {
+                assert!(started.elapsed() < Duration::from_secs(5), "legacy fixture did not listen");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let record = BrowserPidRecord {
+                pid: daemon.0.id(),
+                start_time: process_start_time(daemon.0.id()).unwrap(),
+                token: old_owner,
+                owner_pid,
+                owner_start_time,
+                native_start: true,
+            };
+            write_session_pid(&session, &record).unwrap();
+            assert!(browser_listener_auth_for_close(&record, &session).is_none(),
+                "a live previous app must protect its daemon");
+            drop(prior_app);
+            let expected = match &secret {
+                None => BrowserListenerAuth::Legacy,
+                Some(secret) => BrowserListenerAuth::Token(secret.clone()),
+            };
+            assert_eq!(browser_listener_auth_for_close(&record, &session), Some(expected),
+                "{}", legacy_close_diagnostics(&record, &session));
+            drop(daemon);
+            let _ = std::fs::remove_file(socket);
+            let _ = std::fs::remove_file(pid_path);
+            clear_session_pid(&session);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_legacy_daemon_fixture() {
@@ -15780,7 +15898,8 @@ mod tests {
             "a live previous app must protect its daemon");
         prior_app.kill().unwrap();
         prior_app.wait().unwrap();
-        assert_eq!(browser_listener_auth_for_close(&record, &session), Some(BrowserListenerAuth::Legacy));
+        assert_eq!(browser_listener_auth_for_close(&record, &session), Some(BrowserListenerAuth::Legacy),
+            "{}", legacy_close_diagnostics(&record, &session));
 
         let (result, status) = std::thread::scope(|scope| {
             let reclaim = scope.spawn(|| stop_previous_browser_daemon_before_stream(
@@ -18238,9 +18357,16 @@ mod tests {
         clear_session_pid(&session);
     }
 
+    /// A live browser process with an unreadable environment makes every
+    /// marker scan inconclusive, so tests that expect a retirement must not
+    /// overlap the test that starts such a process.
+    #[cfg(unix)]
+    static MARKER_SCAN_FIXTURES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[cfg(unix)]
     #[test]
     fn close_retires_settled_failed_stream_markers() {
+        let _scan = MARKER_SCAN_FIXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = format!("browser-settled-quarantine-{}", uuid::Uuid::new_v4().simple());
         let never_launched = uuid::Uuid::new_v4().simple().to_string();
         let live = uuid::Uuid::new_v4().simple().to_string();
@@ -18277,6 +18403,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn close_keeps_failed_stream_marker_when_process_environment_is_unreadable() {
+        let _scan = MARKER_SCAN_FIXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let session = format!("browser-unreadable-env-{}", uuid::Uuid::new_v4().simple());
         let attempt = uuid::Uuid::new_v4().simple().to_string();
         // A non-dumpable process's /proc environ is owned by root, so this
