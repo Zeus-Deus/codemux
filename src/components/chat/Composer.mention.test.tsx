@@ -450,7 +450,7 @@ describe("bare @ chats group", () => {
     const headings = Array.from(
       container.querySelectorAll("[cmdk-group-heading]"),
     ).map((el) => el.textContent);
-    expect(headings).toEqual(["CHATS", "FILES"]);
+    expect(headings).toEqual(["Chats", "Files"]);
   });
 
   it("caps the bare-@ chats group so file search stays dominant", async () => {

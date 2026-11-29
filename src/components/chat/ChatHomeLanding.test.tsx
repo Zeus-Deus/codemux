@@ -169,7 +169,7 @@ describe("ChatHomeLanding", () => {
       />,
     );
     expect(screen.getByTestId("landing-subline").className).toBe(withProject);
-    expect(withProject).toContain("h-8");
+    expect(withProject).toContain("h-7");
     view.rerender(<ChatHomeLanding composer={<div />} />);
     expect(screen.queryByTestId("landing-subline")).toBeNull();
   });

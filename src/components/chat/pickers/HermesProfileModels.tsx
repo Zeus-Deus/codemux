@@ -13,9 +13,9 @@ function HermesModelRow({ title, subtitle, selected, disabled, tooltip, onClick 
   title: string; subtitle: string; selected: boolean; disabled?: boolean; tooltip?: string; onClick: () => void;
 }) {
   return <button type="button" title={tooltip} disabled={disabled} aria-current={selected || undefined} onClick={onClick}
-    className={cn("flex w-full items-start gap-2 rounded-md px-2 py-2 text-left transition-colors duration-100 hover:bg-surface-2 disabled:opacity-40", selected && "bg-surface-3")}>
+    className={cn("flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left transition-[background-color] duration-100 hover:bg-sel disabled:text-subtle-foreground", selected && "bg-sel")}>
     <span className="min-w-0 flex-1">
-      <span className="block truncate font-medium">{title}</span>
+      <span className={cn("block truncate text-body-sm text-foreground", selected && "font-semibold")}>{title}</span>
       <span className="mt-0.5 block truncate text-subtle-foreground">{subtitle}</span>
     </span>
     {selected && <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />}
@@ -69,8 +69,8 @@ export function HermesProfileModels({ threadId, projectPath, model, onSelect, on
   const usingDefault = model === "profile_default";
   const listRef = useRef<HTMLDivElement | null>(null);
   const listEdges = useScrollEdges(listRef);
-  return <div className="flex min-h-0 flex-1 flex-col p-3 text-label" data-testid="hermes-profile-models">
-    <div className="mb-3 flex items-center justify-between"><strong className="text-body">Hermes</strong><span className="text-muted-foreground">Experimental</span></div>
+  return <div className="flex min-h-0 flex-1 flex-col py-2.5 pr-2.5 text-label" data-testid="hermes-profile-models">
+    <div className="mb-3 flex items-center justify-between"><strong className="text-body font-semibold">Hermes</strong><span className="text-subtle-foreground">Experimental</span></div>
     <label className="mb-1 text-muted-foreground" htmlFor="hermes-profile">Profile {fixed ? "· fixed for this chat" : ""}</label>
     <Select disabled={fixed || loading || !threadId} value={selection ? hermesProfileKey(selection) : ""} onValueChange={value => {
       const p = profiles.find(p => hermesProfileKey(p) === value);
@@ -85,7 +85,7 @@ export function HermesProfileModels({ threadId, projectPath, model, onSelect, on
       </SelectContent>
     </Select>
     <p className="mb-2 text-caption text-muted-foreground">Reasoning control unavailable. Configure identity, credentials and skills in Hermes.</p>
-    {(error || slot?.error || missing || unavailable) && <p role="alert" className="mb-2 rounded-md border border-destructive/30 p-2 text-destructive">{error ?? slot?.error ?? (missing ? "Profile missing or replaced. Restore it in Hermes; this chat will not switch profiles." : slot?.value?.message ?? "This profile cannot resume durable chats on the installed adapter.")}</p>}
+    {(error || slot?.error || missing || unavailable) && <p role="alert" className="mb-2 rounded-md bg-bad-soft p-2 text-bad">{error ?? slot?.error ?? (missing ? "Profile missing or replaced. Restore it in Hermes; this chat will not switch profiles." : slot?.value?.message ?? "This profile cannot resume durable chats on the installed adapter.")}</p>}
     {selection && <Button type="button" variant="ghost" size="xs" className="mb-2 self-end text-muted-foreground" disabled={slot?.loading} onClick={() => void refresh(selection)}>
       <RefreshCw aria-hidden className={cn(slot?.loading && "motion-safe:animate-spin")} />
       {slot?.loading ? "Loading models…" : "Refresh models"}

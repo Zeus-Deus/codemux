@@ -1372,10 +1372,10 @@ describe("DraftChatSurface", () => {
     });
 
     it("docks the sent composer the way the live pane rests it", async () => {
-      // The pane mounts the composer as the resting pill over its chin,
-      // with no scope row under it, inside a 2px frame (pane container
-      // padding + pane border). The pending view matches all of it, so the
-      // hand-off to the pane moves the composer 0px.
+      // The pane mounts the composer as its one box with no scope row
+      // under it, inside a 2px frame (pane container padding + pane
+      // border). The pending view matches all of it, so the hand-off to the
+      // pane moves the composer 0px.
       vi.mocked(materializeAndSend).mockImplementation(
         () => new Promise(() => {}),
       );
@@ -1390,8 +1390,10 @@ describe("DraftChatSurface", () => {
         getByRole("status", { name: "Starting the agent" }),
       );
       expect(queryByTestId("thread-scope-row-stub")).toBeNull();
-      expect(getByTestId("composer-controls-row")).toHaveAttribute("data-collapsed", "true");
-      expect(getByTestId("composer-chin")).toBeTruthy();
+      expect(getByTestId("composer-wrapper")).toContainElement(
+        getByTestId("composer-controls-row"),
+      );
+      expect(queryByTestId("composer-chin")).toBeNull();
       const frame = status.closest(".flex.h-full.w-full.flex-col") as HTMLElement;
       expect(frame.className).toContain("p-0.5");
     });

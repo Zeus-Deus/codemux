@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { useAgentChatEvents } from "@/hooks/use-agent-chat-events";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
@@ -410,14 +410,14 @@ it.each([360, 800])("hides conventional ACP controls at %ipx while retaining adv
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("acp_set_config", { threadId: "draft-thread", configId: " exact effort /ID ", value: "ultrathink" }));
   expect(p.onEffortChange).not.toHaveBeenCalled();
 });
-it("retains conventional native reasoning in a narrow attach menu", () => {
+it("retains conventional native reasoning in the model picker of a narrow composer", () => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 360 } as DOMRect);
   const model = { id: "native", label: "Native", description: null, effort_levels: ["low", "high"], default_effort: "low", prompt_injected_effort_levels: [], context_window_options: [], supports_adaptive_thinking: false, supports_thinking_toggle: false, supports_fast_mode: false, supports_images: false, sub_provider: null, is_free: false };
   const p = props();
   render(<TooltipProvider><Composer {...p} provider="claude" activeModel={model} effort="low" /></TooltipProvider>);
-  fireEvent.click(screen.getByRole("button", { name: "Add context or change mode" }));
-  fireEvent.click(screen.getByRole("button", { name: /^Reasoning:/ }));
-  fireEvent.click(screen.getByRole("option", { name: /high/ }));
+  fireEvent.click(screen.getByTestId("multi-provider-model-picker-trigger"));
+  const effort = screen.getByRole("group", { name: "Effort" });
+  fireEvent.click(within(effort).getByRole("radio", { name: /high/ }));
   expect(p.onEffortChange).toHaveBeenCalledWith("high");
 });
 it("does not offer local custom harnesses for an attached remote-host workspace", async () => {

@@ -1,5 +1,9 @@
 import type { MessageDelivery } from "@/lib/agent-chat/message-delivery";
-import { COMPOSER_ROUND_CONTROL, COMPOSER_SEND } from "./composer-surface";
+import {
+  COMPOSER_ICON_CONTROL,
+  COMPOSER_ROUND_CONTROL,
+  COMPOSER_SEND,
+} from "./composer-surface";
 import { ChatGptPlanUsage } from "./chatgpt-plan-usage";
 import { MessageDeliveryPicker } from "./MessageDeliveryPicker";
 import {
@@ -10,14 +14,7 @@ import {
   Plus,
   Square,
 } from "lucide-react";
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-  type Ref,
-} from "react";
+import { type ReactNode, type Ref } from "react";
 
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -32,11 +29,10 @@ import type {
 import { ContextUsageMeter } from "./ContextUsageMeter";
 import { useStopTooltip } from "./composer-interrupt";
 import { type PickerPlacement } from "./pickers/footer-trigger";
-import { SCOPE_STRIP, SCOPE_STRIP_INSET } from "./pickers/ThreadScopeRow";
 import { ModelPicker } from "./pickers/ModelPicker";
 import { MultiProviderModelPicker } from "./pickers/MultiProviderModelPicker";
 import { PermissionModePicker } from "./pickers/PermissionModePicker";
-import { ReasoningPicker } from "./pickers/ReasoningPicker";
+import type { ReasoningControls } from "./pickers/reasoning-strip";
 
 const DELIVERY_SEND_LABEL: Record<MessageDelivery, string> = {
   queue: "Queue message",
@@ -49,8 +45,6 @@ const DELIVERY_SEND_TITLE: Record<MessageDelivery, string> = {
   steer: "Guide the current task without stopping tools",
   interrupt: "Stop current work and send",
 };
-
-const ROUND_CONTROL = COMPOSER_ROUND_CONTROL;
 
 /** The `+` menu adds context (files, folders, issues, images) and switches
  *  modes; its name and tooltip say both, on every device. */
@@ -129,43 +123,36 @@ interface Props {
   /** Imperative model-picker open request from `/model`. */
   modelPickerOpenSignal?: number;
   permissionPickerOpenSignal?: number;
-  /** Latest context-window occupancy for the thread. `null` renders no
-   *  meter. */
+  /** Latest context-window occupancy for the thread. Shown only as a
+   *  warning once the window is nearly full. */
   contextUsage?: ContextUsageSnapshot | null;
   contextUsageSeedMaxTokens?: number | null;
   contextUsageProviderLabel?: string | null;
   onWorkflowsClick?: () => void;
   workflowsOpen?: boolean;
-  /** Content for the flexible gap between the attach button and the
-   *  right-pinned controls: the placeholder while the pill is collapsed,
-   *  "Enter to queue" while expanded. */
+  /** Content for the flexible gap between the leading controls and the
+   *  right-pinned ones, e.g. "Enter to queue". */
   gap?: ReactNode;
-  /** Pointer-down on the gap — the composer focuses its textarea. */
-  onGapPointerDown?: (e: ReactPointerEvent<HTMLDivElement>) => void;
   /** The gap element, measured by the composer to fit the row. */
   gapRef?: Ref<HTMLDivElement>;
-  /** The resting pill: the row keeps only the placeholder, `+` and
-   *  send / stop, and `ComposerChin` under the card carries the session
-   *  settings, workflows toggle and context ring. */
-  collapsed?: boolean;
   /** Width ladder: model label shortens to its leaf name. */
   modelLeafLabel?: boolean;
   /** Width ladder: provider/model control keeps only its provider mark. */
   modelIconOnly?: boolean;
-  /** Width ladder: effort drops its text label. */
+  /** Width ladder: the model button drops the effort beside the model. */
   effortIconOnly?: boolean;
   /** Width ladder: access and delivery drop their text labels. */
   accessIconOnly?: boolean;
-  /** Width ladder: effort + access leave the row for the `+` menu. */
+  /** Width ladder: access leaves the row for the `+` menu. */
   configInMenu?: boolean;
 }
 
 /**
- * The composer's controls row. Expanded, the session settings lead on the
- * left and `+` / send close on the right. Collapsed to the pill, the row
- * keeps only the placeholder, `+` and send / stop; the settings drop into
- * `ComposerChin` under the card at the same x, so the model picker opens
- * from one place in both states.
+ * The composer's toolbar, inside the box under the text: `+`, the model
+ * button (provider, model, effort, speed and context in one picker) and
+ * access lead on the left; the workflows toggle, delivery choice and send /
+ * stop close on the right. The gap between them carries short hints and the
+ * nearly-full context warning.
  */
 export function ComposerFooter({
   hermesThreadId, hermesProjectPath, customAgentsAllowed = true,
@@ -210,9 +197,7 @@ export function ComposerFooter({
   onWorkflowsClick,
   workflowsOpen = false,
   gap = null,
-  onGapPointerDown,
   gapRef,
-  collapsed = false,
   modelLeafLabel = false,
   modelIconOnly = false,
   effortIconOnly = false,
@@ -225,123 +210,89 @@ export function ComposerFooter({
     <>
     <div
       data-testid="composer-controls-row"
-      data-collapsed={collapsed || undefined}
-      className={cn(
-        "flex h-[42px] shrink-0 items-center gap-1 pr-1",
-        // Expanded, the first trigger sits where it does in the chin (the
-        // chin's 20px inset plus its 4px padding), so unfolding moves the
-        // model pill straight down instead of sideways.
-        collapsed ? "pl-1" : "pl-6",
-      )}
+      className="flex min-h-9 shrink-0 items-center gap-0.5 px-2 pb-2"
     >
-      {/* The settings and the ring appear when the card unfolds; they fade
-          in (opacity only) so the swap from the chin reads as one move. */}
-      {!collapsed && (
-        <div className="row-in flex min-w-0 items-center">
-          <ComposerSettings
-            hermesThreadId={hermesThreadId}
-            hermesProjectPath={hermesProjectPath}
-            customAgentsAllowed={customAgentsAllowed}
-            provider={provider}
-            model={model}
-            permissionMode={permissionMode}
-            effort={effort}
-            contextWindow={contextWindow}
-            serviceTier={serviceTier}
-            activeModel={activeModel}
-            effortLabelMap={effortLabelMap}
-            permissionModes={permissionModes}
-            ultrathinkInBodyText={ultrathinkInBodyText}
-            showProviderPicker={showProviderPicker}
-            mode={mode}
-            onProviderModelChange={onProviderModelChange}
-            onModelChange={onModelChange}
-            onPermissionModeChange={onPermissionModeChange}
-            onEffortChange={onEffortChange}
-            onContextWindowChange={onContextWindowChange}
-            onServiceTierChange={onServiceTierChange}
-            configurationDisabled={configurationDisabled}
-            modelPickerOpenSignal={modelPickerOpenSignal}
-            permissionPickerOpenSignal={permissionPickerOpenSignal}
-            placement="footer"
-            modelLeafLabel={modelLeafLabel}
-            modelIconOnly={modelIconOnly}
-            effortIconOnly={effortIconOnly}
-            accessIconOnly={accessIconOnly}
-            configInMenu={configInMenu}
-          />
-        </div>
-      )}
-
-      <div
-        ref={gapRef}
-        data-testid="composer-gap"
-        onPointerDown={onGapPointerDown}
-        // Collapsed, the placeholder starts where the textarea's text
-        // does once the card opens.
-        className={cn(
-          "flex h-full min-w-[50px] flex-1 cursor-text items-center gap-2",
-          collapsed ? "pl-4" : "pl-2",
-        )}
-      >
-        <div className="flex min-w-0 flex-1 items-center">{gap}</div>
-        {/* The ring rides the gap's trailing edge, beside `+`. Its own
-            clicks must not fall through to the gap's focus handler. */}
-        {!collapsed && (
-          <div
-            className="row-in flex shrink-0 items-center"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <ContextUsageMeter
-              usage={contextUsage}
-              seedMaxTokens={contextUsageSeedMaxTokens}
-              providerLabel={contextUsageProviderLabel}
-            />
-          </div>
-        )}
-      </div>
-
-      <div className="flex min-w-0 items-center gap-1">
-        {onWorkflowsClick && !collapsed && (
-          <WorkflowsToggle open={workflowsOpen} onClick={onWorkflowsClick} />
-        )}
-        {streaming && onDeliveryChange && <MessageDeliveryPicker value={delivery} supportsSteering={supportsSteering} disabled={controlsDisabled} onChange={onDeliveryChange} iconOnly={accessIconOnly} />}
-        {onAttachClick && (
-          <FooterTooltip label={ATTACH_LABEL}>
+      {onAttachClick && (
+        <FooterTooltip label={ATTACH_LABEL}>
           <button
             type="button"
             onClick={onAttachClick}
             disabled={attachDisabled}
             data-testid="composer-attach-button"
             data-open={attachOpen || undefined}
-            className={cn(
-              ROUND_CONTROL,
-              "text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground",
-              "data-[open=true]:bg-accent-ember/15 data-[open=true]:text-accent-ember data-[open=true]:hover:bg-accent-ember/15 data-[open=true]:hover:text-accent-ember",
-              "disabled:opacity-40 disabled:pointer-events-none",
-            )}
+            className={COMPOSER_ICON_CONTROL}
             aria-label={ATTACH_LABEL}
             aria-expanded={attachOpen}
           >
-            <Plus className="size-4" />
+            <Plus className="size-3.5" />
           </button>
-          </FooterTooltip>
+        </FooterTooltip>
+      )}
+      <div className="flex min-w-0 items-center gap-0.5">
+        <ComposerSettings
+          hermesThreadId={hermesThreadId}
+          hermesProjectPath={hermesProjectPath}
+          customAgentsAllowed={customAgentsAllowed}
+          provider={provider}
+          model={model}
+          permissionMode={permissionMode}
+          effort={effort}
+          contextWindow={contextWindow}
+          serviceTier={serviceTier}
+          activeModel={activeModel}
+          effortLabelMap={effortLabelMap}
+          permissionModes={permissionModes}
+          ultrathinkInBodyText={ultrathinkInBodyText}
+          showProviderPicker={showProviderPicker}
+          mode={mode}
+          onProviderModelChange={onProviderModelChange}
+          onModelChange={onModelChange}
+          onPermissionModeChange={onPermissionModeChange}
+          onEffortChange={onEffortChange}
+          onContextWindowChange={onContextWindowChange}
+          onServiceTierChange={onServiceTierChange}
+          configurationDisabled={configurationDisabled}
+          modelPickerOpenSignal={modelPickerOpenSignal}
+          permissionPickerOpenSignal={permissionPickerOpenSignal}
+          placement="footer"
+          modelLeafLabel={modelLeafLabel}
+          modelIconOnly={modelIconOnly}
+          effortIconOnly={effortIconOnly}
+          accessIconOnly={accessIconOnly}
+          configInMenu={configInMenu}
+        />
+      </div>
+
+      <div
+        ref={gapRef}
+        data-testid="composer-gap"
+        className="flex h-6.5 min-w-0 flex-1 items-center justify-end gap-2 pl-2"
+      >
+        <div className="flex min-w-0 flex-1 items-center justify-end">{gap}</div>
+        <ContextUsageMeter
+          usage={contextUsage}
+          seedMaxTokens={contextUsageSeedMaxTokens}
+          providerLabel={contextUsageProviderLabel}
+        />
+      </div>
+
+      <div className="flex min-w-0 items-center gap-1">
+        {onWorkflowsClick && (
+          <WorkflowsToggle open={workflowsOpen} onClick={onWorkflowsClick} />
         )}
+        {streaming && onDeliveryChange && <MessageDeliveryPicker value={delivery} supportsSteering={supportsSteering} disabled={controlsDisabled} onChange={onDeliveryChange} iconOnly={accessIconOnly} />}
         {streaming && onDeliveryChange && hasDraft ? (
-          // One action slot, as in t3code: with a draft, the slot sends it
-          // (queue / steer / interrupt); otherwise it's Stop.
+          // One action slot: with a draft, the slot sends it (queue /
+          // steer / interrupt); otherwise it's Stop.
           <FooterTooltip label={DELIVERY_SEND_TITLE[delivery]}>
           <button
             type="button"
             onClick={onSubmit}
             disabled={!canSubmit}
             aria-label={DELIVERY_SEND_LABEL[delivery]}
-            className={cn(
-              ROUND_CONTROL,
-              COMPOSER_SEND,
-            )}
+            className={cn(COMPOSER_ROUND_CONTROL, COMPOSER_SEND)}
           >
-            {delivery === "queue" ? <ListEnd className="size-4" /> : delivery === "steer" ? <CornerDownRight className="size-4" /> : <ArrowUp className="size-4" />}
+            {delivery === "queue" ? <ListEnd className="size-3.5" /> : delivery === "steer" ? <CornerDownRight className="size-3.5" /> : <ArrowUp className="size-3.5" />}
           </button>
           </FooterTooltip>
         ) : streaming && showStopButton ? (
@@ -349,11 +300,7 @@ export function ComposerFooter({
           <button
             type="button"
             onClick={onStop}
-            className={cn(
-              ROUND_CONTROL,
-              "bg-destructive/90 text-destructive-foreground shadow-xs shadow-destructive/25",
-              "transition-[transform,background-color,color] duration-150 hover:scale-105 hover:bg-destructive active:scale-100",
-            )}
+            className={cn(COMPOSER_ROUND_CONTROL, COMPOSER_SEND)}
             aria-label="Stop"
           >
             <Square className="size-3" fill="currentColor" />
@@ -368,13 +315,10 @@ export function ComposerFooter({
               else onSubmit();
             }}
             disabled={!canSubmit || streaming}
-            className={cn(
-              ROUND_CONTROL,
-              COMPOSER_SEND,
-            )}
+            className={cn(COMPOSER_ROUND_CONTROL, COMPOSER_SEND)}
             aria-label="Send"
           >
-            <ArrowUp className="size-4" />
+            <ArrowUp className="size-3.5" />
           </button>
           </FooterTooltip>
         )}
@@ -394,133 +338,11 @@ function WorkflowsToggle({ open, onClick }: { open: boolean; onClick: () => void
       aria-label="Open dynamic workflows"
       aria-pressed={open}
       onClick={onClick}
-      className={cn(
-        "inline-flex size-[30px] shrink-0 items-center justify-center rounded-md transition-colors duration-100",
-        open ? "bg-surface-3 text-foreground" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
-      )}
+      className={COMPOSER_ICON_CONTROL}
     >
       <Network className="size-3.5" aria-hidden />
     </button>
     </FooterTooltip>
-  );
-}
-
-type ComposerChinProps = Omit<
-  ComposerSettingsProps,
-  | "placement"
-  | "modelLeafLabel"
-  | "modelIconOnly"
-  | "effortIconOnly"
-  | "accessIconOnly"
-  | "configInMenu"
-> &
-  Pick<
-    Props,
-    | "contextUsage"
-    | "contextUsageSeedMaxTokens"
-    | "contextUsageProviderLabel"
-    | "onWorkflowsClick"
-    | "workflowsOpen"
-  >;
-
-/** Chin label steps, as in the controls row but without the last one:
- *  the chin has no `+` menu to hand effort and access to. */
-const CHIN_COMPACT_STEPS = 4;
-
-/**
- * The drawer under the resting pill: session settings on the left, the
- * workflows toggle and context ring on the right. It mirrors the strip
- * docked above the pill — 20px inset, 14px outer corners, an 18px seam
- * tucked under the card — and uses the controls row's own triggers, so a
- * picker opens from the same place whether the composer rests or not.
- *
- * Too narrow for every label, it drops them in the controls row's order
- * (model leaf name, access, effort, model) rather than moving anything
- * out of reach.
- */
-export function ComposerChin({
-  contextUsage = null,
-  contextUsageSeedMaxTokens = null,
-  contextUsageProviderLabel = null,
-  onWorkflowsClick,
-  workflowsOpen = false,
-  ...settings
-}: ComposerChinProps) {
-  const rowRef = useRef<HTMLDivElement>(null);
-  const settingsRef = useRef<HTMLDivElement>(null);
-  const [level, setLevel] = useState(0);
-  const fitKey = [
-    settings.provider,
-    settings.model,
-    settings.effort,
-    settings.contextWindow,
-    settings.serviceTier,
-    settings.permissionMode,
-    contextUsage ? "ring" : "",
-  ].join("|");
-  // New labels may fit again: re-fit from full width.
-  useLayoutEffect(() => setLevel(0), [fitKey]);
-  // Each step re-renders and re-measures before paint, so an overflowing
-  // intermediate state never shows. The settings group shrinks before the
-  // trailing controls do, so its own overflow — triggers spilling over the
-  // ring while the row as a whole still fits — counts as well.
-  useLayoutEffect(() => {
-    const overflows = (el: HTMLElement | null) =>
-      !!el && el.scrollWidth > el.clientWidth;
-    if (
-      level < CHIN_COMPACT_STEPS &&
-      (overflows(rowRef.current) || overflows(settingsRef.current))
-    ) {
-      setLevel(level + 1);
-    }
-  });
-  useLayoutEffect(() => {
-    const row = rowRef.current;
-    if (!row || typeof ResizeObserver === "undefined") return;
-    let width = row.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (row.clientWidth === width) return;
-      width = row.clientWidth;
-      setLevel(0);
-    });
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, []);
-  const ladder = {
-    modelLeafLabel: level >= 1,
-    accessIconOnly: level >= 2,
-    effortIconOnly: level >= 3,
-    modelIconOnly: level >= 4,
-  };
-
-  return (
-    <div data-testid="composer-chin" className={cn(SCOPE_STRIP_INSET, "relative z-0")}>
-      <div
-        ref={rowRef}
-        // The scope strip's chin, with its top 18px tucked under the card.
-        className={cn(
-          SCOPE_STRIP,
-          "-mt-[18px] h-[52px] min-w-0 justify-start gap-1 overflow-hidden pt-[18px] pr-1 pb-1 pl-1",
-        )}
-      >
-        <div
-          ref={settingsRef}
-          data-testid="composer-chin-settings"
-          className="flex min-w-0 items-center"
-        >
-          <ComposerSettings {...settings} {...ladder} placement="footer" />
-        </div>
-        <div className="min-w-0 flex-1" />
-        {onWorkflowsClick && (
-          <WorkflowsToggle open={workflowsOpen} onClick={onWorkflowsClick} />
-        )}
-        <ContextUsageMeter
-          usage={contextUsage}
-          seedMaxTokens={contextUsageSeedMaxTokens}
-          providerLabel={contextUsageProviderLabel}
-        />
-      </div>
-    </div>
   );
 }
 
@@ -558,9 +380,8 @@ type ComposerSettingsProps = Pick<
 > & { placement: PickerPlacement };
 
 /**
- * Model, effort and access pickers. They sit in the context row under the
- * composer when there is one, so they stay visible and one click away
- * without crowding the input; otherwise they sit in the controls row.
+ * The model button (provider, model, effort, speed and context in one
+ * picker) and the access picker.
  */
 export function ComposerSettings({
   hermesThreadId,
@@ -594,7 +415,21 @@ export function ComposerSettings({
   accessIconOnly = false,
   configInMenu = false,
 }: ComposerSettingsProps) {
-  const inFooter = placement === "footer";
+  const reasoning: ReasoningControls | undefined =
+    provider === "acp"
+      ? undefined
+      : {
+          model: activeModel,
+          effortValue: effort,
+          contextWindowValue: contextWindow,
+          labelMap: effortLabelMap,
+          ultrathinkInBodyText,
+          serviceTier,
+          onEffortChange,
+          onContextWindowChange,
+          onServiceTierChange,
+          hideInTrigger: effortIconOnly,
+        };
   return (
     <>
       {showProviderPicker || provider === "hermes" || provider === "acp" ? (
@@ -610,6 +445,7 @@ export function ComposerSettings({
           leafLabel={modelLeafLabel}
           iconOnly={modelIconOnly}
           placement={placement}
+          reasoning={reasoning}
         />
       ) : (
         <ModelPicker
@@ -621,38 +457,21 @@ export function ComposerSettings({
           leafLabel={modelLeafLabel}
           iconOnly={modelIconOnly}
           placement={placement}
+          reasoning={reasoning}
         />
       )}
+      {/* Stays visible while a mode is active (discoverability) but
+          disabled, so it can't fight the mode's setting. */}
       {!configInMenu && provider !== "acp" && (
-        <>
-          <ReasoningPicker
-            model={activeModel}
-            effortValue={effort}
-            contextWindowValue={contextWindow}
-            labelMap={effortLabelMap}
-            ultrathinkInBodyText={ultrathinkInBodyText}
-            serviceTier={serviceTier}
-            onEffortChange={onEffortChange}
-            onContextWindowChange={onContextWindowChange}
-            onServiceTierChange={onServiceTierChange}
-            disabled={configurationDisabled}
-            withSeparator={inFooter}
-            iconOnly={effortIconOnly}
-            placement={placement}
-          />
-          {/* Stays visible while a mode pill is active (discoverability)
-              but disabled, so it can't fight the pill's setting. */}
-          <PermissionModePicker
-            openSignal={permissionPickerOpenSignal}
-            modes={permissionModes}
-            value={permissionMode}
-            onChange={onPermissionModeChange}
-            disabled={configurationDisabled || mode !== "default"}
-            withSeparator={inFooter}
-            iconOnly={accessIconOnly}
-            placement={placement}
-          />
-        </>
+        <PermissionModePicker
+          openSignal={permissionPickerOpenSignal}
+          modes={permissionModes}
+          value={permissionMode}
+          onChange={onPermissionModeChange}
+          disabled={configurationDisabled || mode !== "default"}
+          iconOnly={accessIconOnly}
+          placement={placement}
+        />
       )}
     </>
   );

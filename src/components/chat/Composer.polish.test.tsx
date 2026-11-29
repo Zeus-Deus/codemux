@@ -101,19 +101,14 @@ function prAttachment(num = 42, overrides: Partial<Attachment> = {}): Attachment
 
 describe("Composer Stage 7 polish", () => {
   describe("focus treatment", () => {
-    it("keeps the border stable and uses surface elevation for focus", () => {
+    it("shows focus by darkening the box's line, with no lift or glow", () => {
       const { getByTestId } = renderControlled();
       const wrapper = getByTestId("composer-wrapper");
 
-      expect(wrapper.className).not.toContain("focus-within:border-");
-      expect(wrapper.className).toContain(
-        "focus-within:bg-[color-mix(in_oklab,var(--muted)_60%,var(--background))]",
-      );
-      // Scheme-aware elevation: the token is lighter on a light canvas.
-      expect(wrapper.className).toContain("shadow-(--composer-shadow)");
-      expect(wrapper.className).toContain(
-        "focus-within:shadow-(--composer-shadow-focus)",
-      );
+      expect(wrapper).toHaveClass("border", "border-line-strong", "bg-popover");
+      expect(wrapper.className).toContain("focus-within:border-subtle-foreground");
+      expect(wrapper.className).not.toContain("shadow-");
+      expect(wrapper.className).not.toContain("focus-within:bg-");
     });
   });
 
@@ -122,9 +117,8 @@ describe("Composer Stage 7 polish", () => {
       const { getByTestId } = renderControlled();
       const wrapper = getByTestId("composer-wrapper");
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
-      // Drag affordance uses a neutral foreground-tinted ring per the
-      // chat-ui skill (no accent inside the conversation).
-      expect(wrapper.className).not.toContain("ring-foreground/40");
+      // The drop target is the box's line turning to ink, never a colour.
+      expect(wrapper.className).not.toContain("border-foreground ");
     });
 
     it("flips data-dragging on dragenter with Files payload", () => {
@@ -134,7 +128,7 @@ describe("Composer Stage 7 polish", () => {
         dataTransfer: { types: ["Files"], files: [] },
       });
       expect(wrapper.getAttribute("data-dragging")).toBe("true");
-      expect(wrapper.className).toContain("ring-foreground/40");
+      expect(wrapper.className.split(/\s+/)).toContain("border-foreground");
     });
 
     it("clears the dragging state on a matching dragleave", () => {

@@ -245,7 +245,7 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
       expect(queryByTestId("slash-item-skill:release")).not.toBeNull();
     });
     expect(queryByTestId("slash-item-skill:ui")).not.toBeNull();
-    expect(getByText("SKILLS")).toBeInTheDocument();
+    expect(getByText("Skills")).toBeInTheDocument();
   });
 
   it("retries a first scan invalidated while the draft popup stays open", async () => {

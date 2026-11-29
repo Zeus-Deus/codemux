@@ -346,14 +346,13 @@ describe("Composer", () => {
       );
     });
 
-    it("renders only the resting chin when belowComposerSlot is omitted", () => {
+    it("renders nothing under the box when belowComposerSlot is omitted", () => {
       const { container } = renderComposer();
       const wrapper = container.querySelector(
         '[data-testid="composer-wrapper"]',
       )!;
-      const chin = wrapper.nextElementSibling;
-      expect(chin).toHaveAttribute("data-testid", "composer-chin");
-      expect(chin?.nextElementSibling).toBeNull();
+      expect(wrapper.nextElementSibling).toBeNull();
+      expect(container.querySelector('[data-testid="composer-chin"]')).toBeNull();
     });
   });
 
@@ -466,16 +465,17 @@ describe("Composer", () => {
       ).toBeTruthy();
     });
 
-    it("sits above anything docked in the strip slot", () => {
+    it("sits on the box's top edge, below anything docked in the strip slot", () => {
       const { getByTestId } = renderComposer({
         mode: "ask",
         stripSlot: <div data-testid="docked-strip" />,
       });
+      const tab = getByTestId("composer-mode-tab");
       expect(
-        getByTestId("composer-mode-tab").compareDocumentPosition(
-          getByTestId("docked-strip"),
-        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+        tab.compareDocumentPosition(getByTestId("docked-strip")) &
+          Node.DOCUMENT_POSITION_PRECEDING,
       ).toBeTruthy();
+      expect(tab.nextElementSibling).toBe(getByTestId("composer-wrapper"));
     });
 
     it("renders no tab and no strip when mode is default", () => {
@@ -565,7 +565,7 @@ describe("Composer", () => {
         ],
       });
       const chip = getByTestId("composer-attachment-token-Composer.tsx");
-      expect(chip.className).toContain("opacity-60");
+      expect(chip.className).toContain("text-subtle-foreground");
       expect(chip.getAttribute("data-loading")).toBe("true");
     });
 
@@ -585,7 +585,7 @@ describe("Composer", () => {
         ],
       });
       const chip = getByTestId("composer-attachment-token-Composer.tsx");
-      expect(chip.className).toContain("text-destructive");
+      expect(chip.className).toContain("text-bad");
       expect(chip.getAttribute("data-error")).toBe("true");
     });
   });
