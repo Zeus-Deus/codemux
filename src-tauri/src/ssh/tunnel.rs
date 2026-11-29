@@ -217,8 +217,12 @@ fn build_forward_argv(
 }
 
 /// Keep SSH in the foreground and preserve the probe's stdin. Check which
-/// options exist without changing IgnoreUnknown on the real connection.
-pub(super) async fn supervised_ssh_command(program: &Path) -> Command {
+/// options exist without changing IgnoreUnknown on the real connection,
+/// then check the route for `argv`.
+pub(super) async fn supervised_ssh_command(
+    program: &Path,
+    argv: &[String],
+) -> Result<Command, String> {
     let mut probe = crate::execution::host_command_tokio(program);
     probe.args([
         "-G",
@@ -240,16 +244,19 @@ pub(super) async fn supervised_ssh_command(program: &Path) -> Command {
         .as_ref()
         .map(|output| String::from_utf8_lossy(&output.stdout))
         .filter(|config| config.lines().any(|line| line == "hostname localhost"));
-    let mut command = crate::ssh_policy::checked_ssh_program_tokio(program);
+    let mut args = Vec::new();
     // If detection fails, preserve the overrides and let SSH report errors.
     for (setting, option) in FORWARD_PROCESS_OPTIONS {
         if settings.as_ref().is_none_or(|config| {
             config.lines().any(|line| line.starts_with(setting))
         }) {
-            command.args(["-o", option]);
+            args.extend(["-o".to_string(), option.to_string()]);
         }
     }
-    command
+    args.extend_from_slice(argv);
+    crate::ssh_policy::checked_ssh_program(program, &args)
+        .await
+        .map_err(|error| format!("SSH route check failed: {error}"))
 }
 
 fn build_existing_daemon_command(remote_socket: &str) -> String {
@@ -411,9 +418,8 @@ async fn spawn_daemon_probe(
 ) -> Result<(LocalSocket, Child), String> {
     let local_socket = LocalSocket::allocate()?;
     let argv = build_forward_argv(ssh_target, remote_socket, &local_socket.path, remote_command);
-    let mut command = supervised_ssh_command(Path::new("ssh")).await;
+    let mut command = supervised_ssh_command(Path::new("ssh"), &argv).await?;
     command
-        .args(argv)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -496,9 +502,8 @@ pub async fn spawn_ssh_tunnel(
     }
     prepare_local_socket(opts.local_socket)?;
     let argv = build_tunnel_argv(&opts);
-    let mut cmd = supervised_ssh_command(Path::new("ssh")).await;
-    cmd.args(&argv)
-        .kill_on_drop(true)
+    let mut cmd = supervised_ssh_command(Path::new("ssh"), &argv).await?;
+    cmd.kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -584,7 +589,9 @@ mod tests {
         fs::write(
             &ssh,
             r#"#!/bin/sh
-[ "$1" = -G ] && [ "$2" = -F ] && [ "$3" = /dev/null ] || exit 1
+[ "$1" = -G ] || exit 1
+# The route check reads the user's config; report a direct route.
+[ "$2" = -F ] && [ "$3" = /dev/null ] || exit 0
 printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
 "#,
         )
@@ -592,8 +599,9 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
 
         let (_, opts) = options();
-        let mut command = supervised_ssh_command(&ssh).await;
-        command.args(build_tunnel_argv(&opts));
+        let command = supervised_ssh_command(&ssh, &build_tunnel_argv(&opts))
+            .await
+            .unwrap();
         let args: Vec<_> = command.as_std().get_args().collect();
         let has_arg = |value: &str| args.iter().any(|arg| *arg == value);
         assert!(has_arg("StrictHostKeyChecking=yes"), "{args:?}");
@@ -621,12 +629,16 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         }
         fs::write(fixture.path(), saved_config).unwrap();
 
-        let output = supervised_ssh_command(Path::new("ssh"))
+        let mut argv = vec![
+            "-G".to_string(),
+            "-F".to_string(),
+            fixture.path().to_str().unwrap().to_string(),
+        ];
+        argv.extend(verified_ssh_args().map(String::from));
+        argv.push("localhost".into());
+        let output = supervised_ssh_command(Path::new("ssh"), &argv)
             .await
-            .args(["-G", "-F"])
-            .arg(fixture.path())
-            .args(verified_ssh_args())
-            .arg("localhost")
+            .unwrap()
             .output()
             .await
             .unwrap();

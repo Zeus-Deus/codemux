@@ -125,7 +125,7 @@ async fn ssh_command(target: &str, remote: &str) -> Result<tokio::process::Comma
         target,
         remote,
     ].map(str::to_owned));
-    crate::ssh_policy::checked_native_ssh(&args)
+    crate::ssh_policy::checked_ssh(&args)
         .await
         .map_err(|error| TransportError::BeforeSend(error.to_string()))
 }

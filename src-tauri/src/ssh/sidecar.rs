@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use crate::agent_provider::types::RemoteSpawnTarget;
 use crate::agent_provider::{ProviderError, ProviderKind};
-use crate::json_rpc_child::{RpcChildError, SpawnConfig};
-use crate::ssh::exec::{run_remote, sh_path, sh_quote, stdio_spawn_config};
+use crate::json_rpc_child::RpcChildError;
+use crate::ssh::exec::{run_remote, sh_path, sh_quote, stdio_spawn_config, StdioSpawn};
 
 /// Where the Claude runtime lives on a device, next to `codemux-remote`.
 const REMOTE_CLAUDE_SIDECAR: &str = "~/.local/bin/codemux-claude-sidecar";
@@ -355,7 +355,7 @@ pub fn claude_spawn_config(
     env: &HashMap<String, String>,
     cwd: &Path,
     default_timeout: Duration,
-) -> Result<SpawnConfig, ProviderError> {
+) -> Result<StdioSpawn, ProviderError> {
     spawn_on_device(
         remote,
         "sh",
@@ -379,7 +379,7 @@ pub fn device_spawn_config(
     env: &HashMap<String, String>,
     cwd: &Path,
     default_timeout: Duration,
-) -> Result<SpawnConfig, ProviderError> {
+) -> Result<StdioSpawn, ProviderError> {
     if !program.0.contains('/') {
         return spawn_on_device(remote, &program.0, args, env, cwd, default_timeout);
     }
@@ -400,7 +400,7 @@ fn spawn_on_device(
     env: &HashMap<String, String>,
     cwd: &Path,
     default_timeout: Duration,
-) -> Result<SpawnConfig, ProviderError> {
+) -> Result<StdioSpawn, ProviderError> {
     let cwd = cwd.to_str().ok_or_else(|| ProviderError::ValidationError {
         message: format!("{} isn't a valid folder on the device", cwd.display()),
     })?;
@@ -420,6 +420,22 @@ fn spawn_on_device(
         default_timeout,
     )
     .map_err(|message| ProviderError::ValidationError { message })
+}
+
+/// Check the route to the device, then start the provider over SSH.
+pub async fn spawn_on_device_checked(
+    spawn: StdioSpawn,
+) -> Result<crate::json_rpc_child::JsonRpcChild, ProviderError> {
+    let config = spawn
+        .checked()
+        .await
+        .map_err(|message| ProviderError::ProcessError {
+            message,
+            source: None,
+        })?;
+    crate::json_rpc_child::JsonRpcChild::spawn(config)
+        .await
+        .map_err(ssh_spawn_error)
 }
 
 /// Map a failure to launch the local `ssh` client.
@@ -572,7 +588,7 @@ pub fn claude_start_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json_rpc_child::{JsonRpcChild, RpcError};
+    use crate::json_rpc_child::{JsonRpcChild, RpcError, SpawnConfig};
 
     fn device() -> RemoteSpawnTarget {
         RemoteSpawnTarget {
@@ -724,7 +740,7 @@ mod tests {
             Duration::from_secs(20),
         )
         .unwrap();
-        assert_eq!(cfg.program, std::path::PathBuf::from("sh"));
+        assert_eq!(cfg.program, std::path::PathBuf::from("ssh"));
         let script = cfg.args.last().unwrap();
         assert!(script.contains("command -v"));
         assert!(script.contains("codemux-claude-sidecar"));
@@ -889,7 +905,7 @@ mod tests {
     /// The device-side command line, as the device's login shell gets it
     /// from ssh.
     fn device_script(cfg: &SpawnConfig) -> &str {
-        assert_eq!(cfg.program, std::path::PathBuf::from("sh"));
+        assert_eq!(cfg.program, std::path::PathBuf::from("ssh"));
         assert!(cfg.env.is_empty(), "nothing rides on the local ssh client");
         cfg.args.last().unwrap()
     }

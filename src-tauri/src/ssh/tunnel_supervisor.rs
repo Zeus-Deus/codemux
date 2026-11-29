@@ -218,9 +218,8 @@ async fn run_supervisor(
                     remote_binary: &remote_binary,
                 });
                 remove_stale_socket(&local_socket);
-                let mut cmd = supervised_ssh_command(&ssh_program).await;
-                cmd.args(argv)
-                    .stdin(std::process::Stdio::null())
+                let mut cmd = supervised_ssh_command(&ssh_program, &argv).await?;
+                cmd.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
                     .kill_on_drop(true);

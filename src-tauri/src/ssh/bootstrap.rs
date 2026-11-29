@@ -285,11 +285,15 @@ pub async fn bootstrap_remote<R: tauri::Runtime>(opts: BootstrapOptions<'_, R>) 
     }
 
     // Step 4: verify by re-probing the version subcommand.
-    let verify = run_capture_with_timeout(
-        verified_ssh_command(opts.ssh_target, 10)
-            .arg(format!("{} version", opts.remote_install_path)),
-        opts.timeout,
-    )
+    let verify = async {
+        run_capture_with_timeout(
+            checked_ssh(opts.ssh_target)
+                .await?
+                .arg(format!("{} version", opts.remote_install_path)),
+            opts.timeout,
+        )
+        .await
+    }
     .await;
     let stdout = match verify {
         Ok(s) => s,
@@ -309,6 +313,13 @@ pub async fn bootstrap_remote<R: tauri::Runtime>(opts: BootstrapOptions<'_, R>) 
             ),
         },
     }
+}
+
+/// The verified one-shot SSH client for `ssh_target`, after its route check.
+async fn checked_ssh(ssh_target: &str) -> Result<Command, String> {
+    verified_ssh_command(ssh_target, 10)
+        .await
+        .map_err(|error| format!("SSH route check failed: {error}"))
 }
 
 async fn run_with_timeout(
@@ -407,16 +418,20 @@ pub async fn provision_scheduler(
 
     // Enable lingering (so the service runs without an active login)
     // and start the unit.
-    run_with_timeout(
-        verified_ssh_command(ssh_target, 10)
-            .arg(format!(
-                "loginctl enable-linger \"$USER\" >/dev/null 2>&1; \
-                 systemctl --user daemon-reload && \
-                 systemctl --user enable --now {}",
-                service::SYSTEMD_UNIT_NAME
-            )),
-        deadline,
-    )
+    async {
+        run_with_timeout(
+            checked_ssh(ssh_target)
+                .await?
+                .arg(format!(
+                    "loginctl enable-linger \"$USER\" >/dev/null 2>&1; \
+                     systemctl --user daemon-reload && \
+                     systemctl --user enable --now {}",
+                    service::SYSTEMD_UNIT_NAME
+                )),
+            deadline,
+        )
+        .await
+    }
     .await
     .map_err(|e| format!("enabling the scheduler service: {e}"))
 }
@@ -464,17 +479,21 @@ pub async fn provision_serve(
     // from the new binary on disk — without this, an upgraded binary
     // wouldn't take effect until the next host reboot or manual
     // `systemctl --user restart`.
-    run_with_timeout(
-        verified_ssh_command(ssh_target, 10)
-            .arg(format!(
-                "loginctl enable-linger \"$USER\" >/dev/null 2>&1; \
-                 systemctl --user daemon-reload && \
-                 systemctl --user enable {unit} && \
-                 systemctl --user restart {unit}",
-                unit = service::SERVE_SYSTEMD_UNIT_NAME
-            )),
-        deadline,
-    )
+    async {
+        run_with_timeout(
+            checked_ssh(ssh_target)
+                .await?
+                .arg(format!(
+                    "loginctl enable-linger \"$USER\" >/dev/null 2>&1; \
+                     systemctl --user daemon-reload && \
+                     systemctl --user enable {unit} && \
+                     systemctl --user restart {unit}",
+                    unit = service::SERVE_SYSTEMD_UNIT_NAME
+                )),
+            deadline,
+        )
+        .await
+    }
     .await
     .map_err(|e| format!("enabling the serve service: {e}"))
 }
@@ -516,11 +535,9 @@ pub async fn register_workspace_on_remote(
         script.push_str(&format!(" --project-root {}", shell_arg(p)));
     }
 
-    let out = run_capture_with_timeout(
-        verified_ssh_command(ssh_target, 10)
-            .arg(&script),
-        deadline,
-    )
+    let out = async {
+        run_capture_with_timeout(checked_ssh(ssh_target).await?.arg(&script), deadline).await
+    }
     .await
     .map_err(|e| format!("ssh workspace register: {e}"))?;
 
@@ -641,7 +658,8 @@ pub(crate) async fn ssh_upload_executable(
 
     let script = upload_script(remote_path, len);
 
-    let mut child = verified_ssh_command(ssh_target, 10)
+    let mut child = checked_ssh(ssh_target)
+        .await?
         .arg(&script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -695,7 +713,8 @@ async fn ssh_write_file(
 ) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
 
-    let mut child = verified_ssh_command(ssh_target, 10)
+    let mut child = checked_ssh(ssh_target)
+        .await?
         .arg({
             // Tilde-aware shell quoting (see ssh_upload_executable):
             // keeps `~/` expandable, quotes the body, neutralizes any
@@ -807,7 +826,10 @@ mod tests {
     /// The new code path goes through the remote shell and works.
     #[tokio::test]
     async fn ssh_upload_executable_works_against_localhost() {
-        let probe = verified_ssh_command("localhost", 3).arg("true").output().await;
+        let probe = match verified_ssh_command("localhost", 3).await {
+            Ok(mut command) => command.arg("true").output().await,
+            Err(error) => Err(error),
+        };
         let probe_ok = matches!(probe, Ok(out) if out.status.success());
         if !probe_ok {
             eprintln!("[test] skipping: ssh BatchMode=yes localhost not reachable");

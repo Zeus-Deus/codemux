@@ -528,7 +528,7 @@ async fn run_repo_access_probe(
         .collect();
     args.extend(["-o", "ConnectTimeout=10", "--", ssh_target].map(str::to_owned));
     args.push(remote_command);
-    crate::ssh_policy::checked_ssh_with_args(&args)
+    crate::ssh_policy::checked_ssh(&args)
         .await?
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)

@@ -92,13 +92,19 @@ fn fetch_origin_branch(repo_root: &Path, branch: &str) -> bool {
     let Ok(_ssh) = crate::ssh_policy::unattended_git(&mut cmd, None) else {
         return false;
     };
-    let Ok(mut child) = cmd
+    // Own process group, so a timeout also stops Git's SSH route check.
+    let Ok(mut child) = std::os::unix::process::CommandExt::process_group(&mut cmd, 0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
     else {
         return false;
+    };
+    let stop = |child: &mut std::process::Child| {
+        // SAFETY: plain syscall; the unreaped child leads its own group.
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = child.wait();
     };
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(BASE_FETCH_TIMEOUT_SECS);
@@ -107,15 +113,13 @@ fn fetch_origin_branch(repo_root: &Path, branch: &str) -> bool {
             Ok(Some(status)) => return status.success(),
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop(&mut child);
                     return false;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 return false;
             }
         }

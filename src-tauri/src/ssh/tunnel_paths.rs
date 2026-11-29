@@ -372,18 +372,16 @@ async fn find_remote_socket(
 ) -> Result<Option<String>, String> {
     validate_ssh_target(ssh_target)?;
     let key = workspace_socket_key(workspace_id);
-    let mut cmd = crate::ssh_policy::checked_ssh_tokio();
-    cmd.args(verified_ssh_args())
-        .args([
-            "-o",
-            "ClearAllForwardings=yes",
-            "-o",
-            "ConnectTimeout=6",
-            "--",
-            ssh_target,
-        ])
-        .arg(discovery_command(&key, Path::new("/tmp"), discovery))
-        .stdin(Stdio::null())
+    let mut args: Vec<String> = verified_ssh_args().into_iter().map(String::from).collect();
+    args.extend(
+        ["-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=6", "--", ssh_target]
+            .map(String::from),
+    );
+    args.push(discovery_command(&key, Path::new("/tmp"), discovery));
+    let mut cmd = crate::ssh_policy::checked_ssh(&args)
+        .await
+        .map_err(|error| format!("SSH route check failed: {error}"))?;
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);

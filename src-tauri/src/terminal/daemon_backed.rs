@@ -1641,10 +1641,10 @@ async fn spawn_prepared_session<R: Runtime>(
                             "command -v {} >/dev/null 2>&1 && echo OK || echo MISSING",
                             crate::commands::hosts::shell_word_quote(&binary)
                         );
-                        let check = crate::ssh::exec::verified_ssh_command(&host.ssh_target, 5)
-                            .arg(&check_cmd)
-                            .output()
-                            .await;
+                        let check = match crate::ssh::exec::verified_ssh_command(&host.ssh_target, 5).await {
+                            Ok(mut command) => command.arg(&check_cmd).output().await,
+                            Err(error) => Err(error),
+                        };
                         if let Ok(out) = check {
                             let result = String::from_utf8_lossy(&out.stdout).trim().to_string();
                             if result == "MISSING" {
