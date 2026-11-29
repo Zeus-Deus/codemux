@@ -23,7 +23,7 @@ export function AppSidebar() {
       <SidebarActionRow />
       {/* Override the primitive's icon-mode `overflow-hidden` so the project
           rail can still scroll vertically when there are many projects. */}
-      <SidebarContent className="group-data-[collapsible=icon]:overflow-auto">
+      <SidebarContent className="group-data-[collapsible=icon]:overflow-auto has-[[data-sidebar-sticky-foot]]:[--sidebar-sticky-foot-h:2.5rem]">
         <SidebarWorkspaceList />
         <Slot area={SIDEBAR_SECTION_AREA} variant="block" />
       </SidebarContent>

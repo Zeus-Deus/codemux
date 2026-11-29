@@ -54,7 +54,14 @@ import { useProjectAppearance } from "./use-project-appearance";
 import { WorkspaceInboxMenu } from "./workspace-inbox-menu";
 import { WorkspaceHoverCard } from "./workspace-hover-card";
 import { isRowActivationKey } from "./sidebar-row-activation";
-import { RowDiff, RowLogos, RowPr, RowStatus } from "./sidebar-row-parts";
+import {
+  PROJECT_TAG_FILL,
+  RowDiff,
+  SHELF_TOGGLE_LINE,
+  RowLogos,
+  RowPr,
+  RowStatus,
+} from "./sidebar-row-parts";
 import { SidebarStickyHeader } from "./sidebar-sticky-header";
 import { SidebarHeaderActions, useNewAgentAction } from "./sidebar-action-row";
 import {
@@ -303,7 +310,7 @@ const ProjectRow = memo(function ProjectRow({
 /** Project tag for a group header, resolving the project's colour. */
 function GroupAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return <ProjectTag name={name} color={appearance.customColor} />;
+  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
 }
 
 function shelfLabel(settled: number, snoozed: number): string {
@@ -846,8 +853,12 @@ export function SidebarProjectsView() {
         )}
 
         {((!treeLayout && model.quietProjects.length > 0) || model.shelf.length > 0) && (
-          <div className="mt-auto flex flex-col pt-2">
-            {/* Whatever the toggles below open lists here, above them. */}
+          <>
+          <div className="mt-auto flex flex-col">
+            {/* Whatever the toggles below open lists here, above them. The
+                toggles are a sibling, not a child, so their sticky box is
+                bounded by the whole list and they stay at the bottom of the
+                scroller wherever it is scrolled. */}
             {!treeLayout && model.quietProjects.length > 0 && (
               <SidebarGroup
                 ref={moreRef}
@@ -883,9 +894,11 @@ export function SidebarProjectsView() {
                 </Collapse>
               </SidebarGroup>
             )}
+          </div>
             <div
               data-projects-footer-toggles
-              className="sticky bottom-0 z-[1] -mx-2 flex flex-wrap items-center gap-x-1 gap-y-0.5 bg-sidebar px-2 pt-2 pb-1.5"
+              data-sidebar-sticky-foot
+              className={SHELF_TOGGLE_LINE}
             >
               {!treeLayout && model.quietProjects.length > 0 && (
                 <FooterToggle
@@ -920,7 +933,7 @@ export function SidebarProjectsView() {
                 />
               )}
             </div>
-          </div>
+          </>
         )}
       </div>
     </div>

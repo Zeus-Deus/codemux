@@ -612,9 +612,11 @@ describe("SidebarInboxCard — bright and dim", () => {
     });
 
     const chip = screen.getByText("#42").closest("button")!;
-    expect(chip.className).toContain("opacity-70");
-    expect(chip.className).toContain("group-hover/card:opacity-100");
-    expect(chip.className).toContain("group-focus-within/card:opacity-100");
+    // The quiet ink, not an opacity: text is never faded.
+    expect(chip.className).toContain("text-subtle-foreground");
+    expect(chip.className).not.toMatch(/\bopacity-\d/);
+    expect(chip.className).toContain("group-hover/card:text-muted-foreground");
+    expect(chip.className).toContain("group-focus-within/card:text-muted-foreground");
   });
 
   it("keeps the resting pin marker quiet", () => {

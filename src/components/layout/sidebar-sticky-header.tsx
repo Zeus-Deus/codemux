@@ -2,8 +2,8 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { ScrollEdgeFade } from "@/components/ui/scroll-edge-fade";
 
-/** The sidebar's sticky header block (filter row + Needs-you strip), shared by
- *  both views.
+/** The sidebar's sticky header block (the project filter and the view and
+ *  agent actions), shared by both views.
  *
  *  Besides pinning its children, it keeps programmatic and focus scrolls clear
  *  of itself: its height is published on the sidebar scroller as
@@ -31,7 +31,10 @@ export function SidebarStickyHeader({ children }: { children: ReactNode }) {
     publish();
     sync();
     scroller.style.scrollPaddingTop = "calc(var(--sidebar-sticky-h) + 8px)";
-    scroller.style.scrollPaddingBottom = "8px";
+    // The shelf toggles stick to the bottom of the list; the scroller's
+    // `--sidebar-sticky-foot-h` (set in `AppSidebar` while they render)
+    // keeps rows from being scrolled into place underneath them.
+    scroller.style.scrollPaddingBottom = "calc(var(--sidebar-sticky-foot-h, 0px) + 8px)";
 
     const resizeObserver =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(publish);

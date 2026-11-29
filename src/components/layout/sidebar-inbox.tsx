@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL, SHELF_TOGGLE_LINE } from "./sidebar-row-parts";
 import {
   selectActiveWorkspaceId,
   useAppStore,
@@ -544,6 +545,7 @@ const SettledRow = memo(function SettledRow({
         name={repo.name}
         color={appearance.customColor}
         className={cn(
+          PROJECT_TAG_FILL,
           "transition-opacity duration-150",
           dimmed &&
             "opacity-60 group-hover/settled:opacity-100 group-focus-within/settled:opacity-100",
@@ -751,7 +753,7 @@ const SnoozeRow = memo(function SnoozeRow({
         <ProjectTag
           name={repo.name}
           color={appearance.customColor}
-          className="opacity-60 transition-opacity duration-150 group-hover/snoozed:opacity-100 group-focus-within/snoozed:opacity-100"
+          className={cn(PROJECT_TAG_FILL, "opacity-60 transition-opacity duration-150 group-hover/snoozed:opacity-100 group-focus-within/snoozed:opacity-100")}
         />
         <span
           className={cn(
@@ -2000,12 +2002,14 @@ export function SidebarInbox() {
             not under the last active card: three quiet toggles on one line,
             with whichever shelves are open listed just above it. `mt-auto`
             soaks up the free space above them, so the top of the list belongs
-            to live work. Once the list outgrows the viewport the toggles stick
-            to the bottom of the scroller, so they never scroll out of reach. */}
+            to live work. The toggles are a sibling of the shelves rather than
+            inside them, so their sticky box is bounded by the whole list: they
+            stay pinned to the bottom of the scroller wherever it is scrolled. */}
         {(wrappingUpTier.length > 0 || wrappingPreview ||
           snoozedRows.length > 0 ||
           settledRows.length > 0) && (
-          <div data-parked-shelves className="mt-auto flex flex-col pt-2">
+          <>
+          <div data-parked-shelves className="mt-auto flex flex-col">
             {/* The wind-down tier. Same full card, same actions — only its
                 place in the list changed, and only while the rule above
                 holds. Nothing at all when nothing qualifies. */}
@@ -2096,10 +2100,12 @@ export function SidebarInbox() {
                   })()}
               </section>
             )}
+          </div>
 
             <div
               data-shelf-toggles
-              className="sticky bottom-0 z-[1] -mx-2 flex flex-wrap items-center gap-x-1 gap-y-0.5 bg-sidebar px-2 pt-2 pb-1.5"
+              data-sidebar-sticky-foot
+              className={SHELF_TOGGLE_LINE}
             >
               {(wrappingUpTier.length > 0 || wrappingPreview) && (
                 <ShelfToggle
@@ -2136,7 +2142,7 @@ export function SidebarInbox() {
                 />
               )}
             </div>
-          </div>
+          </>
         )}
       </div>
 

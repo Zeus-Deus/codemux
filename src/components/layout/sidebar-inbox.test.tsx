@@ -1903,9 +1903,15 @@ describe("SidebarInbox — parked shelves anchor to the bottom", () => {
 
     const shelves = container.querySelector("[data-parked-shelves]");
     expect(shelves).not.toBeNull();
-    // The shelf starts collapsed, so its header is what renders.
+    // The shelf starts collapsed, so its toggle is what renders: on the
+    // toggle line that follows the bottom-anchored group, outside it, so the
+    // line's sticky box spans the whole list.
     const header = screen.getByRole("button", { name: "Snoozed (1)" });
-    expect(shelves!.contains(header)).toBe(true);
+    const toggles = container.querySelector("[data-shelf-toggles]");
+    expect(toggles).not.toBeNull();
+    expect(toggles!.contains(header)).toBe(true);
+    expect(toggles).toHaveClass("sticky", "bottom-0");
+    expect(shelves!.nextElementSibling).toBe(toggles);
   });
 
   it("renders no parked group when nothing is settled or snoozed", async () => {

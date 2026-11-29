@@ -12,6 +12,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { ProjectAvatar } from "@/components/ui/project-avatar";
 import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
 import { useProjectAppearance } from "./use-project-appearance";
 import {
   Tooltip,
@@ -318,7 +319,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
           {row.project.path ? (
             <DraftProjectTag name={row.project.name} path={row.project.path} />
           ) : (
-            <ProjectTag name={row.project.name} />
+            <ProjectTag name={row.project.name} className={PROJECT_TAG_FILL} />
           )}
           <span className="flex-1" />
           {row.attachmentCount > 0 && (
@@ -340,7 +341,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
  *  so the appearance hook runs unconditionally. */
 function DraftProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return <ProjectTag name={name} color={appearance.customColor} />;
+  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
 }
 
 /** Invested, unsent drafts live above the workspace inbox. It owns the
@@ -520,7 +521,7 @@ export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
                 aria-label={`Open draft: ${row.preview}`}
                 onClick={() => setActiveDraft(row.draftId)}
                 className={cn(
-                  "relative flex size-8 items-center justify-center rounded-control transition-colors duration-150",
+                  "relative flex size-8 shrink-0 items-center justify-center rounded-control transition-colors duration-150",
                   row.draftId === activeDraftId ? "bg-sel" : "hover:bg-sel",
                 )}
               >

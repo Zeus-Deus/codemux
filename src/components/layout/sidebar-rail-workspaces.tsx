@@ -46,9 +46,9 @@ export function workspaceMonogram(title: string): string {
   return letters.toUpperCase();
 }
 
-/** One active workspace as a 28px avatar button in the collapsed rail. Owns
+/** One active workspace as a 32px avatar button in the collapsed rail. Owns
  *  its own appearance load (per-item hook) and a live status subscription so
- *  its corner dot stays current while the sidebar is collapsed. Clicking
+ *  its corner symbol stays current while the sidebar is collapsed. Clicking
  *  activates the workspace without expanding the sidebar. */
 function RailWorkspaceItem({
   workspace,
@@ -108,7 +108,7 @@ function RailWorkspaceItem({
     .filter(Boolean)
     .join(", ");
 
-  // Collapsed to a 28px avatar, two workspaces of one project would look
+  // Collapsed to an avatar, two workspaces of one project would look
   // identical, so siblings carry a monogram of their own title; the hover
   // card still holds the full details.
   return (
@@ -121,7 +121,9 @@ function RailWorkspaceItem({
           aria-label={label}
           aria-current={isActive ? "page" : undefined}
           className={cn(
-            "relative flex size-8 items-center justify-center rounded-control",
+            // shrink-0: the rail is a scrolling flex column, and without it a
+            // long list squeezes every button down to its avatar.
+            "relative flex size-8 shrink-0 items-center justify-center rounded-control",
             "transition-[background-color,opacity] duration-150",
             isActive ? "bg-sel" : "hover:bg-sel",
             receded && "opacity-70 hover:opacity-100",
@@ -132,14 +134,14 @@ function RailWorkspaceItem({
             color={customColor}
             imageUrl={imageUrl}
             cacheBust={imageVersion}
-            size="md"
+            size="lg"
             shape="square"
           />
           {showMonogram && (
             <span
               aria-hidden
               data-rail-monogram
-              className="absolute -bottom-1 -right-1.5 rounded-sm bg-sidebar px-0.5 py-px font-mono text-micro font-semibold leading-none text-muted-foreground"
+              className="absolute bottom-0 right-0 rounded-sm bg-sidebar px-0.5 py-px font-mono text-micro font-semibold leading-none text-muted-foreground"
             >
               {workspaceMonogram(workspace.title)}
             </span>
@@ -151,14 +153,15 @@ function RailWorkspaceItem({
               className="absolute bottom-0 left-0 size-3 rounded-sm bg-sidebar p-px text-muted-foreground"
             />
           )}
-          {/* The corner opposite the pin, so a device thread still reads as
-              one while collapsed. */}
+          {/* The one corner nothing else claims (the pin, the sibling
+              monogram and the status take the other three), so a device
+              thread still reads as one while collapsed. */}
           {deviceName && (
             <span
               role="img"
               aria-label={`Runs on ${deviceName}`}
               title={`Runs on ${deviceName}`}
-              className="absolute bottom-0 right-0 flex size-3 rounded-sm bg-sidebar p-px text-muted-foreground"
+              className="absolute left-0 top-0 flex size-3 rounded-sm bg-sidebar p-px text-muted-foreground"
             >
               <Server aria-hidden className="size-full" />
             </span>
@@ -170,7 +173,7 @@ function RailWorkspaceItem({
             <span
               aria-hidden
               data-rail-status={status}
-              className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar"
+              className="absolute right-0 top-0 flex size-3.5 items-center justify-center rounded-full bg-sidebar"
             >
               <StatusSymbol status={status} size="sm" labelled={false} />
             </span>
@@ -197,7 +200,7 @@ function RailWorkspaceItem({
  * even while parked, exactly as it keeps its card in the expanded list. Pinned
  * buttons lead, matching the expanded inbox's pinned block. The repo filter
  * never applies here (the rail always shows every visible workspace), and each
- * button's corner dot mirrors that workspace's own agent status so activity
+ * button's corner symbol mirrors that workspace's own agent status so activity
  * stays visible while collapsed.
  */
 export function SidebarRailWorkspaces() {
@@ -343,9 +346,9 @@ export function SidebarRailWorkspaces() {
 }
 
 /**
- * The collapsed rail's stand-in for the expanded inbox's "Needs you" strip: a
+ * The collapsed rail's count of workspaces that need you: a
  * pinned chip above the avatars counting the workspaces waiting on the user.
- * A 7px corner dot is easy to miss in a column of avatars; this is not. Each
+ * A corner symbol is easy to miss in a column of avatars; this is not. Each
  * click (or Ctrl+Shift+J) moves to the next one, longest-waiting first.
  */
 function RailNeedsYouChip() {

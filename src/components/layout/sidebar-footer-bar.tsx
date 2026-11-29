@@ -232,8 +232,6 @@ function AppMenu({
           Menu
         </TooltipContent>
       </Tooltip>
-      {/* Bottom padding is zero so the version/update strip can sit flush in
-          the container's bottom corners. */}
       <DropdownMenuContent side="top" align="start" className="w-auto min-w-[252px] max-w-[320px]">
         <DropdownMenuItem
           className={MENU_ROW}
@@ -277,7 +275,7 @@ function AppMenu({
         >
           <BookOpen />
           <span className="flex-1">Documentation</span>
-          <ExternalLink className="ml-auto size-[11px] shrink-0 text-subtle-foreground" />
+          <ExternalLink className="ml-auto size-3 shrink-0 text-subtle-foreground" />
         </DropdownMenuItem>
         <DropdownMenuItem
           className={MENU_ROW}
@@ -287,7 +285,7 @@ function AppMenu({
         >
           <Bug />
           <span className="flex-1">Report issue</span>
-          <ExternalLink className="ml-auto size-[11px] shrink-0 text-subtle-foreground" />
+          <ExternalLink className="ml-auto size-3 shrink-0 text-subtle-foreground" />
         </DropdownMenuItem>
         <DropdownMenuSeparator className={MENU_SEPARATOR} />
         <DropdownMenuItem

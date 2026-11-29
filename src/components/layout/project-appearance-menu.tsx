@@ -165,7 +165,7 @@ function ColorSwatch({
       data-selected={selected ? "true" : undefined}
       onClick={onSelect}
       className={cn(
-        "h-[26px] justify-center rounded-md p-0",
+        "h-6.5 justify-center rounded-md p-0",
         // Selection is a ring held off the tile by a popover-coloured gap, so
         // it reads on a dark swatch and a light one alike — a check glyph
         // would have to fight whichever colour it lands on. The keyboard/hover

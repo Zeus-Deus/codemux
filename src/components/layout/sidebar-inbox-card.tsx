@@ -50,6 +50,7 @@ import { useHosts } from "@/stores/hosts-store";
 import type { ActivePaneStatus, WorkspaceSnapshot } from "@/tauri/types";
 import type { HostView } from "@/tauri/commands";
 import {
+  PROJECT_TAG_FILL,
   RESTORE_ON_ROW_HOVER,
   RowDiff,
   RowLogos,
@@ -864,6 +865,7 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
                   name={repo.name}
                   color={appearance.customColor}
                   className={cn(
+                    PROJECT_TAG_FILL,
                     "transition-opacity duration-150",
                     visuallyReceded && cn("opacity-60", restoreOnHover),
                   )}
@@ -891,10 +893,18 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
                     role="img"
                     aria-label={`Runs on ${deviceLabel}`}
                     title={`Runs on ${deviceLabel}`}
-                    className="flex min-w-0 max-w-20 shrink items-center gap-1 text-caption text-muted-foreground"
+                    // A crowded row would cut the name down to a letter, which
+                    // names nothing. The line wraps instead: below a few
+                    // characters the name drops onto a clipped second line and
+                    // the icon stays, right-aligned, with the tooltip.
+                    className="flex h-4 min-w-3 max-w-20 shrink flex-wrap content-start items-center justify-end gap-x-1 overflow-hidden text-caption text-muted-foreground"
                   >
-                    <Server aria-hidden className="size-3 shrink-0" />
-                    <span className="truncate">{deviceName}</span>
+                    {/* `my-0.5` makes the icon's line the full 16px, so the
+                        wrapped line starts exactly at the clip. */}
+                    <Server aria-hidden className="my-0.5 size-3 shrink-0" />
+                    <span className="min-w-0 max-w-max shrink grow basis-7 truncate leading-4">
+                      {deviceName}
+                    </span>
                   </span>
                 )}
                 {workspace.linked_issue &&
@@ -926,9 +936,10 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
                             if (e.key === "Enter" || e.key === " ") e.stopPropagation();
                           }}
                           className={cn(
-                            "flex shrink-0 items-center gap-0.5 rounded-sm font-mono text-caption tabular-nums transition-[color,opacity] duration-150 hover:text-foreground",
+                            "flex shrink-0 items-center gap-0.5 rounded-sm font-mono text-caption tabular-nums transition-colors duration-150 hover:text-foreground",
+                            // Dim is the quiet ink, never an opacity on text.
                             visuallyReceded
-                              ? cn("text-subtle-foreground opacity-70", restoreOnHover)
+                              ? "text-subtle-foreground group-hover/card:text-muted-foreground group-focus-within/card:text-muted-foreground"
                               : "text-muted-foreground",
                           )}
                         >

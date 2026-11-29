@@ -122,6 +122,7 @@ import { useCoarseClock } from "@/lib/use-coarse-clock";
 import { StatusIndicator } from "@/components/ui/status-indicator";
 import { ProjectAvatar } from "@/components/ui/project-avatar";
 import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
 import { IssueDetailPopover } from "@/components/github/issue-detail-popover";
 import { toast } from "@/lib/toast";
 import { useForceDelete } from "@/hooks/use-force-delete";
@@ -479,7 +480,7 @@ export interface MenuProject {
  *  colour. Its own component so the appearance hook runs unconditionally. */
 function MenuProjectAvatar({ project }: { project: MenuProject }) {
   const appearance = useProjectAppearance(project.path);
-  return <ProjectTag name={project.name} color={appearance.customColor} />;
+  return <ProjectTag name={project.name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
 }
 
 /**
@@ -508,7 +509,7 @@ function WorkspaceMenuHeader({
       {project ? (
         <MenuProjectAvatar project={project} />
       ) : (
-        <ProjectTag name={workspace.title} />
+        <ProjectTag name={workspace.title} className={PROJECT_TAG_FILL} />
       )}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-body-sm font-semibold text-foreground">

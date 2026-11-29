@@ -8,6 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
 import { MenuKeycap } from "@/components/ui/menu-chrome";
 import type { ProjectGroup } from "@/stores/app-store";
 import { useProjectActions } from "@/hooks/use-project-actions";
@@ -18,7 +19,7 @@ import { useProjectAppearance } from "./use-project-appearance";
  *  owns its own hook rather than looping hooks in the parent). */
 export function ProjectMiniAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return <ProjectTag name={name} color={appearance.customColor} />;
+  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
 }
 
 /** One row recipe for the whole menu: the pinned reset, the project list and
@@ -133,9 +134,11 @@ export function SidebarProjectFilter({
           className={cn(
             // Sized to its label, so the actions after it keep their place
             // and the margin pushes them to the row's end.
-            "mr-auto flex h-7 min-w-0 shrink items-center gap-1.5 rounded-sm",
+            // The negative margin keeps the label on the rows' text edge
+            // while the hover fill gets its own inner padding.
+            "mr-auto -ml-1.5 flex h-7 min-w-0 shrink items-center gap-1.5 rounded-sm px-1.5",
             "bg-transparent text-body font-semibold text-foreground",
-            "transition-colors duration-150 hover:text-foreground/80",
+            "transition-colors duration-150 hover:bg-sel data-[state=open]:bg-sel",
           )}
         >
           {filter !== null && (

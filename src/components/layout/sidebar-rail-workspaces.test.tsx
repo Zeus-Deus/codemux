@@ -374,6 +374,9 @@ describe("SidebarRailWorkspaces", () => {
     // The fill is the sidebar's selected fill — no ember on any rail button.
     for (const btn of container.querySelectorAll("[data-rail-ws]")) {
       expect(btn.className).not.toMatch(/accent-ember/);
+      // The rail is a scrolling flex column: a button that could shrink
+      // would be squeezed down to its avatar once the list outgrows it.
+      expect(btn).toHaveClass("size-8", "shrink-0");
     }
   });
 

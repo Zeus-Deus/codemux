@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import type { ChatDraft } from "@/stores/chat-draft-store";
@@ -23,7 +24,7 @@ export function CardProgressSweep() {
  *  row will. */
 function ThemedProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return <ProjectTag name={name} color={appearance.customColor} />;
+  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
 }
 
 /**
@@ -83,7 +84,7 @@ export const SidebarCreatingCard = memo(function SidebarCreatingCard({
           {projectPath ? (
             <ThemedProjectTag name={projectName} path={projectPath} />
           ) : (
-            <ProjectTag name={projectName} />
+            <ProjectTag name={projectName} className={PROJECT_TAG_FILL} />
           )}
           <span className="min-w-0 truncate text-subtle-foreground">{step}</span>
         </div>

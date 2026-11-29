@@ -32,6 +32,20 @@ export function rowStatusKind(status: ActivePaneStatus | null): StatusKind {
   return status ? statusKind(status) : "idle";
 }
 
+/** The fill for a project tag without a colour of its own. Its default
+ *  (`bg-sel`) is the very fill a hovered, selected or highlighted row takes,
+ *  so on that row the chip would disappear; an ink alpha stays a step off
+ *  whatever fill it sits on. Pass it as the tag's `className`. */
+export const PROJECT_TAG_FILL = "bg-surface-3";
+
+/** The line of shelf toggles at the foot of either sidebar view. It sticks to
+ *  the bottom of the scroller over the rows, so a short fade above it lets a
+ *  row passing underneath dissolve instead of being cut in half. */
+export const SHELF_TOGGLE_LINE = cn(
+  "sticky bottom-0 z-[1] -mx-2 flex flex-wrap items-center gap-x-1 gap-y-0.5 bg-sidebar px-2 pt-2 pb-1.5",
+  "before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-sidebar before:to-transparent",
+);
+
 /** Restores a receded badge under the pointer or keyboard focus. */
 export const RESTORE_ON_ROW_HOVER =
   "group-hover/card:opacity-100 group-focus-within/card:opacity-100";
