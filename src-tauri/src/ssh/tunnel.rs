@@ -355,15 +355,48 @@ pub(super) fn verify_daemon_protocol(version: &str, protocol: u32) -> Result<(),
     if protocol == PROTOCOL_VERSION {
         return Ok(());
     }
-    Err(format!(
-        "The device's running terminal daemon for this workspace ({version}) uses PTY protocol {protocol}, but this desktop requires {PROTOCOL_VERSION}. {RUNNING_DAEMON_RECOVERY}"
-    ))
+    Err(protocol_mismatch(ProbedDaemon::Running, version, protocol))
+}
+
+fn protocol_mismatch(probed: ProbedDaemon, version: &str, protocol: u32) -> String {
+    incompatible_daemon(
+        probed,
+        version,
+        &format!("uses PTY protocol {protocol}, but this desktop requires {PROTOCOL_VERSION}"),
+    )
 }
 
 /// Reinstalling replaces the helper on disk but never stops a running PTY
 /// daemon, so its sessions survive. An incompatible daemon is retired only
 /// by its own idle reaper: one hour after its last terminal closes.
 pub(crate) const RUNNING_DAEMON_RECOVERY: &str = "Setting up the device again does not restart a daemon that is already running. It exits on its own once it has had no open terminals for about an hour; retry the move after that. Other workspaces' terminals on the device are not affected.";
+
+/// The cold probe's scratch daemon has already exited, so waiting changes
+/// nothing: the next probe would start the same binary. Setting the device
+/// up again installs this desktop's helper, which the next probe starts.
+pub(crate) const INSTALLED_HELPER_RECOVERY: &str =
+    "Set up the device again to install a compatible helper, then retry the move.";
+
+/// Which daemon a preflight probe reached, so its error names a step that
+/// can clear it.
+#[derive(Clone, Copy)]
+enum ProbedDaemon {
+    /// The workspace's live daemon, which reinstalling leaves running.
+    Running,
+    /// A scratch daemon started from the installed helper and then stopped.
+    Installed,
+}
+
+fn incompatible_daemon(probed: ProbedDaemon, version: &str, problem: &str) -> String {
+    match probed {
+        ProbedDaemon::Running => format!(
+            "The device's running terminal daemon for this workspace ({version}) {problem}. {RUNNING_DAEMON_RECOVERY}"
+        ),
+        ProbedDaemon::Installed => format!(
+            "The device's installed codemux-remote ({version}) {problem}. {INSTALLED_HELPER_RECOVERY}"
+        ),
+    }
+}
 
 /// Check the live daemon that normal discovery would reuse. This probe
 /// sends only Hello and neither starts daemons nor changes remote paths.
@@ -381,7 +414,7 @@ pub(crate) async fn verify_workspace_daemon(
         build_existing_daemon_command(&remote_socket),
     )
     .await?;
-    let result = verify_daemon_forward(&local_socket.path, &mut child).await;
+    let result = verify_daemon_forward(&local_socket.path, &mut child, ProbedDaemon::Running).await;
     let _ = child.kill().await;
     result.map(|()| true)
 }
@@ -399,7 +432,8 @@ pub(crate) async fn verify_installed_workspace_daemon(ssh_target: &str) -> Resul
         build_installed_daemon_probe_command(&directory_name, INSTALLED_PROBE_POLL_LIMIT),
     )
     .await?;
-    let result = verify_daemon_forward(&local_socket.path, &mut child).await;
+    let result =
+        verify_daemon_forward(&local_socket.path, &mut child, ProbedDaemon::Installed).await;
     match timeout(PROBE_CLEANUP_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) if status.success() => result,
         _ => {
@@ -429,7 +463,11 @@ async fn spawn_daemon_probe(
     Ok((local_socket, child))
 }
 
-async fn verify_daemon_forward(path: &Path, child: &mut Child) -> Result<(), String> {
+async fn verify_daemon_forward(
+    path: &Path,
+    child: &mut Child,
+    probed: ProbedDaemon,
+) -> Result<(), String> {
     // Child::wait closes its stdin immediately. Keep the probe command's
     // lifetime bound to this handle until we finish checking the listener.
     let _stdin = child.stdin.take();
@@ -437,10 +475,14 @@ async fn verify_daemon_forward(path: &Path, child: &mut Child) -> Result<(), Str
         wait_for_socket(path, child, PROBE_TIMEOUT).await?;
         let client = PtyDaemonClient::connect(path).await.map_err(|e| e.to_string())?;
         let (_, version, protocol) = client.hello().await.map_err(|e| e.to_string())?;
-        verify_daemon_protocol(&version, protocol)?;
+        if protocol != PROTOCOL_VERSION {
+            return Err(protocol_mismatch(probed, &version, protocol));
+        }
         if !client.supports_prepared_spawn() {
-            return Err(format!(
-                "The device's running terminal daemon for this workspace ({version}) does not support prepared terminal spawns. {RUNNING_DAEMON_RECOVERY}"
+            return Err(incompatible_daemon(
+                probed,
+                &version,
+                "does not support prepared terminal spawns",
             ));
         }
         Ok(())
@@ -920,7 +962,10 @@ exec sleep 60
                 assert_eq!(stream.read_line(&mut request).await.unwrap(), 0);
             };
             let result = timeout(PROBE_TIMEOUT, async {
-                tokio::join!(verify_daemon_forward(&socket.path, &mut child), serve)
+                tokio::join!(
+                    verify_daemon_forward(&socket.path, &mut child, ProbedDaemon::Running),
+                    serve
+                )
             })
             .await
             .expect("Probe must connect and close its client");
