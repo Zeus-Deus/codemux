@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { Copy, Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck, Webhook } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, RefreshCw, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Eyebrow } from "@/components/ui/eyebrow";
@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
 import {
@@ -215,146 +216,158 @@ export function WebhookPanel({
   const signature = automation.webhook?.signature ?? null;
 
   return (
-    <div data-testid="webhook-panel" className="space-y-3">
-      <Eyebrow>Webhook</Eyebrow>
+    <section data-testid="webhook-panel" aria-labelledby="webhook-panel-title" className="flex flex-col gap-2.5">
+      <div className="flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1">
+        <Eyebrow id="webhook-panel-title" asChild>
+          <h3>Webhook</h3>
+        </Eyebrow>
+        <span className="min-w-0 flex-[1_1_200px] text-label text-muted-foreground">
+          POST to this URL to start a run
+        </span>
+        {endpoints.length > 1 && (
+          <Select value={endpointUrl ?? undefined} onValueChange={setEndpointUrl}>
+            <SelectTrigger
+              aria-label="Address senders use"
+              size="sm"
+              className="w-auto max-w-[45%] gap-1.5 text-label"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {endpoints.map((endpoint) => (
+                <SelectItem key={endpoint.url} value={endpoint.url}>
+                  {endpointLabel(endpoint)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
 
-      <div className="space-y-2 rounded-lg border border-border/60 bg-muted/30 p-3">
-        <div className="flex items-center gap-2">
-          <Webhook className="size-3.5 shrink-0 text-subtle-foreground" />
-          <span className="text-body-sm text-muted-foreground">
-            POST to this URL to start a run
-          </span>
-          {endpoints.length > 1 && (
-            <Select value={endpointUrl ?? undefined} onValueChange={setEndpointUrl}>
-              <SelectTrigger
-                aria-label="Address senders use"
-                className="ml-auto h-7 w-auto max-w-[45%] gap-1.5 text-label"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {endpoints.map((endpoint) => (
-                  <SelectItem key={endpoint.url} value={endpoint.url}>
-                    {endpointLabel(endpoint)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5">
-          <code
-            data-testid="webhook-url"
-            className="min-w-0 flex-1 truncate rounded-md border border-border/50 bg-background/60 px-2 py-1.5 font-mono text-label text-foreground/85 select-text"
-          >
-            {path ? `${base}${path}` : "Loading…"}
-          </code>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            disabled={!credentials}
-            aria-label={revealed ? "Hide token" : "Show token"}
-            onClick={() => setRevealed((v) => !v)}
-          >
-            {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            disabled={!credentials}
-            aria-label="Copy webhook URL"
-            onClick={() => void copy()}
-          >
-            <Copy className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            disabled={!credentials || busy}
-            aria-label="Issue a new URL"
-            title="Issue a new URL"
-            onClick={() => void rotate()}
-          >
-            <RefreshCw className="size-3.5" />
-          </Button>
-        </div>
-        {copied && <p className="text-label text-success">Copied. Treat it like a password.</p>}
-        {listening === false && (
-          <p data-testid="webhook-listener-off" className="text-label leading-relaxed text-warning">
-            Remote access is off, so nothing can reach this URL yet.{" "}
+      <div className="flex h-9 items-center gap-0.5 rounded-md bg-popover pl-3 pr-1">
+        <code
+          data-testid="webhook-url"
+          className="min-w-0 flex-1 select-text truncate font-mono text-label text-foreground"
+        >
+          {path ? `${base}${path}` : "Loading…"}
+        </code>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground"
+          disabled={!credentials}
+          aria-label={revealed ? "Hide token" : "Show token"}
+          onClick={() => setRevealed((v) => !v)}
+        >
+          {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground"
+          disabled={!credentials}
+          aria-label="Copy webhook URL"
+          onClick={() => void copy()}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground"
+          disabled={!credentials || busy}
+          aria-label="Issue a new URL"
+          title="Issue a new URL"
+          onClick={() => void rotate()}
+        >
+          <RefreshCw className="size-3.5" />
+        </Button>
+      </div>
+      {copied && (
+        <p role="status" className="text-label text-ok">
+          Copied. Treat it like a password.
+        </p>
+      )}
+      {listening === false && (
+        <div role="status" data-testid="webhook-listener-off" className="flex items-start gap-2.5">
+          <StatusSymbol status="needs-you" labelled={false} className="mt-[3px]" />
+          <p className="min-w-0 max-w-[620px] flex-1 text-body-sm leading-5 text-muted-foreground">
+            <span className="font-semibold text-foreground">
+              Remote access is off, so nothing can reach this URL yet.
+            </span>{" "}
             <button
               type="button"
-              className="underline underline-offset-2 hover:text-foreground"
+              className="font-medium text-foreground underline decoration-line-strong underline-offset-[3px] hover:decoration-current"
               onClick={() => useUIStore.getState().setShowSettings(true, "remote_access")}
             >
               Turn it on in Settings
             </button>{" "}
             and keep this machine awake. Senders outside your network need a tunnel or Tailscale.
           </p>
-        )}
-      </div>
+        </div>
+      )}
 
-      <div className="rounded-lg border border-border/60 bg-muted/30 p-3">
-        {editingSignature ? (
-          <SignatureEditor
-            automation={automation}
-            onCancel={() => setEditingSignature(false)}
-            onSaved={(updated) => {
-              onChanged(updated);
-              setEditingSignature(false);
-            }}
+      {editingSignature ? (
+        <SignatureEditor
+          automation={automation}
+          onCancel={() => setEditingSignature(false)}
+          onSaved={(updated) => {
+            onChanged(updated);
+            setEditingSignature(false);
+          }}
+        />
+      ) : (
+        <div className="flex min-h-10 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <ShieldCheck
+            aria-hidden
+            className={cn("size-3.5 shrink-0", signature ? "text-ok" : "text-subtle-foreground")}
           />
-        ) : (
-          <div className="flex items-center gap-2">
-            <ShieldCheck
-              className={cn(
-                "size-3.5 shrink-0",
-                signature ? "text-success" : "text-subtle-foreground",
-              )}
-            />
-            <div className="min-w-0 flex-1">
-              <p className="text-body-sm text-foreground/90">
-                {signature ? "Signature checked" : "No signature check"}
-              </p>
-              <p
-                data-testid="webhook-signature-summary"
-                className="truncate text-label text-subtle-foreground"
-              >
-                {signature
-                  ? `HMAC-SHA256 in ${signature.header}, ${signature.encoding} digest · secret stored encrypted`
-                  : "Anyone with the URL can start a run. Add a signing secret if the sender supports one."}
-              </p>
-            </div>
-            {signature && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={busy}
-                onClick={() => void removeSignature()}
-              >
-                Remove
-              </Button>
-            )}
+          <div className="flex min-w-0 flex-[1_1_280px] flex-col">
+            <p className="text-body-sm font-medium text-foreground">
+              {signature ? "Signature checked" : "No signature check"}
+            </p>
+            <p
+              data-testid="webhook-signature-summary"
+              className="truncate text-label text-subtle-foreground"
+            >
+              {signature
+                ? `HMAC-SHA256 in ${signature.header}, ${signature.encoding} digest · secret stored encrypted`
+                : "Anyone with the URL can start a run. Add a signing secret if the sender supports one."}
+            </p>
+          </div>
+          {signature && (
             <Button
               type="button"
-              variant="outline"
+              variant="secondary"
               size="sm"
               disabled={busy}
-              onClick={() => setEditingSignature(true)}
+              onClick={() => void removeSignature()}
             >
-              <KeyRound className="size-3.5" />
-              {signature ? "Change" : "Add check"}
+              Remove
             </Button>
-          </div>
-        )}
-      </div>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => setEditingSignature(true)}
+          >
+            {signature ? "Change" : "Add check"}
+          </Button>
+        </div>
+      )}
 
-      {error && <p className="text-body-sm text-destructive">{error}</p>}
-    </div>
+      {error && (
+        <p role="alert" className="flex items-start gap-2 text-body-sm text-bad">
+          <StatusSymbol status="failed" size="sm" labelled={false} className="mt-1" />
+          <span className="min-w-0">{error}</span>
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -422,12 +435,12 @@ function SignatureEditor({
   const canSave = header.trim() !== "" && secret.trim() !== "" && !busy;
 
   return (
-    <div data-testid="webhook-signature-editor" className="space-y-3">
+    <div data-testid="webhook-signature-editor" className="flex flex-col gap-3 pt-1">
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5">
-          <Label className="text-label text-muted-foreground">Sender</Label>
+          <Label className="text-label font-normal text-muted-foreground">Sender</Label>
           <Select value={preset} onValueChange={choosePreset}>
-            <SelectTrigger className="text-body-sm">
+            <SelectTrigger className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -440,7 +453,7 @@ function SignatureEditor({
           </Select>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="webhook-secret" className="text-label text-muted-foreground">
+          <Label htmlFor="webhook-secret" className="text-label font-normal text-muted-foreground">
             Signing secret
           </Label>
           <Input
@@ -451,36 +464,36 @@ function SignatureEditor({
             value={secret}
             onChange={(e) => setSecret(e.target.value)}
             placeholder={existing ? "Enter a new secret to replace it" : "Paste the sender's secret"}
-            className="h-8 font-mono text-body-sm"
+            className="font-mono md:text-label"
           />
         </div>
       </div>
       {preset === "custom" && (
         <div className="grid grid-cols-3 gap-3">
           <div className="space-y-1.5">
-            <Label className="text-label text-muted-foreground">Header</Label>
+            <Label className="text-label font-normal text-muted-foreground">Header</Label>
             <Input
               value={header}
               onChange={(e) => setHeader(e.target.value)}
-              className="h-8 font-mono text-body-sm"
+              className="font-mono md:text-label"
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-label text-muted-foreground">Prefix</Label>
+            <Label className="text-label font-normal text-muted-foreground">Prefix</Label>
             <Input
               value={prefix}
               onChange={(e) => setPrefix(e.target.value)}
               placeholder="none"
-              className="h-8 font-mono text-body-sm"
+              className="font-mono md:text-label"
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-label text-muted-foreground">Digest</Label>
+            <Label className="text-label font-normal text-muted-foreground">Digest</Label>
             <Select
               value={encoding}
               onValueChange={(v) => setEncoding(v as WebhookSignature["encoding"])}
             >
-              <SelectTrigger className="text-body-sm">
+              <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -494,14 +507,13 @@ function SignatureEditor({
       <p className="text-label leading-relaxed text-subtle-foreground">
         Stored encrypted on this machine and never shown again. It is not added to prompts or logs.
       </p>
-      {error && <p className="text-body-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body-sm text-bad">{error}</p>}
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
+        <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
         <Button
           type="button"
-          variant="secondary"
           size="sm"
           disabled={!canSave}
           onClick={() => void save()}

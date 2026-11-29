@@ -170,3 +170,55 @@ describe("automation agent defaults", () => {
     expect(screen.getByText(/\{\{body\.path\}\}/)).toBeInTheDocument();
   });
 });
+
+describe("Escape on the automations page", () => {
+  beforeEach(() => {
+    probe.mockReset();
+    probe.mockResolvedValue(report("claude", "ready"));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  async function openForm() {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<AutomationsSection onClose={onClose} />);
+    await user.click(await screen.findByRole("button", { name: "New automation" }));
+    return { onClose, user };
+  }
+
+  it("leaves the page when the form holds no input", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const { onClose, user } = await openForm();
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard("{Escape}");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the key to the field being typed into", async () => {
+    const { onClose, user } = await openForm();
+    await user.type(screen.getByLabelText("Name"), "Nightly sweep");
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("asks before discarding unsaved input, and stays when declined", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose, user } = await openForm();
+    await user.type(screen.getByLabelText("Name"), "Nightly sweep");
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    await user.keyboard("{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Name")).toHaveValue("Nightly sweep");
+
+    confirm.mockReturnValue(true);
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
