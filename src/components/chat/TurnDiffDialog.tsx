@@ -64,7 +64,7 @@ function OmittedFile({ file, reason }: { file: TurnDiffFile; reason?: string }) 
   reason ??= file.patch_omitted ? OMITTED_REASON[file.patch_omitted] : "No textual changes";
   return (
     <div
-      className="flex items-center justify-between gap-3 rounded-lg border border-hairline bg-surface-1 px-[13px] py-[9px]"
+      className="flex items-center justify-between gap-3 rounded-md bg-popover px-3 py-2"
       data-testid="turn-diff-omitted"
     >
       <span className="flex min-w-0 items-center gap-2 font-mono text-body-sm text-muted-foreground">
@@ -77,8 +77,8 @@ function OmittedFile({ file, reason }: { file: TurnDiffFile; reason?: string }) 
         <span>{reason}</span>
         {file.additions + file.deletions > 0 ? (
           <span className="font-mono">
-            <span className="text-status-open">+{file.additions}</span>{" "}
-            <span className="text-status-attention">−{file.deletions}</span>
+            <span className="text-ok">+{file.additions}</span>{" "}
+            <span className="text-bad">−{file.deletions}</span>
           </span>
         ) : null}
       </span>
@@ -100,8 +100,8 @@ function Summary({ diff }: { diff: AgentChatTurnDiff }) {
     <>
       {count} {count === 1 ? "file" : "files"} changed ·{" "}
       <span className="font-mono">
-        <span className="text-status-open">+{diff.additions}</span>{" "}
-        <span className="text-status-attention">−{diff.deletions}</span>
+        <span className="text-ok">+{diff.additions}</span>{" "}
+        <span className="text-bad">−{diff.deletions}</span>
       </span>
     </>
   );
@@ -229,7 +229,7 @@ export function TurnDiffDialog({
           }
         }}
       >
-        <DialogHeader className="border-b border-hairline px-4 py-3">
+        <DialogHeader className="px-4 py-3">
           <DialogTitle>Changes in this turn</DialogTitle>
           <DialogDescription>
             {diff && diff.status === "ready" ? (
@@ -241,7 +241,7 @@ export function TurnDiffDialog({
         </DialogHeader>
         <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-3">{body}</div>
         {openChangesPane ? (
-          <DialogFooter className="mx-0 mb-0 border-hairline px-4 py-3">
+          <DialogFooter className="mx-0 mb-0 border-0 px-4 py-3">
             <Button variant="ghost" size="sm" onClick={openChangesPane}>
               Open Changes pane
             </Button>

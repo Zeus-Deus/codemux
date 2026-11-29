@@ -180,33 +180,33 @@ export function DelegateTaskDialog(props: DelegateTaskDialogProps) {
       <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void launch(); }}>
         {select('Host', hostId, value => { setHostId(value); setWorkspaceId(''); }, <><option value="">Choose a configured host…</option>{hostId && !selectedHost && <option value={hostId}>Host unavailable</option>}{hosts.map(host => <option key={host.id} value={host.id}>{host.name}</option>)}</>, hostLoading)}
         {selectedHost && <p className="-mt-2 break-all text-body-sm text-muted-foreground">{selectedHost.ssh_target}</p>}
-        {hostId && !selectedHost && <p role="alert" className="text-body-sm text-destructive">Host unavailable. Choose a configured host; this task will not run locally.</p>}
-        {hostError && <p role="alert" className="text-body-sm text-destructive">Could not verify configured hosts: {hostError}</p>}
+        {hostId && !selectedHost && <p role="alert" className="text-body-sm text-bad">Host unavailable. Choose a configured host; this task will not run locally.</p>}
+        {hostError && <p role="alert" className="text-body-sm text-bad">Could not verify configured hosts: {hostError}</p>}
         {!hostLoading && !hostError && !hosts.length && <p className="text-body-sm text-muted-foreground">Add a remote host in Settings → Connections → Devices, then reopen this dialog. Delegation never falls back to this device.</p>}
         {loading && <p role="status" className="text-body-sm text-muted-foreground">Reading receiver capabilities and checkouts…</p>}
         {select('Existing checkout', workspaceId, setWorkspaceId, <><option value="">Choose an existing checkout…</option>{workspaceId && !workspace && <option value={workspaceId}>Checkout unavailable</option>}{info?.workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</>, !info)}
         {workspace && <p className="-mt-2 break-all font-mono text-body-sm text-muted-foreground">{workspace.path}</p>}
         {info && !info.workspaces.length && <p className="text-body-sm text-muted-foreground">No existing checkouts reported. Create a checkout on this host, then refresh.</p>}
-        {workspaceId && info && !workspace && <p role="alert" className="text-body-sm text-destructive">Checkout unavailable. Choose an existing checkout before running.</p>}
+        {workspaceId && info && !workspace && <p role="alert" className="text-body-sm text-bad">Checkout unavailable. Choose an existing checkout before running.</p>}
         <div className="grid gap-3 sm:grid-cols-2">
           {select('Provider', provider, value => setProvider(value as DelegationProvider), <><option value="codex">Codex</option><option value="claude">Claude</option></>, !info)}
           {select('Model', model, setModel, <><option value="">Choose receiver model…</option>{caps?.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</>, !caps)}
         </div>
         <p className="-mt-2 text-label text-muted-foreground">Remote delegation currently supports Codex and Claude. Models and permissions come from this host’s installed runtime.</p>
-        {info && !caps && <p role="alert" className="text-body-sm text-destructive">{providerInfo?.error ?? `${provider === 'codex' ? 'Codex' : 'Claude'} is unavailable on this host. Install and authenticate it there, then refresh.`}</p>}
-        {caps && (!caps.models.length || !caps.permission_modes.length) && <p role="alert" className="text-body-sm text-destructive">No runnable models or permission modes were reported by this receiver. Authenticate the provider on this host and refresh; local defaults are not used.</p>}
+        {info && !caps && <p role="alert" className="text-body-sm text-bad">{providerInfo?.error ?? `${provider === 'codex' ? 'Codex' : 'Claude'} is unavailable on this host. Install and authenticate it there, then refresh.`}</p>}
+        {caps && (!caps.models.length || !caps.permission_modes.length) && <p role="alert" className="text-body-sm text-bad">No runnable models or permission modes were reported by this receiver. Authenticate the provider on this host and refresh; local defaults are not used.</p>}
         {select('Permission', permission, setPermission, <><option value="">Choose permission…</option>{caps?.permission_modes.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}</>, !caps)}
         {selectedPermission && <p className="-mt-2 text-body-sm text-muted-foreground">{selectedPermission.description}</p>}
         {!!selectedModel?.effort_levels.length && select('Reasoning effort', effort, setEffort, <><option value="">Runtime default</option>{selectedModel.effort_levels.map(level => <option key={level} value={level}>{caps?.effort_label_map[level] ?? level}</option>)}</>)}
         <label className="grid gap-1.5 text-body-sm" htmlFor={`${id}-task`}><span className="font-medium">Task</span><Textarea id={`${id}-task`} className="min-h-28 resize-y" value={prompt} readOnly={locked || !writable} onChange={event => { if (locked || !writable) return; attempt.current = null; setPrompt(event.target.value); }} placeholder="Describe the task and the result you need. Do not include credentials." /></label>
-        {new TextEncoder().encode(prompt).length > 32000 && <p role="alert" className="text-body-sm text-destructive">Task exceeds 32,000 UTF-8 bytes. Shorten it before running.</p>}
+        {new TextEncoder().encode(prompt).length > 32000 && <p role="alert" className="text-body-sm text-bad">Task exceeds 32,000 UTF-8 bytes. Shorten it before running.</p>}
         <div className="grid gap-2 rounded-lg border border-border bg-surface-1 p-3">
           <p className="flex items-center gap-2 text-body-sm font-medium"><ShieldCheck className="size-4" aria-hidden />Explicit remote access</p>
           <p className="text-body-sm text-muted-foreground">The agent runs as the remote OS user and can access that user’s files and services under the selected permission mode. It may edit this checkout’s working tree. This is not a sandbox. Only this task prompt is forwarded, not your full parent transcript or credentials.</p>
           <label className="flex items-start gap-2 text-body-sm"><Checkbox className="mt-0.5" checked={consent} disabled={!selectedHost || !workspace || !selectedModel || !selectedPermission || !writable || phase !== 'idle'} onCheckedChange={checked => setConsent(checked === true)} /><span>Authorize this host and checkout for {provider === 'codex' ? 'Codex' : 'Claude'} with {selectedPermission?.label ?? 'the selected permission'} and run this task. This grants future delegation from conversations in this workspace, within their permission ceilings. Cancel stops this launch, but does not revoke a grant already saved.</span></label>
         </div>
         {!writable && <p role="status" className="text-body-sm text-muted-foreground">This conversation is read-only. Remote actions are unavailable.</p>}
-        {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-body-sm text-bad">{error}</p>}
         {(selectedHost || hostError) && <div><Button type="button" variant="outline" size="sm" disabled={phase !== 'idle' || loading} onClick={() => { if (hostError) void useHostsStore.getState().refresh(); setRefresh(value => value + 1); }}>Refresh receiver</Button></div>}
         {phase !== 'idle' && <p role="status" className="text-body-sm text-muted-foreground">{phase === 'authorizing' ? 'Verifying receiver and authorization…' : phase === 'launching' ? 'Launching remote task…' : 'Confirming saved task…'}</p>}
         <DelegationGrants paneId={paneId} threadId={threadId} writable={writable && !locked} />

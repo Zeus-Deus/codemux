@@ -102,7 +102,7 @@ export function SubagentView({
                 workspaceId={workspaceId}
               />
             ) : slot.body.kind === "turn_fold" ? (
-              <div className="border-b border-border/60 pb-2 text-label text-muted-foreground">
+              <div className="text-body-sm tabular-nums text-subtle-foreground">
                 {slot.body.label}
               </div>
             ) : slot.body.kind === "delegation" ? (
@@ -177,7 +177,7 @@ function SubItem({
       );
     case "permission_request":
       return (
-        <div className="rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-label text-muted-foreground">
+        <div className="text-label text-muted-foreground">
           {item.resolution.state === "failed"
             ? item.resolution.message
             : item.resolution.state === "pending"

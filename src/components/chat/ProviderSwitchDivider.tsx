@@ -12,6 +12,7 @@ import {
   useProviderCapabilities,
 } from "@/stores/provider-capabilities-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
+import { cn } from "@/lib/utils";
 
 import { ProviderLogo } from "./provider-logo";
 
@@ -22,10 +23,26 @@ function useModelLabel(provider: AgentChatProviderKind, model: string | null) {
   return modelLabel(model, label);
 }
 
-function Endpoint({ provider, label }: { provider: AgentChatProviderKind; label: string }) {
+function Endpoint({
+  provider,
+  label,
+  current = false,
+}: {
+  provider: AgentChatProviderKind;
+  label: string;
+  current?: boolean;
+}) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      <ProviderLogo provider={provider} className="size-3 shrink-0 opacity-80" />
+    <span
+      className={cn(
+        "inline-flex min-w-0 items-center gap-1.5",
+        current && "font-medium text-foreground",
+      )}
+    >
+      <ProviderLogo
+        provider={provider}
+        className={cn("size-3.25 shrink-0", !current && "opacity-70")}
+      />
       <span className="truncate">{label}</span>
     </span>
   );
@@ -45,16 +62,16 @@ export function ProviderSwitchDivider({ item }: { item: ProviderSwitchItem }) {
       data-testid="provider-switch-divider"
       role="separator"
       aria-label={`Switched from ${from} to ${to}, ${carried}`}
-      className="flex w-full items-center gap-3 py-1 text-subtle-foreground"
+      className="flex w-full items-center gap-3 py-1 text-label text-subtle-foreground"
     >
-      <span className="h-px flex-1 bg-border/60" />
-      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-label font-medium tracking-wide">
+      <span aria-hidden className="h-px min-w-6 flex-1 bg-line" />
+      <span className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1">
         <Endpoint provider={item.fromProvider} label={from} />
-        <ArrowRight className="size-3 shrink-0 opacity-60" aria-hidden />
-        <Endpoint provider={item.toProvider} label={to} />
-        <span className="shrink-0">· {carried}</span>
+        <ArrowRight className="size-3 shrink-0" aria-hidden />
+        <Endpoint provider={item.toProvider} label={to} current />
+        <span className="shrink-0">{carried}</span>
       </span>
-      <span className="h-px flex-1 bg-border/60" />
+      <span aria-hidden className="h-px min-w-6 flex-1 bg-line" />
     </div>
   );
 }

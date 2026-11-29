@@ -58,7 +58,7 @@ export function SubagentNotificationRow({
     : plainTaskDetail(task?.result?.text ?? "");
   const content = (
     <>
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted ring-2 ring-background">
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-sel">
         {ssh ? (
           <Server className="size-3.5" />
         ) : provider ? (
@@ -69,25 +69,25 @@ export function SubagentNotificationRow({
       </span>
       <span className="min-w-0 flex-1 text-left">
         <span className="flex items-baseline gap-2">
-          <span className="truncate text-label font-medium">{title}</span>
+          <span className="truncate text-body-sm font-medium">{title}</span>
           <span
             className={cn(
-              "text-micro text-muted-foreground",
-              notification.outcome === "failed" && "text-destructive",
+              "shrink-0 text-caption text-muted-foreground",
+              notification.outcome === "failed" && "text-bad",
             )}
           >
             {OUTCOME[notification.outcome]}
           </span>
         </span>
         {detail && (
-          <span className="block truncate text-caption text-muted-foreground">
+          <span className="block truncate text-label text-subtle-foreground">
             {detail}
           </span>
         )}
       </span>
       {timestamp != null && (
         <time
-          className="shrink-0 text-caption text-muted-foreground"
+          className="shrink-0 text-caption tabular-nums text-subtle-foreground"
           dateTime={new Date(timestamp).toISOString()}
         >
           {new Date(timestamp).toLocaleTimeString([], {
@@ -102,7 +102,7 @@ export function SubagentNotificationRow({
     </>
   );
   const className =
-    "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring";
+    "flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 transition-colors duration-100 hover:bg-sel focus-visible:outline-2 focus-visible:outline-ring";
   return open ? (
     <button
       type="button"

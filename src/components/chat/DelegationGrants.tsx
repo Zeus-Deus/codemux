@@ -44,7 +44,7 @@ export function DelegationGrants({ paneId, threadId, writable }: Props) {
   return <details className="rounded-lg border border-border bg-surface-1 px-3 py-2 text-body-sm" onToggle={event => { if (event.currentTarget.open && grants === null) void read(); }}>
     <summary className="cursor-pointer font-medium">Authorized targets in this workspace</summary>
     <p className="mt-2 text-muted-foreground">Access applies to conversations in this workspace, within their permission ceilings. Revoke blocks future delegation and requests stop for this target’s unfinished tasks.</p>
-    {error && <p role="alert" className="mt-2 break-words text-destructive">{error}</p>}
+    {error && <p role="alert" className="mt-2 break-words text-bad">{error}</p>}
     {grants?.map(grant => <div key={grant.id} className="mt-3 flex items-start gap-3">
       <div className="min-w-0 flex-1"><p className="font-medium">{grant.host_name} · {grant.workspace_name}</p><p className="break-all text-muted-foreground">{grant.workspace_path}</p><p className="text-label text-muted-foreground">{grant.provider} · {grant.permission_mode}</p></div>
       {grant.enabled ? <Button type="button" variant="ghost" size="sm" aria-label={`Revoke ${grant.host_name} access`} disabled={busy || !writable} onClick={() => void read(grant)}>Revoke</Button> : <span className="text-muted-foreground">Revoked</span>}

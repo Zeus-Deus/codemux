@@ -85,8 +85,8 @@ export function DiffView({
   }, [oldText, newText, patch]);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-hairline bg-surface-1">
-      <div className="flex items-center justify-between gap-3 border-b border-hairline px-[13px] py-[9px]">
+    <div className="overflow-hidden rounded-md bg-popover">
+      <div className="flex items-center justify-between gap-3 px-3 pb-1 pt-2">
         <span className="flex min-w-0 items-center gap-2 font-mono text-body-sm text-muted-foreground">
           {fileMeta ? (
             <MarkdownFileLink meta={fileMeta} variant="plain">
@@ -104,24 +104,24 @@ export function DiffView({
         </span>
         <span className="flex items-center gap-2.5">
           <span className="font-mono text-label">
-            <span className="text-status-open">+{added}</span>{" "}
-            <span className="text-status-attention">−{removed}</span>
+            <span className="text-ok">+{added}</span>{" "}
+            <span className="text-bad">−{removed}</span>
           </span>
           <CopyButton text={copyText} />
         </span>
       </div>
-      <div className="code-surface select-text overflow-x-auto py-[9px]">
+      <div className="code-surface select-text overflow-x-auto pb-2.5 pt-1">
         {rows.map((row, i) => {
           if (row.type === "hunk") {
             return (
               <div
                 key={i}
                 className={cn(
-                  "flex w-max min-w-full bg-muted/30 text-subtle-foreground",
-                  i > 0 && "mt-[9px]",
+                  "flex w-max min-w-full text-subtle-foreground",
+                  i > 0 && "mt-2",
                 )}
               >
-                <span className="w-[42px] shrink-0" aria-hidden />
+                <span className="w-10.5 shrink-0" aria-hidden />
                 <span className="whitespace-pre pr-4">{row.text}</span>
               </div>
             );
@@ -132,14 +132,16 @@ export function DiffView({
               className={cn(
                 "flex w-max min-w-full",
                 row.type === "context" && "text-muted-foreground",
-                row.type === "remove" && "bg-status-attention/[0.09] text-status-attention",
-                row.type === "add" && "bg-status-open/[0.09] text-status-open",
+                row.type === "remove" && "bg-bad-soft text-foreground",
+                row.type === "add" && "bg-ok-soft text-foreground",
               )}
             >
               <span
                 className={cn(
-                  "w-[42px] shrink-0 pr-[14px] text-right",
-                  row.type === "context" ? "opacity-60" : "opacity-70",
+                  "w-10.5 shrink-0 pr-3.5 text-right",
+                  row.type === "context" && "text-subtle-foreground",
+                  row.type === "remove" && "text-bad",
+                  row.type === "add" && "text-ok",
                 )}
               >
                 {row.gutter}
@@ -193,7 +195,7 @@ function CopyButton({ text }: { text: string }) {
           className="-my-1 text-subtle-foreground hover:text-foreground"
         >
           {copied ? (
-            <Check className="size-3.5 text-status-open" aria-hidden />
+            <Check className="size-3.5 text-ok" aria-hidden />
           ) : (
             <Copy className="size-3.5" aria-hidden />
           )}

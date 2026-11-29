@@ -3,6 +3,7 @@ import { memo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { PermissionRequestItem } from "@/lib/agent-chat/types";
 
+import { AskActions, AskResolvedLine, AskSection, AskTitle } from "./ask";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ToolCallBlock } from "./ToolCallBlock";
 
@@ -23,8 +24,8 @@ interface Props {
  * PermissionRequestBlock falls back to a JSON dump, which loses all
  * structure on a markdown plan. This component renders:
  *
- *   • a muted "Plan proposed" label so the card is visually distinct
- *     from a regular assistant message
+ *   • a "Plan proposed" title carrying the needs-you symbol, like every
+ *     other ask
  *   • the plan body via `ChatMarkdown` (headings, bullets, code
  *     blocks styled to match assistant prose)
  *   • an optional `allowedPrompts` summary line when the model
@@ -48,12 +49,15 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
     // matching PermissionRequestBlock's resolved/responding behavior
     // so the transcript doesn't keep showing interactive controls
     // after the user has acted.
+    const state = item.resolution.state;
     return (
-      <div className="py-0.5 text-label text-muted-foreground">
+      <AskResolvedLine
+        outcome={state === "failed" ? "info" : state === "responding" ? "pending" : "done"}
+      >
         {item.resolution.state === "failed"
           ? item.resolution.message
           : resolvedLabel(item.resolution.state)}
-      </div>
+      </AskResolvedLine>
     );
   }
 
@@ -83,44 +87,36 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
 
   return (
     // `overflow-hidden` clips any stray protrusion (wide code, long
-    // unbreakable tokens, list-marker overflow) at the rounded
-    // border. Internal scroll surfaces (`pre`, `table`) still get
-    // their own `overflow-x-auto` so scrollable content stays
-    // interactive.
-    <div className="rounded-lg border border-hairline bg-surface-1 p-3.5 space-y-3 overflow-hidden">
-      <div className="text-label font-medium text-muted-foreground">Plan proposed</div>
+    // unbreakable tokens, list-marker overflow). Internal scroll surfaces
+    // (`pre`, `table`) keep their own `overflow-x-auto`.
+    <AskSection aria-label="Plan from the agent" className="overflow-hidden">
+      <AskTitle>Plan proposed</AskTitle>
 
       {plan !== null ? (
-        <div className="text-body leading-relaxed text-foreground break-words">
+        <div className="conversation-text break-words leading-relaxed text-foreground">
           <ChatMarkdown>{plan}</ChatMarkdown>
         </div>
       ) : (
         // Unexpected SDK shape — show whatever we got rather than
-        // swallow it. Same tier-3 recessed monospace as tool output.
+        // swallow it.
         <ToolCallBlock content={null} text={safeStringify(item.payload)} />
       )}
 
       {allowedPrompts.length > 0 && (
-        <div className="text-label text-subtle-foreground space-y-0.5">
-          <div className="text-muted-foreground">Will run:</div>
+        <div className="flex flex-col gap-0.5 text-label text-subtle-foreground">
+          <span>Will run:</span>
           {allowedPrompts.map((p, i) => (
-            <div key={i} className="font-mono">
+            <span key={i} className="font-mono text-muted-foreground">
               {p.tool}: &ldquo;{p.prompt}&rdquo;
-            </div>
+            </span>
           ))}
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
+      <AskActions>
         <Button
           type="button"
           size="sm"
-          // Overlay-button token per the codemux-ui skill: action
-          // buttons inside approval surfaces use the neutral
-          // foreground/background pair instead of the `--primary`
-          // accent, so the card doesn't compete with the chat's tone.
-          // Matches AskUserQuestionBlock's Submit and the Send button.
-          variant="inverse"
           onClick={submitAccept}
           disabled={submitted}
         >
@@ -135,8 +131,8 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
         >
           Reject
         </Button>
-      </div>
-    </div>
+      </AskActions>
+    </AskSection>
   );
 });
 

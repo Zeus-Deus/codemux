@@ -35,7 +35,7 @@ function ProviderCommandsBody({ onOpenChange, providerLabel, items, onSelect, lo
       </DialogHeader>
       <input type="search" aria-label="Search commands and skills" placeholder="Search commands and skills…" value={query} onChange={(event) => setQuery(event.target.value)} className="w-full rounded-md border bg-transparent px-3 py-2 outline-none focus:ring-1 focus:ring-ring" />
       {loading && <p role="status" className="text-muted-foreground">Discovering commands and skills…</p>}
-      {error && <p role="alert" className="break-words text-destructive">{error}</p>}
+      {error && <p role="alert" className="break-words text-bad">{error}</p>}
       <div className="min-h-0 space-y-4 overflow-y-auto">
         {groups.map((group) => <section key={group.group}>
           <h3 className="mb-1 text-label font-medium text-muted-foreground">{group.group}</h3>

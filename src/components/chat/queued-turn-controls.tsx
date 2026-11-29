@@ -241,7 +241,7 @@ export function useQueuedTurnEditor({
 // ── The list ───────────────────────────────────────────────────────────
 
 const ACTION =
-  "inline-flex h-[22px] shrink-0 items-center justify-center gap-1 rounded-sm px-1.5 text-label font-semibold text-muted-foreground outline-none transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40";
+  "inline-flex h-[22px] shrink-0 items-center justify-center gap-1 rounded-sm px-1.5 text-label font-semibold text-muted-foreground outline-none transition-colors duration-150 hover:bg-sel hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-40";
 const ICON_ACTION = cn(ACTION, "w-[22px] px-0");
 /** The grip, pencil and × wait for intent: at rest a queued row shows its
  *  text and its one send verb. Keyboard focus anywhere in the row and coarse
@@ -457,15 +457,15 @@ export function QueuedTurnsList({
                 }}
                 className={cn(
                   "group/queued relative flex h-7 items-center gap-1.5 rounded-md pr-1 pl-0.5",
-                  editing && "bg-surface-2",
+                  editing && "bg-sel",
                   drag?.queuedId === queuedId && "opacity-50",
                 )}
               >
                 {drag && drag.insertIndex === index && drag.queuedId !== queuedId ? (
-                  <span aria-hidden className="pointer-events-none absolute inset-x-1 top-0 h-0.5 rounded-sm bg-accent-ember/70" />
+                  <span aria-hidden className="pointer-events-none absolute inset-x-1 top-0 h-0.5 rounded-sm bg-foreground" />
                 ) : null}
                 {drag && index === ids.length - 1 && drag.insertIndex === ids.length ? (
-                  <span aria-hidden className="pointer-events-none absolute inset-x-1 bottom-0 h-0.5 rounded-sm bg-accent-ember/70" />
+                  <span aria-hidden className="pointer-events-none absolute inset-x-1 bottom-0 h-0.5 rounded-sm bg-foreground" />
                 ) : null}
                 <button
                   type="button"
@@ -587,7 +587,7 @@ export function QueuedTurnsList({
                       aria-label="Remove queued message"
                       title="Remove from the queue"
                       onClick={() => remove(item)}
-                      className={cn(ICON_ACTION, REVEAL_ON_INTENT, "hover:bg-destructive/10 hover:text-destructive")}
+                      className={cn(ICON_ACTION, REVEAL_ON_INTENT, "hover:bg-bad-soft hover:text-bad")}
                     >
                       <X className="size-3.5" aria-hidden />
                     </button>

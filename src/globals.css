@@ -1035,9 +1035,8 @@ body.pane-resizing iframe {
   min-width: 0;
   margin: 0.65rem 0;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--muted) 78%, var(--background));
+  border-radius: var(--radius-md);
+  background: var(--popover);
   /* LegendList already virtualizes these cards. A second deferred-layout
      boundary can substitute a 120px placeholder for the real code height,
      adding another source of row-size corrections while scrolling. Native
@@ -1050,9 +1049,7 @@ body.pane-resizing iframe {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
-  background: var(--muted);
-  padding: 0.25rem 0.375rem 0.25rem 0.7rem;
+  padding: 0.25rem 0.375rem 0 0.75rem;
   color: var(--muted-foreground);
 }
 
@@ -1117,7 +1114,7 @@ body.pane-resizing iframe {
 .chat-markdown [data-chat-code-body] {
   max-width: 100%;
   overflow-x: auto;
-  padding: 0.8rem 0.9rem;
+  padding: 0.5rem 0.75rem 0.75rem;
 }
 
 /* Long lines scroll sideways (wrap is opt-in via `chat.code_wrap`), so the

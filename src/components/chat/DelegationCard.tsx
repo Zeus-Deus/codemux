@@ -18,7 +18,8 @@ import {
   childThreadIdOf,
   type DelegationPhase,
 } from "@/lib/agent-chat/delegation";
-import { delegationElapsedLabel, statusTone } from "@/lib/agent-chat/subagents";
+import { delegationElapsedLabel } from "@/lib/agent-chat/subagents";
+import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator";
 import { cn } from "@/lib/utils";
 import { openDelegatedChat } from "./delegation-actions";
 import { ProviderLogo } from "./provider-logo";
@@ -32,14 +33,14 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card";
 
-const DOT: Record<DelegationPhase, string> = {
-  starting: "bg-status-working",
-  working: "bg-status-working",
-  waiting: "bg-status-working",
-  paused: "bg-status-working/60",
-  done: "bg-status-open",
-  failed: "bg-destructive",
-  stopped: "bg-muted-foreground/60",
+const PHASE_STATUS: Record<DelegationPhase, StatusKind> = {
+  starting: "idle",
+  working: "working",
+  waiting: "idle",
+  paused: "idle",
+  done: "done",
+  failed: "failed",
+  stopped: "idle",
 };
 
 export const DelegationCard = memo(function DelegationCard({
@@ -90,15 +91,15 @@ export const DelegationCard = memo(function DelegationCard({
           aria-expanded={open}
           onClick={() => setOpen(!open)}
           className={cn(
-            "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring",
-            !live && !open && "opacity-55",
+            "flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 text-left transition-colors duration-100 hover:bg-sel focus-visible:outline-2 focus-visible:outline-ring",
+            !live && !open && "text-subtle-foreground",
           )}
         >
           <span className="flex -space-x-1.5" aria-hidden>
             {rows.slice(0, 3).map(({ entry, row }) => (
               <span
                 key={entry.key}
-                className="flex size-6 items-center justify-center rounded-full border border-border/70 bg-muted ring-2 ring-background"
+                className="flex size-6 items-center justify-center rounded-full bg-sel ring-2 ring-background"
               >
                 {row.provider ? (
                   <ProviderLogo provider={row.provider} className="size-3.5" />
@@ -108,21 +109,21 @@ export const DelegationCard = memo(function DelegationCard({
               </span>
             ))}
             {rows.length > 3 && (
-              <span className="flex size-6 items-center justify-center rounded-full bg-muted text-micro">
+              <span className="flex size-6 items-center justify-center rounded-full bg-sel text-micro">
                 +{rows.length - 3}
               </span>
             )}
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block text-label font-semibold">
+            <span className="block text-body-sm font-semibold">
               {rows.length} subagents
             </span>
             <span
               className={cn(
-                "block truncate text-micro text-muted-foreground",
-                live && statusTone("running").text,
+                "block truncate text-caption text-muted-foreground",
+                live && "text-foreground",
                 rows.some(({ row }) => row.phase === "failed") &&
-                  "text-destructive",
+                  "text-bad",
               )}
             >
               {delegationPhaseSummary(rows.map(({ row }) => row))}
@@ -140,7 +141,7 @@ export const DelegationCard = memo(function DelegationCard({
           />
           <ChevronDown
             className={cn(
-              "size-3.5 text-muted-foreground",
+              "size-3.5 text-subtle-foreground transition-transform duration-150",
               open && "rotate-180",
             )}
           />
@@ -150,15 +151,14 @@ export const DelegationCard = memo(function DelegationCard({
         <ul
           className={cn(
             "flex flex-col",
-            rows.length > 1 &&
-              "mt-1 rounded-lg border border-border/60 bg-card/30 p-1",
+            rows.length > 1 && "mt-1 pl-2",
           )}
         >
           {rows.map(({ entry, row, task }) => {
             const child = row.childThreadId;
             const content = (
               <>
-                <span className="relative flex size-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted ring-2 ring-background">
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-sel">
                   {row.provider ? (
                     <ProviderLogo
                       provider={row.provider}
@@ -167,24 +167,19 @@ export const DelegationCard = memo(function DelegationCard({
                   ) : (
                     <Bot className="size-3.5" />
                   )}
-                  <span
-                    className={cn(
-                      "absolute -right-px -bottom-px size-2 rounded-full ring-2 ring-background",
-                      DOT[row.phase],
-                    )}
-                  />
                 </span>
                 <span className="min-w-0 flex-1 text-left">
-                  <span className="flex items-baseline gap-2">
-                    <span className="truncate text-label font-medium">
+                  <span className="flex items-center gap-2">
+                    <StatusSymbol status={PHASE_STATUS[row.phase]} size="sm" />
+                    <span className="truncate text-body-sm font-medium">
                       {row.title}
                     </span>
                     {row.phase !== "done" && (
                       <span
                         data-testid="delegation-row-status"
                         className={cn(
-                          "shrink-0 text-micro text-muted-foreground",
-                          row.phase === "failed" && "text-destructive",
+                          "shrink-0 text-caption text-muted-foreground",
+                          row.phase === "failed" && "text-bad",
                         )}
                       >
                         {DELEGATION_PHASE_LABEL[row.phase]}
@@ -194,8 +189,8 @@ export const DelegationCard = memo(function DelegationCard({
                   <span
                     data-testid="delegation-row-line"
                     className={cn(
-                      "block truncate text-caption leading-relaxed text-muted-foreground",
-                      row.phase === "failed" && "text-destructive",
+                      "block truncate text-label leading-relaxed text-subtle-foreground",
+                      row.phase === "failed" && "text-bad",
                     )}
                   >
                     {plainTaskDetail(row.line)}
@@ -213,7 +208,7 @@ export const DelegationCard = memo(function DelegationCard({
               </>
             );
             const className =
-              "group flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring";
+              "group flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 transition-colors duration-100 hover:bg-sel focus-visible:outline-2 focus-visible:outline-ring";
             const StatusIcon =
               row.phase === "done"
                 ? Check
@@ -288,7 +283,7 @@ export const DelegationCard = memo(function DelegationCard({
                       </div>
                     )}
                     {preview && (
-                      <div className="flex gap-1.5 border-t border-border/60 pt-2 text-muted-foreground">
+                      <div className="flex gap-1.5 pt-1 text-muted-foreground">
                         <Terminal className="mt-0.5 size-3.5 shrink-0" />
                         <p className="break-words">{preview}</p>
                       </div>

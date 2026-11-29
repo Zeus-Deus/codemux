@@ -143,7 +143,7 @@ export function BashToolBody({
   return (
     <div className="space-y-2">
       {command && (
-        <div className="group/copy code-surface relative select-text rounded-md bg-muted/40 px-3 py-2 text-foreground whitespace-pre-wrap break-words">
+        <div className="group/copy code-surface relative select-text rounded-md bg-popover px-3 py-2 text-foreground whitespace-pre-wrap break-words">
           <span className="text-subtle-foreground">$ </span>
           {command}
           {description && (
@@ -155,7 +155,7 @@ export function BashToolBody({
         </div>
       )}
       {result && (
-        <div className="group/copy relative rounded-md bg-muted/40">
+        <div className="group/copy relative rounded-md bg-popover">
           <pre
             className={cn(
               "code-surface whitespace-pre-wrap break-words px-3 py-2 text-foreground",
@@ -183,7 +183,7 @@ export function BashToolBody({
         // not a status billboard.
         <span
           aria-label={`Exit code ${exitCode}`}
-          className="font-mono text-label text-destructive"
+          className="font-mono text-label text-bad"
         >
           exit {exitCode}
         </span>
@@ -220,7 +220,7 @@ export function ReadToolBody({ item, input }: BodyProps) {
         </div>
       )}
       {preview && (
-        <div className="group/copy relative rounded-md bg-muted/40">
+        <div className="group/copy relative rounded-md bg-popover">
           <pre
             className={cn(
               "code-surface whitespace-pre-wrap break-words px-3 py-2 text-foreground",
@@ -266,7 +266,7 @@ export function GrepToolBody({ item, input }: BodyProps) {
         </div>
       )}
       {matches.length > 0 ? (
-        <div className="select-text rounded-md bg-muted/40">
+        <div className="select-text rounded-md bg-popover">
           <div className={cn("space-y-1 px-3 py-2", showAll && FULL_OUTPUT_CLASS)}>
             <p className="text-label text-subtle-foreground">
               {matches.length} match{matches.length === 1 ? "" : "es"}
@@ -332,7 +332,7 @@ export function WebFetchToolBody({ item, input }: BodyProps) {
         <p className="select-text text-body-sm text-muted-foreground">{title}</p>
       )}
       {prompt && (
-        <p className="select-text rounded-md bg-muted/40 px-3 py-2 text-body-sm text-foreground">
+        <p className="select-text rounded-md bg-popover px-3 py-2 text-body-sm text-foreground">
           {prompt}
         </p>
       )}
@@ -584,7 +584,7 @@ function LazyToolResultBody({ stub }: { stub: LazyToolResultStub }) {
   return (
     <div className="space-y-2.5">
       {stub.has_images && <LazyToolResultImages stub={stub} />}
-      <div className="code-surface select-text rounded-md bg-muted/40 text-foreground whitespace-pre-wrap break-words">
+      <div className="code-surface select-text rounded-md bg-popover text-foreground whitespace-pre-wrap break-words">
         {stub.preview && (
           <div className="px-3 py-2">
             {stub.preview}
@@ -597,7 +597,7 @@ function LazyToolResultBody({ stub }: { stub: LazyToolResultStub }) {
           type="button"
           onClick={() => load()}
           disabled={loading}
-          className="block w-full border-t border-border/40 px-3 py-1.5 text-left text-label text-muted-foreground hover:text-foreground disabled:opacity-60"
+          className="block h-7.5 px-3 text-left font-sans text-label font-medium text-muted-foreground transition-colors duration-100 hover:text-foreground disabled:text-subtle-foreground"
         >
           {loading
             ? "Loading…"
@@ -612,7 +612,7 @@ function LazyToolResultBody({ stub }: { stub: LazyToolResultStub }) {
             type="button"
             onClick={() => load(true)}
             disabled={loading}
-            className="block w-full border-t border-border/40 px-3 py-1.5 text-left text-label text-muted-foreground hover:text-foreground disabled:opacity-60"
+            className="block h-7.5 px-3 text-left font-sans text-label font-medium text-muted-foreground transition-colors duration-100 hover:text-foreground disabled:text-subtle-foreground"
           >
             {copied
               ? "Copied full result"
@@ -648,7 +648,7 @@ function ShowAllButton({
       type="button"
       aria-expanded={expanded}
       onClick={onToggle}
-      className="block w-full border-t border-border/40 px-3 py-1.5 text-left text-label text-muted-foreground transition-colors duration-100 hover:text-foreground"
+      className="block h-7.5 px-3 text-left font-sans text-label font-medium text-muted-foreground transition-colors duration-100 hover:text-foreground"
     >
       {expanded ? hideLabel : showLabel}
     </button>
@@ -663,7 +663,7 @@ function ToolCopyButton({ text, label }: { text: string; label: string }) {
     <MessageCopyButton
       text={text}
       label={label}
-      className="absolute right-1.5 top-1.5 select-none bg-background/90 px-1 py-0.5 font-sans group-hover/copy:pointer-events-auto group-hover/copy:opacity-100"
+      className="absolute right-1.5 top-1.5 select-none bg-popover px-1 py-0.5 font-sans group-hover/copy:pointer-events-auto group-hover/copy:opacity-100"
     />
   );
 }

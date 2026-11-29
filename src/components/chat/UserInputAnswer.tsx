@@ -1,6 +1,7 @@
 import { memo } from "react";
 
 import type { PermissionRequestItem } from "@/lib/agent-chat/types";
+import { AskResolvedLine } from "./ask";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { USER_INPUT_SKIPPED_MESSAGE } from "./ComposerPendingInputPanel";
 
@@ -18,10 +19,8 @@ import { USER_INPUT_SKIPPED_MESSAGE } from "./ComposerPendingInputPanel";
  * the chosen option label(s) as the value (comma-joined for
  * multiSelect). We read it back here instead of re-deriving anything.
  *
- * Styling deliberately mirrors `UserMessage` (same card fill, border,
- * and the asymmetric `14px 14px 5px 14px` radius that tucks toward the
- * composer) so a submitted answer reads as a genuine user reply. All
- * colors are theme tokens.
+ * Styling deliberately mirrors `UserMessage` (the same soft filled block at
+ * the right) so a submitted answer reads as a genuine user reply.
  */
 export const UserInputAnswer = memo(function UserInputAnswer({
   item,
@@ -35,9 +34,7 @@ export const UserInputAnswer = memo(function UserInputAnswer({
   // original muted marker so the row is never blank.
   if (lines.length === 0) {
     return (
-      <div className="py-0.5 text-label text-muted-foreground">
-        {unansweredLabel(item)}
-      </div>
+      <AskResolvedLine outcome="cancelled">{unansweredLabel(item)}</AskResolvedLine>
     );
   }
 
@@ -47,8 +44,8 @@ export const UserInputAnswer = memo(function UserInputAnswer({
 
   return (
     <div className="flex justify-end">
-      <div className="flex max-w-[82%] flex-col items-end gap-1">
-        <div className="flex flex-col gap-2 rounded-[14px_14px_5px_14px] border border-border/60 bg-card px-[15px] py-[11px] text-body leading-relaxed text-foreground">
+      <div className="flex max-w-[78%] flex-col items-end gap-1">
+        <div className="conversation-text flex flex-col gap-2 rounded-lg bg-popover px-3.5 py-2.5 leading-relaxed text-foreground">
           {lines.map((line, i) => (
             <div key={i} className="flex flex-col gap-0.5">
               {showHeaders && line.header ? (

@@ -69,9 +69,9 @@ export function HooksManager({ open, onOpenChange, cwd, threadId }: HooksManager
           <span className="min-w-0 flex-1 truncate font-mono text-label text-muted-foreground" title={catalogue?.cwd ?? cwd ?? "Home"}>{catalogue?.cwd ?? cwd ?? "Home"}</span>
           <Button size="sm" variant="ghost" disabled={busy} aria-busy={busy} onClick={() => setRevision((value) => value + 1)}><RotateCw className={cn("size-3.5", busy && "animate-spin")} />Refresh</Button>
         </div>
-        {error && <p role="alert" className="break-words text-destructive">{error}</p>}
+        {error && <p role="alert" className="break-words text-bad">{error}</p>}
         {catalogue?.warnings.map((warning, index) => <p key={index} className="break-words text-muted-foreground">{warning}</p>)}
-        {catalogue?.errors.map((failure, index) => <p key={index} role="alert" className="break-words text-destructive">{failure.path}: {failure.message}</p>)}
+        {catalogue?.errors.map((failure, index) => <p key={index} role="alert" className="break-words text-bad">{failure.path}: {failure.message}</p>)}
         {!catalogue && busy && <p role="status" className="py-6 text-muted-foreground">Loading hooks…</p>}
         {catalogue?.hooks.length === 0 && <p className="py-6 text-muted-foreground">No lifecycle hooks found in this directory. Add hooks through Codex configuration or an installed plugin, then refresh.</p>}
         {!!catalogue?.hooks.length && <div className="grid min-h-0 gap-4 overflow-y-auto sm:grid-cols-[220px_minmax(0,1fr)]">

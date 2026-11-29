@@ -163,7 +163,7 @@ export function ChatForkButton({ itemId }: { itemId: string }) {
         >
           <Split className="size-3 rotate-90" aria-hidden />
           <span className="pointer-coarse:sr-only">Fork</span>
-          <ChevronDown className="size-2.5 opacity-60" aria-hidden />
+          <ChevronDown className="size-2.5 text-subtle-foreground" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56" data-testid="message-fork-menu">
@@ -300,8 +300,8 @@ export function ChatForkMarker({ messages }: { messages: readonly ChatViewItem[]
       data-testid="chat-fork-marker"
       className="mt-[13px] flex items-center gap-3 text-subtle-foreground"
     >
-      <span className="h-px flex-1 bg-border/60" />
-      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-label font-medium tracking-wide">
+      <span className="h-px flex-1 bg-line" />
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-label font-medium">
         <Split className="size-3 shrink-0 rotate-90" aria-hidden />
         <span className="truncate">Forked from {title}</span>
         {origin.source_exists ? (
@@ -314,7 +314,7 @@ export function ChatForkMarker({ messages }: { messages: readonly ChatViewItem[]
           </button>
         ) : null}
       </span>
-      <span className="h-px flex-1 bg-border/60" />
+      <span className="h-px flex-1 bg-line" />
     </div>
   );
 }

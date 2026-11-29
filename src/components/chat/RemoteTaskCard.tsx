@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Circle, Server, Square } from 'lucide-react';
+import { Server } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Spinner } from '@/components/ui/spinner';
+import { StatusIndicator, type StatusKind } from '@/components/ui/status-indicator';
 import { delegationCancel, delegationRead, type LocalTask, type TaskStatus } from '@/lib/delegation';
 import { delegationTaskReadBoundary, isDelegationPaneOwner, qualifiesDelegationTaskRead, refreshDelegationTasks, upsertDelegationTask, type TaskReadBoundary } from '@/stores/delegation-store';
 
@@ -22,9 +22,17 @@ export function deliveryExplanation(task: LocalTask): string {
   const reasons = {cancelled:'Task was cancelled; parent delivery is unavailable.',no_result:'No remote result is recorded.',not_terminal:'Remote execution has not settled.',in_flight:'Parent delivery is in progress.',already_delivered:'Delivered to parent.',tail_pending:'Recorded history is still being reconciled.',authority_unavailable:'Current parent or grant authority is unavailable.',accepted:'Parent accepted this result. Resending is forbidden.',unknown:'Parent delivery outcome is unknown. Resending is forbidden.'};
   return task.delivery?.reason ? reasons[task.delivery.reason] : 'Parent delivery is unavailable. Refresh the saved task state.';
 }
+const REMOTE_STATUS_KIND: Partial<Record<LocalTask['status'], StatusKind>> = {
+  starting: 'working',
+  running: 'working',
+  stopping: 'working',
+  completed: 'done',
+  failed: 'failed',
+  interrupted: 'failed',
+  awaiting_approval: 'needs-you',
+};
 export function RemoteTaskStatus({ task }: { task: LocalTask }) {
-  const Icon = task.status === 'completed' ? CheckCircle2 : task.status === 'cancelled' ? Square : ['failed', 'interrupted', 'awaiting_approval'].includes(task.status) ? AlertCircle : Circle;
-  return <span className="inline-flex items-center gap-1.5 text-body-sm font-medium">{['starting', 'running', 'stopping'].includes(task.status) ? <Spinner className="size-3.5" role="presentation" aria-hidden /> : <Icon aria-hidden className="size-3.5" />}{remoteTaskStatusLabel[task.status]}</span>;
+  return <StatusIndicator showLabel status={REMOTE_STATUS_KIND[task.status] ?? 'idle'} label={remoteTaskStatusLabel[task.status]} className="text-body-sm" />;
 }
 export function RemoteTaskCard({ task, paneId, writable, onOpen }: RemoteTaskCardProps) {
   const key = JSON.stringify([paneId, task.parent_thread_id, task.id]);
@@ -74,22 +82,22 @@ export function RemoteTaskCard({ task, paneId, writable, onOpen }: RemoteTaskCar
   const approvalPending = requests.some(request => request.request_kind !== 'user-input');
   const waitingSummary = waiting ? questionPending ? approvalPending ? 'Waiting for question and approval responses' : 'Waiting for question response' : 'Waiting for approval response' : null;
   const summary = task.remote?.error ?? task.remote?.result ?? waitingSummary ?? task.remote?.activity;
-  return <article className="my-2 grid gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2.5" aria-label={`Remote task: ${task.title || 'Delegated task'}`}>
+  return <article className="my-2 grid gap-2 rounded-lg bg-popover px-3.5 py-3" aria-label={`Remote task: ${task.title || 'Delegated task'}`}>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <Server aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1"><p className="truncate text-body font-medium">{task.title || 'Delegated task'}</p><p className="truncate text-body-sm text-muted-foreground" title={task.target_ssh_target}>{task.target_host_name}</p></div>
+      <div className="min-w-0 flex-1"><p className="truncate text-body font-semibold">{task.title || 'Delegated task'}</p><p className="truncate text-body-sm text-muted-foreground" title={task.target_ssh_target}>{task.target_host_name}</p></div>
       <RemoteTaskStatus task={task} />
       <div className="flex items-center gap-1">
         <Button type="button" size="sm" variant="ghost" onClick={() => onOpen(task)}>View task</Button>
         {active && <Button type="button" size="sm" variant="outline" aria-label={message ? 'Retry stop' : 'Stop task'} disabled={!canAct || busy || (stopPending && !message && !task.connection_error)} onClick={() => void stop()}>{busy ? 'Requesting stop…' : message ? 'Retry stop' : stopPending ? 'Stopping…' : 'Stop'}</Button>}
       </div>
     </div>
-    <p className="text-caption text-muted-foreground">App receipt{task.parent_event_id != null ? ` · Parent event #${task.parent_event_id}` : ''} · Receipts within work are shown after the group.</p>
-    {summary && <p className={`truncate text-body-sm ${task.remote?.error ? 'text-destructive' : 'text-muted-foreground'}`} title={summary}>{summary}</p>}
+    <p className="text-caption text-subtle-foreground">App receipt{task.parent_event_id != null ? ` · Parent event #${task.parent_event_id}` : ''} · Receipts within work are shown after the group.</p>
+    {summary && <p className={`truncate text-body-sm ${task.remote?.error ? 'text-bad' : 'text-muted-foreground'}`} title={summary}>{summary}</p>}
     {task.connection_error && <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-body-sm text-muted-foreground">Reconnecting · Last known: {remoteTaskStatusLabel[task.status]}. {task.connection_error}</p><Button type="button" size="sm" variant="ghost" onClick={() => { if (isDelegationPaneOwner(paneId, task.parent_thread_id)) void refreshDelegationTasks(paneId, task.parent_thread_id); }}>Refresh status</Button></div>}
     {stopPending && active && <p role="status" className="text-body-sm text-muted-foreground">Stop requested; awaiting remote confirmation.</p>}
     {['held','suppressed'].includes(task.wake_state) && <p className="text-body-sm text-muted-foreground">{deliveryExplanation(task)}</p>}
-    {task.wake_error && <p className={`text-body-sm ${canAct && !message && !task.connection_error && !task.remote?.error && task.status === 'cancelled' && task.cancel_requested && task.wake_state === 'suppressed' && task.delivery?.outcome === 'not_attempted' && task.delivery.eligible === false && task.delivery.reason === 'cancelled' ? 'text-muted-foreground' : 'text-destructive'}`}>Parent delivery: {task.wake_error}</p>}
-    {message && <p role="alert" className="text-body-sm text-destructive">{message}</p>}
+    {task.wake_error && <p className={`text-body-sm ${canAct && !message && !task.connection_error && !task.remote?.error && task.status === 'cancelled' && task.cancel_requested && task.wake_state === 'suppressed' && task.delivery?.outcome === 'not_attempted' && task.delivery.eligible === false && task.delivery.reason === 'cancelled' ? 'text-muted-foreground' : 'text-bad'}`}>Parent delivery: {task.wake_error}</p>}
+    {message && <p role="alert" className="text-body-sm text-bad">{message}</p>}
   </article>;
 }

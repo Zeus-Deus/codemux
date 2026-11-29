@@ -24,7 +24,7 @@ const PROVIDER_LABEL: Record<AgentChatProviderKind, string> = {
 };
 
 const ACTION_CLASS =
-  "shrink-0 rounded-sm px-1.5 py-0.5 text-label font-medium transition-colors duration-100 hover:bg-surface-2 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
+  "shrink-0 rounded-sm px-1.5 py-0.5 text-label font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:text-subtle-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
 
 /**
  * Probe-backed provider status banner for chat surfaces.
@@ -77,35 +77,21 @@ export function ProviderStatusNotice({
         className={cn(
           // Shrinks to its content (capped) rather than filling the
           // column — a compact floating chip, not a full-width slab.
-          "pointer-events-auto relative isolate max-w-[440px] overflow-hidden rounded-lg border text-body-sm shadow-md",
-          isError
-            ? "border-destructive/30 text-destructive"
-            : "border-warning/30 text-warning",
+          "pointer-events-auto max-w-110 rounded-lg bg-popover text-body-sm text-foreground shadow-float",
         )}
       >
-        {/* Opaque base + status tint as separate layers: the banner
-            floats over arbitrary transcript content (including bright
-            images), so a bare `/10` tint alone is unreadable. */}
-        <div
-          aria-hidden
-          className="absolute inset-0 -z-20 bg-background/90 backdrop-blur-md"
-        />
-        <div
-          aria-hidden
-          className={cn(
-            "absolute inset-0 -z-10",
-            isError ? "bg-destructive/10" : "bg-warning/10",
-          )}
-        />
-        <div className="flex items-center gap-2 py-1.5 pl-3 pr-1.5">
-          <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+        <div className="flex items-center gap-2.5 py-1.5 pl-3 pr-1.5">
+          <TriangleAlert
+            className={cn("size-3.5 shrink-0", isError ? "text-bad" : "text-muted-foreground")}
+            aria-label={isError ? "Error" : "Warning"}
+          />
           <div
             className="min-w-0 select-text line-clamp-2"
             title={report.message ?? undefined}
           >
             <span className="font-medium">{label}</span>
-            <span className="mx-1.5 opacity-60">·</span>
-            <span>
+            <span className="mx-1.5 text-subtle-foreground">·</span>
+            <span className="text-muted-foreground">
               {report.message ?? `${label} is unavailable.`}
             </span>
           </div>
@@ -142,7 +128,7 @@ export function ProviderStatusNotice({
             type="button"
             aria-label={`Dismiss ${label} provider status`}
             onClick={() => dismiss(provider)}
-            className="shrink-0 rounded-sm p-0.5 opacity-60 transition-opacity duration-150 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className={cn(ACTION_CLASS, "p-0.5")}
           >
             <X className="size-3.5" aria-hidden />
           </button>

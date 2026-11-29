@@ -13,6 +13,7 @@ import {
   Hourglass,
   RotateCw,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import {
@@ -51,6 +52,7 @@ import type { AgentChatProviderKind } from "@/tauri/types";
 import type { AgentChatTurnCheckpointRecord } from "@/tauri/commands";
 
 import { ActivityBlock } from "./ActivityBlock";
+import { AskResolvedLine } from "./ask";
 import { AssistantMessage } from "./AssistantMessage";
 import { ChatForkMarker } from "./ChatFork";
 import { DelegationCard } from "./DelegationCard";
@@ -2046,18 +2048,17 @@ function RunStalledNotice({
     <div
       role="status"
       data-testid="run-stalled-notice"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-warning/10 py-1.5 pl-3 pr-1.5 text-body-sm text-warning"
+      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body-sm text-foreground"
     >
-      <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+      <TriangleAlert className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="min-w-0 flex-1">
         No activity for {minutes}m — the agent may have stopped.
       </span>
       <span className="flex shrink-0 items-center gap-1">
         <Button
           type="button"
-          variant="ghost"
+          variant="secondary"
           size="xs"
-          className="text-warning hover:bg-warning/10 hover:text-warning"
           onClick={onKeepWaiting}
         >
           Keep waiting
@@ -2080,7 +2081,7 @@ function RunInterruptedDivider() {
     <Marker
       variant="separator"
       data-testid="run-interrupted-divider"
-      className="text-label text-warning before:bg-warning/40 after:bg-warning/40"
+      className="text-label text-muted-foreground before:bg-line after:bg-line"
     >
       <MarkerIcon className="size-3.5">
         <CirclePause />
@@ -2132,7 +2133,7 @@ function AutoResumedTurnDivider({ text, label }: { text: string; label: string }
         onClick={() => setOpen((cur) => !cur)}
         className="group flex w-full items-center gap-3 rounded-sm text-subtle-foreground outline-none transition-colors duration-150 hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
       >
-        <span className="h-px flex-1 bg-border/60" />
+        <span className="h-px flex-1 bg-line" />
         <span className="inline-flex items-center gap-1.5 text-label font-medium">
           <RotateCw className="size-3 shrink-0" aria-hidden />
           {label}
@@ -2144,12 +2145,12 @@ function AutoResumedTurnDivider({ text, label }: { text: string; label: string }
             aria-hidden
           />
         </span>
-        <span className="h-px flex-1 bg-border/60" />
+        <span className="h-px flex-1 bg-line" />
       </button>
       {open && (
         <p
           data-testid="auto-resume-divider-text"
-          className="mx-auto mt-2 max-w-[560px] select-text whitespace-pre-wrap break-words text-center text-body-sm text-muted-foreground"
+          className="mx-auto mt-2 max-w-140 select-text whitespace-pre-wrap break-words text-center text-body-sm text-muted-foreground"
         >
           {text}
         </p>
@@ -2162,7 +2163,7 @@ function SessionStartMarker({ startedAt }: { startedAt?: number }) {
   return (
     <Marker
       variant="separator"
-      className="text-label font-medium text-subtle-foreground before:bg-border/60 after:bg-border/60"
+      className="text-label font-medium text-subtle-foreground before:bg-line after:bg-line"
     >
       <MarkerContent>{formatSessionStart(startedAt)}</MarkerContent>
     </Marker>
@@ -2459,24 +2460,16 @@ function renderAssistantBody(
           // one-line pointer while it's still open.
           if (item.resolution.state === "pending") {
             return (
-              <div className="py-0.5 text-label text-muted-foreground">
+              <AskResolvedLine outcome="needs-you" className="text-muted-foreground">
                 Input requested — answer above the composer.
-              </div>
+              </AskResolvedLine>
             );
           }
           if (item.resolution.state === "responding") {
-            return (
-              <div className="py-0.5 text-label text-muted-foreground">
-                Submitting answers…
-              </div>
-            );
+            return <AskResolvedLine outcome="pending">Submitting answers…</AskResolvedLine>;
           }
           if (item.resolution.state === "failed") {
-            return (
-              <div className="select-text py-0.5 text-label text-muted-foreground">
-                {item.resolution.message}
-              </div>
-            );
+            return <AskResolvedLine outcome="info">{item.resolution.message}</AskResolvedLine>;
           }
           // Resolved: echo the user's selection as a reply bubble so the
           // transcript actually shows that they answered.
@@ -2499,10 +2492,10 @@ function renderAssistantBody(
       return (
         <div
           data-testid="usage-limit-record"
-          className="flex items-center gap-2 py-0.5 text-body-sm text-muted-foreground"
+          className="flex min-h-6 items-center gap-2.5 text-body-sm text-muted-foreground"
         >
           <Hourglass
-            className="size-3.5 shrink-0 text-status-working"
+            className="size-3.5 shrink-0"
             aria-hidden
           />
           <span className="min-w-0 select-text truncate tabular-nums">
@@ -2513,9 +2506,12 @@ function renderAssistantBody(
     case "turn_ended":
       if (item.status.kind !== "error" || item.usageLimited) return null;
       return (
-        <div className="select-text py-0.5 text-label text-muted-foreground">
-          Turn ended: {item.status.subtype}
-          {item.status.message ? ` — ${item.status.message}` : ""}
+        <div className="flex min-w-0 items-start gap-2.5 py-0.5 text-body-sm text-muted-foreground">
+          <X className="mt-0.75 size-3.5 shrink-0 text-bad" aria-hidden />
+          <span className="min-w-0 select-text break-words">
+            Turn ended: {item.status.subtype}
+            {item.status.message ? ` — ${item.status.message}` : ""}
+          </span>
         </div>
       );
     case "runtime_notice":
@@ -2536,18 +2532,22 @@ function renderAssistantBody(
       // routine fact (an idle chat was compacted), not an advisory.
       if (item.severity === "info") {
         return (
-          <div className="select-text py-0.5 text-label text-muted-foreground">
+          <div className="select-text py-0.5 text-label text-subtle-foreground">
             {item.message}
           </div>
         );
       }
-      return item.severity === "error" ? (
-        <div className="select-text border-l-2 border-destructive/40 bg-destructive/10 px-3 py-1.5 text-body-sm text-destructive">
-          {item.message}
-        </div>
-      ) : (
-        <div className="select-text border-l-2 border-status-working/40 bg-status-working/10 px-3 py-1.5 text-body-sm text-status-working">
-          {item.message}
+      return (
+        <div
+          data-severity={item.severity}
+          className="flex min-w-0 items-start gap-2.5 py-0.5 text-body-sm text-foreground"
+        >
+          {item.severity === "error" ? (
+            <X className="mt-0.75 size-3.5 shrink-0 text-bad" aria-label="Error" />
+          ) : (
+            <TriangleAlert className="mt-0.75 size-3.5 shrink-0 text-muted-foreground" aria-label="Warning" />
+          )}
+          <span className="min-w-0 select-text break-words">{item.message}</span>
         </div>
       );
     case "subagent_run":
@@ -2624,8 +2624,8 @@ function TurnFoldRow({
     // clock), or a settled turn whose answer is all it has. Plain text in
     // the fold's place rather than a toggle.
     return (
-      <div className="flex items-center justify-between gap-3 border-b border-border/60 pb-2 pt-1">
-        <span className="-mx-1 flex items-center gap-1 px-1 text-body tabular-nums text-muted-foreground">
+      <div className="flex min-h-6 flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="flex items-center gap-2 text-body-sm tabular-nums text-subtle-foreground">
           {liveSince == null ? (
             label
           ) : (
@@ -2639,23 +2639,23 @@ function TurnFoldRow({
     );
   }
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-border/60 pb-2 pt-1">
+    <div className="flex min-h-6 flex-wrap items-center gap-x-4 gap-y-1">
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => onToggleTurnFold(turnId, pinnedBy)}
-        className="-mx-1 flex items-center gap-1 rounded-md px-1 text-body tabular-nums text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="-ml-0.5 flex items-center gap-2 rounded-sm text-body-sm tabular-nums text-muted-foreground transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
+        <ChevronRight
+          className={cn("size-3 text-subtle-foreground transition-transform duration-150 ease-drawer", expanded && "rotate-90")}
+          aria-hidden
+        />
         <span>{label}</span>
         {failedCount > 0 ? (
-          <span className="text-status-attention tabular-nums">
+          <span className="text-bad tabular-nums">
             · {failedCount} failed
           </span>
         ) : null}
-        <ChevronRight
-          className={cn("size-3.5 transition-transform duration-150 ease-drawer", expanded && "rotate-90")}
-          aria-hidden
-        />
       </button>
       {changesChip}
     </div>
@@ -2736,18 +2736,20 @@ function SlotRow({
   onToggleTurnFold: (turnId: string, pinnedBy: readonly string[]) => void;
   onKeepWorkLogOpen?: (entryId: string, keep: boolean) => void;
 }) {
+  // About 28px between turns (a message's action strip below it adds the
+  // rest), 14px between the pieces of one answer.
   const marginClass =
     slot.body.kind === "activity"
-      ? "mt-2"
+      ? "mt-3"
       : slot.body.kind === "turn_fold"
-        ? "mt-4"
+        ? "mt-3"
         : slot.body.kind === "delegation" || slot.body.kind === "suggested_tasks"
-          ? "mt-3"
+          ? "mt-3.5"
           : slot.body.item.kind === "user_message"
-            ? "mt-5"
+            ? "mt-4"
             : slot.turnStart
-              ? "mt-4"
-              : "mt-2.5";
+              ? "mt-3"
+              : "mt-3.5";
   const [revealed] = useState(() => performance.now() < foldRevealUntil);
   return (
     <div
