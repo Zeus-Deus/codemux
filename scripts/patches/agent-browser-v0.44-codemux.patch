@@ -1,9 +1,9 @@
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
 new file mode 100644
-index 0000000..d853e46
+index 0000000..6eaa79c
 --- /dev/null
 +++ b/cli/src/codemux_auth.rs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,225 @@
 +//! Codemux's private sidecar protocol. A token is supplied only through the
 +//! parent process environment and never persisted in a session URL or file.
 +
@@ -75,16 +75,38 @@ index 0000000..d853e46
 +    }
 +}
 +
-+/// The daemon process this invocation spawned. It remains an unreaped child
-+/// for the life of this process, so its PID cannot be reused meanwhile.
-+static SPAWNED_DAEMON: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
++/// The daemon process this invocation spawned, by PID and native start
++/// time. While it is an unreaped child its PID cannot be reused; once this
++/// process reaps it the identity is cleared, and the start time still rejects
++/// a recycled PID if a reap path is ever missed.
++static SPAWNED_DAEMON: std::sync::Mutex<Option<(u32, Option<u64>)>> = std::sync::Mutex::new(None);
 +
 +pub fn note_spawned_daemon(pid: u32) {
-+    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(pid);
++    #[cfg(unix)]
++    let start = process_start_time(pid);
++    #[cfg(not(unix))]
++    let start = None;
++    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner()) = Some((pid, start));
 +}
 +
-+fn spawned_daemon() -> Option<u32> {
++/// Call whenever the spawned child is reaped or abandoned.
++pub fn clear_spawned_daemon() {
++    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
++}
++
++#[cfg(test)]
++pub fn note_spawned_daemon_identity(pid: u32, start: Option<u64>) {
++    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner()) = Some((pid, start));
++}
++
++fn spawned_daemon() -> Option<(u32, Option<u64>)> {
 +    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner())
++}
++
++/// Whether this invocation runs for Codemux in `spawn` mode, where it may
++/// use only the daemon it starts itself.
++pub fn managed_spawn() -> bool {
++    matches!(expected_daemon(), Ok(Some(ExpectedDaemon::Spawn)))
 +}
 +
 +/// Check the connected peer before any request byte is written. The PID comes
@@ -102,7 +124,10 @@ index 0000000..d853e46
 +        ExpectedDaemon::Existing { pid, start } => {
 +            peer == pid && process_start_time(pid) == Some(start)
 +        }
-+        ExpectedDaemon::Spawn => spawned_daemon() == Some(peer),
++        ExpectedDaemon::Spawn => matches!(
++            spawned_daemon(),
++            Some((pid, Some(start))) if pid == peer && process_start_time(peer) == Some(start)
++        ),
 +    };
 +    if verified {
 +        Ok(())
@@ -205,7 +230,7 @@ index 0000000..d853e46
 +    }
 +}
 diff --git a/cli/src/connection.rs b/cli/src/connection.rs
-index 9ed53cd..6bd3b54 100644
+index 9ed53cd..fc197b0 100644
 --- a/cli/src/connection.rs
 +++ b/cli/src/connection.rs
 @@ -859,7 +859,7 @@ fn concurrent_daemon_config_error(session: &str) -> String {
@@ -263,17 +288,72 @@ index 9ed53cd..6bd3b54 100644
          } else {
              match ready_existing_daemon_result(session, opts, Duration::from_secs(1)) {
                  Some(result) => return Ok(result),
-@@ -1178,6 +1196,9 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+@@ -1178,9 +1196,35 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
      }
  
      let spawned_pid = daemon_child.as_ref().map(|child| child.id());
 +    if let Some(pid) = spawned_pid {
 +        crate::codemux_auth::note_spawned_daemon(pid);
 +    }
++
++    // In Codemux `spawn` mode only our own child may serve the session; a
++    // daemon that won the bind instead is never adopted.
++    let managed_spawn = crate::codemux_auth::managed_spawn();
  
      for _ in 0..50 {
          if daemon_ready(session) {
-@@ -1268,9 +1289,12 @@ fn connect(session: &str) -> Result<Connection, String> {
++            if managed_spawn {
++                let child_alive = daemon_child
++                    .as_mut()
++                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
++                if child_alive && spawned_pid.is_some_and(|pid| daemon_pid_matches(session, pid)) {
++                    write_daemon_config(session, opts);
++                    return Ok(DaemonResult {
++                        already_running: false,
++                        restarted,
++                    });
++                }
++                if !child_alive {
++                    crate::codemux_auth::clear_spawned_daemon();
++                    return Err("The browser daemon this command started exited, and another daemon answered for the session".into());
++                }
++                // Our child is alive but has not published its PID yet.
++                thread::sleep(Duration::from_millis(100));
++                continue;
++            }
+             if let Some(result) = ready_spawned_daemon_result(session, opts, spawned_pid, restarted)
+             {
+                 return Ok(result);
+@@ -1197,6 +1241,8 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+         // Detect early daemon exit and surface the real error from stderr
+         if let Some(ref mut child) = daemon_child {
+             if let Ok(Some(_)) = child.try_wait() {
++                // The child is reaped: its PID may now be reused.
++                crate::codemux_auth::clear_spawned_daemon();
+                 let mut stderr_output = String::new();
+                 if let Some(mut stderr) = child.stderr.take() {
+                     let _ = stderr.read_to_string(&mut stderr_output);
+@@ -1206,8 +1252,9 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+                 // If the daemon failed because another instance won the bind
+                 // race ("Address already in use"), check whether that winner is
+                 // now accepting connections and piggyback on it.
+-                if stderr_trimmed.contains("Address already in use")
+-                    || stderr_trimmed.contains("Failed to bind")
++                if !managed_spawn
++                    && (stderr_trimmed.contains("Address already in use")
++                        || stderr_trimmed.contains("Failed to bind"))
+                 {
+                     thread::sleep(Duration::from_millis(200));
+                     if daemon_ready(session) {
+@@ -1248,6 +1295,7 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+     if let Some(mut child) = daemon_child {
+         let _ = child.kill();
+         let _ = child.wait();
++        crate::codemux_auth::clear_spawned_daemon();
+         if spawned_pid.is_some_and(|pid| owns_session(&socket_dir, session, pid)) {
+             remove_daemon_files(&socket_dir, session);
+         }
+@@ -1268,9 +1316,12 @@ fn connect(session: &str) -> Result<Connection, String> {
      #[cfg(unix)]
      {
          let socket_path = get_socket_path(session);
@@ -289,7 +369,7 @@ index 9ed53cd..6bd3b54 100644
      }
      #[cfg(windows)]
      {
-@@ -1435,7 +1459,17 @@ pub(crate) fn read_timeout_for(cmd: &Value) -> Duration {
+@@ -1435,7 +1486,17 @@ pub(crate) fn read_timeout_for(cmd: &Value) -> Duration {
  }
  
  fn send_command_once(cmd: &Value, session: &str) -> Result<Response, SendError> {
@@ -308,7 +388,7 @@ index 9ed53cd..6bd3b54 100644
      json_str.push('\n');
  
      let stream = connect(session).map_err(SendError::NotSent)?;
-@@ -1544,6 +1578,76 @@ mod tests {
+@@ -1544,6 +1605,115 @@ mod tests {
          assert_eq!(resp.code.as_deref(), Some("outcome_unknown"));
      }
  
@@ -355,6 +435,45 @@ index 9ed53cd..6bd3b54 100644
 +        let (mut accepted, _) = listener.accept().unwrap();
 +        accepted.read_exact(&mut byte).unwrap();
 +        assert_eq!(&byte, b"x");
++    }
++
++    /// A spawned daemon authorizes a connection only while its recorded
++    /// identity stands: clearing it on reap, or a PID whose start time no
++    /// longer matches, both fail closed.
++    #[test]
++    #[cfg(unix)]
++    fn codemux_reaped_spawned_daemon_cannot_authorize_a_connection() {
++        use crate::codemux_auth::{
++            clear_spawned_daemon, note_spawned_daemon_identity, process_start_time, DAEMON_PEER_ENV,
++        };
++        use std::os::unix::net::UnixListener;
++
++        let dir = tempfile::tempdir().unwrap();
++        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR", DAEMON_PEER_ENV]);
++        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
++        guard.set(DAEMON_PEER_ENV, "spawn");
++        let session = "codemux-reaped-spawn";
++        let listener = UnixListener::bind(get_socket_path(session)).unwrap();
++        // The listener runs in this process, standing in for the child.
++        let pid = std::process::id();
++        let start = process_start_time(pid).unwrap();
++        let mut byte = [0u8; 1];
++
++        note_spawned_daemon_identity(pid, Some(start));
++        assert!(connect(session).is_ok(), "the live spawned daemon is accepted");
++        let _ = listener.accept().unwrap();
++
++        for recorded in [None, Some((pid, Some(start + 1))), Some((pid, None))] {
++            match recorded {
++                None => clear_spawned_daemon(),
++                Some((pid, start)) => note_spawned_daemon_identity(pid, start),
++            }
++            let error = connect(session).err().expect("a reaped or recycled child must be rejected");
++            assert!(error.contains("peer verification failed"), "{error}");
++            let (mut accepted, _) = listener.accept().unwrap();
++            assert_eq!(accepted.read(&mut byte).unwrap(), 0, "bytes reached the peer");
++        }
++        clear_spawned_daemon();
 +    }
 +
 +    /// A managed invocation must not adopt, restart, or start a daemon that
