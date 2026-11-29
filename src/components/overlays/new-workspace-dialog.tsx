@@ -1,14 +1,14 @@
 import { Kbd } from "@/components/ui/kbd";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useState, useEffect, useId, useRef, useMemo, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -34,7 +34,6 @@ import {
   X,
   CircleDot,
   FolderOpen,
-  GitBranch,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
@@ -258,8 +257,13 @@ interface Props {
   onOpenChange: (open: boolean) => void;
 }
 
+/** The quiet label column of the identity rows. */
+const FIELD_LABEL_CLASS = "w-14 shrink-0 text-label text-subtle-foreground";
+
 export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
   const mobile = useMobileLayout();
+  const nameFieldId = useId();
+  const branchFieldId = useId();
   const appState = useAppStore((s) => s.appState);
   const activeWorkspaceId = useAppStore(selectActiveWorkspaceId);
   const activeWs = appState?.workspaces.find(
@@ -1203,167 +1207,119 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
     }
   };
 
+  const iconButtonClass =
+    "inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground";
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-mobile-workspace-dialog
         showCloseButton={false}
-        className={cn("sm:max-w-2xl bg-popover p-0 gap-0 overflow-visible", !mobile && "max-h-[min(70vh,600px)] !top-[calc(50%-min(35vh,300px))] !-translate-y-0")}
+        className={cn("sm:max-w-[640px] p-0 gap-0 overflow-visible", !mobile && "max-h-[min(80vh,640px)] !top-[calc(50%-min(35vh,300px))] !-translate-y-0")}
         onKeyDown={handleKeyDown}
       >
-        <DialogHeader className="sr-only">
-          <DialogTitle>New Workspace</DialogTitle>
-          <DialogDescription>
-            Create a new workspace from a prompt
-          </DialogDescription>
-        </DialogHeader>
+        <DialogDescription className="sr-only">
+          Create a new workspace from a prompt
+        </DialogDescription>
 
         <div className="mobile-workspace-dialog-heading"><strong>New workspace</strong><button type="button" onClick={() => onOpenChange(false)}>Cancel</button></div>
-        {/* Top row: workspace name + branch name as quiet inline fields.
-            A non-git folder has no branch, so that field is omitted. */}
-        <div className="flex items-center gap-3 px-4 pt-3 pb-0.5">
-          <Input
-            value={workspaceName}
-            onChange={(e) => setWorkspaceName(e.target.value)}
-            placeholder="Workspace name (optional)"
-            className="h-6 text-label flex-1 border-0 bg-transparent dark:bg-transparent px-0 shadow-none focus-visible:ring-0 text-muted-foreground placeholder:text-subtle-foreground"
-          />
-          {isGitRepo === false ? null : branchMode === "create_new" ? (
-            <label
-              className="flex h-6 min-w-0 shrink-0 items-center gap-1 text-muted-foreground"
-              title={branchName || undefined}
-            >
-              <GitBranch className="size-3 shrink-0 opacity-60" />
-              <Input
-                value={branchName}
-                onChange={(e) => { setBranchName(e.target.value); setBranchAutoFilled(false); }}
-                placeholder="branch name"
-                aria-label="Branch name"
-                aria-invalid={branchError ? true : undefined}
-                aria-describedby={branchError ? "new-workspace-branch-error" : undefined}
-                // Monospace, so `ch` sizes the field to its content and an
-                // issue-derived name shows in full up to the cap.
-                style={{ width: `${Math.max(branchName.length, 11) + 1}ch` }}
-                className="h-6 max-w-[260px] text-label border-0 bg-transparent dark:bg-transparent px-0 shadow-none focus-visible:ring-0 aria-invalid:ring-0 aria-invalid:text-destructive font-mono text-muted-foreground placeholder:text-subtle-foreground"
-              />
-            </label>
-          ) : (
-            <span
-              className="h-6 text-label text-right font-mono text-subtle-foreground flex items-center truncate max-w-[260px]"
-              title={openExistingBranch ?? undefined}
-            >
-              on {openExistingBranch}
-            </span>
-          )}
+        <div className="flex h-10 items-center px-3.5 pt-1.5 in-[[data-mobile]]:sr-only">
+          <DialogTitle className="text-body font-semibold">New workspace</DialogTitle>
         </div>
-        {branchError && (
-          <p
-            id="new-workspace-branch-error"
-            className="px-4 text-right text-caption text-destructive"
-          >
-            {branchError}
-          </p>
-        )}
 
-        {/* Center: prompt textarea with embedded controls */}
-        <div className="relative px-3 pt-2 pb-3">
-          <div className="rounded-lg border border-border bg-muted overflow-hidden">
-            <Textarea
-              ref={textareaRef}
-              value={prompt}
-              onChange={handleTextareaChange}
-              onPaste={handlePasteImage}
-              placeholder="What do you want to do?"
-              className="min-h-24 max-h-48 resize-none border-0 bg-transparent dark:bg-transparent shadow-none focus-visible:ring-0 text-body px-4 pt-3 pb-1"
-              rows={1}
-            />
+        {/* The prompt, its attachments, and the agent + model + actions row. */}
+        <div className="relative">
+          <Textarea
+            ref={textareaRef}
+            value={prompt}
+            onChange={handleTextareaChange}
+            onPaste={handlePasteImage}
+            placeholder="What do you want to do?"
+            aria-label="What do you want to do?"
+            className="min-h-19 max-h-48 resize-none rounded-none border-0 bg-transparent px-3.5 pt-1.5 pb-2 text-body-lg shadow-none focus-visible:ring-0 dark:bg-transparent"
+            rows={1}
+          />
 
-            {/* Attachment chips + linked issue chip */}
-            {(attachments.length > 0 || linkedIssue) && (
-              <div className="flex flex-wrap gap-2 px-4 pb-2.5">
-                {/* Linked issue chip */}
-                {linkedIssue && (
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/50 py-0.5 pl-1 pr-1 text-label text-foreground"
-                    title={`#${linkedIssue.number} ${linkedIssue.title}`}
-                  >
-                    <span
-                      className={cn(
-                        "flex size-5 shrink-0 items-center justify-center rounded-sm",
-                        linkedIssue.state === "Open"
-                          ? "bg-success/15 text-success"
-                          : "bg-surface-3 text-muted-foreground",
-                      )}
-                    >
-                      <CircleDot className="size-3" />
-                    </span>
-                    <span className="font-mono tabular-nums text-muted-foreground">
-                      #{linkedIssue.number}
-                    </span>
-                    <span className="max-w-[160px] truncate">{linkedIssue.title}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove issue #${linkedIssue.number}`}
-                      className="ml-0.5 rounded-full p-0.5 text-subtle-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
-                      onClick={() => {
-                        setLinkedIssue(null);
-                        if (branchAutoFilled) {
-                          setBranchName("");
-                          setBranchAutoFilled(false);
-                        }
-                      }}
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </span>
-                )}
-                {attachments.map((file) => (
-                  <WorkspaceAttachmentChip
-                    key={file}
-                    path={file}
-                    onRemove={() =>
-                      setAttachments((prev) => prev.filter((f) => f !== file))
-                    }
-                  />
-                ))}
-              </div>
-            )}
-
-            {/* Already-exists notice: the linked issue (or typed branch)
-                already has a workspace. Offer to open it instead of the
-                silent submit-time dedup that drops the typed message. */}
-            {existingWorkspaceForBranch && (
-              <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5 text-label text-muted-foreground">
-                <span className="min-w-0 truncate">
-                  {linkedIssue
-                    ? `Issue #${linkedIssue.number} already has a workspace.`
-                    : `"${branchName.trim()}" already has a workspace.`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleOpenExistingWorkspace(existingWorkspaceForBranch)
-                  }
-                  className="shrink-0 rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+          {/* Attachment chips + linked issue chip */}
+          {(attachments.length > 0 || linkedIssue) && (
+            <div className="flex flex-wrap gap-1.5 px-3.5 pb-2.5">
+              {linkedIssue && (
+                <span
+                  className="inline-flex h-6.5 items-center gap-1.5 rounded-sm border border-line-strong pr-px pl-1.5 text-label text-foreground"
+                  title={`#${linkedIssue.number} ${linkedIssue.title}`}
                 >
-                  Open it
-                </button>
-              </div>
-            )}
+                  <CircleDot
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 shrink-0",
+                      linkedIssue.state === "Open" ? "text-ok" : "text-subtle-foreground",
+                    )}
+                  />
+                  <span className="font-mono text-caption tabular-nums text-muted-foreground">
+                    #{linkedIssue.number}
+                  </span>
+                  <span className="max-w-[160px] truncate">{linkedIssue.title}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove issue #${linkedIssue.number}`}
+                    className="flex size-6 items-center justify-center rounded-[calc(var(--radius-sm)-1px)] text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
+                    onClick={() => {
+                      setLinkedIssue(null);
+                      if (branchAutoFilled) {
+                        setBranchName("");
+                        setBranchAutoFilled(false);
+                      }
+                    }}
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              )}
+              {attachments.map((file) => (
+                <WorkspaceAttachmentChip
+                  key={file}
+                  path={file}
+                  onRemove={() =>
+                    setAttachments((prev) => prev.filter((f) => f !== file))
+                  }
+                />
+              ))}
+            </div>
+          )}
 
-            {/* Footer inside textarea border */}
-            <div className="flex items-center justify-between px-3 pb-3 pt-0" data-mobile-workspace-controls>
-              <div className="flex items-center gap-2 min-w-0">
-                {/* Agent picker — pill with real icon. The DEVICE
-                    picker used to live here too, but it belongs
-                    with project + branch in the row below — those
-                    are all "workspace identity" choices, while the
-                    agent is "session content." See bottom row. */}
-                <DropdownMenu>
+          {/* Already-exists notice: the linked issue (or typed branch)
+              already has a workspace. Offer to open it instead of the
+              silent submit-time dedup that drops the typed message. */}
+          {existingWorkspaceForBranch && (
+            <div className="mx-3.5 mb-2.5 flex items-center justify-between gap-2 rounded-md bg-sel py-1 pr-1 pl-3 text-label text-muted-foreground">
+              <span className="min-w-0 truncate">
+                {linkedIssue
+                  ? `Issue #${linkedIssue.number} already has a workspace.`
+                  : `"${branchName.trim()}" already has a workspace.`}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  handleOpenExistingWorkspace(existingWorkspaceForBranch)
+                }
+              >
+                Open it
+              </Button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 px-2 pb-2" data-mobile-workspace-controls>
+            <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+              {/* The agent is session content; project, base branch,
+                  name and branch below are the workspace's identity. */}
+              <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-1 text-label text-foreground transition-colors duration-150 hover:bg-muted"
+                    aria-label={`Agent: ${selectedAgent?.name ?? "Claude Code"}`}
+                    className="inline-flex h-6.5 items-center gap-1.5 rounded-sm px-1.75 text-label text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
                   >
                     {selectedAgent ? (
                       <>
@@ -1376,7 +1332,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
                         Claude Code
                       </>
                     )}
-                    <ChevronDown className="size-3 opacity-40" />
+                    <ChevronDown className="size-3 text-subtle-foreground" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="w-[200px]">
@@ -1387,12 +1343,11 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
                         setSelectedAgentId(p.id);
                         setLastSelectedAgentId(p.id);
                       }}
-                      className="text-label gap-2"
                     >
                       <PresetIcon icon={p.icon} className="size-3.5" />
                       <span className="flex-1">{p.name}</span>
                       {selectedAgentId === p.id && (
-                        <Check className="size-3.5 text-primary" />
+                        <Check className="size-3.5 text-foreground" />
                       )}
                     </DropdownMenuItem>
                   ))}
@@ -1442,93 +1397,84 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
                   />
                 </>
               )}
-              </div>
+            </div>
 
-              <div className="flex items-center gap-1">
-                {/* Attach files */}
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Attach files"
+                    className={iconButtonClass}
+                    onClick={async () => {
+                      const files = await pickFiles("Attach files");
+                      if (files.length > 0) {
+                        setAttachments((prev) => {
+                          const existing = new Set(prev);
+                          return [...prev, ...files.filter((f) => !existing.has(f))];
+                        });
+                      }
+                    }}
+                  >
+                    <Paperclip className="size-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">Attach files</TooltipContent>
+              </Tooltip>
+
+              {providerUsable && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      aria-label="Attach files"
-                      className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
-                      onClick={async () => {
-                        const files = await pickFiles("Attach files");
-                        if (files.length > 0) {
-                          setAttachments((prev) => {
-                            const existing = new Set(prev);
-                            return [...prev, ...files.filter((f) => !existing.has(f))];
-                          });
-                        }
+                      aria-label="Link pull request"
+                      className={iconButtonClass}
+                      onClick={() => {
+                        setIssuePickerOpen(false);
+                        setPrPickerOpen(true);
                       }}
                     >
-                      <Paperclip className="size-4" />
+                      <GitPullRequest className="size-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="top">Attach files</TooltipContent>
+                  <TooltipContent side="top">Link pull request</TooltipContent>
                 </Tooltip>
+              )}
 
-                {/* Link pull request */}
-                {providerUsable && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label="Link pull request"
-                        className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
-                        onClick={() => {
-                          setIssuePickerOpen(false);
-                          setPrPickerOpen(true);
-                        }}
-                      >
-                        <GitPullRequest className="size-4" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top">Link pull request</TooltipContent>
-                  </Tooltip>
-                )}
-
-                {/* Link issue */}
-                {repoSupported && !linkedIssue && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label="Link issue"
-                        className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
-                        onClick={() => {
-                          setPrPickerOpen(false);
-                          setIssuePickerOpen(true);
-                        }}
-                      >
-                        <CircleDot className="size-4" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top">Link issue</TooltipContent>
-                  </Tooltip>
-                )}
-
-                {/* Submit */}
+              {repoSupported && !linkedIssue && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      aria-label="Create"
-                      className={cn(
-                        "inline-flex size-8 items-center justify-center rounded-full border transition-colors duration-100 disabled:pointer-events-none disabled:opacity-50",
-                        canSubmit
-                          ? "border-transparent bg-foreground text-background hover:bg-foreground/90"
-                          : "border-border bg-muted text-muted-foreground",
-                      )}
-                      onClick={handleSubmit}
-                      disabled={!canSubmit}
+                      aria-label="Link issue"
+                      className={iconButtonClass}
+                      onClick={() => {
+                        setPrPickerOpen(false);
+                        setIssuePickerOpen(true);
+                      }}
                     >
-                      <ArrowUp className="size-4" />
+                      <CircleDot className="size-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="top">Create workspace</TooltipContent>
+                  <TooltipContent side="top">Link issue</TooltipContent>
                 </Tooltip>
-              </div>
+              )}
+
+              <Kbd className="pr-2 pl-1.5">Ctrl+Enter</Kbd>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    aria-label="Create"
+                    onClick={handleSubmit}
+                    disabled={!canSubmit}
+                  >
+                    <ArrowUp className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top">Create workspace</TooltipContent>
+              </Tooltip>
             </div>
           </div>
 
@@ -1566,83 +1512,124 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
           )}
         </div>
 
-        {/* Bottom row: project + branch pickers as muted pills — the
-            workspace's identity. Always local: threads that run on
-            another device start from the new-thread composer's device
-            picker. The agent picker is a separate tier (session
-            content) and stays inside the textarea footer above. */}
-        <div className="flex items-center gap-2 px-4 pb-3">
-          <ProjectPicker
-            value={projectDir || null}
-            onChange={(path) => setProjectDir(path)}
-          />
-
-          {/* Base branch picker. A plain folder has no branches, so say
-              why the pill is missing and where the workspace will run. */}
-          {isGitRepo === false ? (
-            <span
-              className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-label text-muted-foreground"
-              title="This folder isn't a git repository, so no branch or worktree is created. The agent works in the folder directly."
-            >
-              <FolderOpen className="size-3 shrink-0" />
-              <span className="truncate">Not a git repo · runs in the folder</span>
-            </span>
-          ) : (
-            <BranchPicker
-              baseBranch={openExistingBranch || baseBranch}
-              branches={detailedBranches}
-              worktrees={worktrees}
-              branchWorkspaceMap={branchWorkspaceMap}
-              prBranches={prBranches}
-              currentBranch={currentBranch}
-              defaultBranchName={detectedDefaultBranch}
-              loading={branchesLoading}
-              syncing={branchesSyncing}
-              onSelectBase={(branch) => {
-                userPickedBaseRef.current = true;
-                setBaseBranch(branch);
-                setBranchMode("create_new");
-                setOpenExistingBranch(null);
-              }}
-              onOpenWorkspace={(wsId) => {
-                closeDialog();
-                activateWorkspaceInteraction(wsId).catch((err) => {
-                  toast.error(`Couldn't open workspace: ${errorText(err)}`);
-                });
-              }}
-              onImportWorktree={(path, branch) => {
-                void runCreate(closeDialog, branch, snapshotDraft(), () =>
-                  importWorktreeWorkspace(path, branch, "single"),
-                );
-              }}
-              onCreateOnCurrent={() => {
-                void runCreate(
-                  closeDialog,
-                  workspaceName || currentBranch || basename(projectDir),
-                  snapshotDraft(),
-                  async () => {
-                    const wsId = await createWorkspace(projectDir);
-                    // Same contract as the main create paths: honour a
-                    // typed name before the workspace becomes visible.
-                    // Nothing else ever names this one — it cuts no
-                    // branch — so without this it keeps the backend
-                    // default (the directory's name) forever.
-                    await applyTypedWorkspaceName(wsId, workspaceName);
-                    return wsId;
-                  },
-                );
-              }}
-              onOpenExisting={handleOpenExisting}
-              isOpenMode={branchMode === "open_existing"}
+        {/* The workspace's identity: project and base branch, then its
+            name and branch. Always local: threads that run on another
+            device start from the new-thread composer's device picker. A
+            non-git folder has no branch, so those rows say so instead. */}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-x-6 gap-y-1.5 rounded-b-xl border-t border-line bg-background px-3.5 pt-3 pb-3.5">
+          <div className="flex min-h-8.5 min-w-0 items-center gap-2.5">
+            <span className={FIELD_LABEL_CLASS}>Project</span>
+            <ProjectPicker
+              value={projectDir || null}
+              onChange={(path) => setProjectDir(path)}
             />
+          </div>
+
+          <div className="flex min-h-8.5 min-w-0 items-center gap-2.5">
+            <span className={FIELD_LABEL_CLASS}>From</span>
+            {isGitRepo === false ? (
+              <span
+                className="inline-flex min-w-0 items-center gap-1.5 text-label text-muted-foreground"
+                title="This folder isn't a git repository, so no branch or worktree is created. The agent works in the folder directly."
+              >
+                <FolderOpen className="size-3.5 shrink-0" />
+                <span className="truncate">Not a git repo · runs in the folder</span>
+              </span>
+            ) : (
+              <BranchPicker
+                baseBranch={openExistingBranch || baseBranch}
+                branches={detailedBranches}
+                worktrees={worktrees}
+                branchWorkspaceMap={branchWorkspaceMap}
+                prBranches={prBranches}
+                currentBranch={currentBranch}
+                defaultBranchName={detectedDefaultBranch}
+                loading={branchesLoading}
+                syncing={branchesSyncing}
+                onSelectBase={(branch) => {
+                  userPickedBaseRef.current = true;
+                  setBaseBranch(branch);
+                  setBranchMode("create_new");
+                  setOpenExistingBranch(null);
+                }}
+                onOpenWorkspace={(wsId) => {
+                  closeDialog();
+                  activateWorkspaceInteraction(wsId).catch((err) => {
+                    toast.error(`Couldn't open workspace: ${errorText(err)}`);
+                  });
+                }}
+                onImportWorktree={(path, branch) => {
+                  void runCreate(closeDialog, branch, snapshotDraft(), () =>
+                    importWorktreeWorkspace(path, branch, "single"),
+                  );
+                }}
+                onCreateOnCurrent={() => {
+                  void runCreate(
+                    closeDialog,
+                    workspaceName || currentBranch || basename(projectDir),
+                    snapshotDraft(),
+                    async () => {
+                      const wsId = await createWorkspace(projectDir);
+                      // Same contract as the main create paths: honour a
+                      // typed name before the workspace becomes visible.
+                      // Nothing else ever names this one — it cuts no
+                      // branch — so without this it keeps the backend
+                      // default (the directory's name) forever.
+                      await applyTypedWorkspaceName(wsId, workspaceName);
+                      return wsId;
+                    },
+                  );
+                }}
+                onOpenExisting={handleOpenExisting}
+                isOpenMode={branchMode === "open_existing"}
+              />
+            )}
+          </div>
+
+          <div className="col-span-full flex min-h-8.5 items-center gap-2.5">
+            <label htmlFor={nameFieldId} className={FIELD_LABEL_CLASS}>Name</label>
+            <Input
+              id={nameFieldId}
+              value={workspaceName}
+              onChange={(e) => setWorkspaceName(e.target.value)}
+              placeholder="Workspace name (optional)"
+              className="min-w-0 flex-1"
+            />
+          </div>
+
+          {isGitRepo === false ? null : (
+            <div className="col-span-full flex min-h-8.5 items-start gap-2.5">
+              <label htmlFor={branchFieldId} className={cn(FIELD_LABEL_CLASS, "pt-2")}>Branch</label>
+              {branchMode === "create_new" ? (
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <Input
+                    id={branchFieldId}
+                    value={branchName}
+                    onChange={(e) => { setBranchName(e.target.value); setBranchAutoFilled(false); }}
+                    placeholder="branch name"
+                    title={branchName || undefined}
+                    aria-invalid={branchError ? true : undefined}
+                    aria-describedby={branchError ? "new-workspace-branch-error" : undefined}
+                    className="font-mono text-label"
+                  />
+                  {branchError && (
+                    <p id="new-workspace-branch-error" className="text-caption text-bad">
+                      {branchError}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <span
+                  id={branchFieldId}
+                  className="flex h-8 min-w-0 items-center truncate font-mono text-label text-muted-foreground"
+                  title={openExistingBranch ?? undefined}
+                >
+                  on {openExistingBranch}
+                </span>
+              )}
+            </div>
           )}
-
-          <span className="ml-auto flex shrink-0 items-center gap-1 text-caption text-muted-foreground select-none">
-            <Kbd>Ctrl+Enter</Kbd>{" "}
-            to create
-          </span>
         </div>
-
       </DialogContent>
     </Dialog>
   );

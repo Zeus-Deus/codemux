@@ -354,18 +354,14 @@ describe("ProjectOnboarding — failures", () => {
 });
 
 describe("ProjectOnboarding — stepper", () => {
-  it("advances the progress bar and moves focus into the setup step", async () => {
+  it("advances the step count and moves focus into the setup step", async () => {
     renderOnboarding();
     await flushMountEffects();
 
-    const activeSegments = () =>
-      screen
-        .getAllByTestId("onboarding-step-segment")
-        .filter((el) => el.dataset.active !== undefined).length;
-    expect(activeSegments()).toBe(1);
+    expect(screen.getByTestId("onboarding-step")).toHaveTextContent("Step 1 of 2");
 
     await goToSetupStep();
-    expect(activeSegments()).toBe(2);
+    expect(screen.getByTestId("onboarding-step")).toHaveTextContent("Step 2 of 2");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 150));
     });

@@ -158,15 +158,15 @@ export function LaunchModelPicker({
       data-checked={isSelected ? "true" : undefined}
       onSelect={onPick}
       className={cn(
-        "gap-2 text-label",
-        isSelected && "bg-accent/70 data-[selected=true]:bg-accent/70",
+        "gap-2",
+        isSelected && "bg-sel",
       )}
     >
       <SuppressAutoCheck />
       <span
         className={cn(
           "flex-1 truncate",
-          isSelected ? "font-medium text-foreground" : "text-foreground",
+          isSelected ? "font-semibold text-foreground" : "text-foreground",
         )}
       >
         {label}
@@ -194,8 +194,8 @@ export function LaunchModelPicker({
           setOpen(false);
         }}
         className={cn(
-          "gap-2 text-label",
-          isSelected && "bg-accent/70 data-[selected=true]:bg-accent/70",
+          "gap-2",
+          isSelected && "bg-sel",
         )}
       >
         <SuppressAutoCheck />
@@ -203,7 +203,7 @@ export function LaunchModelPicker({
           <span
             className={cn(
               "truncate",
-              isSelected ? "font-medium text-foreground" : "text-foreground",
+              isSelected ? "font-semibold text-foreground" : "text-foreground",
             )}
           >
             {model.label}
@@ -220,7 +220,7 @@ export function LaunchModelPicker({
           <button
             type="button"
             aria-label={isFav ? "Unfavorite model" : "Favorite model"}
-            className="flex size-5 shrink-0 items-center justify-center rounded-sm transition-colors duration-150 hover:bg-surface-2"
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm transition-colors duration-100 hover:bg-sel"
             onClick={(e) => {
               e.stopPropagation();
               if (providerKind) toggleFavorite(providerKind, model.id);
@@ -232,7 +232,7 @@ export function LaunchModelPicker({
               className={cn(
                 "size-3.5",
                 isFav
-                  ? "fill-current text-status-working"
+                  ? "fill-current text-foreground"
                   : "text-subtle-foreground",
               )}
             />
@@ -253,12 +253,12 @@ export function LaunchModelPicker({
           type="button"
           aria-label="Select model"
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2.5 py-1 text-label text-muted-foreground transition-colors duration-150 hover:bg-surface-3 hover:text-foreground",
+"inline-flex h-6.5 items-center gap-1.5 rounded-sm px-1.75 text-label text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
             triggerClassName,
           )}
         >
           <span className="max-w-[150px] truncate">{selectedModelLabel}</span>
-          <ChevronDown className="size-3 opacity-40 ml-auto" />
+          <ChevronDown className="ml-auto size-3 text-subtle-foreground" />
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -301,19 +301,19 @@ export function LaunchModelPicker({
             <CommandSeparator />
 
             {loading && models.length === 0 ? (
-              <div className="px-3 py-6 text-center text-label text-muted-foreground">
+              <div className="px-3 py-6 text-center text-label text-subtle-foreground">
                 Loading models…
               </div>
             ) : null}
 
             {!loading && models.length === 0 ? (
-              <div className="px-3 py-6 text-center text-label text-muted-foreground">
+              <div className="px-3 py-6 text-center text-label text-subtle-foreground">
                 No models available
               </div>
             ) : null}
 
             {models.length > 0 && filtered.length === 0 ? (
-              <div className="px-3 py-6 text-center text-label text-muted-foreground">
+              <div className="px-3 py-6 text-center text-label text-subtle-foreground">
                 No models match &quot;{query}&quot;
               </div>
             ) : null}

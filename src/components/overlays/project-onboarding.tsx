@@ -25,20 +25,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  GitBranch,
-  ChevronRight,
-  ChevronLeft,
-  ChevronDown,
-  Check,
-  X,
-} from "lucide-react";
+import { ChevronDown, Check, X } from "lucide-react";
+import { Kbd } from "@/components/ui/kbd";
 import { basename } from "@/lib/path";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { BranchPicker } from "./branch-picker";
 import { useUIStore } from "@/stores/ui-store";
 import {
@@ -66,7 +55,6 @@ import { randomUUID } from "@/lib/uuid";
 import { autoNameWorkspace } from "@/lib/agent-chat/materialize";
 import { utilitySelectionFromStores } from "@/lib/utility-agent";
 import { toast, errorMessage } from "@/lib/toast";
-import { Eyebrow } from "@/components/ui/eyebrow";
 import { PresetIcon } from "@/components/icons/preset-icon";
 
 type Step = "workspace" | "setup";
@@ -78,6 +66,12 @@ interface Props {
   onComplete: () => void;
   onCancel: () => void;
 }
+
+/** A field's visible label. */
+const FIELD_LABEL_CLASS = "text-label font-normal text-muted-foreground";
+/** A quiet inline text action. */
+const TEXT_LINK_CLASS =
+  "h-6 font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-colors duration-100 hover:decoration-foreground";
 
 export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onCancel }: Props) {
   // ── Step state ──
@@ -492,14 +486,14 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
   const errorAlert = error && (
     <div
       role="alert"
-      className="flex items-start gap-2 rounded-md border border-destructive/20 bg-destructive/10 px-4 py-3"
+      className="flex items-start gap-2 rounded-md bg-bad-soft py-2 pr-2 pl-3"
     >
-      <span className="flex-1 text-body text-destructive break-words">{error}</span>
+      <span className="flex-1 break-words text-body-sm text-bad">{error}</span>
       <button
         type="button"
         onClick={() => setError(null)}
         aria-label="Dismiss error"
-        className="shrink-0 rounded-sm p-0.5 text-destructive hover:bg-destructive/10 transition-colors duration-100"
+        className="shrink-0 rounded-sm p-0.5 text-bad transition-colors duration-100 hover:bg-bad-soft"
       >
         <X className="size-3.5" />
       </button>
@@ -507,94 +501,34 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
   );
 
   return (
-    <div className="relative flex-1 h-full flex flex-col overflow-hidden bg-background">
-      {/* ── Skip affordance — top-right, always visible ── */}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleSkip}
-            aria-label="Skip onboarding"
-            className="absolute top-4 right-4 z-10 text-muted-foreground hover:text-foreground"
-          >
-            <X className="size-4" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">Skip (Esc)</TooltipContent>
-      </Tooltip>
+    <div className="relative flex h-full flex-1 flex-col overflow-hidden bg-background">
+      <header className="flex h-12 shrink-0 items-center gap-2.5 pr-2.5 pl-6">
+        <span className="min-w-0 truncate text-body-sm text-subtle-foreground">{projectName}</span>
+        <span className="flex-1" />
+        <Button
+          variant="secondary"
+          onClick={handleSkip}
+          aria-label="Skip onboarding"
+        >
+          Skip
+          <Kbd>Esc</Kbd>
+        </Button>
+      </header>
 
-      {/* ── External worktrees banner — outside scroll container ── */}
-      {externalWorktrees.length > 0 && (
-        <div className="mx-6 mt-6 rounded-lg border border-border/60 bg-card/50 p-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="space-y-2 min-w-0">
-              <p className="text-body font-medium text-foreground">
-                {externalWorktrees.length} existing worktree
-                {externalWorktrees.length !== 1 ? "s" : ""} found
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {externalWorktrees.slice(0, 5).map((wt) => {
-                  const branch = wt.branch?.replace(/^refs\/heads\//, "") ?? "";
-                  return (
-                    <span
-                      key={wt.path}
-                      className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-label font-mono text-muted-foreground max-w-[180px]"
-                    >
-                      <GitBranch className="size-3 shrink-0" />
-                      <span className="truncate">{branch}</span>
-                    </span>
-                  );
-                })}
-                {externalWorktrees.length > 5 && (
-                  <span className="inline-flex items-center rounded-md bg-muted px-2 py-0.5 text-label text-muted-foreground">
-                    +{externalWorktrees.length - 5} more
-                  </span>
-                )}
+      <div className="flex flex-1 overflow-y-auto">
+        <div className="flex flex-1 flex-col justify-center px-6 pt-2 pb-12">
+          <div className="mx-auto flex w-full max-w-[600px] flex-col gap-7">
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-caption text-subtle-foreground" data-testid="onboarding-step">
+                  Step {stepIndex + 1} of 2
+                </span>
+                <h1 className="text-title font-semibold tracking-tight text-foreground">
+                  {step === "workspace" && "Create your first workspace"}
+                  {step === "setup" && "Setup script"}
+                </h1>
               </div>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="shrink-0 tabular-nums"
-              onClick={() => setShowImportConfirm(true)}
-              disabled={busy}
-            >
-              {importProgress
-                ? `Importing ${importProgress.current} / ${importProgress.total}…`
-                : "Import all"}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* ── Scrollable content area ── */}
-      <div className="flex-1 flex overflow-y-auto">
-        <div className="flex-1 flex items-center justify-center px-6 py-8">
-          <div className="w-full max-w-3xl space-y-6">
-            {/* ── Header ── */}
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-3">
-                <div className="flex gap-1" aria-hidden="true">
-                  {(["workspace", "setup"] as const).map((segment, index) => (
-                    <span
-                      key={segment}
-                      data-testid="onboarding-step-segment"
-                      data-active={index <= stepIndex || undefined}
-                      className={cn(
-                        "h-0.5 w-8 rounded-sm transition-colors duration-150",
-                        index <= stepIndex ? "bg-foreground" : "bg-surface-3",
-                      )}
-                    />
-                  ))}
-                </div>
-                <Eyebrow>Step {stepIndex + 1} of 2</Eyebrow>
-              </div>
-              <h1 className="text-2xl font-medium tracking-tight text-foreground">
-                {step === "workspace" && "Create your first workspace"}
-                {step === "setup" && "Setup script"}
-              </h1>
-              <p className="text-body text-muted-foreground">
+              <p className="text-body text-pretty text-muted-foreground">
                 {step === "workspace" &&
                   "Workspaces are isolated task environments backed by git worktrees."}
                 {step === "setup" &&
@@ -602,66 +536,99 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
               </p>
             </div>
 
+            {/* Worktrees already on disk can come in as workspaces. */}
+            {externalWorktrees.length > 0 && (
+              <div className="flex items-center gap-3.5">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-body-sm font-semibold text-foreground">
+                    {externalWorktrees.length} existing worktree
+                    {externalWorktrees.length !== 1 ? "s" : ""} found
+                  </span>
+                  <span className="flex flex-wrap gap-x-3.5 gap-y-0.5 font-mono text-caption text-subtle-foreground">
+                    {externalWorktrees.slice(0, 5).map((wt) => (
+                      <span key={wt.path} className="max-w-[180px] truncate">
+                        {wt.branch?.replace(/^refs\/heads\//, "") ?? ""}
+                      </span>
+                    ))}
+                    {externalWorktrees.length > 5 && (
+                      <span className="font-sans">+{externalWorktrees.length - 5} more</span>
+                    )}
+                  </span>
+                </div>
+                <Button
+                  variant="outline"
+                  className="shrink-0 tabular-nums"
+                  onClick={() => setShowImportConfirm(true)}
+                  disabled={busy}
+                >
+                  {importProgress
+                    ? `Importing ${importProgress.current} / ${importProgress.total}…`
+                    : "Import all"}
+                </Button>
+              </div>
+            )}
+
             {/* ── Step 1: Workspace ── */}
             {step === "workspace" && (
               <div
                 key="workspace"
-                className={cn("space-y-4", stepEnterClass)}
+                className={cn("flex flex-col gap-7", stepEnterClass)}
               >
-                <div className="space-y-2">
-                  <Label htmlFor="onboarding-task">Task</Label>
-                  <Input
-                    ref={taskInputRef}
-                    id="onboarding-task"
-                    className="h-11"
-                    value={task}
-                    onChange={(e) => handleTaskChange(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    placeholder="e.g. Add dark mode, Fix checkout bug"
-                  />
-                </div>
-
-                {/* Branch name — editable, with inline base branch picker */}
-                <div className="rounded-md border border-border/60 bg-card/40 px-3 py-1.5 text-body">
-                  <div className="flex items-center gap-2 text-muted-foreground">
-                    <GitBranch className="size-3.5 shrink-0" />
-                    <input
-                      type="text"
-                      value={generatedBranch}
-                      onChange={(e) => handleBranchChange(e.target.value)}
+                <div className="flex flex-col gap-3.5">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="onboarding-task" className={FIELD_LABEL_CLASS}>Task</Label>
+                    <Input
+                      ref={taskInputRef}
+                      id="onboarding-task"
+                      value={task}
+                      onChange={(e) => handleTaskChange(e.target.value)}
                       onKeyDown={handleKeyDown}
-                      placeholder="branch-name"
-                      className="flex-1 min-w-0 bg-transparent font-mono text-body text-muted-foreground placeholder:text-subtle-foreground outline-none"
+                      placeholder="e.g. Add dark mode, Fix checkout bug"
                     />
-                    <span className="text-subtle-foreground shrink-0">from</span>
-                    <BranchPicker
-                      baseBranch={baseBranch}
-                      branches={detailedBranches}
-                      loading={branchesLoading}
-                      onSelectBase={setBaseBranch}
-                    />
+                  </div>
+
+                  {/* Branch name — editable, with the base branch picker */}
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="onboarding-branch" className={FIELD_LABEL_CLASS}>Branch</Label>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                      <Input
+                        id="onboarding-branch"
+                        value={generatedBranch}
+                        onChange={(e) => handleBranchChange(e.target.value)}
+                        onKeyDown={handleKeyDown}
+                        placeholder="branch-name"
+                        className="min-w-0 flex-[1_1_240px] font-mono text-label"
+                      />
+                      <span className="text-label text-subtle-foreground">from</span>
+                      <BranchPicker
+                        baseBranch={baseBranch}
+                        branches={detailedBranches}
+                        loading={branchesLoading}
+                        onSelectBase={setBaseBranch}
+                      />
+                    </div>
                   </div>
                 </div>
 
                 {errorAlert}
 
                 {/* Agent that starts on the task, then Continue */}
-                <div className="flex items-center justify-between gap-3">
-                  {agents.length > 0 ? (
-                    <div className="flex items-center gap-2 text-label text-muted-foreground">
-                      <span>Agent</span>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                  {agents.length > 0 && (
+                    <>
+                      <span className={FIELD_LABEL_CLASS}>Agent</span>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <button
                             type="button"
                             aria-label={`Agent: ${selectedAgent?.name ?? "none"}`}
-                            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface-1 px-2.5 py-1 text-label text-foreground transition-colors duration-100 hover:bg-surface-2"
+                            className="inline-flex h-6.5 items-center gap-1.5 rounded-sm bg-popover px-1.75 text-label text-foreground transition-colors duration-100 hover:bg-sel"
                           >
                             {selectedAgent && (
                               <PresetIcon icon={selectedAgent.icon} className="size-3.5" />
                             )}
                             {selectedAgent?.name ?? "Choose agent"}
-                            <ChevronDown className="size-3 opacity-40" />
+                            <ChevronDown className="size-3 text-subtle-foreground" />
                           </button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="start" className="w-[200px]">
@@ -672,28 +639,22 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                                 setSelectedAgentId(p.id);
                                 setLastSelectedAgentId(p.id);
                               }}
-                              className="text-label gap-2"
                             >
                               <PresetIcon icon={p.icon} className="size-3.5" />
                               <span className="flex-1">{p.name}</span>
                               {selectedAgentId === p.id && (
-                                <Check className="size-3.5 text-primary" />
+                                <Check className="size-3.5 text-foreground" />
                               )}
                             </DropdownMenuItem>
                           ))}
                         </DropdownMenuContent>
                       </DropdownMenu>
-                    </div>
-                  ) : (
-                    <span />
+                    </>
                   )}
-                  <Button
-                    onClick={handleContinue}
-                    disabled={!task.trim()}
-                    variant="inverse"
-                  >
+                  <span className="flex-1" />
+                  <Kbd>Enter</Kbd>
+                  <Button onClick={handleContinue} disabled={!task.trim()}>
                     Continue
-                    <ChevronRight className="size-4" />
                   </Button>
                 </div>
               </div>
@@ -704,111 +665,87 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
               <div
                 key="setup"
                 ref={setupStepRef}
-                className={cn("space-y-4", stepEnterClass)}
+                className={cn("flex flex-col gap-7", stepEnterClass)}
               >
+                <div className="flex flex-col gap-2">
                 {/* Mode A: Checklist */}
                 {setupMode === "checklist" && actions.length > 0 && (
-                  <div className="space-y-3">
-                    {/* Rows use an inset ring: this list's overflow-hidden
-                        clips the global focus outline, and the first row
-                        takes focus when the step opens. */}
-                    <div className="overflow-hidden rounded-lg border bg-card/40 divide-y divide-border/60">
-                      {actions.map((action) => (
-                        <button
-                          key={action.id}
-                          type="button"
-                          onClick={() => toggleAction(action.id)}
-                          className="flex items-center gap-3 w-full px-3 py-2.5 text-left hover:bg-muted/40 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
+                  <div
+                    role="group"
+                    aria-label="Detected setup commands"
+                    className="-mx-2 flex flex-col gap-0.5"
+                  >
+                    {actions.map((action) => (
+                      <button
+                        key={action.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={action.checked}
+                        onClick={() => toggleAction(action.id)}
+                        className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-control px-2 text-left transition-colors duration-100 hover:bg-sel"
+                      >
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "flex size-4 shrink-0 items-center justify-center rounded-[calc(var(--radius-sm)-2px)] border transition-colors duration-100",
+                            action.checked
+                              ? "border-foreground bg-foreground text-background"
+                              : "border-line-strong",
+                          )}
                         >
-                          <div
-                            className={cn(
-                              "size-4 rounded-sm border shrink-0 flex items-center justify-center transition-colors duration-150",
-                              action.checked
-                                ? "bg-primary border-primary"
-                                : "border-border",
-                            )}
-                          >
-                            {action.checked && (
-                              <Check className="size-3 text-primary-foreground" />
-                            )}
-                          </div>
-                          <div className="flex flex-col min-w-0">
-                            <span className="text-body text-foreground">
-                              {action.label}
-                            </span>
-                            <span className="text-label text-muted-foreground font-mono truncate">
-                              {action.command}
-                            </span>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={switchToCustom}
-                      className="text-label text-muted-foreground hover:text-foreground underline underline-offset-2"
-                    >
-                      Customize commands
-                    </button>
+                          {action.checked && <Check className="size-3" />}
+                        </span>
+                        <span className="flex min-w-0 flex-col">
+                          <span className="text-body-sm text-foreground">
+                            {action.label}
+                          </span>
+                          <span className="truncate font-mono text-caption text-subtle-foreground">
+                            {action.command}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 )}
 
                 {/* Mode B: No detection */}
                 {setupMode === "checklist" && actions.length === 0 && (
-                  <div className="overflow-hidden rounded-lg border bg-card/40 p-6 text-center space-y-3">
-                    <p className="text-body text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <p className="min-w-0 flex-1 text-body-sm text-muted-foreground">
                       We couldn't detect a package manager or environment config.
                     </p>
-                    <div className="flex items-center justify-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setSetupMode("custom")}
-                      >
-                        Add commands
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleCreateWorkspace(false)}
-                        disabled={busy}
-                      >
-                        Skip
-                      </Button>
-                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSetupMode("custom")}
+                    >
+                      Add commands
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleCreateWorkspace(false)}
+                      disabled={busy}
+                    >
+                      Skip
+                    </Button>
                   </div>
                 )}
 
                 {/* Mode C: Custom commands */}
                 {setupMode === "custom" && (
-                  <div className="space-y-3">
-                    {actions.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSetupMode("checklist")}
-                        className="text-label text-muted-foreground hover:text-foreground underline underline-offset-2"
-                      >
-                        Back to checklist
-                      </button>
-                    )}
-                    <div className="overflow-hidden rounded-lg border bg-card/40">
-                      <div className="p-3 space-y-3">
-                        <Textarea
-                          value={setupContent}
-                          onChange={(e) => setSetupContent(e.target.value)}
-                          placeholder="Add setup commands, one per line..."
-                          className="h-full min-h-[220px] resize-none overflow-x-auto whitespace-pre font-mono text-label"
-                        />
-                        <div className="flex flex-wrap items-center gap-1.5 border-t px-1 pt-2 text-label text-muted-foreground">
-                          <span className="mr-1">Variables</span>
-                          <span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono">
-                            $CODEMUX_ROOT_PATH
-                          </span>
-                          <span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono">
-                            $CODEMUX_WORKSPACE_PATH
-                          </span>
-                        </div>
-                      </div>
+                  <div className="flex flex-col gap-2">
+                    <Textarea
+                      value={setupContent}
+                      onChange={(e) => setSetupContent(e.target.value)}
+                      placeholder="Add setup commands, one per line..."
+                      aria-label="Setup commands"
+                      className="h-full min-h-[220px] resize-none overflow-x-auto whitespace-pre font-mono text-label"
+                    />
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-label text-subtle-foreground">
+                      <span>Variables</span>
+                      <span className="font-mono text-caption text-muted-foreground">$CODEMUX_ROOT_PATH</span>
+                      <span className="font-mono text-caption text-muted-foreground">$CODEMUX_WORKSPACE_PATH</span>
                     </div>
                   </div>
                 )}
@@ -818,54 +755,73 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                   open={teardownOpen}
                   onOpenChange={setTeardownOpen}
                 >
-                  <CollapsibleTrigger className="flex items-center gap-1.5 text-label text-subtle-foreground hover:text-muted-foreground transition-colors duration-150 py-1">
-                    <ChevronDown
-                      className={cn(
-                        "size-3 transition-transform duration-150",
-                        !teardownOpen && "-rotate-90",
-                      )}
-                    />
-                    Teardown commands (optional)
-                  </CollapsibleTrigger>
+                  <div className={cn("flex flex-wrap items-center gap-x-5 gap-y-0.5 text-label", setupMode === "checklist" && actions.length > 0 && "pl-7")}>
+                    {setupMode === "checklist" && actions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={switchToCustom}
+                        className={TEXT_LINK_CLASS}
+                      >
+                        Customize commands
+                      </button>
+                    )}
+                    {setupMode === "custom" && actions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSetupMode("checklist")}
+                        className={TEXT_LINK_CLASS}
+                      >
+                        Back to checklist
+                      </button>
+                    )}
+                    <CollapsibleTrigger className="flex h-6 items-center gap-1.5 text-muted-foreground transition-colors duration-100 hover:text-foreground">
+                      <ChevronDown
+                        className={cn(
+                          "size-3 transition-transform duration-150",
+                          !teardownOpen && "-rotate-90",
+                        )}
+                      />
+                      Teardown commands (optional)
+                    </CollapsibleTrigger>
+                  </div>
                   <CollapsibleContent className="pt-2">
                     <Textarea
                       value={teardownContent}
                       onChange={(e) => setTeardownContent(e.target.value)}
                       placeholder="docker compose down"
+                      aria-label="Teardown commands"
                       className="min-h-20 font-mono text-label"
                     />
                   </CollapsibleContent>
                 </Collapsible>
+                </div>
 
                 {errorAlert}
 
                 {/* Buttons */}
-                <div className="flex justify-between">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
-                    variant="outline"
+                    variant="secondary"
                     onClick={handleBack}
                     disabled={busy}
+                    className="-ml-2"
                   >
-                    <ChevronLeft className="size-4" />
                     Back
                   </Button>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      onClick={() => handleCreateWorkspace(false)}
-                      disabled={busy}
-                    >
-                      Skip for now
-                    </Button>
-                    <Button
-                      onClick={() => handleCreateWorkspace(true)}
-                      disabled={busy}
-                      variant="inverse"
-                    >
-                      {isCreating ? "Creating…" : createLabel}
-                      <ChevronRight className="size-4" />
-                    </Button>
-                  </div>
+                  <span className="flex-1" />
+                  <Button
+                    variant="outline"
+                    onClick={() => handleCreateWorkspace(false)}
+                    disabled={busy}
+                  >
+                    Skip for now
+                  </Button>
+                  <Button
+                    onClick={() => handleCreateWorkspace(true)}
+                    disabled={busy}
+                  >
+                    {isCreating ? "Creating…" : createLabel}
+                  </Button>
                 </div>
               </div>
             )}
@@ -887,7 +843,7 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleImportAll} variant="inverse">
+            <AlertDialogAction onClick={handleImportAll}>
               Import all
             </AlertDialogAction>
           </AlertDialogFooter>
