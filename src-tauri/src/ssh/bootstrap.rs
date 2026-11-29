@@ -21,6 +21,8 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use super::exec::verified_ssh_command;
+
 /// Minimum size (in bytes) a candidate `codemux-remote` binary must be
 /// before we'll treat it as a real, uploadable binary. The production
 /// binary is ~16 MB; the dev-build placeholder sidecars checked into
@@ -284,10 +286,7 @@ pub async fn bootstrap_remote<R: tauri::Runtime>(opts: BootstrapOptions<'_, R>) 
 
     // Step 4: verify by re-probing the version subcommand.
     let verify = run_capture_with_timeout(
-        Command::new("ssh")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg(opts.ssh_target)
+        verified_ssh_command(opts.ssh_target, 10)
             .arg(format!("{} version", opts.remote_install_path)),
         opts.timeout,
     )
@@ -409,12 +408,7 @@ pub async fn provision_scheduler(
     // Enable lingering (so the service runs without an active login)
     // and start the unit.
     run_with_timeout(
-        Command::new("ssh")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
-            .arg("ConnectTimeout=10")
-            .arg(ssh_target)
+        verified_ssh_command(ssh_target, 10)
             .arg(format!(
                 "loginctl enable-linger \"$USER\" >/dev/null 2>&1; \
                  systemctl --user daemon-reload && \
@@ -427,7 +421,9 @@ pub async fn provision_scheduler(
     .map_err(|e| format!("enabling the scheduler service: {e}"))
 }
 
-/// Provision the headless `codemux-remote serve` daemon on a host.
+/// Provision the headless `codemux-remote serve` daemon on a host and restart
+/// it onto the newly installed binary. Call only when the caller can safely
+/// restart an existing service.
 ///
 /// Installs a systemd **user** unit that runs `codemux-remote serve`,
 /// enables lingering so it survives logout and reboot, and starts it.
@@ -444,6 +440,57 @@ pub async fn provision_serve(
     ssh_target: &str,
     remote_install_path: &str,
     deadline: Duration,
+) -> Result<(), String> {
+    provision_serve_with_activation(
+        ssh_target,
+        remote_install_path,
+        deadline,
+        ServeActivation::Restart,
+    )
+    .await
+}
+
+/// Install the unit and start it if stopped, without interrupting a running
+/// service or its terminals. Used by repair and manual reinstall paths where
+/// a status probe cannot safely authorize a later restart.
+pub async fn ensure_serve_running(
+    ssh_target: &str,
+    remote_install_path: &str,
+    deadline: Duration,
+) -> Result<(), String> {
+    provision_serve_with_activation(
+        ssh_target,
+        remote_install_path,
+        deadline,
+        ServeActivation::StartIfStopped,
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum ServeActivation {
+    StartIfStopped,
+    Restart,
+}
+
+fn serve_activation_script(unit: &str, activation: ServeActivation) -> String {
+    let start = match activation {
+        ServeActivation::StartIfStopped => format!("systemctl --user enable --now {unit}"),
+        ServeActivation::Restart => format!(
+            "systemctl --user enable {unit} && systemctl --user restart {unit}"
+        ),
+    };
+    format!(
+        "loginctl enable-linger \"$USER\" >/dev/null 2>&1; \
+         systemctl --user daemon-reload && {start}"
+    )
+}
+
+async fn provision_serve_with_activation(
+    ssh_target: &str,
+    remote_install_path: &str,
+    deadline: Duration,
+    activation: ServeActivation,
 ) -> Result<(), String> {
     use crate::automations::service;
 
@@ -463,27 +510,9 @@ pub async fn provision_serve(
     .await
     .map_err(|e| format!("writing serve systemd unit: {e}"))?;
 
-    // `enable + restart` (not `enable --now`) is intentional: it makes
-    // this function correct for both first install AND upgrade. On
-    // first install, restart of an inactive unit is identical to
-    // start. On upgrade, the running daemon is killed and respawned
-    // from the new binary on disk — without this, an upgraded binary
-    // wouldn't take effect until the next host reboot or manual
-    // `systemctl --user restart`.
     run_with_timeout(
-        Command::new("ssh")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
-            .arg("ConnectTimeout=10")
-            .arg(ssh_target)
-            .arg(format!(
-                "loginctl enable-linger \"$USER\" >/dev/null 2>&1; \
-                 systemctl --user daemon-reload && \
-                 systemctl --user enable {unit} && \
-                 systemctl --user restart {unit}",
-                unit = service::SERVE_SYSTEMD_UNIT_NAME
-            )),
+        verified_ssh_command(ssh_target, 10)
+            .arg(serve_activation_script(service::SERVE_SYSTEMD_UNIT_NAME, activation)),
         deadline,
     )
     .await
@@ -528,12 +557,7 @@ pub async fn register_workspace_on_remote(
     }
 
     let out = run_capture_with_timeout(
-        Command::new("ssh")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
-            .arg("ConnectTimeout=10")
-            .arg(ssh_target)
+        verified_ssh_command(ssh_target, 10)
             .arg(&script),
         deadline,
     )
@@ -657,13 +681,7 @@ pub(crate) async fn ssh_upload_executable(
 
     let script = upload_script(remote_path, len);
 
-    let mut child = Command::new("ssh")
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg("--")
-        .arg(ssh_target)
+    let mut child = verified_ssh_command(ssh_target, 10)
         .arg(&script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -717,12 +735,7 @@ async fn ssh_write_file(
 ) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
 
-    let mut child = Command::new("ssh")
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg(ssh_target)
+    let mut child = verified_ssh_command(ssh_target, 10)
         .arg({
             // Tilde-aware shell quoting (see ssh_upload_executable):
             // keeps `~/` expandable, quotes the body, neutralizes any
@@ -762,6 +775,17 @@ async fn ssh_write_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_activation_starts_stopped_service_without_restarting_running_service() {
+        let script = serve_activation_script(
+            "codemux-remote.service",
+            ServeActivation::StartIfStopped,
+        );
+        assert!(script.contains("systemctl --user daemon-reload"));
+        assert!(script.contains("systemctl --user enable --now codemux-remote.service"));
+        assert!(!script.contains("systemctl --user restart"));
+    }
 
     #[test]
     fn target_for_uname_covers_all_four_release_targets() {
@@ -834,15 +858,7 @@ mod tests {
     /// The new code path goes through the remote shell and works.
     #[tokio::test]
     async fn ssh_upload_executable_works_against_localhost() {
-        // BatchMode test: are we allowed to ssh to ourselves without
-        // a password prompt? If not, skip.
-        let probe = std::process::Command::new("ssh")
-            .arg("-o").arg("BatchMode=yes")
-            .arg("-o").arg("ConnectTimeout=3")
-            .arg("-o").arg("StrictHostKeyChecking=accept-new")
-            .arg("localhost")
-            .arg("true")
-            .output();
+        let probe = verified_ssh_command("localhost", 3).arg("true").output().await;
         let probe_ok = matches!(probe, Ok(out) if out.status.success());
         if !probe_ok {
             eprintln!("[test] skipping: ssh BatchMode=yes localhost not reachable");
@@ -1005,6 +1021,36 @@ mod tests {
             script.contains("~/'.local/bin/codemux-remote'"),
             "must preserve tilde-aware escaping: {script}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upload_script_replaces_path_without_invalidating_open_binary() {
+        use std::io::{Read, Write};
+        use std::process::{Command, Stdio};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("codemux-remote");
+        std::fs::write(&path, b"old executable").unwrap();
+        let mut open_old_binary = std::fs::File::open(&path).unwrap();
+        let replacement = b"new executable";
+
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(upload_script(path.to_str().unwrap(), replacement.len() as u64))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(replacement).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(std::fs::read(&path).unwrap(), replacement);
+
+        let mut old_content = Vec::new();
+        open_old_binary.read_to_end(&mut old_content).unwrap();
+        assert_eq!(old_content, b"old executable");
     }
 
     #[test]
