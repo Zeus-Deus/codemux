@@ -632,6 +632,7 @@ mod tests {
     ) -> (bool, Option<ApprovalDecision>, String) {
         provider.send_turn(send(thread, "need-lasting-approval")).await.unwrap();
         let (mut flagged, mut recorded, mut reply) = (false, None, String::new());
+        let mut completed = false;
         let mut decision = Some(decision);
         tokio::time::timeout(Duration::from_secs(20), async {
             while let Some(event) = events.next().await {
@@ -641,9 +642,17 @@ mod tests {
                         let decision = decision.take().expect("one request");
                         provider.respond_to_request(thread.clone(), request_id, decision).await.unwrap();
                     }
-                    ProviderRuntimeEvent::RequestResolved { decision, .. } => recorded = Some(decision),
+                    ProviderRuntimeEvent::RequestResolved { decision, .. } => {
+                        recorded = Some(decision);
+                        if completed {
+                            return;
+                        }
+                    }
                     ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::AssistantText { text }, .. } => reply = text,
-                    ProviderRuntimeEvent::TurnCompleted { .. } => return,
+                    // The answer is recorded after it is written to the agent,
+                    // so the turn it releases can complete first.
+                    ProviderRuntimeEvent::TurnCompleted { .. } if recorded.is_some() => return,
+                    ProviderRuntimeEvent::TurnCompleted { .. } => completed = true,
                     _ => {}
                 }
             }
