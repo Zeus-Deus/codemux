@@ -95,7 +95,8 @@ describe("SidebarDraftBlock", () => {
     });
     const row = screen.getByTestId("sidebar-draft-row");
     expectCountMatchesRows();
-    expect(row).toHaveTextContent("codemux");
+    expect(within(row).getByRole("img", { name: "codemux" })).toBeInTheDocument();
+    expect(row).toHaveTextContent("Draft");
     expect(row).toHaveTextContent("Investigate the flaky build");
 
     await userEvent.click(row);

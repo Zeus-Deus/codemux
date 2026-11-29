@@ -7,32 +7,24 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
 import { MenuKeycap } from "@/components/ui/menu-chrome";
 import type { ProjectGroup } from "@/stores/app-store";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useProjectAppearance } from "./use-project-appearance";
 
-/** A project's mini square avatar, resolving its customised appearance. Kept
- *  as a per-item component so the appearance hook always runs unconditionally
- *  (each avatar owns its own hook rather than looping hooks in the parent). */
+/** A project's tag, resolving its customised colour. Kept as a per-item
+ *  component so the appearance hook always runs unconditionally (each tag
+ *  owns its own hook rather than looping hooks in the parent). */
 export function ProjectMiniAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return (
-    <ProjectAvatar
-      name={name}
-      color={appearance.customColor}
-      imageUrl={appearance.imageUrl}
-      cacheBust={appearance.imageVersion}
-      size="sm"
-      shape="square"
-    />
-  );
+  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
 }
 
 /** One row recipe for the whole menu: the pinned reset, the project list and
  *  the create actions share height, type size and icon column. */
-const FILTER_ROW = "h-8 gap-2 rounded-md px-2 text-body";
+const FILTER_ROW = "h-7.5 gap-2.5 rounded-sm px-2 text-body-sm";
 const FILTER_ICON = "size-3.5 shrink-0 text-muted-foreground";
 
 /** A row's workspace count. Zero says nothing a missing number doesn't, so
@@ -40,7 +32,7 @@ const FILTER_ICON = "size-3.5 shrink-0 text-muted-foreground";
 function FilterCount({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
-    <span className="shrink-0 text-label tabular-nums text-muted-foreground">
+    <span className="shrink-0 text-label tabular-nums text-subtle-foreground">
       {count}
     </span>
   );
@@ -78,7 +70,7 @@ function ProjectFilterItem({
       <span className="min-w-0 flex-1 truncate">{name}</span>
       <FilterCount count={count} />
       <span className="size-4 shrink-0" aria-hidden>
-        {active && <Check className="size-4" />}
+        {active && <Check className="size-3.5" />}
       </span>
     </DropdownMenuItem>
   );
@@ -140,22 +132,24 @@ export function SidebarProjectFilter({
           aria-label="Filter by project"
           data-project-filter
           className={cn(
-            "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 data-[state=open]:bg-surface-2",
-            "bg-transparent text-label font-semibold text-foreground/80",
-            "transition-colors duration-150 hover:bg-surface-2",
+            // Sized to its label, so the actions after it keep their place
+            // and the margin pushes them to the row's end.
+            // The negative margin keeps the label on the rows' text edge
+            // while the hover fill gets its own inner padding.
+            "mr-auto -ml-1.5 flex h-7 min-w-0 shrink items-center gap-1.5 rounded-sm px-1.5",
+            "bg-transparent text-body font-semibold text-foreground",
+            "transition-colors duration-150 hover:bg-sel data-[state=open]:bg-sel",
           )}
         >
-          {filter === null ? (
-            <Folder className="size-3.5 shrink-0 text-muted-foreground" />
-          ) : (
+          {filter !== null && (
             <ProjectMiniAvatar name={filterName ?? ""} path={filter} />
           )}
-          <span className="min-w-0 flex-1 truncate text-left">
+          <span className="min-w-0 truncate text-left">
             {filter === null ? "All projects" : filterName}
           </span>
           <ChevronDown
             className={cn(
-              "size-3 shrink-0 text-muted-foreground transition-transform duration-150",
+              "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-150",
               filterMenuOpen && "rotate-180",
             )}
           />
@@ -175,7 +169,7 @@ export function SidebarProjectFilter({
         {/* "All projects" is the reset, so it stays pinned above the
             scroll area — scrolling to the top to clear a filter is the
             kind of small tax that makes a long list feel like work. */}
-        <div className="shrink-0 border-b border-border p-1">
+        <div className="shrink-0 px-1.5 pt-1.5">
           <DropdownMenuItem
             onClick={() => setFilter(null)}
             aria-label="All projects"
@@ -187,11 +181,11 @@ export function SidebarProjectFilter({
             <span className="min-w-0 flex-1 truncate">All projects</span>
             <FilterCount count={counts.total} />
             <span className="size-4 shrink-0" aria-hidden>
-              {filter === null && <Check className="size-4" />}
+              {filter === null && <Check className="size-3.5" />}
             </span>
           </DropdownMenuItem>
         </div>
-        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-1">
+        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
           {projectGroups.map((group) => (
             <ProjectFilterItem
               key={group.projectPath}
@@ -207,7 +201,7 @@ export function SidebarProjectFilter({
             pinned reset above it. Single-line rows sized like the
             project rows; the labels themselves carry the difference
             (adopt what's on disk vs start or clone a new repo). */}
-        <div className="shrink-0 border-t border-border p-1">
+        <div className="shrink-0 px-1.5 pt-1 pb-1.5">
           <DropdownMenuItem
             onClick={() => openProject()}
             className={FILTER_ROW}

@@ -22,7 +22,9 @@ describe("SidebarStickyHeader", () => {
     const scroller = container.querySelector<HTMLElement>('[data-sidebar="content"]')!;
     expect(scroller.style.getPropertyValue("--sidebar-sticky-h")).toBe("0px");
     expect(scroller.style.scrollPaddingTop).toBe("calc(var(--sidebar-sticky-h) + 8px)");
-    expect(scroller.style.scrollPaddingBottom).toBe("8px");
+    expect(scroller.style.scrollPaddingBottom).toBe(
+      "calc(var(--sidebar-sticky-foot-h, 0px) + 8px)",
+    );
 
     unmount();
     expect(scroller.style.getPropertyValue("--sidebar-sticky-h")).toBe("");

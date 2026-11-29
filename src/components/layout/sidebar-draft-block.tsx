@@ -11,6 +11,9 @@ import { Paperclip, SquarePen, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
 import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
+import { useProjectAppearance } from "./use-project-appearance";
 import {
   Tooltip,
   TooltipContent,
@@ -273,7 +276,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   );
 
   return (
-    <li className="list-none py-0.5">
+    <li className="list-none">
       <div
         role="button"
         tabIndex={0}
@@ -284,62 +287,62 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
         onClick={handleActivate}
         onKeyDown={handleKeyDown}
         className={cn(
-          "group/draft relative cursor-pointer overflow-hidden rounded-lg text-left",
-          "transition-[background-color,box-shadow] duration-150",
-          "focus-visible:ring-2 focus-visible:ring-focus-ring",
-          props.active
-            ? "bg-accent-ember/[0.09]"
-            : "bg-transparent hover:bg-accent-ember/[0.055]",
+          "group/draft relative flex cursor-pointer flex-col gap-0.75 rounded-control p-2 text-left",
+          "transition-colors duration-150",
+          props.active ? "bg-sel" : "hover:bg-sel",
         )}
       >
-        <div className="px-2 py-2">
-          <div className="flex h-4 min-w-0 items-center gap-1.5">
-            <SquarePen
-              aria-hidden="true"
-              className="size-3 shrink-0 text-accent-ember"
-            />
-            <ProjectAvatar
-              name={row.project.name}
-              size="sm"
-              shape="square"
-              className="size-3.5"
-            />
-            <span className="min-w-0 flex-1 truncate text-label font-semibold text-muted-foreground">
-              {row.project.name}
-            </span>
-            {row.attachmentCount > 0 && (
-              <span
-                aria-label={`${row.attachmentCount} attachment${row.attachmentCount === 1 ? "" : "s"}`}
-                className="flex shrink-0 items-center gap-0.5 text-caption tabular-nums text-subtle-foreground"
-              >
-                <Paperclip className="size-3" />
-                {row.attachmentCount}
-              </span>
-            )}
-            <button
-              type="button"
-              aria-label={`Discard draft: ${row.preview}`}
-              title="Discard draft"
-              onClick={handleDiscard}
-              className={cn(
-                "-mr-0.5 flex size-5 shrink-0 items-center justify-center rounded-md",
-                "text-muted-foreground opacity-0 transition-[opacity,color,background-color] duration-150",
-                "hover:bg-surface-2 hover:text-foreground",
-                "focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-                "group-hover/draft:opacity-100",
-              )}
-            >
-              <X className="size-3" />
-            </button>
-          </div>
-          <div className="mt-1 truncate text-body-sm font-medium leading-4 text-foreground/90">
+        <div className="flex h-5 min-w-0 items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
             {row.preview}
-          </div>
+          </span>
+          <button
+            type="button"
+            aria-label={`Discard draft: ${row.preview}`}
+            title="Discard draft"
+            onClick={handleDiscard}
+            className={cn(
+              "-my-1 flex size-5 shrink-0 items-center justify-center rounded-sm",
+              "text-subtle-foreground opacity-0 transition-[opacity,color] duration-150",
+              "hover:text-foreground focus-visible:opacity-100",
+              "group-hover/draft:opacity-100 group-focus-within/draft:opacity-100",
+            )}
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+        <div className="flex h-4.5 min-w-0 items-center gap-1.5 text-label">
+          <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+            <SquarePen aria-hidden="true" className="size-3.25" />
+            <span className="font-medium">Draft</span>
+          </span>
+          {row.project.path ? (
+            <DraftProjectTag name={row.project.name} path={row.project.path} />
+          ) : (
+            <ProjectTag name={row.project.name} className={PROJECT_TAG_FILL} />
+          )}
+          <span className="flex-1" />
+          {row.attachmentCount > 0 && (
+            <span
+              aria-label={`${row.attachmentCount} attachment${row.attachmentCount === 1 ? "" : "s"}`}
+              className="flex shrink-0 items-center gap-0.5 text-caption tabular-nums text-subtle-foreground"
+            >
+              <Paperclip className="size-3" />
+              {row.attachmentCount}
+            </span>
+          )}
         </div>
       </div>
     </li>
   );
 });
+
+/** A draft's project tag, resolving the project's colour. Its own component
+ *  so the appearance hook runs unconditionally. */
+function DraftProjectTag({ name, path }: { name: string; path: string }) {
+  const appearance = useProjectAppearance(path);
+  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
+}
 
 /** Invested, unsent drafts live above the workspace inbox. It owns the
  *  high-frequency store subscriptions so typing only repaints this tiny block,
@@ -450,7 +453,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
     <ul
       aria-label="Unsent drafts"
       data-testid="sidebar-draft-block"
-      className="mb-1 animate-in fade-in slide-in-from-top-1 duration-150"
+      className="mb-2 flex flex-col animate-in fade-in slide-in-from-top-1 duration-150"
     >
       {rows.map((row) => (
         <SidebarDraftRow
@@ -461,11 +464,6 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
           onDiscard={handleDiscard}
         />
       ))}
-      <li
-        aria-hidden="true"
-        data-testid="sidebar-draft-divider"
-        className="mx-1 my-1.5 h-px list-none bg-border/60"
-      />
     </ul>
   );
 });
@@ -512,7 +510,7 @@ export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
       <div
         aria-label="Unsent drafts"
         data-testid="sidebar-rail-drafts"
-        className="flex flex-col items-center gap-1.5"
+        className="flex flex-col items-center gap-1 pb-2"
       >
         {rows.map((row) => (
           <Tooltip key={row.draftId} delayDuration={250}>
@@ -523,10 +521,8 @@ export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
                 aria-label={`Open draft: ${row.preview}`}
                 onClick={() => setActiveDraft(row.draftId)}
                 className={cn(
-                  "relative flex size-7 items-center justify-center rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-                  row.draftId === activeDraftId
-                    ? "bg-accent-ember/[0.10]"
-                    : "bg-transparent hover:bg-accent-ember/[0.07]",
+                  "relative flex size-8 shrink-0 items-center justify-center rounded-control transition-colors duration-150",
+                  row.draftId === activeDraftId ? "bg-sel" : "hover:bg-sel",
                 )}
               >
                 <ProjectAvatar
@@ -534,7 +530,7 @@ export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
                   size="md"
                   shape="square"
                 />
-                <span className="absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center rounded-sm bg-sidebar text-accent-ember">
+                <span className="absolute bottom-0 right-0 flex size-3.5 items-center justify-center rounded-sm bg-sidebar text-muted-foreground">
                   <SquarePen className="size-3" />
                 </span>
               </button>
@@ -548,7 +544,6 @@ export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
           </Tooltip>
         ))}
       </div>
-      <div aria-hidden="true" className="my-1 h-px w-[26px] bg-border/60" />
     </>
   );
 });

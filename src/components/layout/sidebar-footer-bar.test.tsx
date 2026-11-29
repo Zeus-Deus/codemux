@@ -427,9 +427,7 @@ describe("footer customization", () => {
     expect(footer.queryByRole("button", { name: "More footer destinations" })).toBeNull();
 
     act(() => {
-      for (const id of ["appearance", "terminal", "shortcuts"] as const) {
-        useFooterPinsStore.getState().togglePin(`codemux.settings.${id}`);
-      }
+      useFooterPinsStore.getState().togglePin("codemux.settings.shortcuts");
     });
     expect(footer.getByRole("button", { name: "Settings · Shortcuts" })).toBeInTheDocument();
     expect(footer.queryByRole("button", { name: "More footer destinations" })).toBeNull();

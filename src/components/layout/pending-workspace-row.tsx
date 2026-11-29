@@ -1,5 +1,6 @@
-import { AlertCircle, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
 import type { PendingWorkspace } from "@/tauri/types";
@@ -12,7 +13,6 @@ export function PendingWorkspaceRow({
   className,
 }: {
   pending: PendingWorkspace;
-  /** Padding and gap, which differ between the sidebar layouts. */
   className?: string;
 }) {
   const reopenPendingWorkspace = useUIStore((s) => s.reopenPendingWorkspace);
@@ -20,7 +20,7 @@ export function PendingWorkspaceRow({
   const failed = pending.status === "failed";
   const label = failed ? pending.errorMessage || "Failed" : pending.name;
   const icon = failed ? (
-    <AlertCircle className="size-3.5 shrink-0 text-destructive" />
+    <StatusSymbol status="failed" />
   ) : (
     <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
   );
@@ -29,13 +29,14 @@ export function PendingWorkspaceRow({
     return (
       <div
         className={cn(
-          "flex items-center text-body",
+          "flex h-8 items-center gap-2 px-2 text-body-sm",
           className,
-          failed ? "opacity-60" : "opacity-70 motion-safe:animate-pulse",
         )}
       >
         {icon}
-        <span className="truncate text-label text-muted-foreground">{label}</span>
+        <span className={cn("truncate", failed ? "text-bad" : "text-muted-foreground")}>
+          {label}
+        </span>
       </div>
     );
   }
@@ -44,7 +45,7 @@ export function PendingWorkspaceRow({
     <div
       data-pending-failed
       className={cn(
-        "group/pending flex items-center rounded-md text-body transition-colors duration-150 hover:bg-surface-2",
+        "group/pending flex h-8 items-center gap-2 rounded-control px-2 text-body-sm transition-colors duration-150 hover:bg-sel",
         className,
       )}
     >
@@ -55,7 +56,7 @@ export function PendingWorkspaceRow({
         className="flex min-w-0 flex-1 items-center gap-2 text-left"
       >
         {icon}
-        <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-bad">
           {label}
         </span>
         <span className="shrink-0 text-label font-medium text-foreground">
@@ -66,9 +67,9 @@ export function PendingWorkspaceRow({
         type="button"
         aria-label="Dismiss failed workspace"
         onClick={() => removePendingWorkspace(pending.id)}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-surface-3 hover:text-foreground"
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-100 hover:text-foreground"
       >
-        <X className="size-3" />
+        <X className="size-3.5" />
       </button>
     </div>
   );

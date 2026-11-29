@@ -12,8 +12,11 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from "@/components/ui/hover-card";
-import { ProjectAvatar } from "@/components/ui/project-avatar";
-import { ProviderLogo } from "@/components/chat/provider-logo";
+import { ProjectTag } from "@/components/ui/project-tag";
+import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
+import { ProviderLogoStack } from "@/components/ui/provider-logo-stack";
+import { StatusIndicator } from "@/components/ui/status-indicator";
+import { providerLabel } from "@/components/chat/provider-logo";
 import {
   isPrOnCurrentBranch,
   normalizePrState,
@@ -30,11 +33,7 @@ import {
 } from "@/lib/workspace-prs";
 import { useAppStore, useHomeDir } from "@/stores/app-store";
 import { useHosts } from "@/stores/hosts-store";
-import {
-  getWorkspaceProviders,
-  STATUS_LABEL,
-  STATUS_TEXT_CLASS,
-} from "@/lib/pane-status";
+import { getWorkspaceProviders } from "@/lib/pane-status";
 import { shortenPath } from "@/lib/shorten-path";
 import { useCoarseClock } from "@/lib/use-coarse-clock";
 import {
@@ -253,7 +252,7 @@ export function WorkspaceHoverCard({
         // the cursor and another sidebar row. The one exception is supersede:
         // reaching another row retires this card even mid-selection, because a
         // card held open over the row the user has moved on to is worse.
-        className="w-[290px] p-0"
+        className="w-[300px] p-0"
       >
         <WorkspaceHoverCardBody
           workspace={workspace}
@@ -366,62 +365,50 @@ export function WorkspaceHoverCardBody({
   const path = workspace.worktree_path ?? workspace.remote_cwd ?? workspace.cwd;
 
   return (
-    <>
-      <div className="border-b px-3.5 py-2.5">
-        <div className="flex items-center gap-1.5">
-          <ProjectAvatar
-            name={repo.name}
-            color={appearance.customColor}
-            imageUrl={appearance.imageUrl}
-            cacheBust={appearance.imageVersion}
-            size="sm"
-            shape="square"
-            className="font-bold"
-          />
-          <span className="min-w-0 flex-1 truncate text-label font-semibold tracking-[0.01em] text-subtle-foreground">
+    <div className="flex flex-col py-3">
+      <div className="flex flex-col gap-1 px-3.5 pb-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-label">
+          <ProjectTag name={repo.name} color={appearance.customColor} className={PROJECT_TAG_FILL} />
+          <span className="min-w-0 flex-1 truncate font-medium text-subtle-foreground">
             {repo.name}
           </span>
-          {providers.map((p) => (
-            <ProviderLogo
-              key={p}
-              provider={p}
-              className="size-3.5 shrink-0 opacity-80"
-            />
-          ))}
-          <span
-            className={cn(
-              "shrink-0 text-label font-semibold",
-              status ? STATUS_TEXT_CLASS[status] : "text-subtle-foreground",
-            )}
-          >
-            {status ? STATUS_LABEL[status] : "Idle"}
-            {elapsed && (
-              <span className="ml-1 font-normal tabular-nums">
-                {elapsed}
-              </span>
-            )}
-          </span>
+          <StatusIndicator
+            status={status ?? "idle"}
+            showLabel
+            size="sm"
+            className="shrink-0"
+          />
+          {elapsed && (
+            <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
+              {elapsed}
+            </span>
+          )}
         </div>
         {/* Full title — the row truncates it, so this is often the whole
             reason the user hovered. */}
-        <div className="mt-1 text-body font-bold leading-[1.35] text-foreground">
+        <h2 className="text-body font-semibold leading-[1.35] text-pretty text-foreground">
           {workspace.title}
-        </div>
+        </h2>
         {issue && (
-          <div className="mt-0.5 text-label leading-snug text-muted-foreground">
-            <span className="font-mono">#{issue.number}</span> {issue.title}
-          </div>
+          <p className="text-label leading-snug text-subtle-foreground">
+            <span className="font-mono text-caption">#{issue.number}</span> {issue.title}
+          </p>
         )}
       </div>
 
-      <div className="flex flex-col gap-0.5 p-1.5">
+      <div className="flex flex-col">
         {isGit && workspace.git_branch && (
           <DetailRow label="Branch" value={workspace.git_branch} muted code />
         )}
         {isGit && hasUncommitted && (
           <DetailRow
             label="Uncommitted"
-            value={`+${workspace.git_additions} −${workspace.git_deletions}`}
+            value={
+              <>
+                <span className="text-ok">+{workspace.git_additions}</span>{" "}
+                <span className="text-bad">−{workspace.git_deletions}</span>
+              </>
+            }
             code
           />
         )}
@@ -436,14 +423,13 @@ export function WorkspaceHoverCardBody({
           <DetailRow
             label="Ahead"
             value={`↑${workspace.git_ahead}`}
-            valueClassName="text-success"
+            valueClassName="text-ok"
           />
         )}
         {isGit && workspace.git_behind > 0 && (
           <DetailRow
             label="Behind"
             value={`↓${workspace.git_behind}`}
-            valueClassName="text-warning"
           />
         )}
         {/* A clean tree is worth stating outright — the row shows nothing at
@@ -488,7 +474,7 @@ export function WorkspaceHoverCardBody({
             value={`#${issue.number} · ${issue.state}`}
             code
             valueClassName={
-              issue.state === "Open" ? "text-success" : "text-muted-foreground"
+              issue.state === "Open" ? "text-ok" : "text-muted-foreground"
             }
           />
         )}
@@ -502,6 +488,17 @@ export function WorkspaceHoverCardBody({
               .concat(ports.length > 3 ? ` +${ports.length - 3}` : "")}
             code
             valueClassName="text-status-remote"
+          />
+        )}
+        {providers.length > 0 && (
+          <DetailRow
+            label="Agent"
+            value={
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <ProviderLogoStack providers={providers} size="sm" />
+                <span className="truncate">{providers.map(providerLabel).join(", ")}</span>
+              </span>
+            }
           />
         )}
         <DetailRow
@@ -535,12 +532,9 @@ export function WorkspaceHoverCardBody({
               <span
                 role="img"
                 aria-label={`${runningProcessCount} running ${runningProcessCount === 1 ? "process" : "processes"}`}
-                className="inline-flex items-center gap-1.5 text-status-open"
+                className="inline-flex items-center gap-1.5 text-ok"
               >
-                <Terminal
-                  aria-hidden="true"
-                  className="size-3 shrink-0 motion-safe:animate-pulse"
-                />
+                <Terminal aria-hidden="true" className="size-3 shrink-0" />
                 <span>{runningProcessCount} running</span>
               </span>
             }
@@ -550,21 +544,13 @@ export function WorkspaceHoverCardBody({
 
       {/* Real path on disk, last: the least-scannable line, and the one users
           most often want to copy or confirm. Wraps rather than truncates. */}
-      <div className="border-t px-3.5 py-2">
-        <div className="break-all font-mono text-caption leading-relaxed text-subtle-foreground">
-          {shortenPath(path, homeDir)}
-        </div>
-      </div>
-    </>
+      <p className="px-3.5 pt-2 break-all font-mono text-caption leading-relaxed text-subtle-foreground">
+        {shortenPath(path, homeDir)}
+      </p>
+    </div>
   );
 }
 
-/** Hostname behind a change-request link, when there is one.
- *
- *  The snapshot carries no instance hostname of its own, but the PR/MR
- *  URL names it, and that is the detail worth surfacing: a self-hosted
- *  deployment reads "GitLab · gitlab.acme.com" rather than a bare
- *  product name that could be anything. */
 function hostOf(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
@@ -627,7 +613,7 @@ function PrSetRows({
         value={prSetComposition(summary)}
         muted
       />
-      <ul className="flex flex-col pb-1">
+      <ul className="flex flex-col pb-1 pl-23 pr-1.5">
         {visible.map(({ pr, linksDown, linksUp }) => (
           <li key={pr.number} className="relative">
             {/* Rail segments stop short of the icon (centred 14px in: px-2
@@ -637,14 +623,14 @@ function PrSetRows({
               <span
                 aria-hidden
                 data-pr-stack-rail
-                className="pointer-events-none absolute left-[13.5px] top-0 bottom-[calc(50%+7px)] w-px bg-muted-foreground/40"
+                className="pointer-events-none absolute left-[13.5px] top-0 bottom-[calc(50%+7px)] w-px bg-line-strong"
               />
             )}
             {linksUp && (
               <span
                 aria-hidden
                 data-pr-stack-rail
-                className="pointer-events-none absolute left-[13.5px] top-[calc(50%+7px)] bottom-0 w-px bg-muted-foreground/40"
+                className="pointer-events-none absolute left-[13.5px] top-[calc(50%+7px)] bottom-0 w-px bg-line-strong"
               />
             )}
             <button
@@ -657,8 +643,8 @@ function PrSetRows({
               }}
               aria-label={`${providerRef(provider, pr.number)} · ${normalizePrState(pr.state) ?? pr.state}${pr.head_branch ? ` · ${pr.head_branch}` : ""}`}
               className={cn(
-                "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left font-mono text-label",
-                pr.url ? "hover:bg-surface-2" : "cursor-default",
+                "flex h-7 w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left font-mono text-caption",
+                pr.url ? "hover:bg-sel" : "cursor-default",
               )}
             >
               <PrStatusIcon state={pr.state} size={3} className="shrink-0" />
@@ -679,7 +665,7 @@ function PrSetRows({
           </li>
         ))}
         {hidden > 0 && (
-          <li className="px-2 py-1 text-right text-label tabular-nums text-muted-foreground">
+          <li className="px-2 py-1 text-right text-label tabular-nums text-subtle-foreground">
             +{hidden} more
           </li>
         )}
@@ -697,26 +683,17 @@ function DetailRow({
 }: {
   label: string;
   value: React.ReactNode;
-  /** Explicit tone class for the value (warning/success/PR-state).
-   *  Falls back to `muted` when omitted. */
   valueClassName?: string;
   muted?: boolean;
-  /** A code-like value (branch, diff stat, PR/issue ref, port): mono.
-   *  Everything else (counts, states, places) stays sans. */
   code?: boolean;
 }) {
   return (
-    // The label is short and known; the value can be a long worktree branch.
-    // So the label holds its width and the VALUE truncates — the reverse
-    // would leave you reading "Bran…" next to the thing you came to see.
-    <div className="flex items-center gap-3 rounded-md px-2 py-1.5">
-      <span className="shrink-0 text-body-sm text-muted-foreground">
-        {label}
-      </span>
+    <div className="flex min-h-7 items-center gap-2.5 px-3.5 text-label">
+      <span className="w-19 shrink-0 text-subtle-foreground">{label}</span>
       <span
         className={cn(
-          "min-w-0 flex-1 truncate text-right text-label tabular-nums",
-          code && "font-mono",
+          "min-w-0 flex-1 truncate tabular-nums",
+          code && "font-mono text-caption",
           valueClassName ?? (muted ? "text-muted-foreground" : "text-foreground"),
         )}
       >

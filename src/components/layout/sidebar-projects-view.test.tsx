@@ -271,7 +271,7 @@ describe("SidebarProjectsView", () => {
     const row = (id: string) =>
       container.querySelector(`[data-projects-row="${id}"]`) as HTMLElement;
     expect(row("ws-1")).toHaveTextContent("Needs you");
-    expect(row("ws-2")).toHaveTextContent("Done · review");
+    expect(row("ws-2")).toHaveTextContent("Done");
   });
 
   it("nests a follow-up child under its parent with a guide line", async () => {
@@ -508,15 +508,17 @@ describe("SidebarProjectsView", () => {
 });
 
 describe("SidebarViewSwitch", () => {
-  it("uses one Projects toggle that defaults off and persists both views", () => {
+  it("offers Activity and Projects, defaults to Activity and persists both views", () => {
     __resetSidebarViewStoreForTests();
     render(
       <TooltipProvider>
         <SidebarViewSwitch />
       </TooltipProvider>,
     );
+    const activity = screen.getByRole("button", { name: "Activity view" });
     const projects = screen.getByRole("button", { name: "Projects view" });
-    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(activity).toHaveAttribute("aria-pressed", "true");
     expect(projects).toHaveAttribute("aria-pressed", "false");
     expect(projects).toHaveAttribute("data-state", "off");
 
@@ -531,6 +533,15 @@ describe("SidebarViewSwitch", () => {
     expect(projects).toHaveAttribute("aria-pressed", "false");
     expect(projects).toHaveAttribute("data-state", "off");
     expect(dbSetUiState).toHaveBeenCalledWith("sidebar.view", "activity");
+
+    // Activity is reached directly too, and pressing it again keeps it.
+    fireEvent.click(projects);
+    expect(activity).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(activity);
+    expect(useSidebarViewStore.getState().view).toBe("activity");
+    expect(activity).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(activity);
+    expect(useSidebarViewStore.getState().view).toBe("activity");
   });
 
   it("reflects view changes made outside the button, including the keyboard shortcut", () => {
