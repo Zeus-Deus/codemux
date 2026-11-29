@@ -84,6 +84,7 @@ pub mod remote_task_protocol;
 // `~/.ssh/config`, agent, and known_hosts).
 #[cfg(unix)]
 pub mod ssh;
+mod ssh_policy;
 pub mod resource_metrics;
 pub mod scripts;
 pub mod scrollback;
@@ -738,6 +739,7 @@ fn build_core_app<R: tauri::Runtime>(
         .manage(resource_metrics::ResourceMonitorState::default())
         .manage(scrollback::ScrollbackCache::default())
         .manage(auth::AuthState::default())
+        .manage(commands::database::ProjectScriptsReviews::default())
         .manage(skills_sync::SyncEngine::new())
         .manage(commands::agent_chat::ProviderRegistry::new())
         .manage(agent_control::NativeControlState::default())
@@ -955,17 +957,14 @@ fn build_core_app<R: tauri::Runtime>(
                 ));
             }
 
-            // Migrate auth token from file to SQLite (one-time)
+            // Migrate the pre-SQLite auth token at most once. The database
+            // keeps a durable marker so a leftover file cannot restore a
+            // session after sign-out.
             {
                 let db: tauri::State<'_, database::DatabaseStore> = app.handle().state();
                 let old_path = crate::auth::token_file_path();
-                if old_path.exists() {
-                    if db.load_auth_token().is_none() {
-                        if let Ok(data) = std::fs::read(&old_path) {
-                            let _ = db.save_auth_token(&data);
-                        }
-                    }
-                    let _ = std::fs::remove_file(&old_path);
+                if let Err(error) = db.migrate_legacy_auth_token(&old_path) {
+                    eprintln!("[auth] Could not finish legacy token migration: {error}");
                 }
 
                 // Establish the account-scoped settings owner before any
@@ -974,26 +973,27 @@ fn build_core_app<R: tauri::Runtime>(
                 // bootstrap happens later and must not be the first owner
                 // initialization point.
                 let auth_state: tauri::State<'_, auth::AuthState> = app.handle().state();
-                match auth::load_token(&db) {
-                    Some((_token, expires_at)) if auth::is_token_expired(&expires_at) => {
-                        auth_state.replace_session(|| {
-                            auth::clear_token(&db);
-                            settings_sync::clear_cache();
-                            settings_sync::set_cache_owner(None);
-                            auth_state.set_auth_method(None);
-                        });
-                    }
-                    Some(_) => {
-                        let user = auth::load_cached_user(&db);
-                        settings_sync::set_cache_owner(
-                            user.as_ref().map(|cached| cached.id.as_str()),
-                        );
-                        let method = auth::load_stored_auth_method(&db);
-                        auth_state.set_auth_method(method.as_deref());
-                    }
-                    None => {
-                        settings_sync::set_cache_owner(None);
-                        auth_state.set_auth_method(None);
+                loop {
+                    let (generation, record) = auth_state.session_snapshot(|| auth::load_auth_record(&db));
+                    match record {
+                        Some(record) if auth::is_token_expired(&record.stored.expires_at) => {
+                            match auth_state.clear_session_if_current(&db, generation, &record, || ()) {
+                                Ok(true) => break,
+                                Ok(false) => continue,
+                                Err(error) => {
+                                    eprintln!("[auth] Failed to clear expired session at startup: {error}");
+                                    auth_state.set_local_session(None);
+                                    break;
+                                }
+                            }
+                        }
+                        record => {
+                            if auth_state.commit_if_session_current(generation, || {
+                                auth_state.set_local_session(record.as_ref().map(|record| &record.stored));
+                            }).is_some() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1398,7 +1398,7 @@ fn build_core_app<R: tauri::Runtime>(
             config::watch_theme_file(handle.clone());
 
             // Hook server must be running BEFORE PTYs spawn so that restored
-            // sessions get CODEMUX_HOOK_PORT in their environment.
+            // sessions get the hook endpoint and its token in their environment.
             hooks::start_hook_server(app.handle().clone());
             // Register agent lifecycle hooks so the status dot tracks
             // working / needs-input / done. Claude Code always; Codex,
@@ -2948,6 +2948,7 @@ fn build_core_app<R: tauri::Runtime>(
             commands::close_workspace_with_worktree,
             commands::workspaces_worktree_sizes,
             commands::archive_workspace,
+            commands::archive_workspace_without_teardown,
             commands::unarchive_workspace,
             commands::delete_archived_workspace,
             commands::generate_branch_name,
@@ -3161,7 +3162,10 @@ fn build_core_app<R: tauri::Runtime>(
             commands::db_add_recent_project,
             commands::db_get_recent_projects,
             commands::get_project_scripts,
+            commands::get_project_scripts_for_review,
+            commands::discard_project_scripts_review,
             commands::set_project_scripts,
+            commands::set_project_run_script,
             commands::check_is_git_repo,
             commands::init_git_repo,
             commands::init_git_repo_no_commit,
@@ -3350,6 +3354,8 @@ fn build_core_app<R: tauri::Runtime>(
             web_remote::web_remote_revoke_session,
             web_remote::web_remote_approve_session,
             web_remote::web_remote_reject_session,
+            web_remote::web_remote_list_blocked_relay_browsers,
+            web_remote::web_remote_restore_relay_browser,
             web_remote::web_remote_publish_update_available,
             web_remote::web_remote_request_update,
             web_remote::web_remote_iroh_node_id,

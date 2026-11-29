@@ -1968,6 +1968,12 @@ impl AppStateStore {
         Some(build_pty_hydration_plan(&snapshot, workspace))
     }
 
+    #[cfg(unix)]
+    pub(crate) fn workspace_id_for_terminal_session(&self, session_id: &str) -> Option<String> {
+        let snapshot = self.inner.lock().unwrap();
+        find_workspace_id_for_session(&snapshot.workspaces, session_id).map(|id| id.0)
+    }
+
     /// Narrow one-session form used by normal pane creation. Restored
     /// workspace hydration uses [`Self::pty_hydration_plan_for_workspace`] so
     /// eight panes still cost one state read.
@@ -3191,6 +3197,7 @@ impl AppStateStore {
             None,
             None,
         )
+        .0
     }
 
     /// [`Self::adopt_or_create_worktree_workspace`] with explicit focus, an
@@ -3198,6 +3205,8 @@ impl AppStateStore {
     /// workspace. A checkout `probe` finds is adopted and the reservation
     /// goes unused. A reservation that already names a live workspace is
     /// returned as adopted, so retrying under the same id never duplicates.
+    /// Returns the first terminal tab ID from the new workspace while the
+    /// creation lock is held; later tab changes cannot substitute a target.
     #[allow(clippy::too_many_arguments)]
     pub fn adopt_or_create_worktree_workspace_with_selection<F>(
         &self,
@@ -3209,20 +3218,20 @@ impl AppStateStore {
         select: bool,
         initial_chat: Option<InitialChatPane>,
         reserved: Option<WorkspaceId>,
-    ) -> WorktreeWorkspaceClaim
+    ) -> (WorktreeWorkspaceClaim, Option<String>)
     where
         F: FnOnce(&AppStateSnapshot) -> Option<String>,
     {
         let mut snapshot = self.inner.lock().unwrap();
         Self::with_workspace_selection(&mut snapshot, select, |snapshot| {
             if let Some(existing_id) = probe(&snapshot) {
-                return WorktreeWorkspaceClaim::Adopted(existing_id);
+                return (WorktreeWorkspaceClaim::Adopted(existing_id), None);
             }
             if let Some(existing) = reserved
                 .as_ref()
                 .filter(|id| snapshot.workspaces.iter().any(|w| &w.workspace_id == *id))
             {
-                return WorktreeWorkspaceClaim::Adopted(existing.0.clone());
+                return (WorktreeWorkspaceClaim::Adopted(existing.0.clone()), None);
             }
             let workspace_id = Self::create_workspace_with_layout_locked_with_id(
                 snapshot,
@@ -3254,7 +3263,18 @@ impl AppStateStore {
                 )
                 .expect("new workspace accepts its initial chat pane");
             }
-            WorktreeWorkspaceClaim::Created(workspace_id)
+            let initial_tab_id = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == workspace_id)
+                .and_then(|workspace| {
+                    workspace
+                        .tabs
+                        .iter()
+                        .find(|tab| matches!(&tab.kind, TabKind::Terminal))
+                })
+                .map(|tab| tab.tab_id.clone());
+            (WorktreeWorkspaceClaim::Created(workspace_id), initial_tab_id)
         })
     }
 
@@ -6354,6 +6374,15 @@ impl AppStateStore {
         workspace_id: &str,
         kind: TabKind,
     ) -> Result<(String, Option<SessionId>), String> {
+        self.create_tab_with_selection(workspace_id, kind, true)
+    }
+
+    pub fn create_tab_with_selection(
+        &self,
+        workspace_id: &str,
+        kind: TabKind,
+        select: bool,
+    ) -> Result<(String, Option<SessionId>), String> {
         let mut snapshot = self.inner.lock().unwrap();
         let workspace = snapshot
             .workspaces
@@ -6422,8 +6451,10 @@ impl AppStateStore {
                     browser_id: None,
                     icon: None,
                 });
-                workspace.active_tab_id = tab_id.clone();
-                workspace.active_surface_id = surface_id;
+                if select || workspace.active_tab_id.is_empty() {
+                    workspace.active_tab_id = tab_id.clone();
+                    workspace.active_surface_id = surface_id;
+                }
 
                 return Ok((tab_id, new_session_id));
             }
@@ -6454,7 +6485,9 @@ impl AppStateStore {
                     browser_id: Some(browser_id),
                     icon: None,
                 });
-                workspace.active_tab_id = tab_id.clone();
+                if select || workspace.active_tab_id.is_empty() {
+                    workspace.active_tab_id = tab_id.clone();
+                }
             }
             TabKind::Diff => {
                 workspace.tabs.push(TabSnapshot {
@@ -6465,7 +6498,9 @@ impl AppStateStore {
                     browser_id: None,
                     icon: None,
                 });
-                workspace.active_tab_id = tab_id.clone();
+                if select || workspace.active_tab_id.is_empty() {
+                    workspace.active_tab_id = tab_id.clone();
+                }
             }
             TabKind::Editor => {
                 workspace.tabs.push(TabSnapshot {
@@ -6476,7 +6511,9 @@ impl AppStateStore {
                     browser_id: None,
                     icon: None,
                 });
-                workspace.active_tab_id = tab_id.clone();
+                if select || workspace.active_tab_id.is_empty() {
+                    workspace.active_tab_id = tab_id.clone();
+                }
             }
         }
 
@@ -15378,7 +15415,7 @@ mod reserved_workspace_id_tests {
         let reserved = AppStateStore::reserve_workspace_id();
         assert_eq!(
             claim(Some(reserved.clone()), None),
-            WorktreeWorkspaceClaim::Created(reserved.clone())
+            (WorktreeWorkspaceClaim::Created(reserved.clone()), None)
         );
         let workspace = store.find_workspace(&reserved.0).unwrap();
         assert_eq!(workspace.worktree_path.as_deref(), Some("/tmp/codemux-reserved-worktree"));
@@ -15388,17 +15425,43 @@ mod reserved_workspace_id_tests {
         let count = store.snapshot().workspaces.len();
         assert_eq!(
             claim(Some(reserved.clone()), None),
-            WorktreeWorkspaceClaim::Adopted(reserved.0.clone()),
+            (WorktreeWorkspaceClaim::Adopted(reserved.0.clone()), None),
             "a retry under the same reservation adopts it"
         );
         let unused = AppStateStore::reserve_workspace_id();
         assert_eq!(
             claim(Some(unused.clone()), Some(reserved.0.clone())),
-            WorktreeWorkspaceClaim::Adopted(reserved.0.clone()),
+            (WorktreeWorkspaceClaim::Adopted(reserved.0.clone()), None),
             "a live checkout wins over the reservation"
         );
         assert_eq!(store.snapshot().workspaces.len(), count);
         assert!(store.find_workspace(&unused.0).is_none());
+    }
+
+    #[test]
+    fn worktree_claim_returns_the_original_terminal_tab() {
+        let store = AppStateStore::default();
+        let (claim, initial_tab_id) = store.adopt_or_create_worktree_workspace_with_selection(
+            PathBuf::from("/tmp/codemux-original-tab"),
+            WorkspacePresetLayout::Single,
+            "/tmp/codemux-original-tab".into(),
+            "original-tab".into(),
+            |_| None,
+            true,
+            None,
+            None,
+        );
+        let WorktreeWorkspaceClaim::Created(workspace_id) = claim else {
+            panic!("expected a newly created workspace");
+        };
+        let original = initial_tab_id
+            .as_ref()
+            .expect("created worktree has a terminal tab")
+            .clone();
+        let (second, _) = store.create_tab(&workspace_id.0, TabKind::Terminal).unwrap();
+        assert!(store.reorder_tabs(&workspace_id.0, vec![second, original.clone()]));
+        store.close_tab(&workspace_id.0, &original).unwrap();
+        assert_eq!(initial_tab_id, Some(original));
     }
 }
 

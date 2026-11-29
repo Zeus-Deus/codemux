@@ -23,8 +23,7 @@ pub(super) async fn spawn_child(
             let program = crate::ssh::sidecar::device_program(remote, &spawn.codex_binary).await?;
             let config = crate::ssh::sidecar::device_spawn_config(remote, &program,
                 &["app-server".into()], &env, cwd, DEFAULT_RPC_TIMEOUT)?;
-            return JsonRpcChild::spawn(config).await.map(Arc::new)
-                .map_err(crate::ssh::sidecar::ssh_spawn_error);
+            return crate::ssh::sidecar::spawn_on_device_checked(config).await.map(Arc::new);
         }
         #[cfg(not(unix))] {
             let _ = remote;

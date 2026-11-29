@@ -48,10 +48,10 @@
 //! `opencode` usually lives under the user's `~/.local/bin` or
 //! `~/.opencode/bin`, which a non-interactive SSH command does NOT have on
 //! PATH (only login shells source `~/.profile` / `~/.bashrc`). So every
-//! remote `opencode` invocation runs through a **login shell fed over
-//! stdin** (`ssh host bash -ls`), which both finds the binary and sidesteps
-//! nested-quoting hazards. Plain `cat` up/downloads (always on PATH) move
-//! the JSON bundle.
+//! remote `opencode` invocation runs through a login shell. Each transfer
+//! uses a private scratch directory created and removed by that shell.
+//! A remote deadline bounds the transfer even if the SSH client disconnects.
+//! The bundle travels over SSH on stdin for imports and stdout for exports.
 //!
 //! Everything here is best-effort: a failure only loses conversation
 //! continuity (the agent still launches), so callers warn-and-continue,
@@ -59,18 +59,13 @@
 
 #![cfg(unix)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use std::process::Output;
 use tokio::process::Command;
-use tokio::time::timeout;
 
-/// Generous per-step ceiling. `opencode export`/`import` spin up the full
-/// OpenCode runtime and a large active session can be tens of MB; 3 minutes
-/// covers any realistic transcript without letting a hung host stall us
-/// forever.
-const SYNC_TIMEOUT: Duration = Duration::from_secs(180);
+use super::exec::sh_quote;
+use super::history_process::{output, ssh_command};
 
 // ── Pure helpers (unit-tested; no process / network) ──────────────────────
 
@@ -107,135 +102,109 @@ pub(crate) fn parse_session_id(stdout: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Pull `ses_…` out of a `CMX_OC_SID=<id>` marker line emitted by the
-/// remote extract script (tolerates surrounding login-shell noise).
-pub(crate) fn parse_sid_marker(stdout: &str) -> Option<String> {
-    stdout
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("CMX_OC_SID="))
-        .find(|s| s.starts_with("ses_"))
-        .map(str::to_string)
+/// The NUL frame keeps login banners out of the JSON bundle. A JSON string
+/// can encode a NUL with an escape sequence, never as a raw byte.
+fn remote_export_bundle(stdout: &[u8]) -> Result<Option<(&str, &[u8])>, String> {
+    let mut segments = stdout.splitn(3, |&byte| byte == 0);
+    segments.next();
+    let Some(frame) = segments.next() else {
+        return Ok(None);
+    };
+    let separator = segments
+        .next()
+        .and_then(|_| frame.iter().position(|&byte| byte == b'\n'))
+        .ok_or("Incomplete OpenCode export frame")?;
+    let (id, bundle) = frame.split_at(separator);
+    let session_id = std::str::from_utf8(id)
+        .ok()
+        .and_then(|id| id.strip_prefix("CMX_OC_SID="))
+        .filter(|id| id.starts_with("ses_"))
+        .ok_or("Invalid OpenCode export session ID")?;
+    Ok(Some((session_id, &bundle[1..])))
 }
 
-/// Owner-only folder on the remote host where bundles wait between the SSH
-/// steps of one transfer. Bundles are whole transcripts, so they never go in
-/// the shared `/tmp`, where other users could read them or plant the name.
-const REMOTE_BUNDLE_DIR: &str = "~/.codemux-opencode-sync";
+const REMOTE_TRANSFER_TIMEOUT_SECS: u64 = 60;
 
-/// The same ancestor check is run on the remote before creation, reads, and
-/// deletion. Cleanup never creates a directory if the path has changed.
-fn remote_bundle_dir_guard(create: bool) -> String {
-    crate::private_dir::shell_private_dir_guard(&[".codemux-opencode-sync"], create)
+// Keep cleanup in the parent shell. The supervisor can kill the entire
+// transfer process group without killing the shell that removes the bundle.
+const REMOTE_TRANSFER: &str = r#"run_transfer() {
+    seconds=$1
+    shift
+    # Other timeout implementations can leave descendants running after a deadline.
+    if [[ $(LC_ALL=C command timeout --version 2>/dev/null) == 'timeout (GNU coreutils)'* ]]; then
+        command timeout -s KILL "$seconds" "$@"
+    else
+        command perl -MIO::Select -e '
+            getpgrp() == $$ || setpgrp(0, 0) or die "setpgrp: $!";
+            my $seconds = shift @ARGV;
+            my $group = $$;
+            pipe(my $reader, my $completed) or die "pipe: $!";
+            my $watchdog = fork();
+            defined $watchdog or die "fork: $!";
+            if ($watchdog == 0) {
+                close $completed;
+                $SIG{HUP} = $SIG{INT} = $SIG{TERM} = "IGNORE";
+                # The deadline must fire while the supervisor is still in
+                # system(), even when a signal handler would be deferred.
+                exit 0 if IO::Select->new($reader)->can_read($seconds)
+                    && sysread($reader, my $finished, 1);
+                kill "KILL", -$group;
+                exit 1;
+            }
+            close $reader;
+            my $status = system { $ARGV[0] } @ARGV;
+            syswrite($completed, "1");
+            close $completed;
+            waitpid($watchdog, 0);
+            exit($status == -1 ? 127 : ($status & 127) ? 128 + ($status & 127) : $status >> 8);
+        ' "$seconds" "$@"
+    fi
 }
+umask 077
+scratch=$(mktemp -d /tmp/codemux-opencode.XXXXXXXX) || exit 1
+bundle="$scratch/session.json"
+trap 'rm -f "$bundle"; rmdir "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM PIPE
+"#;
 
-/// A shell command that checks the remote directory, then performs a single
-/// operation on one bundle. The filename is restricted to literal shell-safe
-/// characters before it is put into the script.
-fn remote_bundle_command(
-    remote_path: &str,
-    create: bool,
-    operation: &str,
-) -> Result<String, String> {
-    let name = remote_bundle_name(remote_path)
-        .ok_or_else(|| format!("not an OpenCode sync bundle: {remote_path}"))?;
-    let script = format!(
-        "{}cmx_file=\"$cmx_dir/{name}\"\n{operation}\n",
-        remote_bundle_dir_guard(create),
-    );
-    Ok(format!("sh -c {}", shell_sq(&script)))
-}
-
-fn remote_bundle_cleanup_command(remote_path: &str) -> Result<String, String> {
-    remote_bundle_command(remote_path, false, "rm -f \"$cmx_file\"")
-}
-
-/// Login-shell script (fed to `bash -ls` over stdin) that imports a
-/// transferred bundle so the session associates with `remote_cwd`, then
-/// removes the bundle. Exits with `opencode import`'s status so the caller
-/// can tell success from failure.
-pub(crate) fn remote_import_script(remote_cwd: &str, remote_bundle: &str) -> String {
-    // The exit trap checks the directory again before removing the bundle,
-    // including after the early `exit 3`. `mkdir -p` defends against the rare case where the
-    // workspace dir isn't there yet (the push rsync normally creates it
-    // first); `cd` is load-bearing because `opencode import` derives the
-    // session directory from the process cwd.
-    let cleanup =
-        remote_bundle_cleanup_command(remote_bundle).expect("bundle path is generated locally");
-    let import = remote_bundle_command(
-        remote_bundle,
-        false,
-        "[ -f \"$cmx_file\" ] && [ ! -L \"$cmx_file\" ] || exit 4\nopencode import \"$cmx_file\" 2>&1",
-    )
-    .expect("bundle path is generated locally");
+fn remote_transfer_script(body: &str, argument: &str, timeout_secs: u64) -> String {
     format!(
-        "codemux_cleanup() {{ {cleanup} || :; }}\n\
-         trap codemux_cleanup EXIT\n\
-         mkdir -p {cwd} && cd {cwd} || exit 3\n\
-         {import}\n\
-         rc=$?\n\
-         exit $rc\n",
-        cwd = shell_sq(remote_cwd),
+        "{REMOTE_TRANSFER}run_transfer {timeout_secs} bash -c {} codemux-opencode \"$bundle\" {}\n",
+        shell_sq(body),
+        shell_sq(argument)
     )
 }
 
-/// Login-shell script that finds the newest root session for `remote_cwd`
-/// and exports it to `remote_bundle`, echoing `CMX_OC_SID=<id>` so the
-/// caller knows the id and that a bundle was written. The absence of the
-/// marker means "nothing to pull" (no session or a failed export); an unsafe
-/// bundle directory exits unsuccessfully so the caller can report it.
-pub(crate) fn remote_extract_script(remote_cwd: &str, remote_bundle: &str) -> String {
+fn remote_import_script(remote_cwd: &str) -> String {
+    // `mkdir -p` defends against the rare case where the workspace dir
+    // isn't there yet (the push rsync normally creates it first); `cd` is
+    // load-bearing because `opencode import` derives the session directory
+    // from the process cwd.
+    remote_transfer_script(
+        r#"mkdir -p "$2" && cd "$2" || exit 3
+cat > "$1" || exit 1
+opencode import "$1""#,
+        remote_cwd,
+        REMOTE_TRANSFER_TIMEOUT_SECS,
+    )
+}
+
+/// Find the newest root session and emit its ID and export in a single
+/// frame. An empty successful response means there was no session.
+fn remote_extract_script(remote_cwd: &str, timeout_secs: u64) -> String {
     // Build the query with the shared SQL helper (which SQL-escapes the
     // directory) and pass it as a single shell-quoted argument. Splicing the
     // path through a `$dir` shell variable into the SQL literal would break
     // the query for any path containing an apostrophe (e.g. /Users/O'Brien/…),
     // silently yielding "nothing to pull".
-    // A failed export removes its partial bundle; a lost SSH connection is
-    // handled by the caller's bounded cleanup attempt.
-    let name = remote_bundle_name(remote_bundle).expect("bundle path is generated locally");
-    let prep = remote_bundle_dir_guard(true);
-    let cleanup =
-        remote_bundle_cleanup_command(remote_bundle).expect("bundle path is generated locally");
-    format!(
-        "sid=$(opencode db {sql} 2>/dev/null | grep -m1 '^ses_')\n\
-         if [ -n \"$sid\" ]; then\n\
-           {prep}cmx_file=\"$cmx_dir/{name}\"\n\
-           set -C\n\
-           if opencode export \"$sid\" > \"$cmx_file\" 2>/dev/null; then echo \"CMX_OC_SID=$sid\"; else {cleanup} || :; fi\n\
-         fi\n",
-        sql = shell_sq(&newest_session_sql(remote_cwd)),
+    remote_transfer_script(
+        r#"sid=$(opencode db "$2" 2>/dev/null | grep -m1 '^ses_') || exit 0
+opencode export "$sid" > "$1" || exit $?
+printf '\000CMX_OC_SID=%s\n' "$sid"
+cat "$1" && printf '\000'"#,
+        &newest_session_sql(remote_cwd),
+        timeout_secs,
     )
-}
-
-/// Unique path in [`REMOTE_BUNDLE_DIR`] for one transfer. The nanosecond
-/// clock + pid is plenty unique for a transient file we delete immediately.
-fn unique_remote_bundle() -> String {
-    format!(
-        "{REMOTE_BUNDLE_DIR}/codemux-opencode-{}.json",
-        unique_token()
-    )
-}
-
-/// A new owner-only local bundle with a random name, removed when dropped so
-/// every early return cleans it up.
-fn local_bundle() -> Result<tempfile::NamedTempFile, String> {
-    tempfile::Builder::new()
-        .prefix("codemux-opencode-")
-        .suffix(".json")
-        .tempfile()
-        .map_err(|e| format!("create local bundle: {e}"))
-}
-
-fn unique_token() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    // Atomic counter guarantees distinctness even when two calls land in the
-    // same nanosecond tick.
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{}-{}", std::process::id(), nanos, seq)
 }
 
 /// Resolve the local `opencode` binary the same way the chat provider does
@@ -276,32 +245,15 @@ pub async fn sync_opencode_session(
         }
     };
 
-    let local_bundle = local_bundle()?;
-    export_session_local(&bin, &session_id, &local_bundle).await?;
-
-    let remote_bundle = unique_remote_bundle();
-    let upload = upload_file(ssh_target, local_bundle.path(), &remote_bundle).await;
-    drop(local_bundle);
-    if upload.is_err() {
-        remove_remote_bundle(ssh_target, &remote_bundle).await;
-    }
-    upload?;
-
-    let script = remote_import_script(&remote_cwd.to_string_lossy(), &remote_bundle);
-    let import = match run_remote_login_script(ssh_target, &script).await {
-        Ok((true, _)) => Ok(()),
-        Ok((false, output)) => Err(format!(
-            "remote `opencode import` failed: {}",
-            output.trim()
-        )),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = import {
-        // A non-zero exit also covers ssh itself failing (say the connection
-        // dropped) before the script's exit trap ran, so try once more and
-        // report the original failure.
-        remove_remote_bundle(ssh_target, &remote_bundle).await;
-        return Err(error);
+    let bundle = export_session_local(&bin, &session_id).await?;
+    let script = remote_import_script(&remote_cwd.to_string_lossy());
+    let result = run_remote_login_script(ssh_target, &script, Some(&bundle)).await?;
+    if !result.status.success() {
+        return Err(format!(
+            "remote `opencode import` failed ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
     }
     eprintln!(
         "[hosts] synced OpenCode session {session_id} → {ssh_target}:{}",
@@ -330,26 +282,16 @@ pub async fn pull_opencode_session(
         return Ok(None);
     };
 
-    // Created before the remote export so a local failure cannot strand the
-    // exported transcript on the host.
-    let local_bundle = local_bundle()?;
-    let remote_bundle = unique_remote_bundle();
-    let script = remote_extract_script(&remote_cwd.to_string_lossy(), &remote_bundle);
-    let output = match run_remote_login_script(ssh_target, &script).await {
-        Ok((true, output)) => output,
-        Ok((false, output)) => {
-            remove_remote_bundle(ssh_target, &remote_bundle).await;
-            return Err(format!(
-                "remote `opencode export` failed: {}",
-                output.trim()
-            ));
-        }
-        Err(error) => {
-            remove_remote_bundle(ssh_target, &remote_bundle).await;
-            return Err(error);
-        }
-    };
-    let Some(session_id) = parse_sid_marker(&output) else {
+    let script = remote_extract_script(&remote_cwd.to_string_lossy(), REMOTE_TRANSFER_TIMEOUT_SECS);
+    let result = run_remote_login_script(ssh_target, &script, None).await?;
+    if !result.status.success() {
+        return Err(format!(
+            "remote `opencode export` failed ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    let Some((session_id, bundle)) = remote_export_bundle(&result.stdout)? else {
         eprintln!(
             "[hosts] no remote OpenCode session at {}; skipping OpenCode pull-back",
             remote_cwd.display()
@@ -357,31 +299,34 @@ pub async fn pull_opencode_session(
         return Ok(None);
     };
 
-    let download = download_file(ssh_target, &remote_bundle, local_bundle.as_file()).await;
-    remove_remote_bundle(ssh_target, &remote_bundle).await;
-    download?;
+    // OpenCode imports from a path. Keep the bundle in a private directory
+    // that is also removed if the history deadline cancels this future.
+    let scratch = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|e| format!("create OpenCode import directory: {e}"))?;
+    let local_bundle = scratch.path().join("session.json");
+    tokio::fs::write(&local_bundle, bundle)
+        .await
+        .map_err(|error| format!("Write local OpenCode bundle: {error}"))?;
 
-    import_session_local(&bin, local_cwd, local_bundle.path()).await?;
+    import_session_local(&bin, local_cwd, &local_bundle).await?;
 
     eprintln!(
         "[hosts] pulled OpenCode session {session_id} back from {ssh_target} → {}",
         local_cwd.display()
     );
-    Ok(Some(session_id))
+    Ok(Some(session_id.to_owned()))
 }
 
 // ── Local opencode invocations ─────────────────────────────────────────────
 
 async fn local_newest_session_id(bin: &Path, dir: &str) -> Result<Option<String>, String> {
-    let out = Command::new(bin)
-        .arg("db")
-        .arg(newest_session_sql(dir))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+    let mut command = Command::new(bin);
+    command.arg("db").arg(newest_session_sql(dir));
+    let out = output(&mut command, None)
         .await
-        .map_err(|e| format!("spawn `opencode db`: {e}"))?;
+        .map_err(|e| format!("run `opencode db`: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "`opencode db` query failed: {}",
@@ -391,49 +336,32 @@ async fn local_newest_session_id(bin: &Path, dir: &str) -> Result<Option<String>
     Ok(parse_session_id(&String::from_utf8_lossy(&out.stdout)))
 }
 
-async fn export_session_local(
-    bin: &Path,
-    session_id: &str,
-    bundle: &tempfile::NamedTempFile,
-) -> Result<(), String> {
-    let out_path = bundle.path();
-    let file = bundle
-        .reopen()
-        .map_err(|e| format!("open export bundle {}: {e}", out_path.display()))?;
-    let status = Command::new(bin)
-        .arg("export")
-        .arg(session_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(file))
-        .stderr(Stdio::null())
-        .status()
+async fn export_session_local(bin: &Path, session_id: &str) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(bin);
+    command.arg("export").arg(session_id);
+    let out = output(&mut command, None)
         .await
-        .map_err(|e| format!("spawn `opencode export`: {e}"))?;
-    if !status.success() {
-        return Err(format!("`opencode export {session_id}` failed ({status})"));
+        .map_err(|e| format!("run `opencode export`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`opencode export {session_id}` failed ({})",
+            out.status
+        ));
     }
-    // A zero-byte bundle means export produced nothing — treat as failure so
-    // we never upload an empty file the remote import would choke on.
-    match std::fs::metadata(out_path) {
-        Ok(m) if m.len() > 0 => Ok(()),
-        Ok(_) => Err("`opencode export` produced an empty bundle".to_string()),
-        Err(e) => Err(format!("stat export bundle: {e}")),
+    if out.stdout.is_empty() {
+        return Err("`opencode export` produced an empty bundle".into());
     }
+    Ok(out.stdout)
 }
 
 async fn import_session_local(bin: &Path, cwd: &Path, bundle: &Path) -> Result<(), String> {
     // `import` derives the session's directory from the process cwd, so run
     // it from the workspace dir to associate the conversation locally.
-    let out = Command::new(bin)
-        .current_dir(cwd)
-        .arg("import")
-        .arg(bundle)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+    let mut command = Command::new(bin);
+    command.current_dir(cwd).arg("import").arg(bundle);
+    let out = output(&mut command, None)
         .await
-        .map_err(|e| format!("spawn `opencode import`: {e}"))?;
+        .map_err(|e| format!("run `opencode import`: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "`opencode import` failed: {}",
@@ -445,182 +373,26 @@ async fn import_session_local(bin: &Path, cwd: &Path, bundle: &Path) -> Result<(
 
 // ── SSH transport helpers ──────────────────────────────────────────────────
 
-/// Upload a local file to `remote_path` via a `cat >` pipeline (same shape
-/// as the binary-bootstrap upload; `cat` is always on PATH and the remote
-/// shell expands the path's `~/`).
-async fn upload_file(ssh_target: &str, local: &Path, remote_path: &str) -> Result<(), String> {
-    let upload = remote_bundle_command(remote_path, true, "set -C\ncat > \"$cmx_file\"")?;
-    let data = tokio::fs::read(local)
-        .await
-        .map_err(|e| format!("read local bundle {}: {e}", local.display()))?;
-    let mut child = Command::new("ssh")
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg(ssh_target)
-        .arg(upload)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("ssh upload spawn: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&data)
-            .await
-            .map_err(|e| format!("stream bundle to remote: {e}"))?;
-    }
-    let out = timeout(SYNC_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| "ssh upload timed out".to_string())?
-        .map_err(|e| format!("ssh upload failed: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "ssh upload exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(())
-}
-
-/// Download `remote_path` into `local` via `cat`.
-async fn download_file(
+/// Run the transfer in a login shell so the user's OpenCode is on PATH.
+/// Keep stdin available for the bundle and force pipes for its raw bytes.
+async fn run_remote_login_script(
     ssh_target: &str,
-    remote_path: &str,
-    local: &std::fs::File,
-) -> Result<(), String> {
-    let download = remote_bundle_command(
-        remote_path,
-        false,
-        "[ -f \"$cmx_file\" ] && [ ! -L \"$cmx_file\" ] && cat \"$cmx_file\"",
-    )?;
-    let out = Command::new("ssh")
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg(ssh_target)
-        .arg(download)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+    script: &str,
+    input: Option<&[u8]>,
+) -> Result<Output, String> {
+    let mut command = ssh_command(ssh_target).await?;
+    command.arg(format!("bash -lc {}", sh_quote(script)));
+    output(&mut command, input)
         .await
-        .map_err(|e| format!("ssh download spawn: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "ssh download exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    std::io::Write::write_all(&mut &*local, &out.stdout)
-        .map_err(|e| format!("write local bundle: {e}"))?;
-    Ok(())
-}
-
-/// Ceiling for one cleanup attempt. It runs after a failure, often on a
-/// connection that just dropped, so it must never stall the caller for long:
-/// the SSH connect itself already gets `ConnectTimeout=10`.
-const REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Whether `path` names one bundle file directly inside [`REMOTE_BUNDLE_DIR`],
-/// the only remote files cleanup may delete.
-fn remote_bundle_name(path: &str) -> Option<&str> {
-    path.strip_prefix(REMOTE_BUNDLE_DIR)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .filter(|name| {
-            !name.is_empty()
-                && !name.contains("..")
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
-}
-
-/// Best-effort removal of a remote bundle, bounded by
-/// [`REMOTE_CLEANUP_TIMEOUT`]. Refuses any path outside the bundle folder.
-async fn remove_remote_bundle(ssh_target: &str, remote_path: &str) {
-    let cleanup = match remote_bundle_cleanup_command(remote_path) {
-        Ok(command) => command,
-        Err(error) => {
-            eprintln!("[hosts] refusing to remove {remote_path}: {error}");
-            return;
-        }
-    };
-    let mut cmd = Command::new("ssh");
-    cmd.arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg(ssh_target)
-        .arg(cleanup);
-    if let Err(error) = run_bounded(cmd, REMOTE_CLEANUP_TIMEOUT).await {
-        eprintln!("[hosts] could not remove remote bundle {remote_path}: {error}");
-    }
-}
-
-/// Run `cmd` to completion within `limit`, killing it if it runs over.
-async fn run_bounded(mut cmd: Command, limit: Duration) -> Result<(), String> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let status = timeout(limit, cmd.status())
-        .await
-        .map_err(|_| format!("timed out after {}s", limit.as_secs_f32()))?
-        .map_err(|e| format!("spawn: {e}"))?;
-    if !status.success() {
-        return Err(format!("exited {status}"));
-    }
-    Ok(())
-}
-
-/// Run a script on the remote via a **login** shell (`bash -ls`) so the
-/// user's PATH (where `opencode` lives) is in scope, feeding the script over
-/// stdin to avoid nested-quoting hazards. Returns `(exit_ok, stdout)`.
-async fn run_remote_login_script(ssh_target: &str, script: &str) -> Result<(bool, String), String> {
-    let mut child = Command::new("ssh")
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg(ssh_target)
-        .arg("bash -ls")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("ssh login-script spawn: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(script.as_bytes())
-            .await
-            .map_err(|e| format!("stream script to remote shell: {e}"))?;
-        // drop closes stdin → the remote `bash -ls` sees EOF and runs.
-    }
-    let out = timeout(SYNC_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| "ssh login-script timed out".to_string())?
-        .map_err(|e| format!("ssh login-script failed: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    if !out.status.success() {
-        eprintln!(
-            "[hosts] remote opencode script exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok((out.status.success(), stdout))
+        .map_err(|e| format!("SSH OpenCode transfer failed: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
 
     #[test]
     fn sql_quote_doubles_single_quotes() {
@@ -656,16 +428,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_sid_marker_extracts_id() {
-        let out = "motd line\nImporting...\nCMX_OC_SID=ses_abc123\n";
-        assert_eq!(parse_sid_marker(out).as_deref(), Some("ses_abc123"));
+    fn remote_export_frame_excludes_shell_output() {
+        let output = b"shell banner\n\0CMX_OC_SID=ses_abc123\n{\"fixture\":1}\n\0shell footer\n";
+        let (id, bundle) = remote_export_bundle(output).unwrap().unwrap();
+        assert_eq!(id, "ses_abc123");
+        assert_eq!(bundle, b"{\"fixture\":1}\n");
     }
 
     #[test]
-    fn parse_sid_marker_none_when_absent() {
-        assert_eq!(parse_sid_marker("nothing here\n"), None);
-        // A malformed marker (no ses_ prefix) is ignored.
-        assert_eq!(parse_sid_marker("CMX_OC_SID=garbage\n"), None);
+    fn remote_export_frame_requires_both_delimiters_and_session_id() {
+        assert_eq!(remote_export_bundle(b"nothing here\n").unwrap(), None);
+        assert!(remote_export_bundle(b"\0CMX_OC_SID=ses_fixture\n{}").is_err());
+        assert!(remote_export_bundle(b"\0CMX_OC_SID=bad_id\n{}\0").is_err());
     }
 
     #[test]
@@ -674,257 +448,187 @@ mod tests {
         assert_eq!(shell_sq("a'b"), "'a'\\''b'");
     }
 
-    #[test]
-    fn remote_import_script_cds_then_imports_then_cleans_up() {
-        let s = remote_import_script("/home/me/ws", "~/.codemux-opencode-sync/b1.json");
-        assert!(s.contains("mkdir -p '/home/me/ws' && cd '/home/me/ws' || exit 3"));
-        assert!(s.contains("opencode import \"$cmx_file\""));
-        assert!(s.contains("rm -f \"$cmx_file\""));
-        assert!(s.contains("cmx_check_ancestor"));
-        // Cleanup is installed before anything can exit early.
-        assert!(s.starts_with("codemux_cleanup() {"), "{s}");
-        assert!(s.find("trap codemux_cleanup EXIT").unwrap() < s.find("|| exit 3").unwrap());
-        // Propagates import's exit status so callers can detect failure.
-        assert!(s.contains("exit $rc"));
+    fn transfer_fixture(script: &str, opencode: &str) -> Command {
+        let mut command = Command::new("bash");
+        // Keep the fixture's scratch files in the test runner's temporary directory.
+        let fixture = format!(
+            r#"mktemp() {{
+    directory=$(command mktemp "$1" "${{TMPDIR:-/tmp}}/${{2##*/}}") || return 1
+    printf '%s\n' "$directory" >&2
+    ls -ld "$directory" >&2
+    printf '%s\n' "$directory"
+}}
+opencode() {{
+{opencode}
+}}
+export -f opencode
+{script}"#
+        );
+        command.args(["--noprofile", "--norc", "-c", &fixture]);
+        command
     }
 
-    #[test]
-    fn remote_import_script_removes_the_bundle_when_it_exits_early() {
-        let home = tempfile::tempdir().unwrap();
-        let bundle_dir = home.path().join(".codemux-opencode-sync");
-        std::fs::create_dir_all(&bundle_dir).unwrap();
-        std::fs::write(bundle_dir.join("b3.json"), "transcript").unwrap();
-        // A workspace path under a regular file can't be created, so `cd`
-        // fails and the script takes its `exit 3` path.
-        std::fs::write(home.path().join("file"), "").unwrap();
-        let script = remote_import_script(
-            &home.path().join("file/ws").to_string_lossy(),
-            "~/.codemux-opencode-sync/b3.json",
-        );
-        let status = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home.path().canonicalize().unwrap())
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(3));
-        assert!(
-            !bundle_dir.join("b3.json").exists(),
-            "the transcript was left behind"
-        );
+    async fn run_transfer_fixture(script: &str, opencode: &str, input: Option<&[u8]>) -> Output {
+        let mut command = transfer_fixture(script, opencode);
+        output(&mut command, input).await.unwrap()
     }
 
-    #[test]
-    fn remote_import_uses_verified_bundle_path_with_a_linked_home() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let real_home = root.join("real-home");
-        std::fs::create_dir(&real_home).unwrap();
-        let linked_home = root.join("linked-home");
-        std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
-        let bundle_dir = real_home.join(".codemux-opencode-sync");
-        std::fs::create_dir(&bundle_dir).unwrap();
-        let bundle = bundle_dir.join("linked.json");
-        std::fs::write(&bundle, "transcript").unwrap();
-        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let bin = real_home.join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let opencode = bin.join("opencode");
-        std::fs::write(
-            &opencode,
-            "#!/bin/sh\n[ \"$1\" = import ] || exit 10\n[ \"$2\" = \"$EXPECTED_BUNDLE\" ] || exit 11\n[ \"$(cat \"$2\")\" = transcript ] || exit 12\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&opencode, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let script = remote_import_script(
-            &real_home.join("workspace").to_string_lossy(),
-            "~/.codemux-opencode-sync/linked.json",
-        );
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(script)
-            .env("HOME", linked_home)
-            .env("EXPECTED_BUNDLE", &bundle)
-            .env(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            )
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(!bundle.exists());
+    fn non_gnu_timeout_with_blocked_perl_alarm(script: &str) -> String {
+        // A compatible version flag doesn't establish group-kill behavior.
+        // Programs started over SSH can also inherit a blocked SIGALRM.
+        let prefix = r#"command() {
+    case "$1" in
+        timeout)
+            if [[ "$2" == --version ]]; then
+                printf 'timeout (uutils coreutils) 0.5.0\n'
+                return 0
+            fi
+            printf 'unexpected non-GNU timeout invocation\n' >&2
+            return 99
+            ;;
+        perl)
+            shift
+            builtin command perl -MPOSIX -e '
+                sigprocmask(SIG_BLOCK, POSIX::SigSet->new(SIGALRM)) or die "sigprocmask: $!";
+                exec "perl", @ARGV or die "exec perl: $!";
+            ' -- "$@"
+            ;;
+        *) builtin command "$@" ;;
+    esac
+}
+"#;
+        [prefix, script].concat()
     }
 
-    #[test]
-    fn remote_extract_script_queries_then_exports_with_marker() {
-        let s = remote_extract_script("/home/me/ws", "~/.codemux-opencode-sync/b2.json");
+    fn assert_private_scratch_removed(output: &Output) {
+        let diagnostics = std::str::from_utf8(&output.stderr).unwrap();
+        let mut lines = diagnostics.lines();
+        let directory = Path::new(lines.next().unwrap());
+        assert!(lines.next().unwrap().starts_with("drwx------"));
+        assert!(!directory.exists(), "scratch remains at {directory:?}");
+    }
+
+    #[tokio::test]
+    async fn remote_import_uses_private_scratch_and_cleans_up_on_failure() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = fixture.path().join("user's workspace");
+        let script = remote_import_script(workspace.to_str().unwrap());
+        let fake_opencode = r#"
+test "$1" = import && test "${PWD##*/}" = "user's workspace" || return 3
+ls -l "$2" >&2
+cat "$2"
+return 17
+"#;
+        let contents = b"{\"fixture\":1}\n";
+        let result = run_transfer_fixture(&script, fake_opencode, Some(contents)).await;
+        assert_eq!(result.status.code(), Some(17));
+        assert_eq!(result.stdout, contents);
+        assert_private_scratch_removed(&result);
+        let diagnostics = std::str::from_utf8(&result.stderr).unwrap();
+        assert!(diagnostics
+            .lines()
+            .nth(2)
+            .unwrap()
+            .starts_with("-rw-------"));
+    }
+
+    #[tokio::test]
+    async fn remote_export_sends_bundle_and_cleans_up_private_scratch() {
+        let script = remote_extract_script("/home/me/ws", REMOTE_TRANSFER_TIMEOUT_SECS);
         // The query is built by the shared SQL helper and passed as one
         // shell-quoted argument (no raw $dir splice into the SQL literal).
-        assert!(s.contains(&shell_sq(&newest_session_sql("/home/me/ws"))));
-        assert!(s.contains("opencode db"));
-        assert!(s.contains("parent_id IS NULL"));
-        assert!(s.contains("opencode export \"$sid\" > \"$cmx_file\""));
-        assert!(s.contains("echo \"CMX_OC_SID=$sid\""));
-        // A failed export leaves no partial transcript behind.
-        assert!(s.contains("rm -f \"$cmx_file\""));
+        assert!(script.contains(&shell_sq(&newest_session_sql("/home/me/ws"))));
+        let fake_opencode = r#"
+case "$1" in
+    db) printf 'id\nses_fixture\n' ;;
+    export) test "$2" = ses_fixture && printf '{"fixture":1}\n' ;;
+    *) return 3 ;;
+esac
+"#;
+        let fallback = non_gnu_timeout_with_blocked_perl_alarm(&script);
+        for script in [&script, &fallback] {
+            let result = run_transfer_fixture(script, fake_opencode, None).await;
+            assert!(result.status.success(), "{result:?}");
+            let (id, bundle) = remote_export_bundle(&result.stdout).unwrap().unwrap();
+            assert_eq!(id, "ses_fixture");
+            assert_eq!(bundle, b"{\"fixture\":1}\n");
+            assert_private_scratch_removed(&result);
+        }
     }
 
-    #[test]
-    fn remote_extract_removes_a_failed_exports_partial_bundle() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let bin = home.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let opencode = bin.join("opencode");
-        std::fs::write(
-            &opencode,
-            "#!/bin/sh\nif [ \"$1\" = db ]; then echo ses_test; else printf partial; exit 1; fi\n",
+    #[tokio::test]
+    async fn remote_export_cleans_up_after_disconnect_during_stall() {
+        // GNU timeout can report the deadline (124) or SIGKILL (137).
+        assert_remote_export_cleanup(
+            &remote_extract_script("/home/me/ws", 2),
+            &[124, 128 + libc::SIGKILL],
         )
-        .unwrap();
-        std::fs::set_permissions(&opencode, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let bundle = unique_remote_bundle();
-        let script = remote_extract_script("/home/me/ws", &bundle);
-        let output = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home.path().canonicalize().unwrap())
-            .env(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            )
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(!String::from_utf8_lossy(&output.stdout).contains("CMX_OC_SID="));
-        assert!(!home
-            .path()
-            .join(bundle.strip_prefix("~/").unwrap())
-            .exists());
+        .await;
     }
 
-    #[test]
-    fn remote_bundles_are_private_and_out_of_shared_tmp() {
-        let bundle = unique_remote_bundle();
-        assert!(bundle.starts_with("~/.codemux-opencode-sync/codemux-opencode-"));
-        // The export checks ancestors before creating the private folder.
-        let s = remote_extract_script("/home/me/ws", &bundle);
-        assert!(s.contains("cmx_check_ancestor"), "{s}");
-        assert!(s.find("cmx_check_ancestor").unwrap() < s.find("mkdir -m 700").unwrap());
-        assert!(s.contains("set -C"));
-        assert!(!s.contains("/tmp"), "{s}");
+    #[tokio::test]
+    async fn perl_export_deadline_works_with_a_blocked_alarm_signal() {
+        let script = remote_extract_script("/home/me/ws", 2);
+        assert_remote_export_cleanup(
+            &non_gnu_timeout_with_blocked_perl_alarm(&script),
+            &[128 + libc::SIGKILL],
+        )
+        .await;
     }
 
-    #[test]
-    fn remote_bundle_dir_prep_runs_in_a_shell() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), home.path().join(".cache")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), home.path().join(".codemux")).unwrap();
-        let bundle = unique_remote_bundle();
-        let script =
-            remote_bundle_command(&bundle, true, "set -C\nprintf data > \"$cmx_file\"").unwrap();
-        let status = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home.path().canonicalize().unwrap())
-            .status()
+    async fn assert_remote_export_cleanup(script: &str, timeout_statuses: &[i32]) {
+        let fake_opencode = r#"
+case "$1" in
+    db) printf 'id\nses_fixture\n' ;;
+    export)
+        printf 'partial export\n'
+        printf 'export started\n' >&2
+        sleep 60
+        ;;
+    *) return 3 ;;
+esac
+"#;
+        let mut child = transfer_fixture(script, fake_opencode)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
             .unwrap();
-        assert!(status.success());
-        let dir = home.path().join(".codemux-opencode-sync");
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir), 0o700);
-        let file = home.path().join(bundle.strip_prefix("~/").unwrap());
-        assert_eq!(mode(&file), 0o600);
-        let retry = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&script)
-            .env("HOME", home.path().canonicalize().unwrap())
-            .status()
-            .unwrap();
-        assert!(
-            !retry.success(),
-            "an existing bundle must not be overwritten"
-        );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
-        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn remote_bundle_dir_prep_refuses_a_symlinked_folder() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(elsewhere.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), home.path().join(".codemux-opencode-sync"))
-            .unwrap();
-        let bundle = unique_remote_bundle();
-        let script =
-            remote_bundle_command(&bundle, true, "set -C\nprintf data > \"$cmx_file\"").unwrap();
-        let status = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(script)
-            .env("HOME", home.path().canonicalize().unwrap())
-            .status()
-            .unwrap();
-        assert!(!status.success());
-        assert_eq!(
-            std::fs::read_dir(elsewhere.path()).unwrap().count(),
-            0,
-            "nothing written through the link"
-        );
-        let mode = std::fs::metadata(elsewhere.path())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o755, "the link target keeps its mode");
-    }
-
-    #[test]
-    fn remote_bundle_operations_refuse_writable_parent_and_redirected_cleanup() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let bundle_dir = home.path().join(".codemux-opencode-sync");
-        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
-        let bundle = unique_remote_bundle();
-        let write =
-            remote_bundle_command(&bundle, true, "set -C\nprintf data > \"$cmx_file\"").unwrap();
-        let run = |script: &str| {
-            std::process::Command::new("sh")
-                .arg("-c")
-                .arg(script)
-                .env("HOME", home.path().canonicalize().unwrap())
-                .status()
+        let mut diagnostics = BufReader::new(child.stderr.take().unwrap()).lines();
+        let directory = tokio::time::timeout(Duration::from_secs(10), async {
+            let directory = PathBuf::from(diagnostics.next_line().await.unwrap().unwrap());
+            assert!(diagnostics
+                .next_line()
+                .await
                 .unwrap()
-        };
-        assert!(!run(&write).success());
-        assert!(
-            !bundle_dir.exists(),
-            "nothing created below the writable parent"
-        );
+                .unwrap()
+                .starts_with("drwx------"));
+            assert_eq!(
+                diagnostics.next_line().await.unwrap().unwrap(),
+                "export started"
+            );
+            directory
+        })
+        .await
+        .expect("export started before disconnect");
+        assert!(directory.join("session.json").is_file());
 
-        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(run(&write).success());
-        let file = home.path().join(bundle.strip_prefix("~/").unwrap());
-        std::fs::rename(&bundle_dir, home.path().join("elsewhere")).unwrap();
-        std::os::unix::fs::symlink(home.path().join("elsewhere"), &bundle_dir).unwrap();
-        let cleanup = remote_bundle_cleanup_command(&bundle).unwrap();
-        assert!(!run(&cleanup).success());
-        assert!(home
-            .path()
-            .join("elsewhere")
-            .join(file.file_name().unwrap())
-            .exists());
+        // A disconnected SSH client can close the pipe without signaling
+        // the waiting shell. Leave stderr open to observe worker exit.
+        drop(child.stdout.take().unwrap());
+        let status = tokio::time::timeout(Duration::from_secs(15), async {
+            let status = child.wait().await.unwrap();
+            while diagnostics.next_line().await.unwrap().is_some() {}
+            status
+        })
+        .await
+        .expect("the remote transfer and its children exited");
+        assert!(!directory.exists(), "scratch remains at {directory:?}");
+        assert!(
+            status.code().is_some_and(|code| timeout_statuses.contains(&code)),
+            "unexpected timeout status: {status}"
+        );
     }
 
     #[test]
@@ -933,7 +637,7 @@ mod tests {
         // apostrophe doubled), exactly like the local-side newest_session_sql —
         // never spliced raw via a shell variable, which breaks the SQL literal.
         let cwd = "/Users/O'Brien/ws";
-        let s = remote_extract_script(cwd, "~/.codemux-opencode-sync/b.json");
+        let s = remote_extract_script(cwd, REMOTE_TRANSFER_TIMEOUT_SECS);
         assert!(
             s.contains(&shell_sq(&newest_session_sql(cwd))),
             "must embed the SQL-escaped query; got:\n{s}"
@@ -942,66 +646,5 @@ mod tests {
             !s.contains("'$dir'"),
             "must not splice the raw path into the SQL string literal"
         );
-    }
-
-    #[test]
-    fn unique_tokens_differ() {
-        // Two bundles requested back to back must not collide.
-        assert_ne!(unique_remote_bundle(), unique_remote_bundle());
-        let a = local_bundle().unwrap();
-        let b = local_bundle().unwrap();
-        assert_ne!(a.path(), b.path());
-        assert!(a.path().to_string_lossy().contains("codemux-opencode-"));
-    }
-
-    #[test]
-    fn cleanup_only_targets_bundles_inside_the_bundle_folder() {
-        assert!(remote_bundle_name(&unique_remote_bundle()).is_some());
-        assert!(remote_bundle_name("~/.codemux-opencode-sync/b.json").is_some());
-        for path in [
-            "~/.codemux-opencode-sync",
-            "~/.codemux-opencode-sync/",
-            "~/.codemux-opencode-sync/../x.json",
-            "~/.codemux-opencode-sync/a/../../x.json",
-            "~/.codemux-opencode-sync/sub/b.json",
-            "~/.codemux-opencode-syncx/b.json",
-            "/tmp/codemux-opencode-1.json",
-            "~/.ssh/authorized_keys",
-            "~/.codemux-opencode-sync/$(touch bad)",
-            "",
-        ] {
-            assert!(remote_bundle_name(path).is_none(), "{path}");
-        }
-    }
-
-    #[tokio::test]
-    async fn bounded_cleanup_gives_up_on_a_hung_command() {
-        let mut cmd = Command::new("sleep");
-        cmd.arg("30");
-        let started = std::time::Instant::now();
-        let result = run_bounded(cmd, Duration::from_millis(200)).await;
-        assert!(result.unwrap_err().contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[tokio::test]
-    async fn bounded_cleanup_reports_a_failed_command() {
-        assert!(run_bounded(Command::new("false"), Duration::from_secs(5))
-            .await
-            .is_err());
-        assert!(run_bounded(Command::new("true"), Duration::from_secs(5))
-            .await
-            .is_ok());
-    }
-
-    #[test]
-    fn local_bundle_is_owner_only_and_removed_on_drop() {
-        use std::os::unix::fs::PermissionsExt;
-        let bundle = local_bundle().unwrap();
-        let path = bundle.path().to_path_buf();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        drop(bundle);
-        assert!(!path.exists());
     }
 }
