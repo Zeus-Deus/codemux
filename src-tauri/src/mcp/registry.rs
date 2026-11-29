@@ -292,6 +292,12 @@ impl McpRegistry {
         })
     }
 
+    /// Changes whenever a startup retry begins, including one that has
+    /// already finished. A Codex resume compares it around its tool snapshot.
+    pub async fn startup_retry_revision(&self) -> u64 {
+        self.inner.lock().await.startup_retry_revision
+    }
+
     /// Cheap clone of the registry handle. Exit-handler shorthand.
     pub fn clone_handle(&self) -> Self {
         self.clone()
@@ -316,6 +322,10 @@ struct RegistryInner {
     /// in here under `"codemux-self"` once spawned.
     handles: HashMap<String, McpServerHandle>,
     startup_retries: HashMap<String, StartupRetryState>,
+    /// Bumped whenever a startup retry begins. A retry can start and settle
+    /// between two `has_visible_startup_retry` checks; comparing this
+    /// revision across them reveals it.
+    startup_retry_revision: u64,
     /// Mirror of the frontend zustand `disabledIds` — written by
     /// `set_disabled_ids` whenever the store changes. Disabled servers
     /// are skipped during `prime_for_chat` and stopped if currently
@@ -340,6 +350,7 @@ impl Default for McpRegistry {
             inner: Arc::new(Mutex::new(RegistryInner {
                 handles: HashMap::new(),
                 startup_retries: HashMap::new(),
+                startup_retry_revision: 0,
                 plugins: HashMap::new(),
                 watchers: HashMap::new(),
                 cancel_calls: HashMap::new(),
@@ -1345,6 +1356,7 @@ impl McpRegistry {
                 active: true,
                 next_cycle: now,
             });
+            inner.startup_retry_revision += 1;
             generation
         };
 
@@ -1515,6 +1527,7 @@ impl McpRegistry {
             active: true,
             next_cycle: Instant::now(),
         });
+        inner.startup_retry_revision += 1;
         inner.handles.insert(config.id.clone(), handle);
     }
 
@@ -2600,6 +2613,26 @@ mod tests {
         assert!(matches!(handle.status, McpServerStatus::Errored { .. }));
         assert_ne!(handle.config.raw["runtimeGeneration"], generation);
         assert_eq!(handle.config.command, changed.command);
+    }
+
+    #[tokio::test]
+    async fn startup_retry_revision_outlives_a_finished_retry() {
+        let reg = McpRegistry::new();
+        let cfg = make_config("revision", "revision", "/no/such/binary/at/all");
+        let before = reg.startup_retry_revision().await;
+        reg.set_prime_configs_for_test(vec![cfg.clone()]).await;
+        assert!(reg.prime_for_chat(None::<&tauri::AppHandle<tauri::Wry>>, None).await);
+        assert!(reg.inner.lock().await.startup_retries.contains_key(&cfg.id));
+        let scheduled = reg.startup_retry_revision().await;
+        assert_ne!(scheduled, before);
+
+        // Removing the definition ends the retry; the revision stays moved,
+        // so a resume that saw no active retry on either side still defers.
+        reg.set_prime_configs_for_test(Vec::new()).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!reg.inner.lock().await.startup_retries.contains_key(&cfg.id));
+        assert!(!reg.has_visible_startup_retry(None).await);
+        assert_eq!(reg.startup_retry_revision().await, scheduled);
     }
 
     #[tokio::test]

@@ -74,6 +74,17 @@ fn resolve_catalog_service_tier(
 /// `sendRequest(..., 20_000)` default.
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Returned instead of resuming or replacing a saved thread while the MCP
+/// servers its catalog needs are still being retried. Callers must not fall
+/// back to a fresh thread on this error; the same thread resumes once the
+/// tools are back.
+pub(crate) const CATALOG_RECOVERING_MESSAGE: &str =
+    "MCP tools are recovering; retry this Codex chat when the tool catalog settles";
+
+pub(crate) fn is_catalog_recovering(error: &ProviderError) -> bool {
+    matches!(error, ProviderError::ValidationError { message } if message == CATALOG_RECOVERING_MESSAGE)
+}
+
 const CODEX_DEFAULT_MODE_INSTRUCTIONS: &str = r#"<collaboration_mode># Collaboration Mode: Default
 
 You are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active.
@@ -605,6 +616,12 @@ impl CodexSession {
         let mcp_project_scope = mcp_registry
             .as_ref()
             .map(|_| crate::mcp::McpProjectScope::new(&cwd));
+        // Read before any tool snapshot: a retry that starts and settles
+        // before the resume decision is invisible to both active checks.
+        let catalog_revision_before_snapshot = match mcp_registry.as_ref() {
+            Some(registry) => Some(registry.startup_retry_revision().await),
+            None => None,
+        };
         // Capture the live registry tool surface once for thread/start.
         // Codex persists dynamic tool definitions in the rollout, while the
         // request handler below always dispatches through the live registry.
@@ -806,7 +823,11 @@ impl CodexSession {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let catalog_recovering = catalog_recovering_before_snapshot || match mcp_registry.as_ref() {
-            Some(registry) => registry.has_visible_startup_retry(mcp_project_scope.as_ref()).await,
+            Some(registry) => {
+                registry.has_visible_startup_retry(mcp_project_scope.as_ref()).await
+                    || catalog_revision_before_snapshot
+                        != Some(registry.startup_retry_revision().await)
+            }
             None => false,
         };
         let resume_cursor = match resume_cursor {
@@ -817,7 +838,7 @@ impl CodexSession {
             {
                 if catalog_recovering {
                     return Err(ProviderError::ValidationError {
-                        message: "MCP tools are recovering; retry this Codex chat when the tool catalog settles".into(),
+                        message: CATALOG_RECOVERING_MESSAGE.into(),
                     });
                 }
                 if require_original {

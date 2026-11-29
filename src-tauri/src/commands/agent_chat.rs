@@ -3524,11 +3524,13 @@ async fn ensure_live_session_locked<R: Runtime>(
         Err(err)
             if resume_cursor.is_some()
                 && !require_original
-                && !matches!(provider_kind, ProviderKind::Hermes | ProviderKind::Acp) =>
+                && !matches!(provider_kind, ProviderKind::Hermes | ProviderKind::Acp)
+                && !crate::agent_provider::codex::session::is_catalog_recovering(&err) =>
         {
             // Resume-start failed — retry once as a fresh session. The
             // transcript already hydrates from the DB, so the user keeps
-            // their visible history.
+            // their visible history. Codex catalog recovery is excluded: the
+            // saved thread stays and resumes once its MCP tools are back.
             eprintln!(
                 "[codemux::agent_chat] resume-start failed for thread={} ({err}); \
                  retrying as a fresh session",
@@ -13149,6 +13151,8 @@ mod tests {
         started_cursors: Mutex<Vec<Option<serde_json::Value>>>,
         returned_cursor: Option<serde_json::Value>,
         fail_resume_once: std::sync::atomic::AtomicBool,
+        /// Fails the next resume the way Codex does while MCP tools recover.
+        catalog_recovering_once: std::sync::atomic::AtomicBool,
         stop_started: tokio::sync::Notify,
         stop_completed: tokio::sync::Notify,
         stop_release: Option<Arc<tokio::sync::Notify>>,
@@ -13180,6 +13184,13 @@ mod tests {
                 return Err(ProviderError::ProcessError {
                     message: "test resume failed".into(),
                     source: None,
+                });
+            }
+            if input.resume_cursor.is_some()
+                && self.catalog_recovering_once.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(ProviderError::ValidationError {
+                    message: crate::agent_provider::codex::session::CATALOG_RECOVERING_MESSAGE.into(),
                 });
             }
             self.live.lock().unwrap().insert(input.thread_id.0.clone());
@@ -13373,6 +13384,47 @@ mod tests {
                 Some(json!({"resume": "new-native", "toolCatalogKey": new_key})),
             ]
         );
+    }
+
+    /// An ordinary send must not replace the saved Codex thread while its MCP
+    /// tools recover: it fails retryably, and the next send resumes that id.
+    #[tokio::test]
+    async fn codex_rebuild_keeps_the_saved_thread_while_tools_recover() {
+        let thread = "recovering-catalog-chat";
+        let key = "a".repeat(64);
+        let provider = Arc::new(PlacementProvider {
+            returned_cursor: Some(json!({"threadId": "old-native", "toolCatalogKey": key})),
+            catalog_recovering_once: std::sync::atomic::AtomicBool::new(true),
+            ..Default::default()
+        });
+        let (app, _) = placement_app(thread, None, provider.clone()).await;
+        let handle = app.handle().clone();
+        let db = handle.state::<DatabaseStore>();
+        db.set_agent_chat_native_cursor(thread, "old-native", Some(&key)).unwrap();
+        let saved = json!({"resume": "old-native", "toolCatalogKey": key});
+
+        let error = ensure_live_session(&handle, ProviderKind::Codex, &ThreadId(thread.into()))
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains(crate::agent_provider::codex::session::CATALOG_RECOVERING_MESSAGE),
+            "{error}"
+        );
+        assert_eq!(*provider.started_cursors.lock().unwrap(), vec![Some(saved.clone())]);
+        let record = db.get_agent_chat_session(thread).unwrap();
+        assert_eq!(record.sdk_session_id.as_deref(), Some("old-native"));
+        assert_eq!(record.codex_tool_catalog_key.as_deref(), Some(key.as_str()));
+
+        ensure_live_session(&handle, ProviderKind::Codex, &ThreadId(thread.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            *provider.started_cursors.lock().unwrap(),
+            vec![Some(saved.clone()), Some(saved)]
+        );
+        let record = db.get_agent_chat_session(thread).unwrap();
+        assert_eq!(record.sdk_session_id.as_deref(), Some("old-native"));
+        assert_eq!(record.codex_tool_catalog_key.as_deref(), Some(key.as_str()));
     }
 
     #[tokio::test]
