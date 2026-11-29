@@ -65,18 +65,20 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::ws::Message;
-use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
+use iroh::endpoint::{presets, Connection, QuicTransportConfig, RecvStream, SendStream};
 use iroh::{Endpoint, SecretKey};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::time::timeout;
 
 use super::server::OutboundRx;
-use super::Shared;
+use super::{ListenerLife, Shared};
 use crate::database::DatabaseStore;
 use crate::web_remote::auth::{self, AuthedSession};
 
@@ -87,6 +89,9 @@ pub const IROH_ALPN: &[u8] = b"codemux/web-remote/0";
 /// File (under a private app-data subdirectory) holding the machine-guarded iroh identity key.
 const KEY_FILE: &str = "web-remote-iroh.key";
 const KEY_DIR: &str = "iroh-identity";
+const MAX_RELAY_CONNECTIONS: usize = 64;
+const MAX_HANDSHAKE_LEN: usize = 8 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ── Kind-tagged, length-delimited codec ─────────────────────────────
 
@@ -147,14 +152,24 @@ pub fn encode_frame(kind: u8, payload: &[u8]) -> Vec<u8> {
 /// boundary-less QUIC byte stream. Feed it arbitrary read chunks with
 /// [`push`](Self::push); pull complete frames with
 /// [`next_frame`](Self::next_frame).
-#[derive(Default)]
 pub struct FrameDecoder {
     buf: Vec<u8>,
+    max_frame_len: usize,
+}
+
+impl Default for FrameDecoder {
+    fn default() -> Self {
+        Self::with_limit(MAX_FRAME_LEN)
+    }
 }
 
 impl FrameDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn with_limit(max_frame_len: usize) -> Self {
+        Self { buf: Vec::new(), max_frame_len }
     }
 
     /// Append freshly read bytes.
@@ -174,7 +189,7 @@ impl FrameDecoder {
             return Err(CodecError::UnknownKind(kind));
         }
         let len = u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
-        if len > MAX_FRAME_LEN {
+        if len > self.max_frame_len {
             return Err(CodecError::FrameTooLarge(len));
         }
         if self.buf.len() < HEADER_LEN + len {
@@ -356,9 +371,10 @@ struct AccountHello {
 pub enum AccountHandshakeReject {
     /// The first frame was not a well-formed `hello-account` control frame.
     Malformed,
-    /// The control plane did not vouch for the grant (bad signature, expired,
-    /// or the verify call itself failed) — `valid:false` or a network error.
+    /// The verifier explicitly rejected the grant with `valid:false`.
     Unverified,
+    /// The verifier could not answer. Close the stream to let the client retry.
+    VerifierUnavailable,
     /// The grant is for a different device's `node_id` than this desktop's.
     WrongNode,
     /// The grant's account `uid` is not the desktop's signed-in user (or the
@@ -378,10 +394,11 @@ pub enum AccountHandshakeReject {
 }
 
 impl AccountHandshakeReject {
-    fn code(&self) -> &'static str {
-        match self {
+    fn code(&self) -> Option<&'static str> {
+        Some(match self {
             AccountHandshakeReject::Malformed => "malformed_handshake",
             AccountHandshakeReject::Unverified => "grant_invalid",
+            AccountHandshakeReject::VerifierUnavailable => return None,
             AccountHandshakeReject::WrongNode => "wrong_device",
             AccountHandshakeReject::WrongAccount => "account_mismatch",
             AccountHandshakeReject::NonceMismatch => "nonce_mismatch",
@@ -389,16 +406,16 @@ impl AccountHandshakeReject {
             AccountHandshakeReject::Revoked => "session_revoked",
             AccountHandshakeReject::Pending { .. } => "pending_approval",
             AccountHandshakeReject::Internal(_) => "internal_error",
-        }
+        })
     }
 }
 
-fn account_reject_frame_bytes(reject: &AccountHandshakeReject) -> Vec<u8> {
-    let mut reply = json!({ "t": "unauthorized", "reason": reject.code() });
+fn account_reject_frame_bytes(reject: &AccountHandshakeReject) -> Option<Vec<u8>> {
+    let mut reply = json!({ "t": "unauthorized", "reason": reject.code()? });
     if let AccountHandshakeReject::Pending { browser_label } = reject {
         reply["browser_label"] = json!(browser_label);
     }
-    reply.to_string().into_bytes()
+    Some(reply.to_string().into_bytes())
 }
 
 /// Whether a first frame is a `hello-account` frame (the account/relay path).
@@ -471,21 +488,29 @@ struct GrantIdentity {
 
 /// Call the control plane's grant-verify endpoint. This is a machine-to-machine
 /// check — the grant is the sole credential, so no user bearer is sent. Reuses
-/// the same `CODEMUX_API_URL` base every other API call reads.
-async fn verify_grant(base: &str, grant: &str) -> Result<GrantVerifyResponse, String> {
+/// the same `CODEMUX_API_URL` base every other API call reads. A base the API
+/// client refuses is a definitive denial; a verifier that does not answer
+/// within `deadline` is [`AccountHandshakeReject::VerifierUnavailable`].
+async fn verify_grant(
+    base: &str,
+    grant: &str,
+    deadline: Duration,
+) -> Result<GrantVerifyResponse, AccountHandshakeReject> {
     let url = format!("{base}/api/devices/grant/verify");
-    let resp = crate::auth::api_client(base)?
+    let client =
+        crate::auth::api_client(base).map_err(|_| AccountHandshakeReject::Unverified)?;
+    let unavailable = |_| AccountHandshakeReject::VerifierUnavailable;
+    let response = client
         .post(&url)
+        .timeout(deadline)
         .json(&json!({ "grant": grant }))
         .send()
         .await
-        .map_err(|e| format!("grant verify request failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("grant verify returned {}", resp.status()));
+        .map_err(unavailable)?;
+    if !response.status().is_success() {
+        return Err(AccountHandshakeReject::VerifierUnavailable);
     }
-    resp.json::<GrantVerifyResponse>()
-        .await
-        .map_err(|e| format!("grant verify parse failed: {e}"))
+    response.json::<GrantVerifyResponse>().await.map_err(unavailable)
 }
 
 /// Pure accept/reject matrix for a verified grant, given this desktop's own
@@ -535,12 +560,14 @@ fn evaluate_grant(
 ///
 /// Takes `db` + `own_node_id` explicitly (rather than reaching through an
 /// `AppHandle`) so the full network + mint path is unit-testable with a mocked
-/// verify endpoint and an in-memory DB.
+/// verify endpoint and an in-memory DB. `verify_deadline` bounds the wait for
+/// the verifier.
 async fn authorize_account_handshake(
     db: &DatabaseStore,
     shared: &Arc<Shared>,
     own_node_id: &str,
     hello: &AccountHello,
+    verify_deadline: Duration,
 ) -> Result<String, AccountHandshakeReject> {
     if hello.browser_key.len() != auth::TOKEN_BYTES * 2
         || !hello.browser_key.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
@@ -555,9 +582,7 @@ async fn authorize_account_handshake(
     let own_user_id = crate::auth::active_account_id_from_record(&auth_record)
         .ok_or(AccountHandshakeReject::WrongAccount)?;
     let base = crate::auth::api_base_url().map_err(|_| AccountHandshakeReject::Unverified)?;
-    let resp = verify_grant(&base, &hello.grant)
-        .await
-        .map_err(|_| AccountHandshakeReject::Unverified)?;
+    let resp = verify_grant(&base, &hello.grant, verify_deadline).await?;
 
     let identity = evaluate_grant(&resp, own_node_id, Some(&own_user_id), &hello.nonce)?;
     // Read approval state after the network await.
@@ -2637,6 +2662,7 @@ fn persisted_node_id_at(path: &Path) -> Option<String> {
 struct RunningIroh {
     endpoint: Endpoint,
     accept: tauri::async_runtime::JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
 }
 
 /// Owns the (optional) running iroh endpoint. Lives inside [`Shared`] so the
@@ -2693,6 +2719,12 @@ pub(crate) async fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) 
     let endpoint = Endpoint::builder(presets::N0)
         .secret_key(key)
         .alpns(vec![IROH_ALPN.to_vec()])
+        .transport_config(
+            QuicTransportConfig::builder()
+                .max_concurrent_bidi_streams(1u32.into())
+                .max_concurrent_uni_streams(0u32.into())
+                .build(),
+        )
         .bind()
         .await
         .map_err(|e| format!("iroh endpoint bind failed: {e}"))?;
@@ -2707,14 +2739,17 @@ pub(crate) async fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) 
         let cfg = shared.config.lock().unwrap();
         let wanted = super::relay_wanted(&cfg);
         if wanted {
+            let (shutdown, life) = watch::channel(false);
             let accept = tauri::async_runtime::spawn(accept_loop(
                 app.clone(),
                 shared.clone(),
                 endpoint.clone(),
+                ListenerLife(life),
             ));
             let running = RunningIroh {
                 endpoint: endpoint.clone(),
                 accept,
+                shutdown,
             };
             shared.iroh.install(running, node_id.clone());
         }
@@ -2756,6 +2791,7 @@ pub(crate) async fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) 
 /// [`ConnectionRegistry`]: super::server::ConnectionRegistry
 pub(crate) fn stop(shared: &Arc<Shared>) {
     if let Some(running) = shared.iroh.take() {
+        running.shutdown.send_replace(true);
         running.accept.abort();
         let endpoint = running.endpoint;
         tauri::async_runtime::spawn(async move {
@@ -2767,33 +2803,84 @@ pub(crate) fn stop(shared: &Arc<Shared>) {
 // ── Accept + connection bridge ──────────────────────────────────────
 
 /// Accept incoming iroh connections until the endpoint closes.
-async fn accept_loop<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, endpoint: Endpoint) {
+async fn accept_loop<R: Runtime>(
+    app: AppHandle<R>,
+    shared: Arc<Shared>,
+    endpoint: Endpoint,
+    life: ListenerLife,
+) {
+    let connections = Arc::new(Semaphore::new(MAX_RELAY_CONNECTIONS));
     while let Some(incoming) = endpoint.accept().await {
-        let app = app.clone();
-        let shared = shared.clone();
-        tauri::async_runtime::spawn(async move {
-            match incoming.await {
-                Ok(conn) => handle_connection(app, shared, conn).await,
-                Err(e) => eprintln!("[codemux::web_remote] iroh incoming connection failed: {e}"),
-            }
-        });
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        tauri::async_runtime::spawn(serve_incoming(
+            app.clone(),
+            shared.clone(),
+            incoming,
+            life.clone(),
+            permit,
+        ));
     }
 }
 
-/// One accepted iroh connection. A connection may carry several bi-streams;
-/// each bi-stream is an independent web-remote "socket" (its own handshake, its
-/// own registry entry), mirroring how each WS upgrade is one socket.
-async fn handle_connection<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, conn: Connection) {
-    loop {
-        match conn.accept_bi().await {
-            Ok((send, recv)) => {
-                let app = app.clone();
-                let shared = shared.clone();
-                tauri::async_runtime::spawn(handle_bi_stream(app, shared, send, recv));
-            }
-            // The connection closed (or errored) — stop accepting its streams.
-            Err(_) => break,
+/// Serve one admitted connection, holding its relay permit until it ends.
+async fn serve_incoming<R: Runtime>(
+    app: AppHandle<R>,
+    shared: Arc<Shared>,
+    incoming: iroh::endpoint::Incoming,
+    life: ListenerLife,
+    _permit: OwnedSemaphorePermit,
+) {
+    if let Ok(Ok(conn)) = timeout(HANDSHAKE_TIMEOUT, incoming).await {
+        handle_connection(app, shared, conn, life).await;
+    }
+}
+
+/// One QUIC connection carries the browser's one control stream.
+async fn handle_connection<R: Runtime>(
+    app: AppHandle<R>,
+    shared: Arc<Shared>,
+    conn: Connection,
+    life: ListenerLife,
+) {
+    if let Ok(Ok((send, recv))) = timeout(HANDSHAKE_TIMEOUT, conn.accept_bi()).await {
+        handle_bi_stream(app, shared, &conn, send, recv, life).await;
+    }
+    conn.close(0u32.into(), b"control stream closed");
+}
+
+async fn reject_handshake(
+    conn: &Connection,
+    send: &mut SendStream,
+    life: &mut ListenerLife,
+    payload: &[u8],
+) {
+    let delivery = timeout(HANDSHAKE_TIMEOUT, async {
+        if write_frame(send, KIND_TEXT, payload).await.is_ok() && send.finish().is_ok() {
+            // A QUIC ACK only confirms receipt by the transport. The browser
+            // closes the connection after decoding the denial.
+            conn.closed().await;
         }
+    });
+    tokio::select! {
+        biased;
+        _ = life.stopped() => {}
+        _ = delivery => {}
+    }
+}
+
+async fn reject_account_handshake(
+    conn: &Connection,
+    send: &mut SendStream,
+    life: &mut ListenerLife,
+    reject: &AccountHandshakeReject,
+) {
+    // A verifier outage ends the connection without a denial frame. Browsers
+    // can use their usual transport retry and mint a fresh grant and nonce.
+    if let Some(payload) = account_reject_frame_bytes(reject) {
+        reject_handshake(conn, send, life, &payload).await;
     }
 }
 
@@ -2805,18 +2892,20 @@ async fn handle_connection<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, c
 async fn handle_bi_stream<R: Runtime>(
     app: AppHandle<R>,
     shared: Arc<Shared>,
+    conn: &Connection,
     mut send: SendStream,
     mut recv: RecvStream,
+    mut life: ListenerLife,
 ) {
-    let mut decoder = FrameDecoder::new();
+    let mut decoder = FrameDecoder::with_limit(MAX_HANDSHAKE_LEN);
     let mut readbuf = vec![0u8; 16 * 1024];
 
     // 1. Handshake: the first frame either presents an existing session token
     //    (LAN/Tailscale path) or an account connection grant (from-anywhere
-    //    path). The `t` field routes it; each path resolves to a `session_id`
-    //    the stream then binds to, or writes an `unauthorized` frame and closes.
-    let handshake = match read_frame(&mut recv, &mut decoder, &mut readbuf).await {
-        Ok(Some(f)) => f,
+    //    path). The `t` field routes it; an admitted stream binds to its
+    //    session ID. Definitive denials send an `unauthorized` frame.
+    let handshake = match timeout(HANDSHAKE_TIMEOUT, read_frame(&mut recv, &mut decoder, &mut readbuf)).await {
+        Ok(Ok(Some(f))) => f,
         _ => return, // stream ended / codec error before a handshake arrived
     };
     let session_id = if is_account_handshake(&handshake) {
@@ -2828,15 +2917,24 @@ async fn handle_bi_stream<R: Runtime>(
             Some(h) => h,
             None => {
                 let reject = AccountHandshakeReject::Malformed;
-                let _ =
-                    write_frame(&mut send, KIND_TEXT, &account_reject_frame_bytes(&reject)).await;
-                let _ = send.finish();
+                reject_account_handshake(conn, &mut send, &mut life, &reject).await;
                 return;
             }
         };
         let admit = {
             let db = app.state::<DatabaseStore>();
-            authorize_account_handshake(&db, &shared, &own_node_id, &hello).await
+            // The verifier call is not tied to the QUIC connection, so watch
+            // for the browser leaving. The database is only touched in the
+            // poll that completes verification, so cancelling here writes
+            // nothing.
+            tokio::select! {
+                biased;
+                _ = life.stopped() => return,
+                _ = conn.closed() => return,
+                result = authorize_account_handshake(
+                    &db, &shared, &own_node_id, &hello, HANDSHAKE_TIMEOUT,
+                ) => result,
+            }
         };
         match admit {
             Ok(id) => id,
@@ -2844,9 +2942,7 @@ async fn handle_bi_stream<R: Runtime>(
                 if matches!(reject, AccountHandshakeReject::Pending { .. }) {
                     super::emit_state_changed(&app);
                 }
-                let _ =
-                    write_frame(&mut send, KIND_TEXT, &account_reject_frame_bytes(&reject)).await;
-                let _ = send.finish();
+                reject_account_handshake(conn, &mut send, &mut life, &reject).await;
                 return;
             }
         }
@@ -2860,8 +2956,7 @@ async fn handle_bi_stream<R: Runtime>(
         match session {
             Ok(s) => s.id,
             Err(reject) => {
-                let _ = write_frame(&mut send, KIND_TEXT, &reject_frame_bytes(&reject)).await;
-                let _ = send.finish();
+                reject_handshake(conn, &mut send, &mut life, &reject_frame_bytes(&reject)).await;
                 return;
             }
         }
@@ -2880,17 +2975,28 @@ async fn handle_bi_stream<R: Runtime>(
         .connections
         .register(&session_id, crate::web_remote::server::Transport::Relay, out_tx.clone(), close_tx.clone());
 
-    // 3. Acknowledge only while the newly registered connection is authorized.
-    if !auth::session_status(&db, &session_id).is_approved()
-        || out_tx.is_closed()
-        || write_frame(&mut send, KIND_TEXT, &welcome_frame_bytes(&session_id))
-            .await
-            .is_err()
-    {
+    // 3. Acknowledge only while the newly registered connection is authorized
+    //    and its listener still runs. Registering first means a revocation
+    //    during setup is either visible here or reaches `close_rx`.
+    if !life.live() || !auth::session_status(&db, &session_id).is_approved() || out_tx.is_closed() {
+        shared.connections.unregister(conn_id);
+        return;
+    }
+    let welcome = timeout(HANDSHAKE_TIMEOUT, async {
+        write_frame(&mut send, KIND_TEXT, &welcome_frame_bytes(&session_id)).await
+    });
+    let sent = tokio::select! {
+        biased;
+        _ = life.stopped() => false,
+        _ = close_rx.changed() => false,
+        result = welcome => matches!(result, Ok(Ok(()))),
+    };
+    if !sent {
         shared.connections.unregister(conn_id);
         return;
     }
     super::emit_state_changed(&app);
+    decoder.max_frame_len = MAX_FRAME_LEN;
     let writer = {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -2921,6 +3027,8 @@ async fn handle_bi_stream<R: Runtime>(
     tokio::pin!(account_expired);
     loop {
         tokio::select! {
+            biased;
+            _ = life.stopped() => break,
             _ = &mut account_expired => break,
             changed = close_rx.changed() => {
                 if changed.is_err() || *close_rx.borrow() {
@@ -2979,6 +3087,16 @@ mod tests {
         assert_eq!(empty[0], KIND_BINARY);
         assert_eq!(&empty[1..5], &0u32.to_be_bytes());
         assert_eq!(empty.len(), HEADER_LEN);
+    }
+
+    #[test]
+    fn handshake_header_is_checked_against_the_smaller_limit() {
+        let payload = vec![0; MAX_HANDSHAKE_LEN + 1];
+        let frame = encode_frame(KIND_TEXT, &payload);
+        let mut decoder = FrameDecoder::with_limit(MAX_HANDSHAKE_LEN);
+        // The advertised length is rejected as soon as the header arrives.
+        decoder.push(&frame[..HEADER_LEN]);
+        assert_eq!(decoder.next_frame(), Err(CodecError::FrameTooLarge(payload.len())));
     }
 
     #[test]
@@ -4150,20 +4268,21 @@ mod tests {
 
     #[test]
     fn account_reject_codes_are_stable() {
-        assert_eq!(AccountHandshakeReject::Malformed.code(), "malformed_handshake");
-        assert_eq!(AccountHandshakeReject::Unverified.code(), "grant_invalid");
-        assert_eq!(AccountHandshakeReject::WrongNode.code(), "wrong_device");
-        assert_eq!(AccountHandshakeReject::WrongAccount.code(), "account_mismatch");
-        assert_eq!(AccountHandshakeReject::NonceMismatch.code(), "nonce_mismatch");
+        assert_eq!(AccountHandshakeReject::Malformed.code(), Some("malformed_handshake"));
+        assert_eq!(AccountHandshakeReject::Unverified.code(), Some("grant_invalid"));
+        assert_eq!(AccountHandshakeReject::WrongNode.code(), Some("wrong_device"));
+        assert_eq!(AccountHandshakeReject::WrongAccount.code(), Some("account_mismatch"));
+        assert_eq!(AccountHandshakeReject::NonceMismatch.code(), Some("nonce_mismatch"));
         let pending = AccountHandshakeReject::Pending {
             browser_label: "Relay browser 1234ABCD".into(),
         };
-        assert_eq!(pending.code(), "pending_approval");
-        let reply: Value = serde_json::from_slice(&account_reject_frame_bytes(&pending)).unwrap();
+        assert_eq!(pending.code(), Some("pending_approval"));
+        let payload = account_reject_frame_bytes(&pending).unwrap();
+        let reply: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(reply["browser_label"], "Relay browser 1234ABCD");
         assert_eq!(
             AccountHandshakeReject::Internal("x".into()).code(),
-            "internal_error"
+            Some("internal_error")
         );
     }
 
@@ -4236,10 +4355,10 @@ mod tests {
             .create_async()
             .await;
 
-        let error = verify_grant(&origin.url(), "private-grant")
+        let error = verify_grant(&origin.url(), "private-grant", HANDSHAKE_TIMEOUT)
             .await
             .unwrap_err();
-        assert!(error.contains("307"), "{error}");
+        assert_eq!(error, AccountHandshakeReject::VerifierUnavailable);
         source.assert_async().await;
         leaked.assert_async().await;
     }
@@ -4250,9 +4369,19 @@ mod tests {
         shared: &Arc<Shared>,
         hello: &AccountHello,
     ) -> Result<String, AccountHandshakeReject> {
+        run_account_admit_within(api_url, db, shared, hello, HANDSHAKE_TIMEOUT).await
+    }
+
+    async fn run_account_admit_within(
+        api_url: &str,
+        db: &DatabaseStore,
+        shared: &Arc<Shared>,
+        hello: &AccountHello,
+        verify_deadline: Duration,
+    ) -> Result<String, AccountHandshakeReject> {
         let prev = std::env::var("CODEMUX_API_URL").ok();
         std::env::set_var("CODEMUX_API_URL", api_url);
-        let out = authorize_account_handshake(db, shared, OWN_NODE, hello).await;
+        let out = authorize_account_handshake(db, shared, OWN_NODE, hello, verify_deadline).await;
         match prev {
             Some(v) => std::env::set_var("CODEMUX_API_URL", v),
             None => std::env::remove_var("CODEMUX_API_URL"),
@@ -4473,7 +4602,7 @@ mod tests {
         let mut hello = account_hello("g", "n");
         hello.browser_key.clear();
         assert_eq!(
-            authorize_account_handshake(&db, &shared, OWN_NODE, &hello).await,
+            authorize_account_handshake(&db, &shared, OWN_NODE, &hello, HANDSHAKE_TIMEOUT).await,
             Err(AccountHandshakeReject::BrowserKeyRequired)
         );
         assert!(db.web_remote_list_sessions().is_empty());
@@ -4532,7 +4661,51 @@ mod tests {
             .await
             .expect_err("an invalid grant is rejected");
         assert_eq!(err, AccountHandshakeReject::Unverified);
+        let frame = account_reject_frame_bytes(&err).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame).unwrap(),
+            json!({ "t": "unauthorized", "reason": "grant_invalid" })
+        );
         assert!(db.web_remote_list_sessions().is_empty(), "no row on a bad grant");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn account_handshake_closes_without_denial_when_verification_times_out() {
+        let db = init_test_database();
+        seed_owner(&db);
+        let shared = shared_with_trust(true);
+        // Accept TCP connections at the kernel without answering any request.
+        let verifier = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", verifier.local_addr().unwrap());
+        let hello = account_hello("grant", "nonce");
+        let reject =
+            run_account_admit_within(&url, &db, &shared, &hello, Duration::from_millis(100))
+                .await
+                .unwrap_err();
+        assert_eq!(reject, AccountHandshakeReject::VerifierUnavailable);
+        assert!(account_reject_frame_bytes(&reject).is_none());
+        assert!(db.web_remote_list_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn account_handshake_closes_without_denial_when_verifier_is_unavailable() {
+        let db = init_test_database();
+        seed_owner(&db);
+        let shared = shared_with_trust(true);
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/api/devices/grant/verify")
+            .with_status(503)
+            .create_async()
+            .await;
+        let hello = account_hello("grant", "nonce");
+        let reject = run_account_admit(&server.url(), &db, &shared, &hello).await.unwrap_err();
+        mock.assert_async().await;
+        assert_eq!(reject, AccountHandshakeReject::VerifierUnavailable);
+        assert!(account_reject_frame_bytes(&reject).is_none());
+        assert!(db.web_remote_list_sessions().is_empty());
     }
 
     #[tokio::test]
@@ -4707,6 +4880,137 @@ mod tests {
             std::net::SocketAddr::V6(v6) => {
                 std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, v6.port()))
             }
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn relay_permit_is_released_when_browser_leaves_during_grant_verification() {
+        let app = tauri::test::mock_app();
+        let db = init_test_database();
+        seed_owner(&db);
+        app.manage(db);
+        app.manage(super::super::WebRemoteState::default());
+        let shared = shared_with_trust(true);
+
+        // A verifier that accepts the request and never answers.
+        let verifier = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let prev = std::env::var("CODEMUX_API_URL").ok();
+        std::env::set_var("CODEMUX_API_URL", format!("http://{}", verifier.local_addr().unwrap()));
+
+        let server_ep = Endpoint::builder(presets::Minimal)
+            .alpns(vec![IROH_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client_ep = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let dial = iroh::EndpointAddr::new(server_ep.id()).with_ip_addr(loopback_addr(&server_ep));
+        let permits = Arc::new(Semaphore::new(1));
+        let permit = permits.clone().try_acquire_owned().unwrap();
+        let (_shutdown, life) = watch::channel(false);
+        let server = {
+            let handle = app.handle().clone();
+            let shared = shared.clone();
+            let server_ep = server_ep.clone();
+            tokio::spawn(async move {
+                let incoming = server_ep.accept().await.unwrap();
+                serve_incoming(handle, shared, incoming, ListenerLife(life), permit).await;
+            })
+        };
+
+        let conn = client_ep.connect(dial, IROH_ALPN).await.unwrap();
+        let (mut send, _recv) = conn.open_bi().await.unwrap();
+        let hello = json!({
+            "t": "hello-account",
+            "grant": "fixture-grant",
+            "nonce": "fixture-nonce",
+            "browser_key": random_token(),
+        });
+        write_frame(&mut send, KIND_TEXT, hello.to_string().as_bytes()).await.unwrap();
+        // Verification is pending once the desktop has reached the verifier.
+        let (_pending_request, _) = timeout(Duration::from_secs(5), verifier.accept())
+            .await
+            .expect("desktop calls the verifier")
+            .unwrap();
+        assert_eq!(permits.available_permits(), 0);
+
+        conn.close(0u32.into(), b"browser left");
+        let released = timeout(HANDSHAKE_TIMEOUT / 5, permits.acquire()).await;
+        match prev {
+            Some(v) => std::env::set_var("CODEMUX_API_URL", v),
+            None => std::env::remove_var("CODEMUX_API_URL"),
+        }
+        assert!(released.is_ok(), "permit held until the verifier timeout");
+        timeout(Duration::from_secs(1), server).await.unwrap().unwrap();
+        let db = app.state::<DatabaseStore>();
+        assert!(db.web_remote_list_sessions().is_empty(), "no session for a departed browser");
+        assert_eq!(shared.connections.active_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn iroh_direct_distinguishes_account_denial_from_verifier_disconnect() {
+        let server_ep = Endpoint::builder(presets::Minimal)
+            .alpns(vec![IROH_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client_ep = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let dial = iroh::EndpointAddr::new(server_ep.id()).with_ip_addr(loopback_addr(&server_ep));
+
+        for reject in [
+            AccountHandshakeReject::Unverified,
+            AccountHandshakeReject::VerifierUnavailable,
+        ] {
+            let (receipt_tx, receipt_rx) = tokio::sync::oneshot::channel();
+            let closing = std::cell::Cell::new(false);
+            let server = async {
+                let conn = server_ep.accept().await.unwrap().await.unwrap();
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                let first = read_frame(&mut recv, &mut FrameDecoder::new(), &mut [0; 256])
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(is_account_handshake(&first));
+                assert!(receipt_tx.send(send.stopped()).is_ok());
+
+                let (_shutdown, receiver) = watch::channel(false);
+                reject_account_handshake(&conn, &mut send, &mut ListenerLife(receiver), &reject)
+                    .await;
+                drop(send);
+                closing.set(true);
+                conn.close(0u32.into(), b"control stream closed");
+            };
+            let client = async {
+                let conn = client_ep.connect(dial.clone(), IROH_ALPN).await.unwrap();
+                let (mut send, mut recv) = conn.open_bi().await.unwrap();
+                let hello = account_hello_frame("fixture-grant", "fixture-nonce");
+                write_frame(&mut send, hello.kind, &hello.payload).await.unwrap();
+                let receipt = receipt_rx.await.unwrap();
+                let mut decoder = FrameDecoder::new();
+                let mut buf = [0; 256];
+
+                if reject == AccountHandshakeReject::Unverified {
+                    // The transport has acknowledged the denial before the
+                    // client application polls its receive stream.
+                    assert_eq!(receipt.await.unwrap(), None);
+                    assert!(!closing.get(), "keep the connection open after the ACK");
+                    let reply = read_frame(&mut recv, &mut decoder, &mut buf).await.unwrap().unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&reply.payload).unwrap(),
+                        json!({ "t": "unauthorized", "reason": "grant_invalid" })
+                    );
+                    assert!(read_frame(&mut recv, &mut decoder, &mut buf).await.unwrap().is_none());
+                    conn.close(0u32.into(), b"client-closed");
+                } else {
+                    let reply = read_frame(&mut recv, &mut decoder, &mut buf).await;
+                    assert!(matches!(reply, Ok(None) | Err(_)), "outage sent a frame: {reply:?}");
+                }
+            };
+            timeout(Duration::from_secs(8), async {
+                tokio::join!(biased; server, client);
+            })
+            .await
+            .expect("loopback denial or disconnect completed");
         }
     }
 
