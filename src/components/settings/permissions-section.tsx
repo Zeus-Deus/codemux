@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { AlertTriangle, Check, HelpCircle, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, HelpCircle, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +19,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { eyebrowVariants } from "@/components/ui/eyebrow";
 import { Spinner } from "@/components/ui/spinner";
-import { SectionHeader } from "./settings-primitives";
+import { SectionHeader, SettingsNotice } from "./settings-primitives";
 
 interface Props {
   /** Active workspace's project root, or null when no project is
@@ -115,26 +115,26 @@ function PermissionRules({ projectRoot }: Props) {
         description="Tool-permission rules persist approvals so the agent doesn't keep asking for the same tools."
       />
 
-      <p className="mb-4 flex items-start gap-2 rounded-md border border-status-working/30 bg-status-working/5 px-3 py-2 text-label text-muted-foreground">
+      <p className="mb-6 flex items-start gap-2 text-label text-muted-foreground">
         <AlertTriangle
-          className="mt-0.5 size-3.5 shrink-0 text-status-working"
+          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
           aria-hidden
         />
         <span>
-          Rules in <code className="font-mono">~/.claude/settings.json</code>{" "}
+          Rules in <code className="font-mono text-foreground">~/.claude/settings.json</code>{" "}
           are also used by the Claude CLI when running outside Codemux.
         </span>
       </p>
 
       {error && (
-        <p className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-label text-destructive">
+        <SettingsNotice status="failed" className="mb-4 text-bad">
           Failed to load rules: {error}
-        </p>
+        </SettingsNotice>
       )}
 
       {list === null ? (
-        <div className="flex items-center gap-2 py-6 text-body text-muted-foreground">
-          <Spinner className="size-4" aria-hidden />
+        <div className="flex items-center gap-2 py-4 text-body-sm text-subtle-foreground">
+          <Spinner className="size-3.5" aria-hidden />
           Loading rules…
         </div>
       ) : (
@@ -200,13 +200,15 @@ function RuleGroup({
 }) {
   return (
     <section aria-label={group.heading}>
-      <header className="mb-2">
-        <h3 className={cn(eyebrowVariants())}>
-          {group.heading}
-        </h3>
-        <p className="text-label text-subtle-foreground font-mono mt-0.5">
-          {group.filename}
-        </p>
+      <header className="mb-1">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <h3 className={cn(eyebrowVariants())}>
+            {group.heading}
+          </h3>
+          <p className="font-mono text-caption text-subtle-foreground">
+            {group.filename}
+          </p>
+        </div>
         {readOnly && group.rules.length > 0 && (
           <p className="mt-1 text-label text-muted-foreground">
             Edit this file directly to change its rules.
@@ -214,44 +216,42 @@ function RuleGroup({
         )}
       </header>
       {error ? (
-        <p role="status" className="text-label text-destructive">
+        <p role="status" className="text-label text-bad">
           {error}
         </p>
       ) : group.rules.length === 0 ? (
-        <p className="text-label text-subtle-foreground italic">
+        <p className="text-label text-subtle-foreground">
           No rules in this scope.
         </p>
       ) : (
-        <ul className="space-y-1 rounded-md border border-border/50">
+        <ul className="-mx-2">
           {group.rules.map((rule, idx) => (
             <li
               key={`${rule.scope}-${rule.behavior}-${rule.tool_name}-${rule.rule_content ?? ""}-${idx}`}
               className={cn(
-                "group flex items-center gap-3 px-3 py-2 transition-colors duration-150",
-                idx > 0 && "border-t border-border/40",
-                "hover:bg-accent/30",
+                "group flex min-h-7.5 items-center gap-3 rounded-control px-2 transition-colors duration-100 hover:bg-sel",
               )}
             >
               <BehaviorIcon behavior={rule.behavior} />
               <div className="min-w-0 flex-1">
-                <span className="font-mono text-body text-foreground">
+                <span className="font-mono text-label text-foreground">
                   {rule.tool_name}
                 </span>
                 {rule.rule_content && (
-                  <span className="ml-2 font-mono text-label text-muted-foreground">
+                  <span className="font-mono text-label text-muted-foreground">
                     ({rule.rule_content})
                   </span>
                 )}
               </div>
               {!readOnly && (
                 <Button
-                  variant="ghost"
-                  size="icon-xs"
+                  variant="destructive"
+                  size="xs"
                   aria-label="Remove rule"
-                  className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 hover:bg-destructive/10 hover:text-destructive"
+                  className="opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
                   onClick={() => onRemove(rule)}
                 >
-                  <Trash2 className="size-3.5" />
+                  Remove
                 </Button>
               )}
             </li>
@@ -266,24 +266,24 @@ function BehaviorIcon({ behavior }: { behavior: PermissionRule["behavior"] }) {
   switch (behavior) {
     case "allow":
       return (
-        <Check
-          className="size-3.5 shrink-0 text-status-open"
-          aria-label="Allow"
-        />
+        <span className="flex w-16 shrink-0 items-center gap-1.5 text-label text-muted-foreground">
+          <Check className="size-3 shrink-0" aria-hidden />
+          Allow
+        </span>
       );
     case "deny":
       return (
-        <X
-          className="size-3.5 shrink-0 text-destructive"
-          aria-label="Deny"
-        />
+        <span className="flex w-16 shrink-0 items-center gap-1.5 text-label text-bad">
+          <X className="size-3 shrink-0" aria-hidden />
+          Deny
+        </span>
       );
     case "ask":
       return (
-        <HelpCircle
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-label="Ask"
-        />
+        <span className="flex w-16 shrink-0 items-center gap-1.5 text-label text-muted-foreground">
+          <HelpCircle className="size-3 shrink-0" aria-hidden />
+          Ask
+        </span>
       );
   }
 }

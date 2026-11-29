@@ -104,7 +104,7 @@ describe("McpSection", () => {
     });
 
     expect(screen.getByText("codemux")).toBeInTheDocument();
-    expect(screen.getByText("always on")).toBeInTheDocument();
+    expect(screen.getByText("Always on")).toBeInTheDocument();
     expect(screen.getByText("github")).toBeInTheDocument();
     expect(screen.getByText("fs")).toBeInTheDocument();
     expect(screen.getByTestId("mcp-group-claudeUser")).toBeInTheDocument();
@@ -278,7 +278,7 @@ describe("McpSection", () => {
     render(<McpSection projectRoot={null} />);
 
     await waitFor(() => {
-      expect(screen.getByText("always on")).toBeInTheDocument();
+      expect(screen.getByText("Always on")).toBeInTheDocument();
     });
     // Self row: no toggle.
     expect(

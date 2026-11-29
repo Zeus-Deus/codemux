@@ -91,22 +91,22 @@ export function McpToolModal({ server, runtime, onClose }: Props) {
             {loading ? (
               <div
                 data-testid="mcp-tool-modal-loading"
-                className="flex items-center gap-2 py-6 text-body text-muted-foreground"
+                className="flex items-center gap-2 py-4 text-body-sm text-subtle-foreground"
               >
-                <Spinner className="size-4" aria-hidden />
+                <Spinner className="size-3.5" aria-hidden />
                 Loading tools…
               </div>
             ) : error ? (
               <p
                 data-testid="mcp-tool-modal-error"
-                className="rounded-md bg-destructive/10 px-3 py-2 text-label text-destructive"
+                className="text-body-sm text-bad"
               >
                 Failed to load tools: {error}
               </p>
             ) : tools.length === 0 ? (
               <p
                 data-testid="mcp-tool-modal-empty"
-                className="py-6 text-center text-body text-muted-foreground"
+                className="py-4 text-body-sm text-subtle-foreground"
               >
                 {isRunning
                   ? "No tools exposed by this server."
@@ -114,7 +114,7 @@ export function McpToolModal({ server, runtime, onClose }: Props) {
               </p>
             ) : (
               <ul
-                className="space-y-2 overflow-y-auto pr-1"
+                className="space-y-1 overflow-y-auto pr-1"
                 data-testid="mcp-tool-modal-list"
               >
                 {tools.map((tool) => (
@@ -134,12 +134,12 @@ export function McpToolModal({ server, runtime, onClose }: Props) {
 function ToolRow({ tool }: { tool: McpTool }) {
   return (
     <div
-      className="rounded-md border border-border/50 px-3 py-2"
+      className="py-1.5"
       data-testid={`mcp-tool-${tool.prefixedName}`}
     >
       <div className="flex items-center gap-2">
         <Wrench className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <code className="text-label font-mono">{tool.prefixedName}</code>
+        <code className="font-mono text-label text-foreground">{tool.prefixedName}</code>
       </div>
       {tool.description && (
         <p className="ml-5 mt-1 text-label text-muted-foreground">

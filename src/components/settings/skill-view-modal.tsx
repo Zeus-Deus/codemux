@@ -91,11 +91,9 @@ export function SkillViewModal({ skill, onClose }: Props) {
           <div
             data-testid="skill-modal-compat-warning"
             className={cn(
-              "rounded-md border p-3 text-label",
-              skill.compatibility === "soft-warn" &&
-                "border-status-working/30 bg-status-working/5",
-              skill.compatibility === "hard-warn" &&
-                "border-destructive/30 bg-destructive/10",
+              "rounded-md p-3 text-label",
+              skill.compatibility === "soft-warn" && "bg-popover",
+              skill.compatibility === "hard-warn" && "bg-bad-soft",
             )}
           >
             <div className="mb-1 flex items-center gap-2">
@@ -118,15 +116,15 @@ export function SkillViewModal({ skill, onClose }: Props) {
 
         <div
           data-testid="skill-modal-body"
-          className="flex-1 overflow-y-auto rounded-md border border-hairline bg-surface-1 p-4"
+          className="flex-1 overflow-y-auto rounded-md bg-popover p-4"
         >
           {skill.readable === false ? (
-            <p className="text-body italic text-muted-foreground">
+            <p className="text-body-sm text-subtle-foreground">
               This provider reports the skill as native-only and does not expose
               readable content for Codemux to show or use with another provider.
             </p>
           ) : skill.body.trim().length === 0 ? (
-            <p className="text-body italic text-muted-foreground">
+            <p className="text-body-sm text-subtle-foreground">
               This skill has no body content.
             </p>
           ) : (

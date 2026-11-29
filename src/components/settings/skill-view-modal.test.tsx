@@ -120,7 +120,7 @@ describe("SkillViewModal", () => {
     );
     const warning = screen.getByTestId("skill-modal-compat-warning");
     expect(warning).toHaveTextContent(/may not work in current session/i);
-    expect(warning.className).toContain("border-destructive");
+    expect(warning.className).toContain("bg-bad-soft");
   });
 
   it("renders the frontmatter disclosure when fields exist", () => {

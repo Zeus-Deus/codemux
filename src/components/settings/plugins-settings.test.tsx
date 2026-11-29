@@ -104,13 +104,13 @@ describe("plugin rows", () => {
     const listeners = new Set<() => void>();
     setup({ get: () => current, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } });
     render(<PluginsSettings onOpenSettings={() => {}} />);
-    expect(screen.getByText("Setup needed · driver not installed")).toHaveAttribute("data-plugin-setup", "attention");
+    expect(screen.getByText("Setup needed · driver not installed").closest("[data-plugin-setup]")).toHaveAttribute("data-plugin-setup", "attention");
     expect(screen.getByRole("switch", { name: "Turn off Demo" })).toBeChecked();
     act(() => {
       current = { label: "Ready to use", tone: "ready" };
       for (const fn of listeners) fn();
     });
-    expect(screen.getByText("Ready to use")).toHaveAttribute("data-plugin-setup", "ready");
+    expect(screen.getByText("Ready to use").closest("[data-plugin-setup]")).toHaveAttribute("data-plugin-setup", "ready");
     expect(document.querySelector('[data-plugin-row="plain"] [data-plugin-setup]')).toBeNull();
   });
 

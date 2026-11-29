@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-import { MessageSquareText } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { invoke } from "@tauri-apps/api/core";
 
 import { Switch } from "@/components/ui/switch";
@@ -71,14 +72,11 @@ export function InterfaceSection() {
         description="Choose how Codemux presents agent sessions."
       />
 
-      <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex-1 space-y-1.5">
-            <div className="flex items-center gap-2">
-              <MessageSquareText className="size-4 text-muted-foreground" />
-              <h3 className="text-body font-medium">Agent Chat GUI</h3>
-            </div>
-            <p className="text-label text-muted-foreground leading-relaxed">
+      <div data-settings-row className="space-y-1.5">
+        <div className="flex items-center justify-between gap-6">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <h3 className="text-body-sm font-medium text-foreground">Agent Chat GUI</h3>
+            <p className="max-w-lg text-label leading-relaxed text-pretty text-subtle-foreground">
               The chat-based agent interface with multi-provider model
               selection, MCP server management, and skills sync. On by
               default — turn it off to go back to the classic terminal-first
@@ -98,27 +96,31 @@ export function InterfaceSection() {
         <button
           type="button"
           onClick={() => setShowDetails((v) => !v)}
-          className="text-label text-muted-foreground hover:text-foreground transition-colors duration-150"
+          className="flex h-7 items-center gap-1.5 rounded-sm text-label text-muted-foreground transition-colors duration-100 hover:text-foreground"
           aria-expanded={showDetails}
         >
-          {showDetails ? "Hide details" : "What's included →"}
+          <ChevronRight
+            aria-hidden
+            className={cn("size-3 transition-transform duration-150", showDetails && "rotate-90")}
+          />
+          {showDetails ? "Hide details" : "What's included"}
         </button>
 
         {showDetails && (
-          <ul className="text-label text-muted-foreground space-y-1 pt-2 border-t border-border">
+          <ul className="list-disc space-y-1 pl-9 text-label text-muted-foreground marker:text-subtle-foreground">
             <li>
-              • Chat-based agent interface (Claude, Codex, Cursor, Grok,
+              Chat-based agent interface (Claude, Codex, Cursor, Grok,
               Antigravity, OpenCode)
             </li>
-            <li>• MCP server runtime and management</li>
-            <li>• Cross-provider skills system with cross-device sync</li>
-            <li>• Mode pills (Plan, Debug, Ask) and Shift+Tab cycling</li>
+            <li>MCP server runtime and management</li>
+            <li>Cross-provider skills system with cross-device sync</li>
+            <li>Mode pills (Plan, Debug, Ask) and Shift+Tab cycling</li>
             {/* Brand-free: the same attachment kinds work on every
                 hosting product Codemux supports. */}
-            <li>• File / folder / issue / PR / image attachments</li>
-            <li>• Multi-provider model picker with favorites</li>
-            <li>• Permissions UI for tool-call rules</li>
-            <li>• Home-screen chat landing on empty workspaces</li>
+            <li>File / folder / issue / PR / image attachments</li>
+            <li>Multi-provider model picker with favorites</li>
+            <li>Permissions UI for tool-call rules</li>
+            <li>Home-screen chat landing on empty workspaces</li>
           </ul>
         )}
       </div>

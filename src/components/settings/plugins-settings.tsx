@@ -1,6 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { FolderOpen, Github, MoreHorizontal, RefreshCw, Settings2 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -31,7 +30,7 @@ import { ContribBoundary, ContribRender } from "@/contrib/react/boundary";
 import { SETTINGS_PAGES_AREA } from "@/sdk/areas";
 import { PlatformPluginsSection } from "@/components/plugins/PlatformPluginsSettings";
 import type { PluginSettingsPage, PluginSetupStatus } from "@/contrib/plugin";
-import { cn } from "@/lib/utils";
+import { StatusIndicator } from "@/components/ui/status-indicator";
 
 const TIER_LABEL: Record<PluginTier, string> = {
   official: "Official",
@@ -41,9 +40,9 @@ const TIER_LABEL: Record<PluginTier, string> = {
 
 function TierBadge({ tier }: { tier: PluginTier }) {
   return (
-    <Badge variant={tier === "official" ? "secondary" : "outline"} data-plugin-tier={tier}>
+    <span className="shrink-0 text-caption text-subtle-foreground" data-plugin-tier={tier}>
       {TIER_LABEL[tier]}
-    </Badge>
+    </span>
   );
 }
 
@@ -82,15 +81,13 @@ function SetupStatus({ source }: { source: SetupSource }) {
   const status: PluginSetupStatus | null = useSyncExternalStore(source.subscribe, source.get, source.get);
   if (!status) return null;
   return (
-    <p className="mt-1 flex items-center gap-1.5 text-body-sm text-muted-foreground" data-plugin-setup={status.tone}>
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          status.tone === "ready" ? "bg-status-open" : status.tone === "attention" ? "bg-warning" : "bg-muted-foreground",
-        )}
+    <p className="mt-1 flex items-center text-label" data-plugin-setup={status.tone}>
+      <StatusIndicator
+        showLabel
+        size="sm"
+        status={status.tone === "ready" ? "done" : status.tone === "attention" ? "needs-you" : "idle"}
+        label={status.label}
       />
-      {status.label}
     </p>
   );
 }
@@ -102,7 +99,7 @@ export function PluginSettingsPageView({ pluginId }: { pluginId: string }) {
   return (
     <div data-plugin-settings={pluginId}>
       <SectionHeader title={record?.name ?? pluginId} description={record?.description} />
-      <div className="space-y-8">
+      <div className="space-y-10">
         {pages.map((page) => (
           <section key={page.id}>
             {pages.length > 1 && page.title && <SubsectionHeader title={page.title} />}
@@ -144,22 +141,22 @@ function PluginRow({ record, actions }: { record: PluginRecord; actions: RowActi
   const changing = usePluginsStore((s) => !!s.changing[record.id]);
   return (
     <article
-      className="flex items-start gap-3 px-4 py-3"
+      className="flex items-start gap-3 py-2.5"
       data-plugin-row={record.id}
       data-plugin-status={record.status}
     >
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <h3 className="truncate font-medium text-foreground">{record.name}</h3>
+        <div className="flex items-baseline gap-2">
+          <h3 className="truncate text-body-sm font-medium text-foreground">{record.name}</h3>
           <TierBadge tier={record.tier} />
           {record.version && (
-            <span className="text-caption text-muted-foreground">{record.version}</span>
+            <span className="shrink-0 font-mono text-caption text-subtle-foreground">{record.version}</span>
           )}
         </div>
         {record.description && (
-          <p className="mt-0.5 text-body-sm text-muted-foreground">{record.description}</p>
+          <p className="mt-0.5 max-w-lg text-label leading-relaxed text-subtle-foreground">{record.description}</p>
         )}
-        {status && <p className="mt-0.5 text-body-sm text-muted-foreground">{status}</p>}
+        {status && <p className="mt-0.5 text-label text-subtle-foreground">{status}</p>}
         {/* Plugin code runs in get/subscribe: a throw stays in this slot, so
             the row, its switch and every other row keep working. */}
         {actions.setup && on && !paused && !record.inert && record.status !== "error" && (
@@ -168,19 +165,19 @@ function PluginRow({ record, actions }: { record: PluginRecord; actions: RowActi
           </ContribBoundary>
         )}
         {record.status === "error" && record.error && (
-          <p className="mt-1 break-words text-body-sm text-destructive" role="alert">
+          <p className="mt-1 break-words text-label text-bad" role="alert">
             {record.error}
           </p>
         )}
         {saveError && (
-          <p className="mt-1 break-words text-body-sm text-destructive" role="alert" data-plugin-save-error>
+          <p className="mt-1 break-words text-label text-bad" role="alert" data-plugin-save-error>
             Couldn’t save this choice: {saveError}. It applies until Codemux restarts.
           </p>
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {actions.hasSettings && !record.inert && (
-          <Button size="sm" variant="ghost" onClick={() => actions.openSettings(record.id)}>
+          <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => actions.openSettings(record.id)}>
             <Settings2 />
             Settings
           </Button>
@@ -313,7 +310,7 @@ export function PluginsSettings({ onOpenSettings }: { onOpenSettings?: (pluginId
         description="Plugins add features to Codemux. They run with full access to Codemux, your projects and your files. Each one can be turned on or off; off means none of its code runs."
         className="mb-4"
       />
-      <div className="mb-7 flex flex-wrap items-center gap-2" data-plugins-actions>
+      <div className="mb-4 flex flex-wrap items-center gap-2" data-plugins-actions>
         <Button size="sm" variant="outline" disabled={disabledByEnv || NETWORK_GIT_INSTALLS_PAUSED} onClick={installer.promptUrl}>
           <Github />
           Install from GitHub URL…
@@ -332,18 +329,18 @@ export function PluginsSettings({ onOpenSettings }: { onOpenSettings?: (pluginId
         </Button>
       </div>
       {disabledByEnv && (
-        <p className="mb-4 rounded-md border border-hairline bg-surface-1 px-4 py-3 text-body-sm text-muted-foreground" role="status">
+        <p className="mb-5 max-w-prose text-body-sm text-muted-foreground" role="status">
           Plugins disabled by environment (CODEMUX_DISABLE_PLUGINS).
         </p>
       )}
       {NETWORK_GIT_INSTALLS_PAUSED && !disabledByEnv && (
-        <p className="mb-4 rounded-md border border-hairline bg-surface-1 px-4 py-3 text-body-sm text-muted-foreground" role="status">
+        <p className="mb-5 max-w-prose text-label leading-relaxed text-subtle-foreground" role="status">
           Network Git plugin installs and updates are temporarily paused. Add a reviewed plugin from a local folder using Open plugins folder.
         </p>
       )}
       {paused && !disabledByEnv && (
         <div
-          className="mb-4 flex items-center justify-between gap-4 rounded-md border border-hairline bg-surface-1 px-4 py-3"
+          className="mb-5 flex items-center justify-between gap-4"
           role="status"
           data-plugins-safe-mode
         >
@@ -365,11 +362,11 @@ export function PluginsSettings({ onOpenSettings }: { onOpenSettings?: (pluginId
       )}
       <SubsectionHeader title="Installed" />
       {rows.length === 0 ? (
-        <p className="text-body-sm text-muted-foreground">
+        <p className="text-body-sm text-subtle-foreground">
           No plugins yet. Drop a folder with a plugin.js into the plugins folder and it appears here as Local.
         </p>
       ) : (
-        <div className="divide-y divide-hairline rounded-md border border-hairline">
+        <div>
           {rows.map((record) => (
             <PluginRow key={record.id} record={record} actions={rowActions(record)} />
           ))}
