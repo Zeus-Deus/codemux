@@ -18,9 +18,12 @@ pub mod turn_diffs;
 pub mod mobile_push;
 pub mod queued_turns;
 pub mod restart_resumes;
+#[cfg(windows)]
+mod project_script_paths;
 #[cfg(unix)]
 pub(crate) mod daemon_closes;
 mod layout_closes;
+mod lifecycle_worktrees;
 
 /// Merge every session row matching `group` (an `agent_chat_sessions`
 /// predicate over `?1 = key`) into `survivor` (`?2`), which must match it
@@ -264,13 +267,121 @@ fn agent_chat_session(conn: &Connection, thread_id: &str) -> Option<AgentChatSes
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const SCHEMA_VERSION: u32 = 24;
+const SCHEMA_VERSION: u32 = 25;
 
 pub struct DatabaseStore {
     conn: Mutex<Connection>,
+}
+
+pub(crate) const REVIEWED_PROJECT_CHANGED: &str =
+    "The reviewed project changed. Reopen Settings and review the scripts again.";
+
+pub(crate) struct ReviewedProjectRoot {
+    path: PathBuf,
+    directory: std::fs::File,
+}
+
+impl ReviewedProjectRoot {
+    #[cfg(unix)]
+    fn open(path: PathBuf) -> std::io::Result<Self> {
+        let directory = cap_std::fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+        Ok(Self { path, directory: directory.into_std_file() })
+    }
+
+    #[cfg(windows)]
+    fn open(path: PathBuf) -> std::io::Result<Self> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        // Settings keeps this identity available while open. A replaceable
+        // handle lets the user move the directory without inheriting consent.
+        let directory = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)?;
+        let metadata = directory.metadata()?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::other(REVIEWED_PROJECT_CHANGED));
+        }
+        Ok(Self { path, directory })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn identity(&self) -> Option<ProjectDirectoryId> {
+        ProjectDirectoryId::from_file(&self.directory)
+    }
+
+    pub(crate) fn matches_path(&self, path: &Path) -> bool {
+        let Some(expected) = self.identity() else {
+            return false;
+        };
+        dunce::canonicalize(path).is_ok_and(|current| {
+            current == self.path
+                && Self::open(current).ok().and_then(|root| root.identity()) == Some(expected)
+        })
+    }
+}
+
+#[cfg(unix)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+pub(crate) struct ProjectDirectoryId {
+    device: u64,
+    inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created: Option<std::time::Duration>,
+}
+
+#[cfg(unix)]
+impl ProjectDirectoryId {
+    pub(crate) fn from_file(directory: &std::fs::File) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = directory.metadata().ok()?;
+        metadata.is_dir().then(|| Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            created: metadata.created().ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()),
+        })
+    }
+}
+
+#[cfg(windows)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+pub(crate) struct ProjectDirectoryId {
+    volume: u64,
+    file_id: [u8; 16],
+    created: u64,
+}
+
+#[cfg(windows)]
+impl ProjectDirectoryId {
+    pub(crate) fn from_file(directory: &std::fs::File) -> Option<Self> {
+        use std::os::windows::fs::MetadataExt;
+        let metadata = directory.metadata().ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        let (volume, file_id) = crate::windows_file_id::file_id(directory).ok()?;
+        Some(Self { volume, file_id: file_id.to_le_bytes(), created: metadata.creation_time() })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReviewedProjectScripts {
+    #[serde(flatten)]
+    scripts: ProjectScripts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed_directory: Option<ProjectDirectoryId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -590,7 +701,7 @@ pub struct AgentChatSessionCleanup {
     pub checkpoint_refs: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ProjectScripts {
     #[serde(default)]
     pub setup: Vec<String>,
@@ -628,11 +739,17 @@ pub struct WebRemoteSessionRecord {
 }
 
 fn database_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = crate::test_isolation::isolated_root() {
+        return Some(root.join("config").join(crate::APP_DIR_NAME).join("codemux.db"));
+    }
+
     let config = dirs::config_dir()?;
     Some(config.join(crate::APP_DIR_NAME).join("codemux.db"))
 }
 
 fn create_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(lifecycle_worktrees::SCHEMA).map_err(|error| error.to_string())?;
     conn.execute_batch(agent_control::SCHEMA).map_err(|e| e.to_string())?;
     mcp_connector::migrate(conn)?;
     conn.execute_batch(local_sessions::SCHEMA).map_err(|e|e.to_string())?;
@@ -697,6 +814,13 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
             encrypted_data BLOB NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+
+        CREATE TABLE IF NOT EXISTS auth_session_revision (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 0)
+        );
+
+        INSERT OR IGNORE INTO auth_session_revision (id, revision) VALUES (1, 0);
 
         CREATE TABLE IF NOT EXISTS agent_chat_sessions (
             thread_id TEXT PRIMARY KEY,
@@ -1571,7 +1695,10 @@ impl DatabaseStore {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        Self::write_setting(&self.conn.lock().unwrap(), key, value)
+    }
+
+    fn write_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
         conn.execute(
             "INSERT INTO settings (user_id, key, value, updated_at) VALUES ('local', ?1, ?2, datetime('now'))
              ON CONFLICT(user_id, key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
@@ -1669,9 +1796,91 @@ impl DatabaseStore {
     // ── Project Scripts ──
 
     pub fn get_project_scripts(&self, project_root: &str) -> Option<ProjectScripts> {
-        let key = format!("project.scripts:{project_root}");
-        self.get_setting(&key)
-            .and_then(|v| serde_json::from_str(&v).ok())
+        self.get_project_scripts_at(&dunce::canonicalize(project_root).ok()?, None)
+    }
+
+    /// Load consent only for the directory to which Settings bound it.
+    pub(crate) fn get_project_scripts_at(
+        &self,
+        project_root: &Path,
+        held_directory: Option<&std::fs::File>,
+    ) -> Option<ProjectScripts> {
+        let key = format!("project.scripts:{}", project_root.to_str()?);
+        let saved: ReviewedProjectScripts = serde_json::from_str(&self.get_setting(&key)?).ok()?;
+        let expected = saved.reviewed_directory?;
+        let actual = match held_directory {
+            Some(directory) => ProjectDirectoryId::from_file(directory),
+            None => ReviewedProjectRoot::open(project_root.to_path_buf()).ok()?.identity(),
+        }?;
+        (expected == actual).then_some(saved.scripts)
+    }
+
+    /// Settings holds the selected directory even when this is the first
+    /// save. Unbound or replaced entries can be displayed for local review.
+    pub(crate) fn project_scripts_for_settings(
+        &self,
+        project_root: &str,
+    ) -> Result<(ProjectScripts, ReviewedProjectRoot, bool), String> {
+        let canonical = dunce::canonicalize(project_root)
+            .map_err(|error| format!("Could not resolve the selected project: {error}"))?;
+        let root = ReviewedProjectRoot::open(canonical)
+            .map_err(|error| format!("Could not open the selected project: {error}"))?;
+        let identity = root.identity().ok_or(REVIEWED_PROJECT_CHANGED)?;
+        let path = root.path.to_str().ok_or("Project root is not valid Unicode")?;
+        if let Some(value) = self.get_setting(&format!("project.scripts:{path}")) {
+            let saved: ReviewedProjectScripts =
+                serde_json::from_str(&value).map_err(|error| error.to_string())?;
+            let needs_review = saved.reviewed_directory != Some(identity);
+            return Ok((saved.scripts, root, needs_review));
+        }
+        #[cfg(unix)]
+        let draft = self.legacy_project_scripts_for_review(project_root, &root.path);
+        #[cfg(windows)]
+        let draft = project_script_paths::read_legacy(&self.conn.lock().unwrap(), &root.path);
+        let needs_review = draft.is_some();
+        Ok((draft.unwrap_or_default(), root, needs_review))
+    }
+
+    /// Find older Unix settings for review. Resolving a former alias can
+    /// surface its contents, but it cannot grant automatic execution.
+    #[cfg(unix)]
+    fn legacy_project_scripts_for_review(
+        &self,
+        project_root: &str,
+        canonical: &Path,
+    ) -> Option<ProjectScripts> {
+        let legacy_rows = {
+            let conn = self.conn.lock().unwrap();
+            let mut statement = conn
+                .prepare(
+                    "SELECT key, value FROM settings
+                     WHERE user_id = 'local' AND key GLOB 'project.scripts:*'",
+                )
+                .ok()?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .ok()?;
+            rows.collect::<Result<Vec<_>, _>>().ok()?
+        };
+        let mut selected_draft = None;
+        let mut candidate: Option<ProjectScripts> = None;
+        let mut ambiguous = false;
+        for (key, value) in legacy_rows {
+            let old_path = key.strip_prefix("project.scripts:")?;
+            if !dunce::canonicalize(old_path).is_ok_and(|path| path == canonical) {
+                continue;
+            }
+            let Ok(scripts) = serde_json::from_str::<ProjectScripts>(&value) else {
+                continue;
+            };
+            if old_path == project_root {
+                selected_draft = Some(scripts);
+                continue;
+            }
+            ambiguous |= candidate.as_ref().is_some_and(|previous| previous != &scripts);
+            candidate = Some(scripts);
+        }
+        selected_draft.or_else(|| if ambiguous { None } else { candidate })
     }
 
     pub fn set_project_scripts(
@@ -1679,9 +1888,107 @@ impl DatabaseStore {
         project_root: &str,
         scripts: &ProjectScripts,
     ) -> Result<(), String> {
-        let key = format!("project.scripts:{project_root}");
-        let value = serde_json::to_string(scripts).map_err(|e| e.to_string())?;
-        self.set_setting(&key, &value)
+        let (_, root, needs_review) = self.project_scripts_for_settings(project_root)?;
+        if needs_review || !root.matches_path(Path::new(project_root)) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+        self.update_bound_project_scripts(&root, false, |_| scripts.clone())
+    }
+
+    pub(crate) fn set_project_run_script(
+        &self,
+        project_root: &str,
+        run: String,
+    ) -> Result<(), String> {
+        let (_, root, needs_review) = self.project_scripts_for_settings(project_root)?;
+        if needs_review {
+            return Err(
+                "Review saved project scripts in Settings before changing the Run command.".into(),
+            );
+        }
+        if !root.matches_path(Path::new(project_root)) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+        self.update_bound_project_scripts(&root, false, |mut current| {
+            current.run = Some(run);
+            current
+        })
+    }
+
+    /// Merge edits from one Settings editor into the current commands. An
+    /// explicit approval writes the reviewed configuration as a whole.
+    pub(crate) fn save_reviewed_project_scripts(
+        &self,
+        root: &ReviewedProjectRoot,
+        scripts: &ProjectScripts,
+        baseline: &ProjectScripts,
+        reviewed: bool,
+    ) -> Result<(), String> {
+        self.update_bound_project_scripts(root, reviewed, |mut current| {
+            if reviewed {
+                return scripts.clone();
+            }
+            if scripts.setup != baseline.setup {
+                current.setup.clone_from(&scripts.setup);
+            }
+            if scripts.teardown != baseline.teardown {
+                current.teardown.clone_from(&scripts.teardown);
+            }
+            if scripts.run != baseline.run {
+                current.run.clone_from(&scripts.run);
+            }
+            if scripts.worktree_includes != baseline.worktree_includes {
+                current.worktree_includes.clone_from(&scripts.worktree_includes);
+            }
+            current
+        })
+    }
+
+    /// Read and update the project's commands in one transaction, using the
+    /// held directory to enforce the same local consent checks for each writer.
+    fn update_bound_project_scripts(
+        &self,
+        root: &ReviewedProjectRoot,
+        reviewed: bool,
+        update: impl FnOnce(ProjectScripts) -> ProjectScripts,
+    ) -> Result<(), String> {
+        let identity = root.identity().ok_or(REVIEWED_PROJECT_CHANGED)?;
+        if !root.matches_path(&root.path) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+        let path = root.path.to_str().ok_or("Project root is not valid Unicode")?;
+        let key = format!("project.scripts:{path}");
+        let mut conn = self.conn.lock().unwrap();
+        let transaction = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let previous = transaction
+            .query_row(
+                "SELECT value FROM settings WHERE user_id = 'local' AND key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .map(|value| serde_json::from_str::<ReviewedProjectScripts>(&value))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let already_bound = previous
+            .as_ref()
+            .is_some_and(|saved| saved.reviewed_directory == Some(identity));
+        // A review that was needed at load time becomes stale when another
+        // editor approves the same directory. Ordinary edits require consent.
+        if (reviewed && already_bound) || (!reviewed && previous.is_some() && !already_bound) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+
+        let value = serde_json::to_string(&ReviewedProjectScripts {
+            scripts: update(previous.map(|saved| saved.scripts).unwrap_or_default()),
+            reviewed_directory: Some(identity),
+        })
+        .map_err(|error| error.to_string())?;
+        Self::write_setting(&transaction, &key, &value)?;
+        transaction.commit().map_err(|error| error.to_string())
     }
 
     // ── Recent Projects ──
@@ -5990,13 +6297,150 @@ impl DatabaseStore {
 
 impl DatabaseStore {
     pub fn save_auth_token(&self, encrypted_data: &[u8]) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        self.replace_auth_token(encrypted_data, None, None)
+            .map(|_| ())
+    }
+
+    /// Save the verified owner and revoke another account's browser access
+    /// in the same transaction. Pairing-code sessions belong to the host.
+    pub(crate) fn save_auth_token_for_account(
+        &self,
+        encrypted_data: &[u8],
+        account_id: &str,
+    ) -> Result<(), String> {
+        self.replace_auth_token(encrypted_data, Some(account_id), None)
+            .map(|_| ())
+    }
+
+    pub(crate) fn auth_session_revision(&self) -> Result<i64, String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT revision FROM auth_session_revision WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Failed to load auth session revision: {error}"))
+    }
+
+    /// Install a sign-in result only if its launch revision is still current.
+    pub(crate) fn save_auth_token_if_revision(
+        &self,
+        encrypted_data: &[u8],
+        account_id: Option<&str>,
+        expected_revision: i64,
+    ) -> Result<bool, String> {
+        self.replace_auth_token(encrypted_data, account_id, Some(expected_revision))
+    }
+
+    fn replace_auth_token(
+        &self,
+        encrypted_data: &[u8],
+        account_id: Option<&str>,
+        expected_revision: Option<i64>,
+    ) -> Result<bool, String> {
+        let mut conn = self.conn.lock().unwrap();
+        let transaction = conn.transaction().map_err(|error| error.to_string())?;
+        if !Self::advance_auth_revision(&transaction, expected_revision)? {
+            return Ok(false);
+        }
+        if let Some(account_id) = account_id {
+            Self::revoke_account_sessions(&transaction, Some(account_id))?;
+        }
+        Self::write_auth_token(&transaction, encrypted_data)?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
+    // The single row survives sign-out, including a sign-out performed while
+    // there is no token to delete. The first write obtains SQLite's writer
+    // lock before comparing the revision against a pending sign-in attempt.
+    fn advance_auth_revision(
+        conn: &Connection,
+        expected_revision: Option<i64>,
+    ) -> Result<bool, String> {
+        let updated = conn
+            .execute(
+                "UPDATE auth_session_revision SET revision = revision + 1
+             WHERE id = 1 AND (?1 IS NULL OR revision = ?1)",
+                params![expected_revision],
+            )
+            .map_err(|error| format!("Failed to advance auth session revision: {error}"))?;
+        if updated == 0 && expected_revision.is_none() {
+            return Err("Auth session revision is missing".into());
+        }
+        Ok(updated == 1)
+    }
+
+    fn write_auth_token(conn: &Connection, encrypted_data: &[u8]) -> Result<(), String> {
         conn.execute(
             "INSERT OR REPLACE INTO auth_tokens (id, encrypted_data, updated_at) VALUES (1, ?1, datetime('now'))",
             params![encrypted_data],
         )
         .map_err(|e| format!("Failed to save auth token: {e}"))?;
         Ok(())
+    }
+
+    /// Persist a verification or metadata update only for the auth record
+    /// observed before the operation started.
+    pub(crate) fn save_auth_token_if_current(
+        &self,
+        expected: &[u8],
+        encrypted_data: &[u8],
+        account_id: Option<&str>,
+    ) -> Result<bool, String> {
+        self.with_current_auth(expected, None, |conn| {
+            if let Some(account_id) = account_id {
+                Self::revoke_account_sessions(conn, Some(account_id))?;
+            }
+            Self::write_auth_token(conn, encrypted_data)
+        })
+        .map(|updated| updated.is_some())
+    }
+
+    fn revoke_account_sessions(conn: &Connection, except: Option<&str>) -> Result<(), String> {
+        conn.execute(
+            "UPDATE web_remote_sessions SET revoked = 1
+             WHERE revoked = 0 AND source = 'account'
+               AND (?1 IS NULL OR account_user_id IS NOT ?1)",
+            params![except],
+        )
+        .map_err(|error| format!("Failed to revoke account browser sessions: {error}"))?;
+        Ok(())
+    }
+
+    fn with_current_auth<T>(
+        &self,
+        expected: &[u8],
+        active_account: Option<&str>,
+        operation: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let mut conn = self.conn.lock().unwrap();
+        // Reserve the write transaction before reading, even against other
+        // SQLite connections in the CLI or desktop process.
+        let transaction = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| format!("Failed to begin auth transaction: {error}"))?;
+        let matches: bool = transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?1)",
+                params![expected],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Failed to read current auth record: {error}"))?;
+        if !matches
+            || active_account.is_some_and(|account| {
+                crate::auth::active_account_id_from_record(expected).as_deref() != Some(account)
+            })
+        {
+            return Ok(None);
+        }
+        let result = operation(&transaction)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("Failed to commit auth transaction: {error}"))?;
+        Ok(Some(result))
     }
 
     pub fn load_auth_token(&self) -> Option<Vec<u8>> {
@@ -6009,9 +6453,28 @@ impl DatabaseStore {
         .ok()
     }
 
-    pub fn clear_auth_token(&self) {
-        let conn = self.conn.lock().unwrap();
-        let _ = conn.execute("DELETE FROM auth_tokens WHERE id = 1", []);
+    pub fn clear_auth_token(&self) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let transaction = conn
+            .transaction()
+            .map_err(|error| format!("Failed to clear auth token: {error}"))?;
+        Self::erase_auth_record(&transaction)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("Failed to clear auth token: {error}"))
+    }
+
+    pub(crate) fn clear_auth_token_if_current(&self, expected: &[u8]) -> Result<bool, String> {
+        self.with_current_auth(expected, None, Self::erase_auth_record)
+            .map(|cleared| cleared.is_some())
+    }
+
+    fn erase_auth_record(conn: &Connection) -> Result<(), String> {
+        Self::advance_auth_revision(conn, None)?;
+        Self::revoke_account_sessions(conn, None)?;
+        conn.execute("DELETE FROM auth_tokens WHERE id = 1", [])
+            .map_err(|error| format!("Failed to clear auth token: {error}"))?;
+        Ok(())
     }
 }
 
@@ -6068,6 +6531,7 @@ impl DatabaseStore {
     /// (already checked to equal the desktop's own signed-in user), so the
     /// device list can distinguish account-minted from pairing-minted devices
     /// and the row carries an audit trail of which account admitted it.
+    #[cfg(test)]
     pub fn web_remote_insert_account_session(
         &self,
         id: &str,
@@ -6078,6 +6542,84 @@ impl DatabaseStore {
         account_user_id: &str,
     ) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
+        Self::insert_web_remote_account_session(
+            &conn, id, name, user_agent, token_hash, approved, account_user_id,
+        )
+    }
+
+    /// Admit only against the active sign-in that predates verification.
+    pub(crate) fn web_remote_insert_account_session_if_unchanged(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        user_agent: Option<&str>,
+        token_hash: &str,
+        approved: bool,
+        account_user_id: &str,
+        verified_auth: &[u8],
+    ) -> Result<bool, String> {
+        self.with_current_auth(verified_auth, Some(account_user_id), |conn| {
+            Self::insert_web_remote_account_session(
+                conn, id, name, user_agent, token_hash, approved, account_user_id,
+            )
+        })
+        .map(|inserted| inserted.is_some())
+    }
+
+    /// Resolve or create the account session for a relay browser's credential,
+    /// against the active sign-in that predates verification. The auth record
+    /// comparison, lookup and insert share one transaction. Revoked rows retain
+    /// their browser binding so reconnecting cannot re-enroll the same browser.
+    /// Concurrent dials resolve to the same row.
+    pub(crate) fn web_remote_relay_session_if_unchanged(
+        &self,
+        account_user_id: &str,
+        relay_browser_hash: &str,
+        name: &str,
+        approved: bool,
+        verified_auth: &[u8],
+    ) -> Result<Option<WebRemoteSessionRecord>, String> {
+        self.with_current_auth(verified_auth, Some(account_user_id), |conn| {
+            let find_session = || {
+                conn.query_row(
+                    "SELECT id, name, user_agent, token_hash, created_at, last_seen_at, approved, revoked, source, account_user_id
+                     FROM web_remote_sessions WHERE account_user_id = ?1 AND relay_browser_hash = ?2",
+                    params![account_user_id, relay_browser_hash],
+                    Self::row_to_web_remote_session,
+                )
+            };
+            match find_session() {
+                Ok(row) => return Ok(row),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => return Err(format!("Failed to read web_remote relay session: {e}")),
+            }
+
+            let id = uuid::Uuid::new_v4().to_string();
+            // The relay browser has a separate credential and never receives
+            // this HTTP bearer.
+            let token_hash =
+                crate::web_remote::auth::sha256_hex(&crate::web_remote::auth::random_token());
+            conn.execute(
+                "INSERT INTO web_remote_sessions
+                    (id, token_hash, created_at, last_seen_at, approved, source, account_user_id, relay_browser_hash, name)
+                 VALUES (?1, ?2, datetime('now'), datetime('now'), ?3, 'account', ?4, ?5, ?6)
+                 ON CONFLICT(account_user_id, relay_browser_hash) DO NOTHING",
+                params![id, token_hash, approved as i64, account_user_id, relay_browser_hash, name],
+            )
+            .map_err(|e| format!("Failed to insert web_remote relay session: {e}"))?;
+            find_session().map_err(|e| format!("Failed to read web_remote relay session: {e}"))
+        })
+    }
+
+    fn insert_web_remote_account_session(
+        conn: &Connection,
+        id: &str,
+        name: Option<&str>,
+        user_agent: Option<&str>,
+        token_hash: &str,
+        approved: bool,
+        account_user_id: &str,
+    ) -> Result<(), String> {
         conn.execute(
             "INSERT INTO web_remote_sessions
                 (id, name, user_agent, token_hash, created_at, last_seen_at, approved, revoked, source, account_user_id)
@@ -6086,47 +6628,6 @@ impl DatabaseStore {
         )
         .map_err(|e| format!("Failed to insert web_remote account session: {e}"))?;
         Ok(())
-    }
-
-    /// Resolve or create the account session for a relay browser's credential.
-    /// Revoked rows retain their browser binding so reconnecting cannot
-    /// re-enroll the same browser. Concurrent dials resolve to the same row.
-    pub(crate) fn web_remote_relay_session(
-        &self,
-        account_user_id: &str,
-        relay_browser_hash: &str,
-        name: &str,
-        approved: bool,
-    ) -> Result<WebRemoteSessionRecord, String> {
-        let conn = self.conn.lock().unwrap();
-        let find_session = || {
-            conn.query_row(
-                "SELECT id, name, user_agent, token_hash, created_at, last_seen_at, approved, revoked, source, account_user_id
-                 FROM web_remote_sessions WHERE account_user_id = ?1 AND relay_browser_hash = ?2",
-                params![account_user_id, relay_browser_hash],
-                Self::row_to_web_remote_session,
-            )
-        };
-        match find_session() {
-            Ok(row) => return Ok(row),
-            Err(rusqlite::Error::QueryReturnedNoRows) => {}
-            Err(e) => return Err(format!("Failed to read web_remote relay session: {e}")),
-        }
-
-        let id = uuid::Uuid::new_v4().to_string();
-        // The relay browser has a separate credential and never receives this
-        // HTTP bearer.
-        let token_hash =
-            crate::web_remote::auth::sha256_hex(&crate::web_remote::auth::random_token());
-        conn.execute(
-            "INSERT INTO web_remote_sessions
-                (id, token_hash, created_at, last_seen_at, approved, source, account_user_id, relay_browser_hash, name)
-             VALUES (?1, ?2, datetime('now'), datetime('now'), ?3, 'account', ?4, ?5, ?6)
-             ON CONFLICT(account_user_id, relay_browser_hash) DO NOTHING",
-            params![id, token_hash, approved as i64, account_user_id, relay_browser_hash, name],
-        )
-        .map_err(|e| format!("Failed to insert web_remote relay session: {e}"))?;
-        find_session().map_err(|e| format!("Failed to read web_remote relay session: {e}"))
     }
 
     /// Fetch a single session by id, regardless of revoked/approved state.
@@ -6139,6 +6640,25 @@ impl DatabaseStore {
             Self::row_to_web_remote_session,
         )
         .ok()
+    }
+
+    /// Read the session and its host auth record from the same SQLite snapshot.
+    pub(crate) fn try_web_remote_session_with_auth(
+        &self,
+        id: &str,
+    ) -> Result<Option<(WebRemoteSessionRecord, Option<Vec<u8>>)>, String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT s.id, s.name, s.user_agent, s.token_hash, s.created_at, s.last_seen_at,
+                    s.approved, s.revoked, s.source, s.account_user_id, a.encrypted_data
+             FROM web_remote_sessions s
+             LEFT JOIN auth_tokens a ON s.source = 'account' AND a.id = 1
+             WHERE s.id = ?1",
+            params![id],
+            |row| Ok((Self::row_to_web_remote_session(row)?, row.get(10)?)),
+        )
+        .optional()
+        .map_err(|error| format!("Failed to read remote session: {error}"))
     }
 
     /// All non-revoked sessions, newest first. This is what the desktop
@@ -6254,6 +6774,8 @@ impl DatabaseStore {
 
     /// Restore this exact browser's request. A second, explicit approval is
     /// still required, even when the host usually trusts new account browsers.
+    /// The row keeps its browser binding but gets a new session id, so work
+    /// authorized under the revoked id stays revoked after reapproval.
     pub(crate) fn web_remote_restore_relay_browser(
         &self,
         id: &str,
@@ -6261,12 +6783,13 @@ impl DatabaseStore {
         auth_record: &[u8],
     ) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
         conn.execute(
-            "UPDATE web_remote_sessions SET approved = 0, revoked = 0
+            "UPDATE web_remote_sessions SET id = ?4, approved = 0, revoked = 0
              WHERE id = ?1 AND source = 'account' AND relay_browser_hash IS NOT NULL
                AND revoked = 1 AND account_user_id = ?2
                AND EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?3)",
-            params![id, account_id, auth_record],
+            params![id, account_id, auth_record, new_id],
         )
         .map(|updated| updated != 0)
         .map_err(|error| format!("Failed to restore blocked relay browser: {error}"))
@@ -6294,6 +6817,121 @@ impl DatabaseStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_account_revocation_leaves_auth_and_sessions_intact() {
+        let db = init_test_database();
+        db.save_auth_token(b"sign-in fixture").unwrap();
+        let revision = db.auth_session_revision().unwrap();
+        db.web_remote_insert_account_session("account", None, None, "account-hash", true, "owner")
+            .unwrap();
+        db.web_remote_insert_session("pair", None, None, "pair-hash", true).unwrap();
+        db.conn.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_fixture_revocation
+             BEFORE UPDATE OF revoked ON web_remote_sessions WHEN NEW.revoked = 1
+             BEGIN SELECT RAISE(ABORT, 'fixture rejected revocation'); END;",
+        ).unwrap();
+
+        assert!(db.clear_auth_token().unwrap_err().contains("fixture rejected revocation"));
+        assert_eq!(db.auth_session_revision().unwrap(), revision);
+        assert_eq!(db.load_auth_token().as_deref(), Some(b"sign-in fixture".as_slice()));
+        assert!(!db.web_remote_get_session("account").unwrap().revoked);
+
+        db.conn.lock().unwrap().execute_batch("DROP TRIGGER reject_fixture_revocation").unwrap();
+        db.clear_auth_token().unwrap();
+        assert!(db.load_auth_token().is_none());
+        assert!(db.web_remote_get_session("account").unwrap().revoked);
+        assert!(!db.web_remote_get_session("pair").unwrap().revoked);
+    }
+
+    #[test]
+    fn auth_revision_migration_preserves_existing_auth_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE auth_tokens (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    encrypted_data BLOB NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );",
+                )
+                .unwrap();
+            DatabaseStore::write_auth_token(&legacy, b"legacy-token").unwrap();
+        }
+
+        let desktop = DatabaseStore::test_file(&path);
+        let initial = desktop.auth_session_revision().unwrap();
+        assert_eq!(
+            desktop.load_auth_token().as_deref(),
+            Some(b"legacy-token".as_slice())
+        );
+        desktop.clear_auth_token().unwrap();
+        assert_eq!(desktop.auth_session_revision().unwrap(), initial + 1);
+        drop(desktop);
+
+        let reopened = DatabaseStore::test_file(&path);
+        assert_eq!(reopened.auth_session_revision().unwrap(), initial + 1);
+        assert!(reopened.load_auth_token().is_none());
+        assert!(!reopened
+            .save_auth_token_if_revision(b"stale-token", None, initial)
+            .unwrap());
+        assert!(reopened.load_auth_token().is_none());
+    }
+
+    #[test]
+    fn account_writes_and_admission_require_the_auth_record_from_before_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.sqlite");
+        let desktop = DatabaseStore::test_file(&path);
+        let cli = DatabaseStore { conn: Mutex::new(open_connection(&path).unwrap()) };
+        let owner = crate::auth::AuthUser {
+            id: "owner".into(), email: "fixture@example.test".into(), name: None, image: None,
+        };
+        let expiry = "2099-01-01T00:00:00Z";
+        crate::auth::save_auth(&desktop, "first-session", expiry, Some(&owner)).unwrap();
+        let first = desktop.load_auth_token().unwrap();
+
+        let admit_relay = |browser: &str, snapshot: &[u8]| {
+            desktop.web_remote_relay_session_if_unchanged(
+                &owner.id, browser, browser, false, snapshot,
+            ).unwrap()
+        };
+        let old_relay = admit_relay("old-browser", &first).unwrap();
+        assert!(!old_relay.approved && !old_relay.revoked);
+        assert_eq!(admit_relay("old-browser", &first).unwrap().id, old_relay.id);
+
+        cli.clear_auth_token().unwrap();
+        assert!(!desktop.save_auth_token_if_current(&first, &first, Some(&owner.id)).unwrap());
+        assert!(desktop.load_auth_token().is_none());
+        crate::auth::save_auth(&cli, "replacement-session", expiry, Some(&owner)).unwrap();
+        let current = desktop.load_auth_token().unwrap();
+        assert!(!desktop.clear_auth_token_if_current(&first).unwrap());
+        assert!(!desktop.save_auth_token_if_current(&first, &first, None).unwrap());
+        assert!(!desktop.web_remote_insert_account_session_if_unchanged(
+            "old-direct", None, None, "old-hash", true, &owner.id, &first,
+        ).unwrap());
+        assert!(admit_relay("stale-browser", &first).is_none());
+        assert_eq!(desktop.load_auth_token(), Some(current.clone()));
+        assert!(desktop.web_remote_get_session(&old_relay.id).unwrap().revoked);
+        // Sign-out revocation keeps the browser binding, so the same browser
+        // needs the owner to restore it rather than silently re-enrolling.
+        assert!(admit_relay("old-browser", &current).unwrap().revoked);
+        let new_relay = admit_relay("new-browser", &current).unwrap();
+        assert!(!new_relay.approved && !new_relay.revoked);
+        assert!(desktop.web_remote_insert_account_session_if_unchanged(
+            "new-direct", None, None, "new-hash", true, &owner.id, &current,
+        ).unwrap());
+
+        crate::auth::save_auth(&cli, "expired", "2000-01-01T00:00:00Z", Some(&owner)).unwrap();
+        let expired = desktop.load_auth_token().unwrap();
+        assert!(admit_relay("expired-browser", &expired).is_none());
+        assert!(!desktop.web_remote_insert_account_session_if_unchanged(
+            "expired-direct", None, None, "expired-hash", true, &owner.id, &expired,
+        ).unwrap());
+    }
 
     fn sample_turn_checkpoint(
         thread_id: &str,
@@ -8017,10 +8655,11 @@ mod tests {
             run: Some("npm run dev".into()),
             ..Default::default()
         };
-        db.set_project_scripts("/home/user/my-project", &scripts)
-            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        db.set_project_scripts(path, &scripts).unwrap();
         let loaded = db
-            .get_project_scripts("/home/user/my-project")
+            .get_project_scripts(path)
             .expect("scripts should exist");
         assert_eq!(loaded.setup, vec!["npm install", "cp .env.example .env"]);
         assert_eq!(loaded.teardown, vec!["docker compose down"]);
@@ -8042,7 +8681,9 @@ mod tests {
             run: None,
             ..Default::default()
         };
-        db.set_project_scripts("/project", &scripts).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        db.set_project_scripts(path, &scripts).unwrap();
 
         let updated = ProjectScripts {
             setup: vec!["yarn install".into()],
@@ -8050,9 +8691,9 @@ mod tests {
             run: Some("yarn dev".into()),
             ..Default::default()
         };
-        db.set_project_scripts("/project", &updated).unwrap();
+        db.set_project_scripts(path, &updated).unwrap();
 
-        let loaded = db.get_project_scripts("/project").unwrap();
+        let loaded = db.get_project_scripts(path).unwrap();
         assert_eq!(loaded.setup, vec!["yarn install"]);
         assert_eq!(loaded.teardown, vec!["echo bye"]);
         assert_eq!(loaded.run, Some("yarn dev".into()));

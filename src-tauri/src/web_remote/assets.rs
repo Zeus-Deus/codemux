@@ -18,16 +18,21 @@
 //! non-regular files return 404 — the route never produces a directory
 //! listing.
 
-use std::path::Path;
+use std::{io, path::Path};
 
+use axum::http::HeaderMap;
 use axum::{
     extract::{Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
-use axum::http::HeaderMap;
+use futures_util::TryStreamExt as _;
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime};
+
+use super::server::{require_session, session_active};
+
+const ASSET_CHUNK_SIZE: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 pub struct AssetQuery {
@@ -40,20 +45,41 @@ pub async fn serve<R: Runtime>(
     headers: HeaderMap,
     Query(query): Query<AssetQuery>,
 ) -> Response {
-    if let Err(resp) = super::server::require_session(&app, &headers) {
-        return resp;
-    }
+    // Every outcome, including auth failure and revocation, is private.
+    let response = async {
+        let session = match require_session(&app, &headers) {
+            Ok(session) => session,
+            Err(response) => return response,
+        };
 
-    match open_asset(Path::new(&query.path)).await {
-        Ok(asset) => {
-            // Stream the file rather than buffering it whole — a web client
-            // may request a large image/media file.
-            let stream = tokio_util::io::ReaderStream::new(asset.file);
-            let body = axum::body::Body::from_stream(stream);
-            asset_response(asset.mime, asset.len, body)
+        let opened = open_asset(Path::new(&query.path)).await;
+        if !session_active(&app, &session.id) {
+            return StatusCode::UNAUTHORIZED.into_response();
         }
-        Err(AssetError::NotFound) => (StatusCode::NOT_FOUND, "not found").into_response(),
+
+        match opened {
+            Ok(asset) => {
+                // Check after each read. A body error aborts the transfer even
+                // when compression has removed the Content-Length header.
+                let stream = tokio_util::io::ReaderStream::with_capacity(asset.file, ASSET_CHUNK_SIZE)
+                    .and_then(move |chunk| {
+                        std::future::ready(if session_active(&app, &session.id) {
+                            Ok(chunk)
+                        } else {
+                            Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                "asset session revoked",
+                            ))
+                        })
+                    });
+                let body = axum::body::Body::from_stream(stream);
+                asset_response(asset.mime, asset.len, body)
+            }
+            Err(AssetError::NotFound) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        }
     }
+    .await;
+    super::private_response(response)
 }
 
 /// CSP applied when a scriptable asset is opened as a top-level document.
@@ -174,6 +200,131 @@ fn guess_mime(path: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web_remote::{auth, server};
+    use tauri::Manager;
+
+    #[tokio::test]
+    async fn asset_responses_are_private_on_success_not_found_and_auth_failure() {
+        let app = tauri::test::mock_app();
+        let db = crate::database::DatabaseStore::new_in_memory();
+        db.web_remote_insert_session("asset-test", None, None, &auth::sha256_hex("token"), true)
+            .unwrap();
+        app.manage(db);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("{}=token", server::SESSION_COOKIE).parse().unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private.html");
+        tokio::fs::write(&path, b"private content").await.unwrap();
+
+        for (path, headers, status) in [
+            (
+                path.to_string_lossy().into_owned(),
+                headers.clone(),
+                StatusCode::OK,
+            ),
+            (
+                dir.path()
+                    .join("missing.html")
+                    .to_string_lossy()
+                    .into_owned(),
+                headers,
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                path.to_string_lossy().into_owned(),
+                HeaderMap::new(),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ] {
+            let response = serve(
+                State(app.handle().clone()),
+                headers,
+                Query(AssetQuery { path }),
+            )
+            .await;
+            assert_eq!(response.status(), status);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        }
+    }
+
+    #[tokio::test]
+    async fn sign_out_aborts_a_gzip_account_asset_stream_and_keeps_code_pairing() {
+        use crate::database::DatabaseStore;
+        use crate::web_remote::{auth, server};
+        use axum::{body::Body, http::Request};
+        use futures_util::StreamExt as _;
+        use rand::{rngs::StdRng, RngCore, SeedableRng};
+        use std::io::Read as _;
+        use tauri::Manager as _;
+        use tower::ServiceExt as _;
+
+        let app = tauri::test::mock_app();
+        let db = DatabaseStore::new_in_memory();
+        auth::seed_account_browser(&db, "account", "account-browser");
+        db.web_remote_insert_session(
+            "paired",
+            None,
+            None,
+            &auth::sha256_hex("paired-browser"),
+            true,
+        )
+        .unwrap();
+        app.manage(db);
+
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("asset.txt");
+        // Ensure gzip yields data before it can consume the whole input.
+        let mut contents = vec![0; ASSET_CHUNK_SIZE * 8];
+        StdRng::seed_from_u64(1).fill_bytes(&mut contents);
+        tokio::fs::write(&path, &contents).await.unwrap();
+
+        let route = server::router(app.handle().clone());
+        let uri = format!("/api/assets?path={}", urlencoding::encode(&path.to_string_lossy()));
+        let request = |token| {
+            route.clone().oneshot(
+                Request::builder()
+                    .uri(uri.as_str())
+                    .header(header::AUTHORIZATION, token)
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let account = request("Bearer account-browser").await.unwrap();
+        let paired = request("Bearer paired-browser").await.unwrap();
+        for response in [&account, &paired] {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+            assert!(!response.headers().contains_key(header::CONTENT_LENGTH));
+        }
+        let mut account = account.into_body().into_data_stream();
+        let mut paired = paired.into_body().into_data_stream();
+        let account_first = account.next().await.unwrap().unwrap();
+        assert!(!account_first.is_empty() && account_first.len() < contents.len());
+        let mut paired_bytes = paired.next().await.unwrap().unwrap().to_vec();
+        assert!(!paired_bytes.is_empty() && paired_bytes.len() < contents.len());
+
+        app.state::<DatabaseStore>().clear_auth_token().unwrap();
+
+        assert!(account.any(|chunk| std::future::ready(chunk.is_err())).await);
+        while let Some(chunk) = paired.next().await {
+            paired_bytes.extend(chunk.unwrap());
+        }
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(paired_bytes.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, contents);
+        assert_eq!(
+            request("Bearer account-browser").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
 
     #[tokio::test]
     async fn serves_regular_file_with_guessed_mime_and_length() {
