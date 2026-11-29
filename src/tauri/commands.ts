@@ -2162,6 +2162,8 @@ export interface AgentChatSessionRecord {
   imported_from?: string | null;
   thread_id: string;
   sdk_session_id: string | null;
+  /** Persisted catalog binding for a Codex native thread. */
+  codex_tool_catalog_key?: string | null;
   workspace_id: string;
   cwd: string | null;
   provider: AgentChatProviderKind;
@@ -3106,6 +3108,7 @@ export const MCP_STATUS_CHANGED_EVENT = "mcp-status-changed";
 
 export type McpServerStatusKind =
   | "discovered"
+  | "needsApproval"
   | "starting"
   | "stopping"
   | "running"
@@ -3116,6 +3119,11 @@ export type McpServerStatusKind =
  *  arms in the UI. Mirrors the Rust `McpServerStatus` enum. */
 export type McpServerStatus =
   | { kind: "discovered" }
+  /** Defined by the project's own files and not approved for this project,
+   *  or changed since. `summary` is what approving would start. Paired
+   *  devices get neither field: the definition and its approval stay on
+   *  the host. */
+  | { kind: "needsApproval"; fingerprint?: string; summary?: string }
   | { kind: "starting" }
   | { kind: "stopping" }
   | { kind: "running"; toolCount: number }
@@ -3163,6 +3171,11 @@ export const stopMcpServerCmd = (id: string) =>
 
 export const restartMcpServerCmd = (id: string) =>
   invoke<McpServerRuntime>("restart_mcp_server_cmd", { id });
+
+/** Approve a project-defined server's exact definition (the fingerprint its
+ *  `needsApproval` row showed) on this computer, then start it. */
+export const approveMcpServer = (id: string, fingerprint: string) =>
+  invoke<McpServerRuntime>("approve_mcp_server", { id, fingerprint });
 
 export const listMcpTools = () => invoke<McpTool[]>("list_mcp_tools");
 
