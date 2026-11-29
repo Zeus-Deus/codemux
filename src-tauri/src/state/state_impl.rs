@@ -11410,6 +11410,9 @@ mod tests {
         );
         // Plain branch names keep their existing session (and cookies).
         assert!(stable_browser_session_name("/w/repo/main").starts_with("ws-main-"));
+        let dotted = stable_browser_session_name("/workspaces/app.v2");
+        assert!(dotted.starts_with("ws-app-v2-"), "{dotted}");
+        assert!(valid_browser_session_name(&dotted));
     }
 
     #[test]

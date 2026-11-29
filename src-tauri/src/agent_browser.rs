@@ -12973,11 +12973,12 @@ mod tests {
 
     #[tokio::test]
     async fn generated_dotted_workspace_session_is_accepted() {
-        let session = crate::state::stable_browser_session_name("/workspaces/app.v2");
-        assert!(session.starts_with("ws-app-v2-"));
-        validate_session_name(&session).unwrap();
+        // The shape `state::stable_browser_session_name` gives "/workspaces/app.v2".
+        // This module is also compiled by the browser benchmark, without `state`.
+        let session = "ws-app-v2-0123abcd";
+        validate_session_name(session).unwrap();
         let manager = AgentBrowserManager::new();
-        assert!(manager.allocate_port(&session).await.is_ok());
+        assert!(manager.allocate_port(session).await.is_ok());
     }
 
     #[tokio::test]
