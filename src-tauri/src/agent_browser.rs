@@ -122,7 +122,18 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interactive DOM actions (click, fill, screenshot, snapshot, eval, …).
 /// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
-const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.4";
+const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.5";
+/// Patched builds whose daemon owns a managed Chrome cleanup lease and may
+/// still be reaping Chrome after its control socket is gone. `.1` carried
+/// only listener authentication; the lease arrived with the CDP pipe patch in
+/// `.2`. Only `PATCHED_BROWSER_VERSION` may be reused; every version here is
+/// protected from a force-stop during shutdown.
+const MANAGED_CLEANUP_BROWSER_VERSIONS: &[&str] = &[
+    "0.44.0+codemux.2",
+    "0.44.0+codemux.3",
+    "0.44.0+codemux.4",
+    PATCHED_BROWSER_VERSION,
+];
 
 // The MCP browser relay has a 105-second budget. Leave room for its initial
 // CLI call and response transport while a screenshot waits for host approval.
@@ -2435,7 +2446,16 @@ fn browser_daemon_has_protected_stream(session: &str, dir: &std::path::Path) -> 
         .is_some_and(|version| version.to_string() == PATCHED_BROWSER_VERSION)
 }
 
-fn verified_browser_daemon_has_protected_stream(
+/// Exact match against the known patched builds, so an unpatched build that
+/// shares a prefix is never mistaken for one with a cleanup lease.
+fn browser_daemon_supports_managed_cleanup(session: &str, dir: &std::path::Path) -> bool {
+    browser_daemon_version(session, dir).is_some_and(|version| {
+        let version = version.to_string();
+        MANAGED_CLEANUP_BROWSER_VERSIONS.contains(&version.as_str())
+    })
+}
+
+fn verified_browser_daemon_identity_in(
     session: &str,
     record: &BrowserPidRecord,
     dir: &std::path::Path,
@@ -2445,7 +2465,27 @@ fn verified_browser_daemon_has_protected_stream(
         && (record.token == browser_owner_token()
             || browser_pid_record_for_control_dir_in(dir, session)
                 .as_ref().map(|(_, current)| current) == Some(record))
+}
+
+#[cfg(test)]
+fn verified_browser_daemon_has_protected_stream(
+    session: &str,
+    record: &BrowserPidRecord,
+    dir: &std::path::Path,
+) -> bool {
+    verified_browser_daemon_identity_in(session, record, dir)
         && browser_daemon_has_protected_stream(session, dir)
+}
+
+/// Shutdown must not force-stop this verified daemon while its control path
+/// is unavailable: it may still own a Chrome cleanup lease.
+fn verified_browser_daemon_supports_managed_cleanup(
+    session: &str,
+    record: &BrowserPidRecord,
+    dir: &std::path::Path,
+) -> bool {
+    verified_browser_daemon_identity_in(session, record, dir)
+        && browser_daemon_supports_managed_cleanup(session, dir)
 }
 
 fn require_owned_browser_session(session: &str) -> Result<(), String> {
@@ -2554,7 +2594,7 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
     let mut verified_peer = false;
     #[cfg(target_os = "linux")]
     let pipe_capable = dir.as_deref().is_some_and(|dir| {
-        verified_browser_daemon_has_protected_stream(session, record, dir)
+        verified_browser_daemon_supports_managed_cleanup(session, record, dir)
     });
     // Capture the verified directory while its daemon is still alive. After
     // exit, namespace selection can switch from the legacy root to d/.
@@ -2565,7 +2605,7 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
         .and_then(|dir| capture_legacy_windows_browser_files(dir, session, record));
     #[cfg(windows)]
     let pipe_capable = control_dir.as_deref().is_some_and(|dir| {
-        verified_browser_daemon_has_protected_stream(session, record, dir)
+        verified_browser_daemon_supports_managed_cleanup(session, record, dir)
     });
     // Windows and Linux retain identity-checked process handles. A missing or
     // replaced PID file must not prevent cleanup of that process.
@@ -3097,7 +3137,7 @@ fn close_verified_browser_pid_until(record: &BrowserPidRecord, session: &str, de
     let mut files = None;
     let mut verified_peer = false;
     let pipe_capable = dir.as_deref().is_some_and(|dir| {
-        verified_browser_daemon_has_protected_stream(session, record, dir)
+        verified_browser_daemon_supports_managed_cleanup(session, record, dir)
     });
     let socket = dir.as_ref().map(|dir| dir.join(format!("{session}.sock")));
     let auth = browser_listener_auth_for_close(record, session)
@@ -9845,7 +9885,7 @@ mod tests {
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         std::fs::write(&version_file, "0.44.0").unwrap();
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
-        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2", "0.44.0+codemux.3"] {
+        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4"] {
             std::fs::write(&version_file, unverifying).unwrap();
             assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         }
@@ -11089,7 +11129,7 @@ mod tests {
         let app_dir = temp.path().join("app");
         std::fs::create_dir(&app_dir).unwrap();
         let binary = app_dir.join("agent-browser");
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.4'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.5'\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(bundled_browser_binary_name(), "agent-browser");
         let candidates = native_binary_candidates(
@@ -11119,13 +11159,14 @@ mod tests {
         assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
 
         // `.2` does not verify the daemon peer; `.3` can trust a reaped
-        // spawned PID and can move the live snapshot away before promotion.
-        for older in ["0.44.0+codemux.2", "0.44.0+codemux.3"] {
+        // spawned PID and move the live snapshot away before promotion; `.4`
+        // can recreate a snapshot after `state clear`.
+        for older in ["0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4"] {
             std::fs::write(&binary, format!("#!/bin/sh\necho 'agent-browser {older}'\n")).unwrap();
             assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
         }
 
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.4'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.5'\n").unwrap();
         assert_eq!(resolve_verified_candidate(&[binary.clone()]).unwrap(), binary.to_string_lossy());
     }
 
@@ -15368,11 +15409,20 @@ mod tests {
         // A versioned daemon remains protected even when its control path
         // disappears. With neither a version nor a peer, the stale fallback
         // can still stop the verified process.
-        std::fs::write(&version_path, PATCHED_BROWSER_VERSION).unwrap();
         std::fs::remove_file(&socket).unwrap();
-        assert_eq!(stop_owned_browser_daemon(&session, &record, ""), BrowserDaemonStopOutcome::Unconfirmed);
-        assert!(daemon.0.try_wait().unwrap().is_none());
-        assert_eq!(read_browser_pid_record(&record_path), Some(record.clone()));
+        // Earlier pipe-capable builds own the same cleanup lease, so a daemon
+        // left running across an upgrade is protected too; `.1` is not.
+        for version in MANAGED_CLEANUP_BROWSER_VERSIONS {
+            std::fs::write(&version_path, version).unwrap();
+            assert_eq!(stop_owned_browser_daemon(&session, &record, ""), BrowserDaemonStopOutcome::Unconfirmed,
+                "{version} was force-stopped");
+            assert!(daemon.0.try_wait().unwrap().is_none(), "{version} was force-stopped");
+            assert_eq!(read_browser_pid_record(&record_path), Some(record.clone()));
+        }
+        for unprotected in ["0.44.0+codemux.1", "0.44.0", "0.44.0+codemux.20"] {
+            std::fs::write(&version_path, unprotected).unwrap();
+            assert!(!browser_daemon_supports_managed_cleanup(&session, &dir), "{unprotected}");
+        }
         std::fs::remove_file(&version_path).unwrap();
         assert_eq!(stop_owned_browser_daemon(&session, &record, ""), BrowserDaemonStopOutcome::Attempted);
         assert!(daemon.0.try_wait().unwrap().is_some(), "stale fallback did not stop daemon");
