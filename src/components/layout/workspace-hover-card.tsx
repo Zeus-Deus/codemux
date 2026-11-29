@@ -13,7 +13,6 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card";
 import { ProjectTag } from "@/components/ui/project-tag";
-import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
 import { ProviderLogoStack } from "@/components/ui/provider-logo-stack";
 import { StatusIndicator } from "@/components/ui/status-indicator";
 import { providerLabel } from "@/components/chat/provider-logo";
@@ -368,7 +367,7 @@ export function WorkspaceHoverCardBody({
     <div className="flex flex-col py-3">
       <div className="flex flex-col gap-1 px-3.5 pb-2">
         <div className="flex min-w-0 items-center gap-1.5 text-label">
-          <ProjectTag name={repo.name} color={appearance.customColor} className={PROJECT_TAG_FILL} />
+          <ProjectTag name={repo.name} color={appearance.customColor} />
           <span className="min-w-0 flex-1 truncate font-medium text-subtle-foreground">
             {repo.name}
           </span>

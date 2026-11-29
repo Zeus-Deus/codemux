@@ -41,7 +41,7 @@ export function DelegationGrants({ paneId, threadId, writable }: Props) {
       if (generation.current === token) { pending.current = false; setBusy(false); }
     }
   };
-  return <details className="rounded-lg bg-surface-2 px-3 py-2 text-body-sm" onToggle={event => { if (event.currentTarget.open && grants === null) void read(); }}>
+  return <details className="rounded-lg bg-soft px-3 py-2 text-body-sm" onToggle={event => { if (event.currentTarget.open && grants === null) void read(); }}>
     <summary className="cursor-pointer font-medium">Authorized targets in this workspace</summary>
     <p className="mt-2 text-muted-foreground">Access applies to conversations in this workspace, within their permission ceilings. Revoke blocks future delegation and requests stop for this target’s unfinished tasks.</p>
     {error && <p role="alert" className="mt-2 break-words text-bad">{error}</p>}

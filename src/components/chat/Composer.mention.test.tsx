@@ -406,10 +406,10 @@ describe("Composer @issue: mention popup (Step 8 Stage 4)", () => {
     expect(listGithubIssuesMock).not.toHaveBeenCalled();
   });
 
-  it("renders open issues with CircleDot + text-success and closed with CircleCheck + muted", async () => {
+  it("renders open issues with CircleDot + text-ok and closed with CircleCheck + muted", async () => {
     // Stage 4 polish — the mention popup must visually match the
     // IssuePickerPanel that the `+ → Issue…` path mounts. Both
-    // surfaces use CircleDot (filled) tinted `text-success` for open
+    // surfaces use CircleDot (filled) tinted `text-ok` for open
     // and CircleCheck (with tick) muted for closed, so users get a
     // consistent open/closed signal regardless of how they reached
     // the picker.
@@ -425,7 +425,7 @@ describe("Composer @issue: mention popup (Step 8 Stage 4)", () => {
     await findByText("Open thing");
     await findByText("Closed thing");
     expect(
-      container.querySelectorAll("svg.lucide-circle-dot.text-success").length,
+      container.querySelectorAll("svg.lucide-circle-dot.text-ok").length,
     ).toBe(1);
     expect(
       container.querySelectorAll(

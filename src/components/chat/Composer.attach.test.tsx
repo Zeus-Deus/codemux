@@ -706,7 +706,7 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders open issues with CircleDot + text-success and closed with CircleCheck + muted", async () => {
+  it("renders open issues with CircleDot + text-ok and closed with CircleCheck + muted", async () => {
     listGithubIssuesMock.mockResolvedValue([
       makeIssue({ number: 92, title: "Backend endpoints", state: "Open" }),
       makeIssue({ number: 70, title: "Dark mode toggle", state: "Closed" }),
@@ -726,7 +726,7 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     // class — so a future tweak that drops the success tint, or
     // confuses the open/closed icon shapes, fails this test.
     const openIcons = container.querySelectorAll(
-      "svg.lucide-circle-dot.text-success",
+      "svg.lucide-circle-dot.text-ok",
     );
     expect(openIcons.length).toBe(1);
     const closedIcons = container.querySelectorAll(

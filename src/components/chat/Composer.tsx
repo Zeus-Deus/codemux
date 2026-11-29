@@ -1680,7 +1680,7 @@ export function Composer({
     if (parsedMention.category === "issue") {
       // Match the IssuePickerPanel's visual language so users see
       // the same chrome whether they got here via `+` or `@`:
-      //   open  → CircleDot (filled circle), tinted `text-success`
+      //   open  → CircleDot (filled circle), tinted `text-ok`
       //   closed → CircleCheck (circle with tick), muted
       // The right-aligned `command` slot keeps the textual
       // open/closed badge as a fallback for users with degraded
@@ -1693,7 +1693,7 @@ export function Composer({
           description: issue.title,
           command: isOpen ? "open" : "closed",
           icon: isOpen ? CircleDot : CircleCheck,
-          iconClassName: isOpen ? "text-success" : "text-muted-foreground",
+          iconClassName: isOpen ? "text-ok" : "text-muted-foreground",
           group: "ISSUES",
           onSelect: () => {},
         };
@@ -1706,7 +1706,7 @@ export function Composer({
       return mentionPrMatches.map((pr) => {
         const upper = pr.state.toUpperCase();
         let Icon = GitPullRequest;
-        let iconClassName = "text-success";
+        let iconClassName = "text-ok";
         let badge = "open";
         if (upper === "MERGED") {
           Icon = GitMerge;

@@ -12,7 +12,7 @@ interface IconSpec {
 const STATE_TO_ICON: Record<PrStatusState, IconSpec> = {
   merged: { Icon: GitMerge, colorCls: "text-accent-violet" },
   open: { Icon: GitPullRequest, colorCls: "text-status-open" },
-  closed: { Icon: GitPullRequestClosed, colorCls: "text-destructive" },
+  closed: { Icon: GitPullRequestClosed, colorCls: "text-bad" },
   draft: { Icon: GitPullRequestDraft, colorCls: "text-muted-foreground" },
 };
 
@@ -31,7 +31,7 @@ const STATE_TO_SETTLED_HOVER: Record<PrStatusState, string> = {
     "group-hover/settled:text-accent-violet group-focus-within/settled:text-accent-violet",
   open: "group-hover/settled:text-status-open group-focus-within/settled:text-status-open",
   closed:
-    "group-hover/settled:text-destructive group-focus-within/settled:text-destructive",
+    "group-hover/settled:text-bad group-focus-within/settled:text-bad",
   draft:
     "group-hover/settled:text-muted-foreground group-focus-within/settled:text-muted-foreground",
 };
@@ -46,7 +46,7 @@ const STATE_TO_RECEDED_CARD_HOVER: Record<PrStatusState, string> = {
     "group-hover/card:text-accent-violet group-focus-within/card:text-accent-violet",
   open: "group-hover/card:text-status-open group-focus-within/card:text-status-open",
   closed:
-    "group-hover/card:text-destructive group-focus-within/card:text-destructive",
+    "group-hover/card:text-bad group-focus-within/card:text-bad",
   draft:
     "group-hover/card:text-muted-foreground group-focus-within/card:text-muted-foreground",
 };

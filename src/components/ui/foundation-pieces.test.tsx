@@ -33,7 +33,7 @@ describe("ProjectTag", () => {
   it("stays a neutral chip without a colour", () => {
     render(<ProjectTag name="codemux" />);
     const tag = screen.getByRole("img", { name: "codemux" });
-    expect(tag).toHaveClass("bg-sel");
+    expect(tag).toHaveClass("bg-surface-3");
     expect(tag.getAttribute("style")).toBeNull();
   });
 });

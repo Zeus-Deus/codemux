@@ -13,7 +13,7 @@ import type { PaneStatus, WorkspaceSnapshot } from "@/tauri/types";
  * first. An item with no mark yet ranks as newest (it just started blocking as
  * far as we can tell); ties keep the input order.
  */
-export function sortOldestBlockedFirst<T>(
+function sortOldestBlockedFirst<T>(
   items: readonly T[],
   idOf: (item: T) => string,
   statusSince: Readonly<Record<string, StatusMark>>,

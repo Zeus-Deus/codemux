@@ -31,7 +31,7 @@ function IssueRow({
       onMouseEnter={onMouseEnter}
     >
       {issue.state === "Open" ? (
-        <CircleDot className="size-3.5 shrink-0 text-success" />
+        <CircleDot className="size-3.5 shrink-0 text-ok" />
       ) : (
         <CircleCheck className="size-3.5 shrink-0 text-muted-foreground" />
       )}

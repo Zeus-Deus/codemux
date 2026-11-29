@@ -8,7 +8,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ProjectTag } from "@/components/ui/project-tag";
-import { PROJECT_TAG_FILL } from "./sidebar-row-parts";
 import { MenuKeycap } from "@/components/ui/menu-chrome";
 import type { ProjectGroup } from "@/stores/app-store";
 import { useProjectActions } from "@/hooks/use-project-actions";
@@ -19,7 +18,7 @@ import { useProjectAppearance } from "./use-project-appearance";
  *  owns its own hook rather than looping hooks in the parent). */
 export function ProjectMiniAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
+  return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
 /** One row recipe for the whole menu: the pinned reset, the project list and

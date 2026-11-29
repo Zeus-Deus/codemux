@@ -32,12 +32,6 @@ export function rowStatusKind(status: ActivePaneStatus | null): StatusKind {
   return status ? statusKind(status) : "idle";
 }
 
-/** The fill for a project tag without a colour of its own. Its default
- *  (`bg-sel`) is the very fill a hovered, selected or highlighted row takes,
- *  so on that row the chip would disappear; an ink alpha stays a step off
- *  whatever fill it sits on. Pass it as the tag's `className`. */
-export const PROJECT_TAG_FILL = "bg-surface-3";
-
 /** The line of shelf toggles at the foot of either sidebar view. It sticks to
  *  the bottom of the scroller over the rows, so a short fade above it lets a
  *  row passing underneath dissolve instead of being cut in half. */

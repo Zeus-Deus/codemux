@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ProjectTag } from "@/components/ui/project-tag";
-import { PROJECT_TAG_FILL, SHELF_TOGGLE_LINE } from "./sidebar-row-parts";
+import { SHELF_TOGGLE_LINE } from "./sidebar-row-parts";
 import {
   selectActiveWorkspaceId,
   useAppStore,
@@ -545,7 +545,6 @@ const SettledRow = memo(function SettledRow({
         name={repo.name}
         color={appearance.customColor}
         className={cn(
-          PROJECT_TAG_FILL,
           "transition-opacity duration-150",
           dimmed &&
             "opacity-60 group-hover/settled:opacity-100 group-focus-within/settled:opacity-100",
@@ -753,7 +752,7 @@ const SnoozeRow = memo(function SnoozeRow({
         <ProjectTag
           name={repo.name}
           color={appearance.customColor}
-          className={cn(PROJECT_TAG_FILL, "opacity-60 transition-opacity duration-150 group-hover/snoozed:opacity-100 group-focus-within/snoozed:opacity-100")}
+          className={cn("opacity-60 transition-opacity duration-150 group-hover/snoozed:opacity-100 group-focus-within/snoozed:opacity-100")}
         />
         <span
           className={cn(

@@ -50,7 +50,6 @@ import { useHosts } from "@/stores/hosts-store";
 import type { ActivePaneStatus, WorkspaceSnapshot } from "@/tauri/types";
 import type { HostView } from "@/tauri/commands";
 import {
-  PROJECT_TAG_FILL,
   RESTORE_ON_ROW_HOVER,
   RowDiff,
   RowLogos,
@@ -865,7 +864,6 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
                   name={repo.name}
                   color={appearance.customColor}
                   className={cn(
-                    PROJECT_TAG_FILL,
                     "transition-opacity duration-150",
                     visuallyReceded && cn("opacity-60", restoreOnHover),
                   )}

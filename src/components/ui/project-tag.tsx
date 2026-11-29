@@ -25,7 +25,8 @@ interface ProjectTagProps {
   name: string;
   /** The project's colour (`#rrggbb`), as `ProjectAvatar` takes it. Without
    *  one the tag is a neutral chip: an uncoloured project should not look
-   *  coloured. */
+   *  coloured. Its fill is an ink alpha, so it stays a step off whatever row
+   *  fill (hover, selection, menu highlight) it sits on. */
   color?: string | null;
   className?: string;
 }
@@ -46,7 +47,7 @@ export function ProjectTag({ name, color, className }: ProjectTagProps) {
       data-slot="project-tag"
       className={cn(
         "inline-flex h-4 shrink-0 items-center rounded-[calc(var(--radius-sm)-2px)] px-1 font-mono text-micro leading-none font-semibold select-none",
-        !tinted && "bg-sel text-muted-foreground",
+        !tinted && "bg-surface-3 text-muted-foreground",
         className,
       )}
       style={

@@ -55,7 +55,6 @@ import { WorkspaceInboxMenu } from "./workspace-inbox-menu";
 import { WorkspaceHoverCard } from "./workspace-hover-card";
 import { isRowActivationKey } from "./sidebar-row-activation";
 import {
-  PROJECT_TAG_FILL,
   RowDiff,
   SHELF_TOGGLE_LINE,
   RowLogos,
@@ -310,7 +309,7 @@ const ProjectRow = memo(function ProjectRow({
 /** Project tag for a group header, resolving the project's colour. */
 function GroupAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return <ProjectTag name={name} color={appearance.customColor} className={PROJECT_TAG_FILL} />;
+  return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
 function shelfLabel(settled: number, snoozed: number): string {

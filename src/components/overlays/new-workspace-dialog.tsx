@@ -1567,7 +1567,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
           {issuePickerOpen && projectDir && (
             <div
               ref={issuePickerRef}
-              className="absolute right-0 top-full mt-1 z-50 w-[320px] rounded-lg border border-border bg-popover shadow-lg overflow-hidden animate-in fade-in-0 zoom-in-95 duration-150"
+              className="absolute right-0 top-full mt-1 z-50 w-80 overflow-hidden rounded-lg bg-popover shadow-float animate-in fade-in-0 zoom-in-95 duration-150"
             >
               <IssuePickerPanel
                 workspaceId={projectWorkspaceId ?? undefined}
@@ -1584,7 +1584,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
           {prPickerOpen && projectDir && (
             <div
               ref={prPickerRef}
-              className="absolute right-0 top-full mt-1 z-50 w-[320px] rounded-lg border border-border bg-popover shadow-lg overflow-hidden animate-in fade-in-0 zoom-in-95 duration-150"
+              className="absolute right-0 top-full mt-1 z-50 w-80 overflow-hidden rounded-lg bg-popover shadow-float animate-in fade-in-0 zoom-in-95 duration-150"
             >
               <PrPickerPanel
                 projectPath={projectDir}
