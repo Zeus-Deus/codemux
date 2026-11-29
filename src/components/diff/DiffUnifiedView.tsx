@@ -52,7 +52,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
 
     // Review's taller row and slightly larger gutter, or the Changes
     // pane's original density.
-    const rowHeight = flow ? "min-h-[22px]" : "min-h-5";
+    const rowHeight = flow ? "min-h-5.5" : "min-h-5";
     const gutterSize = flow ? "text-body-sm" : "text-label";
 
     return (
@@ -86,7 +86,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                     rowHeight,
                   )}
                 >
-                  <span className="w-[72px] shrink-0" />
+                  <span className="w-18 shrink-0" />
                   <span
                     className={cn(
                       "text-subtle-foreground px-3",
@@ -108,7 +108,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
             const under = selection?.renderUnder?.(line, side);
 
             const numberClass = cn(
-              "inline-block w-[36px] text-right pr-2 tabular-nums",
+              "inline-block w-9 text-right pr-2 tabular-nums",
               gutterSize,
               selected ? SELECTED_NUMBER_CLASS : "text-muted-foreground",
             );
@@ -130,7 +130,7 @@ export const DiffUnifiedView = forwardRef<DiffViewHandle, Props>(
                   <span
                     data-diff-line={selectable ? `${side}:${lineNo}` : undefined}
                     className={cn(
-                      "flex w-[72px] shrink-0 select-none",
+                      "flex w-18 shrink-0 select-none",
                       selectable && "cursor-pointer hover:bg-sel",
                     )}
                     onMouseDown={

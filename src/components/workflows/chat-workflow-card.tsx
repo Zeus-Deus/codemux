@@ -199,7 +199,7 @@ export function ChatWorkflowCard({ runId, workspaceId, threadId }: { runId: stri
       </Button>
     </div>}
 
-    {error && run.status !== "completed" && <p role="alert" className="border-b border-hairline px-3.5 py-2.5 text-body-sm break-words text-bad">{workflowError(error)}</p>}
+    {error && run.status !== "completed" && <p role="alert" className="px-3.5 py-2.5 text-body-sm break-words text-bad">{workflowError(error)}</p>}
 
     <footer className="flex flex-wrap items-center gap-2 bg-popover px-3.5 py-2.5">
       {report && <Button size="sm" onClick={continueInChat} title="Put the report in the message box so this chat's agent can act on it"><CornerDownLeft />Continue in chat</Button>}

@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useMemo, memo } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   AlertCircle,
@@ -24,7 +23,7 @@ import {
   type ProviderPresentation,
 } from "@/lib/source-control";
 import { cn } from "@/lib/utils";
-import { tzBody, tzEyebrow, tzMeta, tzRowTitle } from "./review-ui";
+import { tzBody, tzMeta, tzRowTitle } from "./review-ui";
 import { PanelHeader } from "@/components/ui/panel-header";
 
 // ── Module-level cache ──
@@ -142,7 +141,7 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
       className="group px-2.5 py-2 hover:bg-sel rounded-sm transition-colors duration-150 cursor-default min-w-0"
       onClick={openOnPage}
     >
-      <div className="flex items-center gap-1.5 min-w-0 h-[22px]">
+      <div className="flex items-center gap-1.5 min-w-0 h-5.5">
         <ChecksIndicator status={pr.checks_status} />
         <span
           className={cn(
@@ -162,12 +161,7 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
           {pr.title}
         </span>
         {pr.is_draft && (
-          <Badge
-            variant="outline"
-            className={cn("h-[17px] px-1.5 leading-none shrink-0", tzEyebrow)}
-          >
-            Draft
-          </Badge>
+          <span className={cn("shrink-0 text-subtle-foreground", tzMeta)}>Draft</span>
         )}
         {review && (
           <span className={cn("shrink-0", tzMeta, review.cls)}>{review.label}</span>
@@ -179,7 +173,7 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
           stacked over the stats rather than replacing them in the flow.
           Swapping them inline made the wider hover state re-truncate the
           branch name beside it, so every row you passed over twitched. */}
-      <div className="flex items-center gap-1.5 mt-1 min-w-0 h-[22px]">
+      <div className="flex items-center gap-1.5 mt-1 min-w-0 h-5.5">
         <span className={cn("text-subtle-foreground shrink-0", tzMeta)}>{pr.author}</span>
         {pr.head_branch && (
           <span
@@ -191,7 +185,7 @@ function IncomingPrRowImpl({ pr, projectRoot, existingWs, provider }: RowProps) 
 
         <span
           data-testid="incoming-pr-action-slot"
-          className="relative ml-auto flex h-[22px] w-[136px] shrink-0 items-center justify-end"
+          className="relative ml-auto flex h-5.5 w-[136px] shrink-0 items-center justify-end"
         >
           <span className="flex items-center gap-1.5 tabular-nums group-hover:invisible">
             {pr.additions != null && pr.additions > 0 && (

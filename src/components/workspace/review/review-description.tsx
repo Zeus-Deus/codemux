@@ -125,7 +125,7 @@ export function ReviewDescription({
   };
 
   return (
-    <div className="flex flex-col gap-2" data-testid="review-description">
+    <div className="flex flex-col gap-1" data-testid="review-description">
       <div className="flex min-h-6 items-center gap-1.5">
         <Eyebrow>Description</Eyebrow>
         {foldable && !editing && (
@@ -187,7 +187,12 @@ export function ReviewDescription({
         </div>
       ) : text ? (
         <div className="flex flex-col items-start">
-          <div className={cn("w-full", isFolded && "relative max-h-40 overflow-hidden")}>
+          <div
+            className={cn(
+              "w-full [&_.markdown-rendered-inline>:first-child]:mt-0!",
+              isFolded && "relative max-h-40 overflow-hidden",
+            )}
+          >
             <MarkdownRendered content={text} inline untrusted />
             {isFolded && (
               // Scrim only — the last visible line fades out instead of

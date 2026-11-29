@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,7 +39,7 @@ import {
  */
 
 /** Dot colours, one per meaning rather than one per event. */
-type DotTone = "neutral" | "warn" | "green" | "ember" | "violet";
+type DotTone = "neutral" | "strong" | "warn" | "bad" | "green" | "ember" | "violet";
 
 function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
   if (spinning) {
@@ -46,7 +47,7 @@ function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
       <span
         aria-hidden
         data-testid="timeline-dot-spinner"
-        className="size-[10px] flex-none animate-spin rounded-full border-[1.6px] border-status-working border-r-transparent"
+        className="size-2.5 flex-none rounded-full border-[1.6px] border-foreground border-r-transparent motion-safe:animate-spin"
       />
     );
   }
@@ -55,9 +56,11 @@ function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
       aria-hidden
       data-tone={tone}
       className={cn(
-        "size-[10px] flex-none rounded-full",
+        "size-2.5 flex-none rounded-full",
         tone === "neutral" && "border-[1.5px] border-line-strong bg-background",
+        tone === "strong" && "bg-muted-foreground",
         tone === "warn" && "bg-needs-you",
+        tone === "bad" && "bg-bad",
         tone === "green" && "bg-ok",
         tone === "ember" && "bg-foreground",
         tone === "violet" && "bg-accent-violet",
@@ -85,7 +88,7 @@ function Row({
 }) {
   return (
     <div className="flex gap-2.5" data-testid={testId}>
-      <div className="flex w-[18px] flex-none flex-col items-center">
+      <div className="flex w-4.5 flex-none flex-col items-center">
         <Dot tone={tone} spinning={spinning} />
         {/* The rail is what makes these one history rather than a stack
             of unrelated cards, so it is drawn at the border's own weight
@@ -232,7 +235,7 @@ function HostEntry({
 
     case "head_ref_force_pushed":
       return (
-        <Row tone="warn" last={last} testId={testId}>
+        <Row tone="strong" last={last} testId={testId}>
           <Line>
             <Actor name={event.actor} /> force-pushed
             {event.sha && (
@@ -261,7 +264,7 @@ function HostEntry({
     case "closed":
     case "reopened":
       return (
-        <Row tone={event.kind === "closed" ? "warn" : "neutral"} last={last} testId={testId}>
+        <Row tone={event.kind === "closed" ? "bad" : "neutral"} last={last} testId={testId}>
           <Line>
             <Actor name={event.actor} />{" "}
             {event.kind === "closed" ? "closed this" : "reopened this"}
@@ -367,7 +370,7 @@ function AgentEntry({
 function ChecksEntry({ checks }: { checks: ChecksSummary }) {
   return (
     <Row
-      tone={checks.failed > 0 ? "warn" : "green"}
+      tone={checks.failed > 0 ? "bad" : "green"}
       spinning={checks.spinning}
       last
       testId="timeline-entry-checks"
@@ -399,12 +402,12 @@ export function TimelineFilterPicker({
           type="button"
           data-testid="timeline-filter"
           className={cn(
-            "border-0 bg-transparent py-2 text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+            "flex items-center gap-1 border-0 bg-transparent py-1 text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
             tzMetaNum,
           )}
         >
-          {value === "host" ? "Host only" : "Everything"}{" "}
-          <span className={tzEyebrow}>▾</span>
+          {value === "host" ? "Host only" : "Everything"}
+          <ChevronDown className="size-3" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-32">

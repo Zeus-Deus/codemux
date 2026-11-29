@@ -47,7 +47,7 @@ function SplitSideLine({
    *  placeholder included — or the two columns stop lining up. */
   flow?: boolean;
 }) {
-  const rowHeight = flow ? "min-h-[22px]" : "min-h-5";
+  const rowHeight = flow ? "min-h-5.5" : "min-h-5";
   const gutterSize = flow ? "text-body-sm" : "text-label";
 
   if (!line) {

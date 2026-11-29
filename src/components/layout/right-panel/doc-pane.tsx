@@ -81,7 +81,7 @@ export function DocPane({
       {treeOpen && (
         <div
           data-testid="doc-pane-tree"
-          className="absolute top-0 right-2.5 z-20 flex h-[min(420px,75%)] w-[260px] max-w-[calc(100%-20px)] flex-col overflow-hidden rounded-lg bg-popover p-1.5 shadow-float"
+          className="absolute top-0 right-2.5 z-20 flex max-h-[min(420px,75%)] w-[260px] max-w-[calc(100%-20px)] flex-col overflow-hidden rounded-lg bg-popover p-1.5 shadow-float"
         >
           <button
             type="button"

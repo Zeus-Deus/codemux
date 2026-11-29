@@ -240,7 +240,7 @@ function CheckRow({
           {excerpt && (
             <pre
               className={cn(
-                "overflow-hidden whitespace-pre-wrap break-all rounded-md bg-popover px-3 py-2.5 font-mono leading-[1.7] text-bad",
+                "overflow-hidden whitespace-pre-wrap break-all rounded-md bg-popover px-3 py-2.5 font-mono leading-[1.7] text-muted-foreground",
                 tzLog,
               )}
             >
@@ -278,7 +278,7 @@ function CheckRow({
                 </button>
               )}
               {onFixWithAgent && handoffCaption && (
-                <span className={cn("ml-auto truncate text-subtle-foreground", tzMeta)}>
+                <span className={cn("min-w-0 flex-1 pl-1 text-subtle-foreground", tzMeta)}>
                   {handoffCaption}
                 </span>
               )}

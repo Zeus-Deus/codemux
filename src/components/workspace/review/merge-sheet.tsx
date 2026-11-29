@@ -85,7 +85,7 @@ export function MergeSheet({
       }}
     >
       <DialogContent showCloseButton={false} className="gap-0 p-0 sm:max-w-md">
-        <div className="flex items-center gap-2 border-b border-line px-3.5 pb-2.5 pt-3">
+        <div className="flex items-center gap-2 px-3.5 pb-2.5 pt-3">
           <DialogTitle className={cn("flex-1 font-semibold", tzPanelHeader)}>
             Merge #{prNumber}
           </DialogTitle>
@@ -145,7 +145,7 @@ export function MergeSheet({
               onChange={(e) => setTitle(e.target.value)}
               data-testid="merge-commit-title"
               className={cn(
-                "h-[34px] rounded-md border border-line-strong bg-popover px-2.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                "h-8.5 rounded-md border border-line-strong bg-popover px-2.5 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                 tzBodyLg,
               )}
             />
@@ -207,7 +207,7 @@ export function MergeSheet({
             role="alert"
             data-testid="merge-error"
             className={cn(
-              "flex items-start gap-2 border-t border-line bg-bad-soft px-3.5 py-2.5 leading-snug text-foreground motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150",
+              "flex items-start gap-2 bg-bad-soft px-3.5 py-2.5 leading-snug text-foreground motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150",
               tzBody,
             )}
           >

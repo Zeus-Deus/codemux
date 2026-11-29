@@ -1,6 +1,6 @@
 import { Kbd } from "@/components/ui/kbd";
 import { StatusSymbol } from "@/components/ui/status-indicator";
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   DropdownMenu,
@@ -350,8 +350,13 @@ function StrategyPicker({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-28">
         {MERGE_STRATEGIES.map((strategy) => (
-          <DropdownMenuItem key={strategy.id} onSelect={() => onPick(strategy.id)}>
+          <DropdownMenuItem
+            key={strategy.id}
+            onSelect={() => onPick(strategy.id)}
+            className={cn(strategy.id === value && "font-semibold")}
+          >
             {strategy.label}
+            {strategy.id === value && <Check className="ml-auto size-3.5" aria-hidden />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

@@ -85,7 +85,7 @@ export function ReviewLineComposer({
         underRowInset,
       )}
     >
-      <div className="flex items-center gap-2 border-b border-line px-2.5 py-2">
+      <div className="flex items-center gap-2 px-2.5 py-2">
         <span className={cn("font-mono text-muted-foreground", tzMeta)}>{label}</span>
         <span className="flex-1" />
         <span className={cn("text-muted-foreground", tzMeta)}>esc to cancel</span>

@@ -121,7 +121,7 @@ export function ReviewSubmitSheet({
         className="gap-0 p-0 sm:max-w-md"
         data-testid="submit-sheet"
       >
-        <div className="flex items-center gap-2 border-b border-line px-3.5 pb-2.5 pt-3">
+        <div className="flex items-center gap-2 px-3.5 pb-2.5 pt-3">
           <DialogTitle className={cn("flex-1 font-semibold", tzPanelHeader)}>
             Submit review on #{prNumber}
           </DialogTitle>
@@ -200,7 +200,7 @@ export function ReviewSubmitSheet({
           </p>
         )}
 
-        <div className="flex items-center gap-2 border-t border-line px-3.5 py-2.5">
+        <div className="flex items-center gap-2 px-3.5 py-2.5">
           <span className={cn("flex-1 text-muted-foreground", tzMetaNum)}>
             Sent as one request — all of it, or none of it.
           </span>

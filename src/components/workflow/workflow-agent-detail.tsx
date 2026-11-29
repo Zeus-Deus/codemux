@@ -85,9 +85,8 @@ export function WorkflowAgentDetail({
     >
       <div
         className={cn(
-          "flex items-center gap-2.5 rounded-md border px-2.5 py-2.5",
+          "flex items-center gap-2.5 rounded-md px-2.5 py-2.5",
           tone.softBg,
-          tone.border,
         )}
       >
         {running ? (
@@ -158,8 +157,8 @@ export function WorkflowAgentDetail({
         ) : (
           <div
             className={cn(
-              "break-words rounded-md border px-2.5 py-2.5 text-body-sm leading-[1.55] text-foreground",
-              badge?.tone === "red" ? cn(tone.softBg, tone.border) : "border-hairline bg-popover",
+              "break-words rounded-md px-2.5 py-2.5 text-body-sm leading-[1.55] text-foreground",
+              badge?.tone === "red" ? tone.softBg : "bg-popover",
             )}
           >
             {agent.resultText ?? "No result yet."}

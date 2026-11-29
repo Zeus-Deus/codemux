@@ -16,8 +16,11 @@
  * The row never wraps: it scrolls sideways (a plain vertical wheel pans it)
  * with a soft fade on whichever edge is clipped, and while any tab is out of
  * view a chevron lists them all. The active tab is kept in view when it is
- * picked and when the panel narrows. Tabs reorder by drag, the same gesture
- * as the titlebar tabs.
+ * picked and when the panel narrows. A row too narrow to show even the
+ * active tab beside that chevron (a narrow panel under the titlebar
+ * cluster) turns the active tab and the chevron into one button, whose list
+ * also carries the `+` entries. Tabs reorder by drag, the same gesture as
+ * the titlebar tabs.
  *
  * **Closing.** A tab's × sits over its trailing edge and shows on hover or
  * keyboard focus (always, on touch), so it never shifts its neighbours.
@@ -64,6 +67,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { Kbd } from "@/components/ui/kbd";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import { PanelHeader } from "@/components/ui/panel-header";
 import { useTitlebarActionsWidth } from "@/contrib/react/titlebar-actions";
@@ -265,15 +269,25 @@ function moveTabListFocus(
   rows[next].focus();
 }
 
-/** The chevron that lists every open tab while some are out of view. */
+/**
+ * The chevron that lists every open tab while some are out of view. In a
+ * row too narrow to show even the active tab beside it, the active tab and
+ * the chevron become one button (`activeTabTrigger`).
+ */
 function OpenTabsMenu({
   tabs,
   activeTab,
   onSelect,
+  activeTabTrigger,
+  openPane,
 }: {
   tabs: DeckTab[];
   activeTab: RightPanelTab | null;
   onSelect: (id: RightPanelTab) => void;
+  activeTabTrigger?: DeckTab;
+  /** The `+` menu's entries, listed under the tabs when the row has no
+   *  room for the `+` itself. */
+  openPane?: { surfaces: SurfaceAction[]; onOpenFile: () => void; openFileKeys: string };
 }) {
   const [open, setOpen] = useState(false);
   const openedByPointer = useRef(false);
@@ -281,28 +295,51 @@ function OpenTabsMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label="Open tabs"
-          title="Open tabs"
-          data-testid="right-panel-tabs-overflow"
-          onPointerDown={() => {
-            openedByPointer.current = true;
-          }}
-          onKeyDown={() => {
-            openedByPointer.current = false;
-          }}
-          className={cn(
-            "flex size-6.5 shrink-0 items-center justify-center rounded-sm",
-            "text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
-            "data-[state=open]:bg-sel data-[state=open]:text-foreground",
-          )}
-        >
-          <ChevronDown className="size-3.5" />
-        </button>
+        {activeTabTrigger ? (
+          <button
+            type="button"
+            aria-label={`${tabName(activeTabTrigger)} (current tab). Open tabs`}
+            title={tabName(activeTabTrigger)}
+            data-testid="right-panel-tabs-collapsed"
+            onPointerDown={() => {
+              openedByPointer.current = true;
+            }}
+            onKeyDown={() => {
+              openedByPointer.current = false;
+            }}
+            className={cn(
+              "flex h-7 min-w-0 shrink items-center gap-1.5 rounded-sm bg-sel pr-1.5 pl-2",
+              "whitespace-nowrap text-body-sm font-semibold text-foreground",
+            )}
+          >
+            <span className="min-w-0 truncate">{activeTabTrigger.label}</span>
+            <TabBadge tab={activeTabTrigger} />
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="Open tabs"
+            title="Open tabs"
+            data-testid="right-panel-tabs-overflow"
+            onPointerDown={() => {
+              openedByPointer.current = true;
+            }}
+            onKeyDown={() => {
+              openedByPointer.current = false;
+            }}
+            className={cn(
+              "flex size-6.5 shrink-0 items-center justify-center rounded-sm",
+              "text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
+              "data-[state=open]:bg-sel data-[state=open]:text-foreground",
+            )}
+          >
+            <ChevronDown className="size-3.5" />
+          </button>
+        )}
       </PopoverTrigger>
       <PopoverContent
-        align="end"
+        align={activeTabTrigger ? "start" : "end"}
         aria-label="Open tabs"
         data-testid="right-panel-tabs-overflow-popover"
         ref={contentRef}
@@ -330,6 +367,53 @@ function OpenTabsMenu({
             setOpen(false);
           }}
         />
+        {openPane && (
+          <div role="group" aria-label="Open pane" className="mt-1.5 flex flex-col gap-px">
+            <span className={cn(MENU_SECTION_LABEL, "px-2 py-1")}>Open pane</span>
+            {[
+              ...openPane.surfaces.map((surface) => ({
+                id: surface.id,
+                label: surface.label,
+                icon: surface.icon,
+                onOpen: surface.onOpen,
+                keys: "",
+                // A plugin pane is named with its plugin, as in the + menu.
+                attribution: isPluginPane(surface.id) ? surface.description : "",
+              })),
+              {
+                id: "open-file",
+                label: "Open file…",
+                icon: Search,
+                onOpen: openPane.onOpenFile,
+                keys: openPane.openFileKeys,
+                attribution: "",
+              },
+            ].map((row) => (
+              <button
+                key={row.id}
+                type="button"
+                data-overflow-tab={row.id}
+                aria-label={row.attribution ? `${row.label} — ${row.attribution}` : undefined}
+                onClick={() => {
+                  setOpen(false);
+                  row.onOpen();
+                }}
+                className={cn(
+                  "flex h-7.5 items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-foreground outline-hidden",
+                  "transition-colors duration-100 hover:bg-sel focus-visible:bg-sel",
+                  "[&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
+                )}
+              >
+                <row.icon aria-hidden />
+                <span className="min-w-0 flex-1 truncate">{row.label}</span>
+                {row.attribution && (
+                  <span className={cn(MENU_ROW_META, "min-w-0 truncate")}>{row.attribution}</span>
+                )}
+                {row.keys && <Kbd>{row.keys}</Kbd>}
+              </button>
+            ))}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -382,6 +466,90 @@ function edgeMask(edges: { start: boolean; end: boolean }): string | undefined {
     ? `black calc(100% - ${EDGE_FADE_PX}px), transparent`
     : "black";
   return `linear-gradient(to right, ${from}, ${to})`;
+}
+
+/** Room a scrolling row keeps beside the active tab, so it still reads as
+ *  a row of tabs rather than one tab and a sliver. */
+const MIN_PEEK_REM = 2.5;
+/** The Open tabs chevron and the `+` (`size-6.5`). */
+const CHEVRON_REM = 1.625;
+/** The drag gap's floor (`min-w-4`). */
+const DRAG_GAP_REM = 1;
+
+/** Header children that take the tabs' slot; everything else is fixed.
+ *  The `+` folds into the collapsed button's list, so it is budgeted at
+ *  its own size whether or not it is drawn. */
+const TAB_SLOT_IDS = new Set([
+  "right-panel-tabs-scroll",
+  "right-panel-tabs-overflow",
+  "right-panel-tabs-collapsed-slot",
+  "right-panel-add-pane",
+]);
+
+/**
+ * Whether the row is too narrow to show the active tab in full beside the
+ * Open tabs chevron (in GUI chrome the titlebar cluster takes most of a
+ * narrow panel's band). Then the active tab and the chevron become one
+ * button that lists every tab.
+ *
+ * Every input is measured independently of the answer: the header's inner
+ * width, the fixed controls, and the tab run, which stays laid out (out of
+ * view) while the row is collapsed. So the two layouts can never flip each
+ * other back and forth.
+ */
+function useCollapsedRow(
+  headerRef: React.RefObject<HTMLElement | null>,
+  contentRef: React.RefObject<HTMLDivElement | null>,
+  remPx: number,
+  deps: readonly unknown[],
+) {
+  const [collapsed, setCollapsed] = useState(false);
+
+  const measure = useCallback(() => {
+    const header = headerRef.current;
+    const content = contentRef.current;
+    // Not laid out (a hidden panel, or jsdom): nothing to fit.
+    if (!header || !content || header.clientWidth === 0) {
+      setCollapsed(false);
+      return;
+    }
+    const style = getComputedStyle(header);
+    const gap = parseFloat(style.columnGap) || 0;
+    let fixed = CHEVRON_REM * remPx + gap;
+    for (const kid of Array.from(header.children) as HTMLElement[]) {
+      const id = kid.dataset?.testid ?? "";
+      if (TAB_SLOT_IDS.has(id)) continue;
+      fixed +=
+        (id === "right-panel-drag-gap" ? DRAG_GAP_REM * remPx : kid.offsetWidth) + gap;
+    }
+    const room =
+      header.clientWidth -
+      (parseFloat(style.paddingLeft) || 0) -
+      (parseFloat(style.paddingRight) || 0) -
+      fixed;
+    const run = content.scrollWidth;
+    const active =
+      content.querySelector<HTMLElement>('[data-state="active"]')?.getBoundingClientRect()
+        .width ?? 0;
+    const next =
+      run > room && room - (CHEVRON_REM * remPx + gap) < active + MIN_PEEK_REM * remPx;
+    setCollapsed((prev) => (prev === next ? prev : next));
+  }, [contentRef, headerRef, remPx]);
+
+  useLayoutEffect(() => {
+    measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [measure, ...deps]);
+
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    if (headerRef.current) observer.observe(headerRef.current);
+    if (contentRef.current) observer.observe(contentRef.current);
+    return () => observer.disconnect();
+  }, [contentRef, headerRef, measure]);
+
+  return collapsed;
 }
 
 export interface PaneTabStripProps {
@@ -459,9 +627,18 @@ export const PaneTabStrip = memo(function PaneTabStrip({
     [attachWheelScroll, containerRef],
   );
   const contentRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
   const edges = useEdgeFade(containerRef, contentRef);
   const mask = edgeMask(edges);
   const tabsOverflow = edges.start || edges.end;
+  const collapsed = useCollapsedRow(headerRef, contentRef, remPx, [
+    tabs,
+    activeTab,
+    reserve,
+    inTitlebar,
+  ]);
+  const activeIndex = tabs.findIndex((tab) => tab.id === activeTab);
+  const collapsedTab = collapsed && activeIndex >= 0 ? tabs[activeIndex] : null;
 
   // The active tab must never be the clipped one: not when it is picked
   // (from the strip or the tab list, where it may already be active but
@@ -483,6 +660,33 @@ export const PaneTabStrip = memo(function PaneTabStrip({
     observer.observe(scroller);
     return () => observer.disconnect();
   }, [activeTab, containerRef, revealTab]);
+
+  const tabMenu = (tab: DeckTab, index: number) => (
+    <ContextMenuContent>
+      <ContextMenuItem onClick={() => onClose(tab.id)}>Close tab</ContextMenuItem>
+      <ContextMenuItem
+        disabled={tabs.length <= 1}
+        onClick={() =>
+          onCloseMany(
+            tabIds.filter((id) => id !== tab.id),
+            tab.id,
+          )
+        }
+      >
+        Close other tabs
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={index >= tabs.length - 1}
+        onClick={() => onCloseMany(tabIds.slice(index + 1), tab.id)}
+      >
+        Close tabs to the right
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuItem onClick={() => onCloseMany(tabIds, null)}>
+        Close all tabs
+      </ContextMenuItem>
+    </ContextMenuContent>
+  );
 
   const openPaneMenu = (
     <DropdownMenu>
@@ -554,18 +758,26 @@ export const PaneTabStrip = memo(function PaneTabStrip({
 
   return (
     <PanelHeader
+      ref={headerRef}
       variant={inTitlebar ? "floating" : "inline"}
       data-testid="right-panel-tabs-header"
       data-in-titlebar={inTitlebar ? "true" : undefined}
-      className={cn("gap-0.5 bg-transparent px-2.5", className)}
+      data-collapsed={collapsedTab ? "true" : undefined}
+      className={cn("relative gap-0.5 bg-transparent px-2.5", className)}
       style={inTitlebar ? { paddingRight: `${reserve}px` } : undefined}
     >
-      {/* `scroll-px-4` keeps a tab scrolled into view clear of the fade. */}
+      {/* `scroll-px-4` keeps a tab scrolled into view clear of the fade.
+          Collapsed, the run stays laid out but out of view and out of the
+          accessibility tree, so the row can tell when it fits again. */}
       <div
         ref={setScrollerNode}
         data-testid="right-panel-tabs-scroll"
-        className="no-scrollbar relative flex min-w-0 scroll-px-4 items-center overflow-x-auto"
-        style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+        aria-hidden={collapsedTab ? true : undefined}
+        className={cn(
+          "no-scrollbar relative flex min-w-0 scroll-px-4 items-center overflow-x-auto",
+          collapsedTab && "invisible absolute left-0 w-0",
+        )}
+        style={mask && !collapsedTab ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
       >
         <div
           ref={contentRef}
@@ -588,32 +800,7 @@ export const PaneTabStrip = memo(function PaneTabStrip({
                   />
                 </div>
               </ContextMenuTrigger>
-              <ContextMenuContent>
-                <ContextMenuItem onClick={() => onClose(tab.id)}>
-                  Close tab
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={tabs.length <= 1}
-                  onClick={() =>
-                    onCloseMany(
-                      tabIds.filter((id) => id !== tab.id),
-                      tab.id,
-                    )
-                  }
-                >
-                  Close other tabs
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={index >= tabs.length - 1}
-                  onClick={() => onCloseMany(tabIds.slice(index + 1), tab.id)}
-                >
-                  Close tabs to the right
-                </ContextMenuItem>
-                <ContextMenuSeparator />
-                <ContextMenuItem onClick={() => onCloseMany(tabIds, null)}>
-                  Close all tabs
-                </ContextMenuItem>
-              </ContextMenuContent>
+              {tabMenu(tab, index)}
             </ContextMenu>
           ))}
         </div>
@@ -622,17 +809,38 @@ export const PaneTabStrip = memo(function PaneTabStrip({
         )}
       </div>
 
-      {tabsOverflow && (
-        <OpenTabsMenu
-          tabs={tabs}
-          activeTab={activeTab}
-          onSelect={(id) => {
-            onSelect(id);
-            revealTab(id);
-          }}
-        />
+      {collapsedTab ? (
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div
+              data-testid="right-panel-tabs-collapsed-slot"
+              className="flex min-w-0"
+              {...middleClickCloseProps(() => onClose(collapsedTab.id))}
+            >
+              <OpenTabsMenu
+                tabs={tabs}
+                activeTab={activeTab}
+                activeTabTrigger={collapsedTab}
+                onSelect={onSelect}
+                openPane={{ surfaces, onOpenFile, openFileKeys }}
+              />
+            </div>
+          </ContextMenuTrigger>
+          {tabMenu(collapsedTab, activeIndex)}
+        </ContextMenu>
+      ) : (
+        tabsOverflow && (
+          <OpenTabsMenu
+            tabs={tabs}
+            activeTab={activeTab}
+            onSelect={(id) => {
+              onSelect(id);
+              revealTab(id);
+            }}
+          />
+        )
       )}
-      {openPaneMenu}
+      {!collapsedTab && openPaneMenu}
 
       {/* The rest of the row. While it sits in the window band it is also
           the panel's drag surface: the titlebar's own drag layer stops at
@@ -641,7 +849,7 @@ export const PaneTabStrip = memo(function PaneTabStrip({
       <div
         data-testid="right-panel-drag-gap"
         data-tauri-drag-region={inTitlebar && !remoteClient ? true : undefined}
-        className="min-w-4 flex-1 self-stretch"
+        className={cn("flex-1 self-stretch", collapsedTab ? "min-w-2" : "min-w-4")}
       />
 
       {!inTitlebar && (

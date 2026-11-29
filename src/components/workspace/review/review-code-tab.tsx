@@ -651,7 +651,7 @@ export function ReviewCodeTab({
     // scrollbar inside it turns "keep reading" into "find the right
     // scrollbar first".
     <div ref={rootRef} className="@container flex flex-1 flex-col">
-      <div className="relative flex items-center gap-1.5 border-b border-line px-3 py-1.5">
+      <div className="relative flex items-center gap-1.5 px-3 py-1.5">
         {/* Review progress, drawn over the header's bottom edge so it
             appears without moving the files below. */}
         {viewedCount > 0 && (

@@ -424,7 +424,7 @@ function Artifact({ runId, taskId, attemptId, current, canApply, artifact }: { r
     }
   }, [path, preview.isSuccess, preview.data?.path]);
   return <div className="mt-2">
-    {snapshot ? <div className="rounded-md border border-line p-2">
+    {snapshot ? <div className="rounded-md bg-popover p-2">
       <p className="text-body-sm font-medium">Retained file changes</p><p className="mt-1 text-label text-muted-foreground" data-testid="workflow-preview-coverage">Manifest: {snapshot.changed_paths.length} files · Previewed: {previewedPaths.size}</p>
       <ul className="mt-1 max-h-48 overflow-y-auto font-mono text-label text-muted-foreground">{snapshot.changed_paths.length ? snapshot.changed_paths.slice(0, 100).map((path) => <li className="break-words" key={path}>{path}</li>) : <li>No changed files</li>}</ul>
       {snapshot.changed_paths.length > 100 && <p className="mt-1 text-label text-muted-foreground">{snapshot.changed_paths.length - 100} additional changed paths retained in the manifest.</p>}

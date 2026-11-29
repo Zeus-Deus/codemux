@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Globe } from "lucide-react";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -336,7 +337,7 @@ describe("PaneTabStrip — overflow", () => {
     });
 
     it("lists every open tab and selects a hidden one", async () => {
-      const restore = stubLayout({ header: 300, tabs: 300, scroller: 100 });
+      const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
       try {
         const { onSelect } = renderStrip();
         fireEvent.click(screen.getByLabelText("Open tabs"));
@@ -359,6 +360,102 @@ describe("PaneTabStrip — overflow", () => {
       } finally {
         restore();
       }
+    });
+
+    // In GUI chrome the titlebar cluster leaves a narrow panel's band too
+    // little room to scroll: the active tab would be the clipped one. The
+    // active tab and the chevron become one button, which also carries the
+    // `+` entries the row no longer has room for.
+    describe("a row too narrow for the active tab", () => {
+      it("shows the active tab as one button that lists the tabs and the + entries", async () => {
+        const restore = stubLayout({ header: 300, tabs: 300, scroller: 100 });
+        try {
+          const onOpen = vi.fn();
+          const onOpenFile = vi.fn();
+          const { onSelect } = renderStrip({
+            activeTab: "changes",
+            surfaces: [
+              {
+                id: "browser",
+                label: "Browser",
+                description: "Open a local app or URL beside the chat.",
+                icon: Globe,
+                onOpen,
+              },
+            ],
+            onOpenFile,
+            openFileKeys: "Ctrl+Shift+P",
+          });
+          const header = screen.getByTestId("right-panel-tabs-header");
+          expect(header).toHaveAttribute("data-collapsed", "true");
+          // The run stays laid out for measuring, but out of view and out of
+          // the accessibility tree; the + is folded into the button's list.
+          expect(screen.getByTestId("right-panel-tabs-scroll")).toHaveAttribute(
+            "aria-hidden",
+            "true",
+          );
+          expect(screen.queryByTestId("right-panel-add-pane")).toBeNull();
+          expect(screen.queryByTestId("right-panel-tabs-overflow")).toBeNull();
+
+          const trigger = screen.getByTestId("right-panel-tabs-collapsed");
+          expect(trigger).toHaveAccessibleName("Changes (current tab). Open tabs");
+          expect(trigger).toHaveTextContent("Changes4");
+
+          fireEvent.click(trigger);
+          const popover = await screen.findByTestId(
+            "right-panel-tabs-overflow-popover",
+          );
+          const list = within(popover).getByRole("group", { name: "Open tabs" });
+          expect(listRow(list, "Changes")).toHaveAttribute("aria-current", "true");
+          const panes = within(popover).getByRole("group", { name: "Open pane" });
+          expect(panes).toHaveTextContent("Browser");
+          expect(panes).toHaveTextContent("Open file…");
+          expect(panes).toHaveTextContent("Ctrl+Shift+P");
+
+          fireEvent.click(listRow(list, "README.md"));
+          expect(onSelect).toHaveBeenCalledWith("doc:/p/README.md");
+
+          fireEvent.click(screen.getByTestId("right-panel-tabs-collapsed"));
+          const again = await screen.findByTestId("right-panel-tabs-overflow-popover");
+          fireEvent.click(within(again).getByText("Browser"));
+          expect(onOpen).toHaveBeenCalledTimes(1);
+          fireEvent.click(screen.getByTestId("right-panel-tabs-collapsed"));
+          const third = await screen.findByTestId("right-panel-tabs-overflow-popover");
+          fireEvent.click(within(third).getByText("Open file…"));
+          expect(onOpenFile).toHaveBeenCalledTimes(1);
+        } finally {
+          restore();
+        }
+      });
+
+      it("keeps the active tab's close actions on the button", async () => {
+        const restore = stubLayout({ header: 300, tabs: 300, scroller: 100 });
+        try {
+          const { onClose } = renderStrip({ activeTab: "changes" });
+          const trigger = screen.getByTestId("right-panel-tabs-collapsed");
+          fireEvent(trigger, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+          expect(onClose).toHaveBeenCalledWith("changes");
+        } finally {
+          restore();
+        }
+      });
+
+      it("stays a row of tabs while the active one fits beside the chevron", () => {
+        const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
+        try {
+          renderStrip({ activeTab: "changes" });
+          expect(screen.getByTestId("right-panel-tabs-header")).not.toHaveAttribute(
+            "data-collapsed",
+          );
+          expect(screen.getByTestId("right-panel-tabs-scroll")).not.toHaveAttribute(
+            "aria-hidden",
+          );
+          expect(screen.getByLabelText("Open tabs")).toBeInTheDocument();
+          expect(screen.getByTestId("right-panel-add-pane")).toBeInTheDocument();
+        } finally {
+          restore();
+        }
+      });
     });
 
     it("starts keyboard navigation from the active tab when it is not first", async () => {

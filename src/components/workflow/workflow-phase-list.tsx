@@ -118,7 +118,7 @@ function PhaseCard({
 
   const statusIcon = (
     <span
-      className="flex h-[22px] w-[22px] shrink-0 items-center justify-center"
+      className="flex size-5.5 shrink-0 items-center justify-center"
       data-testid="workflow-phase-status"
       data-status={status}
     >
@@ -154,7 +154,7 @@ function PhaseCard({
   if (!hasAgents) {
     return (
       <div
-        className="overflow-hidden rounded-lg border border-line bg-popover"
+        className="overflow-hidden rounded-lg bg-popover"
         data-testid="workflow-phase-row"
       >
         <div className="flex items-center gap-2.5 px-3 py-2.5">{headerBody}</div>
@@ -166,7 +166,7 @@ function PhaseCard({
     <Collapsible
       open={open}
       onOpenChange={onToggle}
-      className="overflow-hidden rounded-lg border border-line bg-popover"
+      className="overflow-hidden rounded-lg bg-popover"
       data-testid="workflow-phase-row"
     >
       <CollapsibleTrigger asChild>

@@ -81,7 +81,7 @@ export function ReviewCodeFile({
       data-testid="code-file"
       data-file-path={file.path}
       data-viewed={viewed ? "true" : undefined}
-      className="border-b border-line last:border-b-0"
+      className="pb-3 last:pb-0"
     >
       {/* Chevron, then the path immediately beside it — the two things
           you scan a file list by sit together on the left, and the

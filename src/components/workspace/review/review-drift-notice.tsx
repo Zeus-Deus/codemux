@@ -85,42 +85,50 @@ export function ReviewDriftNotice({ notice }: { notice: DriftNotice }) {
       role="status"
       data-testid="drift-notice"
       data-drift-kind={notice.kind}
-      // Wraps rather than compresses. At panel width three actions can
-      // take the whole row, and a message squeezed into the leftover
-      // 20px is the one thing this notice may never do — the reason a
-      // control is blocked has to stay readable in words (binding rule
-      // 5). So the buttons drop to a second line instead.
-      className="mx-2.5 mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5"
+      // The message keeps its own line and the actions sit under it. At
+      // panel width three actions can take the whole row, and a message
+      // squeezed beside them is the one thing this notice may never do —
+      // the reason a control is blocked has to stay readable in words
+      // (binding rule 5).
+      className="mx-2.5 mb-2 flex flex-col gap-2 rounded-lg bg-popover py-2.5 pr-2.5 pl-3"
     >
-      <StatusSymbol status={TONE_SYMBOL[notice.tone]} labelled={false} />
-      <span className={cn("min-w-[11rem] flex-1 leading-snug text-foreground", tzBody)}>
-        {notice.message}
-      </span>
-      {notice.actions.map((action) => (
-        <button
-          key={action.label}
-          type="button"
-          onClick={action.onClick}
-          disabled={anyBusy || action.disabled}
-          aria-busy={action.busy || undefined}
-          className={
-            action.emphasis === "primary"
-              ? btnEmberSolid
-              : action.emphasis === "strong"
-                ? btnCardStrong
-                : btnCard
-          }
-        >
-          {action.busy ? (
-            <>
-              <span aria-hidden className={spinnerRing} />
-              {action.busyLabel ?? action.label}
-            </>
-          ) : (
-            action.label
-          )}
-        </button>
-      ))}
+      <div className="flex items-start gap-2">
+        <span className="flex h-5 shrink-0 items-center">
+          <StatusSymbol status={TONE_SYMBOL[notice.tone]} labelled={false} />
+        </span>
+        <span className={cn("min-w-0 flex-1 leading-5 text-foreground", tzBody)}>
+          {notice.message}
+        </span>
+      </div>
+      {notice.actions.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pl-6">
+          {notice.actions.map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              onClick={action.onClick}
+              disabled={anyBusy || action.disabled}
+              aria-busy={action.busy || undefined}
+              className={
+                action.emphasis === "primary"
+                  ? btnEmberSolid
+                  : action.emphasis === "strong"
+                    ? btnCardStrong
+                    : btnCard
+              }
+            >
+              {action.busy ? (
+                <>
+                  <span aria-hidden className={spinnerRing} />
+                  {action.busyLabel ?? action.label}
+                </>
+              ) : (
+                action.label
+              )}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
