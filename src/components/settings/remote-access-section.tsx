@@ -212,7 +212,7 @@ function EndpointRow({ endpoint }: { endpoint: WebRemoteEndpoint }) {
 
 function EndpointGroupRows({ endpoints }: { endpoints: WebRemoteEndpoint[] }) {
   return (
-    <div className="divide-y divide-border/50">
+    <div>
       {endpoints.map((e) => (
         <EndpointRow key={`${e.kind}:${e.host}`} endpoint={e} />
       ))}
@@ -1968,7 +1968,7 @@ export function RemoteAccessSection() {
                 </div>
               )
             ) : (
-              <div className="divide-y divide-border/50">
+              <div>
                 {approved.map((s) => (
                   <DeviceRow
                     key={s.id}

@@ -39,7 +39,7 @@ export function ThemeImportSourcePicker({
       <div
         role="radiogroup"
         aria-label="Theme source"
-        className="flex flex-col gap-[5px]"
+        className="flex flex-col gap-px"
       >
         {SOURCES.map(({ kind, label, icon: Icon }) => {
           const selected = value === kind;
@@ -51,16 +51,14 @@ export function ThemeImportSourcePicker({
               aria-checked={selected}
               onClick={() => onChange(kind)}
               className={cn(
-                "flex h-9 items-center gap-2.5 rounded-md border px-2.5 text-left transition-colors duration-150",
-                selected
-                  ? "border-accent-ember bg-accent-ember/10"
-                  : "border-hairline bg-surface-1 hover:bg-surface-2",
+                "flex h-8 items-center gap-2.5 rounded-control px-2.5 text-left transition-colors duration-100",
+                selected ? "bg-sel" : "hover:bg-sel",
               )}
             >
               <Icon
                 className={cn(
                   "size-3.5 flex-none",
-                  selected ? "text-accent-ember" : "text-muted-foreground",
+                  selected ? "text-foreground" : "text-muted-foreground",
                 )}
               />
               <span
@@ -71,7 +69,7 @@ export function ThemeImportSourcePicker({
               >
                 {label}
               </span>
-              {selected && <Check className="size-3 flex-none text-accent-ember" />}
+              {selected && <Check className="size-3 flex-none text-foreground" />}
             </button>
           );
         })}

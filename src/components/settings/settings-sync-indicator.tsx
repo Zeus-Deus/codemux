@@ -35,7 +35,7 @@ export function SettingsSyncIndicator() {
       </>
     );
   } else if (syncIssue === "saved-locally") {
-    tone = "text-warning";
+    tone = "text-muted-foreground";
     content = (
       <>
         <CloudOff className="size-3.5" aria-hidden />
@@ -43,7 +43,7 @@ export function SettingsSyncIndicator() {
       </>
     );
   } else if (syncIssue === "failed") {
-    tone = "text-destructive";
+    tone = "text-bad";
     content = (
       <>
         <AlertCircle className="size-3.5" aria-hidden />

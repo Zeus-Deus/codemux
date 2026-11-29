@@ -78,8 +78,8 @@ export function AccountsSection({
                       </span>
                     </span>
                     <span className="hidden items-center gap-2 sm:flex" aria-label={`${formatPercent(share)} of ${seriesLabel(provider)}`}>
-                      <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted-foreground/15">
-                        <span className="block h-full rounded-full bg-foreground/55" style={{ width: `${Math.round(share * 100)}%` }} />
+                      <span className="h-1 flex-1 overflow-hidden rounded-full bg-line-strong">
+                        <span className="block h-full rounded-full bg-muted-foreground" style={{ width: `${Math.round(share * 100)}%` }} />
                       </span>
                       <span className="w-10 shrink-0 text-right text-label tabular-nums text-muted-foreground">
                         {formatPercent(share)}

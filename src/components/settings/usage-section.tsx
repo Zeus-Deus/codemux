@@ -914,7 +914,7 @@ function HeadlineSection({
       ) : (
         <div className="flex w-[15rem] flex-col gap-1.5">
           <Eyebrow>Reused from cache</Eyebrow>
-          <span className="text-body-lg font-semibold tabular-nums">
+          <span className="text-body font-semibold tabular-nums">
             {formatPercent(totals.cache_read_share)}
           </span>
           <span className="text-body-sm text-muted-foreground">
@@ -1570,7 +1570,7 @@ function ToolGroup({
             </span>
           </span>
           <span className="flex w-[6.5rem] flex-col items-end gap-0.5">
-            <span className="select-text text-body-lg font-semibold tabular-nums">
+            <span className="select-text text-body font-semibold tabular-nums">
               {formatMetric(value, metric)}
             </span>
             <span className="text-label text-muted-foreground">

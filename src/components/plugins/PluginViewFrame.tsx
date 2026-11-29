@@ -312,7 +312,7 @@ export function PluginViewFrame(props: {
       }}
       className={cn(
         "block w-full border-0 bg-transparent",
-        props.placement === "conversation" ? "h-24 rounded-lg border border-border" : "h-full",
+        props.placement === "conversation" ? "h-24 rounded-lg bg-popover" : "h-full",
       )}
       style={{
         colorScheme: theme.scheme,

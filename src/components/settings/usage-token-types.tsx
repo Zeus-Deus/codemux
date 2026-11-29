@@ -125,7 +125,7 @@ function ShareTrack({
   emphasized: boolean;
 }) {
   return (
-    <div aria-hidden className="relative h-2.5 min-w-0 overflow-hidden rounded-full bg-muted/40">
+    <div aria-hidden className="relative h-2.5 min-w-0 overflow-hidden rounded-full bg-line-strong">
       {share !== null && share > 0 && (
         <div
           className={cn(

@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useActiveWorkspace } from "@/stores/app-store";
-import { cn } from "@/lib/utils";
+import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator";
 import type { PluginThreadStatusTone } from "./contract";
 import {
   newPluginOperationId,
@@ -92,12 +92,12 @@ export const pluginThreadStatusSlotData = {
   isVisible: ({ threadId }: { threadId: string | null }) => pluginThreadStatusesFor(threadId).length > 0,
 };
 
-const TONE_DOT: Record<PluginThreadStatusTone, string> = {
-  neutral: "bg-muted-foreground/50",
-  info: "bg-status-working",
-  success: "bg-status-open",
-  warning: "bg-status-attention",
-  danger: "bg-destructive",
+const TONE_STATUS: Record<PluginThreadStatusTone, StatusKind> = {
+  neutral: "idle",
+  info: "working",
+  success: "done",
+  warning: "needs-you",
+  danger: "failed",
 };
 
 export function pluginThreadStatusDescription(value: PluginThreadStatusValue): string {
@@ -118,7 +118,7 @@ function StatusChip({
   const viewId = item.viewId;
   const content = (
     <>
-      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])} />
+      <StatusSymbol status={TONE_STATUS[tone]} size="sm" labelled={false} />
       {label}
     </>
   );
@@ -136,7 +136,7 @@ function StatusChip({
             variant="outline"
             data-plugin-status={value.key}
             data-tone={tone}
-            className="cursor-pointer hover:bg-surface-2"
+            className="cursor-pointer hover:bg-sel"
           >
             <button
               type="button"

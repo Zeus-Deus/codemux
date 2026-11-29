@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, Download, FileUp, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Download, FileUp, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -77,7 +77,7 @@ export function ThemeStudio() {
     <Dialog open={request !== null} onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[min(720px,calc(100vh-4rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-lg border border-border bg-card p-0 sm:max-w-[1000px]"
+        className="flex h-[min(720px,calc(100vh-4rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-xl bg-popover p-0 sm:max-w-[1000px]"
       >
         {request && (
           <StudioBody
@@ -274,9 +274,9 @@ function StudioBody({
   return (
     <>
       {/* Header */}
-      <div className="flex flex-none items-center gap-3.5 border-b border-border/60 px-[18px] py-4">
+      <div className="flex flex-none items-center gap-3.5 px-5 pt-4.5 pb-3.5">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <DialogTitle className="text-body-lg font-bold tracking-[-0.01em]">
+          <DialogTitle className="text-body font-semibold">
             Customize theme
           </DialogTitle>
           <span className="text-body-sm text-muted-foreground">{subtitle}</span>
@@ -285,7 +285,7 @@ function StudioBody({
           <div
             role="radiogroup"
             aria-label="Theme source"
-            className="flex flex-none rounded-md border border-hairline bg-surface-1 p-0.5"
+            className="flex flex-none gap-0.5"
           >
             {(["generate", "import"] as const).map((value) => (
               <button
@@ -295,10 +295,10 @@ function StudioBody({
                 aria-checked={tab === value}
                 onClick={() => setTab(value)}
                 className={cn(
-                  "inline-flex h-[26px] items-center rounded-md px-3.5 text-body-sm font-semibold transition-[color,background-color,box-shadow] duration-150",
+                  "inline-flex h-6.5 items-center rounded-control px-2.5 text-body-sm transition-[color,background-color] duration-100",
                   tab === value
-                    ? "bg-surface-3 text-foreground shadow-[inset_0_0_0_1px_var(--border)]"
-                    : "text-muted-foreground hover:text-foreground",
+                    ? "bg-sel font-semibold text-foreground"
+                    : "text-muted-foreground hover:bg-sel hover:text-foreground",
                 )}
               >
                 {value === "generate" ? "Generate" : "Import"}
@@ -320,7 +320,7 @@ function StudioBody({
 
       {/* Body */}
       <div className="flex min-h-0 flex-1">
-        <div className="flex w-[330px] flex-none flex-col gap-4 overflow-y-auto border-r border-border/60 p-[18px]">
+        <div className="flex w-[330px] flex-none flex-col gap-4 overflow-y-auto border-r border-line px-5 py-4">
           {rolesOpen ? (
             <RoleEditorColumn
               draft={roleDraft}
@@ -365,13 +365,13 @@ function StudioBody({
         </div>
 
         {/* Live preview — the reason the modal is 1000px wide */}
-        <div className="flex min-w-0 flex-1 flex-col gap-2.5 bg-background p-[18px]">
+        <div className="flex min-w-0 flex-1 flex-col gap-2.5 bg-background px-5 py-4">
           <div className="flex flex-none items-center gap-2.5">
             <Eyebrow>
               Live preview
             </Eyebrow>
-            <span className="h-px flex-1 bg-border/60" />
-            <span className="text-label text-muted-foreground">
+            <span className="flex-1" />
+            <span className="text-label text-subtle-foreground">
               {tab === "import" && !rolesOpen
                 ? "updates as it parses"
                 : "the whole shell, not a swatch strip"}
@@ -384,8 +384,8 @@ function StudioBody({
       </div>
 
       {/* Footer */}
-      <div className="flex flex-none items-center gap-2.5 border-t border-hairline bg-surface-1 px-[18px] py-3">
-        <span className="flex-1 text-label text-muted-foreground">
+      <div className="flex flex-none items-center gap-2.5 px-5 pt-3 pb-4">
+        <span className="flex-1 text-label text-subtle-foreground">
           Applies to shell, terminal, code and editor.
         </span>
         {savedTheme && (
@@ -402,7 +402,7 @@ function StudioBody({
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="text-muted-foreground hover:text-destructive"
+              className="text-muted-foreground hover:bg-bad-soft hover:text-bad"
               onClick={() => removeTheme(savedTheme)}
               aria-label={`Delete ${savedTheme.label}`}
             >
@@ -416,7 +416,6 @@ function StudioBody({
         <Button
           type="button"
           size="sm"
-          className="font-bold"
           onClick={saveTheme}
           disabled={!candidate}
         >
@@ -461,7 +460,7 @@ function GenerateColumn({
       {theme ? (
         <SolvedRoles theme={theme} />
       ) : (
-        <p className="rounded-md border border-warning/25 bg-warning/10 px-3 py-2 text-label leading-relaxed text-warning">
+        <p className="rounded-md bg-popover px-3 py-2 text-label leading-relaxed text-muted-foreground">
           Use a valid hex or OKLCH background and accent. Either polarity works
           — the background's brightness is what makes the theme light or dark.
         </p>
@@ -502,7 +501,7 @@ function SolvedRoles({ theme }: { theme: ThemeDefinition }) {
         {swatches.map((color, index) => (
           <span
             key={`${color}-${index}`}
-            className="h-[22px] rounded-sm border border-hairline-strong"
+            className="h-5.5 rounded-sm shadow-[inset_0_0_0_1px_var(--color-line-strong)]"
             style={{ background: normalizeColor(color, normalizeColor(theme.roles.background) ?? "#000") ?? color }}
           />
         ))}
@@ -523,13 +522,14 @@ function ContrastReadout({ theme }: { theme: ThemeDefinition }) {
   return (
     <div
       className={cn(
-        "flex items-center gap-2 rounded-md border px-2.5 py-2",
-        ok
-          ? "border-status-open/25 bg-status-open/10"
-          : "border-warning/25 bg-warning/10",
+        "flex items-center gap-2 py-1",
       )}
     >
-      <Check className={cn("size-3 flex-none", ok ? "text-status-open" : "text-warning")} />
+      {ok ? (
+        <Check className="size-3 flex-none text-ok" aria-label="Contrast passes" />
+      ) : (
+        <CircleAlert className="size-3 flex-none text-muted-foreground" aria-label="Contrast is low" />
+      )}
       <span className="text-label text-muted-foreground tabular-nums">
         Body text {body.toFixed(1)}:1 · accent on surface {accent.toFixed(1)}:1
       </span>
@@ -571,7 +571,7 @@ function ImportColumn({
       ) : (
       <div className="flex flex-col gap-1.5">
         <ColumnLabel>{sourceKind === "file" ? "File" : "Paste it here"}</ColumnLabel>
-        <div className="overflow-hidden rounded-lg border border-border bg-surface-1">
+        <div className="overflow-hidden rounded-md border border-line-strong bg-popover">
           <Textarea
             value={text}
             onChange={(event) => onText(event.target.value)}
@@ -589,7 +589,7 @@ function ImportColumn({
             aria-label="Theme source"
             className="min-h-[132px] resize-none rounded-none border-0 bg-transparent font-mono text-label leading-[1.7] shadow-none focus-visible:ring-0"
           />
-          <div className="flex items-center gap-2 border-t border-border/60 px-2.5 py-2">
+          <div className="flex items-center gap-2 px-2.5 py-2">
             <Button
               type="button"
               variant="outline"
@@ -598,25 +598,25 @@ function ImportColumn({
             >
               <FileUp className="size-3" /> Choose file
             </Button>
-            <span className="text-label text-muted-foreground">or drop it here</span>
+            <span className="text-label text-subtle-foreground">or drop it here</span>
           </div>
         </div>
       </div>
       )}
 
       {error && (
-        <p className="rounded-lg border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-label leading-relaxed text-destructive">
+        <p className="rounded-md bg-bad-soft px-2.5 py-2 text-label leading-relaxed text-bad">
           {error}
         </p>
       )}
 
       {result && (
         <>
-          <div className="flex items-center gap-2.5 rounded-lg border border-status-open/25 bg-status-open/10 px-2.5 py-2.5">
-            <Check className="size-3 flex-none text-status-open" />
+          <div className="flex items-center gap-2.5 py-1">
+            <Check className="size-3 flex-none text-ok" />
             <span className="flex-1 text-label leading-relaxed text-muted-foreground">
               Recognised a{" "}
-              <span className="font-bold text-foreground">
+              <span className="font-semibold text-foreground">
                 {THEME_IMPORT_SOURCE_LABEL[result.source]}
               </span>{" "}
               theme · {result.mapped.length} of {THEME_ROLES.length} roles mapped
@@ -652,7 +652,7 @@ function DerivedRoles({ result }: { result: ThemeImportResult }) {
       {shown.map((role) => (
         <div
           key={role}
-          className="flex h-[30px] items-center gap-2.5 rounded-lg border border-hairline bg-surface-1 px-2.5"
+          className="flex h-7.5 items-center gap-2.5 rounded-sm px-0.5"
         >
           <span
             className="size-3.5 flex-none rounded-sm"
@@ -731,7 +731,7 @@ function RoleEditorColumn({
 // ── Shared bits ──────────────────────────────────────────────────────────
 
 function ColumnLabel({ children }: { children: React.ReactNode }) {
-  return <span className="text-body-sm font-semibold text-muted-foreground">{children}</span>;
+  return <span className="text-caption font-medium text-subtle-foreground">{children}</span>;
 }
 
 function NameField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -759,7 +759,7 @@ function SeedRow({
   onChange: (value: string) => void;
 }) {
   return (
-    <label className="flex h-[38px] items-center gap-2.5 rounded-md border border-border bg-surface-1 px-2.5">
+    <label className="flex h-9 items-center gap-2.5 rounded-md border border-line-strong bg-popover px-2.5 focus-within:border-ring">
       <input
         type="color"
         value={normalizeColor(value) ?? "#000000"}
@@ -788,7 +788,7 @@ function ColorRoleInput({
   onChange: (value: string) => void;
 }) {
   return (
-    <label className="flex min-w-0 items-center gap-2 rounded-lg border border-border/70 bg-background/45 px-2 py-1.5">
+    <label className="flex min-w-0 items-center gap-2 rounded-md border border-line-strong bg-popover px-2 py-1.5">
       <input
         type="color"
         value={normalizeColor(value) ?? "#000000"}

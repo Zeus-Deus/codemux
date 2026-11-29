@@ -190,7 +190,7 @@ function WindowBar({ window, now }: { window: PlanUsageWindow; now: number }) {
           tabIndex={0}
           className="relative h-5 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <div className="absolute inset-x-0 inset-y-[7px] rounded-full bg-muted-foreground/20" />
+          <div className="absolute inset-x-0 inset-y-[7px] rounded-full bg-line-strong" />
           {remaining > 0 && (
             <div
               className={cn(

@@ -13,11 +13,11 @@ import { manualUpdateCommand, releasePageUrl } from "@/lib/update-release";
  * Custom sonner toasts (`toast.custom`) do NOT inherit the `--normal-bg`
  * styling the `<Toaster>` applies to standard toasts, so without an
  * explicit background the toast renders see-through and unreadable. This
- * shell pins a solid `bg-popover` surface with a border and shadow.
+ * shell pins the solid floating-panel surface (`bg-popover` + `shadow-float`).
  */
 function ToastShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="w-[340px] rounded-lg border border-border bg-popover px-4 py-3.5 text-popover-foreground shadow-lg">
+    <div className="w-[340px] rounded-lg bg-popover px-4 py-3.5 text-popover-foreground shadow-float">
       {children}
     </div>
   );
@@ -53,7 +53,7 @@ function UpdateCommand({ command }: { command: string }) {
     }
   };
   return (
-    <div className="mb-3 flex items-center gap-1 rounded-md bg-surface-1 py-0.5 pr-0.5 pl-2.5">
+    <div className="mb-3 flex items-center gap-1 rounded-md bg-background py-0.5 pr-0.5 pl-2.5">
       <code className="flex-1 truncate font-mono text-label select-all">
         {command}
       </code>
@@ -117,8 +117,8 @@ export function UpdateToast() {
         return (
           <ToastShell>
             <div className="flex items-center gap-2 mb-1">
-              <ArrowUpCircle className="size-4 text-primary shrink-0" />
-              <p className="text-body font-semibold">Desktop update available</p>
+              <ArrowUpCircle className="size-4 shrink-0 text-foreground" />
+              <p className="text-body-sm font-semibold">Desktop update available</p>
             </div>
             <p className="text-label text-muted-foreground mb-3.5">
               Codemux v{updateVersion} is ready on the desktop
@@ -150,10 +150,10 @@ export function UpdateToast() {
       if (state === "downloading") {
         return (
           <ToastShell>
-            <p className="text-body font-semibold mb-2.5">Downloading update…</p>
-            <div className="bg-muted rounded-full h-2 overflow-hidden">
+            <p className="text-body-sm font-semibold mb-2.5">Downloading update…</p>
+            <div className="h-1 overflow-hidden rounded-full bg-line-strong">
               <div
-                className="bg-primary h-full rounded-full transition-[width] duration-250"
+                className="h-full rounded-full bg-muted-foreground transition-[width] duration-250"
                 style={{ width: `${downloadProgress}%` }}
               />
             </div>
@@ -167,7 +167,7 @@ export function UpdateToast() {
       if (state === "ready") {
         return (
           <ToastShell>
-            <p className="text-body font-semibold mb-1">Update ready</p>
+            <p className="text-body-sm font-semibold mb-1">Update ready</p>
             <p className="text-label text-muted-foreground mb-3">
               Restart to apply v{updateVersion}
             </p>
@@ -194,15 +194,15 @@ export function UpdateToast() {
         return (
           <ToastShell>
             <div className="flex items-center gap-2 mb-1">
-              <TriangleAlert className="size-4 text-status-attention shrink-0" />
-              <p className="text-body font-semibold">Update failed</p>
+              <TriangleAlert className="size-4 shrink-0 text-bad" />
+              <p className="text-body-sm font-semibold">Update failed</p>
             </div>
             <p className="text-label text-muted-foreground mb-2">
               Codemux v{updateVersion} couldn't be installed.
             </p>
             {errorMessage && (
               <p
-                className="mb-3 line-clamp-3 rounded-md bg-surface-1 px-2.5 py-1.5 font-mono text-caption break-words text-muted-foreground"
+                className="mb-3 line-clamp-3 rounded-md bg-background px-2.5 py-1.5 font-mono text-caption break-words text-muted-foreground"
                 title={errorMessage}
               >
                 {errorMessage}
@@ -235,8 +235,8 @@ export function UpdateToast() {
       return (
         <ToastShell>
           <div className="flex items-center gap-2 mb-1">
-            <ArrowUpCircle className="size-4 text-primary shrink-0" />
-            <p className="text-body font-semibold">Update available</p>
+            <ArrowUpCircle className="size-4 shrink-0 text-foreground" />
+            <p className="text-body-sm font-semibold">Update available</p>
           </div>
           <p className="text-label text-muted-foreground mb-3">
             {canAutoUpdate

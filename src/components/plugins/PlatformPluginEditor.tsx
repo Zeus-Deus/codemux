@@ -379,7 +379,7 @@ function FoldedSection({ title, children }: { title: string; children: ReactNode
   const [open, setOpen] = useState(false);
   const id = useId();
   return (
-    <section aria-labelledby={`${id}-toggle`} className="border-t border-hairline px-5 py-2">
+    <section aria-labelledby={`${id}-toggle`} className="py-1">
       <button
         id={`${id}-toggle`}
         type="button"
@@ -417,19 +417,15 @@ function Notice({
     <div
       role={tone === "error" ? "alert" : "status"}
       className={cn(
-        "flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-body-sm",
-        tone === "error"
-          ? "border-destructive/40"
-          : tone === "warning"
-            ? "border-status-attention/40"
-            : "border-hairline",
+        "flex items-start gap-2.5 rounded-md px-3 py-2.5 text-body-sm",
+        tone === "error" ? "bg-bad-soft" : "bg-popover",
       )}
     >
       <Icon
         aria-hidden
         className={cn(
           "mt-0.5 size-3.5 shrink-0",
-          tone === "error" ? "text-bad" : tone === "warning" ? "text-status-attention" : "text-muted-foreground",
+          tone === "error" ? "text-bad" : "text-muted-foreground",
         )}
       />
       <div className="min-w-0 flex-1">

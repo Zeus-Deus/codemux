@@ -345,7 +345,7 @@ export function PriceEditorDialog({
             ))}
           </div>
           {invalid && invalid !== "model" && (
-            <p className="text-label text-destructive">
+            <p className="text-label text-bad">
               {RATE_FIELDS.find((f) => f.key === invalid)?.label} must be a number of zero or more.
             </p>
           )}
