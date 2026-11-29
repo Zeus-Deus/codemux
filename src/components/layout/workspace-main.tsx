@@ -161,7 +161,7 @@ function RightPanelResizer({
     <div
       ref={handleRef}
       data-testid="right-panel-resizer"
-      className="group relative z-10 w-px shrink-0 bg-border outline-none"
+      className="group relative z-10 w-px shrink-0 bg-line outline-none"
       onPointerDown={startResize}
       onKeyDown={handleKeyDown}
       onDoubleClick={() => {
@@ -185,7 +185,7 @@ function RightPanelResizer({
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-[3px] -translate-x-1/2 bg-transparent transition-colors duration-100 group-hover:bg-foreground/25 group-focus-visible:bg-ring/60 group-data-[dragging=true]:bg-foreground/40"
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-[3px] -translate-x-1/2 bg-transparent transition-colors duration-100 group-hover:bg-line-strong group-focus-visible:bg-ring group-data-[dragging=true]:bg-muted-foreground"
       />
     </div>
   );

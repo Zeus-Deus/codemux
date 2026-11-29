@@ -1,40 +1,21 @@
 /**
  * Shared look for the controls living in the floating title bar band.
  *
- * The band used to be three visual families at once: bordered chips for
- * Run and the editor launcher, 10px-radius pills for the tabs and the
- * pinned preset tiles, and borderless 8px icon buttons for the panel
- * toggle / sidebar toggle / launcher. The mock collapses that into one
- * family — every control 28px tall on the same radius, most of them
- * carrying no border or resting fill at all, so the band reads as a row
- * of affordances floating over the content rather than a toolbar.
+ * Every control in the band is 28px tall on one small corner, carries no
+ * border or resting fill, and takes the soft selected fill on hover. The
+ * selected tab and a pressed toggle wear the same fill, so the band reads
+ * as a row of quiet labels with one thing chosen rather than a toolbar.
  *
- * The panel toggle (`PaneActionButton size="titlebar"`) and every 28px
- * icon `Button size="icon-sm"` already used these exact values, so the
- * constants below are named re-exports of that existing look rather than
- * a new one. Keeping them as tokens (not a hardcoded pixel radius) is
- * what lets a theme preset re-skin `--radius` and re-skin the whole band
- * with it.
+ * Kept as token classes (never a pixel radius or a raw colour) so a theme
+ * that changes `--radius` or its palette re-skins the whole band.
  */
 
-/** 28px controls' corner radius — matches `Button size="icon-sm"`. */
-export const BAND_CONTROL_RADIUS = "rounded-[min(var(--radius-md),12px)]";
+/** Corner of every 28px control in the band: tabs, icon buttons, tiles. */
+export const BAND_CONTROL_RADIUS = "rounded-sm";
 
-/**
- * Resting-transparent control: no border, no fill, a quiet hover fill
- * only. The hover step of the surface ladder (`surface-2`), so hover in
- * the band is the same jump as hover in the right-panel strip beside it.
- */
+/** Resting-transparent control: no border, no fill, a soft hover fill. */
 export const BAND_CONTROL_HOVER =
-  "transition-colors duration-100 hover:bg-surface-2 hover:text-foreground";
+  "transition-colors duration-100 hover:bg-sel hover:text-foreground";
 
-/**
- * The "this one is selected" fill, used by the active tab pill and its
- * draft-mode twin. The selected step of the surface ladder (`surface-3`),
- * the same fill the right-panel strip gives its active tab: the main tabs
- * and the panel tabs share one 40px band, so "selected" has to read the
- * same in both, and it has to sit one step above hover. Still a neutral
- * translucent ink, so it separates the active tab from its neighbours
- * without drawing an opaque box over the transcript behind it.
- */
-export const BAND_ACTIVE_FILL = "bg-surface-3";
+/** The "this one is selected" fill: the active tab and a pressed toggle. */
+export const BAND_ACTIVE_FILL = "bg-sel";

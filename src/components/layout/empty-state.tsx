@@ -52,36 +52,31 @@ export function EmptyState() {
           onClick={() => void handleOpenProject()}
           data-drop-target={dragging || undefined}
           className={cn(
-            "w-full rounded-lg border-2 border-dashed border-border/60 bg-card/50 px-6 py-10 text-center transition-colors duration-150 hover:border-foreground/30 hover:bg-card",
-            dragging && "border-foreground/30 bg-card",
+            "flex w-full flex-col items-center gap-1 rounded-xl border border-dashed border-line-strong px-6 py-9 text-center transition-colors duration-150 hover:bg-sel",
+            dragging && "border-muted-foreground bg-sel",
           )}
         >
-          <span className="mx-auto mb-3 flex size-9 items-center justify-center rounded-md bg-surface-2 text-muted-foreground">
-            <FolderOpen className="size-4" />
-          </span>
-          <div className="text-body font-medium text-foreground">
-            Open Project
-          </div>
-          <div className="text-label text-muted-foreground mt-1">
+          <FolderOpen className="mb-2 size-5 text-muted-foreground" />
+          <span className="text-body font-semibold text-foreground">Open project</span>
+          <span className="text-label text-muted-foreground">
             {dragging
               ? "Drop the folder to open it"
               : "Open a local folder with your code, or drop one here"}
-          </div>
-          <MenuKeycap actionId="openProject" className="mt-3 ml-0 inline-block" />
+          </span>
+          <MenuKeycap actionId="openProject" className="mt-2 ml-0 inline-block" />
         </button>
 
         <RecentProjectList projects={recentProjects} className="mt-6" />
 
         {/* Other ways in */}
-        <div className="mt-6 flex flex-col items-center gap-2">
-          <span className="text-label text-subtle-foreground">
+        <div className="mt-7 flex flex-col items-center gap-1.5">
+          <span className="text-caption font-medium text-subtle-foreground">
             Or start from somewhere else
           </span>
           <div className="flex flex-wrap items-center justify-center gap-1">
             <Button
               variant="ghost"
               size="sm"
-              className="text-muted-foreground hover:text-foreground"
               onClick={() => openAddProject("clone")}
             >
               <GitBranch />
@@ -90,7 +85,6 @@ export function EmptyState() {
             <Button
               variant="ghost"
               size="sm"
-              className="text-muted-foreground hover:text-foreground"
               onClick={() => openAddProject("new")}
             >
               <Plus />

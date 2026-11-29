@@ -21,6 +21,7 @@ import {
   useSessionHistory,
 } from "@/components/chat/session-history-menu";
 import { PresetIcon } from "@/components/icons/preset-icon";
+import { ProviderLogo } from "@/components/chat/provider-logo";
 import { StatusIndicator } from "@/components/ui/status-indicator";
 import { useAgentChatSessionActions } from "@/hooks/use-agent-chat-session-actions";
 import {
@@ -70,43 +71,59 @@ function collectPaneIds(node: PaneNodeSnapshot): string[] {
   return [node.pane_id];
 }
 
-function tabIcon(tab: TabSnapshot, isChat: boolean): React.ReactNode {
-  if (isChat) return <MessageSquare className="size-3" />;
+function chatTabIcon(pane: AgentChatPaneNode | null): React.ReactNode {
+  if (pane?.provider) return <ProviderLogo provider={pane.provider} className="size-3.5" />;
+  return <MessageSquare className="size-3.5" />;
+}
+
+function tabIcon(tab: TabSnapshot, chatPane: AgentChatPaneNode | null): React.ReactNode {
+  if (chatPane) return chatTabIcon(chatPane);
   if (tab.icon) return <PresetIcon icon={tab.icon} className="size-3" />;
   return tabKindIcon[tab.kind];
 }
 
-// Only the active tab wears a pill. Inactive tabs are bare label text at
-// rest — no fill, no border — and pick up a quiet hover fill on approach,
-// so a strip of five tabs reads as one label row with one thing selected
-// rather than five competing boxes stacked over the transcript. Radius is
-// the band-wide control token, shared with the panel toggle and the 28px
-// icon buttons.
+// Only the active tab wears a fill. Inactive tabs are bare labels at rest and
+// pick up the soft fill on approach, so a strip of tabs reads as one row of
+// labels with one thing chosen rather than a row of boxes.
 //
-// The close button leads the pill and wears the tab's kind icon, which turns
-// into the × on hover or keyboard focus (and stays a × on touch, where there
-// is no hover). Same footprint either way, so the pill never changes size and
-// keeps no empty slot for a hidden ×. The button is a 24px target around a
-// 12px glyph: `pl-1` plus its 6px inset puts the icon 10px in, matching
-// `pr-2.5`, and its `-mr-1` keeps the label where a 16px button left it.
+// The leading slot is the tab's close button: it shows the tab's provider
+// logo or kind icon, which turns into the × on hover or keyboard focus (and
+// stays a × on touch, where there is no hover). Same footprint either way, so
+// the tab never changes size. The button is a 24px target around the glyph:
+// `pl-1` plus its inset puts the icon 10px in, matching `pr-2.5`.
 const PILL_BASE = cn(
-  "group/tab flex h-7 shrink-0 items-center gap-1 pl-1 pr-2.5 text-label transition-colors duration-150",
+  "group/tab flex h-7 shrink-0 items-center gap-1 pl-1 pr-2.5 text-label transition-colors duration-100",
   BAND_CONTROL_RADIUS,
 );
-// One weight for both states: a bolder active label would change the pill's
-// width on every switch. The fill and full ink carry "active".
-const PILL_ACTIVE = cn(BAND_ACTIVE_FILL, "text-foreground font-medium");
+const PILL_ACTIVE = cn(BAND_ACTIVE_FILL, "text-foreground font-semibold");
 const PILL_INACTIVE =
-  "font-medium text-muted-foreground hover:bg-muted/40 hover:text-foreground";
+  "font-medium text-muted-foreground hover:bg-sel hover:text-foreground";
 // `order-first`: drawn leading but kept after the label in the DOM, so the
 // label stays the tab's first stop for Tab and for the rename input's
 // refocus, which lands on the pill's first button.
 const CLOSE_BTN =
-  "group/close order-first -mr-1 flex size-6 shrink-0 items-center justify-center rounded-sm transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
+  "group/close order-first -mr-1 flex size-6 shrink-0 items-center justify-center rounded-sm transition-colors duration-100 hover:bg-sel hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
 const CLOSE_ICON =
-  "shrink-0 opacity-90 group-hover/tab:hidden group-focus-visible/close:hidden pointer-coarse:hidden";
+  "flex shrink-0 items-center group-hover/tab:hidden group-focus-visible/close:hidden pointer-coarse:hidden";
 const CLOSE_X =
   "hidden size-3 group-hover/tab:block group-focus-visible/close:block pointer-coarse:block";
+
+/**
+ * A tab's label. The selected tab is set in a heavier weight; an invisible,
+ * zero-height heavy copy (a pseudo-element, so it is not read or matched as
+ * text) reserves that width at all times, so selecting a tab only repaints
+ * it and nothing to its right shifts.
+ */
+function TabLabel({ title }: { title: string }) {
+  return (
+    <span
+      data-label={title}
+      className="flex max-w-[130px] min-w-0 flex-col after:invisible after:h-0 after:overflow-hidden after:whitespace-nowrap after:font-semibold after:content-[attr(data-label)]"
+    >
+      <span className="truncate">{title}</span>
+    </span>
+  );
+}
 
 /** The pill's leading control: the tab's kind icon, a × on reveal. */
 function TabCloseButton({
@@ -316,7 +333,7 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
             workspace={workspace}
             tab={tab}
             isActive={isActive}
-            isChat={!!chatPane}
+            chatPane={chatPane}
             status={status}
             reorderProps={reorderProps}
             isDragging={isDragging}
@@ -342,7 +359,7 @@ interface TitleBarTabProps {
   workspace: WorkspaceSnapshot;
   tab: TabSnapshot;
   isActive: boolean;
-  isChat: boolean;
+  chatPane: AgentChatPaneNode | null;
   status: ActivePaneStatus | null;
   reorderProps: PillReorderHandlers;
   isDragging: boolean;
@@ -352,7 +369,7 @@ function TitleBarTab({
   workspace,
   tab,
   isActive,
-  isChat,
+  chatPane,
   status,
   reorderProps,
   isDragging,
@@ -404,22 +421,84 @@ function TitleBarTab({
             aria-current={isActive ? "page" : undefined}
             title={tab.title}
           >
-            <span className="max-w-[130px] truncate">{tab.title}</span>
+            <TabLabel title={tab.title} />
             {tab.kind === "editor" && <EditorDirtyDot tabId={tab.tab_id} />}
-            {status && <StatusIndicator status={status} />}
+            {status && <StatusIndicator status={status} size="sm" />}
             {/* An inactive chat tab keeps the active one's chevron slot,
                 unseen, so switching tabs only repaints: no pill changes
                 width and nothing to its right shifts. */}
-            {isChat && <ChevronDown className="invisible size-3 shrink-0" aria-hidden />}
+            {chatPane && <ChevronDown className="invisible size-3 shrink-0" aria-hidden />}
           </button>
         )}
         <TabCloseButton
-          icon={tabIcon(tab, isChat)}
+          icon={tabIcon(tab, chatPane)}
           title={tab.title}
           onClose={handleClose}
         />
       </div>
     </TabContextMenu>
+  );
+}
+
+/**
+ * The chat's session history: past sessions of this pane's project, a new
+ * chat, and the fork actions. `trigger` renders the control that opens it,
+ * given whether it is open.
+ */
+function ChatHistoryMenu({
+  workspace,
+  pane,
+  trigger,
+}: {
+  workspace: WorkspaceSnapshot;
+  pane: AgentChatPaneNode;
+  trigger: (open: boolean) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const workspaceId = workspace.workspace_id;
+  const { cwd, handleSelect, handleNewChat } = useAgentChatSessionActions(pane);
+  const { sessions, loading, handleDelete } = useSessionHistory({
+    open,
+    workspaceId,
+    cwd,
+  });
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>{trigger(open)}</DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="max-h-[400px] w-72 overflow-y-auto"
+        data-testid="titlebar-chat-history"
+      >
+        <SessionHistoryList
+          sessions={sessions}
+          loading={loading}
+          activeThreadId={pane.thread_id}
+          onSelect={handleSelect}
+          onNewChat={handleNewChat}
+          onDelete={handleDelete}
+          closeMenu={() => setOpen(false)}
+          footerItem={
+            <ChatForkMenuItems
+              threadId={pane.thread_id}
+              provider={pane.provider ?? "claude"}
+              workspaceId={workspaceId}
+            />
+          }
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function HistoryChevron({ open }: { open: boolean }) {
+  return (
+    <ChevronDown
+      className={cn(
+        "size-3 shrink-0 text-subtle-foreground transition-transform duration-150",
+        open && "rotate-180",
+      )}
+    />
   );
 }
 
@@ -440,16 +519,8 @@ function ActiveChatTab({
   reorderProps,
   isDragging,
 }: ActiveChatTabProps) {
-  const [open, setOpen] = useState(false);
   const ref = useScrollIntoViewWhenActive(true);
   const workspaceId = workspace.workspace_id;
-
-  const { cwd, handleSelect, handleNewChat } = useAgentChatSessionActions(pane);
-  const { sessions, loading, handleDelete } = useSessionHistory({
-    open,
-    workspaceId,
-    cwd,
-  });
   const rename = useTabRename();
   const close = () => {
     requestCloseTab(workspaceId, tab.tab_id).catch(reportFailure("Couldn't close the tab"));
@@ -481,8 +552,10 @@ function ActiveChatTab({
             onDone={rename.stop}
           />
         ) : (
-          <DropdownMenu open={open} onOpenChange={setOpen}>
-            <DropdownMenuTrigger asChild>
+          <ChatHistoryMenu
+            workspace={workspace}
+            pane={pane}
+            trigger={(open) => (
               <button
                 type="button"
                 className="flex min-w-0 items-center gap-1.5"
@@ -490,46 +563,115 @@ function ActiveChatTab({
                 title={tab.title}
                 data-testid="titlebar-chat-tab-trigger"
               >
-                <span className="max-w-[130px] truncate">{tab.title}</span>
-                {status && <StatusIndicator status={status} />}
-                <ChevronDown
-                  className={cn(
-                    "size-3 shrink-0 opacity-60 transition-transform duration-150",
-                    open && "rotate-180",
-                  )}
-                />
+                <TabLabel title={tab.title} />
+                {status && <StatusIndicator status={status} size="sm" />}
+                <HistoryChevron open={open} />
               </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              className="max-h-[400px] w-72 overflow-y-auto"
-              data-testid="titlebar-chat-history"
-            >
-              <SessionHistoryList
-                sessions={sessions}
-                loading={loading}
-                activeThreadId={pane.thread_id}
-                onSelect={handleSelect}
-                onNewChat={handleNewChat}
-                onDelete={handleDelete}
-                closeMenu={() => setOpen(false)}
-                footerItem={
-                  <ChatForkMenuItems
-                    threadId={pane.thread_id}
-                    provider={pane.provider ?? "claude"}
-                    workspaceId={workspaceId}
-                  />
-                }
-              />
-            </DropdownMenuContent>
-          </DropdownMenu>
+            )}
+          />
         )}
         <TabCloseButton
-          icon={<MessageSquare className="size-3" />}
+          icon={chatTabIcon(pane)}
           title={tab.title}
           onClose={handleClose}
         />
       </div>
     </TabContextMenu>
+  );
+}
+
+/**
+ * The window's heading: the project, quietly, then the workspace title.
+ *
+ * A workspace with one tab shows no tab strip, so the heading carries what
+ * that lone tab offered: its right-click menu (close, split, rename) and,
+ * for a chat, the session-history chevron beside the title.
+ */
+export function TitleBarHeading({
+  workspace,
+  projectName,
+}: {
+  workspace: WorkspaceSnapshot;
+  projectName: string | null;
+}) {
+  const rename = useTabRename();
+  const soleTab = workspace.tabs.length === 1 ? workspace.tabs[0] : null;
+  const soleSurface = soleTab?.surface_id
+    ? workspace.surfaces.find((s) => s.surface_id === soleTab.surface_id)
+    : undefined;
+  const soleChat =
+    soleSurface && soleSurface.root.kind === "agent_chat"
+      ? (soleSurface.root as AgentChatPaneNode)
+      : null;
+
+  const heading = (
+    <div
+      data-testid="titlebar-heading"
+      className="flex min-w-0 items-center gap-2.5 text-body-sm"
+    >
+      {projectName && (
+        <>
+          <span className="max-w-48 shrink-0 truncate text-subtle-foreground">
+            {projectName}
+          </span>
+          <span aria-hidden className="shrink-0 text-line-strong">
+            /
+          </span>
+        </>
+      )}
+      <h1
+        className="min-w-[60px] truncate text-body font-semibold text-foreground"
+        title={workspace.title}
+      >
+        {workspace.title}
+      </h1>
+    </div>
+  );
+
+  if (!soleTab) return heading;
+
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <TabContextMenu
+        workspace={workspace}
+        tabId={soleTab.tab_id}
+        onRename={rename.start}
+      >
+        {heading}
+      </TabContextMenu>
+      {rename.renaming ? (
+        <span data-tab-id={soleTab.tab_id} className="flex shrink-0 items-center">
+          <TabTitleInput
+            workspaceId={workspace.workspace_id}
+            tabId={soleTab.tab_id}
+            title={soleTab.title}
+            onDone={rename.stop}
+          />
+        </span>
+      ) : (
+        soleChat && (
+          <ChatHistoryMenu
+            workspace={workspace}
+            pane={soleChat}
+            trigger={(open) => (
+              <button
+                type="button"
+                aria-label="Chat history"
+                title="Chat history"
+                data-testid="titlebar-chat-tab-trigger"
+                className={cn(
+                  "flex size-6 shrink-0 items-center justify-center",
+                  BAND_CONTROL_RADIUS,
+                  "transition-colors duration-100 hover:bg-sel",
+                  open && BAND_ACTIVE_FILL,
+                )}
+              >
+                <HistoryChevron open={open} />
+              </button>
+            )}
+          />
+        )
+      )}
+    </div>
   );
 }

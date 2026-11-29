@@ -82,7 +82,7 @@ function TitlebarPinToggle({
       {!pinned && (
         <span
           data-testid={`launcher-destination-${presetId}`}
-          className="font-mono text-caption tracking-[0.02em] text-subtle-foreground transition-opacity duration-150 group-hover/command-item:opacity-0 group-data-selected/command-item:opacity-0"
+          className="font-mono text-caption text-subtle-foreground transition-opacity duration-150 group-hover/command-item:opacity-0 group-data-selected/command-item:opacity-0"
         >
           {destination}
         </span>
@@ -102,7 +102,7 @@ function TitlebarPinToggle({
         className={cn(
           "flex size-5 shrink-0 items-center justify-center rounded-sm transition-[color,opacity] duration-150 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
           pinned
-            ? "text-accent-ember hover:text-accent-ember/80"
+            ? "text-foreground hover:text-muted-foreground"
             : "absolute right-0 top-1/2 -translate-y-1/2 text-muted-foreground opacity-0 group-hover/command-item:opacity-100 group-data-selected/command-item:opacity-100 hover:text-foreground",
         )}
       >
@@ -135,7 +135,7 @@ function PresetPinnedBadge({ presetId }: { presetId: string }) {
   return (
     <span
       data-testid={`launcher-preset-pinned-${presetId}`}
-      className="shrink-0 font-mono text-caption tracking-[0.02em] text-subtle-foreground"
+      className="shrink-0 font-mono text-caption text-subtle-foreground"
     >
       pinned
     </span>
@@ -170,7 +170,7 @@ function CliPresetLabel({
 const NOT_INSTALLED = "not installed";
 
 const LAUNCHER_ITEM_CLASS =
-  "h-[30px] rounded-md px-2 py-0 text-body";
+  "h-7.5 rounded-sm px-2 py-0 text-body-sm";
 
 function LauncherDestination({
   presetId,
@@ -182,7 +182,7 @@ function LauncherDestination({
   return (
     <span
       data-testid={`launcher-destination-${presetId}`}
-      className="ml-auto shrink-0 font-mono text-caption tracking-[0.02em] text-subtle-foreground"
+      className="ml-auto shrink-0 font-mono text-caption text-subtle-foreground"
     >
       {children}
     </span>
@@ -246,12 +246,12 @@ function LauncherCommandList({
 
 function LauncherFooter({ onSelect }: { onSelect: () => void }) {
   return (
-    <CommandGroup className="border-t border-border bg-popover p-1">
+    <CommandGroup className="bg-popover p-1">
       <CommandItem
         value="manage presets"
         onSelect={onSelect}
         showCheckmark={false}
-        className="h-[34px] rounded-md px-2 py-0 text-body"
+        className="h-7.5 rounded-sm px-2 py-0 text-body-sm"
       >
         <Settings className="size-3.5 text-muted-foreground" />
         <span className="flex-1 text-muted-foreground">Manage presets…</span>
@@ -383,7 +383,7 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
                 "flex size-7 shrink-0 items-center justify-center",
                 BAND_CONTROL_RADIUS,
                 BAND_CONTROL_HOVER,
-                "active:bg-surface-3",
+                "active:bg-sel",
                 open ? cn(BAND_ACTIVE_FILL, "text-foreground") : "text-muted-foreground",
               )}
             >
@@ -585,9 +585,9 @@ export function DraftAgentLauncher({ draft }: DraftAgentLauncherProps) {
                 "flex size-7 shrink-0 items-center justify-center",
                 BAND_CONTROL_RADIUS,
                 BAND_CONTROL_HOVER,
-                "active:bg-surface-3",
+                "active:bg-sel",
                 open ? cn(BAND_ACTIVE_FILL, "text-foreground") : "text-muted-foreground",
-                draft.promoting && "opacity-40 pointer-events-none",
+                draft.promoting && "pointer-events-none text-subtle-foreground",
               )}
             >
               <Plus className="size-4" />

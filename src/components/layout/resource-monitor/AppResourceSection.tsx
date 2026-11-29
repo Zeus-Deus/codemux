@@ -23,7 +23,7 @@ interface SubRowProps {
 
 function SubRow({ label, cpu, memory, severity }: SubRowProps) {
   return (
-    <div className="group flex items-center justify-between px-3.5 pl-7 py-1 hover:bg-surface-2 transition-colors duration-150">
+    <div className="group mx-1.5 flex items-center justify-between rounded-sm py-1 pl-5.5 pr-2 hover:bg-sel transition-colors duration-150">
       <div className="flex items-center gap-1.5 min-w-0 mr-2">
         <span className="text-label text-muted-foreground truncate min-w-0">
           {label}
@@ -47,7 +47,7 @@ export function AppResourceSection({ app, totalUsage }: AppResourceSectionProps)
   const showOther = app.other.cpu > 0 || app.other.memory > 0;
 
   return (
-    <div className="border-b border-border/60 py-1">
+    <div className="py-1">
       <div className="flex items-center justify-between px-3.5 py-1.5">
         <div className="flex items-center gap-1.5 min-w-0 mr-2">
           <span className="text-body-sm font-medium text-foreground truncate min-w-0">
