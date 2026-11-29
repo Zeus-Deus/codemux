@@ -616,13 +616,25 @@ fn git_remote_origin_url(dir: &str) -> Option<String> {
 /// existing file is best-effort and uses its handle to avoid symlinks.
 fn create_private_db_file(db_path: &Path) -> Result<(), WorkspaceError> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // A write-only open of a FIFO blocks until a reader connects. Opening
+    // non-blocking makes that fail at once, and the regular-file check on the
+    // handle rejects any other non-file before its mode is changed.
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(db_path)
         .map_err(|e| WorkspaceError::Io(format!("create db file: {e}")))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| WorkspaceError::Io(format!("stat db file: {e}")))?;
+    if !metadata.is_file() {
+        return Err(WorkspaceError::Io(format!(
+            "{} is not a regular file",
+            db_path.display()
+        )));
+    }
     if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
         eprintln!(
             "[codemux-remote] could not restrict permissions on {}: {e}",
@@ -747,6 +759,33 @@ mod tests {
         .is_err());
         assert_eq!(mode(&outside), 0o644);
         assert_eq!(std::fs::read(&outside).unwrap(), b"untouched");
+    }
+
+    /// A FIFO at the registry path must be rejected, not wait for a reader.
+    #[test]
+    fn open_rejects_a_fifo_registry_without_waiting_for_a_reader() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = private_tempdir();
+        let state = dir.path().join("state");
+        drop(WorkspaceStore::open(&state.join("codemux.db"), "test-host".into(), state.join("workspaces")).unwrap());
+        let db = state.join("fifo.db");
+        let name = std::ffi::CString::new(db.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path in this test's private directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+
+        let (sender, receiver) = mpsc::channel();
+        let workspaces = state.join("workspaces");
+        std::thread::spawn(move || {
+            let result = WorkspaceStore::open(&db, "test-host".into(), workspaces).map(|_| ());
+            sender.send(result).unwrap();
+        });
+        let result = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("opening a FIFO registry must not block");
+        assert!(matches!(result, Err(WorkspaceError::Io(_))), "{result:?}");
     }
 
     #[test]

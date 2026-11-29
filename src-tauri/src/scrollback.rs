@@ -266,13 +266,27 @@ fn write_private(dir: &Dir, name: &str, contents: &[u8]) -> std::io::Result<()> 
     result
 }
 
+/// Read a regular file through the opened workspace directory. Opening a
+/// FIFO for reading blocks until a writer connects, so on Unix the open is
+/// non-blocking and anything but a regular file is rejected from its handle.
 fn read_private(dir: &Dir, name: &str) -> std::io::Result<String> {
     use std::io::Read;
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = dir.open_with(name, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "scrollback entry is not a regular file",
+        ));
+    }
     let mut contents = String::new();
-    dir.open_with(name, &options)?
-        .read_to_string(&mut contents)?;
+    file.read_to_string(&mut contents)?;
     Ok(contents)
 }
 
@@ -985,6 +999,43 @@ mod tests {
         assert!(save_scrollback(&test_payload("ws", "pane")).is_err());
         assert_eq!(mode(outside.path()), 0o755);
         assert!(!outside.path().join("ws").exists());
+    }
+
+    /// A FIFO in place of a scrollback file is skipped, not waited on.
+    #[cfg(unix)]
+    #[test]
+    fn load_rejects_fifo_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        if crate::test_isolation::isolated("scrollback::tests::load_rejects_fifo_without_waiting_for_a_writer") {
+            return;
+        }
+        save_scrollback(&test_payload("ws-fifo", "pane-1")).unwrap();
+        let mkfifo = |path: PathBuf| {
+            fs::remove_file(&path).unwrap();
+            let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: `name` is a valid NUL-terminated path in this test's isolated root.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        };
+        mkfifo(data_path("ws-fifo", "pane-1"));
+        save_scrollback(&test_payload("ws-fifo", "pane-2")).unwrap();
+        mkfifo(meta_path("ws-fifo", "pane-2"));
+
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            sender
+                .send((
+                    load_scrollback("ws-fifo", "pane-1").is_none(),
+                    load_scrollback("ws-fifo", "pane-2").is_none(),
+                    load_scrollback_meta_for_predecessor("ws-fifo", "pane-2", "any").is_none(),
+                ))
+                .unwrap();
+        });
+        let result = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("loading a FIFO scrollback file must not block");
+        assert_eq!(result, (true, true, true));
     }
 
     #[test]
