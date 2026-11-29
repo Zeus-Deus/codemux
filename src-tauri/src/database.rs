@@ -6479,6 +6479,8 @@ impl DatabaseStore {
 
     /// Restore this exact browser's request. A second, explicit approval is
     /// still required, even when the host usually trusts new account browsers.
+    /// The row keeps its browser binding but gets a new session id, so work
+    /// authorized under the revoked id stays revoked after reapproval.
     pub(crate) fn web_remote_restore_relay_browser(
         &self,
         id: &str,
@@ -6486,12 +6488,13 @@ impl DatabaseStore {
         auth_record: &[u8],
     ) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
         conn.execute(
-            "UPDATE web_remote_sessions SET approved = 0, revoked = 0
+            "UPDATE web_remote_sessions SET id = ?4, approved = 0, revoked = 0
              WHERE id = ?1 AND source = 'account' AND relay_browser_hash IS NOT NULL
                AND revoked = 1 AND account_user_id = ?2
                AND EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?3)",
-            params![id, account_id, auth_record],
+            params![id, account_id, auth_record, new_id],
         )
         .map(|updated| updated != 0)
         .map_err(|error| format!("Failed to restore blocked relay browser: {error}"))

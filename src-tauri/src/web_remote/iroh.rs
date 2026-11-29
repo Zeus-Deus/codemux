@@ -1585,30 +1585,85 @@ mod tests {
         // A host that changed its default trust policy still needs to approve
         // this specific browser after moving its blocked request to pending.
         shared.config.lock().unwrap().trust_account_browsers = true;
+        // Restoring keeps the browser binding under a fresh session id.
+        let restored_session = |status: super::super::WebRemoteStatus, label: &str| {
+            status.sessions.into_iter()
+                .find(|session| session.name.as_deref() == Some(label))
+                .expect("the restored browser is listed")
+        };
         let status = super::super::web_remote_restore_relay_browser(
             app.handle().clone(),
             pending.id.clone(),
         ).unwrap();
-        assert!(status.sessions.iter().any(|session| session.id == pending.id && !session.approved));
+        let pending_restored = restored_session(status, &second_label);
+        assert!(!pending_restored.approved);
+        assert_ne!(pending_restored.id, pending.id);
+        assert!(db.web_remote_get_session(&pending.id).is_none());
         assert_eq!(
             run_account_admit(&url, &db, &shared, &second_browser).await,
             Err(AccountHandshakeReject::Pending { browser_label: second_label.clone() })
         );
-        super::super::web_remote_restore_relay_browser(app.handle().clone(), row.id.clone()).unwrap();
+        let status = super::super::web_remote_restore_relay_browser(app.handle().clone(), row.id.clone())
+            .unwrap();
+        let row_restored = restored_session(status, &browser_label);
         assert_eq!(
             run_account_admit(&url, &db, &shared, &hello).await,
             Err(AccountHandshakeReject::Pending { browser_label: browser_label.clone() })
         );
-        db.web_remote_set_session_approved(&row.id, true).unwrap();
-        assert_eq!(run_account_admit(&url, &db, &shared, &hello).await, Ok(row.id));
+        db.web_remote_set_session_approved(&row_restored.id, true).unwrap();
+        assert_eq!(run_account_admit(&url, &db, &shared, &hello).await, Ok(row_restored.id.clone()));
 
-        db.web_remote_set_session_approved(&pending.id, true).unwrap();
-        db.web_remote_revoke_session(&pending.id).unwrap();
-        super::super::web_remote_restore_relay_browser(app.handle().clone(), pending.id.clone()).unwrap();
+        db.web_remote_set_session_approved(&pending_restored.id, true).unwrap();
+        db.web_remote_revoke_session(&pending_restored.id).unwrap();
+        super::super::web_remote_restore_relay_browser(app.handle().clone(), pending_restored.id.clone())
+            .unwrap();
         assert_eq!(
             run_account_admit(&url, &db, &shared, &second_browser).await,
             Err(AccountHandshakeReject::Pending { browser_label: second_label })
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn sign_out_keeps_background_callers_stale_after_browser_reapproval() {
+        let db = init_test_database();
+        seed_owner(&db);
+        let app = tauri::test::mock_app();
+        app.manage(db);
+        app.manage(super::super::WebRemoteState::default());
+        let db = app.state::<DatabaseStore>();
+        let handle = app.handle();
+        let remote = app.state::<super::super::WebRemoteState>().shared();
+        super::super::ensure_config_hydrated(handle, &remote);
+        remote.config.lock().unwrap().enabled = true;
+        let shared = shared_with_trust(true);
+
+        let mut server = mockito::Server::new_async().await;
+        let _mock = mock_verify_admit(&mut server, "n").await;
+        let url = server.url();
+        let hello = account_hello("g", "n");
+        let old_id = run_account_admit(&url, &db, &shared, &hello).await.unwrap();
+        // Work left running by the browser's pre-logout call, e.g. workspace
+        // setup, keeps this caller after the call returned.
+        let background = crate::agent_control::ControlCaller::remote(old_id.clone());
+        crate::agent_control::service::authorize_background(handle, &background).unwrap();
+
+        crate::auth::clear_token(&db).unwrap();
+        assert!(crate::agent_control::service::authorize_background(handle, &background).is_err());
+
+        seed_owner(&db);
+        let status = super::super::web_remote_restore_relay_browser(handle.clone(), old_id.clone())
+            .unwrap();
+        let restored = status.sessions.into_iter().find(|session| session.source == "account")
+            .expect("the restored browser is listed");
+        db.web_remote_set_session_approved(&restored.id, true).unwrap();
+        let new_id = run_account_admit(&url, &db, &shared, &hello).await.unwrap();
+        assert_eq!(new_id, restored.id);
+        assert_ne!(new_id, old_id);
+
+        assert!(crate::agent_control::service::authorize_background(handle, &background).is_err());
+        let fresh = crate::agent_control::ControlCaller::remote(new_id);
+        crate::agent_control::service::authorize_background(handle, &fresh).unwrap();
     }
 
     #[tokio::test]
