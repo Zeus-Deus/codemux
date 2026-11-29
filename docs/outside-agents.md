@@ -564,7 +564,7 @@ With the lock on:
 
 - A separate `codemux` process can still read. A command that changes something asks for the owner passphrase at a hidden prompt, once for that command, and sends it with its own requests only. Codemux checks it on every request. The next command asks again.
 - Without a terminal (a script, a pipe, `codemux mcp`) nothing can be asked, so changes fail with `owner_proof_required`. A local MCP client can still read; for changes, use [the network door](#over-the-network) with a grant.
-- Agents that Codemux recognises are refused administration whatever they send, and are never asked for the passphrase.
+- Agents that Codemux recognises are refused administration whatever they send, and are never asked for the passphrase. `codemux owner passphrase …` and `codemux connect` ask the running app first whether they may proceed, so they are refused before any prompt, including the account sign-in.
 - After five wrong passphrases in a row, Codemux waits before it checks the next one: 1 second, doubling up to 5 minutes.
 - The desktop app's own controls need no passphrase. Codemux terminals no longer route `$BROWSER` through `codemux browser open`, which would stop to ask.
 
