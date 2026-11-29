@@ -35,32 +35,32 @@ export function ComposerContextRow({ projectRoot, isHomeWorkspace, branch }: Pro
     <div className={SCOPE_STRIP_INSET}>
       <div
         data-testid="composer-context-row"
-        className={cn(SCOPE_STRIP, "gap-2")}
+        className={SCOPE_STRIP}
         data-mobile-scope-strip
       >
-        <div className="flex min-w-0 items-center gap-0.5 text-label font-medium text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1 text-label text-subtle-foreground">
           <span
-            className="inline-flex h-6 min-w-0 shrink-0 items-center gap-1.5 rounded-md px-2"
+            className="inline-flex h-6.5 min-w-0 shrink-0 items-center gap-1.5 px-1.5"
             title={projectRoot}
           >
             {isHomeWorkspace ? (
-              <Home className="size-3.5 shrink-0 text-status-remote" />
+              <Home className="size-3.5 shrink-0 text-muted-foreground" />
             ) : (
               <Folder className="size-3.5 shrink-0 text-muted-foreground" />
             )}
-            <span className="max-w-[140px] truncate">
+            <span className="max-w-35 truncate text-foreground">
               {isHomeWorkspace ? "Home" : basename(projectRoot)}
             </span>
           </span>
           {branch && (
             <>
-              <span className="shrink-0 select-none text-subtle-foreground">·</span>
+              <span aria-hidden className="shrink-0 select-none">·</span>
               <span
-                className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 font-mono"
+                className="inline-flex h-6.5 min-w-0 items-center gap-1.5 px-1.5"
                 title={`Branch: ${branch}`}
               >
-                <GitBranch className="size-3 shrink-0 text-muted-foreground" />
-                <span className="truncate">{branch}</span>
+                <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate font-mono text-foreground">{branch}</span>
               </span>
             </>
           )}
@@ -89,7 +89,7 @@ function PullRequestChip() {
       }}
       title={`${provider.nounTitle} ${ref} — ${humanizePrState(workspace.pr_state) ?? ""}`}
       className={cn(
-        "ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-label font-semibold transition-colors duration-150 hover:enabled:bg-surface-2 disabled:opacity-60",
+        "inline-flex h-6.5 shrink-0 items-center gap-1 rounded-sm px-1.5 font-mono text-label font-medium transition-[background-color] duration-100 hover:enabled:bg-sel",
         prStatusTextClass(prState),
       )}
     >

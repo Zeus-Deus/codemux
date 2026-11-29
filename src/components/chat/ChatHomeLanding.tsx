@@ -17,6 +17,8 @@ import {
 } from "./first-run-agents";
 import { LocalSessionImportEntry } from "./LocalSessionImportEntry";
 import { ProjectPickerHint } from "./ProjectPickerHint";
+import { CHAT_COLUMN } from "./chat-column";
+import { cn } from "@/lib/utils";
 
 interface Props {
   composer: ReactNode;
@@ -84,6 +86,8 @@ export function ChatHomeLanding({
   // One question for every new chat, with or without a project picker.
   let headline: ReactNode = "What should we work on?";
   let subline: ReactNode = null;
+  // Sits beside the headline, outside it, so the question reads alone.
+  let headlineHint: ReactNode = null;
   if (projectName === null) {
     if (projectPicker) {
       subline = (
@@ -101,15 +105,20 @@ export function ChatHomeLanding({
               // Named by what it picks, not its value: a bare "Home" reads
               // as navigation and collides with the sidebar's Home cards.
               aria-label="Project: Home"
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border/80 px-3 text-body text-muted-foreground transition-colors duration-150 hover:border-foreground/30 hover:bg-surface-2 hover:text-foreground data-[state=open]:border-foreground/30 data-[state=open]:text-foreground"
+              className="inline-flex h-7 items-center gap-1.75 rounded-md bg-popover pr-2 pl-2.25 text-body-sm font-medium text-foreground transition-[background-color] duration-100 hover:bg-sel data-[state=open]:bg-sel"
             >
-              <Home className="size-4" aria-hidden />
+              <Home className="size-3.5 text-muted-foreground" aria-hidden />
               Home
-              <ChevronDown className="size-3.5 opacity-70" aria-hidden />
+              <ChevronDown className="size-3.5 text-subtle-foreground" aria-hidden />
             </button>,
           )}
-          {showHint && <ProjectPickerHint placement="side" />}
         </span>
+      );
+      if (showHint) subline = (
+        <>
+          {subline}
+          <ProjectPickerHint placement="side" />
+        </>
       );
     }
   } else if (projectName !== undefined) {
@@ -118,13 +127,11 @@ export function ChatHomeLanding({
         type="button"
         onClick={markHintSeen}
         aria-label={`Project: ${projectName}`}
-        className="group/project -ml-1 inline-flex items-baseline gap-0.5 rounded-lg pl-1 pr-0.5 transition-colors duration-150 hover:bg-surface-2 data-[state=open]:bg-surface-2"
+        className="group/project inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-md bg-popover pr-2 pl-2.5 transition-[background-color] duration-100 hover:bg-sel data-[state=open]:bg-sel"
       >
-        <span className="underline decoration-muted-foreground/50 decoration-dotted decoration-2 underline-offset-[6px] transition-colors duration-150 group-hover/project:decoration-foreground">
-          {projectName}
-        </span>
+        <span className="min-w-0 truncate">{projectName}</span>
         <ChevronDown
-          className="-mr-1.5 size-6 self-center text-muted-foreground transition-colors duration-150 group-hover/project:text-foreground"
+          className="size-4 shrink-0 text-subtle-foreground transition-colors duration-100 group-hover/project:text-muted-foreground"
           aria-hidden
         />
       </button>
@@ -133,16 +140,16 @@ export function ChatHomeLanding({
       <>
         What should we build in{" "}
         {projectPicker ? (
-          <span className="relative inline-block">
+          <span className="inline-flex min-w-0 items-center gap-0.75">
             {projectPicker(name)}
-            {showHint && <ProjectPickerHint placement="below" />}
+            <span aria-hidden>?</span>
           </span>
         ) : (
-          projectName
+          <>{projectName}?</>
         )}
-        ?
       </>
     );
+    if (projectPicker && showHint) headlineHint = <ProjectPickerHint placement="below" />;
     if (onStartWithoutProject) {
       subline = (
         <button
@@ -151,7 +158,7 @@ export function ChatHomeLanding({
             focusNoProjectRef.current = true;
             onStartWithoutProject();
           }}
-          className="text-body-sm text-muted-foreground transition-colors duration-150 hover:text-foreground"
+          className="h-6 text-label text-muted-foreground transition-colors duration-100 hover:text-foreground"
         >
           or start in Home
         </button>
@@ -169,28 +176,31 @@ export function ChatHomeLanding({
       data-chat-landing
       className="@container flex h-full w-full flex-col items-center overflow-x-hidden overflow-y-auto"
     >
-      <div className="my-auto flex w-full flex-col items-center gap-8 pt-6 pb-12">
+      <div className="my-auto flex w-full flex-col items-center gap-5 pt-6 pb-16">
         {connectAgent ? (
           <ConnectAgentCard agents={firstRunAgents} />
         ) : (
         <>
-        <div className="flex flex-col items-center gap-2 px-4" data-backdrop-calm>
-          <h1 className="text-3xl font-medium tracking-tight text-foreground text-center">
-            {headline}
-          </h1>
+        <div className={cn(CHAT_COLUMN, "flex flex-col gap-1.5")} data-backdrop-calm>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <h1 className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-title font-semibold leading-tight tracking-tight text-foreground">
+              {headline}
+            </h1>
+            {headlineHint}
+          </div>
           {/* Reserved on every project-scoped draft, so the heading stays
               put when the project is dropped or picked. */}
           {projectName !== undefined && (
-            <div className="flex h-8 items-center" data-testid="landing-subline">
+            <div className="flex h-7 items-center gap-x-2.5" data-testid="landing-subline">
               {subline}
             </div>
           )}
         </div>
-        {/* The project actions sit closer to the composer than the
-            headline does, so they read as part of the same start step. */}
-        <div className="flex w-full flex-col items-center gap-4">
+        {/* The project actions sit under the composer, so they read as
+            part of the same start step. */}
+        <div className="flex w-full flex-col items-center gap-5">
           {/* The composer carries the shared column rails itself (see
-              chat-column.ts), so the landing card lines up with the
+              chat-column.ts), so the landing box lines up with the
               mid-conversation composer at every pane width. */}
           {composer}
           {showProjectActions && (

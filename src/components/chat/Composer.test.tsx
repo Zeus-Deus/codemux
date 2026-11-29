@@ -465,16 +465,17 @@ describe("Composer", () => {
       ).toBeTruthy();
     });
 
-    it("sits above anything docked in the strip slot", () => {
+    it("sits on the box's top edge, below anything docked in the strip slot", () => {
       const { getByTestId } = renderComposer({
         mode: "ask",
         stripSlot: <div data-testid="docked-strip" />,
       });
+      const tab = getByTestId("composer-mode-tab");
       expect(
-        getByTestId("composer-mode-tab").compareDocumentPosition(
-          getByTestId("docked-strip"),
-        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+        tab.compareDocumentPosition(getByTestId("docked-strip")) &
+          Node.DOCUMENT_POSITION_PRECEDING,
       ).toBeTruthy();
+      expect(tab.nextElementSibling).toBe(getByTestId("composer-wrapper"));
     });
 
     it("renders no tab and no strip when mode is default", () => {

@@ -44,10 +44,8 @@ interface KindConfig {
   icon: LucideIcon;
   /** Named tint, surfaced on the chip as `data-tint`. */
   tint: ChipTint;
-  /** Tailwind classes — bg + text. 15% opacity fill matches the mode
-   *  tab (`MODE_CONFIG`) per the chat-ui chip token. Note: chat-ui skill
-   *  technically reserves accent for the app shell only, but the mode
-   *  colors set the in-pane precedent and AttachmentChip mirrors it. */
+  /** Tailwind classes — fill + ink. Neutral chips take the soft
+   *  selected fill; an open issue or PR takes the open (done) tone. */
   className: string;
 }
 
@@ -58,32 +56,32 @@ const KIND_CONFIG: Record<AttachmentKind, KindConfig> = {
   file: {
     icon: FileIcon,
     tint: "neutral",
-    className: "bg-surface-3 text-foreground border-border/60",
+    className: "bg-sel text-foreground",
   },
   folder: {
     icon: FolderOpen,
     tint: "neutral",
-    className: "bg-surface-3 text-foreground border-border/60",
+    className: "bg-sel text-foreground",
   },
   issue: {
     icon: CircleDot,
     tint: "warning",
-    className: "bg-warning/15 text-warning border-warning/25",
+    className: "bg-ok-soft text-ok",
   },
   pr: {
     icon: GitPullRequest,
     tint: "primary",
-    className: "bg-primary/15 text-primary border-primary/25",
+    className: "bg-ok-soft text-ok",
   },
   image: {
     icon: ImageIcon,
     tint: "accent",
-    className: "bg-accent/15 text-accent-foreground border-accent/30",
+    className: "bg-sel text-foreground",
   },
   session: {
     icon: MessagesSquare,
     tint: "primary",
-    className: "bg-primary/10 text-primary border-primary/20",
+    className: "bg-sel text-foreground",
   },
 };
 
@@ -105,30 +103,30 @@ function tintForAttachment(attachment: Attachment): {
     return attachment.metadata.summaryError === "utility_model_required"
       ? {
           tint: "warning",
-          className: "bg-warning/10 text-warning border-warning/25",
+          className: "bg-needs-you-soft text-needs-you",
         }
       : {
           tint: "muted",
-          className: "bg-muted/70 text-muted-foreground border-border/70",
+          className: "bg-sel text-muted-foreground",
         };
   }
   if (attachment.kind === "issue" && state === "closed") {
     return {
       tint: "neutral",
-      className: "bg-surface-3 text-muted-foreground border-border/60",
+      className: "bg-sel text-muted-foreground",
     };
   }
   if (attachment.kind === "pr") {
     if (state === "merged") {
       return {
         tint: "merged",
-        className: "bg-chart-4/15 text-chart-4 border-chart-4/25",
+        className: "bg-sel text-chart-4",
       };
     }
     if (state === "closed" || state === "draft") {
       return {
         tint: "neutral",
-        className: "bg-surface-3 text-muted-foreground border-border/60",
+        className: "bg-sel text-muted-foreground",
       };
     }
   }
@@ -271,18 +269,11 @@ export function AttachmentChip({
   const chip = (
     <div
       className={cn(
-        // Bordered chip (design D3/D10): a matching-tint hairline gives
-        // each staged ref the card look the design applies to the
-        // green issue chip; the per-kind tint below sets both fill and
-        // border colour.
-        "inline-flex items-center border text-label",
-        // With a thumbnail the chip drops the full pill radius and insets
-        // the preview by 3px — a rounded rect reads as "this is a
-        // picture", and a 22px-tall thumbnail inside a pill would poke
-        // through the corner arc.
-        showPreview
-          ? "gap-2 rounded-md py-[3px] pl-[3px] pr-2"
-          : "gap-1.5 rounded-full px-2.5 py-1",
+        // A soft-filled chip; the per-kind tint below sets fill and ink.
+        "inline-flex h-6 items-center rounded-sm text-label",
+        // With a thumbnail the preview is inset by 2px, so it reads as a
+        // picture inside the chip.
+        showPreview ? "h-7 gap-2 py-0.5 pr-2 pl-0.5" : "gap-1.5 px-2",
         tintClassName,
       )}
       role="status"
@@ -320,21 +311,21 @@ export function AttachmentChip({
             alt=""
             aria-hidden
             data-testid="attachment-chip-thumbnail"
-            className="h-[22px] w-[30px] shrink-0 rounded-sm border border-hairline-strong object-cover"
+            className="h-6 w-7.5 shrink-0 rounded-sm object-cover"
             onError={() => setPreviewFailed(true)}
           />
-          <span className="truncate max-w-[200px]">{metadata.label}</span>
+          <span className="max-w-50 truncate">{metadata.label}</span>
         </button>
       ) : (
         <Icon className="size-3" aria-hidden />
       )}
       {!showPreview && (
-        <span className="truncate max-w-[200px]">{metadata.label}</span>
+        <span className="max-w-50 truncate">{metadata.label}</span>
       )}
       {attachment.kind === "session" &&
         !metadata.isLoading &&
         metadata.handoffKind && (
-          <Eyebrow className="border-l border-current/15 pl-1.5 opacity-70" data-testid="session-handoff-kind">
+          <Eyebrow className="text-current" data-testid="session-handoff-kind">
             {metadata.handoffKind === "summary" ? "Summary" : "Direct"}
           </Eyebrow>
         )}
@@ -354,7 +345,7 @@ export function AttachmentChip({
       )}
       {metadata.error && (
         <span
-          className="text-destructive text-caption"
+          className="text-caption font-semibold text-bad"
           aria-label={`error: ${metadata.error}`}
           title={metadata.error}
         >
@@ -369,8 +360,8 @@ export function AttachmentChip({
             onToggleExpand?.(attachment.id);
           }}
           className={cn(
-            "ml-0.5 rounded-sm p-0.5 hover:bg-surface-2",
-            expandActive && "bg-surface-3",
+            "ml-0.5 rounded-sm p-0.5 transition-[background-color] duration-100 hover:bg-line-strong",
+            expandActive && "bg-line-strong",
           )}
           aria-label={expandTooltip}
           aria-pressed={expandActive}
@@ -386,7 +377,7 @@ export function AttachmentChip({
           e.stopPropagation();
           onRemove(attachment.id);
         }}
-        className="ml-0.5 rounded-sm p-0.5 hover:bg-surface-2"
+        className="-mr-1 ml-0.5 rounded-sm p-0.5 transition-[background-color] duration-100 hover:bg-line-strong"
         aria-label={`Remove ${metadata.label}`}
       >
         <X className="size-3" />
@@ -428,13 +419,13 @@ export function AttachmentChip({
             alt=""
             aria-hidden
             data-testid="attachment-chip-tooltip-preview"
-            className="mb-1 max-h-[180px] max-w-[260px] rounded-sm border border-hairline-strong object-contain"
+            className="mb-1 max-h-45 max-w-65 rounded-sm object-contain"
           />
         )}
-        <div className="font-mono text-label truncate max-w-[260px]">
+        <div className="max-w-65 truncate font-mono text-label">
           {metadata.label}
         </div>
-        <div className="text-caption opacity-80">
+        <div className="text-caption text-muted-foreground">
           {metadata.isLoading
             ? "Resolving…"
             : tokenEstimate > 0
@@ -443,7 +434,7 @@ export function AttachmentChip({
         </div>
         {attachment.kind === "file" &&
           typeof metadata.lineCount === "number" && (
-          <div className="text-caption opacity-70">
+          <div className="text-caption text-muted-foreground">
             {metadata.lineCount.toLocaleString()} lines
             {typeof metadata.bytes === "number"
               ? ` · ${metadata.bytes.toLocaleString()} bytes`
@@ -452,7 +443,7 @@ export function AttachmentChip({
         )}
         {attachment.kind === "image" &&
           typeof metadata.bytes === "number" && (
-          <div className="text-caption opacity-70">
+          <div className="text-caption text-muted-foreground">
             {(metadata.bytes / 1024).toLocaleString(undefined, {
               maximumFractionDigits: 1,
             })}{" "}
@@ -460,11 +451,11 @@ export function AttachmentChip({
           </div>
         )}
         {showPreview && (
-          <div className="text-caption opacity-60">Click to expand</div>
+          <div className="text-caption text-muted-foreground">Click to expand</div>
         )}
         {attachment.kind === "session" && (
           <>
-            <div className="text-caption opacity-80">
+            <div className="text-caption text-muted-foreground">
               {metadata.sourceProvider
                 ? sessionProviderLabel(metadata.sourceProvider)
                 : "Agent chat"}
@@ -473,14 +464,14 @@ export function AttachmentChip({
                 ? ` · ${metadata.includedMessageCount}/${metadata.messageCount} messages`
                 : ""}
             </div>
-            <div className="text-caption opacity-70">
+            <div className="text-caption text-muted-foreground">
               {metadata.handoffKind === "summary"
                 ? `Utility summary${metadata.summaryCached ? " · cached" : ""}`
                 : utilitySummaryFallbackLabel(metadata.summaryError)}
             </div>
             {metadata.handoffKind === "summary" &&
               metadata.summarizerModel && (
-                <div className="max-w-[280px] truncate font-mono text-micro opacity-60">
+                <div className="max-w-70 truncate font-mono text-micro text-subtle-foreground">
                   {metadata.summarizerModel}
                   {metadata.summarizerEffort
                     ? ` · ${metadata.summarizerEffort}`
@@ -488,7 +479,7 @@ export function AttachmentChip({
                 </div>
               )}
             {metadata.fullHistoryAvailable && (
-              <div className="text-caption opacity-70">
+              <div className="text-caption text-muted-foreground">
                 Full visible history available on demand
               </div>
             )}

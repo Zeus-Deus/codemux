@@ -1,10 +1,4 @@
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-} from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import {
   ChevronDown,
   Folder,
@@ -37,24 +31,9 @@ type CheckoutMode = "current" | "worktree";
 
 const WORKTREE_VALUE = "checkout-worktree";
 
-const TRIGGER =
-  "group/run inline-flex h-6 min-w-0 shrink-0 items-center gap-1.5 rounded-md px-2 text-label font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:bg-surface-2 focus-visible:text-foreground data-[state=open]:bg-surface-2 data-[state=open]:text-foreground disabled:cursor-not-allowed disabled:opacity-50";
-
-// The two labels share one grid cell: the device at rest, the workspace on
-// hover, keyboard focus, or while the menu is open.
-const LABEL_REST =
-  "col-start-1 row-start-1 max-w-[140px] justify-self-start truncate transition-[opacity,translate] duration-150 ease-out motion-reduce:transition-none group-hover/run:-translate-y-1 group-hover/run:opacity-0 group-focus-visible/run:-translate-y-1 group-focus-visible/run:opacity-0 group-data-[state=open]/run:-translate-y-1 group-data-[state=open]/run:opacity-0";
-const LABEL_REVEAL =
-  "col-start-1 row-start-1 max-w-[180px] translate-y-1 justify-self-start truncate opacity-0 transition-[opacity,translate] duration-150 ease-out motion-reduce:transition-none group-hover/run:translate-y-0 group-hover/run:opacity-100 group-focus-visible/run:translate-y-0 group-focus-visible/run:opacity-100 group-data-[state=open]/run:translate-y-0 group-data-[state=open]/run:opacity-100";
-// The cell eases between the two measured widths, so the pill never holds
-// the wider label's blank space at rest.
-const LABEL_WIDTH =
-  "w-(--run-rest-w) transition-[width] duration-150 ease-out motion-reduce:transition-none group-hover/run:w-(--run-reveal-w) group-focus-visible/run:w-(--run-reveal-w) group-data-[state=open]/run:w-(--run-reveal-w)";
-// Phones have no hover, and a local thread has only one device to name, so
-// the workspace label shows outright there.
-const MOBILE_LOCAL_REST = "in-[[data-mobile]]:hidden";
-const MOBILE_LOCAL_REVEAL = "in-[[data-mobile]]:translate-y-0 in-[[data-mobile]]:opacity-100";
-const MOBILE_LOCAL_WIDTH = "in-[[data-mobile]]:w-auto!";
+/** A quiet "label value ⌄" text button, as the scope row draws them. */
+export const SCOPE_TRIGGER =
+  "group/run inline-flex h-6.5 min-w-0 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label text-subtle-foreground transition-[color,background-color] duration-100 hover:bg-sel focus-visible:bg-sel data-[state=open]:bg-sel disabled:cursor-not-allowed disabled:text-subtle-foreground";
 
 export interface RunContextControlProps {
   /** Device the thread runs on (`HostView.id`); `null` = this device. */
@@ -72,12 +51,11 @@ export interface RunContextControlProps {
 
 /**
  * "Where does this thread run?" — device and workspace in one control, the
- * first item in the new-thread scope strip. At rest it names the device;
- * hovering swaps the label in place for the workspace ("New worktree", the
- * worktree's name once typed, or "Current checkout"). The menu lists the
- * devices (once any are configured) above the workspace choices, and the
- * "New worktree" row renames in place behind a pencil that only appears on
- * the hovered or highlighted row.
+ * first item in the new-thread scope row. It reads "Run on This device ·
+ * New worktree" (the worktree's name once typed, or "Current checkout").
+ * The menu lists the devices (once any are configured) above the workspace
+ * choices, and the "New worktree" row renames in place behind a pencil
+ * that only appears on the hovered or highlighted row.
  */
 export function RunContextControl({
   hostId,
@@ -107,42 +85,6 @@ export function RunContextControl({
   // A selected device keeps the list too: if the host list failed to load,
   // "this device" is the only way back from a target that reads unavailable.
   const showDevices = hosts.length > 0 || !showWorkspace || hostId !== null;
-  const mobileLocal = hostId === null;
-
-  // Measure both labels so the pill eases between their widths. Left unset
-  // (an unmeasured grid cell sizes to the wider label) until layout reports
-  // a width, which jsdom never does.
-  const restRef = useRef<HTMLSpanElement | null>(null);
-  const revealRef = useRef<HTMLSpanElement | null>(null);
-  const [widths, setWidths] = useState<{ rest: number; reveal: number } | null>(
-    null,
-  );
-  useLayoutEffect(() => {
-    if (!showWorkspace) return;
-    const restEl = restRef.current;
-    const revealEl = revealRef.current;
-    // Rounded up: fractional text widths rounded down clip the last glyph.
-    const measure = (el: HTMLElement | null) =>
-      Math.ceil(el?.getBoundingClientRect().width ?? 0);
-    const update = () => {
-      const rest = measure(restEl);
-      const reveal = measure(revealEl);
-      setWidths((prev) =>
-        rest > 0 && reveal > 0
-          ? prev?.rest === rest && prev.reveal === reveal
-            ? prev
-            : { rest, reveal }
-          : null,
-      );
-    };
-    update();
-    // Labels re-measure when their text changes or the web font lands.
-    if (typeof ResizeObserver === "undefined" || !restEl || !revealEl) return;
-    const observer = new ResizeObserver(update);
-    observer.observe(restEl);
-    observer.observe(revealEl);
-    return () => observer.disconnect();
-  }, [showWorkspace]);
 
   const focusMenu = () => {
     contentRef.current?.querySelector<HTMLElement>("[cmdk-root]")?.focus();
@@ -221,63 +163,40 @@ export function RunContextControl({
           type="button"
           disabled={disabled}
           aria-label={accessibleName}
-          className={TRIGGER}
+          className={SCOPE_TRIGGER}
         >
-          <span className="inline-flex shrink-0 items-center gap-0.5">
-            <DeviceIcon
-              className={cn(
-                "size-3",
-                device.selected ? "text-status-remote" : "text-muted-foreground",
-              )}
-            />
-            {showWorkspace && (
-              <WorkspaceIcon className="size-3 text-muted-foreground" />
+          <DeviceIcon
+            aria-hidden
+            className={cn(
+              "size-3.5",
+              device.selected ? "text-status-remote" : "text-muted-foreground",
             )}
+          />
+          <span aria-hidden>Run on</span>
+          <span aria-hidden className="max-w-35 truncate text-foreground">
+            {device.label}
           </span>
-          {showWorkspace ? (
-            <span
-              className={cn(
-                "inline-grid min-w-0 overflow-hidden",
-                widths && LABEL_WIDTH,
-                mobileLocal && MOBILE_LOCAL_WIDTH,
-              )}
-              style={
-                widths
-                  ? ({
-                      "--run-rest-w": `${widths.rest}px`,
-                      "--run-reveal-w": `${widths.reveal}px`,
-                    } as CSSProperties)
-                  : undefined
-              }
-            >
+          {showWorkspace && (
+            <>
+              <span aria-hidden>·</span>
+              <WorkspaceIcon aria-hidden className="size-3.5 text-muted-foreground" />
               <span
-                ref={restRef}
-                aria-hidden
-                className={cn(LABEL_REST, mobileLocal && MOBILE_LOCAL_REST)}
-              >
-                {device.label}
-              </span>
-              <span
-                ref={revealRef}
                 aria-hidden
                 className={cn(
-                  LABEL_REVEAL,
+                  "max-w-45 truncate text-foreground",
                   isWorktree && typedName && "font-mono",
-                  mobileLocal && MOBILE_LOCAL_REVEAL,
                 )}
               >
                 {workspaceLabel}
               </span>
-            </span>
-          ) : (
-            <span className="max-w-[140px] truncate">{device.label}</span>
+            </>
           )}
-          <ChevronDown className="size-3 shrink-0 opacity-45" />
+          <ChevronDown aria-hidden className="size-3 shrink-0" />
         </button>
       </PopoverTrigger>
       <PopoverContent
         ref={contentRef}
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-[260px] flex-col p-1.5"
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-65 flex-col p-1.5"
         align="start"
         side="top"
         collisionPadding={10}
@@ -291,7 +210,7 @@ export function RunContextControl({
       >
         <Command loop className="bg-transparent" onKeyDown={handleMenuKeyDown}>
           <CommandList
-            className="max-h-[320px] min-h-0 flex-1 overflow-y-auto thin-scrollbar"
+            className="max-h-80 min-h-0 flex-1 overflow-y-auto thin-scrollbar"
             onWheel={(e) => e.stopPropagation()}
           >
             {showDevices && (
@@ -300,12 +219,9 @@ export function RunContextControl({
                 <DeviceOptions hostId={hostId} onSelectHostId={pickDevice} />
               </>
             )}
-            {showDevices && showWorkspace && (
-              <div aria-hidden className="mx-2 my-1 h-px bg-border/60" />
-            )}
             {showWorkspace && (
               <>
-                <Eyebrow className="block px-2 pb-1 pt-1">Workspace</Eyebrow>
+                <Eyebrow className={cn("block px-2 pb-1", showDevices ? "pt-3" : "pt-1")}>Workspace</Eyebrow>
                 <CommandItem
                   value="checkout-current"
                   onSelect={() => pickCheckout("current")}
@@ -342,7 +258,7 @@ export function RunContextControl({
                       placeholder="auto-name if empty"
                       aria-label="Worktree name"
                       spellCheck={false}
-                      className="ml-auto h-5 min-w-0 flex-1 rounded-sm border border-accent-ember/50 bg-background px-1.5 font-mono text-caption text-foreground outline-none placeholder:text-subtle-foreground"
+                      className="ml-auto h-6 min-w-0 flex-1 rounded-sm border border-line-strong bg-popover px-1.5 font-mono text-caption text-foreground outline-none placeholder:text-subtle-foreground focus:border-subtle-foreground"
                     />
                   ) : (
                     <span className="ml-auto flex min-w-0 items-center gap-1">
@@ -363,7 +279,7 @@ export function RunContextControl({
                         // cmdk's root turns Enter into a select of the
                         // highlighted row; keep the button's own activation.
                         onKeyDown={(e) => e.stopPropagation()}
-                        className="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/command-item:opacity-70 group-data-[selected=true]/command-item:opacity-70 hover:bg-surface-2 hover:text-foreground hover:opacity-100! focus-visible:opacity-100 in-[[data-mobile]]:opacity-70"
+                        className="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,color,background-color] duration-100 group-hover/command-item:opacity-100 group-data-[selected=true]/command-item:opacity-100 hover:bg-sel hover:text-foreground focus-visible:opacity-100 in-[[data-mobile]]:opacity-100"
                       >
                         <Pencil className="size-3" />
                       </button>
@@ -375,7 +291,6 @@ export function RunContextControl({
             )}
           </CommandList>
         </Command>
-        <div aria-hidden className="mx-2 my-1 h-px bg-border/60" />
         <DeviceMenuFooter onDone={() => setOpen(false)} />
       </PopoverContent>
     </Popover>

@@ -3185,13 +3185,13 @@ export function Composer({
             {cwd}
           </div>
         ) : null}
-        {/* The active mode's tab rides the top edge of whatever is
-            docked above the box, so the stack reads tab → strip → box. */}
+        {stripSlot ?? null}
+        {/* The active mode's tab rides the box's top edge, so the stack
+            reads strip → tab → box. */}
         <ModeTab
           mode={mode === "default" ? null : (mode as ActivePillMode)}
           onRemove={handleModeTabLeave}
         />
-        {stripSlot ?? null}
         <div
           ref={wrapperRef}
           data-testid="composer-wrapper"

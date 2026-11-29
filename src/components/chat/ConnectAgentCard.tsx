@@ -9,6 +9,9 @@ import { useUIStore } from "@/stores/ui-store";
 import type { AgentChatProviderKind, ProviderHealthReport } from "@/tauri/types";
 import { AGENT_NAME, dismissConnectAgent, type FirstRunAgents } from "./first-run-agents";
 import { ProviderLogo } from "./provider-logo";
+import { ProviderLogoStack } from "@/components/ui/provider-logo-stack";
+import { cn } from "@/lib/utils";
+import { CHAT_COLUMN } from "./chat-column";
 
 /** The agents a fresh machine is offered, each with a one-click way in.
  *  The rest live behind "More agents". */
@@ -26,55 +29,48 @@ const openProvidersSettings = () => useUIStore.getState().setShowSettings(true, 
 export function ConnectAgentCard({ agents }: { agents: FirstRunAgents }) {
   const rows = CARD_PROVIDERS.filter((p) => agents.providers.includes(p));
   return (
-    <div className="flex w-full max-w-[560px] flex-col items-center gap-6 px-4" data-testid="connect-agent">
-      <div className="flex flex-col items-center gap-2 text-center" data-backdrop-calm>
-        <h1 className="text-3xl font-medium tracking-tight text-foreground">
+    <div className={cn(CHAT_COLUMN, "flex flex-col gap-7")} data-testid="connect-agent">
+      <div className="flex flex-col gap-2" data-backdrop-calm>
+        <h1 className="text-title font-semibold leading-tight tracking-tight text-foreground">
           Connect an agent to start
         </h1>
-        <p className="text-body text-muted-foreground">
+        <p className="text-body text-pretty text-muted-foreground">
           Codemux runs the coding agents you already use. Set up one, and add more any time.
         </p>
       </div>
-      <div className="flex w-full flex-col gap-3">
-        <ul
-          aria-label="Agents"
-          className="w-full divide-y divide-border overflow-hidden rounded-xl border border-border bg-popover"
-        >
+      <div className="flex w-full max-w-140 flex-col gap-3.5">
+        <ul aria-label="Agents" className="flex w-full flex-col gap-1">
           {rows.map((provider) => (
             <AgentRow key={provider} provider={provider} report={agents.reports[provider]} />
           ))}
           <Row
             logo={
-              <span className="flex items-center -space-x-1.5" aria-hidden>
-                {(["cursor", "grok", "antigravity"] as const).map((p) => (
-                  <span key={p} className="flex size-6 items-center justify-center rounded-md bg-surface-2 ring-2 ring-popover">
-                    <ProviderLogo provider={p} className="size-3.5" />
-                  </span>
-                ))}
-              </span>
+              <ProviderLogoStack providers={["cursor", "grok", "antigravity"]} />
             }
             name="More agents"
             detail="Cursor, Grok, Antigravity, Hermes, or any ACP agent"
           >
-            <Button variant="outline" size="sm" onClick={openProvidersSettings}>
+            <Button variant="secondary" size="sm" onClick={openProvidersSettings}>
               Browse agents
             </Button>
           </Row>
         </ul>
-        <p className="text-center text-body-sm text-muted-foreground">
-          Sign in and Install open a terminal. Install only types the command; nothing runs until
-          you press Enter.
-        </p>
+        <div className="flex flex-col items-start gap-1.5 pl-8.5">
+          <p className="text-label text-pretty text-subtle-foreground">
+            Sign in and Install open a terminal. Install only types the command; nothing runs until
+            you press Enter.
+          </p>
+          {/* Detection can be wrong (an agent on a PATH the probe can't see,
+              a sign-in it can't read), so the card is never a dead end. */}
+          <button
+            type="button"
+            onClick={dismissConnectAgent}
+            className="h-6 rounded-sm text-label font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-[text-decoration-color] duration-100 hover:decoration-foreground"
+          >
+            Continue anyway
+          </button>
+        </div>
       </div>
-      {/* Detection can be wrong (an agent on a PATH the probe can't see, a
-          sign-in it can't read), so the card is never a dead end. */}
-      <button
-        type="button"
-        onClick={dismissConnectAgent}
-        className="rounded-sm text-body-sm text-muted-foreground underline decoration-muted-foreground/50 underline-offset-4 transition-colors duration-100 hover:text-foreground hover:decoration-foreground"
-      >
-        Continue anyway
-      </button>
     </div>
   );
 }
@@ -107,7 +103,7 @@ function AgentRow({
   } else if (readiness === "not_installed") {
     detail = provider === "opencode" ? "Not installed · has free models" : "Not installed";
     action = (
-      <Button variant="outline" size="sm" disabled={opening} onClick={() => run(() => installProvider(provider, name))}>
+      <Button size="sm" disabled={opening} onClick={() => run(() => installProvider(provider, name))}>
         Install
       </Button>
     );
@@ -115,12 +111,11 @@ function AgentRow({
     // The CLI login command would sign in a different account. Settings
     // offers sign-in for the selected extra account or a new default.
     detail = "Default account · not signed in";
-    action = <Button variant="outline" size="sm" onClick={openProvidersSettings}>Set up</Button>;
+    action = <Button size="sm" onClick={openProvidersSettings}>Set up</Button>;
   } else if (report.login_command) {
     detail = "Installed · not signed in";
     action = (
       <Button
-        variant="outline"
         size="sm"
         disabled={opening}
         onClick={() => run(() => signInToProvider(provider, report.login_command, null))}
@@ -131,7 +126,7 @@ function AgentRow({
   } else {
     detail = "Installed · needs setup";
     action = (
-      <Button variant="outline" size="sm" onClick={openProvidersSettings}>
+      <Button size="sm" onClick={openProvidersSettings}>
         Set up
       </Button>
     );
@@ -144,7 +139,7 @@ function AgentRow({
   let planErrors: ReactNode = null;
   if (provider === "codex" && readiness !== "ready") {
     planErrors = (
-      <div className="flex flex-col items-start gap-1 pt-2 pl-14 empty:hidden">
+      <div className="flex flex-col items-start gap-1 pt-1 pl-8.5 empty:hidden">
         <ChatGptConnectionErrors />
       </div>
     );
@@ -153,13 +148,13 @@ function AgentRow({
     } else if (chatGpt === "pending") {
       detail = "Finish signing in in your browser";
       planAction = (
-        <Button variant="ghost" size="sm" onClick={() => void useChatGptStore.getState().cancel()}>
+        <Button variant="secondary" size="sm" onClick={() => void useChatGptStore.getState().cancel()}>
           Cancel
         </Button>
       );
     } else {
       planAction = (
-        <Button variant="ghost" size="sm" onClick={() => void useChatGptStore.getState().start(null)}>
+        <Button variant="secondary" size="sm" onClick={() => void useChatGptStore.getState().start(null)}>
           Use ChatGPT plan
         </Button>
       );
@@ -168,13 +163,10 @@ function AgentRow({
 
   return (
     <Row
-      logo={
-        <span className="flex size-8 items-center justify-center rounded-lg bg-surface-2" aria-hidden>
-          <ProviderLogo provider={provider} className="size-4" />
-        </span>
-      }
+      logo={<ProviderLogo provider={provider} className="size-5" />}
       name={name}
       detail={detail}
+      ready={readiness === "ready"}
       title={report.message ?? undefined}
       testId={`connect-agent-${provider}`}
       below={planErrors}
@@ -189,6 +181,7 @@ function Row({
   logo,
   name,
   detail,
+  ready = false,
   title,
   testId,
   below,
@@ -197,6 +190,8 @@ function Row({
   logo: ReactNode;
   name: string;
   detail: string;
+  /** A ready agent's line reads in the secondary ink, the rest quiet. */
+  ready?: boolean;
   title?: string;
   testId?: string;
   /** Under the row, aligned with its text. */
@@ -204,14 +199,16 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <li className="px-4 py-3" data-testid={testId}>
-      <div className="flex items-center gap-3">
-        <span className="flex w-11 shrink-0 justify-center">{logo}</span>
+    <li data-testid={testId}>
+      <div className="flex min-h-12.5 items-center gap-3.5">
+        <span aria-hidden className="flex w-5 shrink-0 justify-center">{logo}</span>
         <div className="min-w-0 flex-1" title={title}>
-          <div className="text-body font-medium text-foreground">{name}</div>
-          <div className="truncate text-body-sm text-muted-foreground">{detail}</div>
+          <div className="text-body font-semibold text-foreground">{name}</div>
+          <div className={cn("truncate text-label", ready ? "text-muted-foreground" : "text-subtle-foreground")}>
+            {detail}
+          </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">{children}</div>
+        <div className="flex shrink-0 items-center gap-1">{children}</div>
       </div>
       {below}
     </li>
