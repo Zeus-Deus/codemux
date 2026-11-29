@@ -268,8 +268,8 @@ describe("primaryGitAction", () => {
 describe("resolveDetailsCardPlacement", () => {
   const base = { edgeGap: 4, viewportHeight: 900, remPx: 16, soleChat: true };
 
-  it("pins while the card fits beside the centered chat column", () => {
-    // 760px chat centered in 1400px ends at 1080; the card starts at 1116.
+  it("pins while a readable chat lane is left beside the card", () => {
+    // 1400 − 4 gap − 280 card leaves a 1116px lane.
     expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1400 })).toEqual({
       top: 44,
       width: 280,
@@ -282,7 +282,8 @@ describe("resolveDetailsCardPlacement", () => {
     expect(
       resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1900 }),
     ).toEqual({ top: 60.5, width: 385, maxHeight: 900 - 60.5 - 16.5 });
-    expect(resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1400 })).toBeNull();
+    // 1150 − 4 − 385 = 761px, short of the 39rem (858px) lane.
+    expect(resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1150 })).toBeNull();
   });
 
   it("never pins over a surface that is not a single chat pane", () => {
@@ -291,8 +292,14 @@ describe("resolveDetailsCardPlacement", () => {
     ).toBeNull();
   });
 
+  it("pins beside the chat in a 1440px window with the sidebar open", () => {
+    // 1440 − 288 sidebar: the chat lane gives up the card's width.
+    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1152 })).not.toBeNull();
+  });
+
   it("falls back to the popover when the card would crowd the chat", () => {
-    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1300 })).toBeNull();
+    // 900 − 4 − 280 = 616px, short of the 39rem (624px) lane.
+    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 900 })).toBeNull();
   });
 
   it("falls back to the popover in a window too short for the card", () => {

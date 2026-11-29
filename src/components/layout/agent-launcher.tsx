@@ -215,7 +215,7 @@ function LauncherCommandList({
         // Tall enough for the usual presets without scrolling, capped by the
         // room Radix measures below the trigger less the search row, so a
         // short window still scrolls instead of running off-screen.
-        className="thin-scrollbar max-h-[min(28rem,calc(var(--radix-popover-content-available-height,20rem)-3rem))] scroll-pt-5 scroll-pb-[68px]"
+        className="thin-scrollbar max-h-[min(28rem,calc(var(--radix-popover-content-available-height,20rem)-3rem))] scroll-pt-5 scroll-pb-16"
       >
         {children}
         {/* The footer stays INSIDE the list: cmdk only treats items inside
@@ -229,7 +229,7 @@ function LauncherCommandList({
             edge="bottom"
             visible={overflow.bottom}
             data-testid={`${testId}-bottom-fade`}
-            className="bottom-full h-[26px]"
+            className="bottom-full h-6.5"
           />
           {onManagePresets && <LauncherFooter onSelect={onManagePresets} />}
         </div>
@@ -238,7 +238,7 @@ function LauncherCommandList({
         edge="top"
         visible={overflow.top}
         data-testid={`${testId}-top-fade`}
-        className="h-[18px]"
+        className="h-4.5"
       />
     </div>
   );

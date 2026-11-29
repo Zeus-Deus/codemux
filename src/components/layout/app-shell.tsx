@@ -406,7 +406,7 @@ function AppShellContent({ onFirstPaint }: { onFirstPaint?: () => void } = {}) {
           {(browserPeekOpen || browserPeekMounted) && !utilityPage && (
             <LazyBoundary
               label="browser peek"
-              className="absolute bottom-3.5 right-3.5 z-30 h-[300px] w-[440px] rounded-lg bg-popover shadow-float"
+              className="absolute bottom-3.5 right-3.5 z-30 h-75 w-110 rounded-lg bg-popover shadow-float"
             >
               <BrowserPeekOverlay />
             </LazyBoundary>

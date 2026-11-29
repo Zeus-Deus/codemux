@@ -1,4 +1,5 @@
 import { KbdKeys } from "@/components/ui/kbd";
+import { useShortcutLabel } from "@/components/ui/menu-chrome";
 import { useCallback, useLayoutEffect } from "react";
 import {
   Terminal,
@@ -25,11 +26,13 @@ import { markPaneReady } from "@/lib/perf/interaction-trace";
 interface ActionRowProps {
   icon: React.ReactNode;
   label: string;
-  keys: string;
+  /** The `keybind-registry` action that does the same thing, if any. */
+  actionId?: string;
   onClick: () => void;
 }
 
-function ActionRow({ icon, label, keys, onClick }: ActionRowProps) {
+function ActionRow({ icon, label, actionId, onClick }: ActionRowProps) {
+  const keys = useShortcutLabel(actionId);
   return (
     <button
       type="button"
@@ -38,7 +41,7 @@ function ActionRow({ icon, label, keys, onClick }: ActionRowProps) {
     >
       <span className="flex shrink-0 text-muted-foreground">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <KbdKeys keys={keys} />
+      {keys && <KbdKeys keys={keys} />}
     </button>
   );
 }
@@ -137,25 +140,23 @@ export function EmptyWorkspaceState() {
           <ActionRow
             icon={<Terminal className="size-4" />}
             label="Open terminal"
-            keys="Ctrl+T"
+            actionId="newTab"
             onClick={handleOpenTerminal}
           />
           <ActionRow
             icon={<Globe className="size-4" />}
             label="Open browser"
-            keys="Ctrl+Alt+B"
             onClick={handleOpenBrowser}
           />
           <ActionRow
             icon={<ExternalLink className="size-4" />}
             label="Open in editor"
-            keys="Ctrl+Shift+E"
             onClick={handleOpenInEditor}
           />
           <ActionRow
             icon={<Search className="size-4" />}
             label="Search files"
-            keys="Ctrl+Shift+P"
+            actionId="fileSearch"
             onClick={handleSearchFiles}
           />
         </div>

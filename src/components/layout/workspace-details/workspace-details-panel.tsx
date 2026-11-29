@@ -17,7 +17,14 @@
  * column is too narrow to hold it beside the chat, it turns into a
  * light-dismiss popover in the same corner, closed until asked for.
  */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   ArrowDown,
@@ -69,6 +76,7 @@ import {
   subagentWaves,
 } from "@/lib/agent-chat/subagents";
 import type { ChatViewItem } from "@/lib/agent-chat/types";
+import { fallbackModelLabel } from "@/lib/agent-chat/capability-defaults";
 import {
   contextUsageForProvider,
   deriveContextUsageDisplay,
@@ -138,21 +146,29 @@ const DETAILS_CARD_WIDTH_REM = 17.5;
 const DETAILS_CARD_TOP_REM = 2.75;
 /** Bottom air when the card is clipped to the window. */
 const DETAILS_CARD_BOTTOM_GAP_REM = 0.75;
-/** Air the card keeps from the centered chat column beside it. */
-const DETAILS_CARD_CLEARANCE_REM = 1;
+/** The card's inset from the column's right edge, matching its gap below
+ *  the title-bar buttons. */
+export const DETAILS_CARD_EDGE_GAP_REM = 0.625;
 /** Shorter than this and the card is a scrolling sliver: use the popover. */
 const DETAILS_CARD_MIN_HEIGHT_REM = 10;
-/** The chat column's max width (`CHAT_COLUMN` in chat-column.ts). */
-const CHAT_COLUMN_MAX_REM = 47.5;
+/** Narrowest chat lane left beside a pinned card that still reads well. */
+const DETAILS_CARD_MIN_LANE_REM = 39;
 
 /**
- * Pinned while the card fits in the workspace column's top-right corner
- * without covering anything; otherwise `null` — the card becomes a popover
- * in that same corner. This is T3 Code's rule (pin while a readable chat
- * lane fits beside the card), with two Codemux differences: the chat stays
- * centered rather than shifting over, and only a surface that is one chat
- * pane has that free margin at all — a terminal, an editor or a split runs
- * edge to edge, so a pinned card would sit on its content.
+ * The width a pinned card takes from the right of the workspace column: the
+ * card and its inset from the edge. While the card is pinned the chat lane
+ * gives up this much, so the conversation centres in what is left and never
+ * runs under the card; the chat column's own side padding is the air
+ * between them.
+ */
+export const DETAILS_CARD_RESERVE_REM = DETAILS_CARD_WIDTH_REM + DETAILS_CARD_EDGE_GAP_REM;
+
+/**
+ * Pinned while a readable chat lane is left beside the card in the
+ * workspace column's top-right corner; otherwise `null` — the card becomes a
+ * popover in that same corner. Only a surface that is one chat pane has a
+ * lane to give up: a terminal, an editor or a split runs edge to edge, so a
+ * pinned card would sit on its content.
  */
 export function resolveDetailsCardPlacement({
   columnWidth,
@@ -172,10 +188,8 @@ export function resolveDetailsCardPlacement({
   if (!soleChat) return null;
   const width = DETAILS_CARD_WIDTH_REM * remPx;
   const top = DETAILS_CARD_TOP_REM * remPx;
-  const chatWidth = Math.min(CHAT_COLUMN_MAX_REM * remPx, columnWidth - 2 * remPx);
-  const chatRight = (columnWidth + chatWidth) / 2;
-  const cardLeft = columnWidth - edgeGap - width;
-  if (cardLeft - chatRight < DETAILS_CARD_CLEARANCE_REM * remPx) return null;
+  const lane = columnWidth - edgeGap - width;
+  if (lane < DETAILS_CARD_MIN_LANE_REM * remPx) return null;
   const maxHeight = viewportHeight - top - DETAILS_CARD_BOTTOM_GAP_REM * remPx;
   if (maxHeight < DETAILS_CARD_MIN_HEIGHT_REM * remPx) return null;
   return { top, width, maxHeight };
@@ -261,15 +275,17 @@ export function WorkspaceDetailsHost({
    *  Enter, the composer after the shortcut. */
   const focusOriginRef = useRef<HTMLElement | null>(null);
 
-  // The toggle and its shortcut act on whichever form is showing.
-  useEffect(() => {
+  // The toggle and its shortcut act on whichever form is showing, and the
+  // chat lane makes room for a pinned card; a layout effect so the lane
+  // moves in the same frame the card appears.
+  useLayoutEffect(() => {
     setMode(mode);
   }, [mode, setMode]);
 
-  // The shortcut handler gates on this, so it never flips the saved
-  // preference for a card that is not mounted (Settings, the new-project
-  // screen, a utility page, a draft, a fully expanded panel).
-  useEffect(() => {
+  // The shortcut handler gates on this, and the chat lane only makes room
+  // for a card that is mounted (never under Settings, the new-project
+  // screen, a utility page, a draft or a fully expanded panel).
+  useLayoutEffect(() => {
     setHosted(true);
     return () => setHosted(false);
   }, [setHosted]);
@@ -1083,6 +1099,12 @@ function AgentRows({
   );
   if (!provider) return null;
   const model = selectModel(caps, settings.model);
+  // Named the way the composer's model button names it: a model the shared
+  // catalog does not list (an account-specific one) by its id, and no
+  // choice yet as the provider's default.
+  const modelLabel =
+    model?.label ??
+    (settings.model ? fallbackModelLabel(settings.model) : (caps?.models[0]?.label ?? null));
   const usage = contextUsageForProvider(settings.usage, provider);
   const display = deriveContextUsageDisplay(
     usage,
@@ -1109,7 +1131,7 @@ function AgentRows({
         <Key>Agent</Key>
         <span className={DETAILS_VALUE}>
           {providerLabel(provider)}
-          {model && ` · ${model.label}`}
+          {modelLabel && ` · ${modelLabel}`}
         </span>
       </div>
       {usage && (
@@ -1188,7 +1210,7 @@ function AgentsSection({
         model.finishedCount > 0 ? `${model.finishedCount} done` : null,
       ]
         .filter(Boolean)
-        .join(" · ") || "None running"
+        .join(" · ") || "0 running"
     : null;
 
   return (

@@ -10,7 +10,7 @@ import { getUsageSeverity } from "./utils/resource-severity";
 import { UsageSeverityBadge } from "./UsageSeverityBadge";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
-const METRIC_COLS = "flex items-center shrink-0 tabular-nums tracking-tight";
+const METRIC_COLS = "flex items-center shrink-0 tabular-nums";
 const CPU_COL = "w-12 text-right";
 const MEM_COL = "w-16 text-right";
 

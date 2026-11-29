@@ -254,8 +254,8 @@ function SplitResizeHandle({
           "pointer-events-none absolute rounded-full bg-transparent transition-colors duration-100",
           "group-hover/split:bg-line-strong group-focus-visible/split:bg-ring group-data-[dragging=true]/split:bg-muted-foreground",
           columns
-            ? "-inset-y-1 left-1/2 w-[3px] -translate-x-1/2"
-            : "-inset-x-1 top-1/2 h-[3px] -translate-y-1/2",
+            ? "-inset-y-1 left-1/2 w-0.75 -translate-x-1/2"
+            : "-inset-x-1 top-1/2 h-0.75 -translate-y-1/2",
         )}
       />
     </div>
@@ -444,7 +444,9 @@ function PaneNodeImpl({
         : { display: "grid", gridTemplateRows: template, gap: zoomed ? 0 : "1px", height: "100%", width: "100%" };
 
     return (
-      <div style={gridStyle} data-split-container data-split-pane-id={node.pane_id}>
+      // The 1px grid gap shows this fill between the panes: one hairline
+      // seam per split, like a column divider, instead of a frame per pane.
+      <div style={gridStyle} className="bg-line" data-split-container data-split-pane-id={node.pane_id}>
         {node.children.map((child, i) => (
           // The cell itself is not clipped, so the seam handle can reach past
           // its edge and its centre, not just its near half, is hit-testable.
@@ -471,16 +473,14 @@ function PaneNodeImpl({
 
   const isActive = node.pane_id === activePaneId;
   // In a split, near-identical panes make it easy to type into the wrong
-  // one, so the pane that takes keystrokes carries a stronger frame and a
-  // bright header while the others keep a hairline seam and a quiet header.
-  // A sole pane has nothing to be confused with and stays chrome-free.
+  // one, so the pane that takes keystrokes carries a frame and a bright
+  // header while the others have a quiet header and no frame (the split's
+  // own hairline seam divides them). A terminal paints its own background,
+  // so the frame, not a fill, is what reaches all the way round it. A sole
+  // pane has nothing to be confused with and stays chrome-free.
   const paneShell = cn(
     "group/pane flex h-full w-full flex-col min-w-0 min-h-0 overflow-hidden border bg-background transition-[border-color] duration-150",
-    isSurfaceRoot
-      ? "border-transparent"
-      : isActive
-        ? "border-muted-foreground/40"
-        : "border-line",
+    isSurfaceRoot || !isActive ? "border-transparent" : "border-muted-foreground/40",
   );
   const headerInk = isActive || isSurfaceRoot ? "text-foreground" : "text-subtle-foreground";
 

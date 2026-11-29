@@ -685,7 +685,7 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
           className={cn(
             "pointer-events-auto flex h-8 shrink-0 items-center",
             // GUI chrome: the same rhythm as the corner cluster it leads into.
-            guiChrome ? "gap-1" : "gap-[2px]",
+            guiChrome ? "gap-1" : "gap-0.5",
           )}
           onPointerDown={(e) => e.stopPropagation()}
         >

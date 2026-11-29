@@ -530,7 +530,7 @@ function PresetButton({
       onClick={onClick}
     >
       <PresetIcon icon={preset.icon} className="size-3.5" />
-      <span className="truncate max-w-[120px]">{preset.name}</span>
+      <span className="truncate max-w-30">{preset.name}</span>
     </Button>
   );
 

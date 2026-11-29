@@ -118,7 +118,7 @@ function TabLabel({ title }: { title: string }) {
   return (
     <span
       data-label={title}
-      className="flex max-w-[130px] min-w-0 flex-col after:invisible after:h-0 after:overflow-hidden after:whitespace-nowrap after:font-semibold after:content-[attr(data-label)]"
+      className="flex max-w-32.5 min-w-0 flex-col after:invisible after:h-0 after:overflow-hidden after:whitespace-nowrap after:font-semibold after:content-[attr(data-label)]"
     >
       <span className="truncate">{title}</span>
     </span>
@@ -291,7 +291,7 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
       ref={setScrollerNode}
       // `scroll-px-4` matches EDGE_FADE_PX so a pill scrolled into view
       // stops clear of the fade instead of losing its close button to it.
-      className="no-scrollbar relative flex min-w-0 scroll-px-4 items-center gap-[2px] overflow-x-auto"
+      className="no-scrollbar relative flex min-w-0 scroll-px-4 items-center gap-0.5 overflow-x-auto"
       data-testid="titlebar-tabs-scroll"
       data-overflow-start={edges.start ? "" : undefined}
       data-overflow-end={edges.end ? "" : undefined}
@@ -467,7 +467,7 @@ function ChatHistoryMenu({
       <DropdownMenuTrigger asChild>{trigger(open)}</DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="max-h-[400px] w-72 overflow-y-auto"
+        className="max-h-100 w-72 overflow-y-auto"
         data-testid="titlebar-chat-history"
       >
         <SessionHistoryList
@@ -620,11 +620,12 @@ export function TitleBarHeading({
         </>
       )}
       <h1
-        className="min-w-[60px] truncate text-body font-semibold text-foreground"
+        className="min-w-15 truncate text-body font-semibold text-foreground"
         title={workspace.title}
       >
         {workspace.title}
       </h1>
+      {soleTab?.kind === "editor" && <EditorDirtyDot tabId={soleTab.tab_id} />}
     </div>
   );
 

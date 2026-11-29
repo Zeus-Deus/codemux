@@ -343,14 +343,13 @@ describe("active pane cue", () => {
   it("frames the active pane of a split and brightens its header", () => {
     mount("Terminal", { isSurfaceRoot: false, activePaneId: "p1" });
     expect(shell()).toHaveClass("border-muted-foreground/40");
-    expect(shell()).not.toHaveClass("border-line");
+    expect(shell()).not.toHaveClass("border-transparent");
     expect(screen.getByText("Terminal")).toHaveClass("text-foreground");
   });
 
-  // The seam between two inactive panes must stay visible.
-  it("gives inactive split panes a hairline and a quiet header", () => {
+  it("gives inactive split panes no frame and a quiet header", () => {
     mount("Terminal", { isSurfaceRoot: false, activePaneId: "p2" });
-    expect(shell()).toHaveClass("border-line");
+    expect(shell()).toHaveClass("border-transparent");
     expect(shell()).not.toHaveClass("border-muted-foreground/40");
     expect(screen.getByText("Terminal")).toHaveClass("text-subtle-foreground");
   });
@@ -386,6 +385,15 @@ describe("split resize handle", () => {
     });
     return screen.getByRole("separator", { name: "Resize split" });
   }
+
+  // The seam between two inactive panes must stay visible: the split's 1px
+  // gap shows the hairline fill behind the panes.
+  it("draws one hairline seam between the panes", () => {
+    mountSplit();
+    const container = document.querySelector("[data-split-container]") as HTMLElement;
+    expect(container).toHaveClass("bg-line");
+    expect(container.style.gap).toBe("1px");
+  });
 
   it("is a focusable vertical separator between columns", () => {
     const seam = mountSplit();

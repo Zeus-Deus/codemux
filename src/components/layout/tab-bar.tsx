@@ -283,7 +283,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
                         className="relative gap-1.5 pl-2.5 pr-7 !h-7 !py-0 !m-0 text-label font-medium !rounded-sm !border-transparent !shadow-none after:!hidden data-[state=active]:!bg-sel data-[state=active]:!text-foreground data-[state=active]:font-semibold data-[state=inactive]:!text-muted-foreground data-[state=inactive]:hover:!text-foreground data-[state=inactive]:hover:!bg-sel"
                       >
                         {tab.icon ? <PresetIcon icon={tab.icon} className="size-3" /> : tabIcon[tab.kind]}
-                        <span className="truncate max-w-[120px]">{tab.title}</span>
+                        <span className="truncate max-w-30">{tab.title}</span>
                         {tab.kind === "editor" && <EditorDirtyDot tabId={tab.tab_id} />}
                         {tabStatusMap.has(tab.tab_id) && (
                           <StatusIndicator status={tabStatusMap.get(tab.tab_id)!} size="sm" />

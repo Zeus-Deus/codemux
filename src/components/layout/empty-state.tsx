@@ -15,6 +15,11 @@ import {
   useRecentProjects,
 } from "./recent-projects";
 
+const WORDMARK_MASK = {
+  mask: `url("${wordmark}") center / contain no-repeat`,
+  WebkitMask: `url("${wordmark}") center / contain no-repeat`,
+};
+
 export function EmptyState() {
   const { openProject, openAddProject } = useProjectActions();
   const recentProjects = useRecentProjects(true);
@@ -37,13 +42,14 @@ export function EmptyState() {
       <WindowChrome />
       {/* `my-auto` centres while it fits and scrolls from the top when the
           window is too short, where flex centring would clip the top. */}
-      <div className="my-auto flex w-full max-w-[432px] flex-col items-center px-4 py-12">
+      <div className="my-auto flex w-full max-w-108 flex-col items-center px-4 py-12">
         {/* Wordmark */}
-        <img
-          src={wordmark}
-          alt=""
-          className="h-[72px] w-auto select-none opacity-80 mb-10"
-          draggable={false}
+        {/* The asset has a fixed light fill; painting it through a mask in
+            the theme's ink keeps it legible on light themes too. */}
+        <div
+          aria-hidden
+          className="mb-10 aspect-[11/2] h-18 shrink-0 select-none bg-foreground opacity-80"
+          style={WORDMARK_MASK}
         />
 
         {/* Open project card */}
