@@ -6,7 +6,6 @@ import {
   CommandGroup,
   CommandItem,
   CommandList,
-  CommandSeparator,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -111,15 +110,15 @@ export function LaunchReasoningPicker({
       key={opt.value}
       value={opt.value}
       onSelect={() => onPick(opt.value)}
-      className="h-9 gap-2 py-2"
+      className="gap-2"
     >
-      <span className="flex-1 min-w-0 truncate text-label text-foreground">
+      <span className={cn("min-w-0 flex-1 truncate text-foreground", current === opt.value && "font-semibold")}>
         {opt.label}
       </span>
       <Check
         className={cn(
-          "size-3.5 text-muted-foreground",
-          current === opt.value ? "opacity-100" : "opacity-0",
+          "size-3.5 text-foreground",
+          current === opt.value ? "visible" : "invisible",
         )}
       />
     </CommandItem>
@@ -133,15 +132,15 @@ export function LaunchReasoningPicker({
           aria-label="Select reasoning and context"
           disabled={disabled}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2.5 py-1 text-label text-muted-foreground transition-colors duration-150 hover:bg-surface-3 hover:text-foreground disabled:opacity-50",
+            "inline-flex h-6.5 items-center gap-1.5 rounded-sm px-1.75 text-label text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:pointer-events-none disabled:text-subtle-foreground",
             triggerClassName,
           )}
         >
-          <Brain className="size-3" />
+          <Brain className="size-3.5" />
           {pillLabel ? (
             <span className="max-w-[160px] truncate">{pillLabel}</span>
           ) : null}
-          <ChevronDown className="size-3 opacity-40 ml-auto" />
+          <ChevronDown className="ml-auto size-3 text-subtle-foreground" />
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -167,10 +166,8 @@ export function LaunchReasoningPicker({
               </CommandGroup>
             ) : null}
 
-            {hasEffort && hasContext ? <CommandSeparator /> : null}
-
             {hasContext ? (
-              <CommandGroup heading="Context Window">
+              <CommandGroup heading="Context window">
                 {contextOptions.map((opt) =>
                   renderRow(opt, currentContext, onContextChange),
                 )}

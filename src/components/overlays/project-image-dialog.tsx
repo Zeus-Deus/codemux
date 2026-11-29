@@ -63,18 +63,18 @@ export function ProjectImageDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="sm:max-w-[420px] bg-popover p-0 gap-0 overflow-hidden"
+        className="gap-4 p-5 sm:max-w-[420px]"
       >
-        <DialogHeader className="px-5 pt-4 pb-2">
-          <DialogTitle className="text-body">Project image</DialogTitle>
+        <DialogHeader>
+          <DialogTitle className="text-body font-semibold">Project image</DialogTitle>
           <DialogDescription className="sr-only">
             Set a custom image for {projectName}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="px-5 pb-4 space-y-4">
+        <div className="flex flex-col gap-4">
           {/* Live preview row */}
-          <div className="flex items-center gap-3 rounded-lg border border-hairline bg-surface-1 p-3">
+          <div className="flex items-center gap-3">
             <ProjectAvatar
               name={projectName}
               imageUrl={value || null}
@@ -83,7 +83,7 @@ export function ProjectImageDialog({
               shape="circle"
             />
             <div className="min-w-0 flex-1">
-              <div className="text-body text-foreground truncate">
+              <div className="truncate text-body font-medium text-foreground">
                 {projectName}
               </div>
               <div className="flex items-center gap-1 text-label text-subtle-foreground mt-0.5">
@@ -109,15 +109,15 @@ export function ProjectImageDialog({
           </div>
 
           {/* Input */}
-          <div className="space-y-1.5">
-            <label className="text-label text-muted-foreground">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="project-image-url" className="text-label text-muted-foreground">
               Image URL or website
             </label>
             <Input
+              id="project-image-url"
               value={value}
               onChange={(e) => setValue(e.target.value)}
               placeholder="codemux.com  or  https://…/logo.png"
-              className="h-8 text-body"
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleSave();
@@ -129,30 +129,24 @@ export function ProjectImageDialog({
           </div>
 
           {/* Actions */}
-          <div className="flex items-center justify-between pt-1">
+          <div className="flex items-center justify-between gap-2">
             <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-destructive"
+              variant="destructive"
+              className="-ml-3"
               onClick={handleClear}
               disabled={!initialValue}
             >
-              <Trash2 className="size-3.5 mr-1.5" />
+              <Trash2 className="size-3.5" />
               Remove image
             </Button>
             <div className="flex items-center gap-2">
               <Button
-                variant="outline"
-                size="sm"
+                variant="secondary"
                 onClick={() => onOpenChange(false)}
               >
                 Cancel
               </Button>
-              <Button
-                size="sm"
-                onClick={handleSave}
-                variant="inverse"
-              >
+              <Button onClick={handleSave}>
                 Save
               </Button>
             </div>

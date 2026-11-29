@@ -85,7 +85,7 @@ describe("LaunchModelPicker — interaction", () => {
     const { trigger } = renderPicker({ selectedModel: "sonnet" });
     await userEvent.click(trigger);
     expect(screen.queryByText("Reasoning")).not.toBeInTheDocument();
-    expect(screen.queryByText("Context Window")).not.toBeInTheDocument();
+    expect(screen.queryByText("Context window")).not.toBeInTheDocument();
   });
 });
 

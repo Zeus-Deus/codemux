@@ -6,7 +6,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { FolderOpen, GitBranch, Plus } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -15,8 +15,8 @@ import {
   DIALOG_CRISP_POSITION,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Eyebrow } from "@/components/ui/eyebrow";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { MenuKeycap } from "@/components/ui/menu-chrome";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -56,11 +56,14 @@ import {
   type AddProjectTab,
 } from "@/stores/ui-store";
 
-const TABS: { value: AddProjectTab; label: string; icon: typeof FolderOpen }[] = [
-  { value: "open", label: "Open", icon: FolderOpen },
-  { value: "clone", label: "Clone", icon: GitBranch },
-  { value: "new", label: "New", icon: Plus },
+const TABS: { value: AddProjectTab; label: string }[] = [
+  { value: "open", label: "Open" },
+  { value: "clone", label: "Clone" },
+  { value: "new", label: "New" },
 ];
+
+/** A field's visible label. */
+const FIELD_LABEL_CLASS = "text-label text-muted-foreground";
 
 function closeSheet(): void {
   useUIStore.getState().setAddProjectSheet(null);
@@ -115,9 +118,8 @@ export function AddProjectSheet() {
       <DialogContent
         showCloseButton={false}
         data-mobile-add-project
-        className={cn(DIALOG_CRISP_POSITION, "gap-0 p-4 sm:max-w-[540px]")}
+        className={cn(DIALOG_CRISP_POSITION, "gap-0 px-4 pt-3 pb-4 sm:max-w-[540px]")}
       >
-        <DialogTitle className="sr-only">Add project</DialogTitle>
         <DialogDescription className="sr-only">
           Open a folder, clone a repository, or create a new project.
         </DialogDescription>
@@ -125,25 +127,27 @@ export function AddProjectSheet() {
           value={shownTab}
           onValueChange={(value) => setTab(value as AddProjectTab)}
         >
-          <TabsList className="w-full" aria-label="Add project">
-            {TABS.map(({ value, label, icon: Icon }) => (
-              <TabsTrigger
-                key={value}
-                value={value}
-                disabled={busy && value !== shownTab}
-              >
-                <Icon />
-                {label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <TabsContent value="open" className="mt-3">
+          <div className="flex min-h-7 items-center gap-2">
+            <DialogTitle className="flex-1 text-body font-semibold">Add project</DialogTitle>
+            <TabsList aria-label="Add project">
+              {TABS.map(({ value, label }) => (
+                <TabsTrigger
+                  key={value}
+                  value={value}
+                  disabled={busy && value !== shownTab}
+                >
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          <TabsContent value="open" className="mt-4">
             <OpenTab />
           </TabsContent>
-          <TabsContent value="clone" className="mt-3">
+          <TabsContent value="clone" className="mt-4">
             <CloneTab onBusyChange={setBusy} />
           </TabsContent>
-          <TabsContent value="new" className="mt-3">
+          <TabsContent value="new" className="mt-4">
             <NewTab onBusyChange={setBusy} />
           </TabsContent>
         </Tabs>
@@ -168,12 +172,12 @@ function OpenTab() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <div
         data-drop-target={dragging || undefined}
         className={cn(
-          "flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-6 py-8 text-center transition-colors duration-150",
-          dragging && "border-foreground/30 bg-surface-2",
+          "-mx-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md p-2.5 transition-colors duration-150",
+          dragging && "bg-sel",
         )}
       >
         <Button variant="outline" onClick={() => void choose()} autoFocus>
@@ -183,7 +187,12 @@ function OpenTab() {
         </Button>
         {/* A remote client's browser has no local folders to drop. */}
         {!isRemoteClient() && (
-          <p className="text-label text-muted-foreground">
+          <p
+            className={cn(
+              "text-label",
+              dragging ? "font-medium text-foreground" : "text-subtle-foreground",
+            )}
+          >
             {dragging ? "Drop the folder to open it" : "or drop a folder anywhere in the window"}
           </p>
         )}
@@ -218,17 +227,19 @@ function DestinationPreview({
   const { location, homeDir, change } = useProjectsLocation();
   const base = shortenPath(location, homeDir);
   return (
-    <div className="flex min-w-0 items-baseline gap-1.5 text-label text-muted-foreground">
-      <span aria-hidden>→</span>
-      <span className="min-w-0 break-all font-mono" data-testid="destination-path">
-        {joinPath(base, "")}
-        <span className="text-foreground">{name}</span>
+    <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2.5 text-caption text-subtle-foreground">
+      <span className="min-w-0 break-all font-mono">
+        <span aria-hidden>→ </span>
+        <span data-testid="destination-path">
+          {joinPath(base, "")}
+          <span className="text-foreground">{name}</span>
+        </span>
       </span>
       {!disabled && (
         <button
           type="button"
           onClick={() => void change()}
-          className="shrink-0 underline underline-offset-3 transition-colors duration-150 hover:text-foreground"
+          className="shrink-0 text-label font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-colors duration-100 hover:decoration-foreground"
         >
           Change
         </button>
@@ -241,7 +252,7 @@ function DestinationPreview({
  *  footer down. */
 function FormError({ error }: { error: string | null }) {
   return (
-    <p role="alert" className="min-h-[1lh] text-label text-destructive">
+    <p role="alert" className="min-h-[1lh] text-label text-bad">
       {error}
     </p>
   );
@@ -293,9 +304,9 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
 
   if (cloning) {
     return (
-      <div className="flex flex-col gap-3 py-1">
-        <div className="min-w-0">
-          <div className="truncate text-body font-medium text-foreground">{name}</div>
+      <div className="flex flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <div className="truncate text-body font-semibold text-foreground">{name}</div>
           <DestinationPreview name={name} disabled />
         </div>
         <CloneProgressRow progress={progress} />
@@ -305,16 +316,14 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
 
   return (
     <form
-      className="flex flex-col gap-3"
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         void clone();
       }}
     >
       <div className="flex flex-col gap-1.5">
-        <Eyebrow asChild>
-          <label htmlFor={urlId}>Repository</label>
-        </Eyebrow>
+        <label htmlFor={urlId} className={FIELD_LABEL_CLASS}>Repository</label>
         <Input
           id={urlId}
           value={url}
@@ -329,9 +338,7 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
         />
       </div>
       <div className="flex flex-col gap-1.5">
-        <Eyebrow asChild>
-          <label htmlFor={nameId}>Folder name</label>
-        </Eyebrow>
+        <label htmlFor={nameId} className={FIELD_LABEL_CLASS}>Folder name</label>
         <Input
           id={nameId}
           value={name}
@@ -345,11 +352,13 @@ function CloneTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
         />
         <DestinationPreview name={name} disabled={false} />
       </div>
-      <FormError error={error} />
-      <div className="flex justify-end">
+      <div className="flex items-center gap-2.5">
+        <div className="min-w-0 flex-1">
+          <FormError error={error} />
+        </div>
+        <Kbd>Enter</Kbd>
         <Button type="submit" disabled={!url.trim()}>
           Clone
-          <MenuKeycap keys="Enter" className="ml-1 text-primary-foreground/60" />
         </Button>
       </div>
     </form>
@@ -421,11 +430,9 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
   };
 
   return (
-    <div className="flex flex-col gap-3" onKeyDown={onKeyDown}>
+    <div className="flex flex-col gap-4" onKeyDown={onKeyDown}>
       <div className="flex flex-col gap-1.5">
-        <Eyebrow asChild>
-          <label htmlFor={nameId}>Name</label>
-        </Eyebrow>
+        <label htmlFor={nameId} className={FIELD_LABEL_CLASS}>Name</label>
         <Input
           id={nameId}
           value={name}
@@ -449,18 +456,22 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
       </div>
       {agentChat && (
         <div className="flex flex-col gap-1.5">
-          <Eyebrow id={`${nameId}-start`}>Start with</Eyebrow>
+          <span id={`${nameId}-start`} className={FIELD_LABEL_CLASS}>Start with</span>
           <div
             role="radiogroup"
             aria-labelledby={`${nameId}-start`}
-            className="grid grid-cols-[1fr_1.35fr] gap-2"
+            className="flex flex-col gap-1.5"
           >
             <StartCard
               selected={startWith === "empty"}
               onSelect={() => setStartWith("empty")}
               disabled={creating}
               label="Empty repository"
-              hint="git init with a first commit"
+              hint={
+                <>
+                  <span className="font-mono text-caption">git init</span> with a first commit
+                </>
+              }
             />
             <StartCard
               selected={startWith === "agent"}
@@ -479,20 +490,20 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
                 aria-label="What should the agent build?"
                 placeholder="A tiny habit tracker with a weekly streak view"
                 disabled={creating}
-                className="mt-2 max-h-40 min-h-16 resize-none text-body"
+                className="mt-2 max-h-40 min-h-14 resize-none text-body-sm"
               />
             </StartCard>
           </div>
         </div>
       )}
-      <FormError error={error} />
-      <div className="flex justify-end">
+      <div className="flex items-center gap-2.5">
+        <div className="min-w-0 flex-1">
+          <FormError error={error} />
+        </div>
+        {!creating && <Kbd>Ctrl+Enter</Kbd>}
         <Button onClick={() => void create()} disabled={creating}>
           {creating && <Spinner className="size-3" aria-hidden />}
           {creating ? "Creating…" : "Create"}
-          {!creating && (
-            <MenuKeycap keys="Ctrl+Enter" className="ml-1 text-primary-foreground/60" />
-          )}
         </Button>
       </div>
     </div>
@@ -500,7 +511,8 @@ function NewTab({ onBusyChange }: { onBusyChange: (busy: boolean) => void }) {
 }
 
 /** A radio card. The whole card selects; extra content (the agent prompt)
- *  sits inside it. */
+ *  sits inside it. The chosen card takes the soft selection fill, the other
+ *  keeps a quiet ring so it still reads as a choice. */
 function StartCard({
   selected,
   onSelect,
@@ -513,14 +525,14 @@ function StartCard({
   onSelect: () => void;
   disabled: boolean;
   label: string;
-  hint?: string;
+  hint?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <div
       className={cn(
-        "rounded-lg border p-3 transition-colors duration-150",
-        selected ? "border-foreground/40 bg-surface-2" : "border-border hover:bg-surface-2/60",
+        "rounded-md border px-3 py-2.5 transition-colors duration-150",
+        selected ? "border-transparent bg-sel" : "border-line-strong hover:bg-sel",
       )}
       onClick={() => !disabled && onSelect()}
     >
@@ -530,18 +542,18 @@ function StartCard({
         aria-checked={selected}
         disabled={disabled}
         onClick={onSelect}
-        className="flex w-full items-start gap-2 text-left text-body text-foreground outline-none focus-visible:underline"
+        className="flex w-full items-center gap-3 text-left text-body font-semibold text-foreground outline-none focus-visible:underline"
       >
         <span
           aria-hidden
           className={cn(
-            "mt-0.5 size-3.5 shrink-0 rounded-full border",
-            selected ? "border-4 border-foreground" : "border-muted-foreground/50",
+            "size-3.5 shrink-0 rounded-full border",
+            selected ? "border-4 border-foreground" : "border-subtle-foreground",
           )}
         />
         {label}
       </button>
-      {hint && <p className="mt-1 pl-5.5 text-label text-muted-foreground">{hint}</p>}
+      {hint && <p className="mt-0.5 pl-6.5 text-label text-subtle-foreground">{hint}</p>}
       {children}
     </div>
   );

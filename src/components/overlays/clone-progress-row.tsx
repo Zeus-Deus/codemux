@@ -1,3 +1,5 @@
+import { Meter } from "@/components/ui/meter";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { GitCloneProgress } from "@/tauri/events";
 
@@ -9,8 +11,8 @@ interface CloneProgressRowProps {
 
 /**
  * Progress readout for an in-flight `git clone`: a phase label + percent,
- * a slim determinate bar (indeterminate pulse when percent is unknown),
- * and the raw throughput detail ("12.00 MiB | 1.20 MiB/s") in muted text.
+ * a thin determinate meter (an indeterminate pulse when the percent is
+ * unknown), and the raw throughput detail ("12.00 MiB | 1.20 MiB/s").
  *
  * Before any event arrives (`progress === null`) it shows a reassuring
  * "Cloning…" pulse so a slow connection never looks hung.
@@ -22,26 +24,24 @@ export function CloneProgressRow({ progress, className }: CloneProgressRowProps)
   const determinate = percent !== null;
 
   return (
-    <div className={cn("space-y-1.5", className)}>
-      <div className="flex items-center justify-between gap-2 text-label">
-        <span className="font-medium text-foreground">{phase}…</span>
+    <div className={cn("flex flex-col gap-2", className)}>
+      <div className="flex items-center gap-2 text-label">
+        <Spinner className="size-3 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1 font-medium text-foreground">{phase}…</span>
         {determinate && (
-          <span className="font-mono text-muted-foreground tabular-nums">{percent}%</span>
+          <span className="text-caption tabular-nums text-subtle-foreground">{percent}%</span>
         )}
       </div>
 
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
-        {determinate ? (
-          <div
-            className="h-full rounded-full bg-foreground transition-[width] duration-300 ease-out"
-            style={{ width: `${percent}%` }}
-          />
-        ) : (
-          <div className="h-full w-full motion-safe:animate-pulse rounded-full bg-foreground/40" />
-        )}
-      </div>
+      {determinate ? (
+        <Meter value={percent} label="Clone progress" className="w-full" trackClassName="w-full" />
+      ) : (
+        <div className="h-1 w-full overflow-hidden rounded-full bg-line-strong">
+          <div className="h-full w-full rounded-full bg-muted-foreground motion-safe:animate-pulse" />
+        </div>
+      )}
 
-      <p className="min-h-4 truncate text-label text-muted-foreground">
+      <p className="min-h-4 truncate font-mono text-caption text-subtle-foreground">
         {detail || "This can take a while on slow connections…"}
       </p>
     </div>

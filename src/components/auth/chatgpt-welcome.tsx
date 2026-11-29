@@ -29,18 +29,18 @@ export function ChatGptWelcome({ enterWorkbench }: { enterWorkbench: boolean }) 
     <DialogContent className="inset-0 m-auto h-fit translate-x-0 translate-y-0 p-6 sm:max-w-md" showCloseButton={false}
       onOpenAutoFocus={(event) => { event.preventDefault(); gotItRef.current?.focus(); }}
       onEscapeKeyDown={(event) => { event.preventDefault(); void dismiss(); }} onPointerDownOutside={(event) => event.preventDefault()}>
-      <ProviderLogo provider="codex" className="size-8" />
+      <ProviderLogo provider="codex" className="size-6" />
       <DialogHeader>
         <DialogTitle>You're using your ChatGPT plan</DialogTitle>
-        <DialogDescription className="text-body leading-relaxed">
+        <DialogDescription className="text-body-sm leading-relaxed">
           Codex in Codemux now runs on your ChatGPT plan and its usage limits. No API key needed, and it doesn't sign you in to Codemux sync.
         </DialogDescription>
       </DialogHeader>
-      <button className="text-body-sm text-muted-foreground underline underline-offset-4 text-left" onClick={() => void openUrl(CHATGPT_USAGE_URL)}>
+      <button type="button" className="justify-self-start text-label font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-colors duration-100 hover:decoration-foreground" onClick={() => void openUrl(CHATGPT_USAGE_URL)}>
         Manage usage in ChatGPT settings
       </button>
-      {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
-      <Button ref={gotItRef} size="lg" disabled={busy || saving} onClick={() => void dismiss()}>Got it</Button>
+      {error && <p role="alert" className="text-label text-bad">{error}</p>}
+      <Button ref={gotItRef} className="justify-self-end" disabled={busy || saving} onClick={() => void dismiss()}>Got it</Button>
     </DialogContent>
   </Dialog>;
 }
