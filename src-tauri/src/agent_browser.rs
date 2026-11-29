@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use std::time::{Duration, Instant};
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{oneshot, watch, Mutex};
 
 /// Stealth Chromium flags that reduce bot detection fingerprinting.
 /// Passed via the AGENT_BROWSER_ARGS env var (comma-separated).
@@ -123,6 +123,16 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.2";
+
+// The MCP browser relay has a 105-second budget. Leave room for its initial
+// CLI call and response transport while a screenshot waits for host approval.
+const SCREENSHOT_TOTAL_TIMEOUT: Duration = Duration::from_secs(95);
+const SCREENSHOT_FILE_TIMEOUT: Duration = Duration::from_secs(5);
+const SCREENSHOT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn screenshot_replay_budget() -> Duration {
+    ACTION_TIMEOUT + SCREENSHOT_FILE_TIMEOUT + Duration::from_secs(2)
+}
 
 /// Per-action timeout for the agent-browser CLI. `open`/`wait` and an approved
 /// `confirm` can block on a real page load, so they get [`OPEN_TIMEOUT`];
@@ -310,8 +320,38 @@ struct PendingBrowserConfirmation {
     details: BrowserPendingConfirmation,
     upstream_id: Option<String>,
     daemon: Option<BrowserPidRecord>,
+    closes_browser: bool,
     expires_at: Instant,
     decision_in_flight: bool,
+    screenshot_caller_ended: bool,
+    screenshot_dispatch_deadline: Option<Instant>,
+}
+
+struct PendingScreenshotCapture {
+    request_id: String,
+    prompt_id: String,
+    daemon: BrowserPidRecord,
+    deadline: Instant,
+    replay_budget: Duration,
+    reply: oneshot::Sender<Result<String, String>>,
+}
+
+#[derive(Debug)]
+struct ScreenshotWait {
+    request_id: String,
+    deadline: Instant,
+    reply: oneshot::Receiver<Result<String, String>>,
+}
+
+#[derive(Debug)]
+enum ScreenshotResult {
+    Ready(String),
+    Pending(ScreenshotWait),
+}
+
+enum CommandResult {
+    Ready(BrowserAutomationResult),
+    Pending(BrowserAutomationResult, ScreenshotWait),
 }
 
 impl PendingBrowserConfirmation {
@@ -334,8 +374,11 @@ impl PendingBrowserConfirmation {
             },
             upstream_id,
             daemon,
+            closes_browser: false,
             expires_at: Instant::now() + ttl,
             decision_in_flight: false,
+            screenshot_caller_ended: false,
+            screenshot_dispatch_deadline: None,
         }
     }
 
@@ -351,6 +394,30 @@ impl PendingBrowserConfirmation {
         self.decision_in_flight = true;
         Ok((self.clone(), upstream_id))
     }
+}
+
+fn public_screenshot_expiry_at(pending: &mut PendingBrowserConfirmation, latest: Instant) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64;
+    let remaining_ms = latest.saturating_duration_since(Instant::now()).as_millis()
+        .min(u64::MAX as u128) as u64;
+    pending.details.expires_at_ms = pending.details.expires_at_ms
+        .min(now_ms.saturating_add(remaining_ms));
+}
+
+fn screenshot_prompt_has_replay_budget(
+    pending: &PendingBrowserConfirmation, deadline: Instant, replay_budget: Duration,
+) -> bool {
+    // The original caller may run out of time before the daemon's pending
+    // confirmation expires. Its budget must never shorten the host guard.
+    pending.expires_at.min(deadline).saturating_duration_since(Instant::now()) >= replay_budget
+}
+
+fn screenshot_approval_dispatch_expired(pending: &PendingBrowserConfirmation, approve: bool) -> bool {
+    approve && pending.screenshot_dispatch_deadline.is_some_and(|latest| Instant::now() >= latest)
 }
 
 /// Default stream port for the browser screencast WebSocket.
@@ -1200,6 +1267,29 @@ fn departed_browser_control_endpoint_absent(
 }
 
 #[cfg(windows)]
+fn departed_pinned_browser_control_endpoint_absent(
+    session: &str,
+    dir: &std::path::Path,
+    old: &BrowserPidRecord,
+) -> bool {
+    if !departed_retained_confirmation_record(old) {
+        return false;
+    }
+    let root = browser_record_root_from_daemon_dir(dir);
+    let Some(path) = session_pid_path_in(root, session) else { return false };
+    if read_browser_pid_record(&path).as_ref() != Some(old) {
+        return false;
+    }
+    let Some(legacy) = legacy_session_pid_path_in(root, session) else { return false };
+    let legacy_matches = match std::fs::symlink_metadata(&legacy) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(_) => read_browser_pid_record(&legacy).as_ref() == Some(old),
+        Err(_) => false,
+    };
+    legacy_matches && departed_browser_control_endpoint_absent(session, dir, old)
+}
+
+#[cfg(windows)]
 fn departed_browser_listener_is_unrelated(
     old: &BrowserPidRecord,
     session: &str,
@@ -1932,11 +2022,30 @@ fn browser_listener_token_from_environ(entries: &[std::ffi::OsString]) -> Option
     Some(std::str::from_utf8(token).ok()?.to_owned())
 }
 
-/// Recover a previous launch's token only while its private PID record and
-/// native process identity still agree. An unreadable process environment
-/// leaves the previous daemon untouched by the authenticated close path.
 #[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
-fn verified_browser_listener_token_from_process(record: &BrowserPidRecord, session: &str) -> Option<String> {
+#[derive(Debug, PartialEq, Eq)]
+enum BrowserListenerAuth {
+    Token(String),
+    Legacy,
+}
+
+#[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
+fn browser_listener_auth_from_environ(entries: &[std::ffi::OsString]) -> Option<BrowserListenerAuth> {
+    if let Some(token) = browser_listener_token_from_environ(entries) {
+        return Some(BrowserListenerAuth::Token(token));
+    }
+    use std::os::unix::ffi::OsStrExt;
+    // The caller already verified the owner and session entries. A missing
+    // secret identifies the pre-auth build; a malformed one never does.
+    (!entries.iter().any(|entry| entry.as_bytes().starts_with(b"CODEMUX_BROWSER_SECRET")))
+        .then_some(BrowserListenerAuth::Legacy)
+}
+
+/// Classify a previous launch only while its private PID record and native
+/// process identity agree. A daemon without a secret is legacy only when its
+/// owner and session environment values are readable.
+#[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
+fn verified_browser_listener_auth_from_process(record: &BrowserPidRecord, session: &str) -> Option<BrowserListenerAuth> {
     use std::os::unix::ffi::OsStrExt;
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -1971,8 +2080,8 @@ fn verified_browser_listener_token_from_process(record: &BrowserPidRecord, sessi
     {
         return None;
     }
-    let token = browser_listener_token_from_environ(entries)?;
-    (process_start_time(record.pid) == Some(record.start_time)).then_some(token)
+    let auth = browser_listener_auth_from_environ(entries)?;
+    (process_start_time(record.pid) == Some(record.start_time)).then_some(auth)
 }
 
 /// Read one listener secret from the pinned previous daemon. The private
@@ -2051,17 +2160,25 @@ fn windows_browser_listener_token_from_environ(entries: &[std::ffi::OsString]) -
 }
 
 #[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
-fn browser_listener_token_for_close(record: &BrowserPidRecord, session: &str) -> Option<String> {
+fn browser_listener_auth_for_close(record: &BrowserPidRecord, session: &str) -> Option<BrowserListenerAuth> {
     if !browser_process_matches(record, session) {
         return None;
     }
     if record.token == browser_owner_token() {
-        return Some(hex_token(&browser_listener_token_bytes(session)));
+        return Some(BrowserListenerAuth::Token(hex_token(&browser_listener_token_bytes(session))));
     }
     if !previous_app_has_exited(record) {
         return None;
     }
-    verified_browser_listener_token_from_process(record, session)
+    verified_browser_listener_auth_from_process(record, session)
+}
+
+#[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
+fn browser_listener_token_for_close(record: &BrowserPidRecord, session: &str) -> Option<String> {
+    match browser_listener_auth_for_close(record, session)? {
+        BrowserListenerAuth::Token(token) => Some(token),
+        BrowserListenerAuth::Legacy => None,
+    }
 }
 
 fn owned_browser_pid(session: &str, pid: u32) -> Option<BrowserPidRecord> {
@@ -2133,6 +2250,84 @@ fn probe_browser_control_endpoint(session: &str, dir: &std::path::Path) -> Brows
 /// Existing cleanup callers need a conservative yes/no answer.
 fn browser_control_endpoint_ready(session: &str, dir: &std::path::Path) -> bool {
     probe_browser_control_endpoint(session, dir) != BrowserControlEndpointProbe::Absent
+}
+
+/// When a confirmation had no pinned PID, only an empty control namespace
+/// can prove a later launch cannot reconnect to that uncertain daemon. The
+/// departed Windows owner record is retained for guarded close retries.
+#[cfg(windows)]
+fn departed_retained_confirmation_record(record: &BrowserPidRecord) -> bool {
+    record.native_start && record.token == browser_owner_token()
+        && current_app_process_identity().is_some_and(|owner|
+            (record.owner_pid, record.owner_start_time) == owner)
+        && (process_exit_confirmed(record.pid) || process_start_time(record.pid)
+            .is_some_and(|start| start != record.start_time))
+}
+
+fn confirmation_recovery_namespace_clear(session: &str) -> bool {
+    if validate_session_name(session).is_err() {
+        return false;
+    }
+    // Do not use browser_runtime_dirs here: it skips a root when its
+    // permissions cannot currently be verified, which is not proof that an
+    // older daemon in that root has gone away.
+    #[cfg(unix)]
+    let roots = {
+        let Some(home) = dirs::home_dir() else { return false };
+        let home_root = browser_run_dir_for(&home);
+        if prepare_run_dir(&home_root).is_none() { return false; }
+        let mut roots = vec![home_root];
+        if let Some(runtime_root) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let Some(short_root) = private_runtime_run_dir(std::path::Path::new(&runtime_root)) else {
+                return false;
+            };
+            if prepare_run_dir(&short_root).is_none() { return false; }
+            if !roots.contains(&short_root) { roots.push(short_root); }
+        }
+        roots
+    };
+    #[cfg(not(unix))]
+    let roots = {
+        let Some(root) = browser_run_root_for_session("default") else { return false };
+        vec![root]
+    };
+    !roots.is_empty() && roots.iter().all(|root| {
+        let current_record = session_pid_path_in(root, session);
+        let legacy_record = legacy_session_pid_path_in(root, session);
+        let absent = |path: &std::path::Path| matches!(
+            std::fs::symlink_metadata(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        let record_absent = current_record.as_ref().is_some_and(|path| {
+            if absent(path) {
+                true
+            } else {
+                // Windows deliberately retains the current owner's record
+                // after close. It cannot keep an unpinned guard forever once
+                // that exact process and the control namespace are gone.
+                #[cfg(windows)]
+                { read_browser_pid_record(path).as_ref().is_some_and(departed_retained_confirmation_record) }
+                #[cfg(not(windows))]
+                { false }
+            }
+        }) && legacy_record.as_ref().is_some_and(|path| absent(path));
+        if !record_absent {
+            return false;
+        }
+        let current = root.join(BROWSER_DAEMON_DIR);
+        [root.as_path(), current.as_path()].iter().all(|dir| {
+            #[cfg(unix)]
+            if !browser_socket_path_fits(dir, session) {
+                return true;
+            }
+            let absent = |ext: &str| matches!(
+                std::fs::symlink_metadata(dir.join(format!("{session}.{ext}"))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            );
+            absent("pid") && absent("sock") && absent("port")
+                && probe_browser_control_endpoint(session, dir) == BrowserControlEndpointProbe::Absent
+        })
+    })
 }
 
 /// A failed Linux close must retain its ownership record while any former
@@ -2371,7 +2566,7 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
                     .map(|dir| dir.join(format!("{session}.sock")))
                     .ok_or_else(|| "Browser control path is unavailable".to_string())
                     .and_then(|path| close_verified_unix_browser_peer(
-                        &path, record.pid, deadline, &token,
+                        &path, record.pid, deadline, BrowserCloseCredential::Token(&token),
                         || browser_process_matches(record, session)
                             && (record.token == browser_owner_token()
                                 || browser_record_matches_control_dir(record, session)),
@@ -2540,6 +2735,13 @@ fn connect_unix_browser_control_until(
     Ok(socket.into())
 }
 
+#[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
+enum BrowserCloseCredential<'a> {
+    Token(&'a str),
+    #[cfg(target_os = "macos")]
+    VerifiedLegacy,
+}
+
 /// Send close on the connection whose kernel-reported peer is the verified
 /// daemon. Resolving the socket again through the CLI could reach a process
 /// that replaced the listener after the ownership check.
@@ -2548,7 +2750,7 @@ fn close_verified_unix_browser_peer(
     socket_path: &std::path::Path,
     expected_pid: u32,
     deadline: Instant,
-    listener_token: &str,
+    credential: BrowserCloseCredential<'_>,
     still_owned: impl FnOnce() -> bool,
     on_verified_peer: impl FnOnce(),
 ) -> Result<VerifiedBrowserCloseOutcome, String> {
@@ -2569,8 +2771,15 @@ fn close_verified_unix_browser_peer(
     let mut request = serde_json::json!({
         "id": uuid::Uuid::new_v4().simple().to_string(),
         "action": "close",
-        "codemuxToken": listener_token,
-    }).to_string();
+    });
+    match credential {
+        BrowserCloseCredential::Token(token) => {
+            request["codemuxToken"] = serde_json::Value::String(token.to_owned());
+        }
+        #[cfg(target_os = "macos")]
+        BrowserCloseCredential::VerifiedLegacy => {}
+    }
+    let mut request = request.to_string();
     request.push('\n');
     stream.write_all(request.as_bytes()).map_err(|_| "Browser close request failed".to_string())?;
 
@@ -2870,15 +3079,17 @@ fn close_verified_browser_pid_until(record: &BrowserPidRecord, session: &str, de
         verified_browser_daemon_has_protected_stream(session, record, dir)
     });
     let socket = dir.as_ref().map(|dir| dir.join(format!("{session}.sock")));
-    let token = browser_listener_token_for_close(record, session)
-        .ok_or_else(|| "Verified browser listener token is unavailable".to_string());
-    let result = token.and_then(|token| {
+    let auth = browser_listener_auth_for_close(record, session)
+        .ok_or_else(|| "Verified browser listener identity is unavailable".to_string());
+    let result = auth.and_then(|auth| {
+        let credential = match &auth {
+            BrowserListenerAuth::Token(token) => BrowserCloseCredential::Token(token),
+            BrowserListenerAuth::Legacy => BrowserCloseCredential::VerifiedLegacy,
+        };
         socket.ok_or_else(|| "Browser control path is unavailable".to_string())
             .and_then(|path| close_verified_unix_browser_peer(
-                &path, record.pid, deadline, &token,
-                || browser_process_matches(record, session)
-                    && (record.token == browser_owner_token()
-                        || browser_record_matches_control_dir(record, session)),
+                &path, record.pid, deadline, credential,
+                || browser_listener_auth_for_close(record, session).as_ref() == Some(&auth),
                 || {
                     verified_peer = true;
                     files = dir.as_ref().and_then(|dir| capture_closed_browser_files(dir, session, record));
@@ -3552,7 +3763,11 @@ fn stop_previous_browser_daemon_before_stream(session: &str, bin: &str) -> Resul
                 BrowserDaemonStopOutcome::Unconfirmed => return Err(PREVIOUS_BROWSER_CLOSE_UNCONFIRMED_ERROR.into()),
                 BrowserDaemonStopOutcome::Attempted => {}
             }
-            if pid_alive(pid) {
+            #[cfg(target_os = "macos")]
+            let still_running = !macos_browser_process_exited(&record);
+            #[cfg(not(target_os = "macos"))]
+            let still_running = pid_alive(pid);
+            if still_running {
                 return Err(format!("Could not stop browser session {session}"));
             }
         }
@@ -3583,7 +3798,11 @@ fn stop_previous_app_browser_daemon(session: &str, bin: &str) -> Result<(), Stri
         BrowserDaemonStopOutcome::Unconfirmed => return Err(PREVIOUS_BROWSER_CLOSE_UNCONFIRMED_ERROR.into()),
         BrowserDaemonStopOutcome::Attempted => {}
     }
-    if pid_alive(pid) {
+    #[cfg(target_os = "macos")]
+    let still_running = !macos_browser_process_exited(&record);
+    #[cfg(not(target_os = "macos"))]
+    let still_running = pid_alive(pid);
+    if still_running {
         return Err(format!("Could not stop previous browser session {session}"));
     }
     Ok(())
@@ -4119,6 +4338,7 @@ struct StreamSession {
     /// A pane retry must not replace it while that request is pending.
     confirmation_pending: bool,
     pending_confirmation: Option<PendingBrowserConfirmation>,
+    pending_screenshot: Option<PendingScreenshotCapture>,
     /// PID of the spawned agent-browser daemon, when known. None when
     /// the session was adopted from a stale PID file or when the
     /// agent-browser CLI didn't write its lock file in time.
@@ -4331,7 +4551,8 @@ fn preset_phase_for_confirmation(
         return PresetNavigationPhase::Failed;
     }
     match decision {
-        BrowserConfirmationResponse::Resolved => PresetNavigationPhase::Completed,
+        BrowserConfirmationResponse::Resolved | BrowserConfirmationResponse::ResolvedClosed
+        | BrowserConfirmationResponse::ResolvedPath(_) => PresetNavigationPhase::Completed,
         BrowserConfirmationResponse::FollowUp(_) => PresetNavigationPhase::Pending,
         BrowserConfirmationResponse::ConsumedFailure(_) => PresetNavigationPhase::Failed,
     }
@@ -4363,9 +4584,28 @@ fn settle_preset_confirmation(
     true
 }
 
+fn mark_uncertain_preset_confirmation(stream: &mut StreamSession, prompt_id: &str) {
+    if let Some(attempt) = stream.preset_navigation.as_mut().filter(|attempt| {
+        attempt.phase == PresetNavigationPhase::Pending
+            && attempt.prompt_id.as_deref() == Some(prompt_id)
+            && attempt.identity.port == stream.port
+    }) {
+        // The decision may already have run. Its old host token must not
+        // decide a later prompt, and reconnect must never auto-open.
+        attempt.phase = PresetNavigationPhase::FailedAmbiguous;
+        attempt.prompt_id = None;
+    }
+}
+
 impl StreamSession {
     fn revoke_active_bridges(&self) {
         self.stream_revocation.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+    }
+
+    fn fail_pending_screenshot(&mut self, reason: &str) {
+        if let Some(capture) = self.pending_screenshot.take() {
+            let _ = capture.reply.send(Err(reason.to_owned()));
+        }
     }
 }
 
@@ -4380,8 +4620,24 @@ pub struct AgentBrowserManager {
     next_port: Arc<AtomicU16>,
     /// Per-session state keyed by session identifier (workspace_id or cli_session_name).
     sessions: Arc<Mutex<HashMap<String, StreamSession>>>,
+    /// An ambiguous preset open belongs to the logical session, even after
+    /// its dead daemon's stream port is released for a replacement.
+    ambiguous_presets: Arc<StdMutex<HashMap<String, PresetNavigationAttempt>>>,
+    /// A confirmation reply can be lost after the daemon applies it. Keep
+    /// the stream closed across port retirement until the outcome is known.
+    confirmation_recovery_required: Arc<StdMutex<HashMap<String, BrowserConfirmationRecovery>>>,
     #[cfg(test)]
     test_stream_ports: Arc<Mutex<HashMap<u16, (BrowserStreamIdentity, watch::Sender<u64>)>>>,
+    #[cfg(test)]
+    test_daemon_records: Arc<StdMutex<HashMap<String, BrowserPidRecord>>>,
+    #[cfg(test)]
+    test_browser_binary: Arc<StdMutex<Option<String>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BrowserConfirmationRecovery {
+    daemon: Option<BrowserPidRecord>,
+    port: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4461,6 +4717,7 @@ fn refresh_stream_session_identity(
     let identity_changed = stream.pid != Some(record.pid)
         || stream.pid_start_time.is_some_and(|start| start != record.start_time);
     if identity_changed {
+        stream.fail_pending_screenshot("Browser daemon changed before screenshot approval completed");
         stream.stream_generation = uuid::Uuid::new_v4().as_u128();
         stream.revoke_active_bridges();
     }
@@ -4892,6 +5149,7 @@ fn build_agent_browser_argv_groups(
 ) -> Result<Vec<Vec<String>>, String> {
     let s = session.to_string();
     let groups: Vec<Vec<String>> = match action {
+        "close" => vec![vec!["close".into(), "--json".into(), "--session".into(), s]],
         "open_url" | "open" => {
             let url = params
                 .get("url")
@@ -5329,6 +5587,7 @@ fn run_agent_browser_native_with_status_expected(
         discard_stderr,
         remaining,
         record.clone(),
+        None,
     );
     finish_browser_command_with_status(result, session, bin, &record, started_here, retained.as_ref())
 }
@@ -5390,12 +5649,50 @@ fn run_agent_browser_native_with_record(
     discard_stderr: bool,
     remaining: Duration,
     record: BrowserPidRecord,
+    screenshot_dispatch_deadline: Option<Instant>,
 ) -> std::io::Result<std::process::Output> {
     if remaining.is_zero() {
         return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Browser command startup timed out"));
     }
-    let mut relay = VerifiedBrowserRelay::new(bin, session, record, remaining)?;
-    run_agent_browser_native_raw(bin, argv, session, stream_port, discard_stderr, remaining, &mut relay)
+    let mut relay = VerifiedBrowserRelay::new(bin, session, record, remaining, screenshot_dispatch_deadline)?;
+    let result = run_agent_browser_native_raw(bin, argv, session, stream_port, discard_stderr, remaining,
+        screenshot_dispatch_deadline, &mut relay);
+    if relay.approval_send_state.load(Ordering::Acquire) == RELAY_APPROVAL_EXPIRED_BEFORE_SEND {
+        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BrowserApprovalDispatchExpired));
+    }
+    result
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+struct BrowserApprovalDispatchExpired;
+
+#[cfg(target_os = "windows")]
+impl std::fmt::Display for BrowserApprovalDispatchExpired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Browser screenshot approval exceeded the request deadline before dispatch")
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl std::error::Error for BrowserApprovalDispatchExpired {}
+
+#[cfg(target_os = "windows")]
+const RELAY_APPROVAL_NOT_SENT: u8 = 0;
+#[cfg(target_os = "windows")]
+const RELAY_APPROVAL_WRITE_ATTEMPTED: u8 = 1;
+#[cfg(target_os = "windows")]
+const RELAY_APPROVAL_EXPIRED_BEFORE_SEND: u8 = 2;
+
+#[cfg(target_os = "windows")]
+fn expire_relay_approval_before_send(state: &std::sync::atomic::AtomicU8) -> std::io::Error {
+    match state.compare_exchange(RELAY_APPROVAL_NOT_SENT, RELAY_APPROVAL_EXPIRED_BEFORE_SEND,
+        Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) | Err(RELAY_APPROVAL_EXPIRED_BEFORE_SEND) =>
+            std::io::Error::new(std::io::ErrorKind::TimedOut, BrowserApprovalDispatchExpired),
+        Err(_) => std::io::Error::new(std::io::ErrorKind::TimedOut,
+            "Browser approval deadline elapsed after an upstream write may have begun"),
+    }
 }
 
 /// Spawn the native CLI using the relay's private control directory.
@@ -5407,6 +5704,7 @@ fn run_agent_browser_native_raw(
     stream_port: u16,
     discard_stderr: bool,
     timeout: Duration,
+    screenshot_dispatch_deadline: Option<Instant>,
     relay: &mut VerifiedBrowserRelay,
 ) -> std::io::Result<std::process::Output> {
     let program = native_browser_program(bin)?;
@@ -5427,6 +5725,9 @@ fn run_agent_browser_native_raw(
         cmd.stderr(std::process::Stdio::null());
     } else {
         cmd.stderr(std::process::Stdio::piped());
+    }
+    if screenshot_dispatch_deadline.is_some_and(|latest| Instant::now() >= latest) {
+        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BrowserApprovalDispatchExpired));
     }
     // Hard timeout + kill so a wedged agent-browser.exe can't block the
     // calling task forever (issue #96).
@@ -5615,6 +5916,7 @@ struct VerifiedBrowserRelay {
     port_guard: Option<std::fs::File>,
     directory_guard: Option<clack_private_fs::PrivateDirectory>,
     expected_cli_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    approval_send_state: std::sync::Arc<std::sync::atomic::AtomicU8>,
     _cli_process: Option<std::os::windows::io::OwnedHandle>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -5646,7 +5948,8 @@ fn bind_exclusive_browser_relay_listener(port: u16) -> std::io::Result<std::net:
 
 #[cfg(windows)]
 impl VerifiedBrowserRelay {
-    fn new(bin: &str, session: &str, record: BrowserPidRecord, timeout: Duration) -> std::io::Result<Self> {
+    fn new(bin: &str, session: &str, record: BrowserPidRecord, timeout: Duration,
+        screenshot_dispatch_deadline: Option<Instant>) -> std::io::Result<Self> {
         use std::io::{Read, Write};
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -5696,8 +5999,10 @@ impl VerifiedBrowserRelay {
 
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let expected_cli_pid = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let approval_send_state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(RELAY_APPROVAL_NOT_SENT));
         let worker_stop = stop.clone();
         let worker_cli_pid = expected_cli_pid.clone();
+        let worker_send_state = approval_send_state.clone();
         let session = session.to_owned();
         let worker = std::thread::spawn(move || {
             while !worker_stop.load(Ordering::Acquire) {
@@ -5716,8 +6021,10 @@ impl VerifiedBrowserRelay {
                         }
                         let session = session.clone();
                         let record = record.clone();
+                        let send_state = worker_send_state.clone();
                         std::thread::spawn(move || {
-                            if relay_browser_command(&mut client, &session, &record, expected_pid, timeout).is_err() {
+                            if relay_browser_command(&mut client, &session, &record, expected_pid, timeout,
+                                screenshot_dispatch_deadline, &send_state).is_err() {
                                 let _ = client.set_write_timeout(Some(Duration::from_secs(1)));
                                 let _ = client.write_all(b"{\"success\":false,\"error\":\"Browser control peer verification failed\"}\n");
                             }
@@ -5730,7 +6037,7 @@ impl VerifiedBrowserRelay {
                 }
             }
         });
-        Ok(Self { directory, cli_session, port, _listener_guard: listener_guard, port_guard: Some(port_guard), directory_guard: Some(directory_guard), expected_cli_pid, _cli_process: None, stop, worker: Some(worker) })
+        Ok(Self { directory, cli_session, port, _listener_guard: listener_guard, port_guard: Some(port_guard), directory_guard: Some(directory_guard), expected_cli_pid, approval_send_state, _cli_process: None, stop, worker: Some(worker) })
     }
 
     fn register_cli(&mut self, child: &std::process::Child) -> std::io::Result<()> {
@@ -5777,6 +6084,9 @@ fn write_browser_control_with_deadline(
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Browser control write timed out"));
         }
         stream.set_write_timeout(Some(remaining.min(Duration::from_secs(5))))?;
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Browser control write timed out"));
+        }
         let written = stream.write(bytes)?;
         if written == 0 {
             return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
@@ -5793,6 +6103,8 @@ fn relay_browser_command(
     record: &BrowserPidRecord,
     expected_cli_pid: u32,
     timeout: Duration,
+    screenshot_dispatch_deadline: Option<Instant>,
+    approval_send_state: &std::sync::atomic::AtomicU8,
 ) -> std::io::Result<()> {
     use std::io::{BufRead, BufReader, Read};
     const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
@@ -5827,8 +6139,26 @@ fn relay_browser_command(
             break;
         }
     }
+    if screenshot_dispatch_deadline.is_some_and(|latest| Instant::now() >= latest) {
+        return Err(expire_relay_approval_before_send(approval_send_state));
+    }
     let (mut upstream, _process) = connect_verified_browser_control(session, record)?;
-    write_browser_control_with_deadline(&mut upstream, &request, Instant::now() + Duration::from_secs(5))?;
+    let mut write_deadline = Instant::now() + Duration::from_secs(5);
+    if let Some(latest) = screenshot_dispatch_deadline {
+        if Instant::now() >= latest {
+            return Err(expire_relay_approval_before_send(approval_send_state));
+        }
+        write_deadline = write_deadline.min(latest);
+        match approval_send_state.compare_exchange(RELAY_APPROVAL_NOT_SENT, RELAY_APPROVAL_WRITE_ATTEMPTED,
+            Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {}
+            Err(RELAY_APPROVAL_EXPIRED_BEFORE_SEND) => {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BrowserApprovalDispatchExpired));
+            }
+            Err(_) => return Err(std::io::Error::other("Browser approval already dispatched")),
+        }
+    }
+    write_browser_control_with_deadline(&mut upstream, &request, write_deadline)?;
     let response_deadline = Instant::now() + timeout;
     let mut reader = BufReader::new(upstream);
     let mut response_bytes = 0usize;
@@ -5880,6 +6210,7 @@ fn build_agent_browser_command(binary: &str, session: &str, action: &str, params
                 s = session,
             )
         }
+        "close" => format!("{} close --json --session {}", bin, session),
         "screenshot" => format!("{} screenshot --session {}", bin, session),
         "snapshot" | "accessibility_snapshot" => {
             format!("{} snapshot -i --session {}", bin, session)
@@ -6030,7 +6361,7 @@ fn browser_confirmation_required(stdout: &str) -> bool {
 }
 
 fn browser_result_confirmation_details(result: &BrowserAutomationResult) -> Option<BrowserConfirmationDetails> {
-    for key in ["result", "raw"] {
+    for key in ["result", "raw", "tree"] {
         if let Some(details) = result.data.get(key).and_then(|value| value.as_str())
             .and_then(browser_confirmation_details) {
             return Some(details);
@@ -6042,8 +6373,34 @@ fn browser_result_confirmation_details(result: &BrowserAutomationResult) -> Opti
 #[derive(Debug, PartialEq, Eq)]
 enum BrowserConfirmationResponse {
     Resolved,
+    ResolvedClosed,
+    ResolvedPath(String),
     FollowUp(BrowserConfirmationDetails),
     ConsumedFailure(String),
+}
+
+enum BrowserConfirmationFailure {
+    BeforeSend(String),
+    MaybeApplied(String, Option<BrowserPidRecord>),
+}
+
+impl BrowserConfirmationFailure {
+    fn may_have_applied(&self) -> bool {
+        matches!(self, Self::MaybeApplied(_, _))
+    }
+
+    fn verified_daemon(&self) -> Option<&BrowserPidRecord> {
+        match self {
+            Self::MaybeApplied(_, daemon) => daemon.as_ref(),
+            Self::BeforeSend(_) => None,
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::BeforeSend(message) | Self::MaybeApplied(message, _) => message,
+        }
+    }
 }
 
 fn browser_confirmation_response(
@@ -6074,7 +6431,13 @@ fn browser_confirmation_response(
     }
     Some(match data.get("result").and_then(browser_json_confirmation) {
         Some(details) => BrowserConfirmationResponse::FollowUp(details),
-        None => BrowserConfirmationResponse::Resolved,
+        None if data.pointer("/result/data/closed").and_then(|value| value.as_bool()) == Some(true) => {
+            BrowserConfirmationResponse::ResolvedClosed
+        }
+        None => match data.pointer("/result/data/path").and_then(|value| value.as_str()) {
+            Some(path) => BrowserConfirmationResponse::ResolvedPath(path.to_owned()),
+            None => BrowserConfirmationResponse::Resolved,
+        },
     })
 }
 
@@ -6092,45 +6455,228 @@ fn browser_confirmation_output(
     decision.ok_or_else(|| "Browser confirmation expired or the action failed".into())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn browser_confirmation_control_request(id: &str, approve: bool, listener_token: &str) -> Vec<u8> {
+    let mut request = serde_json::json!({
+        "id": uuid::Uuid::new_v4().simple().to_string(),
+        "action": if approve { "confirm" } else { "deny" },
+        "confirmationId": id,
+        "codemuxToken": listener_token,
+    }).to_string().into_bytes();
+    request.push(b'\n');
+    request
+}
+
+/// A confirmation must reach the daemon whose prompt the host displayed.
+/// The sidecar CLI can start another daemon if the socket disappears, so send
+/// on a connected peer whose kernel PID and owned record still match.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn send_verified_unix_browser_confirmation(
+    socket_path: &std::path::Path,
+    current: &BrowserPidRecord,
+    id: &str,
+    approve: bool,
+    listener_token: &str,
+    deadline: Instant,
+    screenshot_dispatch_deadline: Option<Instant>,
+    still_owned: impl FnOnce() -> bool,
+) -> Result<BrowserConfirmationResponse, BrowserConfirmationFailure> {
+    use std::io::{Read, Write};
+
+    let before_send = |message: &str| BrowserConfirmationFailure::BeforeSend(message.into());
+    let maybe_applied = |message: &str| {
+        BrowserConfirmationFailure::MaybeApplied(message.into(), Some(current.clone()))
+    };
+    let mut stream = connect_unix_browser_control_until(socket_path, deadline)
+        .map_err(|_| before_send("Browser confirmation socket is unavailable"))?;
+    if unix_browser_control_peer_pid(&stream).ok() != Some(current.pid) || !still_owned() {
+        return Err(before_send("Browser confirmation peer changed before dispatch"));
+    }
+
+    let request = browser_confirmation_control_request(id, approve, listener_token);
+    let mut written = 0;
+    while written < request.len() {
+        if written == 0 && approve && screenshot_dispatch_deadline
+            .is_some_and(|latest| Instant::now() >= latest) {
+            return Err(before_send("Browser screenshot approval exceeded the request deadline before dispatch"));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(if written == 0 {
+                before_send("Browser confirmation deadline elapsed before dispatch")
+            } else {
+                maybe_applied("Browser confirmation request timed out")
+            });
+        }
+        if stream.set_write_timeout(Some(remaining.min(PROC_CONTROL_TIMEOUT))).is_err() {
+            return Err(if written == 0 {
+                before_send("Could not bound browser confirmation request")
+            } else {
+                maybe_applied("Could not bound browser confirmation request")
+            });
+        }
+        match stream.write(&request[written..]) {
+            Ok(0) => return Err(if written == 0 {
+                before_send("Browser confirmation socket closed before dispatch")
+            } else {
+                maybe_applied("Browser confirmation request ended early")
+            }),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(if written == 0 {
+                before_send("Browser confirmation socket closed before dispatch")
+            } else {
+                maybe_applied("Browser confirmation request failed")
+            }),
+        }
+    }
+
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 512];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(maybe_applied("Browser confirmation response timed out"));
+        }
+        stream.set_read_timeout(Some(remaining))
+            .map_err(|_| maybe_applied("Could not bound browser confirmation response"))?;
+        let read = stream.read(&mut chunk)
+            .map_err(|_| maybe_applied("Browser confirmation response timed out"))?;
+        if read == 0 {
+            return Err(maybe_applied("Browser confirmation response ended early"));
+        }
+        let end = chunk[..read].iter().position(|byte| *byte == b'\n');
+        response.extend_from_slice(&chunk[..end.map_or(read, |index| index + 1)]);
+        if response.len() > 64 * 1024 * 1024 {
+            return Err(maybe_applied("Browser confirmation response was too large"));
+        }
+        if end.is_some() {
+            break;
+        }
+    }
+    browser_confirmation_output(&response, true, approve)
+        .map_err(|error| BrowserConfirmationFailure::MaybeApplied(error, Some(current.clone())))
+}
+
 fn run_browser_confirmation_decision(
     session: &str,
     port: u16,
     pending: &PendingBrowserConfirmation,
     id: &str,
     approve: bool,
-) -> Result<(BrowserPidRecord, BrowserConfirmationResponse), String> {
-    require_owned_browser_session(session)?;
+) -> Result<(BrowserPidRecord, BrowserConfirmationResponse), BrowserConfirmationFailure> {
+    if screenshot_approval_dispatch_expired(pending, approve) {
+        return Err(BrowserConfirmationFailure::BeforeSend(
+            "Browser screenshot approval exceeded the request deadline before dispatch".into()));
+    }
+    require_owned_browser_session(session).map_err(BrowserConfirmationFailure::BeforeSend)?;
     let current = live_owned_browser_record(session)
-        .ok_or_else(|| "Could not verify the pending browser daemon".to_string())?;
+        .ok_or_else(|| BrowserConfirmationFailure::BeforeSend(
+            "Could not verify the pending browser daemon".to_string()))?;
     if current.token != browser_owner_token()
         || pending.daemon.as_ref().is_some_and(|daemon| daemon != &current) {
-        return Err("Browser daemon changed since confirmation was requested".into());
+        return Err(BrowserConfirmationFailure::BeforeSend(
+            "Browser daemon changed since confirmation was requested".into()));
     }
-    let bin = resolve_binary()?;
     let action = if approve { "confirm" } else { "deny" };
-    let timeout = action_timeout(action);
+    // An approved replay can cold-launch and navigate, so it gets the open
+    // budget. A screenshot replay keeps the budget its dispatch deadline uses.
+    let timeout = if pending.screenshot_dispatch_deadline.is_some() {
+        ACTION_TIMEOUT
+    } else {
+        action_timeout(action)
+    };
     #[cfg(windows)]
     let output = {
+        let bin = resolve_binary().map_err(BrowserConfirmationFailure::BeforeSend)?;
         let argv = vec![action.to_owned(), id.to_owned(), "--json".into(), "--session".into(), session.to_owned()];
-        run_agent_browser_native_with_record(&bin, &argv, session, port, false, timeout, current.clone())
-            .map_err(|error| format!("Browser confirmation failed: {error}"))?
+        run_agent_browser_native_with_record(&bin, &argv, session, port, false, timeout,
+            current.clone(), if approve { pending.screenshot_dispatch_deadline } else { None })
+            .map_err(|error| {
+                if error.get_ref().is_some_and(|source|
+                    source.downcast_ref::<BrowserApprovalDispatchExpired>().is_some()) {
+                    BrowserConfirmationFailure::BeforeSend(error.to_string())
+                } else {
+                    BrowserConfirmationFailure::MaybeApplied(
+                        format!("Browser confirmation failed: {error}"), Some(current.clone()))
+                }
+            })?
     };
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let decision = {
+        let _ = port;
+        let listener_token = browser_listener_token_for_close(&current, session)
+            .ok_or_else(|| BrowserConfirmationFailure::BeforeSend(
+                "Could not verify browser confirmation token".into()))?;
+        let dir = run_dir_for_session(session)
+            .ok_or_else(|| BrowserConfirmationFailure::BeforeSend(
+                "Browser confirmation socket path is unavailable".into()))?;
+        let socket = dir.join(format!("{session}.sock"));
+        send_verified_unix_browser_confirmation(
+            &socket, &current, id, approve, &listener_token, Instant::now() + timeout,
+            pending.screenshot_dispatch_deadline,
+            || live_owned_browser_record(session).as_ref() == Some(&current),
+        )?
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let output = {
+        let bin = resolve_binary().map_err(BrowserConfirmationFailure::BeforeSend)?;
         let mut command = std::process::Command::new(&bin);
-        set_browser_owner_env(&mut command, session)?;
+        set_browser_owner_env(&mut command, session)
+            .map_err(BrowserConfirmationFailure::BeforeSend)?;
         command.args([action, id, "--json", "--session", session])
             .env("AGENT_BROWSER_STREAM_PORT", port.to_string());
+        if screenshot_approval_dispatch_expired(pending, approve) {
+            return Err(BrowserConfirmationFailure::BeforeSend(
+                "Browser screenshot approval exceeded the request deadline before dispatch".into()));
+        }
         output_capture_with_timeout(command, timeout)
-            .map_err(|error| format!("Browser confirmation failed: {error}"))?
+            .map_err(|error| BrowserConfirmationFailure::MaybeApplied(
+                format!("Browser confirmation failed: {error}"), Some(current.clone())))?
     };
-    let decision = browser_confirmation_output(&output.stdout, output.status.success(), approve)?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let decision = browser_confirmation_output(&output.stdout, output.status.success(), approve)
+        .map_err(|error| BrowserConfirmationFailure::MaybeApplied(error, Some(current.clone())))?;
+    // A confirmed close deliberately shuts down the daemon before the reply
+    // can be observed. The caller verifies departure before retiring state.
+    if approve && pending.closes_browser && matches!(&decision, BrowserConfirmationResponse::ResolvedClosed) {
+        return Ok((current, decision));
+    }
     let after = live_owned_browser_record(session)
-        .ok_or_else(|| "Could not verify browser daemon after confirmation".to_string())?;
+        .ok_or_else(|| BrowserConfirmationFailure::MaybeApplied(
+            "Could not verify browser daemon after confirmation".to_string(), Some(current.clone())))?;
     if after != current {
-        return Err("Browser daemon changed while confirmation was processed".into());
+        return Err(BrowserConfirmationFailure::MaybeApplied(
+            "Browser daemon changed while confirmation was processed".into(), Some(current)));
     }
     Ok((after, decision))
+}
+
+fn confirmed_browser_close_departed(
+    session: &str, dir: &std::path::Path, record: &BrowserPidRecord, deadline: Instant,
+) -> bool {
+    loop {
+        #[cfg(target_os = "macos")]
+        let process_gone = macos_browser_process_exited(record);
+        #[cfg(not(target_os = "macos"))]
+        let process_gone = process_exit_confirmed(record.pid)
+            || process_start_time(record.pid).is_some_and(|start| start != record.start_time);
+        if process_gone {
+            let endpoint_absent = probe_browser_control_endpoint(session, dir)
+                == BrowserControlEndpointProbe::Absent;
+            #[cfg(windows)]
+            let endpoint_absent = endpoint_absent || departed_pinned_browser_control_endpoint_absent(
+                session, dir, record,
+            );
+            if endpoint_absent {
+                return true;
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6171,8 +6717,129 @@ fn browser_action_outcome(status_success: bool, stdout: &str) -> BrowserActionOu
     if failed { BrowserActionOutcome::Failed } else { BrowserActionOutcome::Completed }
 }
 
+fn browser_close_completed_response(result: &BrowserAutomationResult) -> bool {
+    result.data.get("success").and_then(serde_json::Value::as_bool) == Some(true)
+        && result.data.pointer("/data/closed").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn browser_close_policy_denial(result: &BrowserAutomationResult) -> Option<&str> {
+    let data = &result.data;
+    let error = data.get("error")?.as_str()?;
+    (data.get("success").and_then(serde_json::Value::as_bool) == Some(false)
+        && browser_close_policy_denial_error(error))
+        .then_some(error)
+}
+
+fn browser_close_policy_denial_error(error: &str) -> bool {
+    error.starts_with("Action 'close' denied by policy: ")
+}
+
 fn browser_action_completed(status_success: bool, stdout: &str) -> bool {
     browser_action_outcome(status_success, stdout) == BrowserActionOutcome::Completed
+}
+
+fn screenshot_output_text(stdout: &str) -> String {
+    // The CLI reports a saved path in plain text, sometimes with ANSI colors.
+    let mut clean = String::new();
+    let mut in_ansi = false;
+    for c in stdout.chars() {
+        if c == '\x1b' {
+            in_ansi = true;
+        } else if in_ansi && c == 'm' {
+            in_ansi = false;
+        } else if !in_ansi {
+            clean.push(c);
+        }
+    }
+    clean
+}
+
+fn screenshot_saved_path(stdout: &str) -> Option<String> {
+    let start = stdout.find("Screenshot saved to ")?;
+    let path = stdout[start + 19..].trim();
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
+fn read_confirmed_screenshot(path: &str) -> Result<String, String> {
+    use std::io::Read;
+
+    let path = std::path::Path::new(path);
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|_| "Approved screenshot file is unavailable".to_string())?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > SCREENSHOT_MAX_BYTES {
+        return Err("Approved screenshot is not a regular file within the size limit".into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path)
+        .map_err(|_| "Approved screenshot file could not be opened".to_string())?;
+    let opened = file.metadata()
+        .map_err(|_| "Approved screenshot file could not be inspected".to_string())?;
+    if !opened.is_file() || opened.len() > SCREENSHOT_MAX_BYTES {
+        return Err("Approved screenshot is not a regular file within the size limit".into());
+    }
+    let mut bytes = Vec::new();
+    file.by_ref().take(SCREENSHOT_MAX_BYTES + 1).read_to_end(&mut bytes)
+        .map_err(|_| "Approved screenshot file could not be read".to_string())?;
+    if bytes.len() as u64 > SCREENSHOT_MAX_BYTES {
+        return Err("Approved screenshot exceeds the size limit".into());
+    }
+    Ok(format!("data:image/png;base64,{}", base64_encode(&bytes)))
+}
+
+async fn read_confirmed_screenshot_bounded(path: String) -> Result<String, String> {
+    match tokio::time::timeout(
+        SCREENSHOT_FILE_TIMEOUT,
+        tokio::task::spawn_blocking(move || read_confirmed_screenshot(&path)),
+    ).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("Approved screenshot read task failed".to_string()),
+        Err(_) => Err("Approved screenshot file read timed out".to_string()),
+    }
+}
+
+async fn screenshot_content_bounded(stdout: String) -> Result<String, String> {
+    let clean = screenshot_output_text(&stdout);
+    if let Some(path) = screenshot_saved_path(&clean) {
+        read_confirmed_screenshot_bounded(path).await
+    } else {
+        Ok(clean)
+    }
+}
+
+fn capture_screenshot_with_binary(session: &str, port: u16, bin: &str) -> Result<(String, bool), String> {
+    require_owned_browser_session(session)?;
+    stop_previous_app_browser_daemon(session, bin)?;
+
+    #[cfg(target_os = "windows")]
+    let output = run_agent_browser_native(
+        bin,
+        &["screenshot".into(), "--session".into(), session.to_owned()],
+        session, port, false, ACTION_TIMEOUT,
+    ).map_err(|e| format!("Failed to get screenshot: {e}"))?;
+    #[cfg(not(target_os = "windows"))]
+    let output = {
+        let mut cmd = std::process::Command::new("sh");
+        set_browser_owner_env(&mut cmd, session)?;
+        cmd.args(["-c", &format!("{} screenshot --session {}", shell_binary(bin), shell_quote(session))])
+            .env("AGENT_BROWSER_STREAM_PORT", port.to_string())
+            .env("AGENT_BROWSER_ARGS", STEALTH_CHROMIUM_ARGS)
+            .env("AGENT_BROWSER_USER_AGENT", stealth_user_agent());
+        output_capture_and_track_browser_daemon(cmd, ACTION_TIMEOUT, session)
+            .map_err(|e| format!("Failed to get screenshot: {e}"))?
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let status_success = output.status.success();
+    if status_success {
+        let _ = track_current_browser_daemon(session);
+    }
+    Ok((stdout, status_success))
 }
 
 fn execute_agent_browser_action_with_status(
@@ -6182,10 +6849,21 @@ fn execute_agent_browser_action_with_status(
     stream_port: u16,
     expected_identity: Option<BrowserStreamIdentity>,
 ) -> Result<(BrowserAutomationResult, BrowserActionOutcome), BrowserActionFailure> {
+    let bin = resolve_binary().map_err(BrowserActionFailure::before_launch)?;
+    execute_agent_browser_action_with_binary(browser_id, action, params, stream_port, expected_identity, bin)
+}
+
+fn execute_agent_browser_action_with_binary(
+    browser_id: &str,
+    action: &str,
+    params: serde_json::Value,
+    stream_port: u16,
+    expected_identity: Option<BrowserStreamIdentity>,
+    bin: String,
+) -> Result<(BrowserAutomationResult, BrowserActionOutcome), BrowserActionFailure> {
     let session = session_name(browser_id);
     validate_session_name(session).map_err(BrowserActionFailure::before_launch)?;
     require_owned_browser_session(session).map_err(BrowserActionFailure::before_launch)?;
-    let bin = resolve_binary().map_err(BrowserActionFailure::before_launch)?;
     stop_previous_app_browser_daemon(session, &bin).map_err(BrowserActionFailure::before_launch)?;
     #[cfg(target_os = "macos")]
     let closing_files = (action == "close").then(|| {
@@ -6304,6 +6982,16 @@ fn execute_agent_browser_action_with_status(
 
         if let Some(dom_output) = dom_output_opt {
             let dom_stdout = String::from_utf8_lossy(&dom_output.stdout).to_string();
+            if browser_action_outcome(dom_output.status.success(), &dom_stdout)
+                == BrowserActionOutcome::ConfirmationPending
+            {
+                return Ok((BrowserAutomationResult {
+                    request_id: make_request_id(),
+                    browser_id: browser_id.to_string(),
+                    data: serde_json::json!({ "raw": dom_stdout }),
+                    message: None,
+                }, BrowserActionOutcome::ConfirmationPending));
+            }
             let dom_tree = extract_eval_result(&dom_stdout);
             if !dom_tree.is_empty() && dom_tree != "(no elements found)" {
                 let combined = format!(
@@ -6370,9 +7058,134 @@ impl AgentBrowserManager {
         Self {
             next_port: Arc::new(AtomicU16::new(DEFAULT_STREAM_PORT)),
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            ambiguous_presets: Arc::new(StdMutex::new(HashMap::new())),
+            confirmation_recovery_required: Arc::new(StdMutex::new(HashMap::new())),
             #[cfg(test)]
             test_stream_ports: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            test_daemon_records: Arc::new(StdMutex::new(HashMap::new())),
+            #[cfg(test)]
+            test_browser_binary: Arc::new(StdMutex::new(None)),
         }
+    }
+
+    fn browser_binary(&self) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(binary) = self.test_browser_binary.lock().unwrap().clone() {
+            return Ok(binary);
+        }
+        resolve_binary()
+    }
+
+    fn screenshot_daemon_record(&self, session: &str) -> Option<BrowserPidRecord> {
+        #[cfg(test)]
+        if let Some(record) = self.test_daemon_records.lock().unwrap().get(session).cloned() {
+            return Some(record);
+        }
+        track_current_browser_daemon(session)
+    }
+
+    async fn bind_late_screenshot_daemon(&self, browser_id: &str) -> Result<(), String> {
+        let (prompt_id, expected) = {
+            let sessions = self.sessions.lock().await;
+            let entry = sessions.get(browser_id).ok_or("Browser session closed during screenshot approval")?;
+            let pending = entry.pending_confirmation.as_ref()
+                .ok_or("Browser screenshot approval was not retained")?;
+            if pending.daemon.is_some() {
+                return Ok(());
+            }
+            (pending.details.id.clone(), entry.pid.zip(entry.pid_start_time))
+        };
+        let session = session_name(browser_id).to_owned();
+        let manager = self.clone();
+        let record = tokio::task::spawn_blocking(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(record) = manager.screenshot_daemon_record(&session) {
+                    return Some(record);
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }).await.map_err(|error| format!("Browser daemon tracking failed: {error}"))?
+            .ok_or("Could not verify the screenshot daemon before approval")?;
+        if record.token != browser_owner_token() || !record.native_start
+            || expected.is_some_and(|identity| identity != (record.pid, record.start_time)) {
+            return Err("Screenshot daemon changed before approval could be bound".into());
+        }
+        let mut sessions = self.sessions.lock().await;
+        let entry = sessions.get_mut(browser_id).ok_or("Browser session closed during screenshot approval")?;
+        let pending = entry.pending_confirmation.as_ref()
+            .ok_or("Browser screenshot approval was not retained")?;
+        if pending.details.id != prompt_id || pending.daemon.is_some() {
+            return Err("Browser screenshot approval changed before daemon tracking completed".into());
+        }
+        if entry.pid.zip(entry.pid_start_time) != expected {
+            return Err("Screenshot daemon identity changed before approval was bound".into());
+        }
+        refresh_stream_session_identity(entry, &record, session_name(browser_id));
+        entry.pending_confirmation.as_mut().unwrap().daemon = Some(record);
+        Ok(())
+    }
+
+    fn retire_stream_allocation(
+        &self, sessions: &mut HashMap<String, StreamSession>, session_key: &str,
+    ) {
+        if sessions.get(session_key).is_some_and(|stream|
+            stream.confirmation_pending || stream.pending_confirmation.is_some()
+                || stream.pending_screenshot.is_some()) {
+            return;
+        }
+        if let Some(stream) = sessions.remove(session_key) {
+            if let Some(attempt) = stream.preset_navigation
+                .filter(|attempt| attempt.phase == PresetNavigationPhase::FailedAmbiguous)
+            {
+                self.ambiguous_presets.lock().unwrap()
+                    .insert(session_key.to_owned(), attempt);
+            }
+        }
+    }
+
+    fn confirmation_recovery_error(browser_id: &str) -> String {
+        format!(
+            "Browser confirmation outcome is uncertain for session {}; close the session before retrying",
+            session_name(browser_id),
+        )
+    }
+
+    fn require_confirmation_recovered(&self, browser_id: &str) -> Result<(), String> {
+        if self.confirmation_recovery_required.lock().unwrap().contains_key(browser_id) {
+            return Err(Self::confirmation_recovery_error(browser_id));
+        }
+        Ok(())
+    }
+
+    async fn confirmation_state_after_expiry(&self, browser_id: &str) -> (bool, bool) {
+        let mut sessions = self.sessions.lock().await;
+        if let Some(entry) = sessions.get_mut(browser_id) {
+            self.expire_confirmation_if_needed(browser_id, entry);
+        }
+        // Keep this check under the session lock. Prompt polling may turn a
+        // pending token into a recovery guard, but must not pass between two
+        // separate command admission checks.
+        let recovery = self.confirmation_recovery_required.lock().unwrap().contains_key(browser_id);
+        let pending = sessions.get(browser_id).is_some_and(|entry|
+            entry.confirmation_pending || entry.pending_confirmation.is_some()
+                || entry.pending_screenshot.is_some());
+        (recovery, pending)
+    }
+
+    async fn require_no_pending_confirmation(&self, browser_id: &str) -> Result<(), String> {
+        let (recovery, pending) = self.confirmation_state_after_expiry(browser_id).await;
+        if recovery {
+            return Err(Self::confirmation_recovery_error(browser_id));
+        }
+        if pending {
+            return Err(format!("Browser confirmation is pending for session {}", session_name(browser_id)));
+        }
+        Ok(())
     }
 
     /// Create a manager and inspect persisted daemon records. Legacy numeric
@@ -6449,10 +7262,11 @@ impl AgentBrowserManager {
                     browser_ready: false,
                     confirmation_pending: false,
                     pending_confirmation: None,
+                    pending_screenshot: None,
                     pid: None,
                     pid_start_time: None,
                     stream_generation: 0,
-                    preset_navigation: None,
+                    preset_navigation: self.ambiguous_presets.lock().unwrap().remove(session_key),
                     stream_revocation: watch::channel(0).0,
                     last_seen_at: None,
                 },
@@ -6470,7 +7284,7 @@ impl AgentBrowserManager {
     async fn clear_failed_stream_allocation(&self, session_key: &str, port: u16) {
         let mut sessions = self.sessions.lock().await;
         if sessions.get(session_key).is_some_and(|s| s.port == port && !s.running) {
-            sessions.remove(session_key);
+            self.retire_stream_allocation(&mut sessions, session_key);
         }
     }
 
@@ -6487,6 +7301,7 @@ impl AgentBrowserManager {
             let sessions = self.sessions.lock().await;
             let stream = sessions.get(browser_id)
                 .ok_or_else(|| format!("Browser session {session} is not streaming"))?;
+            self.require_confirmation_recovered(browser_id)?;
             if !stream.running || !stream.browser_ready || stream.confirmation_pending
                 || stream.pending_confirmation.is_some() {
                 return Err(format!("Browser session {session} is not streaming"));
@@ -6498,7 +7313,8 @@ impl AgentBrowserManager {
         #[cfg(test)]
         if let Some(identity) = test_identity {
             let sessions = self.sessions.lock().await;
-            if identity.generation == generation && sessions.get(browser_id).is_some_and(|stream| {
+            if self.require_confirmation_recovered(browser_id).is_ok()
+                && identity.generation == generation && sessions.get(browser_id).is_some_and(|stream| {
                 stream.running && stream.browser_ready && !stream.confirmation_pending
                     && stream.pending_confirmation.is_none()
                     && stream.port == port && stream.stream_generation == generation
@@ -6528,6 +7344,7 @@ impl AgentBrowserManager {
         let mut sessions = self.sessions.lock().await;
         let stream = sessions.get_mut(browser_id)
             .ok_or_else(|| "Browser session closed during ownership check".to_string())?;
+        self.require_confirmation_recovered(browser_id)?;
         if !stream.running || !stream.browser_ready || stream.confirmation_pending
             || stream.pending_confirmation.is_some()
             || stream.port != port || stream.stream_generation != generation {
@@ -6540,18 +7357,23 @@ impl AgentBrowserManager {
         #[cfg(test)]
         if let Some(identity) = self.test_stream_ports.lock().await.get(&port).map(|(identity, _)| *identity) {
             let sessions = self.sessions.lock().await;
-            if let Some(stream) = sessions.values().find(|stream| stream.port == port) {
-                return (stream.running && stream.browser_ready && !stream.confirmation_pending
+            if let Some((browser_id, stream)) = sessions.iter().find(|(_, stream)| stream.port == port) {
+                return (self.require_confirmation_recovered(browser_id).is_ok()
+                    && stream.running && stream.browser_ready && !stream.confirmation_pending
                     && stream.pending_confirmation.is_none() && stream.pid == Some(identity.pid)
                     && stream.pid_start_time == Some(identity.start_time)
                     && stream.stream_generation == identity.generation).then_some(identity);
+            }
+            if self.confirmation_recovery_required.lock().unwrap().values().any(|guard| guard.port == port) {
+                return None;
             }
             return Some(identity);
         }
         let browser_id = {
             let sessions = self.sessions.lock().await;
             sessions.iter()
-                .find(|(_, session)| session.port == port && session.running && session.browser_ready)
+                .find(|(browser_id, session)| session.port == port && session.running && session.browser_ready
+                    && self.require_confirmation_recovered(browser_id).is_ok())
                 .map(|(browser_id, _)| browser_id.clone())
         };
         let browser_id = browser_id?;
@@ -6565,8 +7387,9 @@ impl AgentBrowserManager {
     /// or notifies the bridge that already holds it.
     pub(crate) async fn subscribe_active_stream(&self, identity: BrowserStreamIdentity) -> Option<watch::Receiver<u64>> {
         let sessions = self.sessions.lock().await;
-        if let Some(stream) = sessions.values().find(|stream| stream.port == identity.port) {
-            return (stream.running && stream.browser_ready && !stream.confirmation_pending
+        if let Some((browser_id, stream)) = sessions.iter().find(|(_, stream)| stream.port == identity.port) {
+            return (self.require_confirmation_recovered(browser_id).is_ok()
+                && stream.running && stream.browser_ready && !stream.confirmation_pending
                 && stream.pending_confirmation.is_none() && stream.pid == Some(identity.pid)
                 && stream.pid_start_time == Some(identity.start_time)
                 && stream.stream_generation == identity.generation)
@@ -6575,6 +7398,10 @@ impl AgentBrowserManager {
         drop(sessions);
         #[cfg(test)]
         {
+            if self.confirmation_recovery_required.lock().unwrap().values()
+                .any(|guard| guard.port == identity.port) {
+                return None;
+            }
             return self.test_stream_ports.lock().await.get(&identity.port)
                 .and_then(|(test_identity, sender)| (*test_identity == identity).then(|| sender.subscribe()));
         }
@@ -6602,6 +7429,7 @@ impl AgentBrowserManager {
             browser_ready: true,
             confirmation_pending: false,
             pending_confirmation: None,
+            pending_screenshot: None,
             pid: Some(identity.pid),
             pid_start_time: Some(identity.start_time),
             stream_generation: identity.generation,
@@ -6618,28 +7446,159 @@ impl AgentBrowserManager {
 
     async fn clear_stale_running_stream_allocation(&self, session_key: &str, port: u16) {
         let mut sessions = self.sessions.lock().await;
-        if sessions.get(session_key).is_some_and(|s| s.port == port) {
-            sessions.remove(session_key);
+        if sessions.get(session_key).is_some_and(|entry| entry.port == port) {
+            self.retire_stream_allocation(&mut sessions, session_key);
         }
     }
 
     async fn clear_expired_confirmation(&self, browser_id: &str) {
         let mut sessions = self.sessions.lock().await;
         if let Some(entry) = sessions.get_mut(browser_id) {
-            if entry.pending_confirmation.as_ref().is_some_and(|pending|
-                !pending.decision_in_flight && Instant::now() >= pending.expires_at) {
-                entry.confirmation_pending = false;
-                entry.pending_confirmation = None;
+            self.expire_confirmation_if_needed(browser_id, entry);
+        }
+    }
+
+    fn guard_unresolved_confirmation(&self, browser_id: &str, entry: &mut StreamSession) {
+        let daemon = entry.pending_confirmation.as_ref().and_then(|pending| pending.daemon.clone())
+            .or_else(|| entry.pending_screenshot.as_ref().map(|capture| capture.daemon.clone()));
+        self.confirmation_recovery_required.lock().unwrap()
+            .entry(browser_id.to_owned()).or_insert_with(|| BrowserConfirmationRecovery {
+                daemon, port: entry.port,
+            });
+        entry.revoke_active_bridges();
+        entry.browser_ready = false;
+    }
+
+    fn guard_unresolved_screenshot(&self, browser_id: &str, entry: &mut StreamSession) {
+        if let Some(pending) = entry.pending_confirmation.as_mut() {
+            pending.screenshot_caller_ended = true;
+        }
+        self.guard_unresolved_confirmation(browser_id, entry);
+    }
+
+    fn expire_confirmation_if_needed(&self, browser_id: &str, entry: &mut StreamSession) {
+        let expired = entry.pending_confirmation.as_ref().is_some_and(|pending|
+            !pending.decision_in_flight && Instant::now() >= pending.expires_at);
+        if !expired {
+            return;
+        }
+        // The daemon does not expire its parked action with the host token.
+        // Retire the visible prompt, but keep its verified peer blocked until
+        // a verified resolution or close proves it cannot be replayed.
+        self.guard_unresolved_confirmation(browser_id, entry);
+        if let Some(id) = entry.pending_confirmation.as_ref().and_then(|pending| pending.details.id.clone()) {
+            mark_uncertain_preset_confirmation(entry, &id);
+        }
+        entry.fail_pending_screenshot("Browser screenshot approval expired");
+        entry.confirmation_pending = false;
+        entry.pending_confirmation = None;
+    }
+
+    async fn register_pending_screenshot(
+        &self, browser_id: &str, request_id: String, started_at: Instant,
+        replay_budget: Duration,
+    ) -> Result<ScreenshotWait, String> {
+        let mut sessions = self.sessions.lock().await;
+        let entry = sessions.get_mut(browser_id).ok_or("Browser session closed during screenshot capture")?;
+        let pending = entry.pending_confirmation.as_mut()
+            .filter(|_| entry.confirmation_pending)
+            .ok_or("Browser screenshot approval was not retained")?;
+        let deadline = started_at + SCREENSHOT_TOTAL_TIMEOUT;
+        if !screenshot_prompt_has_replay_budget(pending, deadline, replay_budget) {
+            public_screenshot_expiry_at(pending, Instant::now());
+            self.guard_unresolved_screenshot(browser_id, entry);
+            return Err("Browser screenshot approval exceeded the request deadline".into());
+        }
+        pending.screenshot_dispatch_deadline = Some(deadline - replay_budget);
+        public_screenshot_expiry_at(pending, deadline - replay_budget);
+        let prompt_id = pending.details.id.clone().ok_or("Browser screenshot approval has no host ID")?;
+        let daemon = pending.daemon.clone().ok_or("Browser screenshot approval has no verified daemon")?;
+        entry.fail_pending_screenshot("A newer screenshot request replaced this capture");
+        let (reply, receiver) = oneshot::channel();
+        entry.pending_screenshot = Some(PendingScreenshotCapture {
+            request_id: request_id.clone(), prompt_id, daemon, deadline, replay_budget, reply,
+        });
+        Ok(ScreenshotWait { request_id, deadline, reply: receiver })
+    }
+
+    async fn await_pending_screenshot(
+        &self, browser_id: &str, wait: ScreenshotWait, started_at: Instant,
+    ) -> Result<String, String> {
+        let deadline = wait.deadline.min(started_at + SCREENSHOT_TOTAL_TIMEOUT);
+        let result = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), wait.reply).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("Browser screenshot approval was cancelled".into()),
+            Err(_) => Err("Timed out waiting for browser screenshot approval".into()),
+        };
+        if result.is_err() {
+            let mut sessions = self.sessions.lock().await;
+            if let Some(entry) = sessions.get_mut(browser_id) {
+                if entry.pending_screenshot.as_ref().is_some_and(|capture| capture.request_id == wait.request_id) {
+                    self.guard_unresolved_screenshot(browser_id, entry);
+                    entry.fail_pending_screenshot("Browser screenshot request ended before approval completed");
+                    if let Some(pending) = entry.pending_confirmation.as_mut() {
+                        public_screenshot_expiry_at(pending, Instant::now());
+                    }
+                }
             }
+        }
+        result
+    }
+
+    async fn prepare_screenshot_command_result(
+        &self, browser_id: &str, result: BrowserAutomationResult, outcome: BrowserActionOutcome,
+        started_at: Instant,
+    ) -> Result<CommandResult, String> {
+        if outcome == BrowserActionOutcome::ConfirmationPending {
+            self.bind_late_screenshot_daemon(browser_id).await?;
+            let wait = self.register_pending_screenshot(
+                browser_id, result.request_id.clone(), started_at, screenshot_replay_budget(),
+            ).await?;
+            Ok(CommandResult::Pending(result, wait))
+        } else {
+            Ok(CommandResult::Ready(result))
+        }
+    }
+
+    async fn complete_screenshot_command_result(
+        &self, browser_id: &str, dispatch: CommandResult, started_at: Instant,
+    ) -> Result<BrowserAutomationResult, String> {
+        match dispatch {
+            CommandResult::Ready(result) => Ok(result),
+            CommandResult::Pending(mut result, wait) => {
+                let image = self.await_pending_screenshot(browser_id, wait, started_at).await?;
+                result.data = serde_json::json!({ "raw": image, "success": true });
+                Ok(result)
+            }
+        }
+    }
+
+    async fn complete_screenshot_result(
+        &self, browser_id: &str, dispatch: ScreenshotResult, started_at: Instant,
+    ) -> Result<String, String> {
+        match dispatch {
+            ScreenshotResult::Ready(content) => Ok(content),
+            ScreenshotResult::Pending(wait) => self.await_pending_screenshot(browser_id, wait, started_at).await,
         }
     }
 
     pub async fn pending_confirmation(&self, browser_id: &str) -> Result<Option<BrowserPendingConfirmation>, String> {
         validate_session_name(session_name(browser_id))?;
-        self.clear_expired_confirmation(browser_id).await;
-        Ok(self.sessions.lock().await.get(browser_id)
-            .and_then(|entry| entry.pending_confirmation.as_ref())
-            .map(|pending| pending.details.clone()))
+        let mut sessions = self.sessions.lock().await;
+        let Some(entry) = sessions.get_mut(browser_id) else { return Ok(None) };
+        self.expire_confirmation_if_needed(browser_id, entry);
+        let abandoned_capture = entry.pending_confirmation.as_ref().is_some_and(|pending|
+            !pending.decision_in_flight && (entry.pending_screenshot.as_ref().is_some_and(|capture|
+                capture.reply.is_closed()) || pending.screenshot_dispatch_deadline
+                    .is_some_and(|latest| Instant::now() >= latest)));
+        if abandoned_capture {
+            self.guard_unresolved_screenshot(browser_id, entry);
+            entry.fail_pending_screenshot("Browser screenshot approval can no longer reach its caller");
+            if let Some(pending) = entry.pending_confirmation.as_mut() {
+                public_screenshot_expiry_at(pending, Instant::now());
+            }
+        }
+        Ok(entry.pending_confirmation.as_ref().map(|pending| pending.details.clone()))
     }
 
     pub async fn respond_confirmation(&self, browser_id: &str, id: &str, approve: bool) -> Result<Option<BrowserPendingConfirmation>, String> {
@@ -6668,39 +7627,224 @@ impl AgentBrowserManager {
     ) -> Result<Option<BrowserPendingConfirmation>, String>
     where
         F: FnOnce(String, u16, PendingBrowserConfirmation, String, bool)
-            -> Result<(BrowserPidRecord, BrowserConfirmationResponse), String> + Send + 'static,
+            -> Result<(BrowserPidRecord, BrowserConfirmationResponse), BrowserConfirmationFailure> + Send + 'static,
     {
         let session = session_name(browser_id).to_owned();
         let (port, pending, upstream_id) = {
             let mut sessions = self.sessions.lock().await;
             let entry = sessions.get_mut(browser_id).ok_or("Browser session has no pending confirmation")?;
-            if entry.pending_confirmation.as_ref().is_some_and(|pending|
-                !pending.decision_in_flight && Instant::now() >= pending.expires_at) {
-                entry.confirmation_pending = false;
-                entry.pending_confirmation = None;
+            self.expire_confirmation_if_needed(browser_id, entry);
+            if approve && entry.pending_confirmation.as_ref().is_some_and(|pending|
+                pending.details.id.as_deref() == Some(id) && pending.screenshot_caller_ended) {
+                return Err("Browser screenshot caller ended; deny the pending approval or close the session".into());
+            }
+            let screenshot_budget_exhausted = approve && entry.pending_screenshot.as_ref().is_some_and(|capture|
+                capture.prompt_id == id && (capture.reply.is_closed()
+                    || capture.deadline.saturating_duration_since(Instant::now()) < capture.replay_budget));
+            if screenshot_budget_exhausted {
+                self.guard_unresolved_screenshot(browser_id, entry);
+                entry.fail_pending_screenshot("Browser screenshot approval exceeded the request deadline");
+                if let Some(pending) = entry.pending_confirmation.as_mut() {
+                    public_screenshot_expiry_at(pending, Instant::now());
+                }
+                return Err("Browser screenshot approval exceeded the request deadline; deny the pending approval or close the session".into());
             }
             let pending = entry.pending_confirmation.as_mut().ok_or("Browser session has no pending confirmation")?;
             let (pending, upstream_id) = pending.begin_decision(id)?;
             (entry.port, pending, upstream_id)
         };
+        let close_dir = if approve && pending.closes_browser {
+            run_dir_for_session(&session)
+        } else {
+            None
+        };
         let pending_for_command = pending.clone();
         let session_for_command = session.clone();
         let result = tokio::task::spawn_blocking(move || {
+            if screenshot_approval_dispatch_expired(&pending_for_command, approve) {
+                return Err(BrowserConfirmationFailure::BeforeSend(
+                    "Browser screenshot approval exceeded the request deadline before dispatch".into()));
+            }
             decide(session_for_command, port, pending_for_command, upstream_id, approve)
-        }).await.map_err(|error| format!("Browser confirmation task failed: {error}"))
+        }).await.map_err(|error| BrowserConfirmationFailure::MaybeApplied(
+            format!("Browser confirmation task failed: {error}"), None))
             .and_then(|result| result);
+        let result = if approve && pending.closes_browser {
+            match result {
+                Ok((record, BrowserConfirmationResponse::ResolvedClosed)) => {
+                    if pending.daemon.as_ref() != Some(&record) || record.token != browser_owner_token() {
+                        Err(BrowserConfirmationFailure::MaybeApplied(
+                            "Browser daemon changed before close completed".into(), Some(record),
+                        ))
+                    } else {
+                        let check_session = session.clone();
+                        let check_record = record.clone();
+                        let departed = if let Some(dir) = close_dir {
+                            tokio::task::spawn_blocking(move || {
+                                confirmed_browser_close_departed(
+                                    &check_session, &dir, &check_record, Instant::now() + CLOSE_TIMEOUT,
+                                )
+                            }).await.unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        if departed {
+                            Ok((record, BrowserConfirmationResponse::ResolvedClosed))
+                        } else {
+                            Err(BrowserConfirmationFailure::MaybeApplied(
+                                "Browser close confirmation did not verify daemon departure".into(), Some(record),
+                            ))
+                        }
+                    }
+                }
+                Ok((record, decision @ BrowserConfirmationResponse::FollowUp(_))) => Ok((record, decision)),
+                Ok((record, BrowserConfirmationResponse::ConsumedFailure(error)))
+                    if pending.daemon.as_ref() == Some(&record)
+                        && record.token == browser_owner_token()
+                        && browser_close_policy_denial_error(&error) =>
+                {
+                    Ok((record, BrowserConfirmationResponse::ConsumedFailure(error)))
+                }
+                Ok((record, _)) => Err(BrowserConfirmationFailure::MaybeApplied(
+                    "Browser close confirmation did not report a completed close".into(), Some(record),
+                )),
+                Err(error) => Err(error),
+            }
+        } else {
+            result
+        };
         let mut sessions = self.sessions.lock().await;
         let entry = sessions.get_mut(browser_id).ok_or("Browser session closed during confirmation")?;
         if entry.pending_confirmation.as_ref().is_none_or(|current| current.daemon != pending.daemon || current.details.id.as_deref() != Some(id)) {
+            entry.fail_pending_screenshot("Browser screenshot approval changed while it was processed");
+            if result.as_ref().map_or_else(
+                |error| error.may_have_applied(), |_| true,
+            ) {
+                let verified_daemon = match &result {
+                    Ok((record, _)) => Some(record.clone()),
+                    Err(error) => error.verified_daemon().cloned().or_else(|| pending.daemon.clone()),
+                };
+                if approve {
+                    mark_uncertain_preset_confirmation(entry, id);
+                }
+                self.confirmation_recovery_required.lock().unwrap()
+                    .entry(browser_id.to_owned()).or_insert_with(|| BrowserConfirmationRecovery {
+                        daemon: verified_daemon, port,
+                    });
+                entry.revoke_active_bridges();
+                entry.browser_ready = false;
+                if entry.pending_confirmation.as_ref().is_some_and(|current|
+                    current.details.id.as_deref() == Some(id)) {
+                    entry.confirmation_pending = false;
+                    entry.pending_confirmation = None;
+                }
+            }
             return Err("Browser confirmation changed while it was processed".into());
         }
-        entry.pending_confirmation.as_mut().unwrap().decision_in_flight = false;
-        let (record, decision) = result?;
+        let (record, mut decision) = match result {
+            Ok(known) => {
+                entry.pending_confirmation.as_mut().unwrap().decision_in_flight = false;
+                known
+            }
+            Err(error) => {
+                if error.may_have_applied() {
+                    entry.fail_pending_screenshot("Browser screenshot approval outcome is uncertain");
+                    mark_uncertain_preset_confirmation(entry, id);
+                    self.confirmation_recovery_required.lock().unwrap()
+                        .entry(browser_id.to_owned()).or_insert_with(|| BrowserConfirmationRecovery {
+                            daemon: error.verified_daemon().cloned().or_else(|| pending.daemon.clone()), port,
+                        });
+                    entry.revoke_active_bridges();
+                    entry.browser_ready = false;
+                    entry.confirmation_pending = false;
+                    entry.pending_confirmation = None;
+                } else {
+                    entry.pending_confirmation.as_mut().unwrap().decision_in_flight = false;
+                    if approve && entry.pending_screenshot.as_ref().is_some_and(|capture|
+                        capture.prompt_id == id && (capture.reply.is_closed()
+                            || screenshot_approval_dispatch_expired(&pending, true))) {
+                        self.guard_unresolved_screenshot(browser_id, entry);
+                        entry.fail_pending_screenshot("Browser screenshot approval exceeded the request deadline");
+                    }
+                }
+                return Err(error.into_message());
+            }
+        };
+        if approve && pending.closes_browser && matches!(&decision, BrowserConfirmationResponse::ResolvedClosed) {
+            Self::finish_closed_browser_entry(entry);
+            return Ok(None);
+        }
         let record_pid = record.pid;
         let record_start = record.start_time;
+        let recovered = matches!(&decision, BrowserConfirmationResponse::Resolved
+            | BrowserConfirmationResponse::ResolvedClosed | BrowserConfirmationResponse::ResolvedPath(_))
+            && pending.daemon.as_ref() == Some(&record)
+            && record.token == browser_owner_token()
+            && self.confirmation_recovery_required.lock().unwrap().get(browser_id)
+                .is_some_and(|original| original.daemon.as_ref() == Some(&record));
         let preset_phase = preset_phase_for_confirmation(approve, &decision);
-        let response = Self::finish_confirmation_decision(entry, &session, record, decision);
+        let screenshot_path = match &mut decision {
+            BrowserConfirmationResponse::ResolvedPath(path) => Some(std::mem::take(path)),
+            _ => None,
+        };
+        let screenshot_matches = entry.pending_screenshot.as_ref().is_some_and(|capture|
+            capture.prompt_id == id && capture.daemon == record);
+        if entry.pending_screenshot.is_some() && !screenshot_matches {
+            entry.fail_pending_screenshot("Browser screenshot approval no longer matches its capture");
+        }
+        let mut response = Self::finish_confirmation_decision(entry, &session, record, decision);
         settle_preset_confirmation(entry, id, record_pid, record_start, preset_phase);
+        let mut screenshot_delivery = None;
+        if screenshot_matches {
+            if response.as_ref().ok().and_then(|pending| pending.as_ref()).is_some() {
+                let budget = entry.pending_screenshot.as_ref().map(|capture|
+                    (capture.deadline, capture.replay_budget));
+                let next = budget.and_then(|(deadline, replay_budget)| {
+                    let pending = entry.pending_confirmation.as_mut()?;
+                    screenshot_prompt_has_replay_budget(pending, deadline, replay_budget).then(|| {
+                        pending.screenshot_dispatch_deadline = Some(deadline - replay_budget);
+                        public_screenshot_expiry_at(pending, deadline - replay_budget);
+                        pending.details.clone()
+                    })
+                });
+                if let Some(next) = next.filter(|prompt| prompt.id.is_some()) {
+                    entry.pending_screenshot.as_mut().unwrap().prompt_id = next.id.clone().unwrap();
+                    response = Ok(Some(next));
+                } else {
+                    self.guard_unresolved_screenshot(browser_id, entry);
+                    entry.fail_pending_screenshot("Follow-up screenshot approval exceeded the request deadline");
+                    if let Some(pending) = entry.pending_confirmation.as_mut() {
+                        public_screenshot_expiry_at(pending, Instant::now());
+                        response = Ok(Some(pending.details.clone()));
+                    }
+                }
+            } else {
+                let result = if !approve {
+                    Err("Browser screenshot approval was denied".to_string())
+                } else if let Err(error) = &response {
+                    Err(error.clone())
+                } else {
+                    screenshot_path.ok_or_else(|| "Approved screenshot did not return a saved file".to_string())
+                };
+                if let Some(capture) = entry.pending_screenshot.take() {
+                    screenshot_delivery = Some((capture.reply, result));
+                }
+            }
+        }
+        if recovered && response.is_ok() {
+            self.confirmation_recovery_required.lock().unwrap().remove(browser_id);
+        }
+        drop(sessions);
+        if let Some((reply, result)) = screenshot_delivery {
+            if reply.is_closed() {
+                return response;
+            }
+            let result = match result {
+                Ok(path) => read_confirmed_screenshot_bounded(path).await,
+                Err(error) => Err(error),
+            };
+            let _ = reply.send(result);
+        }
         response
     }
 
@@ -6710,18 +7854,25 @@ impl AgentBrowserManager {
         record: BrowserPidRecord,
         decision: BrowserConfirmationResponse,
     ) -> Result<Option<BrowserPendingConfirmation>, String> {
+        let screenshot_caller_ended = entry.pending_confirmation.as_ref()
+            .is_some_and(|pending| pending.screenshot_caller_ended);
+        let closes_browser = entry.pending_confirmation.as_ref()
+            .is_some_and(|pending| pending.closes_browser);
         entry.revoke_active_bridges();
         entry.browser_ready = false;
         entry.running = true;
         refresh_stream_session_identity(entry, &record, session);
         match decision {
-            BrowserConfirmationResponse::Resolved => {
+            BrowserConfirmationResponse::Resolved | BrowserConfirmationResponse::ResolvedClosed
+            | BrowserConfirmationResponse::ResolvedPath(_) => {
                 entry.confirmation_pending = false;
                 entry.pending_confirmation = None;
                 Ok(None)
             }
             BrowserConfirmationResponse::FollowUp(details) => {
-                let next = PendingBrowserConfirmation::new(details, Some(record));
+                let mut next = PendingBrowserConfirmation::new(details, Some(record));
+                next.screenshot_caller_ended = screenshot_caller_ended;
+                next.closes_browser = closes_browser;
                 let public = next.details.clone();
                 entry.confirmation_pending = true;
                 entry.pending_confirmation = Some(next);
@@ -6804,6 +7955,9 @@ impl AgentBrowserManager {
                 entry.pid.is_some_and(|old_pid| old_pid != record.pid)
                     || entry.pid_start_time.is_some_and(|old_start| old_start != record.start_time)
             });
+            if replaced || record.is_none() {
+                entry.fail_pending_screenshot("Browser daemon changed before screenshot approval completed");
+            }
             ready = record.is_some() && (outcome == BrowserActionOutcome::Completed || (entry.browser_ready && !replaced));
             if outcome == BrowserActionOutcome::ConfirmationPending {
                 ready = false;
@@ -6872,7 +8026,7 @@ impl AgentBrowserManager {
 
     async fn spawn_locked(&self, browser_id: &str) -> Result<(), String> {
         let session = session_name(browser_id).to_string();
-        self.clear_expired_confirmation(browser_id).await;
+        self.require_no_pending_confirmation(browser_id).await?;
         #[cfg(not(windows))]
         self.settle_provisional_session(browser_id, &session, None).await;
         let port = self.allocate_port(browser_id).await?;
@@ -7007,24 +8161,35 @@ impl AgentBrowserManager {
         Ok(self.note_action_start(browser_id, action).await)
     }
 
-    /// Reset session state after a "close" action so the next command sees a
-    /// fresh daemon (and re-applies the default viewport). Called
-    /// unconditionally — even if the close reported an error the daemon
-    /// state is unknown at worst, and both consumers of `running` tolerate a
-    /// stale `false`: start_stream re-probes the socket, and a redundant
-    /// viewport apply on a still-live daemon is harmless right after the
-    /// agent chose to close it. The port allocation / map entry stays intact.
+    /// Reset session state only after a completed agent-facing close. A
+    /// pre-dispatch failure can leave a parked confirmation on the daemon.
+    /// The port allocation / map entry stays intact.
+    fn finish_closed_browser_entry(entry: &mut StreamSession) {
+        entry.fail_pending_screenshot("Browser closed before screenshot approval completed");
+        entry.running = false;
+        entry.browser_ready = false;
+        entry.confirmation_pending = false;
+        entry.pending_confirmation = None;
+        entry.pid = None;
+        entry.pid_start_time = None;
+        entry.stream_generation = 0;
+        entry.preset_navigation = None;
+    }
+
     async fn note_close_finished(&self, browser_id: &str) {
         let mut sessions = self.sessions.lock().await;
-        if let Some(s) = sessions.get_mut(browser_id) {
-            s.running = false;
-            s.browser_ready = false;
-            s.confirmation_pending = false;
-            s.pending_confirmation = None;
-            s.pid = None;
-            s.pid_start_time = None;
-            s.stream_generation = 0;
-            s.preset_navigation = None;
+        if let Some(entry) = sessions.get_mut(browser_id) {
+            Self::finish_closed_browser_entry(entry);
+        }
+    }
+
+    async fn guard_uncertain_close(&self, browser_id: &str) {
+        let mut sessions = self.sessions.lock().await;
+        if let Some(entry) = sessions.get_mut(browser_id) {
+            self.guard_unresolved_confirmation(browser_id, entry);
+            entry.fail_pending_screenshot("Browser close outcome is uncertain");
+            entry.confirmation_pending = false;
+            entry.pending_confirmation = None;
         }
     }
 
@@ -7037,10 +8202,40 @@ impl AgentBrowserManager {
     ) {
         // A JSON error may be returned as a payload after a failed exit, and
         // a confirmation response may exit successfully before the action.
-        let outcome = result.as_ref().map_or(BrowserActionOutcome::Failed, |(_, outcome)| *outcome);
         if action == "close" {
-            self.note_close_finished(browser_id).await;
+            match result {
+                Ok((response, BrowserActionOutcome::Completed)) if browser_close_completed_response(response) => {
+                    self.note_close_finished(browser_id).await;
+                }
+                Ok((response, BrowserActionOutcome::Failed)) if browser_close_policy_denial(response).is_some() => {}
+                Ok((response, BrowserActionOutcome::ConfirmationPending)) => {
+                    let details = browser_result_confirmation_details(response);
+                    let verified = if details.as_ref().and_then(|details| details.id.as_ref()).is_some() {
+                        if self.refresh_running_session(browser_id, session, BrowserActionOutcome::ConfirmationPending, details)
+                            .await.is_ok() {
+                            let mut sessions = self.sessions.lock().await;
+                            if let Some(pending) = sessions.get_mut(browser_id)
+                                .and_then(|entry| entry.pending_confirmation.as_mut()) {
+                                pending.closes_browser = pending.daemon.is_some();
+                                pending.closes_browser
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !verified {
+                        self.guard_uncertain_close(browser_id).await;
+                    }
+                }
+                Err(error) if !error.may_have_launched => {}
+                _ => self.guard_uncertain_close(browser_id).await,
+            }
         } else {
+            let outcome = result.as_ref().map_or(BrowserActionOutcome::Failed, |(_, outcome)| *outcome);
             let details = result.as_ref().ok().and_then(|(result, _)| browser_result_confirmation_details(result));
             let _ = self.refresh_running_session(browser_id, session, outcome, details).await;
         }
@@ -7095,24 +8290,59 @@ impl AgentBrowserManager {
             if sessions.get(browser_id).is_some_and(|entry| {
                 entry.pid.is_none() && !entry.browser_ready && !entry.confirmation_pending
             }) {
-                sessions.remove(browser_id);
+                self.retire_stream_allocation(&mut sessions, browser_id);
             }
         }
     }
 
     pub async fn run_command(&self, browser_id: &str, action: &str, params: serde_json::Value) -> Result<BrowserAutomationResult, String> {
+        let started_at = Instant::now();
         let session = session_name(browser_id).to_string();
+        validate_session_name(&session)?;
+        let manager = self.clone();
+        let browser_id = browser_id.to_owned();
+        let wait_browser_id = browser_id.clone();
+        let action = action.to_owned();
+        let dispatch = run_detached_browser_lifecycle(session, async move {
+            if action == "screenshot" {
+                let (result, outcome) = manager.run_command_locked_with_outcome(
+                    &browser_id, &action, params,
+                    crate::browser_viewport::configured_default_viewport(), None,
+                ).await?;
+                manager.prepare_screenshot_command_result(&browser_id, result, outcome, started_at).await
+            } else {
+                manager.run_command_locked(
+                    &browser_id, &action, params,
+                    crate::browser_viewport::configured_default_viewport(),
+                ).await.map(CommandResult::Ready)
+            }
+        }).await?;
+        self.complete_screenshot_command_result(&wait_browser_id, dispatch, started_at).await
+    }
+
+    /// Direct stream and OS input must share the confirmation lifecycle
+    /// gate with CLI actions. Otherwise input could pass a recovery check
+    /// just before a lost confirmation reply closes the session.
+    pub(crate) async fn run_direct_input_action(
+        &self, browser_id: &str, action: &str, params: serde_json::Value,
+    ) -> Result<BrowserAutomationResult, String> {
+        let session = session_name(browser_id).to_owned();
         validate_session_name(&session)?;
         let manager = self.clone();
         let browser_id = browser_id.to_owned();
         let action = action.to_owned();
         run_detached_browser_lifecycle(session, async move {
-            manager.run_command_locked(
-                &browser_id,
-                &action,
-                params,
-                crate::browser_viewport::configured_default_viewport(),
-            ).await
+            manager.require_no_pending_confirmation(&browser_id).await?;
+            match action.as_str() {
+                "click_at" | "type_at" | "scroll_at" | "key_press" | "drag" => {
+                    let identity = manager.verified_stream_identity(&browser_id).await?;
+                    crate::stream_input::handle_vision_action(identity, &action, params, &browser_id).await
+                }
+                "click_os" | "type_os" => {
+                    crate::os_input::handle_os_action(&action, params, &browser_id).await
+                }
+                _ => Err(format!("Unknown direct browser action: {action}")),
+            }
         }).await
     }
 
@@ -7170,7 +8400,10 @@ impl AgentBrowserManager {
     async fn ensure_preset_navigation_locked(
         &self, browser_id: &str, url: String, retry_failed: bool,
     ) -> Result<BrowserPresetNavigationStatus, String> {
-        self.clear_expired_confirmation(browser_id).await;
+        let (recovery, _) = self.confirmation_state_after_expiry(browser_id).await;
+        if recovery {
+            return Err(Self::confirmation_recovery_error(browser_id));
+        }
         {
             let mut sessions = self.sessions.lock().await;
             if let Some(stream) = sessions.get_mut(browser_id) {
@@ -7255,13 +8488,18 @@ impl AgentBrowserManager {
         expected_identity: Option<BrowserStreamIdentity>,
     ) -> Result<(BrowserAutomationResult, BrowserActionOutcome), String> {
         let session = session_name(browser_id).to_string();
-        self.clear_expired_confirmation(browser_id).await;
-        #[cfg(not(windows))]
-        self.settle_provisional_session(browser_id, &session, None).await;
-        if action != "close" && self.sessions.lock().await.get(browser_id).is_some_and(|entry| entry.confirmation_pending) {
+        let (recovery_required, pending) = self.confirmation_state_after_expiry(browser_id).await;
+        if recovery_required {
+            return Err(Self::confirmation_recovery_error(browser_id));
+        }
+        if pending {
             return Err(format!("Browser confirmation is pending for session {session}"));
         }
+        #[cfg(not(windows))]
+        self.settle_provisional_session(browser_id, &session, None).await;
+        self.require_no_pending_confirmation(browser_id).await?;
         let port = self.allocate_port(browser_id).await?;
+        let browser_binary = self.browser_binary()?;
         // Reject an invalid requested action before a configured viewport
         // could launch a daemon for a command that will never run.
         #[cfg(windows)]
@@ -7269,8 +8507,6 @@ impl AgentBrowserManager {
             build_agent_browser_argv_groups(&session, action, &params)?;
             self.note_action_start(browser_id, action).await
         };
-        #[cfg(not(windows))]
-        let browser_binary = resolve_binary()?;
         #[cfg(not(windows))]
         let was_running = self.prepare_unix_action(
             browser_id, &session, action, &params, &browser_binary,
@@ -7292,8 +8528,9 @@ impl AgentBrowserManager {
             if let Some(spec) = default_viewport {
                 let bid = browser_id.to_string();
                 let vp_params = crate::browser_viewport::socket_action(spec);
+                let viewport_binary = browser_binary.clone();
                 let viewport_result = tokio::task::spawn_blocking(move || {
-                    execute_agent_browser_action_with_status(&bid, "viewport", vp_params, port, None)
+                    execute_agent_browser_action_with_binary(&bid, "viewport", vp_params, port, None, viewport_binary)
                 })
                 .await;
                 viewport_may_have_launched = match viewport_result {
@@ -7308,7 +8545,7 @@ impl AgentBrowserManager {
         let owned_browser_id = browser_id.to_string();
         let owned_action = action.to_string();
         let result = tokio::task::spawn_blocking(move || {
-            execute_agent_browser_action_with_status(&owned_browser_id, &owned_action, params, port, expected_identity)
+            execute_agent_browser_action_with_binary(&owned_browser_id, &owned_action, params, port, expected_identity, browser_binary)
         })
         .await
         .map_err(|e| BrowserActionFailure::after_launch(format!("agent-browser action task failed: {e}")))
@@ -7317,6 +8554,22 @@ impl AgentBrowserManager {
         self.reconcile_action_attempt(
             browser_id, &session, action, was_running, viewport_may_have_launched, &result,
         ).await;
+
+        if action == "close" {
+            self.require_confirmation_recovered(browser_id)?;
+            if let Ok((response, outcome)) = &result {
+                match outcome {
+                    BrowserActionOutcome::Completed => {}
+                    BrowserActionOutcome::ConfirmationPending => {
+                        return Err(format!("Browser confirmation is pending for session {session}"));
+                    }
+                    BrowserActionOutcome::Failed => {
+                        return Err(browser_close_policy_denial(response)
+                            .unwrap_or("Browser close failed").to_owned());
+                    }
+                }
+            }
+        }
 
         result.map_err(|error| error.message)
     }
@@ -7351,100 +8604,75 @@ impl AgentBrowserManager {
         }
     }
 
+    async fn reconcile_screenshot_confirmation(
+        &self, browser_id: &str, session: &str, stdout: &str, status_success: bool,
+    ) -> Result<Option<String>, String> {
+        if browser_action_outcome(status_success, stdout) != BrowserActionOutcome::ConfirmationPending {
+            return Ok(None);
+        }
+        let request_id = make_request_id();
+        let result = Ok((BrowserAutomationResult {
+            request_id: request_id.clone(),
+            browser_id: browser_id.to_owned(),
+            data: serde_json::json!({ "raw": stdout }),
+            message: None,
+        }, BrowserActionOutcome::ConfirmationPending));
+        self.reconcile_action_result(browser_id, session, "screenshot", &result).await;
+        Ok(Some(request_id))
+    }
+
     pub async fn get_screenshot(&self, browser_id: &str) -> Result<String, String> {
+        let started_at = Instant::now();
         let session = session_name(browser_id).to_string();
         validate_session_name(&session)?;
         let manager = self.clone();
         let browser_id = browser_id.to_owned();
-        run_detached_browser_lifecycle(session, async move {
-            manager.get_screenshot_locked(&browser_id).await
-        }).await
+        let wait_browser_id = browser_id.clone();
+        let dispatch = run_detached_browser_lifecycle(session, async move {
+            manager.get_screenshot_locked(&browser_id, started_at).await
+        }).await?;
+        self.complete_screenshot_result(&wait_browser_id, dispatch, started_at).await
     }
 
-    async fn get_screenshot_locked(&self, browser_id: &str) -> Result<String, String> {
+    async fn get_screenshot_locked(&self, browser_id: &str, started_at: Instant) -> Result<ScreenshotResult, String> {
+        self.require_no_pending_confirmation(browser_id).await?;
         let session = session_name(browser_id).to_string();
         let port = self.allocate_port(browser_id).await?;
+        let session_for_command = session.clone();
+        let bin = self.browser_binary()?;
 
-        // The CLI call + file read are blocking; run them off the executor
-        // under a hard timeout so a wedged screenshot can't hang the runtime.
-        tokio::task::spawn_blocking(move || -> Result<String, String> {
-            require_owned_browser_session(&session)?;
-            let bin = resolve_binary()?;
-            stop_previous_app_browser_daemon(&session, &bin)?;
-
-            #[cfg(target_os = "windows")]
-            let output = run_agent_browser_native(
-                &bin,
-                &[
-                    "screenshot".into(),
-                    "--session".into(),
-                    session.clone(),
-                ],
-                &session,
-                port,
-                false,
-                ACTION_TIMEOUT,
-            )
-            .map_err(|e| format!("Failed to get screenshot: {}", e))?;
-            #[cfg(not(target_os = "windows"))]
-            let output = {
-                let mut cmd = std::process::Command::new("sh");
-                set_browser_owner_env(&mut cmd, &session)?;
-                cmd.args(["-c", &format!("{} screenshot --session {}", shell_binary(&bin), shell_quote(&session))])
-                    .env("AGENT_BROWSER_STREAM_PORT", port.to_string())
-                    .env("AGENT_BROWSER_ARGS", STEALTH_CHROMIUM_ARGS)
-                    .env("AGENT_BROWSER_USER_AGENT", stealth_user_agent());
-                output_capture_and_track_browser_daemon(cmd, ACTION_TIMEOUT, &session)
-                    .map_err(|e| format!("Failed to get screenshot: {}", e))?
-            };
-
-            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-            if output.status.success() {
-                let _ = track_current_browser_daemon(&session);
-            }
-
-            // Parse the screenshot path from output like "Screenshot saved to /path/to/file.png"
-            // Strip ANSI codes (escape sequences like \x1b[32m)
-            let mut clean = String::new();
-            let mut in_ansi = false;
-            for c in stdout.chars() {
-                if c == '\x1b' {
-                    in_ansi = true;
-                } else if in_ansi && c == 'm' {
-                    in_ansi = false;
-                } else if !in_ansi {
-                    clean.push(c);
-                }
-            }
-
-            if let Some(path_start) = clean.find("Screenshot saved to ") {
-                let path = clean[path_start + 19..].trim();
-
-                // Read the file and convert to base64
-                if let Ok(data) = std::fs::read(path) {
-                    let base64 = base64_encode(&data);
-                    return Ok(format!("data:image/png;base64,{}", base64));
-                }
-            }
-
-            Ok(clean)
+        // Keep both the CLI call and the later bounded file read off the
+        // async executor.
+        let (stdout, status_success) = tokio::task::spawn_blocking(move || {
+            capture_screenshot_with_binary(&session_for_command, port, &bin)
         })
         .await
-        .map_err(|e| format!("agent-browser screenshot task failed: {e}"))?
+        .map_err(|e| format!("agent-browser screenshot task failed: {e}"))??;
+        if let Some(request_id) = self.reconcile_screenshot_confirmation(browser_id, &session, &stdout, status_success).await? {
+            self.bind_late_screenshot_daemon(browser_id).await?;
+            let wait = self.register_pending_screenshot(
+                browser_id, request_id, started_at, screenshot_replay_budget(),
+            ).await?;
+            Ok(ScreenshotResult::Pending(wait))
+        } else {
+            Ok(ScreenshotResult::Ready(screenshot_content_bounded(stdout).await?))
+        }
     }
 
     /// Atomic teardown for a session. Ordered so each step's failure
     /// leaves the system in a recoverable state:
     ///
-    ///   1. Pop the session from the map under the lock — no other caller
-    ///      can find it after this point, even if subsequent steps stall.
+    ///   1. Pin any pending approval for recovery, then pop the session from
+    ///      the map under the lock so later callers cannot reuse it.
     ///   2. Verify the daemon's process marker, session, and start time.
     ///   3. Close the verified daemon using the platform's bound process or
     ///      control peer, with a Linux pidfd fallback when necessary.
     ///   4. Clean up our PID file in the private record directory.
     ///
     /// Pending Chrome cleanup or an unconfirmed close restores the session
-    /// and returns a retryable error. Other teardown failures remain best-effort.
+    /// and returns a retryable error. An uncertain confirmation also returns a
+    /// retryable error until teardown or a verified reset clears its recovery
+    /// guard. Other teardown failures remain best-effort.
     pub async fn close(&self, browser_id: &str) -> Result<(), String> {
         let session = session_name(browser_id).to_string();
         validate_session_name(&session)?;
@@ -7458,8 +8686,24 @@ impl AgentBrowserManager {
     async fn close_locked(&self, browser_id: &str) -> Result<(), String> {
         let session = session_name(browser_id).to_string();
 
-        // Step 1: pop the session under the lock so nothing else races us.
-        let removed = self.sessions.lock().await.remove(browser_id);
+        // Step 1: pin a pending approval before retiring its session state.
+        let (removed, recovery) = {
+            let mut sessions = self.sessions.lock().await;
+            if let Some(entry) = sessions.get_mut(browser_id) {
+                if entry.confirmation_pending || entry.pending_confirmation.is_some()
+                    || entry.pending_screenshot.is_some()
+                {
+                    self.guard_unresolved_confirmation(browser_id, entry);
+                }
+            }
+            let removed = sessions.remove(browser_id);
+            self.ambiguous_presets.lock().unwrap().remove(browser_id);
+            let recovery = self.confirmation_recovery_required.lock().unwrap().get(browser_id).cloned();
+            (removed, recovery)
+        };
+        // Capture the old control namespace before teardown can change the
+        // path selected by run_dir_for_session.
+        let recovery_dir = recovery.as_ref().and_then(|_| run_dir_for_session(&session));
         #[cfg(not(target_os = "macos"))]
         let had_session = removed.is_some();
         #[cfg(target_os = "macos")]
@@ -7504,16 +8748,15 @@ impl AgentBrowserManager {
         // async executor — the failure mode that hung `cargo test` to the
         // 30-minute CI job timeout on Windows runners (issue #96).
         #[cfg(not(test))]
-        let shutdown_outcome = if let Some(removed) = removed.as_ref() {
+        let shutdown_outcome = {
             let session_for_shutdown = session.clone();
-            let removed_pid = removed.pid;
+            let removed_pid = removed.as_ref().and_then(|stream| stream.pid);
+            let pinned_daemon = recovery.as_ref().and_then(|guard| guard.daemon.clone());
             tokio::task::spawn_blocking(move || {
-                Self::shutdown_session_processes(&session_for_shutdown, removed_pid)
+                Self::shutdown_session_processes(&session_for_shutdown, removed_pid, pinned_daemon)
             })
             .await
             .unwrap_or(BrowserDaemonStopOutcome::Attempted)
-        } else {
-            BrowserDaemonStopOutcome::Attempted
         };
         #[cfg(test)]
         let shutdown_outcome = BrowserDaemonStopOutcome::Attempted;
@@ -7565,13 +8808,54 @@ impl AgentBrowserManager {
         {
             let _ = had_failed_attempts;
             if let Some((dir, record, files)) = closing_files {
+                let cleanup_session = session.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    cleanup_closed_browser_files(&dir, &session, &record, &files, || {
+                    cleanup_closed_browser_files(&dir, &cleanup_session, &record, &files, || {
                         macos_browser_process_exited(&record)
                     })
                 })
                 .await;
             }
+        }
+
+        // Close is best-effort. A failed teardown must not let a later
+        // allocation attach to the daemon whose confirmation is unresolved.
+        if let Some(recovery) = recovery {
+            let expected = recovery.clone();
+            let session_for_check = session.clone();
+            let departed = tokio::task::spawn_blocking(move || match recovery.daemon {
+                Some(record) => {
+                    #[cfg(target_os = "macos")]
+                    let process_gone = macos_browser_process_exited(&record);
+                    #[cfg(not(target_os = "macos"))]
+                    let process_gone = process_exit_confirmed(record.pid)
+                        || (record.native_start && process_start_time(record.pid)
+                            .is_some_and(|start| start != record.start_time));
+                    process_gone && recovery_dir.as_ref().is_some_and(|dir| {
+                        let endpoint_absent = probe_browser_control_endpoint(&session_for_check, dir)
+                            == BrowserControlEndpointProbe::Absent;
+                        #[cfg(windows)]
+                        let endpoint_absent = endpoint_absent || departed_pinned_browser_control_endpoint_absent(
+                            &session_for_check, dir, &record,
+                        );
+                        endpoint_absent
+                    })
+                }
+                None => confirmation_recovery_namespace_clear(&session_for_check)
+                    && std::net::TcpListener::bind(("127.0.0.1", recovery.port)).is_ok(),
+            }).await.unwrap_or(false);
+            if departed {
+                let mut guards = self.confirmation_recovery_required.lock().unwrap();
+                if guards.get(browser_id) == Some(&expected) {
+                    guards.remove(browser_id);
+                }
+            }
+        }
+
+        if self.confirmation_recovery_required.lock().unwrap().contains_key(browser_id) {
+            return Err(format!(
+                "Browser confirmation recovery for session {session} is unverified; retry close after the daemon exits",
+            ));
         }
 
         Ok(())
@@ -7591,6 +8875,7 @@ impl AgentBrowserManager {
         if let Some(error) = retry_error {
             if let Some(mut removed) = removed {
                 removed.revoke_active_bridges();
+                removed.fail_pending_screenshot("Browser close is still pending; retry the screenshot");
                 removed.running = true;
                 removed.browser_ready = false;
                 removed.confirmation_pending = false;
@@ -7608,10 +8893,15 @@ impl AgentBrowserManager {
     /// uses CLI close with a pidfd fallback; macOS sends close to a verified
     /// control peer. This can block, so close runs it off the async executor.
     #[cfg(not(test))]
-    fn shutdown_session_processes(session: &str, removed_pid: Option<u32>) -> BrowserDaemonStopOutcome {
-        let Some(record) = shutdown_record_owned_by_this_app(session, removed_pid) else {
-            return BrowserDaemonStopOutcome::Attempted;
+    fn shutdown_session_processes(
+        session: &str, removed_pid: Option<u32>, pinned_daemon: Option<BrowserPidRecord>,
+    ) -> BrowserDaemonStopOutcome {
+        let record = match pinned_daemon {
+            Some(pinned) => shutdown_record_owned_by_this_app(session, Some(pinned.pid))
+                .filter(|record| record == &pinned),
+            None => shutdown_record_owned_by_this_app(session, removed_pid),
         };
+        let Some(record) = record else { return BrowserDaemonStopOutcome::Attempted };
         if let Ok(bin) = resolve_binary() {
             stop_owned_browser_daemon(session, &record, &bin)
         } else {
@@ -7655,6 +8945,7 @@ impl AgentBrowserManager {
         details: Option<BrowserConfirmationDetails>,
     ) {
         self.sessions.lock().await.entry(browser_id.to_string()).and_modify(|entry| {
+            entry.fail_pending_screenshot("Browser approval changed before screenshot capture completed");
             entry.revoke_active_bridges();
             entry.running = port_alive;
             entry.browser_ready = false;
@@ -7679,9 +8970,10 @@ impl AgentBrowserManager {
         session: &str,
         attachment: BrowserAttachment,
     ) -> Result<bool, String> {
+        let mut sessions = self.sessions.lock().await;
+        self.require_confirmation_recovered(browser_id)?;
         match attachment {
             BrowserAttachment::Attached => {
-                let mut sessions = self.sessions.lock().await;
                 let stream = sessions.get_mut(browser_id)
                     .ok_or_else(|| format!("Browser session {session} closed during attachment check"))?;
                 if stream.confirmation_pending || stream.pending_confirmation.is_some() {
@@ -7692,7 +8984,7 @@ impl AgentBrowserManager {
                 Ok(true)
             }
             BrowserAttachment::Unattached => {
-                if self.sessions.lock().await.get(browser_id).is_some_and(|stream| stream.confirmation_pending) {
+                if sessions.get(browser_id).is_some_and(|stream| stream.confirmation_pending) {
                     Err(format!("Browser confirmation is pending for session {session}"))
                 } else {
                     Ok(false)
@@ -7714,6 +9006,27 @@ impl AgentBrowserManager {
         match ownership {
             Some(true) => Ok(()),
             Some(false) => {
+                let mut sessions = self.sessions.lock().await;
+                if let Some(entry) = sessions.get_mut(browser_id).filter(|entry| entry.port == port) {
+                    self.expire_confirmation_if_needed(browser_id, entry);
+                    let mut recovery = self.confirmation_recovery_required.lock().unwrap().contains_key(browser_id);
+                    if !recovery && entry.pending_screenshot.is_some()
+                        && !entry.confirmation_pending && entry.pending_confirmation.is_none() {
+                        self.guard_unresolved_screenshot(browser_id, entry);
+                        entry.fail_pending_screenshot("Browser stream listener was lost during screenshot recovery");
+                        recovery = true;
+                    }
+                    if recovery || entry.confirmation_pending || entry.pending_confirmation.is_some() {
+                        // A lost stream listener does not prove that the
+                        // separate control daemon released its parked action.
+                        entry.revoke_active_bridges();
+                        entry.running = false;
+                        entry.browser_ready = false;
+                        return Err(if recovery { Self::confirmation_recovery_error(browser_id) }
+                            else { format!("Browser confirmation is pending for session {session}") });
+                    }
+                }
+                drop(sessions);
                 self.clear_stale_running_stream_allocation(browser_id, port).await;
                 Err(format!("Browser stream port {port} is not owned by session {session}"))
             }
@@ -7773,6 +9086,19 @@ impl AgentBrowserManager {
         .await
         .map_err(|error| format!("Could not inspect browser session {session}: {error}"))??;
         if let Some(reason) = departed {
+            {
+                let mut sessions = self.sessions.lock().await;
+                if let Some(entry) = sessions.get_mut(browser_id).filter(|entry| entry.port == port) {
+                    self.expire_confirmation_if_needed(browser_id, entry);
+                    if entry.confirmation_pending || entry.pending_confirmation.is_some()
+                        || entry.pending_screenshot.is_some() {
+                        self.guard_unresolved_confirmation(browser_id, entry);
+                        entry.fail_pending_screenshot("Browser daemon exited before approval completed");
+                        entry.confirmation_pending = false;
+                        entry.pending_confirmation = None;
+                    }
+                }
+            }
             self.clear_stale_running_stream_allocation(browser_id, port).await;
             return Err(format!("Browser session {session} {reason}"));
         }
@@ -7785,7 +9111,10 @@ impl AgentBrowserManager {
 
     async fn start_stream_locked(&self, browser_id: &str) -> Result<String, String> {
         let session = session_name(browser_id).to_string();
-        self.clear_expired_confirmation(browser_id).await;
+        let (recovery, _) = self.confirmation_state_after_expiry(browser_id).await;
+        if recovery {
+            return Err(Self::confirmation_recovery_error(browser_id));
+        }
         #[cfg(not(windows))]
         self.settle_provisional_session(browser_id, &session, None).await;
 
@@ -7849,6 +9178,7 @@ impl AgentBrowserManager {
             }
             // A dead socket or a live daemon without an attached browser
             // cannot satisfy the stream. Reopen it below.
+            self.require_no_pending_confirmation(browser_id).await?;
             self.sessions
                 .lock()
                 .await
@@ -7866,6 +9196,7 @@ impl AgentBrowserManager {
 
         // A previous daemon for this session must be stopped before we assign
         // a new stream port. Only a verified Codemux-owned daemon is eligible.
+        self.require_no_pending_confirmation(browser_id).await?;
         let bin = {
             let session_for_close = session.clone();
             tokio::task::spawn_blocking(move || -> Result<String, String> {
@@ -7928,6 +9259,7 @@ impl AgentBrowserManager {
                         false,
                         OPEN_TIMEOUT.saturating_sub(started.elapsed()),
                         record.clone(),
+                        None,
                     ),
                     log_file,
                     &session,
@@ -9512,6 +10844,33 @@ mod tests {
         assert_eq!(peer_pid, Some(child_pid));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn delayed_windows_screenshot_relay_expires_before_upstream_write() {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut cli = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut relay, _) = listener.accept().unwrap();
+        assert_eq!(connected_tcp_peer_pid(&relay), Some(std::process::id()));
+        let record = test_browser_record(std::process::id(), 1, browser_owner_token().to_owned());
+        let send_state = std::sync::atomic::AtomicU8::new(RELAY_APPROVAL_NOT_SENT);
+        let latest = Instant::now() + Duration::from_millis(50);
+        std::thread::sleep(Duration::from_millis(70));
+        cli.write_all(b"{\"id\":\"late\",\"action\":\"confirm\"}\n").unwrap();
+        let error = relay_browser_command(&mut relay, "delayed-relay-test", &record,
+            std::process::id(), Duration::from_secs(2), Some(latest), &send_state).unwrap_err();
+        assert!(error.get_ref().is_some_and(|source|
+            source.downcast_ref::<BrowserApprovalDispatchExpired>().is_some()));
+        assert_eq!(send_state.load(Ordering::Acquire), RELAY_APPROVAL_EXPIRED_BEFORE_SEND);
+
+        let maybe_applied = std::sync::atomic::AtomicU8::new(RELAY_APPROVAL_WRITE_ATTEMPTED);
+        let error = expire_relay_approval_before_send(&maybe_applied);
+        assert!(!error.get_ref().is_some_and(|source|
+            source.downcast_ref::<BrowserApprovalDispatchExpired>().is_some()));
+        assert_eq!(maybe_applied.load(Ordering::Acquire), RELAY_APPROVAL_WRITE_ATTEMPTED);
+    }
+
     #[cfg(unix)]
     #[test]
     fn live_control_socket_without_pid_is_rejected() {
@@ -9802,6 +11161,7 @@ mod tests {
             browser_ready: true,
             confirmation_pending: false,
             pending_confirmation: None,
+            pending_screenshot: None,
             pid: Some(41),
             pid_start_time: Some(100),
             stream_generation: 1,
@@ -9839,6 +11199,7 @@ mod tests {
             browser_ready: true,
             confirmation_pending: false,
             pending_confirmation: None,
+            pending_screenshot: None,
             pid: Some(identity.pid),
             pid_start_time: Some(identity.start_time),
             stream_generation: identity.generation,
@@ -10021,6 +11382,7 @@ mod tests {
             browser_ready: false,
             confirmation_pending: true,
             pending_confirmation: Some(pending),
+            pending_screenshot: None,
             pid: Some(identity.pid),
             pid_start_time: Some(identity.start_time),
             stream_generation: identity.generation,
@@ -10106,6 +11468,795 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uncertain_confirmation_blocks_attachment_stream_and_commands_until_close() {
+        let (manager, session, _record, prompt_id) = preset_pending_fixture().await;
+        let identity = current_process_stream_identity(manager.get_port(&session).await.unwrap());
+        manager.respond_confirmation_locked_with(&session, &prompt_id, true,
+            |_session, _port, _pending, _upstream_id, _approve| {
+                Err(BrowserConfirmationFailure::MaybeApplied("reply lost".into(), None))
+            }).await.unwrap_err();
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.reconcile_existing_stream_attachment(
+            &session, &session, BrowserAttachment::Attached,
+        ).await.unwrap_err().contains("confirmation outcome is uncertain"));
+        assert!(!manager.sessions.lock().await.get(&session).unwrap().browser_ready);
+
+        // Even a stale readiness write cannot publish the old capability.
+        manager.sessions.lock().await.get_mut(&session).unwrap().browser_ready = true;
+        assert!(manager.verified_stream_identity(&session).await.is_err());
+        assert!(manager.verified_stream_identity_for_port(identity.port).await.is_none());
+        assert!(manager.subscribe_active_stream(identity).await.is_none());
+        assert!(manager.run_command_locked_with_outcome(&session, "open",
+            serde_json::json!({"url": "https://example.com"}), None, None,
+        ).await.unwrap_err().contains("confirmation outcome is uncertain"));
+        assert!(manager.spawn_locked(&session).await.unwrap_err().contains("confirmation outcome is uncertain"));
+        assert!(manager.start_stream_locked(&session).await.unwrap_err().contains("confirmation outcome is uncertain"));
+        assert!(manager.get_screenshot_locked(&session, Instant::now()).await.unwrap_err().contains("confirmation outcome is uncertain"));
+        assert!(manager.run_direct_input_action(&session, "click_at", serde_json::json!({"x": 1, "y": 1}))
+            .await.unwrap_err().contains("confirmation outcome is uncertain"));
+        assert!(manager.run_direct_input_action(&session, "click_os", serde_json::json!({"x": 1, "y": 1}))
+            .await.unwrap_err().contains("confirmation outcome is uncertain"));
+
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+        // Unit-test close skips process shutdown. A still-live daemon cannot
+        // qualify as recovery, even after its session allocation is removed.
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.verified_stream_identity_for_port(identity.port).await.is_none());
+        assert!(manager.subscribe_active_stream(identity).await.is_none());
+        manager.allow_test_stream_session(&session, identity.port).await;
+        assert!(manager.verified_stream_identity(&session).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn direct_input_checks_recovery_after_waiting_for_confirmation_gate() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("confirmation-input-{}", uuid::Uuid::new_v4().simple());
+        let port = manager.allocate_port(&session).await.unwrap();
+        let gate = browser_lifecycle_gate(&session).lock_owned().await;
+        let input_manager = manager.clone();
+        let input_session = session.clone();
+        let input = tokio::spawn(async move {
+            input_manager.run_direct_input_action(&input_session, "click_at",
+                serde_json::json!({"x": 1, "y": 1})).await
+        });
+        tokio::task::yield_now().await;
+        manager.confirmation_recovery_required.lock().unwrap().insert(session,
+            BrowserConfirmationRecovery { daemon: None, port });
+        drop(gate);
+        assert!(input.await.unwrap().unwrap_err().contains("confirmation outcome is uncertain"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn close_releases_confirmation_guard_only_after_old_process_exits() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("confirmation-close-{}", uuid::Uuid::new_v4().simple());
+        manager.allocate_port(&session).await.unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let record = test_browser_record(child.id(), process_start_time(child.id()).unwrap(),
+            browser_owner_token().to_owned());
+        let port = manager.get_port(&session).await.unwrap();
+        manager.confirmation_recovery_required.lock().unwrap()
+            .insert(session.clone(), BrowserConfirmationRecovery {
+                daemon: Some(record), port,
+            });
+
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        manager.close_locked(&session).await.unwrap();
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+    }
+
+    #[tokio::test]
+    async fn close_requires_empty_namespace_when_confirmation_daemon_was_unpinned() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("confirmation-unpinned-{}", uuid::Uuid::new_v4().simple());
+        manager.allocate_port(&session).await.unwrap();
+        let dir = run_dir_for_session(&session).unwrap();
+        let pid_path = dir.join(format!("{session}.pid"));
+        std::fs::write(&pid_path, b"unverified").unwrap();
+        let port = manager.get_port(&session).await.unwrap();
+        manager.confirmation_recovery_required.lock().unwrap().insert(session.clone(),
+            BrowserConfirmationRecovery { daemon: None, port });
+
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        std::fs::remove_file(pid_path).unwrap();
+        manager.close_locked(&session).await.unwrap();
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn expired_unpinned_prompt_close_accepts_departed_windows_owner_record() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("confirmation-unpinned-win-{}", uuid::Uuid::new_v4().simple());
+        let port = manager.allocate_port(&session).await.unwrap();
+        let mut pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("expired".into()), description: "Approve action".into(),
+        }, None);
+        pending.expires_at = Instant::now() - Duration::from_millis(1);
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        assert!(manager.pending_confirmation(&session).await.unwrap().is_none());
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap()
+            .get(&session), Some(&BrowserConfirmationRecovery { daemon: None, port }));
+
+        let record = test_browser_record(u32::MAX, 1, browser_owner_token().to_owned());
+        let record_path = session_pid_path(&session).unwrap();
+        let mut foreign = record.clone();
+        foreign.token = "other-app".into();
+        write_browser_pid_record(&record_path, &foreign).unwrap();
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+        assert!(record_path.exists(), "an unverified close must retain the owner record");
+
+        // Test builds skip process shutdown. The retained record can release
+        // unpinned recovery once it belongs to this app and its PID has gone.
+        write_browser_pid_record(&record_path, &record).unwrap();
+        manager.close_locked(&session).await.unwrap();
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(record_path.exists(), "verified close keeps the Windows record");
+        std::fs::remove_file(record_path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn pinned_close_ignores_unrelated_listener_on_departed_daemon_port() {
+        use std::io::Write;
+
+        let manager = AgentBrowserManager::new();
+        let session = format!("confirmation-stale-port-{}", uuid::Uuid::new_v4().simple());
+        let stream_port = manager.allocate_port(&session).await.unwrap();
+        let old = test_browser_record(u32::MAX, 1, browser_owner_token().to_owned());
+        let dir = run_dir_for_session(&session).unwrap();
+        let record_path = session_pid_path(&session).unwrap();
+        write_browser_pid_record(&record_path, &old).unwrap();
+        let pid_path = dir.join(format!("{session}.pid"));
+        std::fs::write(&pid_path, old.pid.to_string()).unwrap();
+        let unrelated = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = unrelated.local_addr().unwrap().port();
+        let port_path = dir.join(format!("{session}.port"));
+        let mut port_file = clack_private_fs::create_new_file(&port_path).unwrap();
+        port_file.write_all(b"invalid").unwrap();
+        port_file.sync_all().unwrap();
+        drop(port_file);
+        manager.confirmation_recovery_required.lock().unwrap().insert(session.clone(),
+            BrowserConfirmationRecovery { daemon: Some(old.clone()), port: stream_port });
+
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        std::fs::write(&port_path, port.to_string()).unwrap();
+        assert_eq!(probe_browser_control_endpoint(&session, &dir), BrowserControlEndpointProbe::Reachable);
+        assert!(departed_pinned_browser_control_endpoint_absent(&session, &dir, &old));
+
+        manager.close_locked(&session).await.unwrap();
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(record_path.exists(), "Windows keeps the exact owner record");
+        assert!(std::net::TcpStream::connect(unrelated.local_addr().unwrap()).is_ok(),
+            "close must not stop the unrelated listener");
+        std::fs::remove_file(port_path).unwrap();
+        std::fs::remove_file(pid_path).unwrap();
+        std::fs::remove_file(record_path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn before_dispatch_agent_close_preserves_confirmation_and_screenshot_waiter_for_deny() {
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        let wait = manager.register_pending_screenshot(
+            &session, "close-failed-screenshot".into(), Instant::now(), Duration::from_secs(1),
+        ).await.unwrap();
+        let result = Err(BrowserActionFailure::before_launch("close was not sent".into()));
+        manager.reconcile_action_attempt(&session, &session, "close", true, false, &result).await;
+
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id.as_deref(),
+            Some(host_id.as_str()));
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_screenshot.is_some());
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        manager.respond_confirmation_locked_with(&session, &host_id, false,
+            move |_session, _port, _pending, _upstream_id, approve| {
+                assert!(!approve);
+                Ok((record, BrowserConfirmationResponse::Resolved))
+            }).await.unwrap();
+        assert!(wait.reply.await.unwrap().unwrap_err().contains("denied"));
+    }
+
+    #[tokio::test]
+    async fn pane_close_with_live_pending_daemon_requires_recovery() {
+        let (manager, session, record, _host_id) = preset_pending_fixture().await;
+        let wait = manager.register_pending_screenshot(
+            &session, "pane-close-screenshot".into(), Instant::now(), Duration::from_secs(1),
+        ).await.unwrap();
+        assert_eq!(record.pid, std::process::id(), "test owner must stay alive through close");
+
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&record));
+        assert!(manager.sessions.lock().await.get(&session).is_none());
+        assert!(tokio::time::timeout(Duration::from_secs(1), wait.reply).await.unwrap().is_err());
+        assert!(manager.run_command_locked_with_outcome(&session, "open",
+            serde_json::json!({"url": "about:blank"}), None, None,
+        ).await.unwrap_err().contains("uncertain"));
+        assert!(manager.start_stream_locked(&session).await.unwrap_err().contains("uncertain"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn real_agent_close_dispatch_rejection_requires_recovery() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let launcher = temp.path().join("agent-browser");
+        std::fs::write(&launcher,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$0.called\"\nprintf '%s\\n' '{\"success\":false,\"error\":\"close failed\"}'\nexit 1\n",
+        ).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let manager = AgentBrowserManager::new();
+        let session = format!("close-rejected-{}", uuid::Uuid::new_v4().simple());
+        manager.allocate_port(&session).await.unwrap();
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+        assert!(manager.run_command(&session, "close", serde_json::Value::Null).await
+            .unwrap_err().contains("uncertain"));
+        assert!(std::fs::read_to_string(temp.path().join("agent-browser.called")).unwrap()
+            .contains("close --json --session"));
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+
+        // An already parked action must not receive a second close command.
+        std::fs::remove_file(temp.path().join("agent-browser.called")).unwrap();
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+        assert!(manager.run_command(&session, "close", serde_json::Value::Null).await
+            .unwrap_err().contains("confirmation is pending"));
+        assert!(!temp.path().join("agent-browser.called").exists());
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id.as_deref(),
+            Some(host_id.as_str()));
+        manager.respond_confirmation_locked_with(&session, &host_id, false,
+            move |_session, _port, _pending, _upstream_id, approve| {
+                assert!(!approve);
+                Ok((record, BrowserConfirmationResponse::Resolved))
+            }).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn policy_denied_agent_close_keeps_session_available() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let launcher = temp.path().join("agent-browser");
+        std::fs::write(&launcher,
+            "#!/bin/sh\ncat <<'JSON'\n{\"success\":false,\"error\":\"Action 'close' denied by policy: forbidden\"}\nJSON\nexit 1\n",
+        ).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let session = format!("close-policy-deny-{}", uuid::Uuid::new_v4().simple());
+        let dir = run_dir_for_session(&session).unwrap();
+        let (_daemon_bin, mut daemon, record) = browser_identity_fixture_with_attempt_and_dir(
+            &session, browser_owner_token(), None, Some(&dir),
+        );
+        let pid_path = dir.join(format!("{session}.pid"));
+        std::fs::write(&pid_path, daemon.id().to_string()).unwrap();
+        write_session_pid(&session, &record).unwrap();
+        let manager = AgentBrowserManager::new();
+        manager.allocate_port(&session).await.unwrap();
+        manager.sessions.lock().await.get_mut(&session).unwrap().running = true;
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+
+        assert!(manager.run_command(&session, "close", serde_json::Value::Null).await
+            .unwrap_err().contains("denied by policy"));
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.sessions.lock().await.get(&session).unwrap().running);
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        std::fs::remove_file(pid_path).unwrap();
+        clear_session_pid(&session);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_close_requires_closed_ack_before_resetting_session() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for closed in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let launcher = temp.path().join("agent-browser");
+            let reply = serde_json::json!({"success":true, "data":{"closed":closed}});
+            std::fs::write(&launcher, format!("#!/bin/sh\ncat <<'JSON'\n{reply}\nJSON\n")).unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let manager = AgentBrowserManager::new();
+            let session = format!("close-ack-{closed}-{}", uuid::Uuid::new_v4().simple());
+            manager.allocate_port(&session).await.unwrap();
+            manager.sessions.lock().await.get_mut(&session).unwrap().running = true;
+            *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+
+            let result = manager.run_command(&session, "close", serde_json::Value::Null).await;
+            if closed {
+                assert!(result.is_ok());
+                assert!(!manager.sessions.lock().await.get(&session).unwrap().running);
+                assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+            } else {
+                assert!(result.unwrap_err().contains("uncertain"));
+                assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn policy_pending_agent_close_publishes_verified_prompt() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let launcher = temp.path().join("agent-browser");
+        std::fs::write(&launcher,
+            "#!/bin/sh\nprintf '%s\\n' '{\"success\":true,\"data\":{\"confirmation_required\":true,\"confirmation_id\":\"close_1\",\"action\":\"close\"}}'\n",
+        ).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let session = format!("close-policy-pending-{}", uuid::Uuid::new_v4().simple());
+        let dir = run_dir_for_session(&session).unwrap();
+        let (_daemon_bin, mut daemon, record) = browser_identity_fixture_with_attempt_and_dir(
+            &session, browser_owner_token(), None, Some(&dir),
+        );
+        let pid_path = dir.join(format!("{session}.pid"));
+        std::fs::write(&pid_path, daemon.id().to_string()).unwrap();
+        write_session_pid(&session, &record).unwrap();
+        assert_eq!(live_owned_browser_record(&session), Some(record.clone()));
+        let manager = AgentBrowserManager::new();
+        manager.allocate_port(&session).await.unwrap();
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+
+        assert!(manager.run_command(&session, "close", serde_json::Value::Null).await
+            .unwrap_err().contains("confirmation is pending"));
+        let prompt = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        let host_id = prompt.id.unwrap();
+        assert_ne!(host_id, "close_1");
+        let pending = manager.sessions.lock().await.get(&session).unwrap().pending_confirmation.clone().unwrap();
+        assert_eq!(pending.upstream_id.as_deref(), Some("close_1"));
+        assert_eq!(pending.daemon.as_ref(), Some(&record));
+        assert!(pending.closes_browser);
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        manager.respond_confirmation_locked_with(&session, &host_id, false,
+            move |_session, _port, _pending, upstream_id, approve| {
+                assert_eq!(upstream_id, "close_1");
+                assert!(!approve);
+                Ok((record, BrowserConfirmationResponse::Resolved))
+            }).await.unwrap();
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        std::fs::remove_file(pid_path).unwrap();
+        clear_session_pid(&session);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn approved_close_replay_policy_denial_keeps_live_session_available() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let launcher = temp.path().join("agent-browser");
+        std::fs::write(&launcher,
+            "#!/bin/sh\nprintf '%s\\n' '{\"success\":true,\"data\":{\"confirmation_required\":true,\"confirmation_id\":\"close_1\",\"action\":\"close\"}}'\n",
+        ).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let session = format!("close-replay-deny-{}", uuid::Uuid::new_v4().simple());
+        let dir = run_dir_for_session(&session).unwrap();
+        let (_daemon_bin, mut daemon, record) = browser_identity_fixture_with_attempt_and_dir(
+            &session, browser_owner_token(), None, Some(&dir),
+        );
+        let pid_path = dir.join(format!("{session}.pid"));
+        std::fs::write(&pid_path, daemon.id().to_string()).unwrap();
+        write_session_pid(&session, &record).unwrap();
+        let manager = AgentBrowserManager::new();
+        manager.allocate_port(&session).await.unwrap();
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+
+        assert!(manager.run_command(&session, "close", serde_json::Value::Null).await
+            .unwrap_err().contains("confirmation is pending"));
+        let host_id = manager.pending_confirmation(&session).await.unwrap().unwrap().id.unwrap();
+        let expected = record.clone();
+        let error = manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, pending, upstream_id, approve| {
+                assert!(approve && pending.closes_browser);
+                assert_eq!(upstream_id, "close_1");
+                let reply = br#"{"success":true,"data":{"confirmed":true,"result":{"success":false,"error":"Action 'close' denied by policy: changed rule"}}}"#;
+                let decision = browser_confirmation_output(reply, true, true).unwrap();
+                Ok((record, decision))
+            }).await.unwrap_err();
+        assert!(error.contains("Action 'close' denied by policy: changed rule"), "{error}");
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.pending_confirmation(&session).await.unwrap().is_none());
+        let sessions = manager.sessions.lock().await;
+        let entry = sessions.get(&session).unwrap();
+        assert!(entry.running && entry.pid == Some(expected.pid));
+        drop(sessions);
+        assert_eq!(live_owned_browser_record(&session), Some(expected));
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        std::fs::remove_file(pid_path).unwrap();
+        clear_session_pid(&session);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn approved_agent_close_confirmation_retires_only_after_verified_departure() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let temp = tempfile::tempdir().unwrap();
+        let launcher = temp.path().join("agent-browser");
+        std::fs::write(&launcher,
+            "#!/bin/sh\nprintf '%s\\n' '{\"success\":true,\"data\":{\"confirmation_required\":true,\"confirmation_id\":\"close_1\",\"action\":\"close\"}}'\n",
+        ).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let session = format!("close-approved-{}", uuid::Uuid::new_v4().simple());
+        let dir = run_dir_for_session(&session).unwrap();
+        let socket_path = dir.join(format!("{session}.sock"));
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let (_daemon_bin, mut daemon, record) = browser_identity_fixture_with_attempt_and_dir(
+            &session, browser_owner_token(), None, Some(&dir),
+        );
+        let pid_path = dir.join(format!("{session}.pid"));
+        std::fs::write(&pid_path, daemon.id().to_string()).unwrap();
+        write_session_pid(&session, &record).unwrap();
+        let manager = AgentBrowserManager::new();
+        manager.allocate_port(&session).await.unwrap();
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+
+        assert!(manager.run_command(&session, "close", serde_json::Value::Null).await
+            .unwrap_err().contains("confirmation is pending"));
+        let host_id = manager.pending_confirmation(&session).await.unwrap().unwrap().id.unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reaper = tokio::task::spawn_blocking(move || {
+            receive.recv_timeout(Duration::from_secs(3)).unwrap();
+            daemon.kill().unwrap();
+            daemon.wait().unwrap();
+        });
+        let expected = record.clone();
+        assert!(manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, pending, upstream_id, approve| {
+                assert!(approve && pending.closes_browser);
+                assert_eq!(upstream_id, "close_1");
+                drop(listener);
+                send.send(()).unwrap();
+                let reply = br#"{"success":true,"data":{"confirmed":true,"result":{"success":true,"data":{"closed":true}}}}"#;
+                let decision = browser_confirmation_output(reply, true, true).unwrap();
+                Ok((record, decision))
+            }).await.unwrap().is_none());
+        reaper.await.unwrap();
+        {
+            let sessions = manager.sessions.lock().await;
+            let entry = sessions.get(&session).unwrap();
+            assert!(!entry.running && !entry.browser_ready && !entry.confirmation_pending);
+            assert!(entry.pending_confirmation.is_none() && entry.pid.is_none());
+        }
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(confirmed_browser_close_departed(&session, &dir, &expected, Instant::now()));
+        std::fs::remove_file(pid_path).unwrap();
+        std::fs::remove_file(socket_path).unwrap();
+        clear_session_pid(&session);
+    }
+
+    #[tokio::test]
+    async fn approved_agent_close_without_closed_ack_requires_recovery() {
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        manager.sessions.lock().await.get_mut(&session).unwrap()
+            .pending_confirmation.as_mut().unwrap().closes_browser = true;
+        assert!(manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, _pending, _upstream_id, _approve| {
+                Ok((record, BrowserConfirmationResponse::Resolved))
+            }).await.unwrap_err().contains("completed close"));
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.pending_confirmation(&session).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn approved_close_replay_non_policy_failure_requires_recovery() {
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        manager.sessions.lock().await.get_mut(&session).unwrap()
+            .pending_confirmation.as_mut().unwrap().closes_browser = true;
+        assert!(manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, _pending, _upstream_id, _approve| {
+                Ok((record, BrowserConfirmationResponse::ConsumedFailure("close failed".into())))
+            }).await.unwrap_err().contains("completed close"));
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.pending_confirmation(&session).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn ambiguous_agent_close_pins_recovery_and_invalidates_old_confirmation() {
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        let wait = manager.register_pending_screenshot(
+            &session, "close-uncertain-screenshot".into(), Instant::now(), Duration::from_secs(1),
+        ).await.unwrap();
+        let result = Err(BrowserActionFailure::after_launch("close reply was lost".into()));
+        manager.reconcile_action_attempt(&session, &session, "close", true, false, &result).await;
+
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&record));
+        assert!(manager.pending_confirmation(&session).await.unwrap().is_none());
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_screenshot.is_none());
+        assert!(wait.reply.await.unwrap().unwrap_err().contains("uncertain"));
+        assert!(manager.respond_confirmation_locked_with(&session, &host_id, false,
+            |_session, _port, _pending, _upstream_id, _approve| unreachable!(),
+        ).await.unwrap_err().contains("no pending confirmation"));
+        assert!(manager.require_confirmation_recovered(&session).unwrap_err().contains("uncertain"));
+    }
+
+    #[tokio::test]
+    async fn lost_reply_pins_verified_sender_when_prompt_was_unpinned() {
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        manager.sessions.lock().await.get_mut(&session).unwrap()
+            .pending_confirmation.as_mut().unwrap().daemon = None;
+        let verified = record.clone();
+        manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, pending, _upstream_id, _approve| {
+                assert!(pending.daemon.is_none());
+                Err(BrowserConfirmationFailure::MaybeApplied("reply lost".into(), Some(record)))
+            }).await.unwrap_err();
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap()
+            .get(&session).unwrap().daemon.as_ref(), Some(&verified));
+        assert!(manager.verified_stream_identity(&session).await.is_err());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_confirmation_authenticates_both_decisions_to_the_verified_peer() {
+        use std::io::{BufRead, Write};
+        use std::os::unix::net::UnixListener;
+
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let listener_token = "a".repeat(64);
+        let expected_token = listener_token.clone();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in [
+                serde_json::json!({"success": true, "data": {
+                    "confirmed": true,
+                    "result": {"success": true, "data": {"large": "x".repeat(70 * 1024)}},
+                }}),
+                serde_json::json!({"success": true, "data": {"denied": true}}),
+                serde_json::json!({"success": true, "data": {"confirmed": true,
+                    "result": {"success": true}}}),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request = serde_json::from_str::<serde_json::Value>(&line).unwrap();
+                let authorized = request["codemuxToken"].as_str() == Some(expected_token.as_str());
+                requests.push(request);
+                let response = if authorized { response } else {
+                    serde_json::json!({"success": false, "error": "unauthorized"})
+                };
+                let mut response = response.to_string();
+                response.push('\n');
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            requests
+        });
+        let current = test_browser_record(std::process::id(), 1, browser_owner_token().to_owned());
+        for approve in [true, false] {
+            let result = send_verified_unix_browser_confirmation(
+                &socket, &current, "upstream-prompt", approve, &listener_token,
+                Instant::now() + Duration::from_secs(2), None, || true,
+            );
+            assert!(matches!(result, Ok(BrowserConfirmationResponse::Resolved)));
+        }
+        let wrong_token = send_verified_unix_browser_confirmation(
+            &socket, &current, "upstream-prompt", true, &"b".repeat(64),
+            Instant::now() + Duration::from_secs(2), None, || true,
+        );
+        assert!(matches!(wrong_token, Err(BrowserConfirmationFailure::MaybeApplied(_, _))));
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0]["action"], "confirm");
+        assert_eq!(requests[1]["action"], "deny");
+        for request in &requests[..2] {
+            assert_eq!(request["confirmationId"], "upstream-prompt");
+            assert!(request["id"].as_str().is_some_and(|id| !id.is_empty()));
+            assert_eq!(request["codemuxToken"], listener_token);
+        }
+        assert_eq!(requests[2]["codemuxToken"], "b".repeat(64));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_confirmation_rejects_a_different_connected_peer_before_writing() {
+        use std::io::Read;
+        use std::os::unix::net::UnixListener;
+
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut bytes = [0u8; 8];
+            stream.read(&mut bytes).unwrap()
+        });
+        let wrong = test_browser_record(std::process::id() + 1, 1, browser_owner_token().to_owned());
+        let result = send_verified_unix_browser_confirmation(
+            &socket, &wrong, "upstream-prompt", true, &"a".repeat(64),
+            Instant::now() + Duration::from_secs(2), None, || true,
+        );
+        assert!(matches!(result, Err(BrowserConfirmationFailure::BeforeSend(_))));
+        assert_eq!(server.join().unwrap(), 0, "no decision bytes may reach an unverified peer");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_screenshot_approval_rechecks_budget_after_peer_verification() {
+        use std::io::Read;
+        use std::os::unix::net::UnixListener;
+
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut bytes = [0u8; 8];
+            stream.read(&mut bytes).unwrap()
+        });
+        let record = test_browser_record(std::process::id(), 1, browser_owner_token().to_owned());
+        let latest_dispatch = Instant::now() + Duration::from_millis(50);
+        let result = send_verified_unix_browser_confirmation(
+            &socket, &record, "upstream-prompt", true, &"a".repeat(64),
+            Instant::now() + Duration::from_secs(2), Some(latest_dispatch), || {
+                std::thread::sleep(Duration::from_millis(70));
+                true
+            },
+        );
+        assert!(matches!(result, Err(BrowserConfirmationFailure::BeforeSend(_))));
+        assert_eq!(server.join().unwrap(), 0, "late approval must not write decision bytes");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn exited_unix_confirmation_peer_does_not_start_a_replacement() {
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        let verified = record.clone();
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("exited.sock");
+        let started = Instant::now();
+        let error = manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, _pending, upstream_id, approve| {
+                send_verified_unix_browser_confirmation(
+                    &socket, &record, &upstream_id, approve, &"a".repeat(64),
+                    Instant::now() + Duration::from_secs(2), None, || true,
+                ).map(|decision| (record, decision))
+            }).await.unwrap_err();
+        assert!(error.contains("socket is unavailable"), "{error}");
+        assert!(!temp.path().join("exited.sock").exists(), "decision dispatch must not start a daemon");
+        assert!(manager.confirmation_recovery_required.lock().unwrap().get(&session).is_none());
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id.as_deref(), Some(host_id.as_str()));
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&verified));
+        assert!(manager.run_command_locked_with_outcome(&session, "open",
+            serde_json::json!({"url": "about:blank"}), None, None,
+        ).await.unwrap_err().contains("uncertain"));
+        assert!(started.elapsed() < Duration::from_secs(3), "close remained blocked after a before-send failure");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn lost_unix_confirmation_reply_pins_the_verified_peer() {
+        use std::io::BufRead;
+        use std::os::unix::net::UnixListener;
+
+        let (manager, session, record, host_id) = preset_pending_fixture().await;
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()
+        });
+        let expected = record.clone();
+        let listener_token = hex_token(&browser_listener_token_bytes(&session));
+        let sent_token = listener_token.clone();
+        let error = manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, _pending, upstream_id, approve| {
+                send_verified_unix_browser_confirmation(
+                    &socket, &record, &upstream_id, approve, &sent_token,
+                    Instant::now() + Duration::from_secs(2), None, || true,
+                ).map(|decision| (record, decision))
+            }).await.unwrap_err();
+        assert!(error.contains("ended early"), "{error}");
+        let request = server.join().unwrap();
+        assert_eq!(request["action"], "confirm");
+        assert_eq!(request["codemuxToken"], listener_token);
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap()
+            .get(&session).unwrap().daemon.as_ref(), Some(&expected));
+        assert!(manager.close_locked(&session).await.unwrap_err().contains("recovery"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn unpinned_reply_recovery_accepts_windows_retained_owner_record() {
+        let (manager, session, _record, host_id) = preset_pending_fixture().await;
+        manager.sessions.lock().await.get_mut(&session).unwrap()
+            .pending_confirmation.as_mut().unwrap().daemon = None;
+        let verified = test_browser_record(u32::MAX, 1, browser_owner_token().to_owned());
+        let record_path = session_pid_path(&session).unwrap();
+        write_browser_pid_record(&record_path, &verified).unwrap();
+        let sent_by = verified.clone();
+        manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_session, _port, pending, _upstream_id, _approve| {
+                assert!(pending.daemon.is_none());
+                Err(BrowserConfirmationFailure::MaybeApplied("reply lost".into(), Some(sent_by)))
+            }).await.unwrap_err();
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap()
+            .get(&session).unwrap().daemon.as_ref(), Some(&verified));
+
+        manager.close_locked(&session).await.unwrap();
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(record_path.exists(), "Windows retains the owner record after close");
+        std::fs::remove_file(record_path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fresh_verified_resolved_prompt_clears_uncertain_confirmation() {
+        let (manager, session, record, old_host_id) = preset_pending_fixture().await;
+        manager.respond_confirmation_locked_with(&session, &old_host_id, true,
+            |_session, _port, _pending, _upstream_id, _approve| {
+                Err(BrowserConfirmationFailure::MaybeApplied("reply lost".into(), None))
+            }).await.unwrap_err();
+        let fresh = PendingBrowserConfirmation::new(
+            BrowserConfirmationDetails { id: Some("upstream-next".into()), description: "Approve follow-up".into() },
+            Some(record.clone()),
+        );
+        let fresh_host_id = fresh.details.id.clone().unwrap();
+        assert_ne!(fresh_host_id, old_host_id);
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let stream = sessions.get_mut(&session).unwrap();
+            stream.confirmation_pending = true;
+            stream.pending_confirmation = Some(fresh);
+        }
+        apply_preset_decision_for_test(&manager, &session, &fresh_host_id, record, true,
+            BrowserConfirmationResponse::Resolved).await.unwrap();
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.reconcile_existing_stream_attachment(
+            &session, &session, BrowserAttachment::Attached,
+        ).await.unwrap());
+        assert!(manager.verified_stream_identity(&session).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn changed_confirmation_after_send_requires_recovery() {
+        let (manager, session, record, old_host_id) = preset_pending_fixture().await;
+        manager.sessions.lock().await.get_mut(&session).unwrap()
+            .pending_confirmation.as_mut().unwrap().daemon = None;
+        let changed = manager.clone();
+        let changed_session = session.clone();
+        let verified = record.clone();
+        manager.respond_confirmation_locked_with(&session, &old_host_id, true,
+            move |_session, _port, _pending, _upstream_id, _approve| {
+                let mut sessions = changed.sessions.blocking_lock();
+                let stream = sessions.get_mut(&changed_session).unwrap();
+                stream.pending_confirmation = Some(PendingBrowserConfirmation::new(
+                    BrowserConfirmationDetails { id: Some("upstream-next".into()), description: "Follow-up".into() },
+                    Some(record.clone()),
+                ));
+                Err(BrowserConfirmationFailure::MaybeApplied("reply lost".into(), Some(record)))
+            }).await.unwrap_err();
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap()
+            .get(&session).unwrap().daemon.as_ref(), Some(&verified));
+        assert!(!manager.sessions.lock().await.get(&session).unwrap().browser_ready);
+        assert!(manager.verified_stream_identity(&session).await.is_err());
+    }
+
+    #[tokio::test]
     async fn unbound_lost_preset_reply_does_not_replay_on_replacement_reconnect() {
         let manager = AgentBrowserManager::new();
         let session = format!("preset-lost-reply-{}", uuid::Uuid::new_v4().simple());
@@ -10147,6 +12298,65 @@ mod tests {
         }
         assert_eq!(manager.ensure_preset_navigation(&session, "https://example.com".into(), false).await.unwrap(),
             BrowserPresetNavigationStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn ambiguous_preset_survives_stream_port_reallocation_until_explicit_retry_or_close() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("preset-reallocated-{}", uuid::Uuid::new_v4().simple());
+        let old_port = manager.allocate_port(&session).await.unwrap();
+        manager.allow_test_stream_session(&session, old_port).await;
+        let original = manager.verified_stream_identity(&session).await.unwrap();
+
+        // An unbound Unix open may have reached a daemon before its reply was
+        // lost. The old daemon then exits, so startup retires its port.
+        let (phase, response) = classify_completed_preset_verification(
+            original, Err("lost preset reply".into()), false,
+        );
+        assert_eq!(phase, PresetNavigationPhase::FailedAmbiguous);
+        assert!(response.is_err());
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let stream = sessions.get_mut(&session).unwrap();
+            assert_eq!(begin_preset_navigation(stream, original, false), None);
+            assert!(settle_preset_navigation(stream, original, None, phase, None));
+        }
+        manager.clear_stale_running_stream_allocation(&session, old_port).await;
+        assert_eq!(manager.get_port(&session).await, None);
+
+        let new_port = manager.allocate_port(&session).await.unwrap();
+        assert_ne!(new_port, old_port);
+        manager.allow_test_stream_port(new_port).await;
+        let replacement = current_process_stream_identity(new_port);
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let stream = sessions.get_mut(&session).unwrap();
+            stream.running = true;
+            stream.browser_ready = true;
+            stream.pid = Some(replacement.pid);
+            stream.pid_start_time = Some(replacement.start_time);
+            stream.stream_generation = replacement.generation;
+            assert_eq!(stream.preset_navigation.as_ref().unwrap().phase,
+                PresetNavigationPhase::FailedAmbiguous);
+        }
+        assert_eq!(manager.preset_navigation_status(&session).await.unwrap(),
+            Some(BrowserPresetNavigationStatus::Failed));
+        // This returns the guarded result before invoking the CLI a second time.
+        assert_eq!(manager.ensure_preset_navigation(&session, "https://example.com".into(), false).await.unwrap(),
+            BrowserPresetNavigationStatus::Failed);
+
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let stream = sessions.get_mut(&session).unwrap();
+            assert_eq!(begin_preset_navigation(stream, replacement, true), None);
+            assert_eq!(stream.preset_navigation.as_ref().unwrap().phase,
+                PresetNavigationPhase::Running);
+            stream.preset_navigation.as_mut().unwrap().phase = PresetNavigationPhase::FailedAmbiguous;
+        }
+        manager.clear_stale_running_stream_allocation(&session, new_port).await;
+        assert!(manager.ambiguous_presets.lock().unwrap().contains_key(&session));
+        manager.close(&session).await.unwrap();
+        assert!(!manager.ambiguous_presets.lock().unwrap().contains_key(&session));
     }
 
     #[tokio::test]
@@ -10268,7 +12478,7 @@ mod tests {
         let session = format!("preset-decision-{}", uuid::Uuid::new_v4().simple());
         manager.allow_test_stream_session(&session, 9223).await;
         let identity = manager.verified_stream_identity(&session).await.unwrap();
-        let record = test_browser_record(identity.pid, identity.start_time, "a".repeat(32));
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
         let pending = PendingBrowserConfirmation::new(
             BrowserConfirmationDetails { id: Some("upstream".into()), description: "Approve preset".into() },
             Some(record.clone()),
@@ -10322,6 +12532,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uncertain_preset_approval_keeps_no_replay_guard_after_reallocation() {
+        let (manager, session, _record, prompt_id) = preset_pending_fixture().await;
+        let old_port = manager.get_port(&session).await.unwrap();
+        let error = manager.respond_confirmation_locked_with(&session, &prompt_id, true,
+            |_session, _port, _pending, _upstream_id, _approve| {
+                Err(BrowserConfirmationFailure::MaybeApplied("approval reply was lost".into(), None))
+            }).await.unwrap_err();
+        assert_eq!(error, "approval reply was lost");
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let stream = sessions.get_mut(&session).unwrap();
+            assert_eq!(stream.preset_navigation.as_ref().unwrap().phase,
+                PresetNavigationPhase::FailedAmbiguous);
+            assert_eq!(stream.preset_navigation.as_ref().unwrap().prompt_id, None);
+            assert!(!stream.confirmation_pending);
+            assert!(stream.pending_confirmation.is_none());
+        }
+        manager.clear_expired_confirmation(&session).await;
+        assert_eq!(manager.preset_navigation_status(&session).await.unwrap(),
+            Some(BrowserPresetNavigationStatus::Failed));
+
+        // The daemon exits and the stream gets a new port. The approved open
+        // may have run before its reply was lost, so reconnect cannot repeat it.
+        manager.clear_stale_running_stream_allocation(&session, old_port).await;
+        manager.next_port.store(old_port.saturating_add(1), Ordering::Relaxed);
+        let new_port = manager.allocate_port(&session).await.unwrap();
+        assert_ne!(new_port, old_port);
+        manager.allow_test_stream_port(new_port).await;
+        let replacement = current_process_stream_identity(new_port);
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let stream = sessions.get_mut(&session).unwrap();
+            stream.running = true;
+            stream.browser_ready = true;
+            stream.pid = Some(replacement.pid);
+            stream.pid_start_time = Some(replacement.start_time);
+            stream.stream_generation = replacement.generation;
+            assert_eq!(stream.preset_navigation.as_ref().unwrap().phase,
+                PresetNavigationPhase::FailedAmbiguous);
+        }
+        assert_eq!(manager.preset_navigation_status(&session).await.unwrap(),
+            Some(BrowserPresetNavigationStatus::Failed));
+        assert!(manager.ensure_preset_navigation(&session, "https://example.com".into(), false).await
+            .unwrap_err().contains("confirmation outcome is uncertain"));
+    }
+
+    #[tokio::test]
+    async fn preset_approval_before_send_error_stays_retryable_and_known_retry_settles() {
+        let (manager, session, record, prompt_id) = preset_pending_fixture().await;
+        let error = manager.respond_confirmation_locked_with(&session, &prompt_id, true,
+            |_session, _port, _pending, _upstream_id, _approve| {
+                Err(BrowserConfirmationFailure::BeforeSend("daemon changed before send".into()))
+            }).await.unwrap_err();
+        assert_eq!(error, "daemon changed before send");
+        assert_eq!(manager.preset_navigation_status(&session).await.unwrap(),
+            Some(BrowserPresetNavigationStatus::Pending));
+
+        apply_preset_decision_for_test(&manager, &session, &prompt_id, record, true,
+            BrowserConfirmationResponse::Resolved).await.unwrap();
+        assert_eq!(manager.preset_navigation_status(&session).await.unwrap(),
+            Some(BrowserPresetNavigationStatus::Completed));
+    }
+
+    #[tokio::test]
+    async fn uncertain_preset_approval_invalidates_old_token_even_if_upstream_id_is_reused() {
+        let (manager, session, record, old_host_id) = preset_pending_fixture().await;
+        manager.respond_confirmation_locked_with(&session, &old_host_id, true,
+            |_session, _port, _pending, _upstream_id, _approve| {
+                Err(BrowserConfirmationFailure::MaybeApplied("reply lost".into(), None))
+            }).await.unwrap_err();
+        let stale = manager.respond_confirmation_locked_with(&session, &old_host_id, true,
+            |_session, _port, _pending, _upstream_id, _approve| {
+                panic!("stale host token dispatched a second decision")
+            }).await.unwrap_err();
+        assert!(stale.contains("no pending confirmation"), "{stale}");
+
+        // The daemon may have advanced to a follow-up using the same upstream
+        // command ID. Its new host token must not be the spent token.
+        let followup = PendingBrowserConfirmation::new(
+            BrowserConfirmationDetails { id: Some("upstream".into()), description: "Follow-up".into() },
+            Some(record),
+        );
+        let new_host_id = followup.details.id.clone().unwrap();
+        assert_ne!(new_host_id, old_host_id);
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let stream = sessions.get_mut(&session).unwrap();
+            stream.confirmation_pending = true;
+            stream.pending_confirmation = Some(followup);
+        }
+        let stale = manager.respond_confirmation_locked_with(&session, &old_host_id, true,
+            |_session, _port, _pending, _upstream_id, _approve| {
+                panic!("stale host token decided a reused upstream ID")
+            }).await.unwrap_err();
+        assert!(stale.contains("no longer matches"), "{stale}");
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id,
+            Some(new_host_id));
+        assert_eq!(manager.sessions.lock().await.get(&session).unwrap()
+            .preset_navigation.as_ref().unwrap().phase, PresetNavigationPhase::FailedAmbiguous);
+    }
+
+    #[tokio::test]
     async fn denied_and_consumed_preset_confirmations_require_explicit_retry() {
         for consumed_failure in [false, true] {
             let (manager, session, record, prompt_id) = preset_pending_fixture().await;
@@ -10351,6 +12663,7 @@ mod tests {
             browser_ready: true,
             confirmation_pending: false,
             pending_confirmation: None,
+            pending_screenshot: None,
             pid: Some(identity.pid),
             pid_start_time: Some(identity.start_time),
             stream_generation: identity.generation,
@@ -12368,7 +14681,8 @@ mod tests {
         let mut command = std::process::Command::new(&binary);
         command.args(["-c", "while :; do sleep 1; done"])
             .env("CODEMUX_BROWSER_OWNER", token)
-            .env("CODEMUX_BROWSER_SESSION", session);
+            .env("CODEMUX_BROWSER_SESSION", session)
+            .env_remove("CODEMUX_BROWSER_SECRET");
         if let Some(control_dir) = control_dir {
             command.env("AGENT_BROWSER_SOCKET_DIR", control_dir);
         } else {
@@ -12421,6 +14735,11 @@ mod tests {
         assert!(browser_listener_token_from_environ(&[entry(&"b".repeat(63))]).is_none());
         assert!(browser_listener_token_from_environ(&[entry(&"g".repeat(64))]).is_none());
         assert!(browser_listener_token_from_environ(&[entry(&valid), entry(&valid)]).is_none());
+        assert_eq!(browser_listener_auth_from_environ(&[]), Some(BrowserListenerAuth::Legacy));
+        assert_eq!(browser_listener_auth_from_environ(&[entry(&valid)]),
+            Some(BrowserListenerAuth::Token(valid.clone())));
+        assert!(browser_listener_auth_from_environ(&[entry(&"b".repeat(63))]).is_none());
+        assert!(browser_listener_auth_from_environ(&[entry(&valid), entry(&valid)]).is_none());
     }
 
     #[cfg(unix)]
@@ -12455,6 +14774,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         };
         assert!(browser_listener_token_for_close(&prior_record, &session).is_none());
+        assert!(browser_listener_auth_for_close(&prior_record, &session).is_none(),
+            "a still-running prior app must retain its daemon");
         prior_app.kill().unwrap();
         prior_app.wait().unwrap();
         assert!(previous_app_has_exited(&prior_record));
@@ -12484,8 +14805,22 @@ mod tests {
         std::fs::write(&pid_path, bad.id().to_string()).unwrap();
         write_session_pid(&session, &bad_record).unwrap();
         assert!(browser_listener_token_for_close(&bad_record, &session).is_none());
+        assert!(browser_listener_auth_for_close(&bad_record, &session).is_none(),
+            "a malformed secret must not be treated as a legacy daemon");
         bad.kill().unwrap();
         bad.wait().unwrap();
+
+        let (_legacy_temp, mut legacy, mut legacy_record) =
+            browser_identity_fixture_with_attempt(&session, &prior_owner, None);
+        legacy_record.owner_pid = prior_record.owner_pid;
+        legacy_record.owner_start_time = prior_record.owner_start_time;
+        std::fs::write(&pid_path, legacy.id().to_string()).unwrap();
+        write_session_pid(&session, &legacy_record).unwrap();
+        assert_eq!(browser_listener_auth_for_close(&legacy_record, &session),
+            Some(BrowserListenerAuth::Legacy));
+        assert!(browser_listener_token_for_close(&legacy_record, &session).is_none());
+        legacy.kill().unwrap();
+        legacy.wait().unwrap();
         std::fs::remove_file(pid_path).unwrap();
         clear_session_pid(&session);
     }
@@ -12623,12 +14958,12 @@ mod tests {
             .expect("could not recover secret from verified prior sidecar process");
         assert!(recovered == known_secret, "recovered secret differed from prior sidecar");
         assert!(close_verified_unix_browser_peer(
-            &socket, record.pid, Instant::now() + Duration::from_secs(3), &"c".repeat(64),
+            &socket, record.pid, Instant::now() + Duration::from_secs(3), BrowserCloseCredential::Token(&"c".repeat(64)),
             || browser_process_matches(&record, &session), || {},
         ).is_err(), "sidecar accepted a wrong close token");
         #[cfg(target_os = "linux")]
         close_verified_unix_browser_peer(
-            &socket, record.pid, Instant::now() + Duration::from_secs(3), &recovered,
+            &socket, record.pid, Instant::now() + Duration::from_secs(3), BrowserCloseCredential::Token(&recovered),
             || browser_process_matches(&record, &session), || {},
         ).expect("sidecar rejected the recovered close token");
         #[cfg(target_os = "macos")]
@@ -12672,9 +15007,9 @@ mod tests {
 
         let deadline = || Instant::now() + Duration::from_secs(2);
         let listener_token = "a".repeat(64);
-        assert!(close_verified_unix_browser_peer(&socket, std::process::id() + 1, deadline(), &listener_token, || true, || {}).is_err());
-        assert!(close_verified_unix_browser_peer(&socket, std::process::id(), deadline(), &listener_token, || false, || {}).is_err());
-        close_verified_unix_browser_peer(&socket, std::process::id(), deadline(), &listener_token, || true, || {}).unwrap();
+        assert!(close_verified_unix_browser_peer(&socket, std::process::id() + 1, deadline(), BrowserCloseCredential::Token(&listener_token), || true, || {}).is_err());
+        assert!(close_verified_unix_browser_peer(&socket, std::process::id(), deadline(), BrowserCloseCredential::Token(&listener_token), || false, || {}).is_err());
+        close_verified_unix_browser_peer(&socket, std::process::id(), deadline(), BrowserCloseCredential::Token(&listener_token), || true, || {}).unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["action"], "close");
@@ -13009,7 +15344,7 @@ mod tests {
 
         let started = Instant::now();
         let result = close_verified_unix_browser_peer(
-            &socket, std::process::id(), started + Duration::from_millis(250), &"b".repeat(64), || true, || {},
+            &socket, std::process::id(), started + Duration::from_millis(250), BrowserCloseCredential::Token(&"b".repeat(64)), || true, || {},
         );
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -13045,7 +15380,7 @@ mod tests {
 
         let mut files = None;
         close_verified_unix_browser_peer(
-            &socket_path, std::process::id(), Instant::now() + Duration::from_secs(10), &"c".repeat(64),
+            &socket_path, std::process::id(), Instant::now() + Duration::from_secs(10), BrowserCloseCredential::Token(&"c".repeat(64)),
             || true,
             || {
                 ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -13181,6 +15516,114 @@ mod tests {
         assert!(!cleanup_closed_browser_files(dir.path(), session, &record, &files, || true));
         assert!(dir.path().join(format!("{session}.pid")).exists());
         assert!(path.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_legacy_daemon_fixture() {
+        use std::io::{BufRead, Write};
+        use std::os::unix::net::UnixListener;
+
+        let Ok(session) = std::env::var("CODEMUX_TEST_LEGACY_DAEMON_SESSION") else { return };
+        let dir = run_dir_for_session(&session).unwrap();
+        std::fs::write(dir.join(format!("{session}.pid")), std::process::id().to_string()).unwrap();
+        std::fs::write(dir.join(format!("{session}.stream")), "43210").unwrap();
+        let listener = UnixListener::bind(dir.join(format!("{session}.sock"))).unwrap();
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+            if line.is_empty() { continue; }
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if request["action"] != "close" {
+                stream.write_all(b"{\"success\":true}\n").unwrap();
+                continue;
+            }
+            assert!(request.get("codemuxToken").is_none(), "legacy close sent a listener token");
+            stream.write_all(b"{\"success\":true}\n").unwrap();
+            std::process::exit(0);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reclaims_verified_legacy_daemon_without_a_secret() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+
+        let session = format!("browser-mac-legacy-{}", uuid::Uuid::new_v4().simple());
+        let old_owner = uuid::Uuid::new_v4().simple().to_string();
+        let mut prior_app = std::process::Command::new(which::which("sleep").unwrap())
+            .arg("30").spawn().unwrap();
+        let owner_pid = prior_app.id();
+        let started = Instant::now();
+        let owner_start_time = loop {
+            if let Some(start) = process_start_time(owner_pid) { break start; }
+            assert!(started.elapsed() < Duration::from_secs(3), "prior app identity unavailable");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let executable = std::env::current_exe().unwrap();
+        let temp = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
+        let daemon_binary = temp.path().join("agent-browser");
+        std::fs::hard_link(executable, &daemon_binary).unwrap();
+        let mut daemon = std::process::Command::new(&daemon_binary)
+            .args(["--exact", "agent_browser::tests::macos_legacy_daemon_fixture", "--nocapture"])
+            .env("CODEMUX_TEST_LEGACY_DAEMON_SESSION", &session)
+            .env("CODEMUX_BROWSER_OWNER", &old_owner)
+            .env("CODEMUX_BROWSER_SESSION", &session)
+            .env_remove("CODEMUX_BROWSER_SECRET")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        let dir = run_dir_for_session(&session).unwrap();
+        let socket = dir.join(format!("{session}.sock"));
+        let started = Instant::now();
+        while read_daemon_pid_file(&dir.join(format!("{session}.pid"))) != Some(daemon.id())
+            || UnixStream::connect(&socket).is_err() {
+            assert!(daemon.try_wait().unwrap().is_none(), "legacy fixture exited before listening");
+            assert!(started.elapsed() < Duration::from_secs(3), "legacy fixture did not listen");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let record = BrowserPidRecord {
+            pid: daemon.id(),
+            start_time: process_start_time(daemon.id()).unwrap(),
+            token: old_owner,
+            owner_pid,
+            owner_start_time,
+            native_start: true,
+        };
+        write_session_pid(&session, &record).unwrap();
+        assert!(browser_listener_auth_for_close(&record, &session).is_none(),
+            "a live previous app must protect its daemon");
+        prior_app.kill().unwrap();
+        prior_app.wait().unwrap();
+        assert_eq!(browser_listener_auth_for_close(&record, &session), Some(BrowserListenerAuth::Legacy));
+
+        let (result, status) = std::thread::scope(|scope| {
+            let reclaim = scope.spawn(|| stop_previous_browser_daemon_before_stream(
+                &session, daemon_binary.to_str().unwrap()));
+            let started = Instant::now();
+            let status = loop {
+                if let Some(status) = daemon.try_wait().unwrap() { break Some(status); }
+                if started.elapsed() >= Duration::from_secs(5) { break None; }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            (reclaim.join().unwrap(), status)
+        });
+        if status.is_none() {
+            let _ = daemon.kill();
+            let _ = daemon.wait();
+        }
+        let mut stderr = String::new();
+        daemon.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        assert!(status.as_ref().is_some_and(std::process::ExitStatus::success),
+            "legacy fixture did not exit after close: {status:?}: {stderr}");
+        assert!(result.is_ok(), "legacy daemon could not be reclaimed: {result:?}");
+        assert!(!dir.join(format!("{session}.pid")).exists());
+        assert!(!dir.join(format!("{session}.stream")).exists());
+        assert!(!socket.exists());
+        assert!(!session_pid_path(&session).unwrap().exists());
     }
 
     #[cfg(target_os = "macos")]
@@ -13677,6 +16120,10 @@ mod tests {
             true,
         ), Some(BrowserConfirmationResponse::Resolved));
         assert_eq!(browser_confirmation_response(
+            &serde_json::json!({"success":true,"data":{"confirmed":true,"result":{"success":true,"data":{"closed":true}}}}),
+            true,
+        ), Some(BrowserConfirmationResponse::ResolvedClosed));
+        assert_eq!(browser_confirmation_response(
             &serde_json::json!({"success":true,"data":{"confirmed":true,"result":{"success":false,"error":"navigation failed"}}}),
             true,
         ), Some(BrowserConfirmationResponse::ConsumedFailure("navigation failed".into())));
@@ -13707,6 +16154,612 @@ mod tests {
             &serde_json::json!({"success":false,"error":"No pending confirmation"}),
             false,
         ), None);
+    }
+
+    #[tokio::test]
+    async fn plain_snapshot_confirmation_keeps_an_actionable_host_prompt() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("snapshot-confirm-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let stdout = "Confirmation required:\n  Approve snapshot\n  Run: agent-browser confirm snapshot_1\n  Or:  agent-browser deny snapshot_1\n";
+        let result = Ok((BrowserAutomationResult {
+            request_id: make_request_id(),
+            browser_id: session.clone(),
+            data: serde_json::json!({"tree": stdout}),
+            message: None,
+        }, BrowserActionOutcome::ConfirmationPending));
+        manager.reconcile_action_result(&session, &session, "snapshot", &result).await;
+        let pending = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        assert!(pending.id.as_deref().is_some_and(|id| id.starts_with("p_")));
+        assert_eq!(pending.description, "Approve snapshot");
+        assert_eq!(manager.sessions.lock().await.get(&session).unwrap()
+            .pending_confirmation.as_ref().unwrap().upstream_id.as_deref(), Some("snapshot_1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_snapshot_dom_fallback_preserves_pending_eval_prompt() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let launcher = temp.path().join("agent-browser");
+        let calls = temp.path().join("calls");
+        std::fs::write(&launcher, format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\ncase \"$1\" in\n  snapshot) printf '%s\\n' '(no interactive elements)' ;;\n  eval) printf '%s\\n' 'Confirmation required:' '  Approve DOM snapshot' '  Run: agent-browser confirm dom_1' '  Or:  agent-browser deny dom_1' ;;\n  *) exit 1 ;;\nesac\n",
+            shell_quote(calls.to_str().unwrap()),
+        )).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let session = format!("snapshot-dom-{}", uuid::Uuid::new_v4().simple());
+        let (result, outcome) = execute_agent_browser_action_with_binary(
+            &session, "snapshot", serde_json::json!({}), 9223, None,
+            launcher.to_str().unwrap().to_owned(),
+        ).unwrap_or_else(|failure| panic!("{}", failure.message));
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "snapshot\neval\n");
+        assert_eq!(outcome, BrowserActionOutcome::ConfirmationPending);
+        assert_eq!(browser_result_confirmation_details(&result), Some(BrowserConfirmationDetails {
+            id: Some("dom_1".into()),
+            description: "Approve DOM snapshot".into(),
+        }));
+    }
+
+    #[tokio::test]
+    async fn screenshot_policy_confirmation_keeps_an_actionable_host_prompt() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-confirm-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let stdout = "Confirmation required:\n  Approve screenshot\n  Run: agent-browser confirm screenshot_1\n  Or:  agent-browser deny screenshot_1\n";
+        assert!(manager.reconcile_screenshot_confirmation(&session, &session, stdout, true)
+            .await.unwrap().is_some());
+        let pending = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        assert!(pending.id.as_deref().is_some_and(|id| id.starts_with("p_")));
+        assert_eq!(pending.description, "Approve screenshot");
+        let sessions = manager.sessions.lock().await;
+        let stream = sessions.get(&session).unwrap();
+        assert!(!stream.browser_ready && stream.confirmation_pending);
+        assert_eq!(stream.pending_confirmation.as_ref().unwrap().upstream_id.as_deref(), Some("screenshot_1"));
+    }
+
+    #[tokio::test]
+    async fn screenshot_caller_timeout_keeps_daemon_confirmation_blocked() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-timeout-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record.clone()));
+        let host_id = pending.details.id.clone();
+        let daemon_expiry = pending.expires_at;
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.browser_ready = false;
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+
+        // The initial capture used nearly all of the caller's 95-second
+        // budget, but the daemon's 60-second confirmation has just begun.
+        let started_at = Instant::now() - (SCREENSHOT_TOTAL_TIMEOUT - Duration::from_millis(300));
+        let wait = manager.register_pending_screenshot(
+            &session, "slow-capture".into(), started_at, Duration::from_millis(20),
+        ).await.unwrap();
+        assert!(manager.await_pending_screenshot(&session, wait, started_at).await.unwrap_err()
+            .contains("Timed out waiting"));
+        manager.clear_expired_confirmation(&session).await;
+        let prompt = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        assert_eq!(prompt.id, host_id);
+        let sessions = manager.sessions.lock().await;
+        let entry = sessions.get(&session).unwrap();
+        assert!(entry.confirmation_pending);
+        assert_eq!(entry.pending_confirmation.as_ref().unwrap().expires_at, daemon_expiry);
+        assert!(entry.pending_screenshot.is_none());
+        drop(sessions);
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&record));
+        assert!(manager.spawn_locked(&session).await.unwrap_err().contains("outcome is uncertain"));
+
+        let resolved = manager.respond_confirmation_locked_with(&session, host_id.as_deref().unwrap(), false,
+            move |_, _, _, _, _| Ok((record, BrowserConfirmationResponse::Resolved)),
+        ).await.unwrap();
+        assert!(resolved.is_none());
+        assert!(manager.confirmation_recovery_required.lock().unwrap().get(&session).is_none());
+    }
+
+    #[tokio::test]
+    async fn slow_capture_advertises_only_its_safe_approval_window() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-public-expiry-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let record = test_browser_record(std::process::id(), process_start_time(std::process::id()).unwrap(),
+            browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record));
+        let internal_expiry = pending.expires_at;
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        let started_at = Instant::now() - (SCREENSHOT_TOTAL_TIMEOUT - Duration::from_secs(3));
+        let _wait = manager.register_pending_screenshot(
+            &session, "slow-capture".into(), started_at, Duration::from_secs(1),
+        ).await.unwrap();
+        let public = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_millis() as u64;
+        assert!(public.expires_at_ms <= now_ms + 2_100,
+            "approval must stop before replay consumes the remaining caller time");
+        assert_eq!(manager.sessions.lock().await.get(&session).unwrap()
+            .pending_confirmation.as_ref().unwrap().expires_at, internal_expiry);
+    }
+
+    #[tokio::test]
+    async fn canceled_screenshot_caller_poll_expires_approval_but_keeps_deny() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-cancel-poll-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let record = test_browser_record(std::process::id(), process_start_time(std::process::id()).unwrap(),
+            browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record.clone()));
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        let wait = manager.register_pending_screenshot(
+            &session, "cancelled-capture".into(), Instant::now(), Duration::from_secs(1),
+        ).await.unwrap();
+        drop(wait.reply);
+        let public = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_millis() as u64;
+        assert!(public.expires_at_ms <= now_ms);
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_screenshot.is_none());
+        let id = public.id.unwrap();
+        assert!(manager.respond_confirmation_locked_with(&session, &id, true,
+            |_, _, _, _, _| unreachable!("cancelled capture cannot approve"),
+        ).await.unwrap_err().contains("caller ended"));
+        assert!(manager.respond_confirmation_locked_with(&session, &id, false,
+            move |_, _, _, _, _| Ok((record, BrowserConfirmationResponse::Resolved)),
+        ).await.unwrap().is_none());
+        assert!(!manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+    }
+
+    #[tokio::test]
+    async fn screenshot_prompt_poll_expiry_keeps_daemon_blocked_before_caller_timeout() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-prompt-expiry-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record.clone()));
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.browser_ready = false;
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        let started_at = Instant::now();
+        let wait = manager.register_pending_screenshot(
+            &session, "capture-before-prompt-expiry".into(), started_at, Duration::from_millis(20),
+        ).await.unwrap();
+        {
+            let mut sessions = manager.sessions.lock().await;
+            sessions.get_mut(&session).unwrap().pending_confirmation.as_mut().unwrap().expires_at =
+                Instant::now() - Duration::from_millis(1);
+        }
+
+        assert!(manager.pending_confirmation(&session).await.unwrap().is_none());
+        assert!(wait.reply.await.unwrap().unwrap_err().contains("approval expired"));
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&record));
+        assert!(manager.get_screenshot_locked(&session, started_at).await.unwrap_err()
+            .contains("outcome is uncertain"));
+    }
+
+    #[tokio::test]
+    async fn late_screenshot_approval_never_dispatches_or_replays_on_second_click() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-late-approval-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record.clone()));
+        let host_id = pending.details.id.clone().unwrap();
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.browser_ready = false;
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        let started_at = Instant::now() - (SCREENSHOT_TOTAL_TIMEOUT - Duration::from_millis(300));
+        let wait = manager.register_pending_screenshot(
+            &session, "late-approval".into(), started_at, Duration::from_millis(100),
+        ).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first_calls = calls.clone();
+        let error = manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_, _, _, _, _| {
+                first_calls.fetch_add(1, Ordering::SeqCst);
+                unreachable!("late screenshot approval must not reach the daemon")
+            },
+        ).await.unwrap_err();
+        assert!(error.contains("exceeded the request deadline"), "{error}");
+        assert!(wait.reply.await.unwrap().unwrap_err().contains("exceeded the request deadline"));
+        let second_calls = calls.clone();
+        assert!(manager.respond_confirmation_locked_with(&session, &host_id, true,
+            move |_, _, _, _, _| {
+                second_calls.fetch_add(1, Ordering::SeqCst);
+                unreachable!("second approval must not reach the daemon")
+            },
+        ).await.unwrap_err().contains("caller ended"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id.as_deref(), Some(host_id.as_str()));
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&record));
+
+        assert!(manager.respond_confirmation_locked_with(&session, &host_id, false,
+            move |_, _, _, _, _| Ok((record, BrowserConfirmationResponse::Resolved)),
+        ).await.unwrap().is_none());
+        assert!(manager.confirmation_recovery_required.lock().unwrap().get(&session).is_none());
+    }
+
+    #[tokio::test]
+    async fn slow_screenshot_capture_without_replay_budget_keeps_daemon_confirmation_blocked() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-no-budget-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record.clone()));
+        let host_id = pending.details.id.clone();
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.browser_ready = false;
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+
+        let started_at = Instant::now() - (SCREENSHOT_TOTAL_TIMEOUT - Duration::from_millis(50));
+        assert!(manager.register_pending_screenshot(
+            &session, "slow-capture".into(), started_at, screenshot_replay_budget(),
+        ).await.unwrap_err().contains("exceeded the request deadline"));
+        let public = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        assert_eq!(public.id, host_id);
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_millis() as u64;
+        assert!(public.expires_at_ms <= now_ms);
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&record));
+        assert!(manager.spawn_locked(&session).await.unwrap_err().contains("outcome is uncertain"));
+    }
+
+    #[tokio::test]
+    async fn screenshot_follow_up_after_caller_budget_keeps_daemon_confirmation_blocked() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-follow-up-timeout-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record.clone()));
+        let first_id = pending.details.id.clone().unwrap();
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.browser_ready = false;
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        let started_at = Instant::now() - (SCREENSHOT_TOTAL_TIMEOUT - Duration::from_millis(300));
+        let wait = manager.register_pending_screenshot(
+            &session, "follow-up-capture".into(), started_at, Duration::from_millis(20),
+        ).await.unwrap();
+
+        let next = manager.respond_confirmation_locked_with(&session, &first_id, true,
+            move |_, _, _, _, _| {
+                std::thread::sleep(Duration::from_millis(320));
+                Ok((record.clone(), BrowserConfirmationResponse::FollowUp(
+                    BrowserConfirmationDetails { id: Some("capture_2".into()), description: "Approve another step".into() },
+                )))
+            },
+        ).await.unwrap().unwrap();
+        assert_ne!(next.id.as_deref(), Some(first_id.as_str()));
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_millis() as u64;
+        assert!(next.expires_at_ms <= now_ms, "follow-up must be deny-only in the immediate response");
+        assert!(wait.reply.await.unwrap().unwrap_err().contains("exceeded the request deadline"));
+        let stored = manager.pending_confirmation(&session).await.unwrap().unwrap();
+        assert_eq!(stored.id, next.id);
+        assert_eq!(stored.expires_at_ms, next.expires_at_ms);
+        assert!(manager.sessions.lock().await.get(&session).unwrap().confirmation_pending);
+        assert!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()).is_some());
+        assert!(manager.spawn_locked(&session).await.unwrap_err().contains("outcome is uncertain"));
+        let next_id = next.id.unwrap();
+        assert!(manager.respond_confirmation_locked_with(&session, &next_id, true,
+            |_, _, _, _, _| unreachable!("deny-only follow-up cannot approve"),
+        ).await.unwrap_err().contains("caller ended"));
+        let record = manager.confirmation_recovery_required.lock().unwrap()
+            .get(&session).unwrap().daemon.clone().unwrap();
+        assert!(manager.respond_confirmation_locked_with(&session, &next_id, false,
+            move |_, _, _, _, _| Ok((record, BrowserConfirmationResponse::Resolved)),
+        ).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn screenshot_timeout_during_decision_keeps_follow_up_non_approvable() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("screenshot-inflight-timeout-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("capture_1".into()), description: "Approve screenshot".into(),
+        }, Some(record.clone()));
+        let first_id = pending.details.id.clone().unwrap();
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.browser_ready = false;
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        let started_at = Instant::now() - (SCREENSHOT_TOTAL_TIMEOUT - Duration::from_millis(700));
+        let wait = manager.register_pending_screenshot(
+            &session, "inflight-capture".into(), started_at, Duration::from_millis(20),
+        ).await.unwrap();
+        let waiter = tokio::spawn({
+            let manager = manager.clone();
+            let session = session.clone();
+            async move { manager.await_pending_screenshot(&session, wait, started_at).await }
+        });
+        let next = manager.respond_confirmation_locked_with(&session, &first_id, true,
+            move |_, _, _, _, _| {
+                std::thread::sleep(Duration::from_millis(800));
+                Ok((record, BrowserConfirmationResponse::FollowUp(BrowserConfirmationDetails {
+                    id: Some("capture_2".into()), description: "Approve another step".into(),
+                })))
+            },
+        ).await.unwrap().unwrap();
+        assert!(waiter.await.unwrap().unwrap_err().contains("Timed out waiting"));
+        let next_id = next.id.unwrap();
+        assert!(manager.respond_confirmation_locked_with(&session, &next_id, true,
+            |_, _, _, _, _| unreachable!("expired screenshot follow-up must not reach the daemon"),
+        ).await.unwrap_err().contains("caller ended"));
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+    }
+
+    #[cfg(unix)]
+    fn fake_screenshot_binary(temp: &std::path::Path, reply: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let launcher = temp.join("agent-browser");
+        let calls = temp.join("calls");
+        std::fs::write(&launcher, format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\nprintf '%s\\n' {}\n",
+            shell_quote(calls.to_str().unwrap()), shell_quote(reply),
+        )).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (launcher, calls)
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_test_screenshot_prompt(manager: &AgentBrowserManager, session: &str) -> String {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(id) = manager.pending_confirmation(session).await.unwrap()
+                    .and_then(|pending| pending.id) {
+                    return id;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("screenshot did not publish a host prompt")
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_test_screenshot_registration(manager: &AgentBrowserManager, session: &str) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if manager.sessions.lock().await.get(session)
+                    .is_some_and(|entry| entry.pending_screenshot.is_some()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("screenshot waiter was not registered after daemon publication");
+    }
+
+    #[cfg(unix)]
+    async fn approve_test_screenshot(
+        manager: &AgentBrowserManager, session: &str, prompt_id: &str,
+        record: BrowserPidRecord, image: &std::path::Path,
+    ) {
+        let response = serde_json::json!({
+            "success": true,
+            "data": {"confirmed": true, "result": {"success": true, "data": {"path": image.to_string_lossy()}}},
+        }).to_string();
+        let manager = manager.clone();
+        let browser_id = session.to_owned();
+        let host_id = prompt_id.to_owned();
+        run_detached_browser_lifecycle(browser_id.clone(), async move {
+            manager.respond_confirmation_locked_with(&browser_id, &host_id, true,
+                move |_, _, _, _, _| {
+                    let decision = browser_confirmation_output(response.as_bytes(), true, true)
+                        .map_err(BrowserConfirmationFailure::BeforeSend)?;
+                    Ok((record, decision))
+                },
+            ).await
+        }).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn screenshot_capture_waits_for_approved_image_without_second_dispatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("capture.png");
+        let png = b"\x89PNG\r\n\x1a\napproved";
+        std::fs::write(&image, png).unwrap();
+        let reply = "Confirmation required:\n  Approve screenshot\n  Run: agent-browser confirm capture_1\n  Or:  agent-browser deny capture_1";
+        let (launcher, calls) = fake_screenshot_binary(temp.path(), reply);
+        let manager = AgentBrowserManager::new();
+        let session = format!("capture-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+        let original = tokio::spawn({
+            let manager = manager.clone();
+            let session = session.clone();
+            async move { manager.get_screenshot(&session).await }
+        });
+        let prompt_id = wait_for_test_screenshot_prompt(&manager, &session).await;
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_screenshot.is_none(),
+            "the waiter should bind only after the late daemon record appears");
+        manager.test_daemon_records.lock().unwrap().insert(session.clone(), record.clone());
+        wait_for_test_screenshot_registration(&manager, &session).await;
+        assert!(!original.is_finished());
+        approve_test_screenshot(&manager, &session, &prompt_id, record, &image).await;
+        assert_eq!(original.await.unwrap().unwrap(), format!("data:image/png;base64,{}", base64_encode(png)));
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "screenshot\n");
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_screenshot.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn automation_screenshot_returns_approved_image_on_original_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("agent-capture.png");
+        let png = b"\x89PNG\r\n\x1a\nagent";
+        std::fs::write(&image, png).unwrap();
+        let reply = "Confirmation required:\n  Approve agent screenshot\n  Run: agent-browser confirm agent_capture_1\n  Or:  agent-browser deny agent_capture_1";
+        let (launcher, calls) = fake_screenshot_binary(temp.path(), reply);
+        let manager = AgentBrowserManager::new();
+        let session = format!("agent-capture-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        *manager.test_browser_binary.lock().unwrap() = Some(launcher.to_string_lossy().into_owned());
+        let original = tokio::spawn({
+            let manager = manager.clone();
+            let session = session.clone();
+            async move { manager.run_command(&session, "screenshot", serde_json::json!({})).await }
+        });
+        let prompt_id = wait_for_test_screenshot_prompt(&manager, &session).await;
+        manager.test_daemon_records.lock().unwrap().insert(session.clone(), record.clone());
+        wait_for_test_screenshot_registration(&manager, &session).await;
+        assert!(!original.is_finished());
+        approve_test_screenshot(&manager, &session, &prompt_id, record, &image).await;
+        let completed = original.await.unwrap().unwrap();
+        assert_eq!(completed.data["raw"], format!("data:image/png;base64,{}", base64_encode(png)));
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "screenshot\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn screenshot_capture_without_approval_keeps_png_result() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("ordinary.png");
+        let png = b"\x89PNG\r\n\x1a\nordinary";
+        std::fs::write(&image, png).unwrap();
+        let (launcher, calls) = fake_screenshot_binary(
+            temp.path(), &format!("Screenshot saved to {}", image.display()),
+        );
+        let session = format!("ordinary-capture-{}", uuid::Uuid::new_v4().simple());
+        let (stdout, success) = capture_screenshot_with_binary(
+            &session, 9223, launcher.to_str().unwrap(),
+        ).unwrap();
+        assert!(success);
+        let content = screenshot_content_bounded(stdout).await.unwrap();
+        assert_eq!(content, format!("data:image/png;base64,{}", base64_encode(png)));
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "screenshot\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_screenshot_confirmation_does_not_read_a_returned_fifo_path() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("blocked.png");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let response = serde_json::json!({
+            "success": true,
+            "data": {"confirmed": true, "result": {"success": true, "data": {"path": fifo.to_string_lossy()}}},
+        }).to_string();
+        assert!(matches!(browser_confirmation_output(response.as_bytes(), true, true),
+            Ok(BrowserConfirmationResponse::ResolvedPath(_))));
+
+        let manager = AgentBrowserManager::new();
+        let session = format!("other-confirm-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let pending = PendingBrowserConfirmation::new(
+            BrowserConfirmationDetails { id: Some("other_1".into()), description: "Approve other action".into() },
+            Some(record.clone()),
+        );
+        let prompt_id = pending.details.id.clone().unwrap();
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        let decision = browser_confirmation_output(response.as_bytes(), true, true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), manager.respond_confirmation_locked_with(
+            &session, &prompt_id, true, move |_, _, _, _, _| Ok((record, decision)),
+        )).await.expect("non-screenshot confirmation tried to read a FIFO").unwrap();
+        assert!(read_confirmed_screenshot(fifo.to_str().unwrap()).is_err());
+        assert!(tokio::time::timeout(Duration::from_secs(2), screenshot_content_bounded(
+            format!("Screenshot saved to {}", fifo.display()),
+        )).await.expect("ordinary capture tried to read a FIFO").is_err());
+    }
+
+    #[tokio::test]
+    async fn pending_confirmation_blocks_screenshot_direct_input_and_spawn() {
+        let (manager, session, _record, host_id) = preset_pending_fixture().await;
+        assert!(manager.get_screenshot_locked(&session, Instant::now()).await.unwrap_err().contains("confirmation is pending"));
+        assert!(manager.run_direct_input_action(&session, "click_at", serde_json::json!({"x": 1, "y": 1}))
+            .await.unwrap_err().contains("confirmation is pending"));
+        assert!(manager.run_direct_input_action(&session, "click_os", serde_json::json!({"x": 1, "y": 1}))
+            .await.unwrap_err().contains("confirmation is pending"));
+        assert!(manager.spawn_locked(&session).await.unwrap_err().contains("confirmation is pending"));
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id.as_deref(), Some(host_id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn successful_screenshot_path_still_returns_base64_image() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("capture.png");
+        let png = b"\x89PNG\r\n\x1a\nexample";
+        std::fs::write(&image, png).unwrap();
+        let output = format!("\x1b[32mScreenshot saved to {}\x1b[0m\n", image.display());
+        assert_eq!(screenshot_content_bounded(output.clone()).await.unwrap(),
+            format!("data:image/png;base64,{}", base64_encode(png)));
+        std::fs::remove_file(&image).unwrap();
+        assert!(screenshot_content_bounded(output).await.is_err());
     }
 
     #[cfg(unix)]
@@ -13745,7 +16798,7 @@ mod tests {
         // send another open and overwrite the pending request.
         std::fs::remove_file(&daemon_pid_path).unwrap();
         let uncertain = manager.spawn(&session).await.unwrap_err();
-        assert!(uncertain.contains("Could not verify pending browser daemon"));
+        assert!(uncertain.contains("confirmation is pending"));
         assert!(manager.sessions.lock().await.get(&session).unwrap().confirmation_pending);
         assert!(daemon.try_wait().unwrap().is_none());
         std::fs::write(&daemon_pid_path, daemon.id().to_string()).unwrap();
@@ -13806,7 +16859,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_confirmation_rejects_other_ids_and_clears_on_expiry() {
+    async fn pending_confirmation_expiry_blocks_the_first_follow_on_command() {
         let manager = AgentBrowserManager::new();
         let session = format!("browser-confirm-id-{}", uuid::Uuid::new_v4().simple());
         manager.allocate_port(&session).await.unwrap();
@@ -13838,11 +16891,73 @@ mod tests {
             let mut sessions = manager.sessions.lock().await;
             sessions.get_mut(&session).unwrap().pending_confirmation.as_mut().unwrap().expires_at = Instant::now() - Duration::from_millis(1);
         }
+        assert!(manager.spawn_locked(&session).await.unwrap_err().contains("outcome is uncertain"));
         assert!(manager.pending_confirmation(&session).await.unwrap().is_none());
+        assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
         let sessions = manager.sessions.lock().await;
         let entry = sessions.get(&session).unwrap();
         assert!(!entry.confirmation_pending);
         assert!(entry.pending_confirmation.is_none());
+    }
+
+    #[tokio::test]
+    async fn prompt_poll_expiry_and_command_admission_share_one_state() {
+        for _ in 0.. 16 {
+            let manager = AgentBrowserManager::new();
+            let session = format!("browser-confirm-race-{}", uuid::Uuid::new_v4().simple());
+            manager.allocate_port(&session).await.unwrap();
+            let mut pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+                id: Some("expired".into()), description: "Approve action".into(),
+            }, None);
+            pending.expires_at = Instant::now() - Duration::from_millis(1);
+            {
+                let mut sessions = manager.sessions.lock().await;
+                let entry = sessions.get_mut(&session).unwrap();
+                entry.confirmation_pending = true;
+                entry.pending_confirmation = Some(pending);
+            }
+            let sessions = manager.sessions.lock().await;
+            let command_manager = manager.clone();
+            let command_session = session.clone();
+            let command = tokio::spawn(async move {
+                command_manager.require_no_pending_confirmation(&command_session).await
+            });
+            let poll_manager = manager.clone();
+            let poll_session = session.clone();
+            let poll = tokio::spawn(async move { poll_manager.pending_confirmation(&poll_session).await });
+            tokio::task::yield_now().await;
+            drop(sessions);
+            assert!(command.await.unwrap().unwrap_err().contains("outcome is uncertain"));
+            assert!(poll.await.unwrap().unwrap().is_none());
+            assert!(manager.confirmation_recovery_required.lock().unwrap().contains_key(&session));
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_confirmation_decision_pins_recovery_without_dispatch() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("browser-expired-decision-{}", uuid::Uuid::new_v4().simple());
+        manager.allow_test_stream_session(&session, 9223).await;
+        let identity = current_process_stream_identity(9223);
+        let record = test_browser_record(identity.pid, identity.start_time, browser_owner_token().to_owned());
+        let mut pending = PendingBrowserConfirmation::new(BrowserConfirmationDetails {
+            id: Some("expired_1".into()), description: "Approve action".into(),
+        }, Some(record.clone()));
+        let host_id = pending.details.id.clone().unwrap();
+        pending.expires_at = Instant::now() - Duration::from_millis(1);
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.browser_ready = false;
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(pending);
+        }
+        assert!(manager.respond_confirmation_locked_with(&session, &host_id, true,
+            |_, _, _, _, _| unreachable!("expired approval must not reach the daemon"),
+        ).await.unwrap_err().contains("no pending confirmation"));
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap().get(&session)
+            .and_then(|guard| guard.daemon.as_ref()), Some(&record));
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_confirmation.is_none());
     }
 
     #[tokio::test]
@@ -14101,6 +17216,89 @@ mod tests {
         assert!(stream.running);
         assert!(stream.browser_ready);
         assert_eq!(stream.pid, Some(std::process::id()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn missing_stream_listener_preserves_pending_control_confirmation() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("browser-pending-listener-{}", uuid::Uuid::new_v4().simple());
+        let port = manager.allocate_port(&session).await.unwrap();
+        manager.allow_test_stream_session(&session, port).await;
+        let control_dir = run_dir_for_session(&session).unwrap();
+        let (_temp, mut daemon, record) = browser_identity_fixture_with_attempt_and_dir(
+            &session, browser_owner_token(), None, Some(&control_dir),
+        );
+        let daemon_pid_path = control_dir.join(format!("{session}.pid"));
+        std::fs::write(&daemon_pid_path, daemon.id().to_string()).unwrap();
+        write_session_pid(&session, &record).unwrap();
+        let socket_path = control_dir.join(format!("{session}.sock"));
+        let control = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        assert_eq!(probe_browser_control_endpoint(&session, &control_dir), BrowserControlEndpointProbe::Reachable);
+        manager.note_stream_open_confirmation_pending(&session, true, Some(record.clone()),
+            Some(BrowserConfirmationDetails {
+                id: Some("capture_1".into()), description: "Approve screenshot".into(),
+            })).await;
+        let wait = manager.register_pending_screenshot(
+            &session, "pending-listener".into(), Instant::now(), Duration::from_secs(1),
+        ).await.unwrap();
+        let prompt = manager.pending_confirmation(&session).await.unwrap().unwrap();
+
+        // Even a direct stale-allocation request must not discard a parked
+        // action or its original screenshot caller.
+        manager.clear_stale_running_stream_allocation(&session, port).await;
+        assert_eq!(manager.get_port(&session).await, Some(port));
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id, prompt.id);
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_screenshot.is_some());
+        let error = manager.reconcile_existing_stream_listener(
+            &session, &session, port, Some(false),
+        ).await.unwrap_err();
+        assert!(error.contains("confirmation is pending"), "{error}");
+        assert!(manager.start_stream_locked(&session).await.unwrap_err().contains("confirmation is pending"));
+        assert!(manager.run_command_locked_with_outcome(&session, "open",
+            serde_json::json!({"url": "https://example.com"}), None, None,
+        ).await.unwrap_err().contains("confirmation is pending"));
+        assert!(daemon.try_wait().unwrap().is_none());
+        assert_eq!(manager.get_port(&session).await, Some(port));
+        assert_eq!(manager.pending_confirmation(&session).await.unwrap().unwrap().id, prompt.id);
+        assert!(manager.sessions.lock().await.get(&session).unwrap().pending_screenshot.is_some());
+
+        drop(wait.reply);
+        drop(control);
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        std::fs::remove_file(socket_path).unwrap();
+        std::fs::remove_file(daemon_pid_path).unwrap();
+        clear_session_pid(&session);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn departed_control_daemon_pins_pending_before_stream_retirement() {
+        let manager = AgentBrowserManager::new();
+        let session = format!("browser-pending-departed-{}", uuid::Uuid::new_v4().simple());
+        let port = manager.allocate_port(&session).await.unwrap();
+        let record = test_browser_record(u32::MAX, 1, browser_owner_token().to_owned());
+        {
+            let mut sessions = manager.sessions.lock().await;
+            let entry = sessions.get_mut(&session).unwrap();
+            entry.running = true;
+            entry.pid = Some(record.pid);
+            entry.pid_start_time = Some(record.start_time);
+            entry.confirmation_pending = true;
+            entry.pending_confirmation = Some(PendingBrowserConfirmation::new(
+                BrowserConfirmationDetails { id: Some("held".into()), description: "Approve action".into() },
+                Some(record.clone()),
+            ));
+        }
+        assert!(manager.reconcile_existing_stream_process(
+            &session, &session, port, record.pid, None, Some(false),
+        ).await.unwrap_err().contains("daemon exited"));
+        assert_eq!(manager.get_port(&session).await, None);
+        assert_eq!(manager.confirmation_recovery_required.lock().unwrap()
+            .get(&session).and_then(|guard| guard.daemon.as_ref()), Some(&record));
+        assert!(manager.require_no_pending_confirmation(&session).await.unwrap_err()
+            .contains("outcome is uncertain"));
     }
 
     #[cfg(unix)]

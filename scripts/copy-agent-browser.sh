@@ -51,8 +51,9 @@ if [ "$(git -C "$SOURCE_DIR" rev-parse HEAD)" != "$SOURCE_COMMIT" ]; then
   echo "Browser sidecar source commit mismatch" >&2
   exit 1
 fi
-git -C "$SOURCE_DIR" apply --check "$AUTH_PATCH"
-git -C "$SOURCE_DIR" apply "$AUTH_PATCH"
+# The confirmation hunk uses zero context; the source checkout is pinned above.
+git -C "$SOURCE_DIR" apply --unidiff-zero --index --check "$AUTH_PATCH"
+git -C "$SOURCE_DIR" apply --unidiff-zero --index "$AUTH_PATCH"
 git -C "$SOURCE_DIR" apply --check "$PIPE_PATCH"
 git -C "$SOURCE_DIR" apply "$PIPE_PATCH"
 
