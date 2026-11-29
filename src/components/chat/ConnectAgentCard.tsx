@@ -29,8 +29,10 @@ const openProvidersSettings = () => useUIStore.getState().setShowSettings(true, 
 export function ConnectAgentCard({ agents }: { agents: FirstRunAgents }) {
   const rows = CARD_PROVIDERS.filter((p) => agents.providers.includes(p));
   return (
-    <div className={cn(CHAT_COLUMN, "flex flex-col gap-7")} data-testid="connect-agent">
-      <div className="flex flex-col gap-2" data-backdrop-calm>
+    // The whole card is the backdrop's quiet ground: the agent rows have no
+    // surface of their own to read against.
+    <div className={cn(CHAT_COLUMN, "flex flex-col gap-7")} data-testid="connect-agent" data-backdrop-calm>
+      <div className="flex flex-col gap-2">
         <h1 className="text-title font-semibold leading-tight tracking-tight text-foreground">
           Connect an agent to start
         </h1>
