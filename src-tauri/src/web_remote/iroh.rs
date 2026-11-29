@@ -242,11 +242,11 @@ fn message_to_frame(msg: &Message) -> MessageFrame<'_> {
 /// re-encoding each through the codec. The single owner of `send` — every
 /// producer (invoke responses, channel router, event hub, the registry's Close)
 /// feeds `out_rx`, exactly as the WS writer task works.
-async fn writer_loop(mut send: SendStream, mut out_rx: OutboundRx) {
+async fn writer_loop(mut send: SendStream, mut out_rx: OutboundRx, db: &DatabaseStore) {
     while let Some(msg) = out_rx.recv().await {
         match message_to_frame(&msg) {
             MessageFrame::Wire(kind, payload) => {
-                if write_frame(&mut send, kind, payload).await.is_err() {
+                if !out_rx.can_forward(db) || write_frame(&mut send, kind, payload).await.is_err() {
                     break;
                 }
             }
@@ -545,14 +545,19 @@ async fn authorize_account_handshake(
         return Err(AccountHandshakeReject::BrowserKeyRequired);
     }
 
+    // Bind grant verification to the desktop session that started it.
+    let auth_record = db
+        .load_auth_token()
+        .ok_or(AccountHandshakeReject::WrongAccount)?;
+    let own_user_id = crate::auth::active_account_id_from_record(&auth_record)
+        .ok_or(AccountHandshakeReject::WrongAccount)?;
     let base = crate::auth::api_base_url().map_err(|_| AccountHandshakeReject::Unverified)?;
     let resp = verify_grant(&base, &hello.grant)
         .await
         .map_err(|_| AccountHandshakeReject::Unverified)?;
 
-    // Read account and approval state after the network await.
-    let own_user_id = crate::auth::load_cached_user(db).map(|u| u.id);
-    let identity = evaluate_grant(&resp, own_node_id, own_user_id.as_deref(), &hello.nonce)?;
+    let identity = evaluate_grant(&resp, own_node_id, Some(&own_user_id), &hello.nonce)?;
+    // Read approval state after the network await.
     let cfg = shared.config.lock().unwrap();
     if !super::relay_wanted(&cfg) {
         return Err(AccountHandshakeReject::Unverified);
@@ -561,14 +566,17 @@ async fn authorize_account_handshake(
     // expose any part of the stored credential hash.
     let label_hash = auth::sha256_hex(&format!("relay-browser-label:{}", hello.browser_key));
     let browser_label = format!("Relay browser {}", label_hash[..8].to_ascii_uppercase());
+    // The auth record comparison, lookup, and possible insert are atomic.
     let session = db
-        .web_remote_relay_session(
+        .web_remote_relay_session_if_unchanged(
             &identity.user_id,
             &auth::sha256_hex(&hello.browser_key),
             &browser_label,
             super::account_session_approved(&cfg),
+            &auth_record,
         )
-        .map_err(AccountHandshakeReject::Internal)?;
+        .map_err(AccountHandshakeReject::Internal)?
+        .ok_or(AccountHandshakeReject::WrongAccount)?;
     if session.revoked {
         return Err(AccountHandshakeReject::Revoked);
     }
@@ -892,15 +900,34 @@ async fn handle_bi_stream<R: Runtime>(
     // 2. Register in the SHARED registry the WS transport + revocation use, so
     //    close_session / close_all sever this iroh session too.
     let (close_tx, mut close_rx) = watch::channel(false);
-    let (out_tx, out_rx) = super::server::outbound_channel(close_tx.clone());
+    let db = app.state::<DatabaseStore>();
+    let Some(account) = auth::AccountSessionGuard::new(&db, &session_id) else {
+        return;
+    };
+    let (out_tx, out_rx) =
+        super::server::outbound_channel(close_tx.clone(), account.account_session_id());
     let conn_id = shared
         .connections
         .register(&session_id, crate::web_remote::server::Transport::Relay, out_tx.clone(), close_tx.clone());
-    super::emit_state_changed(&app);
 
-    // 3. Acknowledge, then hand the send half to the writer task.
-    let _ = write_frame(&mut send, KIND_TEXT, &welcome_frame_bytes(&session_id)).await;
-    let writer = tauri::async_runtime::spawn(writer_loop(send, out_rx));
+    // 3. Acknowledge only while the newly registered connection is authorized.
+    if !auth::session_status(&db, &session_id).is_approved()
+        || out_tx.is_closed()
+        || write_frame(&mut send, KIND_TEXT, &welcome_frame_bytes(&session_id))
+            .await
+            .is_err()
+    {
+        shared.connections.unregister(conn_id);
+        return;
+    }
+    super::emit_state_changed(&app);
+    let writer = {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let db = app.state::<DatabaseStore>();
+            writer_loop(send, out_rx, &db).await;
+        })
+    };
 
     // 4. Ordered dispatch lane (terminal input keeps client-send order), exactly
     //    as the WS reader does — `handle_text_frame` decides what routes here.
@@ -912,13 +939,19 @@ async fn handle_bi_stream<R: Runtime>(
         tauri::async_runtime::spawn(async move {
             while let Some((id, cmd, args)) = ordered_rx.recv().await {
                 super::dispatch::dispatch_invoke(&app, &router, conn_id, &out, id, cmd, args).await;
+                if out.is_closed() {
+                    break;
+                }
             }
         })
     };
 
     // 5. Reader loop: dispatch client frames until close / EOF / revocation.
+    let account_expired = account.expired();
+    tokio::pin!(account_expired);
     loop {
         tokio::select! {
+            _ = &mut account_expired => break,
             changed = close_rx.changed() => {
                 if changed.is_err() || *close_rx.borrow() {
                     break;
@@ -927,6 +960,9 @@ async fn handle_bi_stream<R: Runtime>(
             frame = read_frame(&mut recv, &mut decoder, &mut readbuf) => {
                 match frame {
                     Ok(Some(f)) if f.kind == KIND_TEXT => {
+                        if !account.active() {
+                            break;
+                        }
                         let txt = String::from_utf8_lossy(&f.payload);
                         super::server::handle_text_frame(
                             &app, &shared, conn_id, &out_tx, &ordered_tx, &txt,
@@ -944,11 +980,11 @@ async fn handle_bi_stream<R: Runtime>(
 
     // 6. Teardown — channels + event subscriptions die with the stream, same as
     //    the WS lifecycle.
+    close_tx.send_replace(true);
     shared.connections.unregister(conn_id);
     shared.channels.remove_conn(conn_id);
     shared.events.remove_conn(&app, conn_id);
     ordered_task.abort();
-    let _ = close_tx.send(true);
     drop(out_tx);
     writer.abort();
     super::emit_state_changed(&app);
@@ -1386,22 +1422,24 @@ mod tests {
         shared
     }
 
+    fn grant_admit_response(nonce: &str) -> String {
+        json!({
+            "valid": true,
+            "userId": OWN_UID,
+            "deviceId": "dev-1",
+            "nodeId": OWN_NODE,
+            "nonce": nonce,
+        })
+        .to_string()
+    }
+
     /// Mock the verify endpoint to echo a full admit response for `grant`.
     async fn mock_verify_admit(server: &mut mockito::Server, nonce: &str) -> mockito::Mock {
         server
             .mock("POST", "/api/devices/grant/verify")
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(
-                json!({
-                    "valid": true,
-                    "userId": OWN_UID,
-                    "deviceId": "dev-1",
-                    "nodeId": OWN_NODE,
-                    "nonce": nonce,
-                })
-                .to_string(),
-            )
+            .with_body(grant_admit_response(nonce))
             .create_async()
             .await
     }
@@ -1530,28 +1568,102 @@ mod tests {
             .is_err());
         seed_owner(&db);
 
+        // The owner change revoked this account's sessions, including the
+        // approved browser, which now waits in the blocked list.
+        assert!(db.web_remote_get_session("approved-lan").unwrap().revoked);
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &hello).await,
+            Err(AccountHandshakeReject::Revoked)
+        );
+        assert_eq!(
+            super::super::web_remote_list_blocked_relay_browsers(app.handle().clone())
+                .unwrap()
+                .len(),
+            2
+        );
+
         // A host that changed its default trust policy still needs to approve
         // this specific browser after moving its blocked request to pending.
         shared.config.lock().unwrap().trust_account_browsers = true;
+        // Restoring keeps the browser binding under a fresh session id.
+        let restored_session = |status: super::super::WebRemoteStatus, label: &str| {
+            status.sessions.into_iter()
+                .find(|session| session.name.as_deref() == Some(label))
+                .expect("the restored browser is listed")
+        };
         let status = super::super::web_remote_restore_relay_browser(
             app.handle().clone(),
             pending.id.clone(),
         ).unwrap();
-        assert!(status.sessions.iter().any(|session| session.id == pending.id && !session.approved));
+        let pending_restored = restored_session(status, &second_label);
+        assert!(!pending_restored.approved);
+        assert_ne!(pending_restored.id, pending.id);
+        assert!(db.web_remote_get_session(&pending.id).is_none());
         assert_eq!(
             run_account_admit(&url, &db, &shared, &second_browser).await,
             Err(AccountHandshakeReject::Pending { browser_label: second_label.clone() })
         );
-        assert_eq!(run_account_admit(&url, &db, &shared, &hello).await, Ok(row.id));
-        assert!(db.web_remote_get_session("approved-lan").unwrap().approved);
+        let status = super::super::web_remote_restore_relay_browser(app.handle().clone(), row.id.clone())
+            .unwrap();
+        let row_restored = restored_session(status, &browser_label);
+        assert_eq!(
+            run_account_admit(&url, &db, &shared, &hello).await,
+            Err(AccountHandshakeReject::Pending { browser_label: browser_label.clone() })
+        );
+        db.web_remote_set_session_approved(&row_restored.id, true).unwrap();
+        assert_eq!(run_account_admit(&url, &db, &shared, &hello).await, Ok(row_restored.id.clone()));
 
-        db.web_remote_set_session_approved(&pending.id, true).unwrap();
-        db.web_remote_revoke_session(&pending.id).unwrap();
-        super::super::web_remote_restore_relay_browser(app.handle().clone(), pending.id.clone()).unwrap();
+        db.web_remote_set_session_approved(&pending_restored.id, true).unwrap();
+        db.web_remote_revoke_session(&pending_restored.id).unwrap();
+        super::super::web_remote_restore_relay_browser(app.handle().clone(), pending_restored.id.clone())
+            .unwrap();
         assert_eq!(
             run_account_admit(&url, &db, &shared, &second_browser).await,
             Err(AccountHandshakeReject::Pending { browser_label: second_label })
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn sign_out_keeps_background_callers_stale_after_browser_reapproval() {
+        let db = init_test_database();
+        seed_owner(&db);
+        let app = tauri::test::mock_app();
+        app.manage(db);
+        app.manage(super::super::WebRemoteState::default());
+        let db = app.state::<DatabaseStore>();
+        let handle = app.handle();
+        let remote = app.state::<super::super::WebRemoteState>().shared();
+        super::super::ensure_config_hydrated(handle, &remote);
+        remote.config.lock().unwrap().enabled = true;
+        let shared = shared_with_trust(true);
+
+        let mut server = mockito::Server::new_async().await;
+        let _mock = mock_verify_admit(&mut server, "n").await;
+        let url = server.url();
+        let hello = account_hello("g", "n");
+        let old_id = run_account_admit(&url, &db, &shared, &hello).await.unwrap();
+        // Work left running by the browser's pre-logout call, e.g. workspace
+        // setup, keeps this caller after the call returned.
+        let background = crate::agent_control::ControlCaller::remote(old_id.clone());
+        crate::agent_control::service::authorize_background(handle, &background).unwrap();
+
+        crate::auth::clear_token(&db).unwrap();
+        assert!(crate::agent_control::service::authorize_background(handle, &background).is_err());
+
+        seed_owner(&db);
+        let status = super::super::web_remote_restore_relay_browser(handle.clone(), old_id.clone())
+            .unwrap();
+        let restored = status.sessions.into_iter().find(|session| session.source == "account")
+            .expect("the restored browser is listed");
+        db.web_remote_set_session_approved(&restored.id, true).unwrap();
+        let new_id = run_account_admit(&url, &db, &shared, &hello).await.unwrap();
+        assert_eq!(new_id, restored.id);
+        assert_ne!(new_id, old_id);
+
+        assert!(crate::agent_control::service::authorize_background(handle, &background).is_err());
+        let fresh = crate::agent_control::ControlCaller::remote(new_id);
+        crate::agent_control::service::authorize_background(handle, &fresh).unwrap();
     }
 
     #[tokio::test]
@@ -1564,6 +1676,36 @@ mod tests {
             authorize_account_handshake(&db, &shared, OWN_NODE, &hello).await,
             Err(AccountHandshakeReject::BrowserKeyRequired)
         );
+        assert!(db.web_remote_list_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(mockserver)]
+    async fn account_handshake_rejects_if_owner_signs_out_and_back_in_during_verification() {
+        let db = Arc::new(init_test_database());
+        seed_owner(&db);
+        let shared = shared_with_trust(true);
+
+        let mut server = mockito::Server::new_async().await;
+        let mock_db = Arc::clone(&db);
+        let mock = server
+            .mock("POST", "/api/devices/grant/verify")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |_| {
+                mock_db.clear_auth_token().unwrap();
+                seed_owner(&mock_db);
+                grant_admit_response("n").into_bytes()
+            })
+            .create_async()
+            .await;
+
+        let hello = account_hello("g", "n");
+        let err = run_account_admit(&server.url(), &db, &shared, &hello)
+            .await
+            .expect_err("the grant must be verified against an unchanged desktop session");
+        mock.assert_async().await;
+        assert_eq!(err, AccountHandshakeReject::WrongAccount);
         assert!(db.web_remote_list_sessions().is_empty());
     }
 
@@ -1716,13 +1858,15 @@ mod tests {
         };
 
         let (close_tx, mut close_rx) = watch::channel(false);
-        let (out_tx, out_rx) = crate::web_remote::server::outbound_channel(close_tx.clone());
+        let account = auth::AccountSessionGuard::new(&db, &session_id).unwrap();
+        let (out_tx, out_rx) =
+            crate::web_remote::server::outbound_channel(close_tx.clone(), account.account_session_id());
         let conn_id = shared
             .connections
             .register(&session_id, crate::web_remote::server::Transport::Relay, out_tx.clone(), close_tx.clone());
 
         let _ = write_frame(&mut send, KIND_TEXT, &welcome_frame_bytes(&session_id)).await;
-        let writer = tokio::spawn(writer_loop(send, out_rx));
+        let writer = tokio::spawn(async move { writer_loop(send, out_rx, &db).await });
 
         loop {
             tokio::select! {
