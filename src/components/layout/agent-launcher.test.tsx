@@ -682,7 +682,7 @@ describe("AgentLauncher — titlebar pin toggle", () => {
     openLauncher();
     const toggle = screen.getByTestId("launcher-pin-toggle-builtin-claude");
     expect(toggle).toHaveAttribute("aria-label", "Unpin from title bar");
-    expect(toggle).toHaveClass("flex", "text-accent-ember");
+    expect(toggle).toHaveClass("flex", "text-foreground");
     expect(
       screen.queryByTestId("launcher-destination-builtin-claude"),
     ).toBeNull();

@@ -1,5 +1,3 @@
-import { Sparkles } from "lucide-react";
-
 import { Button } from "@/components/ui/button";
 import { useUIStore } from "@/stores/ui-store";
 
@@ -39,22 +37,12 @@ export function DisabledFeaturePlaceholder({
 
   return (
     <div className="flex h-full w-full items-center justify-center p-6">
-      <div className="max-w-sm space-y-4 text-center">
-        <div className="mx-auto flex size-10 items-center justify-center rounded-full border border-warning/30 bg-warning/5">
-          <Sparkles className="size-5 text-warning" />
-        </div>
-        <div className="space-y-1.5">
-          <h3 className="text-body font-medium">{feature} is disabled</h3>
-          <p className="text-label text-muted-foreground leading-relaxed">
-            {description}
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={openSettings}
-          className="border-warning/30 hover:bg-warning/10 hover:text-warning"
-        >
+      <div className="flex max-w-sm flex-col items-start gap-2.5">
+        <h3 className="text-body font-semibold text-foreground">{feature} is disabled</h3>
+        <p className="text-body-sm leading-relaxed text-muted-foreground">
+          {description}
+        </p>
+        <Button size="sm" variant="outline" onClick={openSettings}>
           Open Settings → Agents
         </Button>
       </div>

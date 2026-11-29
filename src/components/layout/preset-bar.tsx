@@ -30,7 +30,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
 import { PresetIcon } from "@/components/icons/preset-icon";
 import { RunButton } from "./run-button";
@@ -409,7 +408,7 @@ function PresetBarImpl({
             size="icon-xs"
             aria-label="Preset settings"
           >
-            <Settings className="size-4" />
+            <Settings className="size-3.5" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-52">
@@ -417,22 +416,21 @@ function PresetBarImpl({
             checked={presetStore.bar_visible}
             onCheckedChange={handleToggleBar}
           >
-            Show Preset Bar
+            Show preset bar
           </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => requestNewPreset()}>
-            <Plus className="size-4" />
+            <Plus className="size-3.5" />
             <span>New preset</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => setShowSettings(true, "presets")}>
-            <Settings className="size-4" />
+            <Settings className="size-3.5" />
             <span>Manage presets</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* Divider */}
-      <Separator orientation="vertical" className="!h-4 !self-auto mx-0.5" />
+      <span aria-hidden className="w-1.5 shrink-0" />
 
       {/* Native chat preset(s) — pinned leftmost, ahead of the CLI
           presets, and not draggable. Rendered outside the DndContext so
@@ -491,7 +489,6 @@ function PresetBarImpl({
       {/* Run button — only meaningful on real workspaces. */}
       {workspaceId && (
         <>
-          <Separator orientation="vertical" className="!h-4 !self-auto mx-0.5" />
           <RunButton workspaceId={workspaceId} />
         </>
       )}
@@ -526,14 +523,14 @@ function PresetButton({
       size="xs"
       className={cn(
         "gap-1.5 shrink-0",
-        disabled && "opacity-40 cursor-not-allowed",
+        disabled && "cursor-not-allowed",
       )}
       disabled={disabled}
       aria-disabled={disabled}
       onClick={onClick}
     >
       <PresetIcon icon={preset.icon} className="size-3.5" />
-      <span className="truncate max-w-[120px]">{preset.name}</span>
+      <span className="truncate max-w-30">{preset.name}</span>
     </Button>
   );
 

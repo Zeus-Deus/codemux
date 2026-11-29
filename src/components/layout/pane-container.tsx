@@ -59,9 +59,9 @@ export const PaneContainer = memo(function PaneContainer({ workspace }: Props) {
           type="button"
           onClick={() => usePaneZoomStore.getState().clear(surfaceId)}
           className={cn(
-            "absolute left-1/2 top-1 z-30 flex h-5 -translate-x-1/2 items-center gap-1.5 rounded-sm px-1.5",
-            "border border-hairline-strong bg-card/80 text-caption text-muted-foreground shadow-sm backdrop-blur-md",
-            "transition-colors duration-100 hover:bg-card hover:text-foreground",
+            "absolute left-1/2 top-1 z-30 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-sm px-2",
+            "bg-popover text-caption text-muted-foreground shadow-float",
+            "transition-colors duration-100 hover:text-foreground",
           )}
           aria-label="Restore split panes"
           data-pane-zoom-chip

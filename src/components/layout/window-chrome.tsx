@@ -69,7 +69,7 @@ export function WindowControls() {
       <button
         type="button"
         aria-label="Minimize"
-        className={cn(WINDOW_CONTROL, BAND_CONTROL_HOVER, "active:bg-surface-3")}
+        className={cn(WINDOW_CONTROL, BAND_CONTROL_HOVER, "active:bg-sel")}
         onClick={() => appWindow.minimize()}
       >
         <Minus className="size-3" />
@@ -77,7 +77,7 @@ export function WindowControls() {
       <button
         type="button"
         aria-label={isMaximized ? "Restore" : "Maximize"}
-        className={cn(WINDOW_CONTROL, BAND_CONTROL_HOVER, "active:bg-surface-3")}
+        className={cn(WINDOW_CONTROL, BAND_CONTROL_HOVER, "active:bg-sel")}
         onClick={() => appWindow.toggleMaximize()}
       >
         {isMaximized ? (
