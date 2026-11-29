@@ -7,7 +7,6 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-  CommandSeparator,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -253,7 +252,7 @@ export function LaunchModelPicker({
           type="button"
           aria-label="Select model"
           className={cn(
-"inline-flex h-6.5 items-center gap-1.5 rounded-sm px-1.75 text-label text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
+            "inline-flex h-6.5 items-center gap-1.5 rounded-sm px-1.75 text-label text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
             triggerClassName,
           )}
         >
@@ -298,7 +297,6 @@ export function LaunchModelPicker({
                 },
               )}
             </CommandGroup>
-            <CommandSeparator />
 
             {loading && models.length === 0 ? (
               <div className="px-3 py-6 text-center text-label text-subtle-foreground">

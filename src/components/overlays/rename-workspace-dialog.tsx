@@ -177,7 +177,6 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
     >
       <DialogContent
         showCloseButton={false}
-        overlayClassName="!bg-black/60 supports-backdrop-filter:backdrop-blur-[3px]"
         // Escape belongs to the app's close ladder, which knows this dialog
         // sits above Settings and closes exactly one layer per press. Letting
         // the dialog dismiss itself too would close both at once, since the

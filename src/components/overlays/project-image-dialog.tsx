@@ -132,7 +132,7 @@ export function ProjectImageDialog({
           <div className="flex items-center justify-between gap-2">
             <Button
               variant="destructive"
-              className="-ml-2.5"
+              className="-ml-3"
               onClick={handleClear}
               disabled={!initialValue}
             >

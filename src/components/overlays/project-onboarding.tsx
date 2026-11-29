@@ -804,7 +804,7 @@ export function ProjectOnboarding({ projectDir, tempWorkspaceId, onComplete, onC
                     variant="secondary"
                     onClick={handleBack}
                     disabled={busy}
-                    className="-ml-2"
+                    className="-ml-3"
                   >
                     Back
                   </Button>

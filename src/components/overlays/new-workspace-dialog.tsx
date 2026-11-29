@@ -783,7 +783,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
     setPrompt(e.target.value);
     const ta = e.target;
     ta.style.height = "auto";
-    ta.style.height = `${Math.min(Math.max(ta.scrollHeight, 96), 192)}px`;
+    ta.style.height = `${Math.min(Math.max(ta.scrollHeight, 76), 192)}px`;
   };
 
   // Accept clipboard images alongside the paperclip-attach flow.
@@ -1610,7 +1610,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
                     title={branchName || undefined}
                     aria-invalid={branchError ? true : undefined}
                     aria-describedby={branchError ? "new-workspace-branch-error" : undefined}
-                    className="font-mono text-label"
+                    className="font-mono text-label in-[[data-mobile]]:w-full!"
                   />
                   {branchError && (
                     <p id="new-workspace-branch-error" className="text-caption text-bad">

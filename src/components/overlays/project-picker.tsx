@@ -162,11 +162,11 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
               </CommandGroup>
             )}
           </CommandList>
-          <div className="pt-1">
+          <div className="px-1 pb-1">
             <button
               type="button"
               onClick={handleOpenProject}
-              className="flex h-7.5 w-full items-center gap-2 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
+              className="flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
             >
               <FolderOpen className="size-3.5" />
               Open project
@@ -177,7 +177,7 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
                 setOpen(false);
                 openAddProject("new");
               }}
-              className="flex h-7.5 w-full items-center gap-2 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
+              className="flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
             >
               <FolderPlus className="size-3.5" />
               New project

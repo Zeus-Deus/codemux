@@ -1091,8 +1091,19 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
   // Every keystroke re-ranks the list and cmdk re-selects the first row, but
   // it only scrolls on arrow navigation. Resetting here keeps ordinary search
   // results (and the seeded Themes-first ordering) aligned with that row.
+  // cmdk can still scroll a seeded selection while the groups are moving
+  // (Change theme… lands on the current theme), so the next frame brings the
+  // selected row back into view from the top.
   useEffect(() => {
-    listRef.current?.scrollTo({ top: 0 });
+    const list = listRef.current;
+    list?.scrollTo({ top: 0 });
+    const frame = requestAnimationFrame(() => {
+      list?.scrollTo({ top: 0 });
+      list
+        ?.querySelector<HTMLElement>('[cmdk-item][aria-selected="true"]')
+        ?.scrollIntoView?.({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [rawQuery]);
   const totalShown =
     matchedPrs.length +
@@ -1368,7 +1379,7 @@ function PaletteBody({ onOpenChange }: { onOpenChange: (open: boolean) => void }
           ref={listRef}
           // Reserve the viewport rather than resizing the dialog/footer for
           // every debounce, empty state, and asynchronously added section.
-          className="thin-scrollbar [scrollbar-gutter:stable] h-104 max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))] scroll-py-8 overflow-x-hidden overflow-y-auto pr-0.5 pb-1.5 pl-1.5"
+          className="thin-scrollbar [scrollbar-gutter:stable] h-104 max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))] scroll-py-9 overflow-x-hidden overflow-y-auto pr-0.5 pb-1.5 pl-1.5"
         >
           {totalShown === 0 && prEmpty && <PrModeEmpty state={prEmpty} needle={query.needle} />}
           {totalShown === 0 && !prEmpty && (
@@ -1656,7 +1667,7 @@ function WorkspaceItem({
         {row.workspace.title}
       </span>
       {branch && (
-        <span className="min-w-0 shrink-[2] truncate font-mono text-caption text-subtle-foreground">
+        <span className="min-w-0 shrink-[10] truncate font-mono text-caption text-subtle-foreground">
           {branch}
         </span>
       )}
@@ -1698,7 +1709,7 @@ function ProjectItem({
       <span className={cn("min-w-0 shrink text-foreground", TITLE_CLASS)}>
         {row.group.projectName}
       </span>
-      <span className="min-w-0 shrink-[2] truncate font-mono text-caption text-subtle-foreground">
+      <span className="min-w-0 shrink-[10] truncate font-mono text-caption text-subtle-foreground">
         {shortenPath(row.group.projectPath, homeDir)}
       </span>
       <span className="flex-1" />
@@ -1739,7 +1750,7 @@ function ConversationItem({
             {row.session_title || "Untitled chat"}
           </span>
           {(location || branch) && (
-            <span className="min-w-0 shrink-[2] truncate text-label text-subtle-foreground">
+            <span className="min-w-0 shrink-[10] truncate text-label text-subtle-foreground">
               {location}
               {location && branch && <span aria-hidden> · </span>}
               {branch && <span className="font-mono text-caption">{branch}</span>}
@@ -1869,7 +1880,7 @@ function PrPaletteItem({ row, onSelect }: { row: PrRow; onSelect: () => void }) 
         {row.title}
       </span>
       {row.repo && (
-        <span className="min-w-0 shrink-[2] truncate text-label text-subtle-foreground">
+        <span className="min-w-0 shrink-[10] truncate text-label text-subtle-foreground">
           {row.repo}
         </span>
       )}

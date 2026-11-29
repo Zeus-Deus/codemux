@@ -116,7 +116,7 @@ export function ChatGptConnectionNotes() {
   return (
     <div className="flex w-full flex-col gap-3">
       {hasProfiles && status ? <div className="flex flex-col gap-0.5">
-        <Eyebrow className="px-2 pb-1">Saved connections</Eyebrow>
+        <Eyebrow className="px-2.5 pb-1">Saved connections</Eyebrow>
         {status.profiles.map((profile) => <Button key={profile.id} variant="ghost" size="sm" className="w-full justify-start truncate" disabled={busy}
           onClick={() => void start(profile.id)}>{profile.email ?? "ChatGPT account"} · {profile.label}</Button>)}
         {connected && <Button variant="secondary" size="sm" className="self-start" disabled={busy} onClick={() => void start(null)}>Use a different ChatGPT account</Button>}

@@ -36,7 +36,7 @@ export function ChatGptWelcome({ enterWorkbench }: { enterWorkbench: boolean }) 
           Codex in Codemux now runs on your ChatGPT plan and its usage limits. No API key needed, and it doesn't sign you in to Codemux sync.
         </DialogDescription>
       </DialogHeader>
-      <button type="button" className="self-start text-label font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-colors duration-100 hover:decoration-foreground" onClick={() => void openUrl(CHATGPT_USAGE_URL)}>
+      <button type="button" className="justify-self-start text-label font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-colors duration-100 hover:decoration-foreground" onClick={() => void openUrl(CHATGPT_USAGE_URL)}>
         Manage usage in ChatGPT settings
       </button>
       {error && <p role="alert" className="text-label text-bad">{error}</p>}
