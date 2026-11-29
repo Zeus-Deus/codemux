@@ -122,7 +122,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interactive DOM actions (click, fill, screenshot, snapshot, eval, …).
 /// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
-const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.3";
+const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.4";
 
 // The MCP browser relay has a 105-second budget. Leave room for its initial
 // CLI call and response transport while a screenshot waits for host approval.
@@ -9845,7 +9845,7 @@ mod tests {
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         std::fs::write(&version_file, "0.44.0").unwrap();
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
-        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2"] {
+        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2", "0.44.0+codemux.3"] {
             std::fs::write(&version_file, unverifying).unwrap();
             assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         }
@@ -11089,7 +11089,7 @@ mod tests {
         let app_dir = temp.path().join("app");
         std::fs::create_dir(&app_dir).unwrap();
         let binary = app_dir.join("agent-browser");
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.3'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.4'\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(bundled_browser_binary_name(), "agent-browser");
         let candidates = native_binary_candidates(
@@ -11118,11 +11118,14 @@ mod tests {
         std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.1'\n").unwrap();
         assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
 
-        // `.2` authenticates listeners but does not verify the daemon peer.
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.2'\n").unwrap();
-        assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
+        // `.2` does not verify the daemon peer; `.3` can trust a reaped
+        // spawned PID and can move the live snapshot away before promotion.
+        for older in ["0.44.0+codemux.2", "0.44.0+codemux.3"] {
+            std::fs::write(&binary, format!("#!/bin/sh\necho 'agent-browser {older}'\n")).unwrap();
+            assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
+        }
 
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.3'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.4'\n").unwrap();
         assert_eq!(resolve_verified_candidate(&[binary.clone()]).unwrap(), binary.to_string_lossy());
     }
 
