@@ -15,12 +15,17 @@
 
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
+
+pub(crate) const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) struct TimedOutput {
     pub success: bool,
     pub stdout: String,
     pub stderr: String,
+    /// Only set for a successful command using the bounded-prefix mode.
+    pub stdout_truncated: bool,
 }
 
 pub(crate) enum TimedFailure {
@@ -28,8 +33,19 @@ pub(crate) enum TimedFailure {
     Spawn(std::io::Error),
     /// Waiting on the child itself failed.
     Wait(std::io::Error),
-    /// The deadline lapsed; the child was killed and reaped.
+    /// The deadline lapsed; the direct child has exited or was killed and reaped.
     Timeout,
+    /// A child produced more output than the hosting integration can retain.
+    OutputTooLarge {
+        stream: &'static str,
+        limit_bytes: usize,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct CapturedPipe {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) exceeded_limit: bool,
 }
 
 /// Run `cmd` to completion or to `timeout`, whichever comes first.
@@ -38,8 +54,25 @@ pub(crate) enum TimedFailure {
 /// — only the stdio wiring is imposed here, because draining the pipes
 /// is the entire point.
 pub(crate) fn run_timed(
+    cmd: Command,
+    timeout: Duration,
+) -> Result<TimedOutput, TimedFailure> {
+    run_timed_with_policy(cmd, timeout, false)
+}
+
+/// Keep a successful command's bounded stdout prefix for callers that already
+/// label truncated output. Structured responses must use `run_timed` instead.
+pub(crate) fn run_timed_stdout_prefix(
+    cmd: Command,
+    timeout: Duration,
+) -> Result<TimedOutput, TimedFailure> {
+    run_timed_with_policy(cmd, timeout, true)
+}
+
+fn run_timed_with_policy(
     mut cmd: Command,
     timeout: Duration,
+    allow_successful_stdout_prefix: bool,
 ) -> Result<TimedOutput, TimedFailure> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -48,19 +81,33 @@ pub(crate) fn run_timed(
     let mut child = cmd.spawn().map_err(TimedFailure::Spawn)?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
+    let deadline = Instant::now() + timeout;
 
-    match wait_with_deadline(child, Instant::now() + timeout) {
-        Ok(status) => Ok(TimedOutput {
-            success: status.success(),
-            stdout: join(stdout),
-            stderr: join(stderr),
-        }),
+    match wait_with_deadline(child, deadline) {
+        Ok(status) => {
+            // The direct child can exit while one of its descendants still
+            // owns a write end. The same deadline must cover both drains.
+            let stdout = receive(stdout, deadline)?;
+            let stderr = receive(stderr, deadline)?;
+            if stderr.exceeded_limit
+                || (stdout.exceeded_limit && (!allow_successful_stdout_prefix || !status.success()))
+            {
+                return Err(TimedFailure::OutputTooLarge {
+                    stream: if stderr.exceeded_limit { "stderr" } else { "stdout" },
+                    limit_bytes: MAX_CAPTURE_BYTES,
+                });
+            }
+            Ok(TimedOutput {
+                success: status.success(),
+                stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
+                stdout_truncated: stdout.exceeded_limit,
+            })
+        }
         Err(failure) => {
             // Whichever way the wait failed, the child has been killed and
-            // reaped by now. The drain threads are deliberately not joined:
-            // there is no output to report, and a grandchild still holding
-            // the write end would make the join the very hang the deadline
-            // exists to prevent. The readers end at EOF on their own.
+            // reaped by now. A descendant may still hold a write end, so
+            // leave the readers to finish when those descriptors close.
             drop(stdout);
             drop(stderr);
             Err(failure)
@@ -83,8 +130,6 @@ pub(crate) fn run_timed(
 /// gone and still honours the deadline.
 #[cfg(unix)]
 fn wait_with_deadline(mut child: Child, deadline: Instant) -> Result<ExitStatus, TimedFailure> {
-    use std::sync::mpsc::{self, RecvTimeoutError};
-
     // The caller keeps the `Child` — and with it the sole right to kill and
     // reap — exactly as before. The observer thread only *watches* for the
     // exit: `waitid(WNOWAIT)` blocks until the child is a zombie but does not
@@ -178,23 +223,52 @@ fn wait_with_deadline(mut child: Child, deadline: Instant) -> Result<ExitStatus,
     }
 }
 
-/// Read one pipe to EOF on its own thread.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> Option<std::thread::JoinHandle<String>> {
-    let mut pipe = pipe?;
-    Some(std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        // Bytes, not `read_to_string`: a CLI that emits invalid UTF-8
-        // (a diff of a binary file) must degrade to replacement
-        // characters rather than losing the whole read.
-        pipe.read_to_end(&mut buf).ok();
-        String::from_utf8_lossy(&buf).into_owned()
-    }))
+/// Read one pipe to EOF on its own thread, discarding bytes past the cap so
+/// the child can exit without blocking on a full OS pipe.
+fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> Option<Receiver<CapturedPipe>> {
+    let pipe = pipe?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(capture_pipe(pipe));
+    });
+    Some(rx)
 }
 
-fn join(handle: Option<std::thread::JoinHandle<String>>) -> String {
-    handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default()
+/// Retain at most one stream's budget while consuming the rest to EOF.
+pub(crate) fn capture_pipe<R: Read>(mut pipe: R) -> CapturedPipe {
+    let mut captured = CapturedPipe::default();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                let keep = count.min(MAX_CAPTURE_BYTES.saturating_sub(captured.bytes.len()));
+                captured.bytes.extend_from_slice(&chunk[..keep]);
+                captured.exceeded_limit |= keep < count;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    captured
+}
+
+fn receive(
+    reader: Option<Receiver<CapturedPipe>>,
+    deadline: Instant,
+) -> Result<CapturedPipe, TimedFailure> {
+    let Some(reader) = reader else {
+        return Ok(CapturedPipe::default());
+    };
+    match reader.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(captured) => Ok(captured),
+        Err(RecvTimeoutError::Timeout) => Err(TimedFailure::Timeout),
+        Err(RecvTimeoutError::Disconnected) => Err(TimedFailure::Wait(std::io::Error::other(
+            "subprocess output reader exited without reporting",
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -254,6 +328,56 @@ mod tests {
     }
 
     #[test]
+    fn oversized_stdout_is_drained_and_rejected() {
+        let script = format!("head -c {} /dev/zero", MAX_CAPTURE_BYTES + 200_000);
+        let result = run_timed(sh(&script), Duration::from_secs(20));
+        assert!(matches!(
+            result,
+            Err(TimedFailure::OutputTooLarge {
+                stream: "stdout",
+                limit_bytes: MAX_CAPTURE_BYTES
+            })
+        ));
+    }
+
+    #[test]
+    fn oversized_stderr_is_drained_and_rejected() {
+        let script = format!("head -c {} /dev/zero 1>&2", MAX_CAPTURE_BYTES + 200_000);
+        let result = run_timed(sh(&script), Duration::from_secs(20));
+        assert!(matches!(
+            result,
+            Err(TimedFailure::OutputTooLarge {
+                stream: "stderr",
+                limit_bytes: MAX_CAPTURE_BYTES
+            })
+        ));
+    }
+
+    #[test]
+    fn successful_prefix_mode_keeps_bounded_stdout() {
+        let script = format!("head -c {} /dev/zero", MAX_CAPTURE_BYTES + 200_000);
+        let output = run_timed_stdout_prefix(sh(&script), Duration::from_secs(20))
+            .ok()
+            .expect("successful diff output should retain its prefix");
+        assert!(output.success);
+        assert_eq!(output.stdout.len(), MAX_CAPTURE_BYTES);
+        assert!(output.stdout_truncated);
+    }
+
+    #[test]
+    fn prefix_mode_rejects_oversized_failed_or_stderr_output() {
+        for script in [
+            format!("head -c {} /dev/zero; exit 4", MAX_CAPTURE_BYTES + 200_000),
+            format!("head -c {} /dev/zero 1>&2", MAX_CAPTURE_BYTES + 200_000),
+        ] {
+            assert!(matches!(
+                run_timed_stdout_prefix(sh(&script), Duration::from_secs(20)),
+                Err(TimedFailure::OutputTooLarge { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn a_child_that_outlives_the_deadline_is_killed_and_reported_as_a_timeout() {
         let started = Instant::now();
         let result = run_timed(sh("sleep 30"), Duration::from_millis(300));
@@ -262,6 +386,22 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "the deadline must be enforced, not waited out"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_child_with_a_descendant_holding_stdout_obeys_the_deadline() {
+        // Confirm this shell exits immediately even though its background
+        // child remains; the runner must then time out while draining.
+        let started = Instant::now();
+        let status = sh("sleep 2 & exit 7").status().unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let started = Instant::now();
+        let result = run_timed(sh("sleep 2 & exit 7"), Duration::from_millis(250));
+        assert!(matches!(result, Err(TimedFailure::Timeout)));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

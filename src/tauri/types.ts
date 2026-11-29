@@ -456,6 +456,10 @@ export type SessionRefresh = SessionBootstrap;
 export interface AuthStatePayload {
   authenticated: boolean;
   user: AuthUser | null;
+  /** A rejected account is inactive while durable local cleanup retries. */
+  storageError?: string | null;
+  /** The OAuth callback saved a token whose account verification is pending. */
+  pendingVerification?: boolean;
 }
 
 // ── Terminal ──
@@ -1806,6 +1810,11 @@ export interface WebRemoteSessionView {
    *  (signed into the desktop's Codemux account). Optional so legacy fixtures
    *  need not enumerate it; the Rust payload always sends it. */
   source?: string;
+}
+
+export interface BlockedRelayBrowser {
+  id: string;
+  name: string | null;
 }
 
 /** Live server + device state. Returned by `web_remote_status` and

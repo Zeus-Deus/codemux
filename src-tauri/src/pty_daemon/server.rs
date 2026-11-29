@@ -19,7 +19,8 @@
 
 use crate::pty_daemon::manifest::{remove_manifest, write_manifest, DaemonManifest};
 use crate::pty_daemon::protocol::{
-    ClientRequest, DaemonSessionInfo, Frame, ServerEvent, ServerResponse, PROTOCOL_VERSION,
+    ClientRequest, DaemonSessionInfo, Frame, ServerEvent, ServerResponse, GUARDED_SHELLS_SUPPORTED,
+    PREPARED_SPAWN_SUPPORTED, PROTOCOL_VERSION,
 };
 use base64::Engine;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -292,7 +293,8 @@ pub async fn run(socket_path: PathBuf) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
+        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("Restrict socket permissions on {socket_path:?}: {error}"))?;
     }
 
     let manifest = DaemonManifest {
@@ -377,6 +379,9 @@ pub async fn run(socket_path: PathBuf) -> Result<(), String> {
     loop {
         match listener.accept().await {
             Ok((stream, _addr)) => {
+                if crate::control_identity::local_peer_credentials(&stream).is_err() {
+                    continue;
+                }
                 let conn_state = state.clone();
                 tokio::spawn(async move {
                     if let Err(error) = handle_connection(stream, conn_state).await {
@@ -568,8 +573,8 @@ async fn handle_request(
             daemon_pid: std::process::id(),
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
             host_claude_plugin: HOST_CLAUDE_PLUGIN.get().is_some(),
-            guarded_shells: true,
-            prepared_spawn: true,
+            guarded_shells: GUARDED_SHELLS_SUPPORTED,
+            prepared_spawn: PREPARED_SPAWN_SUPPORTED,
         },
         ClientRequest::PrepareOwnedSpawn { request_id, session_id, shell_id } => {
             let mut guard = state.lock().await;

@@ -584,10 +584,13 @@ mod tests {
             "dev_agent_chat_spawn_test_pane",
             "quit_app",
             "delete_archived_workspace",
+            "archive_workspace_without_teardown",
             "remove_worktree",
             "git_discard_file",
             "get_auth_token",
             "web_remote_disable",
+            "web_remote_list_blocked_relay_browsers",
+            "web_remote_restore_relay_browser",
             "hosts_add",
             "hosts_ssh_config_hosts",
             "plugin:shell|execute",
@@ -600,6 +603,9 @@ mod tests {
             "secrets_store",
             "secrets_list",
             "secrets_delete",
+            // Approving a project's own MCP servers runs repository
+            // commands, so it stays on the desktop.
+            "approve_mcp_server",
         ] {
             assert!(!allowed(cmd), "{cmd}");
         }
