@@ -65,7 +65,7 @@ impl DatabaseStore {
     #[cfg(test)]
     pub(crate) fn control_fixture_snapshot(&self, path: &std::path::Path) -> Self {
         self.conn.lock().unwrap().execute("VACUUM INTO ?1", params![path.to_str().unwrap()]).unwrap();
-        Self { conn: std::sync::Mutex::new(super::open_connection(path).unwrap()) }
+        Self::from_connection(super::open_connection(path).unwrap())
     }
 
     /// Durable control-only queue evidence. It intentionally is NOT a
@@ -509,7 +509,12 @@ mod tests {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .unwrap();
-            assert_eq!(validity, (0, 1, "3.45.0".into()));
+            assert_eq!(
+                (validity.0, validity.1),
+                (0, 1),
+                "JSON5 validity on SQLite {}",
+                validity.2
+            );
             let rows = json5_rows(&db, "t");
             assert_eq!(rows, json5_rows(&control, "t"));
             let original = original_last_run(&control, "t");

@@ -534,7 +534,8 @@ Exit codes: `0` done, `1` failed or error, `2` needs input, `3` timed out, `64` 
 | Open workspaces, clone projects, create worktrees (also `thread_launch` with `worktree`), close, archive, restore and remove them; delete threads | No | No | Yes |
 
 - Supervised permission modes are the ones that ask before acting, such as Claude's `default`, `acceptEdits` and `plan`, or Codex's `read-only`, `workspace-write` and `plan`. `agent_capabilities` lists the ones you may use as `allowed_permission_modes`.
-- Opening a workspace, cloning a project or creating a worktree runs the project's setup scripts. Closing or archiving a worktree workspace runs its teardown scripts, even when the worktree stays. That's why those need full access. Deleting a thread can't be undone, so it needs full access too.
+- Opening a workspace, cloning a project or creating a worktree can run setup commands saved in local Project Settings. Closing or archiving a worktree workspace can run its saved teardown commands, even when the worktree stays. These operations and deleting threads need full access.
+- Repository commands in `.codemux/config.json` are available through the desktop's **Re-run setup** and **Run** actions. Review the commands before starting them. On a headless host, see [Run a worktree's setup](#run-a-worktrees-setup).
 - `allow_always`, `force_delete`, and `worktree_create` with a terminal preset (`agent_preset_id`) are only for assistants on this computer.
 - Assistants on this computer at full access also get the older administration tools of `codemux mcp`, such as `automation_create`, `terminal_write` and `preset_apply`. Network assistants never do.
 - Approving connections, Remote Access and pairing devices are never MCP tools. Use Settings or the `codemux` CLI.
@@ -567,6 +568,16 @@ Exit codes: `0` done, `1` failed or error, `2` needs input, `3` timed out, `64` 
 
 When you add a server under **Settings → Connections → Devices**, Codemux installs `codemux-remote` there. An agent on that server can use `codemux-remote mcp` to register folders and git worktrees on the server, run shells there and check the helper. Workspaces it registers show up under Devices in the Codemux app. It can't start or message Codemux chats.
 
+Before testing a new device or moving a workspace, confirm the server's SSH host-key fingerprint with its administrator and add the matching key to your SSH `known_hosts`. Codemux checks that key before connecting, updating the device helper, or copying workspace files. To add it, connect once in a terminal on the computer running Codemux using the same SSH target or alias, and compare the fingerprint before accepting the key. Codemux refuses unknown or changed device keys. If the fingerprint changes, confirm the replacement before updating your SSH trust settings.
+
+Codemux rejects OpenSSH `ProxyJump` on managed connections because OpenSSH starts those clients with their own settings. For a device that requires a relay, configure an explicit `ProxyCommand` and verify every relay's key in the initiating client's trust store. Codemux verifies the destination key and runs the configured `ProxyCommand` as supplied. The command's owner manages its relay connections and trust settings.
+
+When Codemux clones or fetches a repository on a device over SSH, its default SSH transport uses the same policy with that device account's configuration and `known_hosts`. Verify the Git forge's key on the device, or use an HTTPS repository URL. Explicit Git SSH overrides such as `core.sshCommand` retain Git's normal precedence and manage their own trust policy. Git versions without `GIT_CONFIG_SYSTEM` support use a shell-invoked fallback when Git selects SSH. The fallback requires Git 2.3 or later for the default SSH transport.
+
+Git 2.3 through 2.9 uses the verified default unless you set an explicit `GIT_SSH_COMMAND` or `GIT_SSH` environment override. Git started using `core.sshCommand` for SSH connections in version 2.10.
+
+On older Git versions that support `core.sshCommand`, a clone using a destination-specific SSH client may report `ssh variant 'simple' does not support setting port`. Set `ssh.variant` alongside `core.sshCommand` in the same destination-specific Git config. For Plink, set `ssh.variant=plink` so Git passes the port as `-P`.
+
 `codemux-remote` writes no agent config on the server. Codemux chats and remote tasks that run Claude Code on the server, and Claude Code typed in a Codemux terminal on it, get that server's `codemux-remote mcp` per session. To use it from another agent there, add it yourself, for example `claude mcp add --scope user codemux -- ~/.local/bin/codemux-remote mcp`. A Vexis entry for it in `~/.vexis/mcp-servers.yaml` keeps working.
 
 Older versions of `codemux-remote serve` added `codemux-remote mcp` to `~/.claude.json` as `codemux`, and keep doing so until the service is updated. On a machine where the Codemux app also runs, Codemux and `codemux-remote serve` remove that entry when they start, but only if it is exactly what was written: `codemux-remote` with the single argument `mcp` and no other settings. On a server that runs only `codemux-remote`, the entry stays. An entry you add with `claude mcp add` is never removed.
@@ -574,6 +585,23 @@ Older versions of `codemux-remote serve` added `codemux-remote mcp` to `~/.claud
 Outside agents see workspaces on your devices in `workspace_list` with `native_control_available: false`. Thread tools can't target them yet.
 
 To control Codemux from another machine, use SSH or **Over the network**, not `codemux-remote`: `codemux-remote` listens only on its own server and manages that server, not your desktop.
+
+#### Run a worktree's setup
+
+On a headless host, the `worktree_create` tool reports `setup.setup_requires_explicit_run` when setup is available. Its `workspace` result contains the worktree's `path`, `id`, `name` and `branch`.
+
+Automatic includes copy matching files at the main checkout's root into the new worktree. The tool reports nested matches under `setup.includes_skipped_nested`, and `codemux-remote worktree create` prints a warning with those paths. Copy any required nested files before running setup.
+
+If you used `codemux-remote worktree create` from a shell, run `codemux-remote workspace list` and match the returned checkout path to an entry's `path` under `workspaces`. Take the `id`, `name` and `branch` from that entry. If you passed `--state-dir` to create the worktree, use the same directory when listing. For a worktree created through the daemon, use the daemon's state directory.
+
+On the host, review the setup commands in the worktree's `.codemux/config.json`. If it is missing or invalid, setup reads `.codemux/config.json` from the main checkout. Set the shell variables from the matching workspace entry and run the setup command.
+
+```sh
+codemux-remote worktree setup --path "$WORKTREE_PATH" --workspace-id "$WORKSPACE_ID" \
+  --name "$WORKSPACE_NAME" --branch "$WORKSPACE_BRANCH"
+```
+
+Omit `--branch` when the workspace has no branch.
 
 ### Phones and browsers
 
@@ -624,6 +652,7 @@ A paired phone or browser can remove a clean worktree, for example with **Device
 - **Sign-in asks again after you changed the origin or port.** Sign-ins and tokens are bound to the URL. Sign in again and issue new tokens.
 - **`~/.claude.json` has a `codemux` entry that runs `codemux-remote mcp`.** An older `codemux-remote` wrote it, or you added it, and it has no thread tools. Where the Codemux app runs too, Codemux and current `codemux-remote` remove it when they start, if it is exactly what was written. To fix it now, run `claude mcp remove --scope user codemux`, then add the entry above. Neither touches an entry that runs another program.
 - **`codemux-remote` refuses `workspace_info` with "missing field `id`".** Its background service still runs the old version. Run `systemctl --user restart codemux-remote` on that device.
+- **`codemux-remote` reports that its default state directory was writable by other users.** Keep the helper stopped and follow [remote state recovery](security/remote-state-recovery.md). Start with fresh private state; do not reopen the old directory after only changing its permissions.
 
 ## Error codes
 

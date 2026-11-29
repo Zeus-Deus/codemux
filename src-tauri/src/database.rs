@@ -19,9 +19,12 @@ pub mod turn_diffs;
 pub mod mobile_push;
 pub mod queued_turns;
 pub mod restart_resumes;
+#[cfg(windows)]
+mod project_script_paths;
 #[cfg(unix)]
 pub(crate) mod daemon_closes;
 mod layout_closes;
+mod lifecycle_worktrees;
 
 /// Merge every session row matching `group` (an `agent_chat_sessions`
 /// predicate over `?1 = key`) into `survivor` (`?2`), which must match it
@@ -271,13 +274,130 @@ fn agent_chat_session(conn: &Connection, thread_id: &str) -> Option<AgentChatSes
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-const SCHEMA_VERSION: u32 = 24;
+const SCHEMA_VERSION: u32 = 25;
+/// An already-running host must renew its account proof. If another process
+/// rejects the token while SQLite cannot write, its browser access expires.
+pub(crate) const ACCOUNT_AUTH_VERIFICATION_TTL: Duration = Duration::from_secs(60);
 
 pub struct DatabaseStore {
     conn: Mutex<Connection>,
+    rejected_auth_records: Mutex<HashSet<Vec<u8>>>,
+    // Browser sessions cannot trust a cached account merely because its
+    // encrypted token survived a prior process. Proof is process-local and
+    // expires, so failed durable 401 revocation also suspends running peers.
+    verified_account_auth_records: Mutex<HashMap<Vec<u8>, Instant>>,
+}
+
+pub(crate) const REVIEWED_PROJECT_CHANGED: &str =
+    "The reviewed project changed. Reopen Settings and review the scripts again.";
+
+pub(crate) struct ReviewedProjectRoot {
+    path: PathBuf,
+    directory: std::fs::File,
+}
+
+impl ReviewedProjectRoot {
+    #[cfg(unix)]
+    fn open(path: PathBuf) -> std::io::Result<Self> {
+        let directory = cap_std::fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+        Ok(Self { path, directory: directory.into_std_file() })
+    }
+
+    #[cfg(windows)]
+    fn open(path: PathBuf) -> std::io::Result<Self> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        // Settings keeps this identity available while open. A replaceable
+        // handle lets the user move the directory without inheriting consent.
+        let directory = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)?;
+        let metadata = directory.metadata()?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::other(REVIEWED_PROJECT_CHANGED));
+        }
+        Ok(Self { path, directory })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn identity(&self) -> Option<ProjectDirectoryId> {
+        ProjectDirectoryId::from_file(&self.directory)
+    }
+
+    pub(crate) fn matches_path(&self, path: &Path) -> bool {
+        let Some(expected) = self.identity() else {
+            return false;
+        };
+        dunce::canonicalize(path).is_ok_and(|current| {
+            current == self.path
+                && Self::open(current).ok().and_then(|root| root.identity()) == Some(expected)
+        })
+    }
+}
+
+#[cfg(unix)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+pub(crate) struct ProjectDirectoryId {
+    device: u64,
+    inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created: Option<std::time::Duration>,
+}
+
+#[cfg(unix)]
+impl ProjectDirectoryId {
+    pub(crate) fn from_file(directory: &std::fs::File) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = directory.metadata().ok()?;
+        metadata.is_dir().then(|| Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            created: metadata.created().ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()),
+        })
+    }
+}
+
+#[cfg(windows)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+pub(crate) struct ProjectDirectoryId {
+    volume: u64,
+    file_id: [u8; 16],
+    created: u64,
+}
+
+#[cfg(windows)]
+impl ProjectDirectoryId {
+    pub(crate) fn from_file(directory: &std::fs::File) -> Option<Self> {
+        use std::os::windows::fs::MetadataExt;
+        let metadata = directory.metadata().ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        let (volume, file_id) = crate::windows_file_id::file_id(directory).ok()?;
+        Some(Self { volume, file_id: file_id.to_le_bytes(), created: metadata.creation_time() })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReviewedProjectScripts {
+    #[serde(flatten)]
+    scripts: ProjectScripts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed_directory: Option<ProjectDirectoryId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -599,7 +719,7 @@ pub struct AgentChatSessionCleanup {
     pub checkpoint_refs: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ProjectScripts {
     #[serde(default)]
     pub setup: Vec<String>,
@@ -637,11 +757,69 @@ pub struct WebRemoteSessionRecord {
 }
 
 fn database_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(root) = crate::test_isolation::isolated_root() {
+        return Some(root.join("config").join(crate::APP_DIR_NAME).join("codemux.db"));
+    }
+
     let config = dirs::config_dir()?;
     Some(config.join(crate::APP_DIR_NAME).join("codemux.db"))
 }
 
+/// Keep the persisted conversations, auth token and other account data out of
+/// reach of other local users. SQLite creates the database and its WAL files
+/// with the process umask, which is commonly 022. Tighten the directory first
+/// so newly created files are private even before their own modes are fixed.
+fn ensure_private_database_storage(db_path: &std::path::Path) -> Result<(), String> {
+    let parent = db_path
+        .parent()
+        .ok_or_else(|| "Database path has no parent directory".to_string())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| format!("Failed to create config directory: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create config directory: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = std::fs::symlink_metadata(parent)
+            .map_err(|e| format!("Failed to inspect config directory: {e}"))?;
+        let uid = unsafe { libc::getuid() };
+        if !dir.file_type().is_dir() || dir.uid() != uid {
+            return Err("Config directory is not owned by this user in a real directory".into());
+        }
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Failed to make config directory private: {e}"))?;
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = db_path.as_os_str().to_os_string();
+            name.push(suffix);
+            let path = std::path::PathBuf::from(name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() && meta.uid() == uid => {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                        .map_err(|e| format!("Failed to make database file private: {e}"))?;
+                }
+                Ok(_) => return Err(format!("Database path is not an owned regular file: {}", path.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Failed to inspect database file: {e}")),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn create_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(lifecycle_worktrees::SCHEMA).map_err(|error| error.to_string())?;
     conn.execute_batch(agent_control::SCHEMA).map_err(|e| e.to_string())?;
     mcp_connector::migrate(conn)?;
     conn.execute_batch(local_sessions::SCHEMA).map_err(|e|e.to_string())?;
@@ -707,6 +885,17 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
             encrypted_data BLOB NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+
+        CREATE TABLE IF NOT EXISTS legacy_auth_token_import (
+            id INTEGER PRIMARY KEY CHECK (id = 1)
+        );
+
+        CREATE TABLE IF NOT EXISTS auth_session_revision (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 0)
+        );
+
+        INSERT OR IGNORE INTO auth_session_revision (id, revision) VALUES (1, 0);
 
         CREATE TABLE IF NOT EXISTS agent_chat_sessions (
             thread_id TEXT PRIMARY KEY,
@@ -1306,6 +1495,9 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
         // reads back as a paired device; account sessions set it to 'account'.
         "ALTER TABLE web_remote_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'pair'",
         "ALTER TABLE web_remote_sessions ADD COLUMN account_user_id TEXT",
+        "ALTER TABLE web_remote_sessions ADD COLUMN relay_browser_hash TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_web_remote_relay_browser \
+             ON web_remote_sessions(account_user_id, relay_browser_hash)",
         // Backfill permission_mode for rows created before the column above
         // existed. Those rows read back NULL, which makes backend
         // auto-resume rebuild the live session with no permissionMode (SDK
@@ -1483,23 +1675,18 @@ fn open_connection(path: &std::path::Path) -> Result<Connection, String> {
 pub fn init_database() -> Result<DatabaseStore, String> {
     let db_path = database_path().ok_or("Could not determine config directory")?;
 
-    // Ensure parent directory exists
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create config directory: {e}"))?;
-    }
-
+    ensure_private_database_storage(&db_path)?;
     let conn = open_connection(&db_path)?;
     create_schema(&conn)?;
+    // WAL and shared-memory files may have been created by the connection.
+    ensure_private_database_storage(&db_path)?;
 
     eprintln!(
         "[codemux::database] SQLite initialized at {}",
         db_path.display()
     );
 
-    Ok(DatabaseStore {
-        conn: Mutex::new(conn),
-    })
+    Ok(DatabaseStore::from_connection(conn))
 }
 
 /// Convert arbitrary palette input into a safe FTS5 prefix query. Punctuation
@@ -1533,11 +1720,28 @@ fn conversation_fts_query(query: &str) -> Option<String> {
 }
 
 impl DatabaseStore {
+    fn from_connection(conn: Connection) -> Self {
+        Self {
+            conn: Mutex::new(conn),
+            rejected_auth_records: Mutex::new(HashSet::new()),
+            verified_account_auth_records: Mutex::new(HashMap::new()),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_file(path: &std::path::Path) -> Self {
         let conn = open_connection(path).unwrap();
         create_schema(&conn).unwrap();
-        Self { conn: Mutex::new(conn) }
+        Self::from_connection(conn)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_query_only(&self, enabled: bool) {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute_batch(if enabled { "PRAGMA query_only=ON" } else { "PRAGMA query_only=OFF" })
+            .unwrap();
     }
 
     #[cfg(all(test, unix))]
@@ -1556,9 +1760,7 @@ impl DatabaseStore {
         let conn = Connection::open_in_memory().expect("Failed to open in-memory database");
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         create_schema(&conn).unwrap();
-        Self {
-            conn: Mutex::new(conn),
-        }
+        Self::from_connection(conn)
     }
 }
 
@@ -1567,9 +1769,7 @@ pub fn init_test_database() -> DatabaseStore {
     let conn = Connection::open_in_memory().expect("Failed to open in-memory database");
     conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
     create_schema(&conn).unwrap();
-    DatabaseStore {
-        conn: Mutex::new(conn),
-    }
+    DatabaseStore::from_connection(conn)
 }
 
 // ── Settings ──
@@ -1586,7 +1786,10 @@ impl DatabaseStore {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        Self::write_setting(&self.conn.lock().unwrap(), key, value)
+    }
+
+    fn write_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
         conn.execute(
             "INSERT INTO settings (user_id, key, value, updated_at) VALUES ('local', ?1, ?2, datetime('now'))
              ON CONFLICT(user_id, key) DO UPDATE SET value = ?2, updated_at = datetime('now')",
@@ -1684,9 +1887,91 @@ impl DatabaseStore {
     // ── Project Scripts ──
 
     pub fn get_project_scripts(&self, project_root: &str) -> Option<ProjectScripts> {
-        let key = format!("project.scripts:{project_root}");
-        self.get_setting(&key)
-            .and_then(|v| serde_json::from_str(&v).ok())
+        self.get_project_scripts_at(&dunce::canonicalize(project_root).ok()?, None)
+    }
+
+    /// Load consent only for the directory to which Settings bound it.
+    pub(crate) fn get_project_scripts_at(
+        &self,
+        project_root: &Path,
+        held_directory: Option<&std::fs::File>,
+    ) -> Option<ProjectScripts> {
+        let key = format!("project.scripts:{}", project_root.to_str()?);
+        let saved: ReviewedProjectScripts = serde_json::from_str(&self.get_setting(&key)?).ok()?;
+        let expected = saved.reviewed_directory?;
+        let actual = match held_directory {
+            Some(directory) => ProjectDirectoryId::from_file(directory),
+            None => ReviewedProjectRoot::open(project_root.to_path_buf()).ok()?.identity(),
+        }?;
+        (expected == actual).then_some(saved.scripts)
+    }
+
+    /// Settings holds the selected directory even when this is the first
+    /// save. Unbound or replaced entries can be displayed for local review.
+    pub(crate) fn project_scripts_for_settings(
+        &self,
+        project_root: &str,
+    ) -> Result<(ProjectScripts, ReviewedProjectRoot, bool), String> {
+        let canonical = dunce::canonicalize(project_root)
+            .map_err(|error| format!("Could not resolve the selected project: {error}"))?;
+        let root = ReviewedProjectRoot::open(canonical)
+            .map_err(|error| format!("Could not open the selected project: {error}"))?;
+        let identity = root.identity().ok_or(REVIEWED_PROJECT_CHANGED)?;
+        let path = root.path.to_str().ok_or("Project root is not valid Unicode")?;
+        if let Some(value) = self.get_setting(&format!("project.scripts:{path}")) {
+            let saved: ReviewedProjectScripts =
+                serde_json::from_str(&value).map_err(|error| error.to_string())?;
+            let needs_review = saved.reviewed_directory != Some(identity);
+            return Ok((saved.scripts, root, needs_review));
+        }
+        #[cfg(unix)]
+        let draft = self.legacy_project_scripts_for_review(project_root, &root.path);
+        #[cfg(windows)]
+        let draft = project_script_paths::read_legacy(&self.conn.lock().unwrap(), &root.path);
+        let needs_review = draft.is_some();
+        Ok((draft.unwrap_or_default(), root, needs_review))
+    }
+
+    /// Find older Unix settings for review. Resolving a former alias can
+    /// surface its contents, but it cannot grant automatic execution.
+    #[cfg(unix)]
+    fn legacy_project_scripts_for_review(
+        &self,
+        project_root: &str,
+        canonical: &Path,
+    ) -> Option<ProjectScripts> {
+        let legacy_rows = {
+            let conn = self.conn.lock().unwrap();
+            let mut statement = conn
+                .prepare(
+                    "SELECT key, value FROM settings
+                     WHERE user_id = 'local' AND key GLOB 'project.scripts:*'",
+                )
+                .ok()?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .ok()?;
+            rows.collect::<Result<Vec<_>, _>>().ok()?
+        };
+        let mut selected_draft = None;
+        let mut candidate: Option<ProjectScripts> = None;
+        let mut ambiguous = false;
+        for (key, value) in legacy_rows {
+            let old_path = key.strip_prefix("project.scripts:")?;
+            if !dunce::canonicalize(old_path).is_ok_and(|path| path == canonical) {
+                continue;
+            }
+            let Ok(scripts) = serde_json::from_str::<ProjectScripts>(&value) else {
+                continue;
+            };
+            if old_path == project_root {
+                selected_draft = Some(scripts);
+                continue;
+            }
+            ambiguous |= candidate.as_ref().is_some_and(|previous| previous != &scripts);
+            candidate = Some(scripts);
+        }
+        selected_draft.or_else(|| if ambiguous { None } else { candidate })
     }
 
     pub fn set_project_scripts(
@@ -1694,9 +1979,107 @@ impl DatabaseStore {
         project_root: &str,
         scripts: &ProjectScripts,
     ) -> Result<(), String> {
-        let key = format!("project.scripts:{project_root}");
-        let value = serde_json::to_string(scripts).map_err(|e| e.to_string())?;
-        self.set_setting(&key, &value)
+        let (_, root, needs_review) = self.project_scripts_for_settings(project_root)?;
+        if needs_review || !root.matches_path(Path::new(project_root)) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+        self.update_bound_project_scripts(&root, false, |_| scripts.clone())
+    }
+
+    pub(crate) fn set_project_run_script(
+        &self,
+        project_root: &str,
+        run: String,
+    ) -> Result<(), String> {
+        let (_, root, needs_review) = self.project_scripts_for_settings(project_root)?;
+        if needs_review {
+            return Err(
+                "Review saved project scripts in Settings before changing the Run command.".into(),
+            );
+        }
+        if !root.matches_path(Path::new(project_root)) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+        self.update_bound_project_scripts(&root, false, |mut current| {
+            current.run = Some(run);
+            current
+        })
+    }
+
+    /// Merge edits from one Settings editor into the current commands. An
+    /// explicit approval writes the reviewed configuration as a whole.
+    pub(crate) fn save_reviewed_project_scripts(
+        &self,
+        root: &ReviewedProjectRoot,
+        scripts: &ProjectScripts,
+        baseline: &ProjectScripts,
+        reviewed: bool,
+    ) -> Result<(), String> {
+        self.update_bound_project_scripts(root, reviewed, |mut current| {
+            if reviewed {
+                return scripts.clone();
+            }
+            if scripts.setup != baseline.setup {
+                current.setup.clone_from(&scripts.setup);
+            }
+            if scripts.teardown != baseline.teardown {
+                current.teardown.clone_from(&scripts.teardown);
+            }
+            if scripts.run != baseline.run {
+                current.run.clone_from(&scripts.run);
+            }
+            if scripts.worktree_includes != baseline.worktree_includes {
+                current.worktree_includes.clone_from(&scripts.worktree_includes);
+            }
+            current
+        })
+    }
+
+    /// Read and update the project's commands in one transaction, using the
+    /// held directory to enforce the same local consent checks for each writer.
+    fn update_bound_project_scripts(
+        &self,
+        root: &ReviewedProjectRoot,
+        reviewed: bool,
+        update: impl FnOnce(ProjectScripts) -> ProjectScripts,
+    ) -> Result<(), String> {
+        let identity = root.identity().ok_or(REVIEWED_PROJECT_CHANGED)?;
+        if !root.matches_path(&root.path) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+        let path = root.path.to_str().ok_or("Project root is not valid Unicode")?;
+        let key = format!("project.scripts:{path}");
+        let mut conn = self.conn.lock().unwrap();
+        let transaction = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let previous = transaction
+            .query_row(
+                "SELECT value FROM settings WHERE user_id = 'local' AND key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .map(|value| serde_json::from_str::<ReviewedProjectScripts>(&value))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let already_bound = previous
+            .as_ref()
+            .is_some_and(|saved| saved.reviewed_directory == Some(identity));
+        // A review that was needed at load time becomes stale when another
+        // editor approves the same directory. Ordinary edits require consent.
+        if (reviewed && already_bound) || (!reviewed && previous.is_some() && !already_bound) {
+            return Err(REVIEWED_PROJECT_CHANGED.into());
+        }
+
+        let value = serde_json::to_string(&ReviewedProjectScripts {
+            scripts: update(previous.map(|saved| saved.scripts).unwrap_or_default()),
+            reviewed_directory: Some(identity),
+        })
+        .map_err(|error| error.to_string())?;
+        Self::write_setting(&transaction, &key, &value)?;
+        transaction.commit().map_err(|error| error.to_string())
     }
 
     // ── Recent Projects ──
@@ -6023,30 +6406,361 @@ impl DatabaseStore {
 
 // ── Auth Tokens ──
 
+const MARK_LEGACY_AUTH_TOKEN_HANDLED: &str =
+    "INSERT OR IGNORE INTO legacy_auth_token_import (id) VALUES (1)";
+
+/// Restrict the old token file before its contents are read. Older builds
+/// created it with the process umask, which could expose its reversible
+/// machine-ID encryption to other local users.
+fn ensure_private_legacy_auth_token_file(path: &std::path::Path) -> Result<bool, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => meta,
+        Ok(_) => return Err("Legacy auth token path is not a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("Failed to inspect legacy auth token: {error}")),
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let parent = path.parent().ok_or("Legacy auth token path has no parent")?;
+        let dir = std::fs::symlink_metadata(parent)
+            .map_err(|e| format!("Failed to inspect legacy auth token directory: {e}"))?;
+        let uid = unsafe { libc::getuid() };
+        if !dir.file_type().is_dir() || dir.uid() != uid || meta.uid() != uid {
+            return Err("Legacy auth token is not owned by this user in a real directory".into());
+        }
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Failed to make legacy auth token directory private: {e}"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Failed to make legacy auth token private: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+
+    Ok(true)
+}
+
 impl DatabaseStore {
-    pub fn save_auth_token(&self, encrypted_data: &[u8]) -> Result<(), String> {
+    /// Auth migration and sign-out must never acknowledge writes to the
+    /// startup in-memory fallback while a previous file database survives.
+    pub(crate) fn require_persistent_auth_storage(&self) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
+        Self::require_persistent_auth_connection(&conn)
+    }
+
+    fn require_persistent_auth_connection(conn: &Connection) -> Result<(), String> {
+        let path: String = conn
+            .query_row("PRAGMA database_list", [], |row| row.get(2))
+            .map_err(|error| format!("Failed to inspect auth database storage: {error}"))?;
+        if path.is_empty() {
+            return Err("Auth changes cannot be saved while the database is in memory".into());
+        }
+        Ok(())
+    }
+
+    pub fn save_auth_token(&self, encrypted_data: &[u8]) -> Result<(), String> {
+        self.replace_auth_token(encrypted_data, None)
+            .map(|_| ())
+    }
+
+    /// A new sign-in revokes prior account browsers, including browsers of the
+    /// same account. A previous process may have rejected the old host token
+    /// while SQLite was unwritable, so preserving those rows could revive
+    /// them after this new token is verified. Pairing-code sessions remain.
+    pub(crate) fn save_auth_token_for_account(
+        &self,
+        encrypted_data: &[u8],
+    ) -> Result<(), String> {
+        self.replace_auth_token(encrypted_data, None)?;
+        self.mark_account_auth_verified_if_current(encrypted_data);
+        Ok(())
+    }
+
+    /// A successful authoritative account check may activate only the exact
+    /// record it checked. A concurrent sign-out or sign-in changes that blob.
+    pub(crate) fn mark_account_auth_verified_if_current(&self, expected: &[u8]) -> bool {
+        let conn = self.conn.lock().unwrap();
+        let current: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?1)",
+                params![expected],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if !current || self.rejected_auth_records.lock().unwrap().contains(expected) {
+            return false;
+        }
+        let mut verified = self.verified_account_auth_records.lock().unwrap();
+        // There is only one current auth row. A successful refresh may
+        // re-encrypt it to new bytes, so do not retain old ciphertexts.
+        verified.clear();
+        verified.insert(expected.to_vec(), Instant::now() + ACCOUNT_AUTH_VERIFICATION_TTL);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_expire_account_auth_verification(&self, expected: &[u8]) {
+        if let Some(deadline) = self.verified_account_auth_records.lock().unwrap().get_mut(expected) {
+            *deadline = Instant::now() - Duration::from_secs(1);
+        }
+    }
+
+    pub(crate) fn auth_session_revision(&self) -> Result<i64, String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT revision FROM auth_session_revision WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Failed to load auth session revision: {error}"))
+    }
+
+    /// Install a sign-in result only if its launch revision is still current.
+    pub(crate) fn save_auth_token_if_revision(
+        &self,
+        encrypted_data: &[u8],
+        account_id: Option<&str>,
+        expected_revision: i64,
+    ) -> Result<bool, String> {
+        let saved = self.replace_auth_token(encrypted_data, Some(expected_revision))?;
+        if saved && account_id.is_some() {
+            self.mark_account_auth_verified_if_current(encrypted_data);
+        }
+        Ok(saved)
+    }
+
+    fn replace_auth_token(
+        &self,
+        encrypted_data: &[u8],
+        expected_revision: Option<i64>,
+    ) -> Result<bool, String> {
+        let mut conn = self.conn.lock().unwrap();
+        let transaction = conn.transaction().map_err(|error| error.to_string())?;
+        if !Self::advance_auth_revision(&transaction, expected_revision)? {
+            return Ok(false);
+        }
+        Self::revoke_account_sessions(&transaction, None)?;
+        Self::write_auth_token(&transaction, encrypted_data)?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
+    // The single row survives sign-out, including a sign-out performed while
+    // there is no token to delete. The first write obtains SQLite's writer
+    // lock before comparing the revision against a pending sign-in attempt.
+    fn advance_auth_revision(
+        conn: &Connection,
+        expected_revision: Option<i64>,
+    ) -> Result<bool, String> {
+        let updated = conn
+            .execute(
+                "UPDATE auth_session_revision SET revision = revision + 1
+             WHERE id = 1 AND (?1 IS NULL OR revision = ?1)",
+                params![expected_revision],
+            )
+            .map_err(|error| format!("Failed to advance auth session revision: {error}"))?;
+        if updated == 0 && expected_revision.is_none() {
+            return Err("Auth session revision is missing".into());
+        }
+        Ok(updated == 1)
+    }
+
+    fn write_auth_token(conn: &Connection, encrypted_data: &[u8]) -> Result<(), String> {
         conn.execute(
             "INSERT OR REPLACE INTO auth_tokens (id, encrypted_data, updated_at) VALUES (1, ?1, datetime('now'))",
             params![encrypted_data],
         )
         .map_err(|e| format!("Failed to save auth token: {e}"))?;
+        conn.execute(MARK_LEGACY_AUTH_TOKEN_HANDLED, [])
+            .map_err(|error| format!("Failed to mark legacy auth token handled: {error}"))?;
         Ok(())
+    }
+
+    /// Import the pre-SQLite token at most once. The marker is committed with
+    /// the import, so a leftover file cannot restore a signed-out session.
+    pub fn migrate_legacy_auth_token(&self, old_path: &std::path::Path) -> Result<(), String> {
+        self.require_persistent_auth_storage()?;
+        let legacy_exists = ensure_private_legacy_auth_token_file(old_path)?;
+        let mut conn = self.conn.lock().unwrap();
+        let transaction = conn.transaction().map_err(|e| format!("Failed to migrate auth token: {e}"))?;
+        let handled: bool = transaction
+            .query_row("SELECT EXISTS(SELECT 1 FROM legacy_auth_token_import WHERE id = 1)", [], |row| row.get(0))
+            .map_err(|e| format!("Failed to check legacy auth token migration: {e}"))?;
+        if !handled {
+            let token_exists: bool = transaction
+                .query_row("SELECT EXISTS(SELECT 1 FROM auth_tokens WHERE id = 1)", [], |row| row.get(0))
+                .map_err(|e| format!("Failed to check stored auth token: {e}"))?;
+            if !token_exists && legacy_exists {
+                let data = std::fs::read(old_path)
+                    .map_err(|e| format!("Failed to read legacy auth token: {e}"))?;
+                transaction.execute(
+                    "INSERT INTO auth_tokens (id, encrypted_data, updated_at) VALUES (1, ?1, datetime('now'))",
+                    params![data],
+                )
+                .map_err(|e| format!("Failed to import legacy auth token: {e}"))?;
+            }
+            transaction.execute(MARK_LEGACY_AUTH_TOKEN_HANDLED, [])
+                .map_err(|e| format!("Failed to mark legacy auth token handled: {e}"))?;
+        }
+        transaction.commit().map_err(|e| format!("Failed to commit legacy auth token migration: {e}"))?;
+        match std::fs::remove_file(old_path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Failed to remove legacy auth token: {error}")),
+        }
+    }
+
+    /// Persist a verification or metadata update only for the auth record
+    /// observed before the operation started.
+    pub(crate) fn save_auth_token_if_current(
+        &self,
+        expected: &[u8],
+        encrypted_data: &[u8],
+        account_id: Option<&str>,
+    ) -> Result<bool, String> {
+        let updated = self.with_current_auth(expected, None, false, |conn| {
+            if let Some(account_id) = account_id {
+                Self::revoke_account_sessions(conn, Some(account_id))?;
+            }
+            Self::write_auth_token(conn, encrypted_data)
+        })?.is_some();
+        if updated && account_id.is_some() {
+            self.mark_account_auth_verified_if_current(encrypted_data);
+        }
+        Ok(updated)
+    }
+
+    fn revoke_account_sessions(conn: &Connection, except: Option<&str>) -> Result<(), String> {
+        conn.execute(
+            "UPDATE web_remote_sessions SET revoked = 1
+             WHERE revoked = 0 AND source = 'account'
+               AND (?1 IS NULL OR account_user_id IS NOT ?1)",
+            params![except],
+        )
+        .map_err(|error| format!("Failed to revoke account browser sessions: {error}"))?;
+        Ok(())
+    }
+
+    fn with_current_auth<T>(
+        &self,
+        expected: &[u8],
+        active_account: Option<&str>,
+        allow_rejected: bool,
+        operation: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let mut conn = self.conn.lock().unwrap();
+        // Reserve the write transaction before reading, even against other
+        // SQLite connections in the CLI or desktop process.
+        let transaction = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| format!("Failed to begin auth transaction: {error}"))?;
+        let matches: bool = transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?1)",
+                params![expected],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Failed to read current auth record: {error}"))?;
+        if !matches
+            || (!allow_rejected
+                && self.rejected_auth_records.lock().unwrap().contains(expected))
+            || (active_account.is_some()
+                && !self.verified_account_auth_records.lock().unwrap()
+                    .get(expected)
+                    .is_some_and(|deadline| *deadline > Instant::now()))
+            || active_account.is_some_and(|account| {
+                crate::auth::active_account_id_from_record(expected).as_deref() != Some(account)
+            })
+        {
+            return Ok(None);
+        }
+        let result = operation(&transaction)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("Failed to commit auth transaction: {error}"))?;
+        Ok(Some(result))
     }
 
     pub fn load_auth_token(&self) -> Option<Vec<u8>> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row(
+        let record: Vec<u8> = conn.query_row(
             "SELECT encrypted_data FROM auth_tokens WHERE id = 1",
             [],
             |row| row.get(0),
         )
-        .ok()
+        .ok()?;
+        (!self.rejected_auth_records.lock().unwrap().contains(&record)).then_some(record)
     }
 
-    pub fn clear_auth_token(&self) {
-        let conn = self.conn.lock().unwrap();
-        let _ = conn.execute("DELETE FROM auth_tokens WHERE id = 1", []);
+    /// Inspect the persisted row even when this process has rejected it in
+    /// memory. A failed 401 cleanup must not sign out a newer CLI account.
+    pub(crate) fn load_raw_auth_token(&self) -> Result<Option<Vec<u8>>, String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT encrypted_data FROM auth_tokens WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("Failed to inspect current auth record: {error}"))
+    }
+
+    /// Settle a locally suspended row before launching another sign-in.
+    /// Automatic cleanup of an expired or rejected credential does not
+    /// invalidate a fresh sign-in already started in another process.
+    pub(crate) fn settle_rejected_auth_before_sign_in(&self) -> Result<bool, String> {
+        let current = self.load_raw_auth_token().map_err(|error| {
+            format!("Cannot start sign-in while auth storage cannot be inspected: {error}")
+        })?;
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        if !self.rejected_auth_records.lock().unwrap().contains(&current) {
+            return Ok(false);
+        }
+        self.clear_auth_token_if_current(&current).map_err(|error| {
+            format!("Cannot start sign-in until rejected account cleanup is saved: {error}")
+        })
+    }
+
+    pub fn clear_auth_token(&self) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let transaction = conn
+            .transaction()
+            .map_err(|error| format!("Failed to clear auth token: {error}"))?;
+        // An explicit sign-out must invalidate sign-ins already in flight,
+        // even when no auth row remains after a rejected-session cleanup.
+        Self::advance_auth_revision(&transaction, None)?;
+        Self::erase_auth_record(&transaction)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("Failed to clear auth token: {error}"))
+    }
+
+    pub(crate) fn clear_auth_token_if_current(&self, expected: &[u8]) -> Result<bool, String> {
+        // Even if SQLite cannot start or commit the revocation transaction,
+        // reject this record for local and account-browser access now.
+        self.rejected_auth_records.lock().unwrap().insert(expected.to_vec());
+        self.verified_account_auth_records.lock().unwrap().remove(expected);
+        self.with_current_auth(expected, None, true, |conn| {
+            Self::require_persistent_auth_connection(conn)?;
+            Self::erase_auth_record(conn)
+        })
+            .map(|cleared| cleared.is_some())
+    }
+
+    fn erase_auth_record(conn: &Connection) -> Result<(), String> {
+        Self::revoke_account_sessions(conn, None)?;
+        conn.execute(MARK_LEGACY_AUTH_TOKEN_HANDLED, [])
+            .map_err(|error| format!("Failed to mark legacy auth token handled: {error}"))?;
+        conn.execute("DELETE FROM auth_tokens WHERE id = 1", [])
+            .map_err(|error| format!("Failed to clear auth token: {error}"))?;
+        Ok(())
     }
 }
 
@@ -6103,6 +6817,7 @@ impl DatabaseStore {
     /// (already checked to equal the desktop's own signed-in user), so the
     /// device list can distinguish account-minted from pairing-minted devices
     /// and the row carries an audit trail of which account admitted it.
+    #[cfg(test)]
     pub fn web_remote_insert_account_session(
         &self,
         id: &str,
@@ -6113,6 +6828,84 @@ impl DatabaseStore {
         account_user_id: &str,
     ) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
+        Self::insert_web_remote_account_session(
+            &conn, id, name, user_agent, token_hash, approved, account_user_id,
+        )
+    }
+
+    /// Admit only against the active sign-in that predates verification.
+    pub(crate) fn web_remote_insert_account_session_if_unchanged(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        user_agent: Option<&str>,
+        token_hash: &str,
+        approved: bool,
+        account_user_id: &str,
+        verified_auth: &[u8],
+    ) -> Result<bool, String> {
+        self.with_current_auth(verified_auth, Some(account_user_id), false, |conn| {
+            Self::insert_web_remote_account_session(
+                conn, id, name, user_agent, token_hash, approved, account_user_id,
+            )
+        })
+        .map(|inserted| inserted.is_some())
+    }
+
+    /// Resolve or create the account session for a relay browser's credential,
+    /// against the active sign-in that predates verification. The auth record
+    /// comparison, lookup and insert share one transaction. Revoked rows retain
+    /// their browser binding so reconnecting cannot re-enroll the same browser.
+    /// Concurrent dials resolve to the same row.
+    pub(crate) fn web_remote_relay_session_if_unchanged(
+        &self,
+        account_user_id: &str,
+        relay_browser_hash: &str,
+        name: &str,
+        approved: bool,
+        verified_auth: &[u8],
+    ) -> Result<Option<WebRemoteSessionRecord>, String> {
+        self.with_current_auth(verified_auth, Some(account_user_id), false, |conn| {
+            let find_session = || {
+                conn.query_row(
+                    "SELECT id, name, user_agent, token_hash, created_at, last_seen_at, approved, revoked, source, account_user_id
+                     FROM web_remote_sessions WHERE account_user_id = ?1 AND relay_browser_hash = ?2",
+                    params![account_user_id, relay_browser_hash],
+                    Self::row_to_web_remote_session,
+                )
+            };
+            match find_session() {
+                Ok(row) => return Ok(row),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => return Err(format!("Failed to read web_remote relay session: {e}")),
+            }
+
+            let id = uuid::Uuid::new_v4().to_string();
+            // The relay browser has a separate credential and never receives
+            // this HTTP bearer.
+            let token_hash =
+                crate::web_remote::auth::sha256_hex(&crate::web_remote::auth::random_token());
+            conn.execute(
+                "INSERT INTO web_remote_sessions
+                    (id, token_hash, created_at, last_seen_at, approved, source, account_user_id, relay_browser_hash, name)
+                 VALUES (?1, ?2, datetime('now'), datetime('now'), ?3, 'account', ?4, ?5, ?6)
+                 ON CONFLICT(account_user_id, relay_browser_hash) DO NOTHING",
+                params![id, token_hash, approved as i64, account_user_id, relay_browser_hash, name],
+            )
+            .map_err(|e| format!("Failed to insert web_remote relay session: {e}"))?;
+            find_session().map_err(|e| format!("Failed to read web_remote relay session: {e}"))
+        })
+    }
+
+    fn insert_web_remote_account_session(
+        conn: &Connection,
+        id: &str,
+        name: Option<&str>,
+        user_agent: Option<&str>,
+        token_hash: &str,
+        approved: bool,
+        account_user_id: &str,
+    ) -> Result<(), String> {
         conn.execute(
             "INSERT INTO web_remote_sessions
                 (id, name, user_agent, token_hash, created_at, last_seen_at, approved, revoked, source, account_user_id)
@@ -6133,6 +6926,35 @@ impl DatabaseStore {
             Self::row_to_web_remote_session,
         )
         .ok()
+    }
+
+    /// Read the session and its host auth record from the same SQLite snapshot.
+    pub(crate) fn try_web_remote_session_with_auth(
+        &self,
+        id: &str,
+    ) -> Result<Option<(WebRemoteSessionRecord, Option<Vec<u8>>)>, String> {
+        let conn = self.conn.lock().unwrap();
+        let result: Option<(WebRemoteSessionRecord, Option<Vec<u8>>)> = conn.query_row(
+            "SELECT s.id, s.name, s.user_agent, s.token_hash, s.created_at, s.last_seen_at,
+                    s.approved, s.revoked, s.source, s.account_user_id, a.encrypted_data
+             FROM web_remote_sessions s
+             LEFT JOIN auth_tokens a ON s.source = 'account' AND a.id = 1
+             WHERE s.id = ?1",
+            params![id],
+            |row| Ok((Self::row_to_web_remote_session(row)?, row.get(10)?)),
+        )
+        .optional()
+        .map_err(|error| format!("Failed to read remote session: {error}"))?;
+        let rejected = self.rejected_auth_records.lock().unwrap();
+        let verified = self.verified_account_auth_records.lock().unwrap();
+        Ok(result.map(|(session, record)| {
+            let record = record.filter(|bytes| {
+                !rejected.contains(bytes)
+                    && (session.source != "account"
+                        || verified.get(bytes).is_some_and(|deadline| *deadline > Instant::now()))
+            });
+            (session, record)
+        }))
     }
 
     /// All non-revoked sessions, newest first. This is what the desktop
@@ -6226,10 +7048,62 @@ impl DatabaseStore {
         Ok(removed > 0)
     }
 
-    /// Hard-delete a session row. Used by the reject flow — a rejected
-    /// pending device leaves no trace.
-    pub fn web_remote_delete_session(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn web_remote_blocked_relay_browsers(
+        &self,
+        account_id: &str,
+        auth_record: &[u8],
+    ) -> Result<Vec<(String, Option<String>)>, String> {
         let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name FROM web_remote_sessions
+             WHERE source = 'account' AND relay_browser_hash IS NOT NULL
+               AND revoked = 1 AND account_user_id = ?1
+               AND EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?2)
+             ORDER BY created_at DESC, id",
+        ).map_err(|error| format!("Failed to list blocked relay browsers: {error}"))?;
+        let rows = stmt
+            .query_map(params![account_id, auth_record], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| format!("Failed to list blocked relay browsers: {error}"))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| format!("Failed to list blocked relay browsers: {error}"))
+    }
+
+    /// Restore this exact browser's request. A second, explicit approval is
+    /// still required, even when the host usually trusts new account browsers.
+    /// The row keeps its browser binding but gets a new session id, so work
+    /// authorized under the revoked id stays revoked after reapproval.
+    pub(crate) fn web_remote_restore_relay_browser(
+        &self,
+        id: &str,
+        account_id: &str,
+        auth_record: &[u8],
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().unwrap();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "UPDATE web_remote_sessions SET id = ?4, approved = 0, revoked = 0
+             WHERE id = ?1 AND source = 'account' AND relay_browser_hash IS NOT NULL
+               AND revoked = 1 AND account_user_id = ?2
+               AND EXISTS (SELECT 1 FROM auth_tokens WHERE id = 1 AND encrypted_data = ?3)",
+            params![id, account_id, auth_record, new_id],
+        )
+        .map(|updated| updated != 0)
+        .map_err(|error| format!("Failed to restore blocked relay browser: {error}"))
+    }
+
+    /// Reject a pending device. Keep a revoked row for relay browsers so
+    /// automatic reconnect does not immediately recreate their request.
+    pub fn web_remote_reject_session(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE web_remote_sessions SET revoked = 1 WHERE id = ?1 AND relay_browser_hash IS NOT NULL",
+                params![id],
+            )
+            .map_err(|e| format!("Failed to reject web_remote relay session: {e}"))?;
+        if updated != 0 {
+            return Ok(());
+        }
         conn.execute("DELETE FROM web_remote_sessions WHERE id = ?1", params![id])
             .map_err(|e| format!("Failed to delete web_remote session: {e}"))?;
         Ok(())
@@ -6239,6 +7113,246 @@ impl DatabaseStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_browser_requires_fresh_host_verification_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let browser_token = "browser-token";
+        let browser_hash = crate::web_remote::auth::sha256_hex(browser_token);
+        let user = crate::auth::AuthUser {
+            id: "owner".into(),
+            email: "owner@example.test".into(),
+            name: None,
+            image: None,
+        };
+        let db = DatabaseStore::test_file(&path);
+        crate::auth::save_auth(&db, "host-token", "2099-01-01T00:00:00Z", Some(&user)).unwrap();
+        db.web_remote_insert_account_session(
+            "account-browser", None, None, &browser_hash, true, &user.id,
+        ).unwrap();
+        assert!(crate::web_remote::auth::authenticate(&db, browser_token).is_some());
+        drop(db);
+
+        let reopened = DatabaseStore::test_file(&path);
+        assert!(crate::web_remote::auth::authenticate(&reopened, browser_token).is_none());
+        let auth_record = reopened.load_auth_token().unwrap();
+        assert!(reopened.mark_account_auth_verified_if_current(&auth_record));
+        assert!(crate::web_remote::auth::authenticate(&reopened, browser_token).is_some());
+    }
+
+    #[test]
+    fn verified_account_browser_expires_when_a_peer_cannot_persist_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let host = DatabaseStore::test_file(&path);
+        let peer = DatabaseStore::test_file(&path);
+        let user = crate::auth::AuthUser {
+            id: "owner".into(),
+            email: "owner@example.test".into(),
+            name: None,
+            image: None,
+        };
+        crate::auth::save_auth(&host, "host-token", "2099-01-01T00:00:00Z", Some(&user)).unwrap();
+        let record = host.load_auth_token().unwrap();
+        let browser_token = "browser-token";
+        let browser_hash = crate::web_remote::auth::sha256_hex(browser_token);
+        host.web_remote_insert_account_session(
+            "account-browser", None, None, &browser_hash, true, &user.id,
+        ).unwrap();
+        assert!(crate::web_remote::auth::authenticate(&host, browser_token).is_some());
+
+        // The peer received a definitive 401, but SQLite could not commit
+        // revocation. The serving host has not yet learned of that rejection.
+        peer.test_set_query_only(true);
+        assert!(peer.clear_auth_token_if_current(&record).is_err());
+        assert_eq!(host.load_raw_auth_token().unwrap(), Some(record.clone()));
+        assert!(crate::web_remote::auth::authenticate(&host, browser_token).is_some());
+
+        host.test_expire_account_auth_verification(&record);
+        assert!(crate::web_remote::auth::authenticate(&host, browser_token).is_none());
+        assert!(!host.web_remote_insert_account_session_if_unchanged(
+            "new-account-browser", None, None, "new-browser-hash", true, &user.id, &record,
+        ).unwrap());
+        assert!(host.web_remote_get_session("new-account-browser").is_none());
+    }
+
+    #[test]
+    fn failed_account_revocation_leaves_auth_and_sessions_intact() {
+        let db = init_test_database();
+        db.save_auth_token(b"sign-in fixture").unwrap();
+        let revision = db.auth_session_revision().unwrap();
+        db.web_remote_insert_account_session("account", None, None, "account-hash", true, "owner")
+            .unwrap();
+        db.web_remote_insert_session("pair", None, None, "pair-hash", true).unwrap();
+        db.conn.lock().unwrap().execute_batch(
+            "CREATE TRIGGER reject_fixture_revocation
+             BEFORE UPDATE OF revoked ON web_remote_sessions WHEN NEW.revoked = 1
+             BEGIN SELECT RAISE(ABORT, 'fixture rejected revocation'); END;",
+        ).unwrap();
+
+        assert!(db.clear_auth_token().unwrap_err().contains("fixture rejected revocation"));
+        assert_eq!(db.auth_session_revision().unwrap(), revision);
+        assert_eq!(db.load_auth_token().as_deref(), Some(b"sign-in fixture".as_slice()));
+        assert!(!db.web_remote_get_session("account").unwrap().revoked);
+
+        db.conn.lock().unwrap().execute_batch("DROP TRIGGER reject_fixture_revocation").unwrap();
+        db.clear_auth_token().unwrap();
+        assert!(db.load_auth_token().is_none());
+        assert!(db.web_remote_get_session("account").unwrap().revoked);
+        assert!(!db.web_remote_get_session("pair").unwrap().revoked);
+    }
+
+    #[test]
+    fn auth_revision_migration_preserves_existing_auth_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE auth_tokens (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    encrypted_data BLOB NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );",
+                )
+                .unwrap();
+            legacy.execute(
+                "INSERT INTO auth_tokens (id, encrypted_data) VALUES (1, ?1)",
+                params![b"legacy-token".as_slice()],
+            ).unwrap();
+        }
+
+        let desktop = DatabaseStore::test_file(&path);
+        let initial = desktop.auth_session_revision().unwrap();
+        assert_eq!(
+            desktop.load_auth_token().as_deref(),
+            Some(b"legacy-token".as_slice())
+        );
+        desktop.clear_auth_token().unwrap();
+        assert_eq!(desktop.auth_session_revision().unwrap(), initial + 1);
+        drop(desktop);
+
+        let reopened = DatabaseStore::test_file(&path);
+        assert_eq!(reopened.auth_session_revision().unwrap(), initial + 1);
+        assert!(reopened.load_auth_token().is_none());
+        assert!(!reopened
+            .save_auth_token_if_revision(b"stale-token", None, initial)
+            .unwrap());
+        assert!(reopened.load_auth_token().is_none());
+    }
+
+    #[test]
+    fn rejected_cleanup_does_not_cancel_a_sign_in_started_in_another_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let host = DatabaseStore::test_file(&path);
+        let cli = DatabaseStore::test_file(&path);
+        host.save_auth_token(b"rejected-token").unwrap();
+        host.web_remote_insert_account_session(
+            "old-browser", None, None, "old-browser-hash", true, "old-account",
+        ).unwrap();
+        let rejected = host.load_raw_auth_token().unwrap().unwrap();
+
+        // The serving process rejects the old token while the database is
+        // unwritable. The CLI cannot see its in-memory rejection and starts a
+        // fresh sign-in before the serving process can finish cleanup.
+        host.test_set_query_only(true);
+        assert!(host.clear_auth_token_if_current(&rejected).is_err());
+        let launch_revision = cli.auth_session_revision().unwrap();
+        host.test_set_query_only(false);
+        assert!(host.clear_auth_token_if_current(&rejected).unwrap());
+        assert_eq!(cli.auth_session_revision().unwrap(), launch_revision);
+        assert!(host.load_raw_auth_token().unwrap().is_none());
+        assert!(host.web_remote_get_session("old-browser").unwrap().revoked);
+
+        assert!(cli.save_auth_token_if_revision(b"fresh-token", None, launch_revision).unwrap());
+        assert_eq!(host.load_raw_auth_token().unwrap().as_deref(), Some(b"fresh-token".as_slice()));
+
+        // Real sign-out and replacement still invalidate a sign-in launched
+        // against the previous revision, including after rejected cleanup.
+        let before_sign_out = cli.auth_session_revision().unwrap();
+        host.clear_auth_token().unwrap();
+        assert!(!cli.save_auth_token_if_revision(b"stale-after-sign-out", None, before_sign_out).unwrap());
+        let before_replacement = cli.auth_session_revision().unwrap();
+        host.save_auth_token(b"replacement-token").unwrap();
+        assert!(!cli.save_auth_token_if_revision(b"stale-after-replacement", None, before_replacement).unwrap());
+        assert_eq!(cli.load_raw_auth_token().unwrap().as_deref(), Some(b"replacement-token".as_slice()));
+    }
+
+    #[test]
+    fn failed_expiry_cleanup_preserves_pending_sign_in_after_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.sqlite");
+        let host = DatabaseStore::test_file(&path);
+        let cli = DatabaseStore::test_file(&path);
+        host.save_auth_token(b"expired-token").unwrap();
+        let expired = host.load_raw_auth_token().unwrap().unwrap();
+
+        host.test_set_query_only(true);
+        assert!(host.clear_auth_token_if_current(&expired).is_err());
+        let launch_revision = cli.auth_session_revision().unwrap();
+        host.test_set_query_only(false);
+        assert!(host.settle_rejected_auth_before_sign_in().unwrap());
+        assert_eq!(cli.auth_session_revision().unwrap(), launch_revision);
+        assert!(cli.save_auth_token_if_revision(b"fresh-token", None, launch_revision).unwrap());
+        assert_eq!(host.load_raw_auth_token().unwrap().as_deref(), Some(b"fresh-token".as_slice()));
+    }
+
+    #[test]
+    fn account_writes_and_admission_require_the_auth_record_from_before_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.sqlite");
+        let desktop = DatabaseStore::test_file(&path);
+        let cli = DatabaseStore::from_connection(open_connection(&path).unwrap());
+        let owner = crate::auth::AuthUser {
+            id: "owner".into(), email: "fixture@example.test".into(), name: None, image: None,
+        };
+        let expiry = "2099-01-01T00:00:00Z";
+        crate::auth::save_auth(&desktop, "first-session", expiry, Some(&owner)).unwrap();
+        let first = desktop.load_auth_token().unwrap();
+
+        let admit_relay = |browser: &str, snapshot: &[u8]| {
+            desktop.web_remote_relay_session_if_unchanged(
+                &owner.id, browser, browser, false, snapshot,
+            ).unwrap()
+        };
+        let old_relay = admit_relay("old-browser", &first).unwrap();
+        assert!(!old_relay.approved && !old_relay.revoked);
+        assert_eq!(admit_relay("old-browser", &first).unwrap().id, old_relay.id);
+
+        cli.clear_auth_token().unwrap();
+        assert!(!desktop.save_auth_token_if_current(&first, &first, Some(&owner.id)).unwrap());
+        assert!(desktop.load_auth_token().is_none());
+        crate::auth::save_auth(&cli, "replacement-session", expiry, Some(&owner)).unwrap();
+        let current = desktop.load_auth_token().unwrap();
+        assert!(!desktop.clear_auth_token_if_current(&first).unwrap());
+        assert!(!desktop.save_auth_token_if_current(&first, &first, None).unwrap());
+        assert!(!desktop.web_remote_insert_account_session_if_unchanged(
+            "old-direct", None, None, "old-hash", true, &owner.id, &first,
+        ).unwrap());
+        assert!(admit_relay("stale-browser", &first).is_none());
+        assert_eq!(desktop.load_auth_token(), Some(current.clone()));
+        assert!(desktop.web_remote_get_session(&old_relay.id).unwrap().revoked);
+        // Sign-out revocation keeps the browser binding, so the same browser
+        // needs the owner to restore it rather than silently re-enrolling.
+        assert!(admit_relay("old-browser", &current).is_none());
+        assert!(desktop.mark_account_auth_verified_if_current(&current));
+        assert!(admit_relay("old-browser", &current).unwrap().revoked);
+        let new_relay = admit_relay("new-browser", &current).unwrap();
+        assert!(!new_relay.approved && !new_relay.revoked);
+        assert!(desktop.web_remote_insert_account_session_if_unchanged(
+            "new-direct", None, None, "new-hash", true, &owner.id, &current,
+        ).unwrap());
+
+        crate::auth::save_auth(&cli, "expired", "2000-01-01T00:00:00Z", Some(&owner)).unwrap();
+        let expired = desktop.load_auth_token().unwrap();
+        assert!(admit_relay("expired-browser", &expired).is_none());
+        assert!(!desktop.web_remote_insert_account_session_if_unchanged(
+            "expired-direct", None, None, "expired-hash", true, &owner.id, &expired,
+        ).unwrap());
+    }
 
     fn sample_turn_checkpoint(
         thread_id: &str,
@@ -7616,6 +8730,158 @@ mod tests {
 
     // ── Integration / Lifecycle ──
 
+    #[cfg(unix)]
+    #[test]
+    fn database_storage_tightens_existing_and_new_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let old_dir = dir.path().join("existing");
+        std::fs::create_dir(&old_dir).unwrap();
+        let old_db = old_dir.join("codemux.db");
+        for suffix in ["", "-wal", "-shm"] {
+            let path = std::path::PathBuf::from(format!("{}{suffix}", old_db.display()));
+            std::fs::write(&path, b"existing private data").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        std::fs::set_permissions(&old_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        ensure_private_database_storage(&old_db).unwrap();
+        assert_eq!(std::fs::metadata(&old_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        for suffix in ["", "-wal", "-shm"] {
+            let path = std::path::PathBuf::from(format!("{}{suffix}", old_db.display()));
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        let new_db = dir.path().join("new").join("codemux.db");
+        ensure_private_database_storage(&new_db).unwrap();
+        let conn = open_connection(&new_db).unwrap();
+        create_schema(&conn).unwrap();
+        ensure_private_database_storage(&new_db).unwrap();
+        assert_eq!(
+            std::fs::metadata(new_db.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(std::fs::metadata(&new_db).unwrap().permissions().mode() & 0o777, 0o600);
+        for suffix in ["-wal", "-shm"] {
+            let path = std::path::PathBuf::from(format!("{}{suffix}", new_db.display()));
+            if path.exists() {
+                assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_storage_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        std::fs::create_dir(&real_dir).unwrap();
+        let linked_dir = dir.path().join("linked");
+        std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
+        assert!(ensure_private_database_storage(&linked_dir.join("codemux.db")).is_err());
+
+        let real_db = real_dir.join("real.db");
+        std::fs::write(&real_db, b"unrelated data").unwrap();
+        std::os::unix::fs::symlink(&real_db, real_dir.join("codemux.db")).unwrap();
+        assert!(ensure_private_database_storage(&real_dir.join("codemux.db")).is_err());
+        assert_eq!(std::fs::read(&real_db).unwrap(), b"unrelated data");
+    }
+
+    #[test]
+    fn auth_token_saves_mark_legacy_import_handled() {
+        for account_id in [None, Some("account-1")] {
+            let db = init_test_database();
+            match account_id {
+                Some(_) => db
+                    .save_auth_token_for_account(b"cached session")
+                    .unwrap(),
+                None => db.save_auth_token(b"cached session").unwrap(),
+            }
+            let conn = db.conn.lock().unwrap();
+            let handled: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM legacy_auth_token_import WHERE id = 1)",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(handled);
+        }
+    }
+
+    #[test]
+    fn clearing_auth_token_reports_database_write_failure() {
+        let db = init_test_database();
+        db.save_auth_token(b"cached session").unwrap();
+        db.conn.lock().unwrap().execute_batch("PRAGMA query_only=ON").unwrap();
+
+        assert!(db.clear_auth_token().is_err());
+        assert_eq!(db.load_auth_token().as_deref(), Some(&b"cached session"[..]));
+    }
+
+    #[test]
+    fn legacy_auth_token_cannot_return_after_sign_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("codemux.db");
+        let old_path = dir.path().join("auth-token.enc");
+        std::fs::write(&old_path, b"legacy session").unwrap();
+
+        {
+            let conn = open_connection(&db_path).unwrap();
+            create_schema(&conn).unwrap();
+            let db = DatabaseStore::from_connection(conn);
+            db.migrate_legacy_auth_token(&old_path).unwrap();
+            assert_eq!(db.load_auth_token().as_deref(), Some(&b"legacy session"[..]));
+            assert!(!old_path.exists());
+            db.clear_auth_token().unwrap();
+            assert!(db.load_auth_token().is_none());
+        }
+
+        // Simulate a leftover or recreated legacy file on the next startup.
+        std::fs::write(&old_path, b"legacy session").unwrap();
+        let conn = open_connection(&db_path).unwrap();
+        create_schema(&conn).unwrap();
+        let db = DatabaseStore::from_connection(conn);
+        db.migrate_legacy_auth_token(&old_path).unwrap();
+        assert!(db.load_auth_token().is_none());
+        assert!(!old_path.exists());
+    }
+
+    #[test]
+    fn in_memory_fallback_does_not_consume_the_legacy_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_path = dir.path().join("auth-token.enc");
+        std::fs::write(&old_path, b"legacy session").unwrap();
+
+        let fallback = DatabaseStore::new_in_memory();
+        assert!(fallback.migrate_legacy_auth_token(&old_path).is_err());
+        assert_eq!(std::fs::read(&old_path).unwrap(), b"legacy session");
+        assert!(fallback.load_auth_token().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_auth_token_is_private_before_import() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let old_dir = dir.path().join("codemux");
+        std::fs::create_dir(&old_dir).unwrap();
+        let old_path = old_dir.join("auth-token.enc");
+        std::fs::write(&old_path, b"legacy session").unwrap();
+        std::fs::set_permissions(&old_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&old_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(ensure_private_legacy_auth_token_file(&old_path).unwrap());
+        assert_eq!(std::fs::metadata(&old_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&old_path).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let link = old_dir.join("linked-token");
+        std::os::unix::fs::symlink(&old_path, &link).unwrap();
+        assert!(ensure_private_legacy_auth_token_file(&link).is_err());
+    }
+
     #[test]
     fn lifecycle_file_persistence() {
         // Test that data survives closing and reopening the database
@@ -7626,9 +8892,7 @@ mod tests {
         {
             let conn = open_connection(&db_path).unwrap();
             create_schema(&conn).unwrap();
-            let db = DatabaseStore {
-                conn: Mutex::new(conn),
-            };
+            let db = DatabaseStore::from_connection(conn);
 
             db.set_setting("theme", "dark").unwrap();
             db.set_ui_state("window_width", "1920").unwrap();
@@ -7640,9 +8904,7 @@ mod tests {
         {
             let conn = open_connection(&db_path).unwrap();
             create_schema(&conn).unwrap(); // Should be idempotent
-            let db = DatabaseStore {
-                conn: Mutex::new(conn),
-            };
+            let db = DatabaseStore::from_connection(conn);
 
             assert_eq!(db.get_setting("theme"), Some("dark".into()));
             assert_eq!(db.get_ui_state("window_width"), Some("1920".into()));
@@ -7861,9 +9123,7 @@ mod tests {
         {
             let conn = open_connection(&db_path).unwrap();
             create_schema(&conn).unwrap();
-            let db = DatabaseStore {
-                conn: Mutex::new(conn),
-            };
+            let db = DatabaseStore::from_connection(conn);
             db.set_setting("important", "data").unwrap();
             db.set_ui_state("window_width", "1920").unwrap();
         }
@@ -7891,9 +9151,7 @@ mod tests {
                 let schema_result = create_schema(&conn);
                 if schema_result.is_ok() {
                     // Fresh DB was created — old data is gone but app works
-                    let db = DatabaseStore {
-                        conn: Mutex::new(conn),
-                    };
+                    let db = DatabaseStore::from_connection(conn);
                     assert_eq!(db.get_setting("important"), None); // Data lost, but no crash
                     db.set_setting("new_key", "works").unwrap(); // Can still write
                     assert_eq!(db.get_setting("new_key"), Some("works".into()));
@@ -7962,10 +9220,11 @@ mod tests {
             run: Some("npm run dev".into()),
             ..Default::default()
         };
-        db.set_project_scripts("/home/user/my-project", &scripts)
-            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        db.set_project_scripts(path, &scripts).unwrap();
         let loaded = db
-            .get_project_scripts("/home/user/my-project")
+            .get_project_scripts(path)
             .expect("scripts should exist");
         assert_eq!(loaded.setup, vec!["npm install", "cp .env.example .env"]);
         assert_eq!(loaded.teardown, vec!["docker compose down"]);
@@ -7987,7 +9246,9 @@ mod tests {
             run: None,
             ..Default::default()
         };
-        db.set_project_scripts("/project", &scripts).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        db.set_project_scripts(path, &scripts).unwrap();
 
         let updated = ProjectScripts {
             setup: vec!["yarn install".into()],
@@ -7995,9 +9256,9 @@ mod tests {
             run: Some("yarn dev".into()),
             ..Default::default()
         };
-        db.set_project_scripts("/project", &updated).unwrap();
+        db.set_project_scripts(path, &updated).unwrap();
 
-        let loaded = db.get_project_scripts("/project").unwrap();
+        let loaded = db.get_project_scripts(path).unwrap();
         assert_eq!(loaded.setup, vec!["yarn install"]);
         assert_eq!(loaded.teardown, vec!["echo bye"]);
         assert_eq!(loaded.run, Some("yarn dev".into()));
@@ -9845,9 +11106,7 @@ mod tests {
         {
             let conn = open_connection(&path).unwrap();
             create_schema(&conn).unwrap();
-            let db = DatabaseStore {
-                conn: Mutex::new(conn),
-            };
+            let db = DatabaseStore::from_connection(conn);
             db.upsert_agent_chat_session("t", "ws", Some("/p"), "claude")
                 .unwrap();
             db.append_agent_chat_message("t", r#"{"i":1}"#).unwrap();
@@ -9856,9 +11115,7 @@ mod tests {
 
         let conn = open_connection(&path).unwrap();
         create_schema(&conn).unwrap();
-        let db = DatabaseStore {
-            conn: Mutex::new(conn),
-        };
+        let db = DatabaseStore::from_connection(conn);
         let rows = db.list_agent_chat_messages("t");
         assert_eq!(
             rows,
@@ -9906,9 +11163,7 @@ mod tests {
         let open = || {
             let conn = open_connection(&path).unwrap();
             create_schema(&conn).unwrap();
-            DatabaseStore {
-                conn: Mutex::new(conn),
-            }
+            DatabaseStore::from_connection(conn)
         };
         let db = open();
         db.upsert_agent_chat_session("source", "ws", Some("/repo"), "claude")
@@ -9987,9 +11242,7 @@ mod tests {
         {
             let conn = open_connection(&path).unwrap();
             create_schema(&conn).unwrap();
-            let db = DatabaseStore {
-                conn: Mutex::new(conn),
-            };
+            let db = DatabaseStore::from_connection(conn);
             db.upsert_agent_chat_session("t", "ws", Some("/p"), "claude")
                 .unwrap();
             db.set_agent_chat_title("t", "Persisted").unwrap();
@@ -9997,9 +11250,7 @@ mod tests {
 
         let conn = open_connection(&path).unwrap();
         create_schema(&conn).unwrap();
-        let db = DatabaseStore {
-            conn: Mutex::new(conn),
-        };
+        let db = DatabaseStore::from_connection(conn);
         let version: u32 = db
             .conn
             .lock()
