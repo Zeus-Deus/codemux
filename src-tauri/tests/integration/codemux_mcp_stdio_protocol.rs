@@ -338,6 +338,19 @@ fn ping_and_cancel_work_while_a_native_call_waits_on_the_socket() {
     server.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 } }));
     server.send(json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }));
     assert_eq!(server.reply()["id"], 5);
+    // The cancelled call frees its id from its own task, which can run after
+    // a cheap request's immediate reply. A ping reusing the id is refused as
+    // "already in flight" until then.
+    let deadline = Instant::now() + REPLY_TIMEOUT;
+    loop {
+        server.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }));
+        let reply = server.reply();
+        assert_eq!(reply["id"], 2);
+        let Some(error) = reply.get("error") else { break };
+        assert!(error["message"].as_str().is_some_and(|m| m.contains("already in flight")), "{reply}");
+        assert!(Instant::now() < deadline, "the cancelled call never freed its id");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     server.send(wait(2));
     assert!(socket.next_request().contains("thread_wait"));
 
