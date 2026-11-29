@@ -40,7 +40,7 @@ function WorktreeCleanupRows() {
   };
 
   return (
-    <section className="divide-y divide-border/50">
+    <section>
       <SettingRow
         label="Clean up stale worktrees automatically"
         description="Every few hours, remove worktrees whose branch or pull request merged, or whose workspace was archived or closed over 30 days ago. Open workspaces, and worktrees holding uncommitted changes, local-only files or unpushed commits, are never touched. Branches are always kept."
@@ -52,7 +52,7 @@ function WorktreeCleanupRows() {
         label="Stale worktrees"
         description="See what would be removed, and why, before anything is."
       >
-        <Button variant="secondary" size="sm" onClick={openWorktreeCleanup}>
+        <Button variant="outline" size="sm" onClick={openWorktreeCleanup}>
           Review…
         </Button>
       </SettingRow>

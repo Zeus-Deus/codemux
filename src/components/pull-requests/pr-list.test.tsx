@@ -183,7 +183,7 @@ describe("rule 03 — order freezes while you are in the list", () => {
 
     expect(domOrder()).toEqual([10, 20, 30]);
     expect(screen.getByTestId("pr-row-state-label")).toHaveTextContent(
-      "changes requested",
+      "Changes requested",
     );
   });
 
@@ -214,11 +214,11 @@ describe("rows", () => {
 
     const first = screen.getByTestId(`pr-row-${ROOT}-10`);
     expect(within(first).getByTestId("pr-row-state-label")).toHaveTextContent(
-      "changes requested",
+      "Changes requested",
     );
     const second = screen.getByTestId(`pr-row-${ROOT}-20`);
     expect(within(second).getByTestId("pr-row-state-label")).toHaveTextContent(
-      "ready to merge",
+      "Ready to merge",
     );
     expect(screen.getByTestId(`pr-row-${ROOT}-30`)).toHaveTextContent("Draft");
   });
@@ -412,10 +412,11 @@ describe("row hover does not reflow the row", () => {
     const user = userEvent.setup();
     renderList({ rows: [hoverRow] });
 
-    // The slot is in the tree before anything is hovered.
+    // The slot is in the tree before anything is hovered, and sits out
+    // of flow, so revealing its button cannot push anything.
     const slot = screen.getByTestId("pr-row-action-slot");
     expect(slot).toBeInTheDocument();
-    expect(slot.className).toContain("w-[78px]");
+    expect(slot.className.split(/\s+/)).toContain("absolute");
 
     const atRest = titleRowShape();
     const labelIndexAtRest = Array.from(
@@ -634,7 +635,7 @@ describe("PrList — rows whose checks have not landed", () => {
         row({ number: 41, checks: "passing", review_decision: "APPROVED", author: VIEWER }),
       ],
     });
-    expect(screen.getByTestId("pr-row-state-label")).toHaveTextContent("ready to merge");
+    expect(screen.getByTestId("pr-row-state-label")).toHaveTextContent("Ready to merge");
   });
 });
 

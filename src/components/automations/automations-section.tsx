@@ -1,16 +1,7 @@
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import {
-  CalendarClock,
-  Check,
-  Pause,
-  Pencil,
-  Play,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react";
+import { ArrowUpRight, CalendarClock, Plus, RefreshCw } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { Button } from "@/components/ui/button";
@@ -48,6 +39,15 @@ import {
 } from "@/tauri/commands";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { toggleVariants } from "@/components/ui/toggle";
+import {
+  StatusIndicator,
+  StatusSymbol,
+  type StatusKind,
+} from "@/components/ui/status-indicator";
+import { ProviderLogo } from "@/components/chat/provider-logo";
+import { escapeClaimedElsewhere } from "@/lib/escape-guard";
 import { useProbedProviderHealth } from "@/stores/provider-health-store";
 import {
   AUTOMATION_AGENTS,
@@ -266,7 +266,31 @@ function draftToInput(draft: FormDraft): AutomationInput {
   };
 }
 
-export function AutomationsSection() {
+/** What a form's draft holds that the person typed or chose. An agent the
+ *  form picked on its own is not their input, so it does not count. */
+function draftSignature(draft: FormDraft): string {
+  return JSON.stringify({ ...draft, agent: draft.agentPicked ? draft.agent : null, agentPicked: null });
+}
+
+export interface AutomationsSectionProps {
+  /**
+   * Places the page actions (New automation) and the body. The page puts
+   * the actions in its header; on its own the section stacks them.
+   */
+  frame?: (actions: React.ReactNode, body: React.ReactNode) => React.ReactNode;
+  /** Leave the page. Given, Escape leaves it — after asking, when a form
+   *  holds input that has not been saved. */
+  onClose?: () => void;
+}
+
+const defaultFrame = (actions: React.ReactNode, body: React.ReactNode) => (
+  <div className="flex h-full min-h-0 flex-col">
+    {actions && <div className="flex shrink-0 justify-end px-6 pb-2">{actions}</div>}
+    {body}
+  </div>
+);
+
+export function AutomationsSection({ frame = defaultFrame, onClose }: AutomationsSectionProps = {}) {
   const mobile = useMobileLayout();
   const [automations, setAutomations] = useState<AutomationView[]>([]);
   const [hosts, setHosts] = useState<HostView[]>([]);
@@ -296,6 +320,8 @@ export function AutomationsSection() {
   // `null` = not editing. A draft with no matching automation = create.
   const [draft, setDraft] = useState<FormDraft | null>(null);
   const [creating, setCreating] = useState(false);
+  // The draft as the form opened, to tell typed input from an untouched form.
+  const [baseline, setBaseline] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     setError(null);
@@ -333,14 +359,18 @@ export function AutomationsSection() {
   );
 
   const startCreate = useCallback(() => {
+    const next = emptyDraft();
     setCreating(true);
-    setDraft(emptyDraft());
+    setDraft(next);
+    setBaseline(draftSignature(next));
     setError(null);
   }, []);
 
   const startEdit = useCallback((automation: AutomationView) => {
+    const next = draftFromAutomation(automation);
     setCreating(false);
-    setDraft(draftFromAutomation(automation));
+    setDraft(next);
+    setBaseline(draftSignature(next));
     setError(null);
   }, []);
 
@@ -413,194 +443,211 @@ export function AutomationsSection() {
     }
   }, [selectedId]);
 
+  const unsaved = draft !== null && baseline !== null && draftSignature(draft) !== baseline;
+
+  // Escape leaves the page, but never takes typed input with it: the key
+  // belongs to a field, menu or dialog that has focus, and an open form
+  // with unsaved input asks first.
+  useEffect(() => {
+    if (!onClose) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || escapeClaimedElsewhere(event)) return;
+      if (unsaved && !window.confirm("Discard the automation you were editing?")) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, unsaved]);
+
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-12 text-body text-muted-foreground">
-        <Spinner className="mr-2 size-4" />
+    return frame(
+      null,
+      <div className="flex items-center justify-center gap-2 py-12 text-body-sm text-subtle-foreground">
+        <Spinner className="size-3.5" />
         Loading automations…
-      </div>
+      </div>,
     );
   }
 
   // First run: no automations and not mid-create. A single inviting
-  // hero reads far better than an empty sidebar beside an empty pane.
+  // hero reads far better than an empty list beside an empty pane.
   if (automations.length === 0 && draft === null) {
-    return (
-      <div className="flex h-full min-h-[460px] items-center justify-center">
-        <div className="max-w-sm space-y-4 text-center">
-          <div className="mx-auto flex size-14 items-center justify-center rounded-lg border border-border/50 bg-muted/40">
-            <CalendarClock className="size-6 text-subtle-foreground" />
-          </div>
-          <div className="space-y-1.5">
-            <h3 className="text-body-lg font-semibold tracking-tight text-foreground">
-              No automations yet
-            </h3>
-            <p className="text-body leading-relaxed text-subtle-foreground">
-              Run an agent on a schedule — triage issues each morning,
-              sweep stale branches nightly, post a weekly summary — or when
-              a webhook arrives, like a new GitHub issue.
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={startCreate}
-          >
+    return frame(
+      null,
+      <div className="flex min-h-0 flex-1 items-center justify-center px-6 py-12">
+        <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+          <CalendarClock aria-hidden className="size-5 text-subtle-foreground" />
+          <h2 className="text-body-lg font-semibold text-foreground">No automations yet</h2>
+          <p className="text-body-sm leading-relaxed text-muted-foreground">
+            Run an agent on a schedule — triage issues each morning,
+            sweep stale branches nightly, post a weekly summary — or when
+            a webhook arrives, like a new GitHub issue.
+          </p>
+          <Button type="button" size="sm" className="mt-2" onClick={startCreate}>
             <Plus className="size-3.5" />
             New automation
           </Button>
-          {error && <p className="text-body-sm text-destructive">{error}</p>}
+          {error && <ErrorLine message={error} />}
         </div>
-      </div>
+      </div>,
     );
   }
 
-  return (
-    <div data-mobile-automations className={cn("flex h-full min-h-[460px] gap-6", mobile && "flex-col")}>
-      {mobile && <div className="flex items-center gap-2"><select aria-label="Automation" className="mobile-pane-picker flex-1" value={draft ? "" : selectedId ?? ""} onChange={event => { setSelectedId(Number(event.target.value)); setDraft(null); }}><option value="" disabled>{draft ? "Editing automation" : "Select automation"}</option>{automations.map(automation => <option key={automation.id} value={automation.id}>{automation.name}</option>)}</select><Button onClick={startCreate}>New</Button></div>}
-      {/* Sidebar */}
-      <div style={{display: mobile ? "none" : undefined}} className="w-56 shrink-0 border-r border-border/60 pr-5 flex flex-col">
-        <div className="mb-3 flex items-end justify-between gap-2">
-          <Eyebrow>
-            Automations
-          </Eyebrow>
-          <span className="text-label text-subtle-foreground tabular-nums">
-            {automations.length}
-          </span>
+  const newButton = (
+    <Button type="button" size="sm" onClick={startCreate}>
+      <Plus className="size-3.5" />
+      New automation
+    </Button>
+  );
+
+  return frame(
+    mobile || (draft !== null && creating) ? null : newButton,
+    <div
+      data-mobile-automations
+      className={cn(
+        "thin-scrollbar flex min-h-0 flex-1 overflow-y-auto",
+        mobile ? "flex-col gap-4 px-4 pb-6" : "gap-x-4",
+      )}
+    >
+      {mobile && (
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Automation"
+            className="mobile-pane-picker flex-1"
+            value={draft ? "" : selectedId ?? ""}
+            onChange={(event) => {
+              setSelectedId(Number(event.target.value));
+              setDraft(null);
+            }}
+          >
+            <option value="" disabled>
+              {draft ? "Editing automation" : "Select automation"}
+            </option>
+            {automations.map((automation) => (
+              <option key={automation.id} value={automation.id}>
+                {automation.name}
+              </option>
+            ))}
+          </select>
+          <Button onClick={startCreate}>New</Button>
         </div>
+      )}
 
-        {automations.length === 0 && draft === null && (
-          <div className="rounded-lg border border-dashed border-border/60 p-3 text-body-sm text-subtle-foreground leading-relaxed">
-            No automations yet. Create one to run an agent on a schedule.
-          </div>
-        )}
-
-        <ul className="space-y-0.5">
+      <nav
+        aria-label="Automations"
+        style={{ display: mobile ? "none" : undefined }}
+        className="flex w-70 min-w-50 shrink flex-col self-start pl-4 pr-3 pt-1"
+      >
+        <ul className="flex flex-col">
           {automations.map((automation) => {
-            const active = selectedId === automation.id && draft === null;
+            const active = selectedId === automation.id && (draft === null || !creating);
+            const status = listStatus(automation);
             return (
               <li key={automation.id}>
                 <button
                   type="button"
+                  aria-current={active || undefined}
                   onClick={() => {
                     setSelectedId(automation.id);
                     setDraft(null);
                   }}
                   className={cn(
-                    "group/row flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors duration-150",
-                    active ? "bg-muted" : "hover:bg-muted/40",
+                    "flex w-full flex-col gap-0.75 rounded-control p-2 text-left transition-colors duration-150",
+                    active ? "bg-sel" : "hover:bg-sel",
                   )}
                 >
                   <span
-                    aria-hidden
-                    title={
-                      !automation.enabled
-                        ? "Paused"
-                        : automation.last_run_status === "failed"
-                          ? "Last run failed"
-                          : "Enabled"
-                    }
                     className={cn(
-                      "mt-[5px] size-1.5 shrink-0 rounded-full transition-colors duration-150",
-                      !automation.enabled
-                        ? "bg-muted-foreground/40"
-                        : automation.last_run_status === "failed"
-                          ? "bg-warning"
-                          : "bg-success",
+                      "truncate text-body-sm",
+                      active || status?.kind === "failed"
+                        ? "font-semibold text-foreground"
+                        : "text-subtle-foreground",
                     )}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 truncate text-body transition-colors duration-150",
-                          active
-                            ? "text-foreground"
-                            : "text-muted-foreground group-hover/row:text-foreground",
-                        )}
-                      >
-                        {automation.name}
+                  >
+                    {automation.name}
+                  </span>
+                  <span className="flex min-w-0 items-center gap-2 text-label text-subtle-foreground">
+                    {status && (
+                      <StatusIndicator
+                        status={status.kind}
+                        label={status.word}
+                        showLabel
+                        size="sm"
+                        className={cn("shrink-0", status.className)}
+                      />
+                    )}
+                    {automation.dirty && (
+                      <span className="flex shrink-0 items-center gap-1.5 font-medium text-muted-foreground">
+                        <RefreshCw aria-hidden className="size-3" />
+                        Pending sync
                       </span>
-                      {automation.dirty && (
-                        <span
-                          title="Pending sync"
-                          className="size-1.5 shrink-0 rounded-full bg-warning"
-                        />
-                      )}
-                    </span>
-                    <span className="mt-0.5 block truncate text-label text-subtle-foreground">
-                      {describeTrigger(automation)}
-                    </span>
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{describeTrigger(automation)}</span>
                   </span>
                 </button>
               </li>
             );
           })}
         </ul>
+      </nav>
 
-        <div className="mt-4 pt-4 border-t border-border/40">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="w-full justify-start gap-2 text-muted-foreground hover:text-foreground hover:bg-muted/40 border border-dashed border-border/60"
-            onClick={startCreate}
-          >
-            <Plus className="size-3.5" />
-            New automation
-          </Button>
+      <main className="min-w-0 flex-[999_1_0%] pb-6 pl-3 pr-6 pt-1">
+        <div className="flex w-full max-w-[720px] flex-col gap-4">
+          {error && <ErrorLine message={error} />}
+
+          {draft !== null ? (
+            <AutomationForm
+              draft={draft}
+              setDraft={setDraft}
+              hosts={hosts}
+              projects={projects}
+              busy={busy}
+              creating={creating || selected === null}
+              onSave={handleSave}
+              onCancel={cancelForm}
+            />
+          ) : !selected ? (
+            <p className="py-12 text-center text-body-sm text-subtle-foreground">
+              Select an automation, or create a new one.
+            </p>
+          ) : (
+            <AutomationDetail
+              automation={selected}
+              hosts={hosts}
+              busy={busy}
+              onEdit={() => startEdit(selected)}
+              onToggleEnabled={() => void handleToggleEnabled(selected)}
+              onDelete={() => void handleDelete(selected)}
+              onChanged={(updated) =>
+                setAutomations((prev) =>
+                  prev.map((a) => (a.id === updated.id ? updated : a)),
+                )
+              }
+            />
+          )}
         </div>
-      </div>
-
-      {/* Detail */}
-      <div className="flex-1 min-w-0">
-        {error && (
-          <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-body-sm text-destructive leading-relaxed">
-            {error}
-          </div>
-        )}
-
-        {draft !== null ? (
-          <AutomationForm
-            draft={draft}
-            setDraft={setDraft}
-            hosts={hosts}
-            projects={projects}
-            busy={busy}
-            creating={creating || selected === null}
-            onSave={handleSave}
-            onCancel={cancelForm}
-          />
-        ) : !selected ? (
-          <div className="flex h-full items-center justify-center text-center">
-            <div className="space-y-3">
-              <div className="mx-auto size-12 rounded-full bg-muted/40 border border-border/40 flex items-center justify-center">
-                <CalendarClock className="size-5 text-subtle-foreground" />
-              </div>
-              <p className="text-body text-subtle-foreground">
-                Select an automation, or create a new one.
-              </p>
-            </div>
-          </div>
-        ) : (
-          <AutomationDetail
-            automation={selected}
-            hosts={hosts}
-            busy={busy}
-            onEdit={() => startEdit(selected)}
-            onToggleEnabled={() => void handleToggleEnabled(selected)}
-            onDelete={() => void handleDelete(selected)}
-            onChanged={(updated) =>
-              setAutomations((prev) =>
-                prev.map((a) => (a.id === updated.id ? updated : a)),
-              )
-            }
-          />
-        )}
-      </div>
-    </div>
+      </main>
+    </div>,
   );
+}
+
+function ErrorLine({ message }: { message: string }) {
+  return (
+    <p role="alert" className="flex items-start gap-2 text-body-sm leading-relaxed text-bad">
+      <StatusSymbol status="failed" size="sm" labelled={false} className="mt-1" />
+      <span className="min-w-0 select-text">{message}</span>
+    </p>
+  );
+}
+
+/** The one state worth a word in the list; a healthy enabled automation
+ *  says nothing. */
+function listStatus(
+  automation: AutomationView,
+): { kind: StatusKind; word: string; className?: string } | null {
+  if (!automation.enabled) return { kind: "idle", word: "Paused" };
+  if (automation.last_run_status === "failed") return { kind: "failed", word: "Last run failed" };
+  return null;
 }
 
 // ── Detail view ──
@@ -628,121 +675,110 @@ function AutomationDetail({
       ? "This machine"
       : (hosts.find((h) => h.id === automation.host_id)?.name ??
         "Removed host");
-  const agentLabel =
-    AUTOMATION_AGENTS.find((a) => a.value === automation.agent)?.label ??
-    automation.agent;
+  const agent = AUTOMATION_AGENTS.find((a) => a.value === automation.agent);
+  const agentLabel = agent?.label ?? automation.agent;
+  const lastRun = automation.last_run_status ? RUN_STATUS[automation.last_run_status] : undefined;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <div className="mb-1 flex items-center gap-2">
-          <h3 className="text-body-lg font-semibold tracking-tight text-foreground">
+    <div className="flex flex-col gap-7">
+      <div className="flex flex-col gap-3.5">
+        <div className="flex min-h-8 flex-wrap items-center gap-x-3.5 gap-y-2">
+          <h2 className="min-w-0 flex-[1_1_260px] truncate text-title font-semibold text-foreground">
             {automation.name}
-          </h3>
-          <span
-            className={cn(
-              "rounded-full px-2 py-0.5 text-caption font-medium uppercase tracking-wider border",
-              automation.enabled
-                ? "bg-success/15 border-success/30 text-success"
-                : "bg-muted border-border/50 text-muted-foreground",
-            )}
-          >
+          </h2>
+          <label className="flex shrink-0 items-center gap-2 text-label text-foreground">
+            <Switch
+              checked={automation.enabled}
+              disabled={busy}
+              onCheckedChange={onToggleEnabled}
+              aria-label="Enabled"
+            />
             {automation.enabled ? "Enabled" : "Paused"}
-          </span>
-          {automation.dirty && (
-            <Eyebrow className="rounded-full bg-warning/15 border border-warning/30 px-2 py-0.5 text-warning">
-              Pending sync
-            </Eyebrow>
-          )}
+          </label>
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onEdit}>
+            Edit
+          </Button>
         </div>
-        <p className="text-body-sm text-muted-foreground">
-          {describeTrigger(automation)} · {agentLabel} · {hostLabel}
-        </p>
+
+        <dl className="flex flex-col text-body-sm">
+          <Fact label="Starts">{describeTrigger(automation)}</Fact>
+          {!webhook && automation.next_run_at && (
+            <Fact label="Next run">{formatStamp(automation.next_run_at)}</Fact>
+          )}
+          {automation.last_run_at && (
+            <Fact label="Last run">
+              {formatStamp(automation.last_run_at)}
+              {lastRun && (
+                <StatusIndicator status={lastRun.kind} label={lastRun.word} showLabel size="sm" className="text-label" />
+              )}
+            </Fact>
+          )}
+          <Fact label="Agent">
+            {agent && (
+              <span aria-hidden className="flex">
+                <ProviderLogo provider={agent.value} className="size-3.5" />
+              </span>
+            )}
+            {agentLabel}
+          </Fact>
+          <Fact label="Runs on">{hostLabel}</Fact>
+          {automation.dirty && (
+            <Fact label="Sync">
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                <RefreshCw aria-hidden className="size-3" />
+                Pending sync
+              </span>
+            </Fact>
+          )}
+        </dl>
+
+        <RepoAccessRow
+          hostId={automation.host_id}
+          projectPath={automation.project_path}
+          projectRemote={automation.project_remote}
+        />
       </div>
 
-      <RepoAccessRow
-        hostId={automation.host_id}
-        projectPath={automation.project_path}
-        projectRemote={automation.project_remote}
-      />
-
-      {webhook ? (
+      {webhook && (
         // Keyed so a slow load or rotation for one automation can never land
         // in another's panel.
         <WebhookPanel key={automation.id} automation={automation} onChanged={onChanged} />
-      ) : (
-        <div className="grid grid-cols-2 gap-3">
-          <FactCard label="Next run" value={formatStamp(automation.next_run_at)} />
-          <FactCard label="Last run" value={formatStamp(automation.last_run_at)} />
-        </div>
       )}
 
-      <div className="space-y-1.5">
-        <Eyebrow>
-          Prompt
+      <section aria-labelledby="automation-prompt" className="flex flex-col gap-2">
+        <Eyebrow id="automation-prompt" asChild>
+          <h3>Prompt</h3>
         </Eyebrow>
-        <div className="select-text rounded-lg border border-border/60 bg-muted/30 p-3 text-body text-foreground/90 leading-relaxed whitespace-pre-wrap max-h-40 overflow-y-auto">
+        <p className="thin-scrollbar max-h-40 select-text overflow-y-auto whitespace-pre-wrap rounded-md bg-popover px-3.5 py-2.5 text-body-sm leading-5 text-foreground">
           {automation.prompt}
-        </div>
-      </div>
+        </p>
+      </section>
 
       <RunHistory automationId={automation.id} />
 
-      <div className="flex items-center justify-between pt-4 border-t border-border/40">
-        <div className="flex gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={onEdit}
-          >
-            <Pencil className="size-3.5" />
-            Edit
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={onToggleEnabled}
-          >
-            {automation.enabled ? (
-              <>
-                <Pause className="size-3.5" />
-                Pause
-              </>
-            ) : (
-              <>
-                <Play className="size-3.5" />
-                Resume
-              </>
-            )}
-          </Button>
-        </div>
+      <div className="flex min-h-7 items-center">
         <Button
           type="button"
-          variant="ghost"
+          variant="destructive"
           size="sm"
-          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+          className="-ml-2.5"
           disabled={busy}
           onClick={onDelete}
         >
-          <Trash2 className="size-3.5" />
-          Delete
+          Delete automation
         </Button>
       </div>
     </div>
   );
 }
 
-function FactCard({ label, value }: { label: string; value: string }) {
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5">
-      <Eyebrow>
-        {label}
-      </Eyebrow>
-      <p className="mt-1 text-body text-foreground/90 tabular-nums">{value}</p>
+    <div className="flex min-h-7.5 items-center gap-2.5">
+      <dt className="w-19 shrink-0 text-subtle-foreground">{label}</dt>
+      <dd className="flex min-w-0 flex-1 items-center gap-2 text-foreground tabular-nums">
+        {children}
+      </dd>
     </div>
   );
 }
@@ -756,14 +792,21 @@ function formatStamp(stamp: string | null): string {
 
 // ── Run history ──
 
-const RUN_STATUS_BADGE: Record<string, string> = {
-  scheduled: "bg-muted text-muted-foreground",
-  running: "bg-warning/15 text-warning",
-  succeeded: "bg-success/15 text-success",
-  failed: "bg-destructive/15 text-destructive",
-  skipped_offline: "bg-muted text-muted-foreground",
-  skipped_busy: "bg-muted text-muted-foreground",
+const RUN_STATUS: Record<string, { kind: StatusKind; word: string }> = {
+  scheduled: { kind: "idle", word: "Scheduled" },
+  running: { kind: "working", word: "Running" },
+  succeeded: { kind: "done", word: "Succeeded" },
+  failed: { kind: "failed", word: "Failed" },
+  skipped_offline: { kind: "idle", word: "Skipped offline" },
+  skipped_busy: { kind: "idle", word: "Skipped busy" },
 };
+
+function runStatus(status: string): { kind: StatusKind; word: string } {
+  const known = RUN_STATUS[status];
+  if (known) return known;
+  const word = status.replace(/_/g, " ");
+  return { kind: "idle", word: word.charAt(0).toUpperCase() + word.slice(1) };
+}
 
 function RunHistory({ automationId }: { automationId: number }) {
   const [runs, setRuns] = useState<AutomationRunView[]>([]);
@@ -788,65 +831,66 @@ function RunHistory({ automationId }: { automationId: number }) {
   }, [automationId]);
 
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between">
-        <Eyebrow>
-          Run history
+    <section aria-labelledby="automation-runs" className="flex flex-col gap-1.5">
+      <div className="flex items-baseline gap-2">
+        <Eyebrow id="automation-runs" asChild>
+          <h3>Run history</h3>
         </Eyebrow>
         {runs.length > 0 && (
-          <span className="text-label text-subtle-foreground tabular-nums">
-            {runs.length}
-          </span>
+          <span className="text-caption tabular-nums text-subtle-foreground">{runs.length}</span>
         )}
       </div>
       {loading ? (
-        <p className="py-2 text-body-sm text-subtle-foreground">Loading…</p>
+        <p className="text-label leading-5 text-subtle-foreground">Loading…</p>
       ) : runs.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border/60 px-3 py-3 text-body-sm text-subtle-foreground">
+        <p className="text-label leading-5 text-subtle-foreground">
           No runs yet. Each run will appear here.
         </p>
       ) : (
-        <ul className="overflow-hidden rounded-lg border border-border/60 divide-y divide-border/40">
-          {runs.map((run) => (
-            <li
-              key={run.id}
-              title={run.error ?? undefined}
-              className="flex items-center gap-2.5 px-3 py-2"
-            >
-              <span className="shrink-0 font-mono text-body-sm tabular-nums text-subtle-foreground">
-                {formatStamp(run.scheduled_for)}
-              </span>
-              {run.pr_url ? (
-                <button
-                  type="button"
-                  onClick={() => void openUrl(run.pr_url as string)}
-                  className="min-w-0 truncate text-left text-label text-foreground/70 hover:text-foreground hover:underline"
-                >
-                  Pull request ↗
-                </button>
-              ) : run.branch ? (
-                <span className="min-w-0 truncate font-mono text-label text-subtle-foreground">
-                  {run.branch}
-                </span>
-              ) : null}
-              {run.trigger_type === "webhook" && (
-                <span className="shrink-0 text-caption uppercase tracking-wide text-subtle-foreground">
-                  webhook
-                </span>
-              )}
-              <span
-                className={cn(
-                  "ml-auto shrink-0 rounded-sm px-1.5 py-0.5 text-caption font-medium uppercase tracking-wide",
-                  RUN_STATUS_BADGE[run.status] ?? "bg-muted text-muted-foreground",
-                )}
+        <ul className="flex flex-col">
+          {runs.map((run) => {
+            const status = runStatus(run.status);
+            return (
+              <li
+                key={run.id}
+                title={run.error ?? undefined}
+                className="flex h-7.5 items-center gap-3.5 text-label"
               >
-                {run.status.replace(/_/g, " ")}
-              </span>
-            </li>
-          ))}
+                <span className="w-39 shrink-0 truncate tabular-nums text-subtle-foreground">
+                  {formatStamp(run.scheduled_for)}
+                </span>
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  {run.pr_url ? (
+                    <button
+                      type="button"
+                      onClick={() => void openUrl(run.pr_url as string)}
+                      className="inline-flex min-w-0 items-center gap-1 truncate text-left text-muted-foreground transition-colors duration-100 hover:text-foreground hover:underline"
+                    >
+                      Pull request
+                      <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+                    </button>
+                  ) : run.branch ? (
+                    <span className="min-w-0 truncate font-mono text-caption text-muted-foreground">
+                      {run.branch}
+                    </span>
+                  ) : null}
+                  {run.trigger_type === "webhook" && (
+                    <span className="shrink-0 text-caption text-subtle-foreground">Webhook</span>
+                  )}
+                </span>
+                <StatusIndicator
+                  status={status.kind}
+                  label={status.word}
+                  showLabel
+                  size="sm"
+                  className="shrink-0"
+                />
+              </li>
+            );
+          })}
         </ul>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -900,105 +944,91 @@ function AutomationForm({
     AUTOMATION_AGENTS.find((a) => a.value === draft.agent)?.label ??
     draft.agent;
   const agentWarning = local && agentBlocked(agentHealth, draft.agent);
+  const title = creating ? "New automation" : "Edit automation";
 
   return (
-    <div className="space-y-5">
-      <h3 className="text-body-lg font-semibold tracking-tight text-foreground">
-        {creating ? "New automation" : "Edit automation"}
-      </h3>
+    <form
+      aria-label={title}
+      className="flex w-full max-w-[660px] flex-col gap-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!busy && canSave) onSave();
+      }}
+    >
+      <h2 className="text-title font-semibold text-foreground">{title}</h2>
 
-      <Field
-        label="Starts"
-        hint={
-          creating
-            ? undefined
-            : "The trigger is fixed once an automation exists."
-        }
-      >
-        <div
-          role="radiogroup"
-          aria-label="What starts a run"
-          className="inline-flex rounded-md border border-border/60 bg-muted/30 p-0.5"
-        >
-          {(
-            [
-              ["schedule", "On a schedule"],
-              ["webhook", "On a webhook"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              role="radio"
-              aria-checked={draft.trigger === value}
-              disabled={!creating}
-              onClick={() => patch({ trigger: value })}
-              className={cn(
-                "rounded-sm px-3 py-1 text-body-sm transition-colors duration-150 disabled:cursor-not-allowed",
-                draft.trigger === value
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </Field>
-
-      <Field label="Name">
-        <Input
-          value={draft.name}
-          onChange={(e) => patch({ name: e.target.value })}
-          placeholder="Daily issue triage"
-          className="h-9 text-body"
-          autoFocus
-        />
-      </Field>
-
-      <Field
-        label="Prompt"
-        hint={
-          webhook
-            ? `What the agent does on every request. Read the request with ${WEBHOOK_PLACEHOLDERS.join(", ")}.`
-            : "What the agent does on every run."
-        }
-      >
-        <Textarea
-          value={draft.prompt}
-          onChange={(e) => patch({ prompt: e.target.value })}
-          placeholder={
-            webhook
-              ? "Triage issue #{{body.issue.number}}: {{body.issue.title}}"
-              : "Review newly opened issues and add labels…"
+      <div className="flex flex-col gap-4">
+        <Field
+          label="Starts"
+          hint={
+            creating
+              ? undefined
+              : "The trigger is fixed once an automation exists."
           }
-          className="min-h-24 text-body"
-        />
-      </Field>
-
-      <ProjectField draft={draft} patch={patch} projects={projects} />
-
-      <div className="grid grid-cols-2 gap-4">
-        <Field label="Agent">
-          <Select
-            value={draft.agent}
-            onValueChange={(v) => patch({ agent: v, agentPicked: true })}
+        >
+          <div
+            role="radiogroup"
+            aria-label="What starts a run"
+            className="flex min-h-8 flex-wrap items-center gap-0.5"
           >
-            <SelectTrigger className="text-body">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {AUTOMATION_AGENTS.map((agent) => (
-                <SelectItem key={agent.value} value={agent.value}>
-                  {agent.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            {(
+              [
+                ["schedule", "On a schedule"],
+                ["webhook", "On a webhook"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={draft.trigger === value}
+                disabled={!creating}
+                onClick={() => patch({ trigger: value })}
+                className={cn(toggleVariants({ size: "sm" }), "disabled:cursor-not-allowed")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </Field>
+
+        <Field label="Name" htmlFor="automation-name">
+          <Input
+            id="automation-name"
+            value={draft.name}
+            onChange={(e) => patch({ name: e.target.value })}
+            placeholder="Daily issue triage"
+            autoFocus
+          />
         </Field>
 
         <Field
-          label="Host"
+          label="Prompt"
+          htmlFor="automation-prompt-input"
+          hint={
+            webhook
+              ? `What the agent does on every request. Read the request with ${WEBHOOK_PLACEHOLDERS.join(", ")}.`
+              : "What the agent does on every run."
+          }
+        >
+          <Textarea
+            id="automation-prompt-input"
+            value={draft.prompt}
+            onChange={(e) => patch({ prompt: e.target.value })}
+            placeholder={
+              webhook
+                ? "Triage issue #{{body.issue.number}}: {{body.issue.title}}"
+                : "Review newly opened issues and add labels…"
+            }
+            className="min-h-24"
+          />
+        </Field>
+
+        <ProjectField draft={draft} patch={patch} projects={projects} />
+
+        <Field
+          label="Runs on"
+          htmlFor="automation-host"
           hint={webhook ? "Webhooks arrive at this machine, so they run here." : undefined}
         >
           <Select
@@ -1008,7 +1038,7 @@ function AutomationForm({
               patch({ hostId: v === "local" ? null : Number(v) })
             }
           >
-            <SelectTrigger className="text-body">
+            <SelectTrigger id="automation-host" className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1020,37 +1050,59 @@ function AutomationForm({
               ))}
             </SelectContent>
           </Select>
+          <RepoAccessRow
+            hostId={webhook ? null : draft.hostId}
+            projectPath={draft.projectPath || null}
+            projectRemote={null}
+          />
         </Field>
-      </div>
 
-      <AgentReadinessRow
-        agent={draft.agent}
-        local={local}
-        health={agentHealth}
-      />
+        <Field label="Agent" htmlFor="automation-agent">
+          <Select
+            value={draft.agent}
+            onValueChange={(v) => {
+              // Radix reports "" when its hidden native select resets.
+              if (v) patch({ agent: v, agentPicked: true });
+            }}
+          >
+            <SelectTrigger id="automation-agent" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {AUTOMATION_AGENTS.map((agent) => (
+                <SelectItem key={agent.value} value={agent.value}>
+                  <span aria-hidden className="flex">
+                    <ProviderLogo provider={agent.value} className="size-3.5" />
+                  </span>
+                  {agent.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <AgentReadinessRow
+            agent={draft.agent}
+            local={local}
+            health={agentHealth}
+          />
+        </Field>
 
-      <RepoAccessRow
-        hostId={webhook ? null : draft.hostId}
-        projectPath={draft.projectPath || null}
-        projectRemote={null}
-      />
-
-      {!webhook && (
-        <ScheduleField draft={draft} patch={patch} patchBuilder={patchBuilder} />
-      )}
-
-      <div className="grid grid-cols-2 gap-4">
         {!webhook && (
-          <Field label="Timezone">
+          <ScheduleField draft={draft} patch={patch} patchBuilder={patchBuilder} />
+        )}
+
+        {!webhook && (
+          <Field label="Timezone" htmlFor="automation-timezone">
             <Input
+              id="automation-timezone"
               value={draft.timezone}
               onChange={(e) => patch({ timezone: e.target.value })}
-              className="h-9 text-body font-mono"
+              className="font-mono md:text-label"
             />
           </Field>
         )}
-        <Field label="Keep last N runs" hint="Older run worktrees are pruned.">
+        <Field label="Keep last N runs" htmlFor="automation-retention" inlineHint="Older run worktrees are pruned.">
           <Input
+            id="automation-retention"
             type="number"
             min={1}
             max={1000}
@@ -1058,12 +1110,12 @@ function AutomationForm({
             onChange={(e) =>
               patch({ retentionLimit: Number(e.target.value) || 10 })
             }
-            className="h-9 text-body tabular-nums"
+            className="w-24 tabular-nums"
           />
         </Field>
       </div>
 
-      <div className="flex items-center justify-end gap-3 pt-2 border-t border-border/40">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {!canSave ? (
           <span className="mr-auto text-label text-subtle-foreground">
             Name, prompt and project are required.
@@ -1071,37 +1123,21 @@ function AutomationForm({
         ) : agentWarning ? (
           <span
             data-testid="automation-agent-save-warning"
-            className="mr-auto text-label text-warning"
+            className="mr-auto flex items-center gap-1.5 text-label font-medium text-needs-you"
           >
+            <StatusSymbol status="needs-you" size="sm" labelled={false} />
             {agentLabel} isn't ready here, so runs will fail until it is.
           </span>
         ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={onCancel}
-        >
-          <X className="size-3.5" />
+        <Button type="button" variant="secondary" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={busy || !canSave}
-          onClick={onSave}
-        >
-          {busy ? (
-            <Spinner className="size-3.5" aria-hidden />
-          ) : (
-            <Check className="size-3.5" />
-          )}
+        <Button type="submit" disabled={busy || !canSave}>
+          {busy && <Spinner className="size-3.5" aria-hidden />}
           {creating ? "Create" : "Save"}
         </Button>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -1129,9 +1165,10 @@ function ScheduleField({
     >
       {draft.rawMode ? (
         <Textarea
+          aria-label="Raw schedule"
           value={draft.rawSchedule}
           onChange={(e) => patch({ rawSchedule: e.target.value })}
-          className="min-h-20 text-body-sm font-mono"
+          className="min-h-20 font-mono md:text-label"
           placeholder={"DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY"}
         />
       ) : (
@@ -1140,7 +1177,7 @@ function ScheduleField({
             value={draft.builder.frequency}
             onValueChange={(v) => patchBuilder({ frequency: v as Frequency })}
           >
-            <SelectTrigger className="w-32 text-body">
+            <SelectTrigger aria-label="Frequency" className="w-32">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1155,7 +1192,7 @@ function ScheduleField({
               value={draft.builder.weekday}
               onValueChange={(v) => patchBuilder({ weekday: v })}
             >
-              <SelectTrigger className="w-36 text-body">
+              <SelectTrigger aria-label="Day of the week" className="w-36">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1170,6 +1207,7 @@ function ScheduleField({
 
           <Input
             type="time"
+            aria-label="Time of day"
             value={`${pad2(
               draft.builder.frequency === "HOURLY" ? 0 : draft.builder.hour,
             )}:${pad2(draft.builder.minute)}`}
@@ -1177,23 +1215,23 @@ function ScheduleField({
               const [h, m] = e.target.value.split(":");
               patchBuilder({ hour: Number(h) || 0, minute: Number(m) || 0 });
             }}
-            className="h-9 w-28 text-body tabular-nums"
+            className="w-32 tabular-nums"
           />
           {draft.builder.frequency === "HOURLY" && (
-            <span className="text-body-sm text-subtle-foreground">
+            <span className="text-label text-subtle-foreground">
               past each hour
             </span>
           )}
         </div>
       )}
 
-      <div className="mt-1.5 flex items-center justify-between gap-3">
-        <span className="min-w-0 truncate text-label text-subtle-foreground">
+      <div className="flex items-center gap-3 text-label leading-4.5 text-subtle-foreground">
+        <span className="min-w-0 flex-1 truncate">
           Runs {describeSchedule(composed).toLowerCase()}
         </span>
         <button
           type="button"
-          className="shrink-0 text-label text-subtle-foreground hover:text-foreground transition-colors duration-150"
+          className="shrink-0 font-medium text-muted-foreground transition-colors duration-100 hover:text-foreground"
           onClick={() => {
             if (draft.rawMode) {
               patch({ rawMode: false });
@@ -1231,6 +1269,7 @@ function ProjectField({
   return (
     <Field
       label="Project"
+      htmlFor="automation-project"
       hint="The repository the agent works in. Each run gets a fresh worktree of it automatically — you don't set one up yourself."
     >
       <Select
@@ -1243,7 +1282,7 @@ function ProjectField({
           }
         }}
       >
-        <SelectTrigger className="text-body">
+        <SelectTrigger id="automation-project" className="w-full">
           <SelectValue placeholder="Choose a project…" />
         </SelectTrigger>
         {/* `popper` + a capped height keeps the menu anchored under
@@ -1260,10 +1299,11 @@ function ProjectField({
       </Select>
       {custom && (
         <Input
+          aria-label="Project path"
           value={draft.projectPath}
           onChange={(e) => patch({ projectPath: e.target.value })}
           placeholder="/home/you/code/my-repo"
-          className="mt-1.5 h-9 text-body font-mono"
+          className="font-mono md:text-label"
         />
       )}
     </Field>
@@ -1309,7 +1349,7 @@ function RepoAccessRow({
   if (hostId === null) return null;
 
   return (
-    <div className="flex items-start gap-2 text-body-sm leading-relaxed">
+    <div className="flex items-start gap-2 text-label leading-4.5">
       {checking ? (
         <>
           <Spinner className="mt-0.5 size-3 shrink-0 text-subtle-foreground" />
@@ -1319,17 +1359,16 @@ function RepoAccessRow({
         </>
       ) : result ? (
         <>
-          <span
-            aria-hidden
-            className={cn(
-              "mt-1 size-1.5 shrink-0 rounded-full",
-              result.ok ? "bg-success" : "bg-warning",
-            )}
+          <StatusSymbol
+            status={result.ok ? "done" : "needs-you"}
+            size="sm"
+            labelled={false}
+            className="mt-0.75"
           />
           <span
             className={cn(
               "min-w-0",
-              result.ok ? "text-subtle-foreground" : "text-warning",
+              result.ok ? "text-subtle-foreground" : "font-medium text-needs-you",
             )}
           >
             {result.message}
@@ -1337,7 +1376,7 @@ function RepoAccessRow({
           <button
             type="button"
             onClick={check}
-            className="ml-auto shrink-0 text-subtle-foreground hover:text-foreground transition-colors duration-150"
+            className="ml-auto shrink-0 font-medium text-muted-foreground transition-colors duration-100 hover:text-foreground"
           >
             Check again
           </button>
@@ -1347,24 +1386,43 @@ function RepoAccessRow({
   );
 }
 
+/** A form row: the label in a fixed column, the control and its hint
+ *  beside it. Stacks on a narrow window. */
 function Field({
   label,
+  htmlFor,
   hint,
+  inlineHint,
   children,
 }: {
   label: string;
+  htmlFor?: string;
   hint?: string;
+  /** A short hint that sits beside a narrow control instead of under it. */
+  inlineHint?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="space-y-1.5">
-      <Label className="text-body font-medium text-foreground">{label}</Label>
-      {children}
-      {hint && (
-        <p className="text-label text-subtle-foreground leading-relaxed">
-          {hint}
-        </p>
-      )}
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-4">
+      <Label
+        htmlFor={htmlFor}
+        className="text-body-sm font-normal text-muted-foreground sm:w-33 sm:shrink-0 sm:leading-8"
+      >
+        {label}
+      </Label>
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 gap-1.5",
+          inlineHint ? "flex-wrap items-center gap-x-3" : "flex-col",
+        )}
+      >
+        {children}
+        {(hint || inlineHint) && (
+          <p className="text-label leading-4.5 text-subtle-foreground">
+            {hint ?? inlineHint}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
