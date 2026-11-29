@@ -138,13 +138,24 @@ HOME="$CODEMUX_TEST_PUSH_HOME" exec /bin/sh -c "$2"
     std::env::set_var("CODEMUX_TEST_PUSH_HOME", &home);
     std::env::set_var("CODEMUX_TEST_PUSH_REMOTE_SOCKET", &remote_socket);
 
+    // A current helper on disk does not help while the workspace's legacy
+    // daemon is still running: reinstalling never restarts it, so the move
+    // stays blocked and the message must say how it actually clears.
     let wire = tokio::spawn(serve_forwarded_hello(forward.clone(), false));
     let error =
         super::workspace_push_to_host(app.handle().clone(), db, workspace_id.clone(), host.id)
             .await
             .unwrap_err();
     assert!(
-        error.contains("does not support prepared terminal spawns"),
+        error.contains("running terminal daemon for this workspace (0.26.0) does not support prepared terminal spawns"),
+        "{error}"
+    );
+    assert!(
+        error.contains(crate::ssh::tunnel::RUNNING_DAEMON_RECOVERY),
+        "{error}"
+    );
+    assert!(
+        !error.contains(crate::ssh::tunnel::INSTALLED_HELPER_RECOVERY),
         "{error}"
     );
     tokio::time::timeout(Duration::from_secs(5), wire)
@@ -238,9 +249,20 @@ HOME="$CODEMUX_TEST_PUSH_HOME" exec /bin/sh -c "$2"
         } else {
             let error = outcome.unwrap_err();
             assert!(
-                error.contains("does not support prepared terminal spawns"),
+                error.contains("installed codemux-remote (0.26.0) does not support prepared terminal spawns"),
                 "{error}"
             );
+            // The probe's daemon has already exited and the next probe
+            // would start the same binary, so waiting cannot help.
+            assert!(
+                error.contains(crate::ssh::tunnel::INSTALLED_HELPER_RECOVERY),
+                "{error}"
+            );
+            assert!(
+                !error.contains(crate::ssh::tunnel::RUNNING_DAEMON_RECOVERY),
+                "{error}"
+            );
+            assert!(!error.contains("hour"), "{error}");
             assert_eq!(steps, "helper\ndiscovery\nisolated-hello\n");
         }
         assert_eq!(
