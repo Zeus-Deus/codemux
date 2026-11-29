@@ -89,6 +89,7 @@ import type {
   RunCandidate,
   WebRemoteStatus,
   WebRemoteEndpoint,
+  BlockedRelayBrowser,
   WebRemoteSessionView,
   WebRemotePairingInfo,
   WebRemoteBindScope,
@@ -732,6 +733,15 @@ export const archiveWorkspace = (workspaceId: string) => {
   return invoke<string>("archive_workspace", { workspaceId });
 };
 
+/** Archive on the desktop after the user explicitly chooses to skip teardown. */
+export const archiveWorkspaceWithoutTeardown = (workspaceId: string) => {
+  if (isRemoteClient()) {
+    return Promise.reject(new Error("Archiving without teardown requires the desktop app."));
+  }
+  noteLocalActivationFallback();
+  return invoke<string>("archive_workspace_without_teardown", { workspaceId });
+};
+
 /** Restore an archived workspace. Resolves with the restored workspace id;
  *  the backend also activates it unless `select` is false (an Undo of an
  *  archive the user wasn't looking at). Rejects (entry kept) when nothing is
@@ -774,8 +784,24 @@ export const runWorkspaceSetup = (workspaceId: string) =>
 export const getProjectScripts = (path: string) =>
   invoke<ProjectScripts | null>("get_project_scripts", { path });
 
-export const setProjectScripts = (path: string, scripts: ProjectScripts) =>
-  invoke<void>("set_project_scripts", { path, scripts });
+export const getProjectScriptsForReview = (path: string) =>
+  invoke<(ProjectScripts & { review_root?: string; review_id?: string }) | null>(
+    "get_project_scripts_for_review",
+    { path },
+  );
+
+export const discardProjectScriptsReview = (reviewId: string) =>
+  invoke<void>("discard_project_scripts_review", { reviewId });
+
+export const setProjectScripts = (
+  path: string,
+  scripts: ProjectScripts,
+  reviewId?: string,
+  reviewed?: boolean,
+) => invoke<void>("set_project_scripts", { path, scripts, reviewId, reviewed });
+
+export const setProjectRunScript = (path: string, run: string) =>
+  invoke<void>("set_project_run_script", { path, run });
 
 export const runProjectDevCommand = (workspaceId: string, forceNew?: boolean) =>
   invoke<void>("run_project_dev_command", { workspaceId, forceNew: forceNew ?? false });
@@ -2584,8 +2610,21 @@ export interface PermissionRule {
   source_path: string;
 }
 
-export const listToolPermissions = (projectRoot: string | null) =>
-  invoke<PermissionRule[]>("list_tool_permissions", { projectRoot });
+export interface ToolPermissionList {
+  rules: PermissionRule[];
+  scope_errors: { scope: PermissionRule["scope"]; message: string }[];
+  read_only_scopes?: PermissionRule["scope"][];
+}
+
+export const listToolPermissions = async (
+  projectRoot: string | null,
+): Promise<ToolPermissionList> => {
+  const result = await invoke<ToolPermissionList | PermissionRule[]>(
+    "list_tool_permissions",
+    { projectRoot, includeScopeErrors: true },
+  );
+  return Array.isArray(result) ? { rules: result, scope_errors: [] } : result;
+};
 
 export const removeToolPermission = (
   rule: PermissionRule,
@@ -3231,8 +3270,8 @@ export const hostsBootstrapInstall = (id: number, uname: string) =>
   invoke<HostBootstrapResult>("hosts_bootstrap_install", { id, uname });
 
 /** Force-reinstall `codemux-remote` on a host regardless of the version
- *  already installed, and restart its pty-daemon so the fresh binary
- *  takes effect immediately. The dev-workflow escape hatch: rebuilding
+ *  already installed. Active terminal daemons keep their sessions and use
+ *  the new binary when they restart. The dev-workflow escape hatch: rebuilding
  *  `codemux-remote` keeps the version string the same, so the push-time
  *  version check would otherwise skip the upgrade and leave the host on
  *  a stale binary. The backend re-probes the uname itself, so no prior
@@ -3750,6 +3789,12 @@ export const webRemoteListSessions = () =>
 
 /** Revoke a device: deletes its session and immediately closes any live
  *  sockets it holds. */
+export const webRemoteListBlockedRelayBrowsers = () =>
+  invoke<BlockedRelayBrowser[]>("web_remote_list_blocked_relay_browsers");
+
+export const webRemoteRestoreRelayBrowser = (sessionId: string) =>
+  invoke<WebRemoteStatus>("web_remote_restore_relay_browser", { sessionId });
+
 export const webRemoteRevokeSession = (sessionId: string) =>
   invoke<WebRemoteStatus>("web_remote_revoke_session", { sessionId });
 
