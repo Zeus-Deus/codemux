@@ -87,7 +87,8 @@ describe("SideChatPane", () => {
   it("renders the question as the transcript's user bubble", () => {
     render(<SideChatPane chat={chat()} workspaceId="ws-1" cwd={null} />);
     const bubble = screen.getByText("What is the retry policy?").parentElement!;
-    expect(bubble.className).toContain("rounded-[14px_14px_5px_14px]");
+    expect(bubble.className).toContain("conversation-text");
+    expect(bubble.className).toContain("bg-popover");
     expect(screen.queryByTestId("revert-turn-button")).toBeNull();
   });
 

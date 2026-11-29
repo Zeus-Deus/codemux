@@ -1,4 +1,6 @@
 import {
+  Ban,
+  Check,
   X,
   ChevronLeft,
   ChevronRight,
@@ -243,6 +245,13 @@ export function AsyncQuestionRecord({ item }: { item: AsyncQuestionItem }) {
           <p key={index}>{question.title}</p>
         ))}
       <p className="flex items-center gap-2 text-label text-muted-foreground">
+        {status === "answered" ? (
+          <Check className="size-3 shrink-0 text-ok" aria-hidden />
+        ) : status === "dismissed" ? (
+          <Ban className="size-3 shrink-0 text-subtle-foreground" aria-hidden />
+        ) : (
+          <StatusSymbol status="needs-you" size="sm" labelled={false} />
+        )}
         {status === "answered"
           ? "Answered"
           : status === "dismissed"
