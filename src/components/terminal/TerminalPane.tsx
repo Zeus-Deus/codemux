@@ -310,8 +310,10 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
       if (node) node.style.display = shown ? display : "none";
     };
     show(".status-indicator .spinner", view.indicator === "spinner");
-    show(".status-indicator .warning", view.indicator === "warning", "flex");
-    show(".status-indicator .exited", view.indicator === "exited");
+    // A non-zero exit reads as a failure; a clean one as a pause.
+    const failedExit = view.indicator === "exited" && view.exitCode?.tone === "danger";
+    show(".status-indicator .warning", view.indicator === "warning" || failedExit, "flex");
+    show(".status-indicator .exited", view.indicator === "exited" && !failedExit);
     const h2 = el.querySelector("h2");
     const p = el.querySelector("p");
     const code = el.querySelector<HTMLElement>(".status-meta");
@@ -1489,9 +1491,9 @@ export const TerminalPane = memo(function TerminalPane({ sessionId, paneId, focu
             emit path). */}
         <div className="flex w-full max-w-[420px] flex-col gap-2.5">
           <div className="flex items-center gap-2">
-            {/* Spinner while starting, a cross when it failed, pause bars
-                once the process has exited. Only one slot is displayed at
-                a time. */}
+            {/* Spinner while starting, a cross when it failed or exited
+                non-zero, pause bars after a clean exit. Only one slot is
+                displayed at a time. */}
             <div className="status-indicator relative flex size-4 shrink-0 items-center justify-center">
               <div className="spinner absolute inset-0.5 rounded-full border-[1.5px] border-line-strong border-t-foreground motion-safe:animate-spin" />
               <div className="warning hidden items-center justify-center" aria-hidden>

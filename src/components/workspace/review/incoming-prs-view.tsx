@@ -363,7 +363,7 @@ export function IncomingPrsView({
 
         {!loading && !error && prs.length === 0 && (
           <div className="flex flex-col items-center justify-center py-10 text-muted-foreground">
-            <GitPullRequest className="size-7 opacity-25 mb-2" />
+            <GitPullRequest className="mb-2 size-5 text-subtle-foreground" />
             <p className={tzBody}>No open {provider.nounPlural}</p>
           </div>
         )}

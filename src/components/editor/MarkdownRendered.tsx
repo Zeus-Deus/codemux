@@ -178,7 +178,7 @@ function DeferredLocalImage({
       <button
         type="button"
         data-testid="markdown-image-load"
-        className="my-2 flex max-w-full flex-col items-start gap-1 break-all text-left text-primary underline"
+        className="my-2 flex max-w-full flex-col items-start gap-1 break-all text-left text-foreground underline decoration-muted-foreground underline-offset-2"
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -227,7 +227,7 @@ function RemoteImageReference({ src, alt }: { src: string; alt: string }) {
       <button
         ref={triggerRef}
         type="button"
-        className="my-2 inline-flex max-w-full items-center gap-1.5 break-all text-left text-primary underline"
+        className="my-2 inline-flex max-w-full items-center gap-1.5 break-all text-left text-foreground underline decoration-muted-foreground underline-offset-2"
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -259,7 +259,7 @@ function RemoteImageReference({ src, alt }: { src: string; alt: string }) {
             This address will open in your system browser.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="select-text break-all rounded-lg bg-muted px-3 py-2 font-mono text-label text-muted-foreground">
+        <div className="select-text break-all rounded-lg bg-popover px-3 py-2 font-mono text-label text-muted-foreground">
           {src}
         </div>
         <AlertDialogFooter>

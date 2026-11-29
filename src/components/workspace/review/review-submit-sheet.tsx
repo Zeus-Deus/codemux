@@ -125,7 +125,7 @@ export function ReviewSubmitSheet({
           <DialogTitle className={cn("flex-1 font-semibold", tzPanelHeader)}>
             Submit review on #{prNumber}
           </DialogTitle>
-          <div className="flex gap-px rounded-lg bg-surface-2 p-0.5" role="radiogroup" aria-label="Verdict">
+          <div className="flex gap-0.5" role="radiogroup" aria-label="Verdict">
             {options.map((option) => (
               <button
                 key={option.id}
@@ -135,11 +135,11 @@ export function ReviewSubmitSheet({
                 data-testid={`verdict-option-${option.id}`}
                 onClick={() => pickVerdict(option.id)}
                 className={cn(
-                  "rounded-md px-2.5 py-1.5 transition-colors duration-150",
+                  "rounded-control px-2.5 py-1.5 transition-colors duration-100",
                   tzBody,
                   verdict === option.id
-                    ? "bg-background font-semibold text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                    ? "bg-sel font-semibold text-foreground"
+                    : "text-muted-foreground hover:bg-sel hover:text-foreground",
                 )}
               >
                 {option.label}

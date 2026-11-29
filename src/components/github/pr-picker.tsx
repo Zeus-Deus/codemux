@@ -252,7 +252,7 @@ export function PrPickerPanel({
       </div>
 
       <div className="px-2 pb-1.5">
-        <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 h-7">
+        <div className="flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-popover px-2.5">
           <Search className="size-3 text-muted-foreground shrink-0" />
           <input
             ref={inputRef}

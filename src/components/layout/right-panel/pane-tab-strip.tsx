@@ -161,7 +161,7 @@ function DeckTabChip({
         aria-label={tab.attribution ? name : undefined}
         // The full name on hover, for labels the cap below truncates.
         title={name}
-        className="flex h-full min-w-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-body-sm"
+        className="flex h-full min-w-0 items-center gap-1.5 whitespace-nowrap px-2 text-body-sm"
       >
         <span className="min-w-0 max-w-[140px] truncate">{tab.label}</span>
         <TabBadge tab={tab} />

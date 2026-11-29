@@ -26,7 +26,7 @@ export function ImageViewer({ filePath }: Props) {
     return (
       <div className="flex flex-1 items-center justify-center bg-[var(--background)] px-6 text-center text-muted-foreground">
         <div className="flex max-w-[320px] flex-col items-center">
-          <div className="mb-3 flex size-10 items-center justify-center rounded-full border border-border bg-muted/40">
+          <div className="mb-3 flex size-10 items-center justify-center rounded-full bg-popover">
             <ImageOff
               className="size-[18px] text-subtle-foreground"
             />
