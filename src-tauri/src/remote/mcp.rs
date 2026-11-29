@@ -387,6 +387,9 @@ mod tests {
         /// Dropping the listener is not enough: a process another test is
         /// spawning at that moment holds a copy of the socket until it execs,
         /// and a connection queued on it then is reset instead of refused.
+        /// Only a refusal proves the socket is gone: an accepted connection,
+        /// a timeout from its full accept queue, or a reset as its last copy
+        /// closes mid-handshake means it was still open, so probe again.
         fn stop(mut self) {
             self.runtime
                 .take()
@@ -395,10 +398,22 @@ mod tests {
             let addr: std::net::SocketAddr =
                 self.manifest.endpoint.trim_start_matches("http://").parse().unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok() {
+            loop {
+                match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return,
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) => {}
+                    Err(e) => panic!("probing the stopped daemon's port {addr} failed: {e}"),
+                }
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "the stopped daemon's port still accepts connections"
+                    "the stopped daemon's port {addr} still accepts connections"
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }

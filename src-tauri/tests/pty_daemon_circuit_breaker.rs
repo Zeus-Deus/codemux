@@ -9,14 +9,16 @@
 //!
 //! Tests use the internal `reset_circuit` test hook because the breaker
 //! state is process-global by design (it tracks "this app instance has
-//! given up on the daemon"). Running them with `--test-threads=1` keeps
-//! the parallel-test runner from interleaving resets.
+//! given up on the daemon"). `#[serial]` keeps the default parallel runner
+//! from interleaving one test's resets with another's failures.
 
 #![cfg(unix)]
 
 use codemux_lib::pty_daemon::supervisor;
+use serial_test::serial;
 
 #[test]
+#[serial]
 fn circuit_starts_closed() {
     supervisor::reset_circuit();
     assert!(!supervisor::circuit_is_open());
@@ -24,6 +26,7 @@ fn circuit_starts_closed() {
 }
 
 #[test]
+#[serial]
 fn ensure_daemon_failure_into_bogus_dir_trips_circuit_after_three_strikes() {
     supervisor::reset_circuit();
     // Point the manifest dir at an unwritable path so every ensure_daemon
@@ -87,6 +90,7 @@ fn ensure_daemon_failure_into_bogus_dir_trips_circuit_after_three_strikes() {
 // directories. Tracked as a known follow-up — see PR #15 discussion.
 #[ignore]
 #[test]
+#[serial]
 fn reset_circuit_clears_state() {
     supervisor::reset_circuit();
     // Trip it manually via the failure recorder, then verify reset clears.
