@@ -25,10 +25,10 @@ use tokio::io::AsyncReadExt;
 
 use crate::agent_control::{NativeControlGuard, NativeControlState, ThreadGate};
 use crate::agent_provider::{
-    AgentProvider, ApprovalDecision, CostSource, ProviderChatCapabilities, ProviderError,
-    ProviderKind, ProviderRuntimeEvent, RequestId, RequestResponseFailureReason, SendTurnInput,
-    SerializableProviderError, SessionStatus, StartSessionInput, SubagentTaskKind, ThreadId,
-    TurnDispatchCheckpoint, TurnId, UserMessageImage,
+    AgentProvider, ApprovalDecision, ContextUsageSnapshot, CostSource, ProviderChatCapabilities,
+    ProviderError, ProviderKind, ProviderRuntimeEvent, RequestId, RequestResponseFailureReason,
+    SendTurnInput, SerializableProviderError, SessionStatus, StartSessionInput, SubagentTaskKind,
+    ThreadId, TurnDispatchCheckpoint, TurnId, UserMessageImage,
 };
 use crate::commands::usage::PlanQuotaStore;
 use crate::database::{
@@ -78,9 +78,8 @@ pub struct AgentChatEventPayload {
     /// bubble this event materializes.
     #[serde(default)]
     pub persisted_id: Option<i64>,
-    /// Conversation-owned copies of the local images a top-level reply
-    /// links to; the stored row carries the same list on its `item`. A copy
-    /// may still be landing, so readers fall back to the original path.
+    /// Copies recorded for replies created by older versions. New replies
+    /// load local images only after an explicit action in the chat UI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retained_images: Vec<super::reply_images::RetainedReplyImage>,
 }
@@ -120,9 +119,69 @@ pub struct ProviderRegistry {
     cursor: tokio::sync::RwLock<Option<Arc<dyn AgentProvider>>>,
     grok: tokio::sync::RwLock<Option<Arc<dyn AgentProvider>>>,
     antigravity: tokio::sync::RwLock<Option<Arc<dyn AgentProvider>>>,
+    startup_context: Mutex<HashMap<ThreadId, (ProviderKind, Option<ContextUsageSnapshot>)>>,
     hermes: tokio::sync::RwLock<Option<Arc<dyn AgentProvider>>>,
     acp: tokio::sync::RwLock<Option<Arc<dyn AgentProvider>>>,
     opencode: tokio::sync::RwLock<Option<Arc<dyn AgentProvider>>>,
+}
+
+/// Coalesce context updates from the starting provider until it owns the
+/// durable thread. Separate bridge tasks can still be draining older events.
+struct StartupContext<'a> {
+    registry: &'a ProviderRegistry,
+    thread_id: ThreadId,
+}
+
+impl<'a> StartupContext<'a> {
+    fn begin(registry: &'a ProviderRegistry, thread_id: ThreadId, provider: ProviderKind) -> Self {
+        // The caller holds the per-thread resume lock for the entire start.
+        registry
+            .startup_context
+            .lock()
+            .unwrap()
+            .insert(thread_id.clone(), (provider, None));
+        Self { registry, thread_id }
+    }
+
+    fn capture(registry: &ProviderRegistry, event: &ProviderRuntimeEvent) -> bool {
+        let ProviderRuntimeEvent::ContextUsageUpdated { thread_id, usage } = event else {
+            return false;
+        };
+        let mut pending = registry.startup_context.lock().unwrap();
+        let Some((provider, slot)) = pending.get_mut(thread_id) else {
+            return false;
+        };
+        if usage.provider != Some(*provider) {
+            return false;
+        }
+        *slot = Some(usage.clone());
+        true
+    }
+
+    fn publish<R: Runtime>(&self, app: &AppHandle<R>) {
+        let mut pending = self.registry.startup_context.lock().unwrap();
+        // Keep the bridge behind this write so a newer update cannot be
+        // persisted ahead of the snapshot it replaces.
+        if let Some((_, Some(usage))) = pending.remove(&self.thread_id) {
+            forward_event(
+                app,
+                ProviderRuntimeEvent::ContextUsageUpdated {
+                    thread_id: self.thread_id.clone(),
+                    usage,
+                },
+            );
+        }
+    }
+}
+
+impl Drop for StartupContext<'_> {
+    fn drop(&mut self) {
+        self.registry
+            .startup_context
+            .lock()
+            .unwrap()
+            .remove(&self.thread_id);
+    }
 }
 
 impl ProviderRegistry {
@@ -1602,6 +1661,7 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
         }
         return Err(error);
     }
+    let startup_context = StartupContext::begin(&registry, input.thread_id.clone(), provider);
     let cancellation = Arc::new(crate::agent_control::NativeStartCancellation {gate:native_gate.clone(),generation});
     let session = match impl_.start_session_with_cancellation(input, Some(cancellation)).await {
         Ok(session) => session,
@@ -1760,6 +1820,7 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
         // not at session start. That keeps queued prompts aligned with both
         // the workspace and the provider's accepted-turn history.
     }
+    startup_context.publish(&app);
     crate::state::emit_app_state(&app);
     Ok(session.thread_id)
 }
@@ -2781,17 +2842,16 @@ fn record_native_worker_mode<R: Runtime>(
     }
 }
 
-/// Per-workspace gate between push / pull and chat session starts.
+/// Per-workspace gate between push / pull and session starts.
 ///
 /// A move stops the workspace's chats before copying it, but a send or a new
 /// pane during the copy would otherwise place its session from the
 /// still-current `host_id`, start it on the machine being left, and keep
 /// editing there after the move succeeds. Push / pull hold the gate for
-/// writing from before they stop the chats until the destination is
-/// committed ([`begin_workspace_migration`]); every session start holds it
-/// for reading from resolving its placement until the provider has started
-/// ([`wait_for_workspace_placement`]), so it waits out a move and then starts
-/// where the workspace runs.
+/// writing from before they stop the chats until the destination has been
+/// committed and its terminals cleaned up ([`begin_workspace_migration`]).
+/// Chat startup and daemon PTY hydration hold it for reading while resolving
+/// placement and starting or attaching to their session.
 ///
 /// Lock order: this gate, then a thread's [`resume_lock_for`] lock. A move
 /// takes resume locks while it holds the gate, so waiting for the gate with
@@ -2812,7 +2872,7 @@ fn migration_gate_for(workspace_id: &str) -> Arc<tokio::sync::RwLock<()>> {
 /// Wait out any push / pull of `workspace_id`, then keep the next one from
 /// starting until the guard drops. `None` (a thread with no workspace) has
 /// nothing to wait for.
-async fn wait_for_workspace_placement(
+pub(crate) async fn wait_for_workspace_placement(
     workspace_id: Option<&str>,
 ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
     Some(migration_gate_for(workspace_id?).read_owned().await)
@@ -2910,35 +2970,12 @@ async fn stop_moved_session<R: Runtime>(
     Ok(())
 }
 
-/// Start moving a workspace to another machine (push / pull): close its
-/// migration gate ([`migration_gate_for`]), then stop its live chats.
-///
-/// Until the returned guard drops no chat session in the workspace starts,
-/// so none can begin on the machine being left. Hold it until the new
-/// `host_id` is committed and the conversations have travelled with the
-/// files; dropping it on failure lets chats start where the workspace still
-/// runs.
-pub async fn begin_workspace_migration<R: Runtime>(
-    app: &AppHandle<R>,
+/// Reserve a workspace move before reading its current placement.
+#[cfg(any(unix, test))]
+pub(crate) async fn begin_workspace_migration(
     workspace_id: &str,
 ) -> tokio::sync::OwnedRwLockWriteGuard<()> {
-    begin_workspace_migration_checked(app, workspace_id, || Ok(()))
-        .await
-        .expect("unconditional workspace migration")
-}
-
-/// Validate a move while its gate is held, before stopping any live chat.
-/// The pull path uses this to reject an unsupported source without
-/// interrupting a conversation or allowing a new session to race validation.
-pub async fn begin_workspace_migration_checked<R: Runtime>(
-    app: &AppHandle<R>,
-    workspace_id: &str,
-    validate: impl FnOnce() -> Result<(), String>,
-) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
-    let gate = migration_gate_for(workspace_id).write_owned().await;
-    validate()?;
-    stop_workspace_chat_sessions(app, workspace_id).await;
-    Ok(gate)
+    migration_gate_for(workspace_id).write_owned().await
 }
 
 /// Stop every live chat session in a workspace that push / pull is about to
@@ -2949,7 +2986,11 @@ pub async fn begin_workspace_migration_checked<R: Runtime>(
 /// the provider can. Runs under the migration gate, so no thread starts
 /// meanwhile; the moved check in [`ensure_live_session`] still catches a
 /// session that outlives a move.
-async fn stop_workspace_chat_sessions<R: Runtime>(app: &AppHandle<R>, workspace_id: &str) {
+#[cfg(any(unix, test))]
+pub(crate) async fn stop_workspace_chat_sessions<R: Runtime>(
+    app: &AppHandle<R>,
+    workspace_id: &str,
+) {
     let threads = app
         .try_state::<AppStateStore>()
         .and_then(|state| state.find_workspace(workspace_id))
@@ -4289,7 +4330,8 @@ async fn send_turn_internal<R: Runtime>(
     // unaffected.
     match &result.queued_id {
         None => {
-            let row_id = persist_user_message(
+            persist_and_deliver_user_message(
+                &app,
                 &db,
                 &thread_id_for_persist,
                 &user_text_for_persist,
@@ -4299,36 +4341,7 @@ async fn send_turn_internal<R: Runtime>(
                 result.steered,
                 &provenance,
                 Some(&input.text),
-            );
-            if row_id.is_some() {
-                crate::plugins::platform_transport::committed(&app, &thread_id_for_persist);
-            }
-            bind_turn_checkpoint_transcript(
-                &app,
-                &db,
-                &thread_id_for_persist,
-                input.client_nonce.as_deref(),
-                row_id,
-            );
-            if !result.steered {
-                let nonce = input.client_nonce.as_deref();
-                super::turn_diff::on_turn_bound(&app, &thread_id_for_persist, nonce, &result.turn_id.0);
-            }
-            // Then fan the row out to everyone watching this thread. The
-            // sender already painted this bubble and drops the copy on its
-            // nonce; any OTHER attached client (a second window, a paired
-            // web-remote browser) needs it, both to render the turn and to
-            // keep its cursor from stepping over an id it never saw. See
-            // `fan_out_user_message`.
-            fan_out_user_message(
-                &app,
-                &thread_id_for_persist,
-                row_id,
-                &user_text_for_persist,
-                &saved_images,
-                input.client_nonce.as_deref(),
-                result.steered.then_some(&result.turn_id),
-                &provenance,
+                true,
             );
         }
         // Queued: stash the (already-on-disk) image records and the
@@ -4856,11 +4869,27 @@ pub(crate) async fn write_thread_chat_image(
     Ok((path, media_type))
 }
 
+/// Reject path spellings that can select a network share or device namespace
+/// before any filesystem operation is allowed to resolve them.
+pub(super) fn is_network_or_device_image_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    // Windows treats mixed leading separators as UNC or device namespaces.
+    // POSIX gives `//` implementation-defined meaning too. Check this before
+    // canonicalize or metadata can contact a remote share.
+    let separator = |byte: u8| matches!(byte, b'/' | b'\\');
+    (bytes.len() >= 2 && separator(bytes[0]) && separator(bytes[1]))
+        || path.starts_with("\\??\\")
+        || path.starts_with("/??/")
+}
+
 /// Read an absolute local image path with the same bounds as
 /// [`agent_chat_read_local_image`]: an existing regular file with an image
 /// extension, at most the attachment cap even if it grows mid-read, and
 /// image content by magic bytes.
 pub(super) async fn read_bounded_local_image(path: &str) -> Result<ChatImageBytes, String> {
+    if is_network_or_device_image_path(path) {
+        return Err("validation_error: network or device image paths are not allowed".to_string());
+    }
     let candidate = std::path::Path::new(path);
     if !candidate.is_absolute() {
         return Err("validation_error: local image path must be absolute".to_string());
@@ -5238,6 +5267,41 @@ fn persist_user_message(
     db.control_append_user_message(thread_id, &payload, &turn_id.0, steered)
         .ok()
         .flatten()
+}
+
+/// Save the prompt and deliver its row before any other producer advances
+/// the thread's live cursor. The sender deduplicates its optimistic bubble.
+#[allow(clippy::too_many_arguments)]
+fn persist_and_deliver_user_message<R: Runtime>(
+    app: &AppHandle<R>,
+    db: &DatabaseStore,
+    thread_id: &str,
+    text: &str,
+    images: &[PersistedChatImage],
+    client_nonce: Option<&str>,
+    turn_id: &TurnId,
+    steered: bool,
+    provenance: &crate::agent_provider::message::MessageProvenance,
+    agent_text: Option<&str>,
+    deliver: bool,
+) {
+    let gate = native_thread_gate(app, thread_id);
+    let _delivery = gate.transcript_delivery.lock().unwrap();
+    let row_id = persist_user_message(
+        db, thread_id, text, images, client_nonce, turn_id, steered, provenance, agent_text,
+    );
+    if row_id.is_some() {
+        crate::plugins::platform_transport::committed(app, thread_id);
+    }
+    bind_turn_checkpoint_transcript(app, db, thread_id, client_nonce, row_id);
+    if !steered {
+        super::turn_diff::on_turn_bound(app, thread_id, client_nonce, &turn_id.0);
+    }
+    if deliver {
+        fan_out_user_message(
+            app, thread_id, row_id, text, images, client_nonce, steered.then_some(turn_id), provenance,
+        );
+    }
 }
 
 /// Derive a short dropdown title from the first user turn's text.
@@ -8325,7 +8389,13 @@ pub async fn spawn_event_bridge<R: Runtime>(app: AppHandle<R>) {
             use futures_util::StreamExt;
             eprintln!("[codemux::agent_chat] event bridge started for {kind:?}");
             let mut open_requests = OpenRequests::new(kind);
-            while let Some(event) = stream.next().await {
+            while let Some(mut event) = stream.next().await {
+                if let ProviderRuntimeEvent::ContextUsageUpdated { usage, .. } = &mut event {
+                    usage.provider = Some(kind);
+                    if StartupContext::capture(&app.state::<ProviderRegistry>(), &event) {
+                        continue;
+                    }
+                }
                 if !requests_survive {
                     for (thread_id, request_id) in open_requests.observe(&event) {
                         forward_event(
@@ -8587,38 +8657,6 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
     // Plugin chat tap: every event, before anything below can swallow it
     // (usage and plan-quota events return early). One atomic load when off.
     crate::plugins::tap::emit(app, &event);
-    // Row id of whatever this event wrote to `agent_chat_messages`, if
-    // anything. Persistence happens BEFORE fan-out (below), so the live
-    // payload can carry the durable position of its own row — that is
-    // what lets a resuming pane tell "already replayed from the tail"
-    // apart from "new".
-    let mut persisted_id: Option<i64> = None;
-    if let ProviderRuntimeEvent::QuestionsAsked {
-        thread_id,
-        question,
-    } = &event
-    {
-        let db: State<'_, DatabaseStore> = app.state();
-        match db.record_async_question(&thread_id.0, question) {
-            Ok(Some(id)) => {
-                persisted_id = Some(id);
-                super::async_questions::publish_attention(app);
-            }
-            Ok(None) => return, // Native duplicate/replay, including already answered questions.
-            Err(error) => {
-                forward_event(app, ProviderRuntimeEvent::ItemCompleted {
-                    thread_id: thread_id.clone(), turn_id: TurnId(question.source_turn_id.clone()),
-                    subagent_id: question.subagent_id.clone(),
-                    item: crate::agent_provider::CompletedItem::AssistantText {
-                        text: format!("{}\n\n{}\n\nCould not save this question. Reply in the conversation instead.", question.text, question.questions.iter().map(|q| q.title.as_str()).collect::<Vec<_>>().join("\n")),
-                    },
-                });
-                eprintln!("[codemux] could not persist async question: {error}");
-                return;
-            }
-        }
-    }
-
     // Plan quota is provider-scoped level state, not transcript or
     // history: intercept it, update the in-memory store, and return. Like
     // `UsageRecorded` it is never persisted and never fanned out — but
@@ -8836,7 +8874,12 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
                 let deferred=provider.is_some_and(crate::agent_control::delivery::deferred_acceptance);
                 let _ = db.finish_message_delivery(id,if deferred {"submitting"}else{"accepted"},Some(&result),None);
             }
-            let row_id = persist_user_message(
+            // A nonce or message ID lets attached clients deduplicate the
+            // immediate copy against the queued bubble they already saw.
+            let deliver = pending.provenance.message_id.is_some()
+                || pending.client_nonce.as_deref().is_some_and(|n| !n.is_empty());
+            persist_and_deliver_user_message(
+                app,
                 &db,
                 &thread_id.0,
                 text,
@@ -8846,46 +8889,8 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
                 *steered,
                 &pending.provenance,
                 pending.replay.as_ref().map(|r|r.prompt.as_str()),
+                deliver,
             );
-            if row_id.is_some() {
-                crate::plugins::platform_transport::committed(app, &thread_id.0);
-            }
-            bind_turn_checkpoint_transcript(
-                app,
-                &db,
-                &thread_id.0,
-                pending.client_nonce.as_deref(),
-                row_id,
-            );
-            if !*steered {
-                let nonce = pending.client_nonce.as_deref();
-                super::turn_diff::on_turn_bound(app, &thread_id.0, nonce, &turn_id.0);
-            }
-            // Fan the row out under its own id, so every attached client's
-            // cursor moves over it instead of over it. Gated on a nonce
-            // because the nonce IS the dedup key here: `TurnQueued` already
-            // put a greyed bubble on every client attached at enqueue time,
-            // and without a token to match it by, this copy would render a
-            // second one. With it, clients holding the queued bubble skip
-            // the copy, and a client that attached mid-queue inserts the
-            // turn it missed (the later `QueuedTurnDispatched` then finds no
-            // `queued` marker on that fresh bubble and leaves it in place).
-            if pending.provenance.message_id.is_some() || pending
-                .client_nonce
-                .as_deref()
-                .is_some_and(|n| !n.is_empty())
-            {
-                fan_out_user_message(
-                    app,
-                    &thread_id.0,
-                    row_id,
-                    text,
-                    &pending.images,
-                    pending.client_nonce.as_deref(),
-                    (*steered).then_some(turn_id),
-                    &pending.provenance,
-                );
-            }
         }
     }
     // A queued turn was cancelled before it dispatched, so its envelope
@@ -8948,6 +8953,55 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
     if let Some(state) = app.try_state::<NativeControlState>() {
         state.observe_event(&event);
     }
+    // Durable events share this gate with prompt and question writes. A
+    // pane can advance its replay cursor as soon as it receives a row, so
+    // the next producer must wait through delivery as well as persistence.
+    let persist = should_persist_event(&event);
+    let transcript_gate = if persist || matches!(&event, ProviderRuntimeEvent::QuestionsAsked { .. }) {
+        thread_id_for_event(&event).map(|thread_id| native_thread_gate(app, &thread_id.0))
+    } else {
+        None
+    };
+    let transcript_delivery = transcript_gate
+        .as_ref()
+        .map(|gate| gate.transcript_delivery.lock().unwrap());
+    if let ProviderRuntimeEvent::ContextUsageUpdated { thread_id, usage } = &event {
+        // The outgoing provider can still have readings in its bridge.
+        // Once the new provider owns the row, only its readings belong in
+        // the transcript. Its own startup readings wait for the upsert.
+        let db = app.state::<DatabaseStore>();
+        if usage.provider.is_some_and(|provider| {
+            db.get_agent_chat_session(&thread_id.0)
+                .is_some_and(|row| row.provider != super::provider_switch::slug(provider))
+        }) {
+            return;
+        }
+    }
+    // Carry the row ID in the live payload so a hydrated pane can tell
+    // whether it already replayed this event from disk.
+    let mut persisted_id = None;
+    if let ProviderRuntimeEvent::QuestionsAsked { thread_id, question } = &event {
+        let db: State<'_, DatabaseStore> = app.state();
+        match db.record_async_question(&thread_id.0, question) {
+            Ok(Some(id)) => {
+                persisted_id = Some(id);
+                super::async_questions::publish_attention(app);
+            }
+            Ok(None) => return, // Native duplicate/replay, including already answered questions.
+            Err(error) => {
+                drop(transcript_delivery);
+                forward_event(app, ProviderRuntimeEvent::ItemCompleted {
+                    thread_id: thread_id.clone(), turn_id: TurnId(question.source_turn_id.clone()),
+                    subagent_id: question.subagent_id.clone(),
+                    item: crate::agent_provider::CompletedItem::AssistantText {
+                        text: format!("{}\n\n{}\n\nCould not save this question. Reply in the conversation instead.", question.text, question.questions.iter().map(|q| q.title.as_str()).collect::<Vec<_>>().join("\n")),
+                    },
+                });
+                eprintln!("[codemux] could not persist async question: {error}");
+                return;
+            }
+        }
+    }
     // Best-effort transcript persistence so the SessionSelector resume
     // path can replay the visible conversation. We only persist events
     // that mutate the rendered transcript; partial deltas, lifecycle
@@ -8956,29 +9010,16 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
     //   - session_state_changed / session_configured: lifecycle only
     //   - runtime_warning: transient diagnostics (except the Hermes restriction)
     //   - resume_cursor_updated: already persisted above
-    // Local images a top-level reply links to get conversation-owned copies;
-    // the live payload names them once the row that owns them exists.
-    let mut retained_images = Vec::new();
-    if should_persist_event(&event) {
+    if persist {
         if let Some(thread_id) = thread_id_for_event(&event) {
             if !thread_id.0.is_empty() {
-                let planned = plan_reply_images(app, &event);
-                if let Ok(payload) = persisted_event_payload(&event, &planned) {
+                if let Ok(payload) = serde_json::to_string(&event) {
                     let db: State<'_, DatabaseStore> = app.state();
-                    let appended = if planned.is_empty() {
-                        db.append_agent_chat_message(&thread_id.0, &payload)
-                    } else {
-                        db.append_agent_chat_reply_with_image_job(&thread_id.0, &payload)
-                    };
-                    match appended {
+                    match db.append_agent_chat_message(&thread_id.0, &payload) {
                         Ok(row_id) => {
                             persisted_id = row_id;
                             if row_id.is_some() && matches!(&event, ProviderRuntimeEvent::TurnCompleted { .. }) {
                                 crate::plugins::platform_transport::committed(app, &thread_id.0);
-                            }
-                            if let (Some(row_id), false) = (row_id, planned.is_empty()) {
-                                super::reply_images::spawn_copies(app, row_id);
-                                retained_images = planned;
                             }
                         }
                         Err(error) => {
@@ -9037,16 +9078,7 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
             activity.record(&activity_thread.0, &event, SystemTime::now());
         }
     }
-    super::delegation::observe(app, &event, persisted_id);
-    // After the subagent tracker saw the event, so a turn end that only
-    // yields to delegated work reads as such.
-    super::restart_resume::on_event(app, &event);
-    // Waiters read persisted state (transcript, questions, queue journal,
-    // delivery and task rows), so they hear of a change only now.
-    if crate::agent_control::wait::wakes_waiters(&event) {
-        crate::agent_control::wait::signal(thread_id_for_event(&event).as_ref().map(|thread| thread.0.as_str()));
-    }
-
+    let delegation_effects = super::delegation::observe(app, &event, persisted_id);
     let thread_id = thread_id_for_event(&event)
         // Events without a thread_id (e.g. global RuntimeWarning) are
         // forwarded with an empty ThreadId so the frontend at least
@@ -9057,7 +9089,7 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
         thread_id: thread_id.clone(),
         event,
         persisted_id,
-        retained_images,
+        retained_images: Vec::new(),
     };
     if thread_id.0.is_empty() {
         // Thread-less lifecycle/warning traffic is low-frequency; the
@@ -9065,49 +9097,17 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
         if let Err(error) = app.emit(AGENT_CHAT_EVENT, &payload) {
             eprintln!("[codemux::agent_chat] Failed to emit {AGENT_CHAT_EVENT}: {error}");
         }
-        return;
+    } else {
+        fan_out_to_thread_channels(app, &thread_id, &payload);
     }
-    fan_out_to_thread_channels(app, &thread_id, &payload);
-}
-
-/// Copies to keep for a top-level reply's linked local images. A device
-/// thread's paths name files on that device, not here.
-fn plan_reply_images<R: Runtime>(
-    app: &AppHandle<R>,
-    event: &ProviderRuntimeEvent,
-) -> Vec<super::reply_images::RetainedReplyImage> {
-    let ProviderRuntimeEvent::ItemCompleted {
-        thread_id,
-        item: crate::agent_provider::CompletedItem::AssistantText { text },
-        subagent_id: None,
-        ..
-    } = event
-    else {
-        return Vec::new();
-    };
-    let planned = super::reply_images::plan(&thread_id.0, text);
-    if planned.is_empty() || thread_runs_on_device(app, &thread_id.0) {
-        return Vec::new();
+    drop(transcript_delivery);
+    for effect in delegation_effects {
+        effect.run(app);
     }
-    planned
-}
-
-/// The stored row for `event`; a reply's planned copies ride on its item.
-fn persisted_event_payload(
-    event: &ProviderRuntimeEvent,
-    retained_images: &[super::reply_images::RetainedReplyImage],
-) -> serde_json::Result<String> {
-    if retained_images.is_empty() {
-        return serde_json::to_string(event);
+    super::restart_resume::on_event(app, &payload.event);
+    if crate::agent_control::wait::wakes_waiters(&payload.event) {
+        crate::agent_control::wait::signal(thread_id_for_event(&payload.event).as_ref().map(|thread| thread.0.as_str()));
     }
-    let mut value = serde_json::to_value(event)?;
-    if let Some(item) = value.get_mut("item").and_then(serde_json::Value::as_object_mut) {
-        item.insert(
-            "retained_images".into(),
-            serde_json::to_value(retained_images)?,
-        );
-    }
-    serde_json::to_string(&value)
 }
 
 /// Deliver one already-persisted payload to every channel attached to
@@ -11523,7 +11523,7 @@ mod tests {
         let dir = root.path().join("source");
         std::fs::create_dir_all(&dir).unwrap();
         let cache = dir.join(format!("tool-1-{}.png", "d".repeat(64)));
-        // Reply copies are named `<uuid>.<ext>` (see `reply_images::plan`).
+        // Older reply copies were named `<uuid>.<ext>`.
         // One is recorded on its reply row; the other has landed on disk but
         // its job has not recorded it yet, so only the name keeps it safe.
         let recorded = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
@@ -13182,6 +13182,220 @@ mod tests {
         (app, workspace)
     }
 
+    #[tokio::test]
+    async fn antigravity_startup_context_is_durable_for_late_attach() {
+        use crate::agent_provider::antigravity::{
+            AntigravityAgentProvider, AntigravityProviderConfig,
+        };
+
+        let app = tauri::test::mock_app();
+        app.manage(DatabaseStore::new_in_memory());
+        app.manage(AppStateStore::default());
+        app.manage(AgentChatChannelRegistry::default());
+        app.manage(SubagentTracker::default());
+        app.manage(RunActivityTracker::default());
+        app.manage(ProviderRegistry::new());
+        let handle = app.handle();
+        let registry = handle.state::<ProviderRegistry>();
+        let provider = Arc::new(AntigravityAgentProvider::new(AntigravityProviderConfig {
+            binary: crate::test_isolation::fixture_bin(format!(
+                "fake_antigravity_acp{}",
+                std::env::consts::EXE_SUFFIX,
+            )),
+            ..AntigravityProviderConfig::default()
+        }));
+        registry.set_antigravity(provider.clone()).await;
+        spawn_event_bridge(handle.clone()).await;
+
+        let thread = ThreadId("antigravity-startup-context".into());
+        let cwd = tempfile::tempdir().unwrap();
+        let startup = StartupContext::begin(&registry, thread.clone(), ProviderKind::Antigravity);
+        provider
+            .start_session(serde_json::from_value(json!({
+                "thread_id": thread, "cwd": cwd.path(), "additional_directories": [],
+            })).unwrap())
+            .await
+            .unwrap();
+        // Wait until the bridge has consumed the `session/new` frame while
+        // there's still no session row or attached pane.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if registry.startup_context.lock().unwrap()[&thread].1.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("startup reading did not reach the event bridge");
+
+        let db = handle.state::<DatabaseStore>();
+        assert!(db.get_agent_chat_session(&thread.0).is_none());
+        let workspace = handle.state::<AppStateStore>().snapshot().active_workspace_id.0;
+        db.upsert_agent_chat_session(&thread.0, &workspace, None, "antigravity").unwrap();
+        startup.publish(handle);
+
+        let (channel, received) = capture_channel();
+        handle.state::<AgentChatChannelRegistry>().attach(&thread.0, channel);
+        let rows = agent_chat_list_messages(db, thread.0.clone()).await.unwrap();
+        let [row] = rows.as_slice() else { panic!("expected one initial context reading: {rows:?}") };
+        let event: ProviderRuntimeEvent = serde_json::from_str(row).unwrap();
+        let ProviderRuntimeEvent::ContextUsageUpdated { thread_id, usage } = event else {
+            panic!("expected a context update, got {event:?}");
+        };
+        assert_eq!(thread_id, thread);
+        assert_eq!(usage.provider, Some(ProviderKind::Antigravity));
+        assert_eq!(usage.used_tokens, 0);
+        assert_eq!(usage.max_tokens, Some(1_048_576));
+        assert!(received.lock().unwrap().iter().all(|payload| {
+            !matches!(payload.event, ProviderRuntimeEvent::ContextUsageUpdated { .. })
+        }));
+        provider.stop_session(thread).await.unwrap();
+    }
+
+    #[test]
+    fn antigravity_startup_context_and_switch_reach_a_hydrated_pane_in_row_order() {
+        assert_antigravity_live_row_order(false);
+    }
+
+    #[test]
+    fn antigravity_context_and_prompt_reach_a_mirrored_pane_in_row_order() {
+        assert_antigravity_live_row_order(true);
+    }
+
+    fn antigravity_startup_reading(thread_id: &ThreadId) -> ProviderRuntimeEvent {
+        ProviderRuntimeEvent::ContextUsageUpdated {
+            thread_id: thread_id.clone(),
+            usage: ContextUsageSnapshot {
+                provider: Some(ProviderKind::Antigravity),
+                used_tokens: 0,
+                total_processed_tokens: None,
+                max_tokens: Some(1_048_576),
+                last_used_tokens: None,
+                compacts_automatically: None,
+            },
+        }
+    }
+
+    fn assert_antigravity_live_row_order(send_prompt: bool) {
+        let app = tauri::test::mock_app();
+        app.manage(DatabaseStore::new_in_memory());
+        app.manage(AgentChatChannelRegistry::default());
+        app.manage(NativeControlState::default());
+        app.manage(SubagentTracker::default());
+        app.manage(RunActivityTracker::default());
+        let handle = app.handle();
+        let thread = ThreadId("antigravity-switch-context".into());
+        let db = handle.state::<DatabaseStore>();
+        db.upsert_agent_chat_session(&thread.0, "workspace", None, "antigravity")
+            .unwrap();
+        let old_row = db
+            .append_agent_chat_message(
+                &thread.0,
+                &json!({ "type": "user_message", "text": "hello" }).to_string(),
+            )
+            .unwrap()
+            .unwrap();
+
+        let channels = handle.state::<AgentChatChannelRegistry>();
+        let (channel, received) = capture_channel();
+        channels.attach(&thread.0, channel);
+        let gate = native_thread_gate(handle, &thread.0);
+        let wait_for = |condition: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !condition() {
+                assert!(std::time::Instant::now() < deadline, "event delivery did not progress");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        std::thread::scope(|scope| {
+            // Stall after SQLite assigns a row ID and before the pane sees
+            // the event. The startup buffer has already been released.
+            let blocked_delivery = channels.fanout.lock().unwrap();
+            scope.spawn(|| forward_event(handle, antigravity_startup_reading(&thread)));
+            wait_for(&|| db.max_agent_chat_message_id(&thread.0).unwrap_or(0) > old_row);
+            assert!(matches!(
+                gate.transcript_delivery.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            let usage_row = db.max_agent_chat_message_id(&thread.0).unwrap();
+            scope.spawn(|| {
+                if send_prompt {
+                    persist_and_deliver_user_message(
+                        handle, &db, &thread.0, "continue", &[], None,
+                        &TurnId("prompt".into()), false, &Default::default(), None, true,
+                    );
+                } else {
+                    forward_event(handle, ProviderRuntimeEvent::ProviderSwitched {
+                        thread_id: thread.clone(),
+                        from_provider: ProviderKind::Claude,
+                        from_model: None,
+                        to_provider: ProviderKind::Antigravity,
+                        to_model: None,
+                        handoff_kind: "direct".into(),
+                        truncated: false,
+                    });
+                }
+            });
+            // Both producers now hold a reference to the same thread gate.
+            wait_for(&|| Arc::strong_count(&gate) == 3);
+            assert_eq!(db.max_agent_chat_message_id(&thread.0), Some(usage_row));
+            assert!(received.lock().unwrap().is_empty());
+            drop(blocked_delivery);
+        });
+
+        let received = received.lock().unwrap();
+        let [usage, next] = received.as_slice() else {
+            panic!("expected two live events");
+        };
+        assert!(matches!(usage.event, ProviderRuntimeEvent::ContextUsageUpdated { .. }));
+        if send_prompt {
+            assert!(matches!(&next.event, ProviderRuntimeEvent::UserMessage { text, .. } if text == "continue"));
+        } else {
+            assert!(matches!(next.event, ProviderRuntimeEvent::ProviderSwitched { .. }));
+        }
+        assert!(old_row < usage.persisted_id.unwrap());
+        assert!(usage.persisted_id.unwrap() < next.persisted_id.unwrap());
+    }
+
+    #[test]
+    fn antigravity_startup_reading_survives_a_late_outgoing_provider_reading() {
+        let app = tauri::test::mock_app();
+        app.manage(DatabaseStore::new_in_memory());
+        app.manage(AgentChatChannelRegistry::default());
+        app.manage(SubagentTracker::default());
+        app.manage(RunActivityTracker::default());
+        let handle = app.handle();
+        let thread = ThreadId("antigravity-switch-outgoing-context".into());
+        let db = handle.state::<DatabaseStore>();
+        db.upsert_agent_chat_session(&thread.0, "workspace", None, "claude").unwrap();
+
+        let (channel, received) = capture_channel();
+        handle.state::<AgentChatChannelRegistry>().attach(&thread.0, channel);
+        let mut outgoing = antigravity_startup_reading(&thread);
+        if let ProviderRuntimeEvent::ContextUsageUpdated { usage, .. } = &mut outgoing {
+            usage.provider = Some(ProviderKind::Claude);
+            usage.used_tokens = 50_000;
+        }
+        let registry = ProviderRegistry::new();
+        let startup = StartupContext::begin(&registry, thread.clone(), ProviderKind::Antigravity);
+        assert!(StartupContext::capture(&registry, &antigravity_startup_reading(&thread)));
+        assert!(!StartupContext::capture(&registry, &outgoing));
+        db.upsert_agent_chat_session(&thread.0, "workspace", None, "antigravity").unwrap();
+        startup.publish(handle);
+        forward_event(handle, outgoing);
+
+        let received = received.lock().unwrap();
+        let [live] = received.as_slice() else { panic!("expected only the incoming provider's reading") };
+        let saved = db.list_agent_chat_messages(&thread.0);
+        let [row] = saved.as_slice() else { panic!("expected only the incoming provider's transcript row") };
+        let replay: ProviderRuntimeEvent = serde_json::from_str(row).unwrap();
+        for event in [&live.event, &replay] {
+            assert!(matches!(event, ProviderRuntimeEvent::ContextUsageUpdated { usage, .. }
+                if usage.provider == Some(ProviderKind::Antigravity) && usage.used_tokens == 0));
+        }
+    }
+
     /// Pulling a workspace back must not leave its chat editing the device
     /// copy: the next send stops that session and starts it on this
     /// computer, while sends to a session that hasn't moved stay untouched.
@@ -14193,7 +14407,8 @@ mod tests {
         provider.live.lock().unwrap().insert(thread.to_string());
         record_session_host(thread, None);
 
-        let migration = begin_workspace_migration(&handle, &workspace).await;
+        let migration = begin_workspace_migration(&workspace).await;
+        stop_workspace_chat_sessions(&handle, &workspace).await;
         assert_eq!(*provider.stopped.lock().unwrap(), vec![thread.to_string()]);
         let send = tokio::spawn({
             let handle = handle.clone();
@@ -14227,7 +14442,8 @@ mod tests {
         provider.live.lock().unwrap().insert(thread.to_string());
         record_session_host(thread, Some(host_id));
 
-        let migration = begin_workspace_migration(&handle, &workspace).await;
+        let migration = begin_workspace_migration(&workspace).await;
+        stop_workspace_chat_sessions(&handle, &workspace).await;
         assert_eq!(*provider.stopped.lock().unwrap(), vec![thread.to_string()]);
         let send = tokio::spawn({
             let handle = handle.clone();
@@ -14250,33 +14466,253 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn rejected_transfer_preflight_leaves_live_chat_running() {
-        let thread = "rejected-pull-chat";
+    async fn pull_rejected_by_rsync_target_leaves_the_device_chat_running() {
+        let thread = "rejected-pull-device-chat";
         let provider = Arc::new(PlacementProvider::default());
         let (app, workspace) = placement_app(thread, Some(1), provider.clone()).await;
-        let handle = app.handle().clone();
+        let state = app.state::<AppStateStore>();
+        let host = state.find_workspace(&workspace).unwrap().host_id;
+        // A second colon would switch rsync into daemon-module mode.
+        app.state::<DatabaseStore>()
+            .update_host(host.unwrap(), "ai-node", "deus@ai-node:")
+            .unwrap();
+        provider.live.lock().unwrap().insert(thread.to_string());
+        record_session_host(thread, host);
+
+        let outcome = super::super::hosts::workspace_pull_back_impl(
+            app.handle().clone(),
+            workspace.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.ok);
+        assert!(outcome.message.contains("refusing SSH target"), "{}", outcome.message);
+        assert_eq!(state.find_workspace(&workspace).unwrap().host_id, host);
+        assert!(provider.stopped.lock().unwrap().is_empty());
+        assert!(provider.has_session(&ThreadId(thread.to_string())).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_pull_leaves_the_local_chat_running() {
+        let thread = "stale-pull-local-chat";
+        let provider = Arc::new(PlacementProvider::default());
+        let (app, workspace) = placement_app(thread, None, provider.clone()).await;
         provider.live.lock().unwrap().insert(thread.to_string());
 
-        let source = "/srv/project with space";
-        let rejected = begin_workspace_migration_checked(&handle, &workspace, || {
-            if crate::ssh::push::is_transfer_safe_remote_path(source) {
-                Ok(())
-            } else {
-                Err(crate::ssh::push::unsafe_remote_path_reason(source))
-            }
-        })
-        .await;
-        assert!(rejected.err().unwrap().contains("refusing remote path"));
-        assert!(provider.live.lock().unwrap().contains(thread));
+        let error = super::super::hosts::workspace_pull_back_impl(
+            app.handle().clone(),
+            workspace,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "Workspace is already local.");
         assert!(provider.stopped.lock().unwrap().is_empty());
+        assert!(provider.has_session(&ThreadId(thread.to_string())).await);
+    }
 
-        let rejected_target = begin_workspace_migration_checked(&handle, &workspace, || {
-            crate::ssh::push::rsync_ssh_target("host:").map(|_| ())
-        })
-        .await;
-        assert!(rejected_target.err().unwrap().contains("refusing SSH target"));
-        assert!(provider.live.lock().unwrap().contains(thread));
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pull_with_unverified_host_key_leaves_the_device_chat_running() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const TEST: &str =
+            "commands::agent_chat::tests::pull_with_unverified_host_key_leaves_the_device_chat_running";
+        if crate::test_isolation::isolated(TEST) {
+            return;
+        }
+        let root = crate::test_isolation::isolated_root().unwrap();
+        let fixture = root.join("ssh");
+        std::fs::write(
+            &fixture,
+            r#"#!/bin/sh
+strict=no
+for arg do
+    if [ "$arg" = StrictHostKeyChecking=yes ]; then strict=yes; fi
+done
+[ "$strict" = yes ] || exit 2
+printf '%s\n' 'Host key verification failed.' >&2
+exit 255
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(root.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        std::env::set_var("PATH", path);
+
+        let thread = "unverified-pull-device-chat";
+        let provider = Arc::new(PlacementProvider::default());
+        let (app, workspace) = placement_app(thread, Some(1), provider.clone()).await;
+        let state = app.state::<AppStateStore>();
+        let host = state.find_workspace(&workspace).unwrap().host_id;
+        let local_target = root.join("pull-destination");
+        state.set_workspace_worktree(
+            &workspace,
+            local_target.display().to_string(),
+            "main".into(),
+        );
+        provider.live.lock().unwrap().insert(thread.to_string());
+        record_session_host(thread, host);
+
+        let outcome = super::super::hosts::workspace_pull_back_impl(
+            app.handle().clone(),
+            workspace.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.ok);
+        assert!(outcome.message.contains("Host key verification failed."), "{}", outcome.message);
+        assert_eq!(state.find_workspace(&workspace).unwrap().host_id, host);
         assert!(provider.stopped.lock().unwrap().is_empty());
+        assert!(provider.has_session(&ThreadId(thread.to_string())).await);
+        assert!(!local_target.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn push_leaves_the_local_chat_running_when_tunnel_preflight_fails() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        use std::os::unix::fs::PermissionsExt;
+
+        const TEST: &str =
+            "commands::agent_chat::tests::push_leaves_the_local_chat_running_when_tunnel_preflight_fails";
+        if crate::test_isolation::isolated(TEST) {
+            return;
+        }
+        let root = crate::test_isolation::isolated_root().unwrap();
+        // Keep the remote socket on the home route even when the test's
+        // TMPDIR is too long to hold a Unix socket path.
+        let remote = tempfile::Builder::new()
+            .prefix("cmux-device.")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let remote_home = remote.path();
+        let state_dir = remote_home.join(".cmux-tunnels");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let remote_bin = remote_home.join(".local/bin");
+        std::fs::create_dir_all(&remote_bin).unwrap();
+        let helper = remote_bin.join("codemux-remote");
+        let version = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol_version": crate::pty_daemon::PROTOCOL_VERSION,
+            "guarded_shells": true,
+            "prepared_spawn": true,
+        });
+        std::fs::write(&helper, format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n")).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let ssh = root.join("ssh");
+        std::fs::write(
+            &ssh,
+            r#"#!/bin/sh
+# The checked SSH route reads the effective config first.
+[ "$1" != -G ] || exit 0
+strict=no
+forward=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        StrictHostKeyChecking=yes) strict=yes;;
+        -L) forward=yes; shift;;
+        --) shift; break;;
+    esac
+    shift
+done
+[ "$strict" = yes ] && [ "$#" -eq 2 ] && [ "$1" = deus@ai-node ] || exit 255
+case "$2" in
+    *CMX_PUSH_HELPER*) step=helper;;
+    *PROBE_ONLY=1*) step=discovery;;
+    *CODEMUX_PTY_DAEMON_DIR=*)
+        [ "$forward" = yes ] || exit 1
+        printf 'forward\n' >> "$CODEMUX_TEST_PUSH_LOG"
+        exit 255;;
+    mkdir\ -p\ *) printf 'mkdir\n' >> "$CODEMUX_TEST_PUSH_LOG"; exit 0;;
+    *) printf 'unexpected\n' >> "$CODEMUX_TEST_PUSH_LOG"; exit 1;;
+esac
+printf '%s\n' "$step" >> "$CODEMUX_TEST_PUSH_LOG"
+HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let rsync = root.join("rsync");
+        std::fs::write(
+            &rsync,
+            "#!/bin/sh\nprintf 'rsync\\n' >> \"$CODEMUX_TEST_PUSH_LOG\"\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(rsync, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(root.clone()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        let log = root.join("push-log");
+        std::env::set_var("PATH", path);
+        std::env::set_var("CODEMUX_TEST_PUSH_LOG", &log);
+        std::env::set_var("CODEMUX_TEST_PUSH_REMOTE_HOME", remote_home);
+
+        let thread = ThreadId("unusable-device-socket-root".into());
+        let provider = Arc::new(PlacementProvider::default());
+        let (app, workspace_id) = placement_app(&thread.0, None, provider.clone()).await;
+        let db = app.state::<DatabaseStore>();
+        let host_id = db.list_hosts()[0].id;
+        let state = app.state::<AppStateStore>();
+        let checkout = root.join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        state.set_workspace_worktree(&workspace_id, checkout.display().to_string(), "Test".into());
+        provider.live.lock().unwrap().insert(thread.0.clone());
+        record_session_host(&thread.0, None);
+
+        let mut hasher = DefaultHasher::new();
+        workspace_id.hash(&mut hasher);
+        let socket_name = format!("{:x}.sock", hasher.finish());
+        for blocked_suffix in [None, Some(""), Some(".pid"), Some(".log")] {
+            let blocker =
+                blocked_suffix.map(|suffix| state_dir.join(format!("{socket_name}{suffix}")));
+            if let Some(entry) = &blocker {
+                std::fs::create_dir(entry).unwrap();
+            }
+            std::fs::write(&log, "").unwrap();
+            let error = super::super::hosts::workspace_push_to_host(
+                app.handle().clone(), app.state(), workspace_id.clone(), host_id,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("no usable private workspace socket directory"), "{error}");
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), "helper\ndiscovery\n");
+            assert_eq!(
+                std::fs::read_dir(&state_dir).unwrap().count(),
+                usize::from(blocker.is_some()),
+            );
+            if let Some(entry) = blocker {
+                assert!(entry.is_dir());
+                std::fs::remove_dir(entry).unwrap();
+            } else {
+                std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+
+        // The socket directory is usable and version metadata advertises
+        // both capabilities. The SSH server can still refuse forwarding.
+        std::fs::write(&log, "").unwrap();
+        let error = super::super::hosts::workspace_push_to_host(
+            app.handle().clone(), app.state(), workspace_id.clone(), host_id,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("ssh exited before tunnel came up"), "{error}");
+        assert_eq!(state.find_workspace(&workspace_id).unwrap().host_id, None);
+        assert!(provider.stopped.lock().unwrap().is_empty());
+        assert!(provider.has_session(&thread).await);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "helper\ndiscovery\nforward\n");
+        assert_eq!(std::fs::read_dir(state_dir).unwrap().count(), 0);
     }
 
     /// A failed move leaves the workspace where it was, and a send waiting
@@ -14288,7 +14724,8 @@ mod tests {
         let (app, workspace) = placement_app(thread, None, provider.clone()).await;
         let handle = app.handle().clone();
 
-        let migration = begin_workspace_migration(&handle, &workspace).await;
+        let migration = begin_workspace_migration(&workspace).await;
+        stop_workspace_chat_sessions(&handle, &workspace).await;
         let send = tokio::spawn({
             let handle = handle.clone();
             async move {
@@ -14325,7 +14762,8 @@ mod tests {
         }))
         .unwrap();
 
-        let migration = begin_workspace_migration(&handle, &workspace).await;
+        let migration = begin_workspace_migration(&workspace).await;
+        stop_workspace_chat_sessions(&handle, &workspace).await;
         let start = tokio::spawn({
             let handle = handle.clone();
             async move { agent_chat_start_session(handle, pane, ProviderKind::Codex, input, None).await }

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
@@ -597,7 +597,11 @@ fn install_fetched_settings(
 }
 
 pub fn load_cache() -> Option<UserSettings> {
-    let data = fs::read_to_string(cache_file_path()).ok()?;
+    load_cache_at(&cache_dir())
+}
+
+pub(crate) fn load_cache_at(dir: &Path) -> Option<UserSettings> {
+    let data = fs::read_to_string(dir.join("settings-cache.json")).ok()?;
     let owner = CACHE_OWNER.lock().ok()?;
     settings_from_cache_data(&data, &owner)
 }
@@ -637,8 +641,12 @@ fn load_dirty_cache_for_scope(scope: &CacheScope) -> Result<(u64, Option<UserSet
 }
 
 pub fn clear_cache() {
-    let _ = fs::remove_file(cache_file_path());
-    let _ = fs::remove_file(dirty_flag_path());
+    clear_cache_at(&cache_dir());
+}
+
+pub(crate) fn clear_cache_at(dir: &Path) {
+    let _ = fs::remove_file(dir.join("settings-cache.json"));
+    let _ = fs::remove_file(dir.join("settings-dirty"));
     set_cached_checkpoints_enabled(false);
 }
 
@@ -670,11 +678,8 @@ struct ApiSettingsResponse {
 
 const SETTINGS_REMOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn settings_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(SETTINGS_REMOTE_TIMEOUT)
-        .build()
-        .map_err(|e| format!("HTTP client: {e}"))
+fn settings_client(base: &str) -> Result<reqwest::Client, String> {
+    crate::auth::api_client(base)
 }
 
 async fn fetch_settings_in_scope(
@@ -683,11 +688,12 @@ async fn fetch_settings_in_scope(
     observed_write_generation: u64,
 ) -> Result<UserSettings, String> {
     ensure_scope_current(scope)?;
-    let base = crate::auth::api_base_url();
-    let client = settings_client()?;
+    let base = crate::auth::api_base_url()?;
+    let client = settings_client(&base)?;
     let resp = client
         .get(format!("{base}/api/settings"))
         .header("Authorization", format!("Bearer {token}"))
+        .timeout(SETTINGS_REMOTE_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Network error: {e}"))?;
@@ -712,14 +718,15 @@ async fn push_settings_in_scope(
     accept_offline_local_write: bool,
 ) -> Result<SettingsPersistence, String> {
     ensure_scope_current(scope)?;
-    let base = crate::auth::api_base_url();
-    let client = settings_client()?;
+    let base = crate::auth::api_base_url()?;
+    let client = settings_client(&base)?;
 
     let body = serde_json::json!({ "settings": settings });
     let resp = client
         .put(format!("{base}/api/settings"))
         .header("Authorization", format!("Bearer {token}"))
         .json(&body)
+        .timeout(SETTINGS_REMOTE_TIMEOUT)
         .send()
         .await;
 
@@ -764,14 +771,15 @@ async fn patch_settings_in_scope(
     scope: &CacheScope,
 ) -> Result<UserSettings, String> {
     ensure_scope_current(scope)?;
-    let base = crate::auth::api_base_url();
-    let client = settings_client()?;
+    let base = crate::auth::api_base_url()?;
+    let client = settings_client(&base)?;
 
     let body = serde_json::json!({ "settings": partial });
     let resp = client
         .patch(format!("{base}/api/settings"))
         .header("Authorization", format!("Bearer {token}"))
         .json(&body)
+        .timeout(SETTINGS_REMOTE_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Network error: {e}"))?;
@@ -800,12 +808,13 @@ pub async fn patch_settings_for_owner(
 
 async fn delete_settings_in_scope(token: &str, scope: &CacheScope) -> Result<UserSettings, String> {
     ensure_scope_current(scope)?;
-    let base = crate::auth::api_base_url();
-    let client = settings_client()?;
+    let base = crate::auth::api_base_url()?;
+    let client = settings_client(&base)?;
 
     let resp = client
         .delete(format!("{base}/api/settings"))
         .header("Authorization", format!("Bearer {token}"))
+        .timeout(SETTINGS_REMOTE_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Network error: {e}"))?;

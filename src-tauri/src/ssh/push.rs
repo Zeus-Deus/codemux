@@ -25,10 +25,11 @@
 
 use serde::Serialize;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
+
+use super::exec::{rsync_transport, validate_ssh_target, verified_ssh_command};
 
 /// Outcome of a push attempt. Serializable so it crosses the Tauri IPC
 /// boundary for the workspace push button.
@@ -113,7 +114,64 @@ impl<'a> PullOptions<'a> {
             step_timeout: Duration::from_secs(600),
         }
     }
+
+    /// Authenticate the host and confirm this source before the caller
+    /// stops chat sessions or creates any local transfer files.
+    pub(crate) async fn verify_source(self) -> Result<VerifiedPull<'a>, PullResult> {
+        if let Err(reason) = validate_ssh_target(self.ssh_target) {
+            return Err(PullResult::HostUnreachable { reason });
+        }
+        // Refuse a path or target rsync would read differently from this
+        // preflight before contacting the host.
+        if !is_transfer_safe_remote_path(self.remote_path) {
+            return Err(PullResult::RsyncFailed {
+                reason: unsafe_remote_path_reason(self.remote_path),
+            });
+        }
+        if let Err(reason) = rsync_ssh_target(self.ssh_target) {
+            return Err(PullResult::RsyncFailed { reason });
+        }
+
+        // Distinguish missing directories from transport failures by an
+        // explicit sentinel. Never run rsync --delete against an unconfirmed
+        // directory.
+        let remote_check = match verified_ssh_command(self.ssh_target, 10).await {
+            Ok(mut command) => {
+                run_capture_with_timeout(
+                    command.arg(format!(
+                        "if test -d {} ; then echo CMX_REMOTE_DIR_OK ; else echo CMX_REMOTE_DIR_MISSING ; fi",
+                        shell_escape(self.remote_path)
+                    )),
+                    self.step_timeout,
+                )
+                .await
+            }
+            Err(error) => Err(format!("SSH route check failed: {error}")),
+        };
+        match remote_check {
+            Ok(stdout) if stdout.lines().any(|line| line == "CMX_REMOTE_DIR_MISSING") => {
+                Err(PullResult::RemoteNotFound {
+                    path: self.remote_path.to_string(),
+                })
+            }
+            Ok(stdout) if stdout.lines().any(|line| line == "CMX_REMOTE_DIR_OK") => {
+                Ok(VerifiedPull(self))
+            }
+            Ok(stdout) => Err(PullResult::HostUnreachable {
+                reason: format!(
+                    "remote_check returned unexpected output: {}",
+                    stdout.trim()
+                ),
+            }),
+            Err(reason) => Err(PullResult::HostUnreachable {
+                reason: format!("remote_check failed: {reason}"),
+            }),
+        }
+    }
 }
+
+/// A selected pull source whose path was checked over verified SSH.
+pub(crate) struct VerifiedPull<'a>(PullOptions<'a>);
 
 /// Build the rsync argv for `push`. Extracted for unit testing — getting
 /// the trailing-slash semantics wrong is the kind of bug that silently
@@ -152,10 +210,9 @@ pub fn build_push_rsync_argv(opts: &PushOptions<'_>) -> Result<Vec<String>, Stri
         "--exclude=target/".into(),
         "--exclude=dist/".into(),
         "--exclude=.next/".into(),
-        // SSH transport: reuse the user's config + agent, with the same
-        // BatchMode guard as the probe so we never hang on a prompt.
+        // Require the same verified host key as the SSH preflight.
         "-e".into(),
-        "ssh -o BatchMode=yes -o ConnectTimeout=10".into(),
+        rsync_transport(),
         local,
         remote_spec,
     ])
@@ -180,7 +237,7 @@ pub fn build_pull_rsync_argv(opts: &PullOptions<'_>) -> Result<Vec<String>, Stri
         "--exclude=dist/".into(),
         "--exclude=.next/".into(),
         "-e".into(),
-        "ssh -o BatchMode=yes -o ConnectTimeout=10".into(),
+        rsync_transport(),
         remote_spec,
         local,
     ])
@@ -251,6 +308,9 @@ pub(crate) fn unsafe_remote_path_reason(path: &str) -> String {
 
 /// Push the worktree to the remote host.
 pub async fn push_workspace(opts: PushOptions<'_>) -> PushResult {
+    if let Err(reason) = validate_ssh_target(opts.ssh_target) {
+        return PushResult::HostUnreachable { reason };
+    }
     if !is_transfer_safe_remote_path(opts.remote_path) {
         return PushResult::RsyncFailed { reason: unsafe_remote_path_reason(opts.remote_path) };
     }
@@ -266,17 +326,16 @@ pub async fn push_workspace(opts: PushOptions<'_>) -> PushResult {
 
     // Pre-create the remote directory so rsync's first transfer doesn't
     // race against a missing parent. mkdir -p is idempotent.
-    let mkdir = run_with_timeout(
-        Command::new("ssh")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
-            .arg("ConnectTimeout=10")
-            .arg(opts.ssh_target)
-            .arg(format!("mkdir -p {}", shell_escape(opts.remote_path))),
-        opts.step_timeout,
-    )
-    .await;
+    let mkdir = match verified_ssh_command(opts.ssh_target, 10).await {
+        Ok(mut command) => {
+            run_with_timeout(
+                command.arg(format!("mkdir -p {}", shell_escape(opts.remote_path))),
+                opts.step_timeout,
+            )
+            .await
+        }
+        Err(error) => Err(format!("SSH route check failed: {error}")),
+    };
     if let Err(reason) = mkdir {
         return PushResult::HostUnreachable {
             reason: format!("mkdir failed: {reason}"),
@@ -332,91 +391,42 @@ pub async fn push_workspace(opts: PushOptions<'_>) -> PushResult {
 
 /// Pull the worktree back from the remote host.
 pub async fn pull_workspace_back(opts: PullOptions<'_>) -> PullResult {
-    if !is_transfer_safe_remote_path(opts.remote_path) {
-        return PullResult::RsyncFailed { reason: unsafe_remote_path_reason(opts.remote_path) };
+    match opts.verify_source().await {
+        Ok(verified) => verified.transfer().await,
+        Err(result) => result,
     }
-    let argv = match build_pull_rsync_argv(&opts) {
-        Ok(argv) => argv,
-        Err(reason) => return PullResult::RsyncFailed { reason },
-    };
-    if !opts.local_worktree.exists() {
-        // The local target dir must exist for rsync to write into. Try
-        // to create it; if that fails (permissions, disk full), surface
-        // a useful error rather than letting rsync produce a cryptic
-        // one.
-        if let Err(error) = std::fs::create_dir_all(opts.local_worktree) {
-            return PullResult::RsyncFailed {
-                reason: format!(
-                    "could not create local target {}: {error}",
-                    opts.local_worktree.display()
-                ),
-            };
-        }
-    }
+}
 
-    // Verify the remote path actually exists. Without this, an empty
-    // mirror would happily delete every local file (because of
-    // --delete).
-    //
-    // We signal presence via a STDOUT sentinel rather than the remote
-    // command's exit code: the remote `if … then echo … fi` always exits
-    // 0, so a genuinely-missing directory is distinguished by the token,
-    // not by string-matching `ExitStatus`'s Display (whose exact shape —
-    // e.g. `exit status: 7` with a colon — is not contractual and bit us
-    // before: a missing path was misreported as `HostUnreachable`). Only
-    // a real SSH/transport failure yields a non-zero exit → `Err` here.
-    let remote_check = run_capture_with_timeout(
-        Command::new("ssh")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
-            .arg("ConnectTimeout=10")
-            .arg(opts.ssh_target)
-            .arg(format!(
-                "if test -d {} ; then echo CMX_REMOTE_DIR_OK ; else echo CMX_REMOTE_DIR_MISSING ; fi",
-                shell_escape(opts.remote_path)
-            )),
-        opts.step_timeout,
-    )
-    .await;
-    match remote_check {
-        Ok(stdout) if stdout.contains("CMX_REMOTE_DIR_MISSING") => {
-            return PullResult::RemoteNotFound {
-                path: opts.remote_path.to_string(),
-            };
+impl VerifiedPull<'_> {
+    pub(crate) async fn transfer(self) -> PullResult {
+        let opts = self.0;
+        if !opts.local_worktree.exists() {
+            // Surface local preparation errors before invoking rsync.
+            if let Err(error) = std::fs::create_dir_all(opts.local_worktree) {
+                return PullResult::RsyncFailed {
+                    reason: format!(
+                        "could not create local target {}: {error}",
+                        opts.local_worktree.display()
+                    ),
+                };
+            }
         }
-        Ok(stdout) if stdout.contains("CMX_REMOTE_DIR_OK") => {
-            // Remote dir confirmed present — safe to rsync with --delete.
-        }
-        Ok(stdout) => {
-            // SSH connected but didn't return our sentinel (shell init
-            // noise, unexpected error). Treat as unreachable rather than
-            // risk a --delete against an unconfirmed remote.
-            return PullResult::HostUnreachable {
-                reason: format!(
-                    "remote_check returned unexpected output: {}",
-                    stdout.trim()
-                ),
-            };
-        }
-        Err(reason) => {
-            return PullResult::HostUnreachable {
-                reason: format!("remote_check failed: {reason}"),
-            };
-        }
-    }
 
-    let mut cmd = Command::new("rsync");
-    for arg in &argv {
-        cmd.arg(arg);
-    }
-    let result = run_capture_with_timeout(&mut cmd, opts.step_timeout).await;
-    match result {
-        Ok(stdout) => PullResult::Pulled {
-            local_path: opts.local_worktree.display().to_string(),
-            rsync_summary: trim_rsync_output(&stdout),
-        },
-        Err(reason) => PullResult::RsyncFailed { reason },
+        // The preflight and rsync are separate SSH connections. Retain the
+        // verified transport on rsync itself.
+        let argv = match build_pull_rsync_argv(&opts) {
+            Ok(argv) => argv,
+            Err(reason) => return PullResult::RsyncFailed { reason },
+        };
+        let mut cmd = Command::new("rsync");
+        cmd.args(argv);
+        match run_capture_with_timeout(&mut cmd, opts.step_timeout).await {
+            Ok(stdout) => PullResult::Pulled {
+                local_path: opts.local_worktree.display().to_string(),
+                rsync_summary: trim_rsync_output(&stdout),
+            },
+            Err(reason) => PullResult::RsyncFailed { reason },
+        }
     }
 }
 
@@ -437,7 +447,7 @@ pub async fn pull_workspace_back(opts: PullOptions<'_>) -> PullResult {
 /// expected `$HOME/...` parent didn't exist.
 pub(crate) fn shell_escape(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("~/") {
-        return format!("~/{}", shell_escape_body(rest));
+        return format!("~/{}", super::exec::sh_quote(rest));
     }
     if path == "~" {
         return path.to_string();
@@ -454,12 +464,12 @@ pub(crate) fn shell_escape(path: &str) -> String {
         };
         if is_plain_user_name(user) {
             return match rest {
-                Some(rest) => format!("~{user}/{}", shell_escape_body(rest)),
+                Some(rest) => format!("~{user}/{}", super::exec::sh_quote(rest)),
                 None => format!("~{user}"),
             };
         }
     }
-    shell_escape_body(path)
+    super::exec::sh_quote(path)
 }
 
 /// A user name the shell's tilde expansion can take literally. Starts
@@ -469,13 +479,6 @@ fn is_plain_user_name(user: &str) -> bool {
     let mut bytes = user.bytes();
     matches!(bytes.next(), Some(b) if b.is_ascii_alphanumeric() || b == b'_')
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn shell_escape_body(s: &str) -> String {
-    // POSIX-safe single-quote escape: replace any inner `'` with
-    // `'\''` (close-quote, escaped quote, open-quote).
-    let escaped = s.replace('\'', r"'\''");
-    format!("'{escaped}'")
 }
 
 /// Trim rsync's noisy progress output to the last few summary lines.
@@ -497,11 +500,8 @@ async fn run_with_timeout(
     deadline: Duration,
 ) -> Result<(), String> {
     // Timeout and caller cancellation must not leave the SSH step running.
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let out = timeout(deadline, async { cmd.output().await })
+    // The process group also covers rsync's checked SSH client.
+    let out = timeout(deadline, crate::ssh_policy::owned_output(cmd, None))
         .await
         .map_err(|_| "operation timed out".to_string())?
         .map_err(|e| format!("spawn failed: {e}"))?;
@@ -520,12 +520,9 @@ async fn run_capture_with_timeout(
     cmd: &mut Command,
     deadline: Duration,
 ) -> Result<String, String> {
-    // In particular, a timed-out rsync --delete must stop before a retry.
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let out = timeout(deadline, async { cmd.output().await })
+    // In particular, a timed-out rsync --delete must stop before a retry,
+    // along with the route check its checked SSH client runs first.
+    let out = timeout(deadline, crate::ssh_policy::owned_output(cmd, None))
         .await
         .map_err(|_| "operation timed out".to_string())?
         .map_err(|e| format!("spawn failed: {e}"))?;
@@ -757,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn push_rsync_argv_uses_ssh_with_batchmode() {
+    fn push_rsync_argv_requires_a_verified_host_key() {
         let local = PathBuf::from("/tmp/foo");
         let opts = PushOptions {
             ssh_target: "u@h",
@@ -769,6 +766,8 @@ mod tests {
         let e_idx = argv.iter().position(|a| a == "-e").expect("has -e");
         let spec = &argv[e_idx + 1];
         assert!(spec.contains("BatchMode=yes"), "spec={spec}");
+        assert!(spec.contains("StrictHostKeyChecking=yes"), "spec={spec}");
+        assert!(spec.contains("ControlPath=none"), "spec={spec}");
         assert!(spec.contains("ConnectTimeout"), "spec={spec}");
     }
 
@@ -812,6 +811,9 @@ mod tests {
             step_timeout: Duration::from_secs(60),
         };
         let argv = build_pull_rsync_argv(&opts).unwrap();
+        let transport = &argv[argv.iter().position(|arg| arg == "-e").unwrap() + 1];
+        assert!(transport.contains("StrictHostKeyChecking=yes"));
+        assert!(transport.contains("ControlPath=none"));
         // The last two positional args must be remote-first, local-
         // second for pull (rsync convention: src then dst).
         let remote_pos = argv.iter().position(|a| a.contains("u@h:")).unwrap();
