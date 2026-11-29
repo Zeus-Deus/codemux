@@ -105,7 +105,7 @@ export function ChatHomeLanding({
               // Named by what it picks, not its value: a bare "Home" reads
               // as navigation and collides with the sidebar's Home cards.
               aria-label="Project: Home"
-              className="inline-flex h-7 items-center gap-1.75 rounded-md bg-popover pr-2 pl-2.25 text-body-sm font-medium text-foreground transition-[background-color] duration-100 hover:bg-sel data-[state=open]:bg-sel"
+              className="inline-flex h-7 items-center gap-1.75 rounded-md bg-sel pr-2 pl-2.25 text-body-sm font-medium text-foreground transition-[background-color] duration-100 hover:bg-line-strong data-[state=open]:bg-line-strong"
             >
               <Home className="size-3.5 text-muted-foreground" aria-hidden />
               Home
@@ -127,7 +127,7 @@ export function ChatHomeLanding({
         type="button"
         onClick={markHintSeen}
         aria-label={`Project: ${projectName}`}
-        className="group/project inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-md bg-popover pr-2 pl-2.5 transition-[background-color] duration-100 hover:bg-sel data-[state=open]:bg-sel"
+        className="group/project inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-md bg-sel pr-2 pl-2.5 transition-[background-color] duration-100 hover:bg-line-strong data-[state=open]:bg-line-strong"
       >
         <span className="min-w-0 truncate">{projectName}</span>
         <ChevronDown
