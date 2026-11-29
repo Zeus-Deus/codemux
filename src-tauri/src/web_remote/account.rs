@@ -206,6 +206,28 @@ mod tests {
             .await
     }
 
+    #[test]
+    fn session_insert_rechecks_the_sign_in_used_for_verification() {
+        let db = init_test_database();
+        seed_cached_user(&db, "first");
+        let first_auth = db.load_auth_token().unwrap();
+
+        seed_cached_user(&db, "second");
+        let second_auth = db.load_auth_token().unwrap();
+        let insert = |id, owner, auth: &[u8]| {
+            db.web_remote_insert_account_session_if_unchanged(
+                id, None, None, &sha256_hex(id), true, owner, auth,
+            ).unwrap()
+        };
+        assert!(!insert("stale-owner", "first", &first_auth));
+        assert!(insert("current-owner", "second", &second_auth));
+
+        db.clear_auth_token().unwrap();
+        assert!(!insert("signed-out", "second", &second_auth));
+        assert!(db.web_remote_get_session("stale-owner").is_none());
+        assert!(db.web_remote_get_session("signed-out").is_none());
+    }
+
     #[tokio::test]
     #[serial_test::serial(mockserver)]
     async fn mints_session_on_same_user() {

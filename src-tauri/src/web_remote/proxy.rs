@@ -217,45 +217,50 @@ pub(super) async fn http_forward<R: Runtime>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let session = match super::server::require_session(&app, &headers) {
-        Ok(session) => session,
-        Err(resp) => return resp,
-    };
-    if !port_in_range(port) {
-        return (StatusCode::BAD_REQUEST, "port out of range").into_response();
-    }
-    // Reject a percent-decoded CR/LF (or other control char) in the path before
-    // it reaches the raw request line — no header/request smuggling to the
-    // daemon. (`uri.query()` stays percent-encoded, so it needs no such guard.)
-    if has_control_char(&rest) {
-        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
-    }
-    let Some(Extension(life)) = life else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let shared = app.state::<WebRemoteState>().shared();
-    let check_access = || {
-        if !life.live() || !super::lan_wanted(&shared.config.lock().unwrap()) {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+    // Every outcome, including auth failure and revocation, is private.
+    let response = async {
+        let session = match super::server::require_session(&app, &headers) {
+            Ok(session) => session,
+            Err(resp) => return resp,
+        };
+        if !port_in_range(port) {
+            return (StatusCode::BAD_REQUEST, "port out of range").into_response();
         }
-        if !super::server::session_active(&app, &session.id) {
-            return Err(StatusCode::UNAUTHORIZED);
+        // Reject a percent-decoded CR/LF (or other control char) in the path before
+        // it reaches the raw request line — no header/request smuggling to the
+        // daemon. (`uri.query()` stays percent-encoded, so it needs no such guard.)
+        if has_control_char(&rest) {
+            return (StatusCode::BAD_REQUEST, "invalid path").into_response();
         }
-        Ok(())
-    };
-    let mut shutdown = life.clone();
-    let upstream = tokio::select! {
-        biased;
-        _ = shutdown.stopped() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        result = forward(port, &method, &rest, uri.query(), &headers, &body, &check_access) => result,
-    };
-    // The daemon response, including its entire body, is buffered upstream.
-    // Release it only if the original session still has access.
-    match check_access().and(upstream) {
-        Ok(resp) => resp,
-        Err(StatusCode::BAD_GATEWAY) => (StatusCode::BAD_GATEWAY, "daemon unreachable").into_response(),
-        Err(status) => status.into_response(),
+        let Some(Extension(life)) = life else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let shared = app.state::<WebRemoteState>().shared();
+        let check_access = || {
+            if !life.live() || !super::lan_wanted(&shared.config.lock().unwrap()) {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            if !super::server::session_active(&app, &session.id) {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Ok(())
+        };
+        let mut shutdown = life.clone();
+        let upstream = tokio::select! {
+            biased;
+            _ = shutdown.stopped() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            result = forward(port, &method, &rest, uri.query(), &headers, &body, &check_access) => result,
+        };
+        // The daemon response, including its entire body, is buffered upstream.
+        // Release it only if the original session still has access.
+        match check_access().and(upstream) {
+            Ok(resp) => resp,
+            Err(StatusCode::BAD_GATEWAY) => (StatusCode::BAD_GATEWAY, "daemon unreachable").into_response(),
+            Err(status) => status.into_response(),
+        }
     }
+    .await;
+    super::private_response(response)
 }
 
 /// Open a raw TCP connection to the daemon, write a minimal single-segment
@@ -521,6 +526,85 @@ mod tests {
             }
         }
         panic!("no free loopback port in the browser daemon range");
+    }
+
+    #[tokio::test]
+    async fn browser_proxy_responses_are_private_on_success_and_errors() {
+        let app = tauri::test::mock_app();
+        let db = crate::database::DatabaseStore::new_in_memory();
+        db.web_remote_insert_session("proxy-test", None, None, &auth::sha256_hex("token"), true)
+            .unwrap();
+        app.manage(db);
+        app.manage(WebRemoteState::default());
+        {
+            let shared = app.state::<WebRemoteState>().shared();
+            let mut config = shared.config.lock().unwrap();
+            config.enabled = true;
+            config.lan_enabled = true;
+        }
+        let (_shutdown, rx) = watch::channel(false);
+        let life = ListenerLife(rx);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("{}=token", server::SESSION_COOKIE).parse().unwrap(),
+        );
+
+        let daemon = bind_test_daemon().await;
+        let port = daemon.local_addr().unwrap().port();
+        let daemon_task = tokio::spawn(async move {
+            for raw in [
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}".as_slice(),
+                b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"secret\":true}",
+            ] {
+                let (mut socket, _) = daemon.accept().await.unwrap();
+                let mut request = [0u8; 4096];
+                let n = socket.read(&mut request).await.unwrap();
+                assert!(n > 0);
+                socket.write_all(raw).await.unwrap();
+            }
+        });
+
+        for (rest, method, expected_status) in [
+            ("status", Method::GET, StatusCode::OK),
+            ("command", Method::POST, StatusCode::FORBIDDEN),
+        ] {
+            let response = http_forward(
+                State(app.handle().clone()),
+                Some(Extension(life.clone())),
+                Path((port, rest.to_owned())),
+                method,
+                format!("/proxy/browser/{port}/api/{rest}").parse().unwrap(),
+                headers.clone(),
+                Bytes::new(),
+            )
+            .await;
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        }
+        daemon_task.await.unwrap();
+
+        for (port, rest, request_headers, expected_status) in [
+            (port, "status", HeaderMap::new(), StatusCode::UNAUTHORIZED),
+            (0, "status", headers.clone(), StatusCode::BAD_REQUEST),
+            (port, "status\r\nInjected: true", headers, StatusCode::BAD_REQUEST),
+        ] {
+            let response = http_forward(
+                State(app.handle().clone()),
+                Some(Extension(life.clone())),
+                Path((port, rest.to_owned())),
+                Method::GET,
+                format!("/proxy/browser/{port}/api/status").parse().unwrap(),
+                request_headers,
+                Bytes::new(),
+            )
+            .await;
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        }
     }
 
     type TestSocket = WebSocketStream<TcpStream>;
