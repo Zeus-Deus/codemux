@@ -314,6 +314,9 @@ function shelfLabel(settled: number, snoozed: number): string {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Long enough for `Collapse` to finish unfolding before a reveal scroll. */
+const REVEAL_AFTER_MS = 260;
+
 /** Settled-shelf paging: recent history first, the deep tail on request. */
 const SHELF_INITIAL_COUNT = 10;
 const SHELF_PAGE_COUNT = 25;
@@ -577,6 +580,20 @@ export function SidebarProjectsView() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [shelfOpen, setShelfOpen] = useState(false);
   const [shelfLimit, setShelfLimit] = useState(SHELF_INITIAL_COUNT);
+  // The footer toggles stick to the bottom of a long list, so what they open
+  // lands out of sight above them; bring it into view once it has unfolded.
+  const moreRef = useRef<HTMLDivElement>(null);
+  const shelfRef = useRef<HTMLDivElement>(null);
+  const reveal = (ref: React.RefObject<HTMLDivElement | null>) => {
+    window.setTimeout(() => {
+      const reduceMotion =
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      ref.current?.scrollIntoView?.({
+        block: "nearest",
+        behavior: reduceMotion ? "auto" : "smooth",
+      });
+    }, REVEAL_AFTER_MS);
+  };
 
   const statusOf = (id: string) => statusById.get(id) ?? null;
   const unreadOf = (ws: WorkspaceSnapshot) =>
@@ -833,9 +850,10 @@ export function SidebarProjectsView() {
             {/* Whatever the toggles below open lists here, above them. */}
             {!treeLayout && model.quietProjects.length > 0 && (
               <SidebarGroup
+                ref={moreRef}
                 role="region"
                 aria-label="More projects"
-                className="p-0"
+                className="scroll-mb-12 p-0"
               >
                 <Collapse open={moreOpen}>
                   <SidebarMenu>{model.quietProjects.map(renderProject)}</SidebarMenu>
@@ -843,7 +861,7 @@ export function SidebarProjectsView() {
               </SidebarGroup>
             )}
             {model.shelf.length > 0 && (
-              <SidebarGroup role="region" aria-label="Settled" className="p-0">
+              <SidebarGroup ref={shelfRef} role="region" aria-label="Settled" className="scroll-mb-12 p-0">
                 <Collapse open={shelfOpen}>
                   {shelfGroups.map((g) => (
                     <div key={g.path} data-shelf-group={g.path}>
@@ -875,7 +893,10 @@ export function SidebarProjectsView() {
                   label={`${model.quietProjects.length} more ${
                     model.quietProjects.length === 1 ? "project" : "projects"
                   }`}
-                  onToggle={() => setMoreOpen((v) => !v)}
+                  onToggle={() => {
+                    if (!moreOpen) reveal(moreRef);
+                    setMoreOpen((v) => !v);
+                  }}
                   data-more-projects-toggle=""
                 />
               )}
@@ -889,7 +910,10 @@ export function SidebarProjectsView() {
                   count={model.shelf.length}
                   onToggle={() => {
                     // Reset paging on open, so a long shelf folds away whole.
-                    if (!shelfOpen) setShelfLimit(SHELF_INITIAL_COUNT);
+                    if (!shelfOpen) {
+                      setShelfLimit(SHELF_INITIAL_COUNT);
+                      reveal(shelfRef);
+                    }
                     setShelfOpen(!shelfOpen);
                   }}
                   data-settled-shelf-toggle=""

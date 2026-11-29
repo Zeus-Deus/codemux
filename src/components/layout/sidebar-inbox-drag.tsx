@@ -165,12 +165,12 @@ function Boundary({
             <span
               className={cn(
                 "h-px flex-1",
-                target ? "bg-foreground/40" : "bg-border/60",
+                target ? "bg-line-strong" : "bg-line",
               )}
             />
           </div>
           {empty && (
-            <div className="absolute inset-x-0 top-6 flex h-9 items-center justify-center rounded-md border border-dashed border-border text-caption text-muted-foreground">
+            <div className="absolute inset-x-0 top-6 flex h-9 items-center justify-center rounded-control border border-dashed border-line-strong text-caption text-muted-foreground">
               {id === PINNED
                 ? "Drop here to pin"
                 : wrapping
@@ -179,8 +179,6 @@ function Boundary({
             </div>
           )}
         </>
-      ) : resting && id === ACTIVE ? (
-        <div className="absolute inset-x-0 top-1.5 h-px bg-border/60" />
       ) : null}
     </div>
   );
@@ -286,7 +284,7 @@ export function InboxDragList(props: Props) {
           ? 24 + (pinned.length === 0 ? 36 : 0)
           : id === ACTIVE
             ? 24 + (active.length === 0 ? 36 : 0)
-            : (current.measurements.get(id)?.height ?? 88);
+            : (current.measurements.get(id)?.height ?? 54);
     }
     return { positions, height, pinned, active, wrapping };
   }
@@ -618,10 +616,10 @@ export function InboxDragList(props: Props) {
               {drag?.valid && layout && !layout.wrapping && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 rounded-lg border border-dashed border-foreground/25 bg-surface-1"
+                  className="pointer-events-none absolute inset-x-0 rounded-control border border-dashed border-line-strong"
                   style={{
                     top: layout.positions.get(drag.id),
-                    height: (drag.measurements.get(drag.id)?.height ?? 88) - 6,
+                    height: drag.measurements.get(drag.id)?.height ?? 54,
                   }}
                 />
               )}
@@ -647,13 +645,13 @@ export function InboxDragList(props: Props) {
                 aria-hidden="true"
                 data-inbox-drag-overlay
                 className={cn(
-                  "inbox-dragging relative rounded-lg bg-sidebar shadow-lg ring-1 ring-foreground/20",
+                  "inbox-dragging relative rounded-control bg-sidebar shadow-float",
                   drag.keyboard && "ring-2 ring-sidebar-ring",
                 )}
                 style={{ width: drag.width }}
               >
                 {props.renderCard(drag.id, 0, false)}
-                <span className="absolute -top-2 right-2 flex items-center gap-1 rounded-md border border-border bg-sidebar px-1.5 py-0.5 text-label text-foreground shadow-sm">
+                <span className="absolute -top-2 right-2 flex items-center gap-1 rounded-sm bg-popover px-1.5 py-0.5 text-label text-foreground shadow-float">
                   {drag.to === "pinned" ? (
                     <Pin className="size-3" />
                   ) : (

@@ -402,7 +402,12 @@ export function WorkspaceHoverCardBody({
         {isGit && hasUncommitted && (
           <DetailRow
             label="Uncommitted"
-            value={`+${workspace.git_additions} −${workspace.git_deletions}`}
+            value={
+              <>
+                <span className="text-ok">+{workspace.git_additions}</span>{" "}
+                <span className="text-bad">−{workspace.git_deletions}</span>
+              </>
+            }
             code
           />
         )}
