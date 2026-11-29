@@ -965,7 +965,7 @@ mod tests {
             rusqlite::version_number() >= 3_054_000,
             "bundled SQLite must include the 3.54 security fix"
         );
-        let dir = TempDir::new().unwrap();
+        let dir = private_tempdir();
         let store = open_store(&dir);
         let first = store
             .create(Some("first".into()), "/tmp/first".into(), None, None)
