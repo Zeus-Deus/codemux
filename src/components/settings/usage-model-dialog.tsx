@@ -155,7 +155,7 @@ export function UsageModelDialog({
           {stats.map((stat) => (
             <div key={stat.label} className="flex min-w-0 flex-col gap-1">
               <Eyebrow>{stat.label}</Eyebrow>
-              <span className="select-text text-[1.375rem] font-semibold leading-none tabular-nums">
+              <span className="select-text text-title font-semibold leading-none tabular-nums">
                 {stat.value}
               </span>
             </div>

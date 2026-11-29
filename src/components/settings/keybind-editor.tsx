@@ -244,7 +244,7 @@ function CategoryGroup({
         {CATEGORY_LABELS[category]}
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className="-mx-2">{children}</div>
+        <div>{children}</div>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -283,7 +283,7 @@ function KeybindRow({
   const isUnbound = activeKeys === "";
 
   return (
-    <div className="group/kb flex min-h-7.5 items-start justify-between gap-3 rounded-control py-0.5 pr-0.5 pl-2">
+    <div className="group/kb flex min-h-7.5 items-start justify-between gap-3 py-0.5">
       <div className="min-w-0 flex-1 py-0.5">
         <span className="text-body-sm leading-[1.375rem] text-foreground">{entry.label}</span>
         {entry.description && (

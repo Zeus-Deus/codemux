@@ -882,7 +882,7 @@ function HeadlineSection({
             {PERIOD_WORDS[summary.period as UsagePeriod] ?? rangeLabel(summary)}
           </span>
         </p>
-        <p className="max-w-xl text-body-sm text-foreground/80">
+        <p className="max-w-xl text-body-sm text-muted-foreground">
           {metric === "cost" ? (
             <>
               Not your bill: what this work would cost at each provider&apos;s{" "}

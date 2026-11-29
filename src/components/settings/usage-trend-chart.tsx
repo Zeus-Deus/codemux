@@ -482,7 +482,7 @@ function Readout({
               <span
                 className={cn(
                   "inline-flex min-w-0 items-center gap-2",
-                  empty ? "text-subtle-foreground" : "text-foreground/85",
+                  empty ? "text-subtle-foreground" : "text-foreground",
                 )}
               >
                 <span

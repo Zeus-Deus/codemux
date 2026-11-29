@@ -3235,6 +3235,8 @@ export function SettingsView() {
         <nav
           ref={navRef}
           aria-label="Settings"
+          // Sidebar surface: selection fills resolve to the sidebar's own.
+          data-slot="sidebar"
           style={{ width: navWidth }}
           className="relative flex shrink-0 flex-col border-r border-line bg-sidebar"
         >

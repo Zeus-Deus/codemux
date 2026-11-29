@@ -46,11 +46,11 @@ export function ThemeSchemeBadge({
   return (
     <span
       className={cn(
-        "flex-none text-caption font-normal text-subtle-foreground",
+        "flex-none text-caption font-normal text-subtle-foreground capitalize",
         className,
       )}
     >
-      {scheme === "light" ? "Light" : "Dark"}
+      {scheme}
     </span>
   );
 }
