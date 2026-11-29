@@ -292,7 +292,7 @@ export function ReasoningPicker({
               !showIconOnly && (
                 <>
                   <span className="max-w-[200px] truncate">{triggerLabel}</span>
-                  <ChevronDown className="size-3 opacity-50" />
+                  <ChevronDown className="size-3 text-subtle-foreground" />
                 </>
               )
             )}

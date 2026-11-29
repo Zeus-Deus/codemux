@@ -1630,19 +1630,6 @@ export function Composer({
           const when = Number.isFinite(timestamp)
             ? relativeTime(new Date(timestamp))
             : "Earlier";
-          const sourceProvider = session.provider.toLowerCase();
-          const providerTint =
-            sourceProvider === "claude"
-              ? "text-warning"
-              : sourceProvider === "codex"
-                ? "text-success"
-                : sourceProvider === "cursor"
-                  ? "text-accent-violet"
-                  : sourceProvider === "grok"
-                    ? "text-foreground/70"
-                  : sourceProvider === "opencode"
-                    ? "text-chart-4"
-                    : "text-muted-foreground";
           return {
             id: `${idPrefix}:${session.thread_id}`,
             label: sessionMentionTitle(session),
@@ -1651,14 +1638,13 @@ export function Composer({
               `${session.message_count} visible messages`,
             command: `@session:${sessionMentionToken(session)}`,
             icon: MessagesSquare,
-            iconClassName: providerTint,
             group:
               group ??
               (cwd && session.cwd === cwd ? "CURRENT CHECKOUT" : "WORKSPACE"),
             stacked: true,
             rightAdornment: (
               <span className="flex h-full min-w-20 flex-col items-end justify-center leading-none">
-                <span className="text-caption font-medium text-foreground/70">
+                <span className="text-caption font-medium text-muted-foreground">
                   {sessionProviderLabel(session.provider)}
                 </span>
                 <span className="mt-1 whitespace-nowrap font-mono text-micro text-subtle-foreground">
@@ -1723,7 +1709,7 @@ export function Composer({
           badge = "merged";
         } else if (upper === "CLOSED") {
           Icon = GitPullRequestClosed;
-          iconClassName = "text-destructive";
+          iconClassName = "text-bad";
           badge = "closed";
         } else if (pr.is_draft) {
           Icon = GitPullRequestDraft;
