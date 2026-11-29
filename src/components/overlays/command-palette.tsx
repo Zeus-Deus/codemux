@@ -1539,7 +1539,7 @@ function PaletteEmpty({ headline, hint }: { headline: React.ReactNode; hint: Rea
   return (
     <div
       role="status"
-      className="flex h-full min-h-24 flex-col items-center justify-center gap-1.5 px-5 text-center"
+      className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-5 text-center"
     >
       <span className="text-body text-muted-foreground">{headline}</span>
       <span className="text-label text-subtle-foreground">{hint}</span>
