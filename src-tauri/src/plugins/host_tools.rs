@@ -377,7 +377,7 @@ fn extract(archive: &Path, asset: &Asset, staging: &Path) -> Result<(), String> 
                     continue;
                 }
                 let path = entry.name().map_err(|e| damaged(&e))?;
-                let Some(name) = wanted(asset, path.as_ref()) else {
+                let Some(name) = wanted(asset, &path) else {
                     continue;
                 };
                 if !found.insert(name) {

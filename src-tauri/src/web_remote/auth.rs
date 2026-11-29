@@ -17,7 +17,7 @@
 //! every state-touching request so a page on another site cannot ride a
 //! browser's stored cookie.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 use axum::http::HeaderMap;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
+
+use crate::database::{DatabaseStore, WebRemoteSessionRecord};
 
 /// Pairing tokens live 10 minutes.
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -208,24 +210,58 @@ impl TicketStore {
 
 // ── Pairing rate limiter ────────────────────────────────────────────
 
+/// Maximum pairing-rate entries kept for unauthenticated peers.
+const RATE_LIMIT_IP_CAP: usize = 4096;
+
 #[derive(Default)]
 pub struct RateLimiter {
-    inner: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    inner: Mutex<RateLimitState>,
+}
+
+#[derive(Default)]
+struct RateLimitState {
+    hits: HashMap<IpAddr, usize>,
+    // A record per accepted attempt, capped at IP_CAP times MAX hits.
+    // Recording under one lock keeps expiry in the same order as insertion.
+    attempts: VecDeque<(Instant, IpAddr)>,
 }
 
 impl RateLimiter {
-    /// Record an attempt from `ip` and report whether it is allowed
-    /// (≤ `RATE_LIMIT_MAX` within `RATE_LIMIT_WINDOW`). A rejected attempt
-    /// is *not* recorded, so a blocked client that backs off recovers.
+    /// Record an attempt from `ip` and report whether it is allowed. Rejected
+    /// attempts never extend the client's rate limit.
     pub fn check_and_record(&self, ip: IpAddr) -> bool {
-        let mut map = self.inner.lock().unwrap();
-        let now = Instant::now();
-        let hits = map.entry(ip).or_default();
-        hits.retain(|t| now.duration_since(*t) < RATE_LIMIT_WINDOW);
-        if hits.len() >= RATE_LIMIT_MAX {
+        let mut state = self.inner.lock().unwrap();
+        state.check_and_record_at(ip, Instant::now())
+    }
+}
+
+impl RateLimitState {
+    fn check_and_record_at(&mut self, ip: IpAddr, now: Instant) -> bool {
+        // Reclaim expired attempts first, so capacity frees as soon as a
+        // bucket ages out rather than after a periodic sweep.
+        while let Some(&(recorded, peer)) = self.attempts.front() {
+            if now.duration_since(recorded) < RATE_LIMIT_WINDOW {
+                break;
+            }
+            self.attempts.pop_front();
+            let count = self.hits.get_mut(&peer).expect("queued attempt has a bucket");
+            *count -= 1;
+            if *count == 0 {
+                self.hits.remove(&peer);
+            }
+        }
+
+        // Preserve established quotas under load. An unseen address can retry
+        // once an existing bucket expires.
+        if self.hits.len() >= RATE_LIMIT_IP_CAP && !self.hits.contains_key(&ip) {
             return false;
         }
-        hits.push(now);
+        let count = self.hits.entry(ip).or_default();
+        if *count >= RATE_LIMIT_MAX {
+            return false;
+        }
+        *count += 1;
+        self.attempts.push_back((now, ip));
         true
     }
 }
@@ -243,20 +279,117 @@ pub struct AuthedSession {
 /// Resolve a plaintext session token to a live (non-revoked) session by
 /// constant-time comparing its SHA-256 against every active row's hash.
 /// Returns `None` if nothing matches.
-pub fn authenticate(db: &crate::database::DatabaseStore, token: &str) -> Option<AuthedSession> {
+pub fn authenticate(db: &DatabaseStore, token: &str) -> Option<AuthedSession> {
     if token.is_empty() {
         return None;
     }
     let presented = sha256_hex(token);
-    let mut matched: Option<AuthedSession> = None;
+    let mut matched = None;
     // Scan every candidate (don't early-return) so timing does not leak
     // which/whether a row matched.
-    for (id, stored_hash, approved) in db.web_remote_active_session_hashes() {
+    for (id, stored_hash, _) in db.web_remote_active_session_hashes() {
         if constant_time_eq(presented.as_bytes(), stored_hash.as_bytes()) {
-            matched = Some(AuthedSession { id, approved });
+            matched = Some(id);
         }
     }
-    matched
+    let session = active_session(db, &matched?)?;
+    Some(AuthedSession { id: session.id, approved: session.approved })
+}
+
+pub(super) enum SessionStatus {
+    Active(WebRemoteSessionRecord),
+    Suspended,
+    Gone,
+}
+
+impl SessionStatus {
+    pub(super) fn is_approved(&self) -> bool {
+        matches!(self, Self::Active(session) if session.approved)
+    }
+}
+
+/// A host-paired browser is independent of the account on this host. Account
+/// browsers must still belong to its current, unexpired account.
+pub(super) fn session_status(db: &DatabaseStore, session_id: &str) -> SessionStatus {
+    match db.try_web_remote_session_with_auth(session_id) {
+        Ok(None) => SessionStatus::Gone,
+        Ok(Some((session, _))) if session.revoked => SessionStatus::Gone,
+        Ok(Some((session, record))) => {
+            if session.source == "account" {
+                let owner = record.as_deref().and_then(crate::auth::active_account_id_from_record);
+                if owner.is_none() || session.account_user_id.as_deref() != owner.as_deref() {
+                    return SessionStatus::Suspended;
+                }
+            }
+            SessionStatus::Active(session)
+        }
+        // Fail closed during a read error while preserving push subscriptions.
+        Err(_) => SessionStatus::Suspended,
+    }
+}
+
+pub(super) fn active_session(db: &DatabaseStore, session_id: &str) -> Option<WebRemoteSessionRecord> {
+    match session_status(db, session_id) {
+        SessionStatus::Active(session) => Some(session),
+        SessionStatus::Suspended | SessionStatus::Gone => None,
+    }
+}
+
+pub(super) struct AccountSessionGuard<'a> {
+    db: &'a DatabaseStore,
+    session_id: &'a str,
+    account_session: bool,
+}
+
+impl<'a> AccountSessionGuard<'a> {
+    pub(super) fn new(db: &'a DatabaseStore, session_id: &'a str) -> Option<Self> {
+        let session = active_session(db, session_id).filter(|session| session.approved)?;
+        Some(Self { db, session_id, account_session: session.source == "account" })
+    }
+
+    pub(super) fn account_session_id(&self) -> Option<&str> {
+        self.account_session.then_some(self.session_id)
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !self.account_session
+            || session_status(self.db, self.session_id).is_approved()
+    }
+
+    pub(super) async fn expired(&self) {
+        if !self.account_session {
+            return std::future::pending().await;
+        }
+        // A separate CLI process may change the shared account record. Check
+        // idle streams too, including streams that only receive host events.
+        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        loop {
+            interval.tick().await;
+            if !self.active() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn seed_account_browser(db: &DatabaseStore, session_id: &str, token: &str) {
+    let owner = crate::auth::AuthUser {
+        id: "fixture-owner".into(),
+        email: "owner@example.test".into(),
+        name: None,
+        image: None,
+    };
+    crate::auth::save_auth(db, "fixture-token", "2099-01-01T00:00:00Z", Some(&owner)).unwrap();
+    db.web_remote_insert_account_session(
+        session_id,
+        None,
+        None,
+        &sha256_hex(token),
+        true,
+        &owner.id,
+    )
+    .unwrap();
 }
 
 // ── Origin checks ───────────────────────────────────────────────────
@@ -392,6 +525,33 @@ mod tests {
     }
 
     #[test]
+    fn rate_limiter_caps_and_expires_ip_buckets_without_evicting_active_quotas() {
+        let start = Instant::now();
+        let first_ip = std::net::Ipv4Addr::new(198, 18, 0, 0).to_bits();
+        let ip = |n: usize| IpAddr::V4(std::net::Ipv4Addr::from_bits(first_ip + n as u32));
+        let step = Duration::from_secs(5);
+        let mut buckets = RateLimitState::default();
+
+        for i in 0..RATE_LIMIT_IP_CAP - 1 {
+            assert!(buckets.check_and_record_at(ip(i), start));
+        }
+        let active = ip(RATE_LIMIT_IP_CAP - 1);
+        for _ in 0..RATE_LIMIT_MAX {
+            assert!(buckets.check_and_record_at(active, start + step));
+        }
+        let newcomer = ip(RATE_LIMIT_IP_CAP);
+        let before_expiry = start + step * 2;
+        assert!(!buckets.check_and_record_at(newcomer, before_expiry));
+        assert!(!buckets.check_and_record_at(active, before_expiry));
+        assert_eq!(buckets.hits.len(), RATE_LIMIT_IP_CAP);
+
+        let after_expiry = start + RATE_LIMIT_WINDOW;
+        assert!(buckets.check_and_record_at(newcomer, after_expiry));
+        assert!(!buckets.check_and_record_at(active, after_expiry));
+        assert_eq!(buckets.hits.len(), 2);
+    }
+
+    #[test]
     fn rate_limiter_blocks_sixth_attempt() {
         let rl = RateLimiter::default();
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
@@ -401,6 +561,32 @@ mod tests {
         assert!(!rl.check_and_record(ip), "attempt beyond limit blocked");
         // A different IP is unaffected.
         assert!(rl.check_and_record("203.0.113.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn rate_limiter_reclaims_expired_capacity_without_evicting_active_peers() {
+        let mut state = RateLimitState::default();
+        let start = Instant::now();
+        let oldest = "203.0.113.7".parse().unwrap();
+        let next = "203.0.113.9".parse().unwrap();
+        let later = start + Duration::from_secs(30);
+        assert!(state.check_and_record_at(oldest, start));
+        for i in 0..RATE_LIMIT_IP_CAP - 1 {
+            let peer = IpAddr::V6(std::net::Ipv6Addr::from(i as u128));
+            for _ in 0..RATE_LIMIT_MAX {
+                assert!(state.check_and_record_at(peer, later));
+            }
+        }
+        assert_eq!(state.hits.len(), RATE_LIMIT_IP_CAP);
+        assert!(!state.check_and_record_at(next, later));
+        assert_eq!(state.attempts.len(), 1 + (RATE_LIMIT_IP_CAP - 1) * RATE_LIMIT_MAX);
+
+        let expiry = start + RATE_LIMIT_WINDOW;
+        assert!(state.check_and_record_at(next, expiry));
+        assert_eq!(state.hits.len(), RATE_LIMIT_IP_CAP);
+        assert!(!state.hits.contains_key(&oldest));
+        assert!(!state.check_and_record_at(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), expiry));
+        assert_eq!(state.attempts.len(), 1 + (RATE_LIMIT_IP_CAP - 1) * RATE_LIMIT_MAX);
     }
 
     #[test]
@@ -435,6 +621,51 @@ mod tests {
             .unwrap();
         let authed = authenticate(&db, &token).expect("authenticates");
         assert!(!authed.approved, "pending session reports approved=false");
+    }
+
+    #[tokio::test]
+    async fn new_account_signin_and_logout_revoke_only_account_browsers() {
+        let db = init_test_database();
+        let mut user = crate::auth::AuthUser {
+            id: "first-owner".into(),
+            email: "owner@example.test".into(),
+            name: None,
+            image: None,
+        };
+        let expires_at = "2099-01-01T00:00:00Z";
+        crate::auth::save_auth(&db, "first-account-token", expires_at, Some(&user)).unwrap();
+        db.web_remote_insert_account_session(
+            "first", None, None, &sha256_hex("first-browser"), true, &user.id,
+        ).unwrap();
+        db.web_remote_insert_session(
+            "host-paired", None, None, &sha256_hex("paired-browser"), true,
+        ).unwrap();
+        let first = AccountSessionGuard::new(&db, "first").unwrap();
+
+        crate::auth::load_auth_record(&db).unwrap()
+            .save_verified_user(&db, &user).unwrap().unwrap();
+        assert!(first.active());
+        assert!(authenticate(&db, "first-browser").is_some());
+
+        crate::auth::save_auth(&db, "new-account-token", expires_at, Some(&user)).unwrap();
+        assert!(!first.active());
+        assert!(authenticate(&db, "first-browser").is_none());
+
+        user.id = "second-owner".into();
+        crate::auth::save_auth(&db, "other-account-token", expires_at, Some(&user)).unwrap();
+        assert!(db.web_remote_get_session("first").unwrap().revoked);
+        assert!(!first.active());
+        assert!(authenticate(&db, "first-browser").is_none());
+        assert!(authenticate(&db, "paired-browser").is_some());
+
+        db.web_remote_insert_account_session(
+            "second", None, None, &sha256_hex("second-browser"), true, &user.id,
+        ).unwrap();
+        let second = AccountSessionGuard::new(&db, "second").unwrap();
+        db.clear_auth_token().unwrap();
+        tokio::time::timeout(Duration::from_secs(1), second.expired()).await.unwrap();
+        assert!(authenticate(&db, "second-browser").is_none());
+        assert!(authenticate(&db, "paired-browser").is_some());
     }
 
     #[test]

@@ -306,62 +306,33 @@ pub async fn generate_ai_title(
     }
 }
 
-/// Escape a string for safe embedding in double-quoted shell arguments.
-pub fn shell_escape_for_double_quotes(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('$', "\\$")
-        .replace('`', "\\`")
-        .replace('!', "\\!")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-}
-
-/// Escape a string for safe embedding in `$'...'` (ANSI-C quoted) shell arguments.
-/// Unlike double-quote escaping, `$'...'` interprets `\n` as a real newline,
-/// so multi-line prompts are preserved correctly.
-pub fn shell_escape_for_ansi_c_quotes(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('\'', "\\'")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-}
-
-/// Build the agent launch command, optionally embedding the prompt.
-/// Returns (command, needs_pty_injection).
-/// If needs_pty_injection is true, the prompt should be written to PTY after agent startup.
+/// Build a terminal preset launch without putting its starting prompt on a
+/// shell command line. PTY delivery cannot prove which program will receive
+/// the bytes after an asynchronous write, so the user enters the prompt in
+/// the agent after it opens.
 pub fn prepare_agent_command(
-    preset_id: &str,
     base_command: &str,
     initial_prompt: Option<&str>,
 ) -> (String, bool) {
-    let prompt = match initial_prompt {
-        Some(p) if !p.trim().is_empty() => p,
-        _ => return (base_command.to_string(), false),
-    };
-
-    let escaped = shell_escape_for_ansi_c_quotes(prompt);
-
-    match preset_id {
-        "builtin-claude" => {
-            // Claude CLI: append prompt as ANSI-C quoted argument (preserves newlines)
-            (format!("{base_command} $'{escaped}'"), false)
-        }
-        "builtin-codex" => {
-            // Codex: prompt as positional argument
-            (format!("{base_command} $'{escaped}'"), false)
-        }
-        _ => {
-            // Gemini, Antigravity, Copilot, Cursor Agent, Amp, Grok,
-            // Droid, OpenCode, custom: inject prompt via PTY after startup
-            (base_command.to_string(), true)
-        }
-    }
+    (
+        base_command.to_string(),
+        initial_prompt.is_some_and(|prompt| !prompt.trim().is_empty()),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_launch_never_embeds_a_starting_prompt() {
+        let base = "claude --dangerously-skip-permissions";
+        for prompt in ["fix the issue", "--mcp-config x", "$(id)\n&calc"] {
+            assert_eq!(prepare_agent_command(base, Some(prompt)), (base.to_string(), true));
+        }
+        assert_eq!(prepare_agent_command(base, None), (base.to_string(), false));
+        assert_eq!(prepare_agent_command(base, Some("  ")), (base.to_string(), false));
+    }
 
     #[test]
     fn sanitize_basic() {
@@ -469,122 +440,6 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(deconflict_against("foo", &existing), "foo-4");
-    }
-
-    #[test]
-    fn prepare_claude_with_prompt() {
-        let (cmd, via_pty) = prepare_agent_command(
-            "builtin-claude",
-            "claude --dangerously-skip-permissions",
-            Some("fix the login bug"),
-        );
-        assert!(cmd.contains("fix the login bug"));
-        assert!(cmd.contains("$'"));
-        assert!(!via_pty);
-    }
-
-    #[test]
-    fn prepare_claude_with_multiline_prompt() {
-        let (cmd, via_pty) = prepare_agent_command(
-            "builtin-claude",
-            "claude --dangerously-skip-permissions",
-            Some("Issue #42: broken\nStatus: Open\n\n---\nFix it"),
-        );
-        // Uses $'...' ANSI-C quoting so bash interprets \n as real newlines
-        assert!(cmd.starts_with("claude --dangerously-skip-permissions $'"));
-        assert!(cmd.contains("\\n"));
-        assert!(!cmd.contains('\n')); // no literal newline bytes in the command
-        assert!(!via_pty);
-    }
-
-    #[test]
-    fn prepare_gemini_via_pty() {
-        let (cmd, via_pty) = prepare_agent_command(
-            "builtin-gemini",
-            "gemini --yolo",
-            Some("fix the login bug"),
-        );
-        assert_eq!(cmd, "gemini --yolo");
-        assert!(via_pty);
-    }
-
-    #[test]
-    fn prepare_no_prompt_no_change() {
-        let (cmd, via_pty) = prepare_agent_command(
-            "builtin-claude",
-            "claude --dangerously-skip-permissions",
-            None,
-        );
-        assert_eq!(cmd, "claude --dangerously-skip-permissions");
-        assert!(!via_pty);
-    }
-
-    #[test]
-    fn shell_escape_double_quotes() {
-        assert_eq!(
-            shell_escape_for_double_quotes(r#"say "hello""#),
-            r#"say \"hello\""#
-        );
-    }
-
-    #[test]
-    fn shell_escape_double_dollar() {
-        assert_eq!(
-            shell_escape_for_double_quotes("use $HOME"),
-            "use \\$HOME"
-        );
-    }
-
-    #[test]
-    fn shell_escape_double_newlines() {
-        assert_eq!(
-            shell_escape_for_double_quotes("line1\nline2\nline3"),
-            "line1\\nline2\\nline3"
-        );
-    }
-
-    #[test]
-    fn shell_escape_double_carriage_return() {
-        assert_eq!(
-            shell_escape_for_double_quotes("line1\r\nline2"),
-            "line1\\r\\nline2"
-        );
-    }
-
-    #[test]
-    fn ansi_c_escape_single_quotes() {
-        assert_eq!(
-            shell_escape_for_ansi_c_quotes("it's a test"),
-            "it\\'s a test"
-        );
-    }
-
-    #[test]
-    fn ansi_c_escape_newlines() {
-        assert_eq!(
-            shell_escape_for_ansi_c_quotes("line1\nline2\nline3"),
-            "line1\\nline2\\nline3"
-        );
-    }
-
-    #[test]
-    fn ansi_c_escape_preserves_dollar_and_backtick() {
-        // $'...' does not expand $vars or `backticks`, so they need no escaping
-        assert_eq!(
-            shell_escape_for_ansi_c_quotes("use $HOME and `cmd`"),
-            "use $HOME and `cmd`"
-        );
-    }
-
-    #[test]
-    fn ansi_c_escape_backslash_before_newline() {
-        // Existing backslash must be escaped BEFORE newline replacement
-        // Input: literal \ then newline then text
-        assert_eq!(
-            shell_escape_for_ansi_c_quotes("path\\\nline2"),
-            "path\\\\\\nline2"
-        );
-        // bash $'path\\\\\\nline2' → path\ + newline + line2
     }
 
     #[tokio::test]
@@ -708,13 +563,5 @@ mod tests {
         assert_eq!(out, "🚀🚀🚀🚀…");
     }
 
-    #[test]
-    fn ansi_c_escape_multiline_issue_prompt() {
-        let prompt = "Issue #42: Backend broken\nStatus: Open\n\nDescription:\nThe API returns 500\n\n---\nFix the bug";
-        let escaped = shell_escape_for_ansi_c_quotes(prompt);
-        assert!(!escaped.contains('\n')); // no literal newline bytes
-        assert!(escaped.contains("\\n")); // escaped newlines present
-        assert!(escaped.contains("Issue #42"));
-        assert!(escaped.contains("Fix the bug"));
-    }
+
 }
