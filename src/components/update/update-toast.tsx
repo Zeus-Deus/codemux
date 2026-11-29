@@ -17,7 +17,7 @@ import { manualUpdateCommand, releasePageUrl } from "@/lib/update-release";
  */
 function ToastShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="w-[340px] rounded-lg bg-popover px-4 py-3.5 text-popover-foreground shadow-float">
+    <div className="w-85 rounded-lg bg-popover px-4 py-3.5 text-popover-foreground shadow-float">
       {children}
     </div>
   );

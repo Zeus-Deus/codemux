@@ -1,5 +1,5 @@
 import { Checkbox } from "@/components/ui/checkbox";
-import { LocalSessionImportEntry } from "@/components/chat/LocalSessionImportEntry";
+import { useCanImportLocalSessions } from "@/components/chat/LocalSessionImportEntry";
 import { useMemo, useRef, useState } from "react";
 
 import { AlertTriangle, ArchiveRestore, Search, Trash2 } from "lucide-react";
@@ -31,6 +31,8 @@ import { useForceDelete } from "@/hooks/use-force-delete";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { WorktreeCleanupSettings } from "@/components/worktree-cleanup/worktree-cleanup-settings";
+import { useUIStore } from "@/stores/ui-store";
+import { SettingRow } from "./settings-primitives";
 
 /**
  * Settings → Archive.
@@ -161,7 +163,7 @@ function DeleteArchivedDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent showCloseButton={false} className="max-w-[360px]">
+      <DialogContent showCloseButton={false} className="max-w-90">
         <DialogHeader>
           <DialogTitle className="text-body">
             {isRoot
@@ -369,8 +371,10 @@ export function ArchiveSection() {
   if (archived.length === 0) {
     return (
       <div className="space-y-8">
-        <LocalSessionImportEntry />
-        <WorktreeCleanupSettings />
+        <div>
+          <ImportRecentChatsRow />
+          <WorktreeCleanupSettings />
+        </div>
         <div className="space-y-0.5">
         <p className="text-body-sm font-medium text-foreground">
           No archived workspaces
@@ -386,8 +390,10 @@ export function ArchiveSection() {
 
   return (
     <div className="space-y-8">
-      <LocalSessionImportEntry />
-      <WorktreeCleanupSettings />
+      <div>
+        <ImportRecentChatsRow />
+        <WorktreeCleanupSettings />
+      </div>
       <div className="relative">
         <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
         <Input
@@ -438,5 +444,23 @@ export function ArchiveSection() {
         />
       )}
     </div>
+  );
+}
+
+/** Importing copies chat history from this computer, so the row only shows
+ *  where that is possible. */
+function ImportRecentChatsRow() {
+  const canImport = useCanImportLocalSessions();
+  const setOpen = useUIStore((s) => s.setShowLocalSessionImport);
+  if (!canImport) return null;
+  return (
+    <SettingRow
+      label="Recent chats"
+      description="Copy recent Claude Code and Codex chats from this computer into read-only conversations."
+    >
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        Import recent chats
+      </Button>
+    </SettingRow>
   );
 }

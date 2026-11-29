@@ -479,7 +479,7 @@ function ChatGptAccounts() {
           </DetailRow>
         ))}
         {!saved.length && !pending && (
-          <p className="text-body-sm text-foreground">No ChatGPT account connected. Codex uses its own CLI sign-in.</p>
+          <p className="text-body-sm text-muted-foreground">No ChatGPT account connected. Codex uses its own CLI sign-in.</p>
         )}
         {(error || status?.error) && <p role="alert" className="text-body-sm text-bad">{error ?? status?.error}</p>}
       </div>

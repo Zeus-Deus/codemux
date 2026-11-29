@@ -168,12 +168,7 @@ function EndpointRow({ endpoint }: { endpoint: WebRemoteEndpoint }) {
             {endpoint.url}
           </code>
           {endpoint.recommended && (
-            <Badge
-              variant="outline"
-              className="border-transparent px-0 text-caption font-medium text-foreground"
-            >
-              Recommended
-            </Badge>
+            <span className="shrink-0 text-caption text-subtle-foreground">Recommended</span>
           )}
           {hint.secure ? (
             <Badge
@@ -348,7 +343,7 @@ function PairingPanel({
         <div className="shrink-0 self-center sm:self-start">
           <div
             className={cn(
-              "flex h-[168px] w-[168px] items-center justify-center rounded-lg bg-white p-2.5 shadow-sm ring-1 ring-black/5",
+              "flex size-42 items-center justify-center rounded-lg bg-white p-2.5 shadow-sm ring-1 ring-black/5",
               expired && "opacity-30",
             )}
           >
@@ -476,7 +471,7 @@ function PendingRow({
             </Badge>
           )}
         </div>
-        <p className="truncate text-body-sm text-subtle-foreground">
+        <p className="truncate text-label text-subtle-foreground">
           {d.platform || "Unknown platform"} ·{" "}
           {session.source === "account"
             ? "signed in and awaiting approval"
@@ -533,12 +528,9 @@ function DeviceRow({
           <p className="truncate text-body-sm font-medium text-foreground">
             {d.title}
           </p>
-          <Badge
-            variant="outline"
-            className="border-transparent px-0 text-caption text-subtle-foreground"
-          >
+          <span className="shrink-0 text-caption text-subtle-foreground">
             {isAccount ? "Account" : "Paired"}
-          </Badge>
+          </span>
           <StatusIndicator
             showLabel
             size="sm"
@@ -547,7 +539,7 @@ function DeviceRow({
             label={session.connected ? "Connected" : "Offline"}
           />
         </div>
-        <p className="truncate text-body-sm text-subtle-foreground">
+        <p className="truncate text-label text-subtle-foreground">
           {d.platform || "Unknown platform"} ·{" "}
           {isAccount ? "signed in" : "paired"} {relativeTime(session.created_at)}{" "}
           · last seen {relativeTime(session.last_seen_at)}
@@ -1666,12 +1658,7 @@ export function RemoteAccessSection() {
               icon={Globe}
               title="From anywhere"
               badge={
-                <Badge
-                  variant="outline"
-                  className="border-transparent px-0 text-caption font-medium text-foreground"
-                >
-                  Recommended
-                </Badge>
+                <span className="shrink-0 text-caption text-subtle-foreground">Recommended</span>
               }
               description={
                 <>
@@ -1937,7 +1924,8 @@ export function RemoteAccessSection() {
             {pending.length > 0 && (
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <p className="text-body-sm font-medium text-needs-you">
+                  <p className="flex items-center gap-1.5 text-body-sm font-medium text-needs-you">
+                    <StatusSymbol status="needs-you" size="sm" labelled={false} />
                     Waiting for approval
                   </p>
                   <Badge

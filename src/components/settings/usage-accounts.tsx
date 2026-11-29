@@ -88,7 +88,7 @@ export function AccountsSection({
                     <button
                       type="button"
                       onClick={onOpenLimits}
-                      className="hidden min-w-[9rem] justify-end gap-3 rounded-sm text-label tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:flex"
+                      className="hidden min-w-36 justify-end gap-3 rounded-sm text-label tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:flex"
                       title="Open Limits"
                     >
                       {windows.length > 0 ? (

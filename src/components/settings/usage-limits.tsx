@@ -267,9 +267,9 @@ function ProviderLimits({
     <section className="flex flex-col gap-2.5">
       <div className="flex items-center gap-2.5">
         {isKnownProvider(provider) ? (
-          <ProviderLogo provider={provider} className="h-[18px] w-[18px]" />
+          <ProviderLogo provider={provider} className="size-4.5" />
         ) : (
-          <span className="h-[18px] w-[18px]" aria-hidden />
+          <span className="size-4.5" aria-hidden />
         )}
         <h3 className="text-body font-medium">
           {seriesLabel(provider)}

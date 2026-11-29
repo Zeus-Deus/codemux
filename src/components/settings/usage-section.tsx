@@ -762,7 +762,7 @@ function UsageSkeleton() {
           <Skeleton className="h-10 w-64" />
           <Skeleton className="h-4 w-80" />
         </div>
-        <div className="flex w-[17rem] flex-col gap-2">
+        <div className="flex w-68 flex-col gap-2">
           <Skeleton className="h-3 w-24" />
           <Skeleton className="h-2 w-full" />
           <Skeleton className="h-12 w-full" />
@@ -771,7 +771,7 @@ function UsageSkeleton() {
       <div className="flex flex-col gap-3">
         <Skeleton className="h-3 w-20" />
         <Skeleton className="h-5 w-72" />
-        <Skeleton className="h-[232px] w-full" />
+        <Skeleton className="h-58 w-full" />
       </div>
       <Skeleton className="h-56 w-full rounded-lg" />
     </div>
@@ -912,7 +912,7 @@ function HeadlineSection({
       {metric === "cost" ? (
         <PricingCoverage confidence={summary.confidence} />
       ) : (
-        <div className="flex w-[15rem] flex-col gap-1.5">
+        <div className="flex w-60 flex-col gap-1.5">
           <Eyebrow>Reused from cache</Eyebrow>
           <span className="text-body font-semibold tabular-nums">
             {formatPercent(totals.cache_read_share)}
@@ -959,7 +959,7 @@ function PricingCoverage({ confidence }: { confidence: CostConfidence }) {
   ];
   const lead = [...sources].sort((a, b) => b.share - a.share)[0]!;
   return (
-    <div className="flex w-[17rem] flex-col gap-2">
+    <div className="flex w-68 flex-col gap-2">
       <Eyebrow>How it&apos;s priced</Eyebrow>
       <div className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-line-strong" role="img" aria-label={sources.map((s) => `${s.label} ${formatPercent(s.share)}`).join(", ")}>
         {sources
@@ -1476,7 +1476,7 @@ function ToolGroup({
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-3 px-4 py-3.5 @xl:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)_auto] @2xl:grid-cols-[minmax(10rem,13rem)_11.5rem_minmax(0,1fr)_auto]">
         <span className="flex min-w-0 items-center gap-2.5">
           {isKnownProvider(provider.provider) ? (
-            <ProviderLogo provider={provider.provider} className="h-[18px] w-[18px] shrink-0" />
+            <ProviderLogo provider={provider.provider} className="size-4.5 shrink-0" />
           ) : (
             <span
               className={cn("size-2.5 shrink-0 rounded-full", seriesFill(provider.provider))}
@@ -1569,7 +1569,7 @@ function ToolGroup({
               of {metric === "cost" ? "value" : "tokens"}
             </span>
           </span>
-          <span className="flex w-[6.5rem] flex-col items-end gap-0.5">
+          <span className="flex w-26 flex-col items-end gap-0.5">
             <span className="select-text text-body font-semibold tabular-nums">
               {formatMetric(value, metric)}
             </span>
@@ -1597,7 +1597,7 @@ function ToolGroup({
                   onFocus={() => onHoverModel(m)}
                   onBlur={() => onHoverModel(null)}
                   aria-label={`Open ${m.model} details`}
-                  className="group grid w-full grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 py-1.5 pl-8 pr-4 text-left @xl:grid-cols-[minmax(0,1fr)_6rem_4.5rem_6.5rem_1rem] @xl:gap-x-4 @xl:pl-[3.25rem] transition-colors duration-150 hover:bg-accent/20 focus-visible:bg-accent/20 focus-visible:outline-none"
+                  className="group grid w-full grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 py-1.5 pl-8 pr-4 text-left @xl:grid-cols-[minmax(0,1fr)_6rem_4.5rem_6.5rem_1rem] @xl:gap-x-4 @xl:pl-13 transition-colors duration-150 hover:bg-accent/20 focus-visible:bg-accent/20 focus-visible:outline-none"
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="truncate font-mono text-body-sm text-foreground">{m.model}</span>
@@ -1643,7 +1643,7 @@ function ToolGroup({
             );
           })}
           {models.length > MODELS_SHOWN && (
-            <li className="pl-8 pt-1 @xl:pl-[3.25rem]">
+            <li className="pl-8 pt-1 @xl:pl-13">
               <button
                 type="button"
                 onClick={() => setShowAll((v) => !v)}

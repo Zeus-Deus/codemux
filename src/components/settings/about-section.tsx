@@ -75,9 +75,8 @@ export function AboutSection() {
           description={[version && `Codemux v${version}`, channel].filter(Boolean).join(" · ")}
         >
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
-            className="text-muted-foreground"
             onClick={() => void openUrl(releaseNotesUrl).catch(console.error)}
           >
             Release notes
@@ -279,7 +278,7 @@ function ResetSettingsRow() {
         label="Reset settings"
         description="Return every synced setting (appearance, editor, terminal, Git, shortcuts, notifications, browser, agent chat and session restore) to its default, and delete your custom themes and custom source-control hosts. Signed in, this applies on every device. Preferences kept only on this device, such as density and sidebar options, stay as they are."
       >
-        <Button variant="destructive" size="sm" disabled={resetting} onClick={() => setConfirming(true)}>
+        <Button variant="outline" size="sm" className="text-bad hover:bg-bad-soft" disabled={resetting} onClick={() => setConfirming(true)}>
           {resetting ? "Resetting…" : "Reset…"}
         </Button>
       </SettingRow>

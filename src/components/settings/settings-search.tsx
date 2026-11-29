@@ -170,8 +170,8 @@ export function SettingsNavSearch({
                         onMouseMove={() => setActiveIndex(optionIndex)}
                         onClick={() => go(result)}
                         className={cn(
-                          "flex min-h-8 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-body-sm text-foreground transition-colors duration-100",
-                          selected && "bg-sel",
+                          "flex min-h-8 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-body-sm transition-colors duration-100",
+                          selected ? "bg-sel text-foreground" : "text-muted-foreground",
                         )}
                       >
                         {/* Long labels wrap rather than truncate: the nav is

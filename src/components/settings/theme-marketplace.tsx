@@ -96,7 +96,7 @@ export function ThemeMarketplacePanel({
   };
 
   return (
-    <div className="flex flex-col gap-[7px]">
+    <div className="flex flex-col gap-1.75">
       <span className="text-caption font-medium text-subtle-foreground">
         Search the Marketplace
       </span>

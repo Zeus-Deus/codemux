@@ -469,7 +469,7 @@ function FontFamilyPicker({
           <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[300px] p-0" onOpenAutoFocus={(event) => event.preventDefault()}>
+      <PopoverContent align="end" className="w-75 p-0" onOpenAutoFocus={(event) => event.preventDefault()}>
         <Command shouldFilter={false}>
           <CommandInput
             autoFocus

@@ -285,7 +285,7 @@ function KeybindRow({
   return (
     <div className="group/kb flex min-h-7.5 items-start justify-between gap-3 py-0.5">
       <div className="min-w-0 flex-1 py-0.5">
-        <span className="text-body-sm leading-[1.375rem] text-foreground">{entry.label}</span>
+        <span className="text-body-sm leading-5.5 text-foreground">{entry.label}</span>
         {entry.description && (
           <p className="max-w-prose text-label leading-relaxed text-subtle-foreground">
             {entry.description}
@@ -368,7 +368,10 @@ function KeybindRow({
         })()}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      {/* A key's own padding hangs past the column, so its text lines up
+          with the right edge of the controls above. The recording box is
+          drawn, so it stays inside. */}
+      <div className={cn("flex shrink-0 items-center gap-1", !isRecording && "-mr-2")}>
         {/* Reset button (only for customized bindings) */}
         {entry.isCustom && !isRecording && (
           <button

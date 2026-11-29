@@ -32,7 +32,7 @@ export function ThemeImportSourcePicker({
   onApply?: (text: string) => void;
 }) {
   return (
-    <div className="flex flex-col gap-[7px]">
+    <div className="flex flex-col gap-1.75">
       <span className="text-body-sm font-semibold text-muted-foreground">
         Where is it from?
       </span>

@@ -129,7 +129,8 @@ export function PlatformPluginsSection() {
     <section ref={sectionRef} className="mt-9" data-platform-plugins>
       <SubsectionHeader
         title="Isolated plugins"
-        className="mb-1.5 flex-wrap [&_h3]:whitespace-nowrap"
+        description="Each runs in its own background process and reaches Codemux only through the permissions you grant. It is still trusted code running as your user, with your access to files and the network."
+        className="mb-3 [&_h3]:whitespace-nowrap"
         action={
           <div className="flex items-center gap-1">
             <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void refreshPlatformCatalogue()}>
@@ -143,10 +144,6 @@ export function PlatformPluginsSection() {
           </div>
         }
       />
-      <p className="mb-4 max-w-prose text-body-sm leading-relaxed text-subtle-foreground">
-        Each runs in its own background process and reaches Codemux only through the permissions you grant. It is
-        still trusted code running as your user, with your access to files and the network.
-      </p>
       {unavailable ? (
         <p
           className="mb-4 max-w-prose text-body-sm text-muted-foreground"
@@ -172,7 +169,7 @@ export function PlatformPluginsSection() {
         </div>
       ) : installations.length === 0 ? (
         catalogue === null ? null : (
-          <p className="text-body-sm text-muted-foreground">
+          <p className="max-w-prose text-body-sm text-subtle-foreground">
             No isolated plugins yet. Add one from a folder on this computer. Git URL installs are temporarily paused.
           </p>
         )
@@ -381,7 +378,7 @@ function PluginBrowser({
     <div ref={containerRef} data-platform-plugin-browser={narrow ? "narrow" : "wide"}>
       <div
         className={cn(
-          !narrow && "grid h-[min(42rem,calc(100dvh-12rem))] min-h-[26rem] grid-cols-[15rem_minmax(0,1fr)] gap-x-8",
+          !narrow && "grid h-[min(42rem,calc(100dvh-12rem))] min-h-104 grid-cols-[15rem_minmax(0,1fr)] gap-x-8",
         )}
       >
         {showList ? (

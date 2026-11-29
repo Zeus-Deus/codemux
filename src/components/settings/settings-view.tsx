@@ -640,8 +640,9 @@ function BrowserSection() {
           description="Completely resets the browser profile. Removes cookies, cache, screenshots, and all saved data."
         >
           <Button
-            variant="destructive"
+            variant="outline"
             size="sm"
+            className="text-bad hover:bg-bad-soft"
             disabled={clearing !== null}
             onClick={handleClearAll}
           >
@@ -2303,9 +2304,8 @@ export function SettingsView() {
                 description="Family, size, and live terminal preview live with the rest of Codemux typography."
               >
                 <Button
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
-                  className="text-muted-foreground"
                   onClick={() => openSection("appearance")}
                 >
                   Open Appearance

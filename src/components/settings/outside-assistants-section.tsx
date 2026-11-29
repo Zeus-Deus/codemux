@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, RotateCw } from "lucide-react";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { Button, InlineButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -217,7 +217,7 @@ function NativeOutsideAssistantsSection() {
       <SectionHeader
         title="Outside assistants"
         description={<>{DESCRIPTION}{" "}<InlineButton tone="muted" onClick={() => void openUrl(OUTSIDE_AGENTS_GUIDE_URL).catch(console.error)}>Setup guide<ExternalLink className="size-3" aria-hidden /></InlineButton></>}
-        action={<Button variant="ghost" size="sm" disabled={busy} aria-label="Refresh outside assistants" onClick={() => { setError(null); void reload(); }}>Refresh</Button>}
+        action={<Button variant="outline" size="sm" disabled={busy} aria-busy={busy || undefined} aria-label="Refresh outside assistants" onClick={() => { setError(null); void reload(); }}><RotateCw aria-hidden />Refresh</Button>}
       />
       {error && <p role="alert" className="mb-3 text-label text-bad">{error}</p>}
       {subscriptionError && <p role="alert" className="mb-3 text-label text-bad">{subscriptionError}</p>}

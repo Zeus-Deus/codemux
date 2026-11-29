@@ -77,7 +77,7 @@ export function ThemeStudio() {
     <Dialog open={request !== null} onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[min(720px,calc(100vh-4rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-xl bg-popover p-0 sm:max-w-[1000px]"
+        className="flex h-[min(720px,calc(100vh-4rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-xl bg-popover p-0 sm:max-w-250"
       >
         {request && (
           <StudioBody
@@ -320,7 +320,7 @@ function StudioBody({
 
       {/* Body */}
       <div className="flex min-h-0 flex-1">
-        <div className="flex w-[330px] flex-none flex-col gap-4 overflow-y-auto border-r border-line px-5 py-4">
+        <div className="flex w-82.5 flex-none flex-col gap-4 overflow-y-auto border-r border-line px-5 py-4">
           {rolesOpen ? (
             <RoleEditorColumn
               draft={roleDraft}
@@ -497,7 +497,7 @@ function SolvedRoles({ theme }: { theme: ThemeDefinition }) {
           · {theme.scheme}
         </span>
       </div>
-      <div className="grid grid-cols-8 gap-[5px]">
+      <div className="grid grid-cols-8 gap-1.25">
         {swatches.map((color, index) => (
           <span
             key={`${color}-${index}`}
@@ -587,7 +587,7 @@ function ImportColumn({
                 : "Paste the colour-theme JSON, or drop the file below."
             }
             aria-label="Theme source"
-            className="min-h-[132px] resize-none rounded-none border-0 bg-transparent font-mono text-label leading-[1.7] shadow-none focus-visible:ring-0"
+            className="min-h-33 resize-none rounded-none border-0 bg-transparent font-mono text-label leading-[1.7] shadow-none focus-visible:ring-0"
           />
           <div className="flex items-center gap-2 px-2.5 py-2">
             <Button
@@ -645,7 +645,7 @@ function DerivedRoles({ result }: { result: ThemeImportResult }) {
   const rest = result.derived.length - shown.length;
   const backdrop = normalizeColor(result.theme.roles.background) ?? "#000000";
   return (
-    <div className="flex flex-col gap-[7px]">
+    <div className="flex flex-col gap-1.75">
       <ColumnLabel>
         {result.derived.length} role{result.derived.length === 1 ? "" : "s"} filled in for you
       </ColumnLabel>
@@ -743,7 +743,7 @@ function NameField({ value, onChange }: { value: string; onChange: (value: strin
         onChange={(event) => onChange(event.target.value)}
         maxLength={48}
         aria-label="Theme name"
-        className="h-[34px] rounded-md text-body"
+        className="h-8.5 rounded-md text-body"
       />
     </label>
   );
@@ -772,7 +772,7 @@ function SeedRow({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         aria-label={`${label} value`}
-        className="w-[76px] bg-transparent text-right font-mono text-body-sm text-foreground outline-none"
+        className="w-19 bg-transparent text-right font-mono text-body-sm text-foreground outline-none"
       />
     </label>
   );

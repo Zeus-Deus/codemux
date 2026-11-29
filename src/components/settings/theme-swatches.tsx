@@ -15,7 +15,7 @@ export function ThemeCoins({ theme, size }: { theme: ThemeDefinition; size: numb
     // dark page. `foreground` flips with the page, so both stay drawn.
     <span className="flex flex-none items-center" aria-hidden="true">
       <span
-        className="rounded-full border border-hairline-strong"
+        className="rounded-full border border-line-strong"
         style={{ ...disc, background: theme.roles.card }}
       />
       <span
@@ -58,12 +58,12 @@ export function ThemeSchemeBadge({
 /** The four ANSI hues a theme row shows as proof the terminal changes too. */
 export function ThemeAnsiDots({ theme }: { theme: ThemeDefinition }) {
   return (
-    <span className="flex flex-none gap-[3px]" aria-hidden="true">
+    <span className="flex flex-none gap-0.75" aria-hidden="true">
       {[theme.ansi.green, theme.ansi.yellow, theme.ansi.cyan, theme.ansi.magenta].map(
         (color, index) => (
           <span
             key={`${color}-${index}`}
-            className="size-[9px] rounded-sm"
+            className="size-2.25 rounded-sm"
             style={{ background: color }}
           />
         ),
