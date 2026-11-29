@@ -175,6 +175,7 @@ import type {
   UserSettings,
   WebRemoteBindScope,
   WebRemoteRegistrationStatus,
+  BlockedRelayBrowser,
   WebRemoteSessionView,
   WebRemoteStatus,
   WorkspaceSnapshot,
@@ -4430,6 +4431,25 @@ function buildWebRemoteRegistration(): WebRemoteRegistrationStatus {
   };
 }
 let webRemoteSessions: WebRemoteSessionView[] = mockWebRemoteSessions();
+let webRemoteBlockedRelayBrowsers: BlockedRelayBrowser[] =
+  new URLSearchParams(location.search).get("webRemoteMock") === "approval-recovery"
+    ? [{ id: "mock-blocked-relay", name: "Relay browser 7C91AB23" }]
+    : [];
+const mockRelayBrowserIds = new Set(webRemoteBlockedRelayBrowsers.map((browser) => browser.id));
+
+function blockMockRemoteBrowser(sessionId: string): WebRemoteStatus {
+  const session = webRemoteSessions.find((session) => session.id === sessionId);
+  if (session && mockRelayBrowserIds.has(sessionId)) {
+    webRemoteBlockedRelayBrowsers = [
+      ...webRemoteBlockedRelayBrowsers,
+      { id: session.id, name: session.name },
+    ];
+  }
+  webRemoteSessions = webRemoteSessions.filter((session) => session.id !== sessionId);
+  emitWebRemoteState();
+  return buildWebRemoteStatus();
+}
+
 let webRemoteLiveSeq = 0;
 
 function buildWebRemoteStatus(): WebRemoteStatus {
@@ -5218,6 +5238,10 @@ const handlers: Record<string, Handler> = {
       protected: true,
       archived_at: 0,
     });
+    workspace.tabs = [];
+    workspace.surfaces = [];
+    workspace.active_tab_id = "";
+    workspace.active_surface_id = "";
     appState = { ...appState, workspaces: [...appState.workspaces, workspace] };
     emitAppState();
     return id;
@@ -6619,12 +6643,8 @@ const handlers: Record<string, Handler> = {
     return undefined;
   },
   /**
-   * Records the launch instead of spawning anything.
-   *
-   * The prompt is the whole point of the agent-handoff surfaces, and in
-   * dev there is no PTY to type it into — so it is echoed to the console
-   * and kept on `window.__codemuxAgentHandoffs`, which makes "did the
-   * prompt survive the route?" answerable from the browser console.
+   * Records the launch instead of spawning a PTY. The starting prompt stays
+   * in Drafts; the record lets the mock UI show which preset was selected.
    */
   apply_preset: (a) => {
     const record = {
@@ -6638,7 +6658,7 @@ const handlers: Record<string, Handler> = {
       `[mock] apply_preset → ${record.presetId} in ${record.workspaceId} (${record.overrideMode})`,
       record.prompt ?? "(no prompt)",
     );
-    return undefined;
+    return null;
   },
 
   // ── Editors / tooling ──
@@ -7339,8 +7359,9 @@ const handlers: Record<string, Handler> = {
     return {
       ok: true,
       message:
-        `codemux-remote v${MOCK_REMOTE_VERSION} reinstalled on ${host.name} — daemon restarted; ` +
-        "the next push uses the fresh binary.",
+        `codemux-remote v${MOCK_REMOTE_VERSION} reinstalled on ${host.name}. ` +
+        "Active terminal daemons keep running and use the new binary when they restart. " +
+        "Stopped headless services are started; running ones use the new binary after restart.",
     };
   },
 
@@ -7415,8 +7436,21 @@ const handlers: Record<string, Handler> = {
   web_remote_create_pairing: () => mockWebRemotePairing(),
   web_remote_list_endpoints: () => mockWebRemoteEndpoints(webRemotePort),
   web_remote_list_sessions: () => webRemoteSessions,
-  web_remote_revoke_session: (a) => {
-    webRemoteSessions = webRemoteSessions.filter((s) => s.id !== a.sessionId);
+  web_remote_revoke_session: (a) => blockMockRemoteBrowser(String(a.sessionId)),
+  web_remote_list_blocked_relay_browsers: () => webRemoteBlockedRelayBrowsers,
+  web_remote_restore_relay_browser: (a) => {
+    const browser = webRemoteBlockedRelayBrowsers.find((browser) => browser.id === a.sessionId);
+    if (!browser) throw new Error("Blocked relay browser is no longer available.");
+    webRemoteBlockedRelayBrowsers = webRemoteBlockedRelayBrowsers.filter((entry) => entry !== browser);
+    webRemoteSessions = [...webRemoteSessions, {
+      ...browser,
+      user_agent: null,
+      created_at: new Date().toISOString(),
+      last_seen_at: null,
+      approved: false,
+      connected: false,
+      source: "account",
+    }];
     emitWebRemoteState();
     return buildWebRemoteStatus();
   },
@@ -7427,11 +7461,7 @@ const handlers: Record<string, Handler> = {
     emitWebRemoteState();
     return buildWebRemoteStatus();
   },
-  web_remote_reject_session: (a) => {
-    webRemoteSessions = webRemoteSessions.filter((s) => s.id !== a.sessionId);
-    emitWebRemoteState();
-    return buildWebRemoteStatus();
-  },
+  web_remote_reject_session: (a) => blockMockRemoteBrowser(String(a.sessionId)),
 
   // ── Cross-device workspace sync registry ──
   //
@@ -7746,17 +7776,28 @@ const handlers: Record<string, Handler> = {
   // No mock project has a `.codemux/config.json`; like the backend, that
   // reads as null, so the DB scripts below are the effective config.
   get_workspace_config: () => null,
-  get_project_scripts: (a) =>
-    mockProjectScripts.get(a.path as string) ?? {
-      setup: [],
-      teardown: [],
-      run: null,
-      worktree_includes: [],
-    },
+  get_project_scripts: (a) => mockProjectScripts.get(a.path as string) ?? {
+    setup: [],
+    teardown: [],
+    run: null,
+    worktree_includes: [],
+  },
+  get_project_scripts_for_review: (a) => ({
+    ...(handlers.get_project_scripts(a) as ProjectScripts),
+    review_id: `fixture-project:${a.path}`,
+  }),
+  discard_project_scripts_review: () => null,
   // Kept in memory so the titlebar Run button flips from "Set Run" to
   // "Run" after a command is picked in its popover.
   set_project_scripts: (a) => {
     mockProjectScripts.set(a.path as string, a.scripts as ProjectScripts);
+    return null;
+  },
+  set_project_run_script: (a) => {
+    mockProjectScripts.set(a.path as string, {
+      ...(handlers.get_project_scripts(a) as ProjectScripts),
+      run: a.run as string,
+    });
     return null;
   },
   detect_run_candidates: () => [
@@ -8149,6 +8190,12 @@ const handlers: Record<string, Handler> = {
       String(a.repoPath ?? `${MOCK_HOME_DIR}/projects/codemux`),
       String(a.branch ?? "mock-branch"),
     );
+    if (a.layout === "empty" && !a.initialChat) {
+      ws.tabs = [];
+      ws.surfaces = [];
+      ws.active_tab_id = "";
+      ws.active_surface_id = "";
+    }
     if (a.initialChat && ws.surfaces[0].root.kind === "agent_chat") {
       const chat = a.initialChat as { provider: AgentChatProviderKind; thread_id: string };
       ws.surfaces[0].root.provider = chat.provider;
@@ -8159,6 +8206,27 @@ const handlers: Record<string, Handler> = {
     // snapshot is asynchronous. Follow-up rename/activate must find it.
     appState = { ...appState, workspaces: [...appState.workspaces, ws] };
     setTimeout(() => emitAppState(), 0);
+    return {
+      workspace_id: ws.workspace_id,
+      cwd: ws.cwd,
+      adopted: false,
+      initial_tab_id: ws.tabs[0]?.tab_id ?? null,
+    };
+  },
+  import_worktree_workspace: (a) => {
+    const path = String(a.worktreePath ?? "");
+    const branch = String(a.branch ?? "mock-branch");
+    const ws = buildWorktreeWorkspace(path, branch);
+    ws.cwd = path;
+    ws.worktree_path = path;
+    if (a.layout === "empty") {
+      ws.tabs = [];
+      ws.surfaces = [];
+      ws.active_tab_id = "";
+      ws.active_surface_id = "";
+    }
+    appState = { ...appState, workspaces: [...appState.workspaces, ws] };
+    emitAppState();
     return ws.workspace_id;
   },
   // Reuses the Home workspace or adds one rooted at the mock home dir, so
@@ -8272,10 +8340,8 @@ const handlers: Record<string, Handler> = {
   /**
    * A real extra terminal tab, so an agent handoff is visible in dev.
    *
-   * The handoff opens a fresh tab and then applies the preset to it
-   * (the only `apply_preset` path that carries a prompt), so a mock that
-   * returned a bare id would make the most important half of the
-   * interaction invisible in the browser.
+   * The handoff opens a fresh tab and then applies the preset to it, so a
+   * mock that returned a bare id would hide the terminal in the browser.
    */
   create_tab: (a) => {
     const ws = findWorkspace(a.workspaceId);
@@ -8662,6 +8728,7 @@ const handlers: Record<string, Handler> = {
     emitAppState();
     return archiveId;
   },
+  archive_workspace_without_teardown: (a) => handlers.archive_workspace(a),
   unarchive_workspace: (a) => {
     const entries = appState.archived_workspaces ?? [];
     const entry = entries.find((e) => e.archive_id === a.archiveId);

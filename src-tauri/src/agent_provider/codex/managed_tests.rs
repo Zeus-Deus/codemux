@@ -75,8 +75,11 @@ for line in sys.stdin:
     binary
 }
 pub(crate) fn wire(root: &std::path::Path) -> Vec<Value> {
-    std::fs::read_to_string(root.join("wire.jsonl"))
-        .unwrap_or_default()
+    let log = std::fs::read_to_string(root.join("wire.jsonl")).unwrap_or_default();
+    // The fixture may be mid-append, and a reader can see part of a write.
+    // Only newline-terminated records are complete; a later read sees the rest.
+    let complete = log.rfind('\n').map_or("", |end| &log[..end]);
+    complete
         .lines()
         .map(|s| serde_json::from_str(s).unwrap())
         .collect()
