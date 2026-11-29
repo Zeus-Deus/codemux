@@ -76,7 +76,7 @@ export function HooksManager({ open, onOpenChange, cwd, threadId }: HooksManager
         {catalogue?.hooks.length === 0 && <p className="py-6 text-muted-foreground">No lifecycle hooks found in this directory. Add hooks through Codex configuration or an installed plugin, then refresh.</p>}
         {!!catalogue?.hooks.length && <div className="grid min-h-0 gap-4 overflow-y-auto sm:grid-cols-[220px_minmax(0,1fr)]">
           <div className="space-y-1" aria-label="Lifecycle hooks">
-            {catalogue.hooks.map((hook) => <button key={hook.key} type="button" disabled={busy} aria-pressed={selectedKey === hook.key} onClick={() => setSelectedKey(hook.key)} className={cn("w-full rounded-md px-3 py-2 text-left hover:bg-accent disabled:opacity-60", selectedKey === hook.key && "bg-accent")}>
+            {catalogue.hooks.map((hook) => <button key={hook.key} type="button" disabled={busy} aria-pressed={selectedKey === hook.key} onClick={() => setSelectedKey(hook.key)} className={cn("w-full rounded-md px-3 py-2 text-left hover:bg-sel disabled:text-subtle-foreground", selectedKey === hook.key && "bg-sel")}>
               <span className="block font-medium">{hook.eventName.replace(/^./, (letter) => letter.toUpperCase())}</span>
               <span className="mt-1 block text-label text-muted-foreground">{hook.source} · {hook.isManaged ? "Managed" : hook.trustStatus} · {hook.enabled ? "Enabled" : "Disabled"}</span>
             </button>)}

@@ -1698,7 +1698,7 @@ export const MessageList = memo(function MessageList({
         <ChildOriginMarker />
         <ChatForkMarker messages={ordered} />
         {showStalled && (
-          <div className="mt-[13px]">
+          <div className="mt-3.25">
             <RunStalledNotice
               silentForSecs={stalled.silentForSecs}
               onStop={onStop}
@@ -1707,12 +1707,12 @@ export const MessageList = memo(function MessageList({
           </div>
         )}
         {showLiveMarker && (compacting || !showStalled) && (
-          <div className="mt-[13px]">
+          <div className="mt-3.25">
             <StreamingMarker messages={ordered} compacting={compacting} workspaceId={workspaceId} />
           </div>
         )}
         {interrupted && !streaming && (
-          <div className="mt-[13px]">
+          <div className="mt-3.25">
             <RunInterruptedDivider />
           </div>
         )}
@@ -1831,10 +1831,8 @@ export const MessageList = memo(function MessageList({
             bottom: "calc(1rem + var(--composer-overlay-height, 0px))",
           }}
           className={cn(
-            "absolute left-1/2 z-10 w-auto -translate-x-1/2 rounded-full border bg-card font-semibold shadow-lg ease-out hover:bg-card hover:text-foreground data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-bottom-2 data-[state=open]:duration-150 data-[state=closed]:pointer-events-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-bottom-1 data-[state=closed]:duration-100",
-            approvalPending
-              ? "border-status-working/50 text-foreground"
-              : "border-border text-muted-foreground",
+            "absolute left-1/2 z-10 w-auto -translate-x-1/2 rounded-full bg-popover font-semibold shadow-float ease-out hover:bg-popover hover:text-foreground data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-bottom-2 data-[state=open]:duration-150 data-[state=closed]:pointer-events-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-bottom-1 data-[state=closed]:duration-100",
+            approvalPending ? "text-needs-you" : "text-muted-foreground",
           )}
         >
           {/* Approvals render at the live edge, so off the edge means the
@@ -2625,7 +2623,9 @@ function TurnFoldRow({
     // the fold's place rather than a toggle.
     return (
       <div className="flex min-h-6 flex-wrap items-center gap-x-4 gap-y-1">
-        <span className="flex items-center gap-2 text-body-sm tabular-nums text-subtle-foreground">
+        <span className="-ml-0.5 flex items-center gap-2 text-body-sm tabular-nums text-subtle-foreground">
+          {/* Holds the chevron's place so every turn's label starts in one column. */}
+          <span aria-hidden className="size-3 shrink-0" />
           {liveSince == null ? (
             label
           ) : (

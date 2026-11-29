@@ -676,7 +676,7 @@ export const SELECTED_FILL_CONTRAST = 1.1;
  * that matches their popover or canvas exactly, so a fixed role is not
  * enough on its own.
  */
-export function selectedFill(fill: string, surfaces: readonly string[], ink: string): string {
+export function selectedFill(fill: string, surfaces: readonly string[], ink: string, minContrast = SELECTED_FILL_CONTRAST): string {
   const backdrop = normalizeColor(surfaces[0] ?? "#000000") ?? "#000000";
   const resolved = surfaces.map((surface) => normalizeColor(surface, backdrop) ?? backdrop);
   const base = parseHex(normalizeColor(fill, backdrop) ?? backdrop)!;
@@ -686,7 +686,7 @@ export function selectedFill(fill: string, surfaces: readonly string[], ink: str
     g: base.g + (toward.g - base.g) * weight,
     b: base.b + (toward.b - base.b) * weight,
   });
-  const standsOff = (color: string) => resolved.every((surface) => contrastRatio(color, surface) >= SELECTED_FILL_CONTRAST);
+  const standsOff = (color: string) => resolved.every((surface) => contrastRatio(color, surface) >= minContrast);
   for (let weight = 0; weight <= 0.4; weight += 0.02) {
     const candidate = mix(weight);
     if (standsOff(candidate)) return candidate;
@@ -700,6 +700,21 @@ export function selectedFills(roles: Pick<ThemeRoleMap, "background" | "popover"
     panel: selectedFill(roles.accent, [roles.background, roles.popover], roles.foreground),
     sidebar: selectedFill(roles.sidebarAccent, [roles.sidebar], roles.foreground),
   };
+}
+
+/**
+ * How far a soft block (the person's message, a code block) stands off the
+ * panel. Quieter than a selected row: it is a resting fill, not a state.
+ */
+export const SOFT_FILL_CONTRAST = 1.06;
+
+/**
+ * The fill for a soft block on the panel: the raised surface, unless the
+ * palette's raised surface is the panel itself (a white popover on a white
+ * canvas), in which case it is pulled toward the ink just far enough to show.
+ */
+export function softFill(roles: Pick<ThemeRoleMap, "background" | "popover" | "foreground">): string {
+  return selectedFill(roles.popover, [roles.background], roles.foreground, SOFT_FILL_CONTRAST);
 }
 
 function readableOn(background: string, tintedHue?: number): string {
@@ -1309,6 +1324,7 @@ function writeThemeVariables(root: HTMLElement, theme: ThemeDefinition) {
   const fills = selectedFills(theme.roles);
   root.style.setProperty("--cm-theme-sel", fills.panel);
   root.style.setProperty("--cm-theme-sidebar-sel", fills.sidebar);
+  root.style.setProperty("--cm-theme-soft", softFill(theme.roles));
   root.dataset.themeId = theme.id;
   // The palette owns the scheme. `.dark` still drives Tailwind's `dark:`
   // variant and the handful of scheme-specific rules in globals.css;

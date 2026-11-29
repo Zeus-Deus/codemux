@@ -330,7 +330,7 @@ export function MarkdownLocalImage({
 
   return (
     <span
-      className="not-prose my-3 block max-w-2xl overflow-hidden rounded-lg bg-popover"
+      className="not-prose my-3 block max-w-2xl overflow-hidden rounded-lg bg-soft"
       data-chat-local-image
       data-chat-local-image-path={path}
     >

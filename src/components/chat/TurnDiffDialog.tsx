@@ -64,7 +64,7 @@ function OmittedFile({ file, reason }: { file: TurnDiffFile; reason?: string }) 
   reason ??= file.patch_omitted ? OMITTED_REASON[file.patch_omitted] : "No textual changes";
   return (
     <div
-      className="flex items-center justify-between gap-3 rounded-md bg-popover px-3 py-2"
+      className="flex items-center justify-between gap-3 rounded-md bg-soft px-3 py-2"
       data-testid="turn-diff-omitted"
     >
       <span className="flex min-w-0 items-center gap-2 font-mono text-body-sm text-muted-foreground">
@@ -184,7 +184,9 @@ export function TurnDiffDialog({
   } else {
     body = (
       <ChatFileLinkContext.Provider value={{ workspaceId, cwd: diff.repo_root }}>
-        <div className="flex flex-col gap-3" data-testid="turn-diff-files">
+        {/* Inside the raised dialog a soft block takes the selected fill, which
+            stands off the dialog surface in every palette. */}
+        <div className="flex flex-col gap-3 [--soft:var(--sel)]" data-testid="turn-diff-files">
           {diff.files.map((file) =>
             file.patch === null ? (
               <OmittedFile key={file.path} file={file} />

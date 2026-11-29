@@ -558,6 +558,7 @@ function ApprovalFooter({
               type="button"
               variant="destructive"
               size="sm"
+              className="border-line-strong"
               onClick={confirmDeny}
             >
               Confirm deny

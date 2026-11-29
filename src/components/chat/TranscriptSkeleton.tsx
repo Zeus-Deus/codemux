@@ -18,7 +18,7 @@ export function TranscriptSkeleton() {
       className="min-h-0 w-full flex-1 overflow-hidden"
     >
       <div className={cn(CHAT_COLUMN, "flex flex-col gap-2.5 pt-16")}>
-        <Skeleton className="ml-auto h-10 w-2/5 rounded-lg bg-popover" />
+        <Skeleton className="ml-auto h-10 w-2/5 rounded-lg bg-soft" />
         <Skeleton className="mt-4 h-3 w-11/12 bg-sel" />
         <Skeleton className="h-3 w-4/5 bg-sel" />
         <Skeleton className="h-3 w-3/5 bg-sel" />

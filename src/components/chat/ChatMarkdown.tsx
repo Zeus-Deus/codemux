@@ -130,7 +130,7 @@ const proseClasses = [
   "prose-pre:m-0 prose-pre:p-0 prose-pre:bg-transparent prose-pre:text-inherit prose-pre:rounded-none prose-pre:border-0 prose-pre:leading-snug",
   // Tables — plugin-default spacing is loose; pull in for chat.
   "prose-table:my-3 prose-table:text-[0.9em]",
-  "prose-th:px-3 prose-th:py-1.5 prose-th:bg-popover prose-th:font-semibold prose-th:text-foreground prose-th:border prose-th:border-line",
+  "prose-th:px-3 prose-th:py-1.5 prose-th:bg-soft prose-th:font-semibold prose-th:text-foreground prose-th:border prose-th:border-line",
   "prose-td:px-3 prose-td:py-1.5 prose-td:align-top prose-td:text-foreground prose-td:border prose-td:border-line",
   // Blockquote — neutral left rule, no italic accent.
   "prose-blockquote:not-italic prose-blockquote:font-normal prose-blockquote:border-l-2 prose-blockquote:pl-3 prose-blockquote:my-2",

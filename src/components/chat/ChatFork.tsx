@@ -298,7 +298,7 @@ export function ChatForkMarker({ messages }: { messages: readonly ChatViewItem[]
   return (
     <div
       data-testid="chat-fork-marker"
-      className="mt-[13px] flex items-center gap-3 text-subtle-foreground"
+      className="mt-3.25 flex items-center gap-3 text-subtle-foreground"
     >
       <span className="h-px flex-1 bg-line" />
       <span className="inline-flex min-w-0 items-center gap-1.5 text-label font-medium">
@@ -307,7 +307,7 @@ export function ChatForkMarker({ messages }: { messages: readonly ChatViewItem[]
         {origin.source_exists ? (
           <button
             type="button"
-            className="shrink-0 rounded-sm text-foreground/80 underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+            className="shrink-0 rounded-sm text-muted-foreground underline-offset-2 hover:text-foreground outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
             onClick={() => void openOriginal(origin.source_thread_id)}
           >
             Open original

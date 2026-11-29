@@ -82,7 +82,7 @@ export function RemoteTaskCard({ task, paneId, writable, onOpen }: RemoteTaskCar
   const approvalPending = requests.some(request => request.request_kind !== 'user-input');
   const waitingSummary = waiting ? questionPending ? approvalPending ? 'Waiting for question and approval responses' : 'Waiting for question response' : 'Waiting for approval response' : null;
   const summary = task.remote?.error ?? task.remote?.result ?? waitingSummary ?? task.remote?.activity;
-  return <article className="my-2 grid gap-2 rounded-lg bg-popover px-3.5 py-3" aria-label={`Remote task: ${task.title || 'Delegated task'}`}>
+  return <article className="my-2 grid gap-2 rounded-lg bg-soft px-3.5 py-3" aria-label={`Remote task: ${task.title || 'Delegated task'}`}>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <Server aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1"><p className="truncate text-body font-semibold">{task.title || 'Delegated task'}</p><p className="truncate text-body-sm text-muted-foreground" title={task.target_ssh_target}>{task.target_host_name}</p></div>

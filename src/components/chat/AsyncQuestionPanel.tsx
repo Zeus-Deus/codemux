@@ -262,7 +262,7 @@ export function AsyncQuestionRecord({ item }: { item: AsyncQuestionItem }) {
             type="button"
             disabled={reopening}
             onClick={reopen}
-            className="rounded-sm px-1 font-medium text-foreground/80 underline-offset-4 transition-colors duration-100 hover:text-foreground hover:underline disabled:text-subtle-foreground"
+            className="rounded-sm px-1 font-medium text-muted-foreground underline-offset-4 transition-colors duration-100 hover:text-foreground hover:underline disabled:text-subtle-foreground"
           >
             {reopening ? "Reopening…" : "Reopen"}
           </button>

@@ -176,7 +176,7 @@ export const UserMessage = memo(function UserMessage({
             "conversation-text flex flex-col gap-2 rounded-lg px-3.5 py-2.5 leading-relaxed text-pretty",
             queued
               ? "bg-transparent text-muted-foreground ring-1 ring-inset ring-line-strong"
-              : "bg-popover text-foreground",
+              : "bg-soft text-foreground",
           )}
         >
           {images.length > 0 ? (
@@ -306,7 +306,7 @@ function ImageThumbnail({
       <img
         src={src}
         alt={image.mediaType ?? "attached image"}
-        className="max-h-40 max-w-[200px] object-contain"
+        className="max-h-40 max-w-50 object-contain"
         onError={onError}
       />
     </button>

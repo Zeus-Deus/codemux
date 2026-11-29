@@ -45,7 +45,7 @@ export const UserInputAnswer = memo(function UserInputAnswer({
   return (
     <div className="flex justify-end">
       <div className="flex max-w-[78%] flex-col items-end gap-1">
-        <div className="conversation-text flex flex-col gap-2 rounded-lg bg-popover px-3.5 py-2.5 leading-relaxed text-foreground">
+        <div className="conversation-text flex flex-col gap-2 rounded-lg bg-soft px-3.5 py-2.5 leading-relaxed text-foreground">
           {lines.map((line, i) => (
             <div key={i} className="flex flex-col gap-0.5">
               {showHeaders && line.header ? (

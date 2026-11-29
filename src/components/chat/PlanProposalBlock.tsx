@@ -3,7 +3,7 @@ import { memo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { PermissionRequestItem } from "@/lib/agent-chat/types";
 
-import { AskActions, AskResolvedLine, AskSection, AskTitle } from "./ask";
+import { AskActions, AskEyebrow, AskResolvedLine, AskSection, AskTitle } from "./ask";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ToolCallBlock } from "./ToolCallBlock";
 
@@ -61,7 +61,9 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
     );
   }
 
-  const plan = extractPlanText(item.payload);
+  const planText = extractPlanText(item.payload);
+  const { headline, body: plan } =
+    planText === null ? { headline: null, body: null } : splitPlanHeadline(planText);
   const allowedPrompts = extractAllowedPrompts(item.payload);
 
   const submitAccept = async () => {
@@ -90,17 +92,24 @@ export const PlanProposalBlock = memo(function PlanProposalBlock({
     // unbreakable tokens, list-marker overflow). Internal scroll surfaces
     // (`pre`, `table`) keep their own `overflow-x-auto`.
     <AskSection aria-label="Plan from the agent" className="overflow-hidden">
-      <AskTitle>Plan proposed</AskTitle>
-
-      {plan !== null ? (
-        <div className="conversation-text break-words leading-relaxed text-foreground">
-          <ChatMarkdown>{plan}</ChatMarkdown>
+      {headline ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <AskEyebrow>Plan proposed</AskEyebrow>
+          <AskTitle>{headline}</AskTitle>
         </div>
       ) : (
+        <AskTitle>Plan proposed</AskTitle>
+      )}
+
+      {planText === null ? (
         // Unexpected SDK shape — show whatever we got rather than
         // swallow it.
         <ToolCallBlock content={null} text={safeStringify(item.payload)} />
-      )}
+      ) : plan ? (
+        <div className="conversation-text break-words leading-relaxed text-foreground">
+          <ChatMarkdown>{plan}</ChatMarkdown>
+        </div>
+      ) : null}
 
       {allowedPrompts.length > 0 && (
         <div className="flex flex-col gap-0.5 text-label text-subtle-foreground">
@@ -146,6 +155,18 @@ function extractPlanText(payload: unknown): string | null {
   }
   const plan = payload["plan"];
   return typeof plan === "string" ? plan : null;
+}
+
+/**
+ * A plan that opens with a heading names itself: that heading becomes the
+ * ask's title and the rest is the body. Inline markers are dropped from the
+ * title because it renders as plain text.
+ */
+function splitPlanHeadline(plan: string): { headline: string | null; body: string } {
+  const match = /^\s*#{1,6}[ \t]+([^\n]+?)[ \t#]*(?:\n|$)/.exec(plan);
+  const headline = match?.[1].replace(/[`*_]/g, "").trim();
+  if (!match || !headline) return { headline: null, body: plan };
+  return { headline, body: plan.slice(match[0].length).trim() };
 }
 
 interface AllowedPrompt {

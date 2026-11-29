@@ -106,10 +106,11 @@
     --color-hairline-strong: var(--hairline-strong);
     --color-subtle-foreground: var(--subtle-foreground);
     --color-focus-ring: var(--focus-ring);
-    /* Semantic layer → bg-sel, text-needs-you, bg-needs-you-soft, text-ok,
+    /* Semantic layer → bg-sel, bg-soft, text-needs-you, bg-needs-you-soft, text-ok,
      * bg-ok-soft, text-bad, bg-bad-soft, border-line, border-line-strong.
      * Values live in the "Semantic layer" block below. */
     --color-sel: var(--sel);
+    --color-soft: var(--soft);
     --color-line: var(--line);
     --color-line-strong: var(--line-strong);
     --color-needs-you: var(--needs-you);
@@ -529,6 +530,8 @@
  *   main panel           bg-background
  *   raised surface       bg-popover (floating panels, inputs, soft blocks)
  *   selected / hover     bg-sel
+ *   soft block on panel  bg-soft  (the raised surface, nudged off the panel
+ *                                  when a palette's popover equals its canvas)
  *   hairline             border-line          (the theme's --border)
  *   stronger line        border-line-strong   (the theme's --input: input
  *                                              borders, neutral chips)
@@ -547,6 +550,7 @@
  */
 :root {
   --sel: var(--cm-theme-sel, color-mix(in oklch, var(--foreground) 8%, transparent));
+  --soft: var(--cm-theme-soft, var(--popover));
   --line: var(--border);
   --line-strong: var(--input);
   --needs-you: var(--accent-ember);
@@ -1036,7 +1040,7 @@ body.pane-resizing iframe {
   margin: 0.65rem 0;
   overflow: hidden;
   border-radius: var(--radius-md);
-  background: var(--popover);
+  background: var(--soft);
   /* LegendList already virtualizes these cards. A second deferred-layout
      boundary can substitute a 120px placeholder for the real code height,
      adding another source of row-size corrections while scrolling. Native

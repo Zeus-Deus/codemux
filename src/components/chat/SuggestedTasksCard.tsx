@@ -265,7 +265,7 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
   return (
     <div
       data-testid="suggested-tasks-card"
-      className="flex flex-col gap-1 rounded-lg bg-popover px-3.5 py-2.5"
+      className="flex flex-col gap-1 rounded-lg bg-soft px-3.5 py-2.5"
     >
       {/* min-h keeps the header still when its buttons come and go. */}
       <div className="flex min-h-8 items-center gap-2.5">

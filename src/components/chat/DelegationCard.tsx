@@ -36,7 +36,7 @@ import {
 const PHASE_STATUS: Record<DelegationPhase, StatusKind> = {
   starting: "idle",
   working: "working",
-  waiting: "idle",
+  waiting: "needs-you",
   paused: "idle",
   done: "done",
   failed: "failed",
@@ -84,7 +84,9 @@ export const DelegationCard = memo(function DelegationCard({
   if (!rows.length) return null;
   const live = rows.some(({ row }) => isLivePhase(row.phase));
   return (
-    <div data-testid="delegation-card">
+    // The hover fill reaches past the column so the rows' content lines up
+    // with the prose around them.
+    <div data-testid="delegation-card" className="-mx-2">
       {rows.length > 1 && (
         <button
           type="button"
@@ -169,29 +171,26 @@ export const DelegationCard = memo(function DelegationCard({
                   )}
                 </span>
                 <span className="min-w-0 flex-1 text-left">
-                  <span className="flex items-center gap-2">
-                    <StatusSymbol status={PHASE_STATUS[row.phase]} size="sm" />
+                  <span className="flex items-center gap-2.5">
                     <span className="truncate text-body-sm font-medium">
                       {row.title}
                     </span>
-                    {row.phase !== "done" && (
-                      <span
-                        data-testid="delegation-row-status"
-                        className={cn(
-                          "shrink-0 text-caption text-muted-foreground",
-                          row.phase === "failed" && "text-bad",
-                        )}
-                      >
-                        {DELEGATION_PHASE_LABEL[row.phase]}
-                      </span>
-                    )}
+                    <span
+                      data-testid="delegation-row-status"
+                      className={cn(
+                        "flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground",
+                        row.phase === "failed" && "text-bad",
+                        row.phase === "waiting" && "font-medium text-needs-you",
+                        row.phase === "working" && "text-foreground",
+                      )}
+                    >
+                      <StatusSymbol status={PHASE_STATUS[row.phase]} size="sm" labelled={false} />
+                      {DELEGATION_PHASE_LABEL[row.phase]}
+                    </span>
                   </span>
                   <span
                     data-testid="delegation-row-line"
-                    className={cn(
-                      "block truncate text-label leading-relaxed text-subtle-foreground",
-                      row.phase === "failed" && "text-bad",
-                    )}
+                    className="block truncate text-label leading-relaxed text-subtle-foreground"
                   >
                     {plainTaskDetail(row.line)}
                   </span>

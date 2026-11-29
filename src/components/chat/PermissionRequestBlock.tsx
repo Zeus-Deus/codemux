@@ -1,4 +1,4 @@
-import { HermesPermissionOptions, isExactOptionPermission } from "./HermesPermissionOptions";
+import { HermesPermissionOptions, hermesPermissionAllowed, isExactOptionPermission } from "./HermesPermissionOptions";
 import { memo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,7 @@ export const PermissionRequestBlock = memo(function PermissionRequestBlock({
 
   if (item.resolution.state === "resolved") {
     return (
-      <AskResolvedLine outcome={resolvedOutcome(item.resolution.decision)}>
+      <AskResolvedLine outcome={resolvedOutcome(item.resolution.decision, item.payload)}>
         {resolvedLabel(item.resolution.decision)}
       </AskResolvedLine>
     );
@@ -97,6 +97,7 @@ export const PermissionRequestBlock = memo(function PermissionRequestBlock({
               type="button"
               variant="destructive"
               size="sm"
+              className="border-line-strong"
               onClick={confirmDeny}
             >
               Confirm deny
@@ -119,7 +120,7 @@ export const PermissionRequestBlock = memo(function PermissionRequestBlock({
   );
 });
 
-function resolvedOutcome(decision: ApprovalDecision): AskOutcome {
+function resolvedOutcome(decision: ApprovalDecision, payload: unknown): AskOutcome {
   switch (decision.decision) {
     case "allow":
     case "allow_for_session":
@@ -129,7 +130,7 @@ function resolvedOutcome(decision: ApprovalDecision): AskOutcome {
     case "cancel":
       return "cancelled";
     case "provider_option":
-      return "info";
+      return hermesPermissionAllowed(payload, decision.option_id) ? "allowed" : "denied";
   }
 }
 

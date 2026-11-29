@@ -64,7 +64,7 @@ export function SubagentBreadcrumb({
       <span className="flex min-w-0 items-center gap-2 text-body font-semibold text-foreground">
         <span
           className={cn(
-            "flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-md font-mono text-caption",
+            "flex size-4.75 shrink-0 items-center justify-center rounded-md font-mono text-caption",
             tone.chipBg,
           )}
         >

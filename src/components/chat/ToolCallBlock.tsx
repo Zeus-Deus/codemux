@@ -33,7 +33,7 @@ export function ToolCallBlock({ content, error, text }: Props) {
   return (
     <div
       className={cn(
-        "code-surface select-text rounded-md bg-popover",
+        "code-surface select-text rounded-md bg-soft",
         "text-foreground whitespace-pre-wrap break-words",
         error && "text-foreground",
       )}

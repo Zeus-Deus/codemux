@@ -85,7 +85,7 @@ export function DiffView({
   }, [oldText, newText, patch]);
 
   return (
-    <div className="overflow-hidden rounded-md bg-popover">
+    <div className="overflow-hidden rounded-md bg-soft">
       <div className="flex items-center justify-between gap-3 px-3 pb-1 pt-2">
         <span className="flex min-w-0 items-center gap-2 font-mono text-body-sm text-muted-foreground">
           {fileMeta ? (

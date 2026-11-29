@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, HelpCircle, Lightbulb, ListTree } from "lucide-react";
+import { ArrowRight, Bot, HelpCircle, Lightbulb, ListTree, X } from "lucide-react";
 import { ContribBoundary, ContribRender } from "@/contrib/react/boundary";
 import { usePluginToolRenderer } from "@/contrib/tool-renderers";
 import { memo, useState } from "react";
@@ -47,11 +47,14 @@ const META_CLASS = "text-label tabular-nums";
 /** Opened detail sits indented under its line, with no rule beside it. */
 const NESTED_CONTENT_CLASS = "ml-0 border-l-0 pl-6";
 
-/** The live step reads in full ink; a failed one in the failure tone, which
- *  its icon and words also carry. */
+/** The live step reads in full ink. A failed one keeps the quiet ink: its
+ *  cross and its words ("Failed to run") carry the failure. A pending one is
+ *  dimmed with the quiet ink, not with opacity. */
 const LINE_TONE_CLASS = cn(
   "[&_[data-slot=trace-line][data-status=running]]:font-medium [&_[data-slot=trace-line][data-status=running]]:text-foreground",
-  "[&_[data-slot=trace-line][data-status=error]]:text-bad [&_[data-slot=trace-collapsible-trigger]:has([data-status=error])]:text-bad",
+  "[&_[data-slot=trace-line][data-status=error]]:text-muted-foreground [&_[data-slot=trace-collapsible-trigger]:has([data-status=error])]:text-muted-foreground",
+  "[&_[data-slot=trace-collapsible-trigger]:hover_[data-slot=trace-line][data-status=error]]:text-foreground",
+  "[&_[data-slot=trace-line][data-status=pending]]:text-subtle-foreground [&_[data-slot=trace-line][data-status=pending]]:opacity-100",
 );
 
 /**
@@ -157,7 +160,7 @@ export const ActivityBlock = memo(function ActivityBlock({
               <TraceIcon>
                 <ListTree />
               </TraceIcon>
-              <TraceTitle className="font-medium text-foreground/80">Work log</TraceTitle>
+              <TraceTitle className="font-medium text-foreground">Work log</TraceTitle>
               <TotalsLabel totals={totals} />
             </TraceLine>
           ) : (
@@ -208,6 +211,13 @@ function StepIcon({ step, running = false }: { step: ActivityStep; running?: boo
     return (
       <TraceIcon>
         <Spinner className="size-3" immediate label="Running" />
+      </TraceIcon>
+    );
+  }
+  if (step.kind !== "reasoning" && stepStatus(step) === "error") {
+    return (
+      <TraceIcon>
+        <X className="text-bad" />
       </TraceIcon>
     );
   }

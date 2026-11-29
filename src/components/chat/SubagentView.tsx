@@ -69,7 +69,7 @@ export function SubagentView({
 
   return (
     <ChatFileLinkContext.Provider value={{ workspaceId, cwd }}>
-      <div className={cn(CHAT_COLUMN, "pb-[30px] pt-[26px]")}>
+      <div className={cn(CHAT_COLUMN, "pb-7.5 pt-6.5")}>
       {/* Read-only banner */}
       <div
         className={cn(
