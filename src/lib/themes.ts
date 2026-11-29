@@ -287,6 +287,86 @@ export const BUILT_IN_THEMES: readonly ThemeDefinition[] = [
     ansi: LIGHT_ANSI,
   },
   {
+    /**
+     * A near-black neutral with one cool accent that means "needs you". The
+     * sidebar is the darkest surface, the panel a step above it, floating
+     * panels a step above that.
+     */
+    id: "carbon",
+    label: "Carbon",
+    scheme: "dark",
+    roles: roles({
+      background: "#101113",
+      foreground: "#f2f3f5",
+      card: "#17181b",
+      cardForeground: "#f2f3f5",
+      popover: "#17181b",
+      popoverForeground: "#f2f3f5",
+      primary: "#f2f3f5",
+      primaryForeground: "#0b0c0e",
+      secondary: "#1c1e22",
+      secondaryForeground: "#f2f3f5",
+      muted: "#17181b",
+      mutedForeground: "#a0a6b0",
+      accent: "#1c1e22",
+      accentForeground: "#f2f3f5",
+      border: "#1e2024",
+      input: "#2d3036",
+      ring: "#838994",
+      sidebar: "#0b0c0e",
+      sidebarForeground: "#f2f3f5",
+      sidebarPrimary: "#7b8cff",
+      sidebarPrimaryForeground: "#0b0c0e",
+      sidebarAccent: "#1c1e22",
+      sidebarAccentForeground: "#f2f3f5",
+      sidebarBorder: "#1e2024",
+      sidebarRing: "#838994",
+      brandAccent: "#7b8cff",
+    }),
+    ansi: ansi({ black: "#0b0c0e", white: "#d9dce1", brightBlack: "#5b616b", blue: "#7b8cff", brightBlue: "#9aa7ff" }),
+  },
+  {
+    /**
+     * Carbon's light twin: a warm off-white window around a white panel.
+     * Selection on the sidebar lifts to white; on the panel it is a grey
+     * fill, because white on white would vanish.
+     */
+    id: "daylight",
+    label: "Daylight",
+    scheme: "light",
+    roles: roles({
+      background: "#ffffff",
+      foreground: "#111111",
+      card: "#f3f3f1",
+      cardForeground: "#111111",
+      popover: "#f3f3f1",
+      popoverForeground: "#111111",
+      primary: "#111111",
+      primaryForeground: "#ffffff",
+      secondary: "#ececea",
+      secondaryForeground: "#111111",
+      muted: "#f3f3f1",
+      mutedForeground: "#4a4a47",
+      accent: "#e6e6e3",
+      accentForeground: "#111111",
+      // A touch lighter than the sidebar's line: on the white panel the
+      // same grey reads as a heavy rule.
+      border: "#e4e4e1",
+      input: "#bebeb9",
+      ring: "#686864",
+      sidebar: "#ececea",
+      sidebarForeground: "#111111",
+      sidebarPrimary: "#c92a15",
+      sidebarPrimaryForeground: "#ffffff",
+      sidebarAccent: "#ffffff",
+      sidebarAccentForeground: "#111111",
+      sidebarBorder: "#dcdcd8",
+      sidebarRing: "#686864",
+      brandAccent: "#c92a15",
+    }),
+    ansi: { ...LIGHT_ANSI, black: "#111111" },
+  },
+  {
     id: "warm",
     label: "Warm Stone",
     scheme: "dark",
@@ -580,6 +660,46 @@ export function subtleForeground(roles: Pick<ThemeRoleMap, "background" | "sideb
     if (readable(candidate)) return candidate;
   }
   return rgbToHex(ink);
+}
+
+/**
+ * How far a selected or hovered row's fill must stand off the surface it sits
+ * on. Quiet on purpose — selection is a soft fill, not an outline — but never
+ * so quiet that it vanishes, which a white accent on a white panel would.
+ */
+export const SELECTED_FILL_CONTRAST = 1.1;
+
+/**
+ * The selected/hover fill for a set of surfaces: the palette's own `fill`
+ * when it already stands off every one of them, otherwise that fill pulled
+ * toward the ink just far enough. Imported palettes often ship an accent
+ * that matches their popover or canvas exactly, so a fixed role is not
+ * enough on its own.
+ */
+export function selectedFill(fill: string, surfaces: readonly string[], ink: string): string {
+  const backdrop = normalizeColor(surfaces[0] ?? "#000000") ?? "#000000";
+  const resolved = surfaces.map((surface) => normalizeColor(surface, backdrop) ?? backdrop);
+  const base = parseHex(normalizeColor(fill, backdrop) ?? backdrop)!;
+  const toward = parseHex(normalizeColor(ink, backdrop) ?? "#ffffff")!;
+  const mix = (weight: number) => rgbToHex({
+    r: base.r + (toward.r - base.r) * weight,
+    g: base.g + (toward.g - base.g) * weight,
+    b: base.b + (toward.b - base.b) * weight,
+  });
+  const standsOff = (color: string) => resolved.every((surface) => contrastRatio(color, surface) >= SELECTED_FILL_CONTRAST);
+  for (let weight = 0; weight <= 0.4; weight += 0.02) {
+    const candidate = mix(weight);
+    if (standsOff(candidate)) return candidate;
+  }
+  return mix(0.4);
+}
+
+/** The selected fill for the panel and raised surfaces, and the one for the sidebar. */
+export function selectedFills(roles: Pick<ThemeRoleMap, "background" | "popover" | "accent" | "sidebar" | "sidebarAccent" | "foreground">): { panel: string; sidebar: string } {
+  return {
+    panel: selectedFill(roles.accent, [roles.background, roles.popover], roles.foreground),
+    sidebar: selectedFill(roles.sidebarAccent, [roles.sidebar], roles.foreground),
+  };
 }
 
 function readableOn(background: string, tintedHue?: number): string {
@@ -1186,6 +1306,9 @@ function writeThemeVariables(root: HTMLElement, theme: ThemeDefinition) {
   if (theme.radius) root.style.setProperty("--cm-theme-radius", theme.radius);
   else root.style.removeProperty("--cm-theme-radius");
   root.style.setProperty("--cm-theme-subtle-foreground", subtleForeground(theme.roles));
+  const fills = selectedFills(theme.roles);
+  root.style.setProperty("--cm-theme-sel", fills.panel);
+  root.style.setProperty("--cm-theme-sidebar-sel", fills.sidebar);
   root.dataset.themeId = theme.id;
   // The palette owns the scheme. `.dark` still drives Tailwind's `dark:`
   // variant and the handful of scheme-specific rules in globals.css;

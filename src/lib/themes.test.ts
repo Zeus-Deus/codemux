@@ -17,6 +17,9 @@ import {
   parseCustomTheme,
   relativeLuminance,
   schemeForBackground,
+  SELECTED_FILL_CONTRAST,
+  selectedFill,
+  selectedFills,
   serializeTheme,
 } from "./themes";
 
@@ -480,4 +483,67 @@ describe("dividers", () => {
       quiet(roles.sidebarBorder, roles.sidebar);
     },
   );
+});
+
+describe("Carbon and Daylight", () => {
+  it("ship as a dark and a light built-in with one hot accent each", () => {
+    const carbon = BUILT_IN_THEMES.find((theme) => theme.id === "carbon")!;
+    const daylight = BUILT_IN_THEMES.find((theme) => theme.id === "daylight")!;
+    expect(carbon.scheme).toBe("dark");
+    expect(daylight.scheme).toBe("light");
+    for (const theme of [carbon, daylight]) {
+      // The window and sidebar recede behind the panel.
+      expect(theme.roles.sidebar).not.toBe(theme.roles.background);
+      // The accent means "needs you" and has to read as text on every
+      // surface a status word sits on.
+      for (const surface of [theme.roles.background, theme.roles.sidebar, theme.roles.popover]) {
+        expect(contrastRatio(theme.roles.brandAccent, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrastRatio(theme.roles.foreground, theme.roles.background)).toBeGreaterThanOrEqual(7);
+    }
+  });
+});
+
+describe("selected fills", () => {
+  it.each(BUILT_IN_THEMES.map((theme) => [theme.id, theme] as const))(
+    "stand off the panel, the raised surface and the sidebar in %s",
+    (_id, theme) => {
+      const fills = selectedFills(theme.roles);
+      const backdrop = normalizeColor(theme.roles.background)!;
+      for (const surface of [theme.roles.background, theme.roles.popover]) {
+        expect(contrastRatio(fills.panel, normalizeColor(surface, backdrop)!)).toBeGreaterThanOrEqual(SELECTED_FILL_CONTRAST);
+      }
+      expect(contrastRatio(fills.sidebar, normalizeColor(theme.roles.sidebar, backdrop)!)).toBeGreaterThanOrEqual(SELECTED_FILL_CONTRAST);
+    },
+  );
+
+  it("keeps a palette's own fill when it already reads", () => {
+    expect(selectedFill("#1c1e22", ["#0b0c0e"], "#f2f3f5")).toBe("#1c1e22");
+    expect(selectedFill("#ffffff", ["#ececea"], "#111111")).toBe("#ffffff");
+  });
+
+  it("pulls a fill that vanishes toward the ink until it reads", () => {
+    const fill = selectedFill("#ffffff", ["#ffffff"], "#111111");
+    expect(fill).not.toBe("#ffffff");
+    expect(contrastRatio(fill, "#ffffff")).toBeGreaterThanOrEqual(SELECTED_FILL_CONTRAST);
+  });
+
+  it.each(["#000000", "#101315", "#3a3a3a", "#faf4ed", "#ffffff"])(
+    "stays visible on a generated %s canvas",
+    (canvas) => {
+      const { roles } = createGeneratedTheme("Probe", canvas, "#e07850");
+      const fills = selectedFills(roles);
+      expect(contrastRatio(fills.panel, roles.background)).toBeGreaterThanOrEqual(SELECTED_FILL_CONTRAST);
+      expect(contrastRatio(fills.panel, roles.popover)).toBeGreaterThanOrEqual(SELECTED_FILL_CONTRAST);
+      expect(contrastRatio(fills.sidebar, roles.sidebar)).toBeGreaterThanOrEqual(SELECTED_FILL_CONTRAST);
+    },
+  );
+
+  it("are written with the theme", () => {
+    const daylight = BUILT_IN_THEMES.find((theme) => theme.id === "daylight")!;
+    applyTheme(daylight, { animate: false, persist: false });
+    const style = document.documentElement.style;
+    expect(style.getPropertyValue("--cm-theme-sel")).toBe(selectedFills(daylight.roles).panel);
+    expect(style.getPropertyValue("--cm-theme-sidebar-sel")).toBe("#ffffff");
+  });
 });

@@ -60,9 +60,9 @@ describe("TypographySettings", () => {
     expect(screen.getByText("Developer font")).toBeInTheDocument();
     expect(screen.getByText("Conversation · 14px")).toBeInTheDocument();
     expect(screen.getByText("Code · terminal")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Font family: Inter" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Font family: Geist" })).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Font family: JetBrains Mono" }),
+      screen.getByRole("button", { name: "Font family: Geist Mono" }),
     ).toBeInTheDocument();
   });
 

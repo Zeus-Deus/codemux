@@ -31,7 +31,9 @@ import {
   isMonospaceFont,
 } from "@/lib/font-discovery";
 import {
+  DEFAULT_CODE_FONT_NAME,
   DEFAULT_CODE_FONT_STACK,
+  DEFAULT_INTERFACE_FONT_NAME,
   DEFAULT_INTERFACE_FONT_STACK,
   TYPOGRAPHY_DEFAULTS,
   TYPOGRAPHY_RANGES,
@@ -201,7 +203,7 @@ export function TypographySettings() {
               title="Interface & conversation"
               description="One typeface across the app; conversation text follows two pixels smaller for a calmer reading rhythm."
               family={typography.interfacePreference}
-              defaultFamily="Inter"
+              defaultFamily={DEFAULT_INTERFACE_FONT_NAME}
               defaultStack={DEFAULT_INTERFACE_FONT_STACK}
               size={typography.interfaceSize}
               sizeLabel="Interface font size"
@@ -223,7 +225,7 @@ export function TypographySettings() {
               title="Developer font"
               description="One monospace face and size shared by code, diffs, the editor, and terminal cells."
               family={typography.codePreference}
-              defaultFamily="JetBrains Mono"
+              defaultFamily={DEFAULT_CODE_FONT_NAME}
               defaultStack={DEFAULT_CODE_FONT_STACK}
               monospace
               size={typography.codeSize}
@@ -247,7 +249,7 @@ export function TypographySettings() {
             <TypographySurfaceCard
               {...SURFACE_COPY.interface}
               family={typography.interfacePreference}
-              defaultFamily="Inter"
+              defaultFamily={DEFAULT_INTERFACE_FONT_NAME}
               defaultStack={DEFAULT_INTERFACE_FONT_STACK}
               size={typography.interfaceSize}
               sizeLabel="Interface font size"
@@ -278,7 +280,7 @@ export function TypographySettings() {
             <TypographySurfaceCard
               {...SURFACE_COPY.code}
               family={typography.codePreference}
-              defaultFamily="JetBrains Mono"
+              defaultFamily={DEFAULT_CODE_FONT_NAME}
               defaultStack={DEFAULT_CODE_FONT_STACK}
               monospace
               size={typography.codeSize}
