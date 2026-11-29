@@ -914,6 +914,25 @@ describe("SidebarInboxCard — provider logos", () => {
     const trailing = container.querySelector("[data-meta-trailing]")!;
     expect(trailing.querySelector('[data-slot="provider-logo-stack"]')).not.toBeNull();
   });
+
+  it("drains the colour from a dim row's logos and gives it back on hover", () => {
+    const workspace = makeWorkspace({
+      surfaces: [chatSurface],
+    } as unknown as Partial<WorkspaceSnapshot>);
+    const { container, unmount } = renderCard({ status: "working", workspace });
+    const dim = container.querySelector('[data-slot="provider-logo-stack"]')!;
+    expect(dim.className).toContain("grayscale");
+    expect(dim.className).toContain("opacity-45");
+    expect(dim.className).toContain("group-hover/card:grayscale-0");
+    expect(dim.className).toContain("group-focus-within/card:opacity-100");
+    unmount();
+
+    const bright = renderCard({ status: "review", workspace }).container.querySelector(
+      '[data-slot="provider-logo-stack"]',
+    )!;
+    expect(bright.className).not.toMatch(/(^|\s)grayscale(\s|$)/);
+    expect(bright.className).not.toContain("opacity-45");
+  });
 });
 
 describe("SidebarInboxCard — another machine's workspace", () => {

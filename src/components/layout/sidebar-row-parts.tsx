@@ -178,7 +178,9 @@ export function RowPr({
   );
 }
 
-/** The provider logos at the end of a row, quieter on a dim row. */
+/** The provider logos at the end of a row. On a dim row they lose their
+ *  colour as well as their strength: a brand colour is the loudest thing on
+ *  a background row, and it would outshine the rows that want attention. */
 export function RowLogos({
   providers,
   receded,
@@ -190,8 +192,12 @@ export function RowLogos({
     <ProviderLogoStack
       providers={providers}
       className={cn(
-        "transition-opacity duration-150",
-        receded && cn("opacity-60", RESTORE_ON_ROW_HOVER),
+        "transition-[opacity,filter] duration-150",
+        receded &&
+          cn(
+            "opacity-45 grayscale group-hover/card:grayscale-0 group-focus-within/card:grayscale-0",
+            RESTORE_ON_ROW_HOVER,
+          ),
       )}
     />
   );
