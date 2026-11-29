@@ -188,6 +188,8 @@ export const ToolCallCard = memo(function ToolCallCard({
             key={approval.request_id}
             payload={approval.payload}
             onDecide={onDecide}
+            summary={<ToolCallStatus item={displayItem} />}
+            fallbackInput={inputText}
           />
         </div>
       );

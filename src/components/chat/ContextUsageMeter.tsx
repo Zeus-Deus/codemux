@@ -1,6 +1,8 @@
 import { TriangleAlert } from "lucide-react";
 
 import { Meter } from "@/components/ui/meter";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { cn } from "@/lib/utils";
 import {
   Popover,
   PopoverContent,
@@ -44,6 +46,10 @@ interface Props {
  * lives in the workspace details card; the composer only speaks up once
  * the window is past {@link WARN_PERCENT}, as a quiet "Context 94% full"
  * that opens the exact numbers.
+ *
+ * The phone layout has no details card, so there the composer keeps a quiet
+ * readout at every level: the percentage, or the bare token count when the
+ * provider reports no window size.
  */
 export function ContextUsageMeter({
   usage,
@@ -58,15 +64,21 @@ export function ContextUsageMeter({
     compactsAutomatically,
   } = deriveContextUsageDisplay(usage, seedMaxTokens);
 
-  if (!usage || usedPercentage === null || usedPercentage <= WARN_PERCENT) {
-    return null;
-  }
+  const mobile = useMobileLayout();
+  const warning = usedPercentage !== null && usedPercentage > WARN_PERCENT;
+  if (!usage || (!warning && !mobile)) return null;
 
   const percentText = formatContextPercentage(usedPercentage);
   const usedText = formatContextTokens(usedTokens);
   const maxText = maxTokens !== null ? formatContextTokens(maxTokens) : null;
   const readout =
-    maxText !== null ? `${percentText} · ${usedText}/${maxText}` : usedText;
+    percentText !== null && maxText !== null
+      ? `${percentText} · ${usedText}/${maxText}`
+      : usedText;
+  const label =
+    percentText !== null
+      ? `Context window ${percentText} used`
+      : `Context window ${usedText} tokens used`;
 
   return (
     <Popover>
@@ -74,11 +86,22 @@ export function ContextUsageMeter({
         <button
           type="button"
           data-testid="context-usage-trigger"
-          aria-label={`Context window ${percentText} used`}
-          className="inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label font-medium text-bad transition-[background-color] duration-100 hover:bg-bad-soft data-[state=open]:bg-bad-soft"
+          aria-label={label}
+          className={cn(
+            "inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label transition-[background-color] duration-100",
+            warning
+              ? "font-medium text-bad hover:bg-bad-soft data-[state=open]:bg-bad-soft"
+              : "text-subtle-foreground hover:bg-sel data-[state=open]:bg-sel",
+          )}
         >
-          <TriangleAlert className="size-3.5" aria-hidden />
-          <span className="whitespace-nowrap">Context {percentText} full</span>
+          {warning && <TriangleAlert className="size-3.5" aria-hidden />}
+          <span className="whitespace-nowrap tabular-nums">
+            {warning
+              ? `Context ${percentText} full`
+              : percentText !== null
+                ? `Context ${percentText}`
+                : `${usedText} tokens`}
+          </span>
         </button>
       </PopoverTrigger>
 
@@ -95,14 +118,16 @@ export function ContextUsageMeter({
           </span>
         </div>
 
-        <Meter
-          className="mt-2 flex"
-          trackClassName="w-full flex-1"
-          value={usedPercentage}
-          max={100}
-          tone="bad"
-          label="Context window used"
-        />
+        {usedPercentage !== null && (
+          <Meter
+            className="mt-2 flex"
+            trackClassName="w-full flex-1"
+            value={usedPercentage}
+            max={100}
+            tone={warning ? "bad" : "default"}
+            label="Context window used"
+          />
+        )}
 
         {totalProcessedTokens !== null && (
           <div

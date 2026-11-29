@@ -186,7 +186,9 @@ export function ModelPicker({
         </button>
       </PopoverTrigger>
       <PopoverContent
-        className="flex w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
+        // In a short window the popup scrolls, so the strip under the list
+        // is never cut off.
+        className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-90 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto p-0"
         aria-label="Choose model"
         {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}
         onOpenAutoFocus={focusCmdkOnOpen}

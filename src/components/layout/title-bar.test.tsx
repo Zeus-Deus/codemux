@@ -41,11 +41,18 @@ vi.mock("./title-bar-tabs", () => ({
     <div data-testid="titlebar-heading">{projectName}</div>
   ),
 }));
-vi.mock("./run-button", () => ({
-  RunButton: ({ variant }: { variant?: string }) => (
-    <div data-testid="titlebar-run" data-variant={variant} />
-  ),
-}));
+vi.mock("./run-button", async () => {
+  const { useState } = await import("react");
+  let mounts = 0;
+  return {
+    // `data-mount` changes only when the component is mounted afresh, the
+    // way the real one loses its open form and draft.
+    RunButton: ({ variant }: { variant?: string }) => {
+      const [mount] = useState(() => ++mounts);
+      return <div data-testid="titlebar-run" data-variant={variant} data-mount={mount} />;
+    },
+  };
+});
 vi.mock("./agent-launcher", () => ({
   AgentLauncher: () => <div data-testid="agent-launcher" />,
   DraftAgentLauncher: () => <div data-testid="draft-agent-launcher" />,
@@ -343,6 +350,21 @@ describe("TitleBar chrome gating", () => {
     expect(queryByTestId("titlebar-tabs")).toBeNull();
     expect(getByTestId("agent-launcher")).toBeInTheDocument();
     expect(getByTestId("titlebar-run")).toHaveAttribute("data-variant", "titlebar");
+  });
+
+  it("gives each workspace its own Run button, so a run form never crosses over", () => {
+    state.enableAgentChat = true;
+    workspaceTabs = twoTabs.slice(0, 1);
+    const { getByTestId, rerender } = renderBar();
+    const first = getByTestId("titlebar-run").getAttribute("data-mount");
+
+    state.workspaceId = "ws-2";
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TitleBar sidebarOpen onToggleSidebar={() => {}} />
+      </TooltipProvider>,
+    );
+    expect(getByTestId("titlebar-run").getAttribute("data-mount")).not.toBe(first);
   });
 
   it("merges tabs + launcher into the bar when the Beta is ON", () => {

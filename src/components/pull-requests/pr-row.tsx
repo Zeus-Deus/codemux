@@ -298,7 +298,9 @@ function PrRowImpl({
       </span>
 
       <div className="flex min-w-0 items-center gap-2 text-label text-subtle-foreground">
-        {row.is_draft ? (
+        {/* A closed or merged draft reads as closed or merged: where it
+            ended up says more than what it was. */}
+        {row.is_draft && !label ? (
           <span className="flex shrink-0 items-center gap-1.5 font-medium">
             <StatusSymbol status="idle" size="sm" labelled={false} />
             Draft

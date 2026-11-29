@@ -691,9 +691,10 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
         >
           {/* GUI chrome: Run sits here as an icon; "Open in editor" lives in
               the Workspace details card and the resource monitor in the fixed
-              corner cluster. */}
+              corner cluster. Keyed: an open run form and its draft belong
+              to one workspace. */}
           {guiChrome && activeWorkspaceId && (
-            <RunButton workspaceId={activeWorkspaceId} variant="titlebar" />
+            <RunButton key={activeWorkspaceId} workspaceId={activeWorkspaceId} variant="titlebar" />
           )}
           {!guiChrome && <ResourceMonitor />}
           {remoteClient && <RemoteConnectionChip compact />}

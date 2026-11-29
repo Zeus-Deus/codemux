@@ -165,7 +165,9 @@ function DeckTabChip({
         aria-label={tab.attribution ? name : undefined}
         // The full name on hover, for labels the cap below truncates.
         title={name}
-        className="flex h-full min-w-0 items-center gap-1.5 whitespace-nowrap px-2 text-body-sm"
+        // The right padding is the close button's own area: it appears on
+        // hover, and must never sit over the label it would then close.
+        className="flex h-full min-w-0 items-center gap-1.5 whitespace-nowrap pr-6 pl-2 text-body-sm"
       >
         <span className="min-w-0 max-w-[140px] truncate">{tab.label}</span>
         <TabBadge tab={tab} />
@@ -181,7 +183,8 @@ function DeckTabChip({
         className={cn(
           "absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm bg-sel",
           "text-muted-foreground transition-opacity duration-100 hover:text-foreground",
-          "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+          "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100",
+          "focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
         )}
       >
         <X className="size-3" />

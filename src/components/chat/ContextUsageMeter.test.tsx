@@ -1,5 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ComponentProps, ReactElement } from "react";
@@ -8,12 +8,18 @@ import type { ContextUsageSnapshot } from "@/tauri/events";
 
 import { ContextUsageMeter, contextNearlyFull } from "./ContextUsageMeter";
 
+const layout = vi.hoisted(() => ({ mobile: false }));
+vi.mock("@/hooks/use-mobile-layout", () => ({ useMobileLayout: () => layout.mobile }));
+
 // The app mounts one TooltipProvider at the root; tests supply it the same way.
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
 
 type MeterProps = ComponentProps<typeof ContextUsageMeter>;
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  layout.mobile = false;
+});
 
 function baseProps(overrides: Partial<MeterProps> = {}): MeterProps {
   return {
@@ -143,5 +149,30 @@ describe("ContextUsageMeter (the composer's nearly-full warning)", () => {
   it("omits the compaction note unless the flag is set", () => {
     open(baseProps({ providerLabel: "Claude" }));
     expect(screen.queryByText(/automatically compacts/)).toBeNull();
+  });
+});
+
+describe("ContextUsageMeter on the phone layout", () => {
+  it("keeps a quiet readout below the warning level, where no details card exists", () => {
+    layout.mobile = true;
+    render(<ContextUsageMeter usage={snapshot({ used_tokens: 82_000 })} />);
+    const trigger = screen.getByTestId("context-usage-trigger");
+    expect(trigger).toHaveTextContent("Context 41%");
+    expect(trigger).toHaveAccessibleName("Context window 41% used");
+    expect(trigger.className).not.toContain("text-bad");
+  });
+
+  it("falls back to the token count when the provider reports no window size", () => {
+    layout.mobile = true;
+    render(<ContextUsageMeter usage={{ used_tokens: 82_000, max_tokens: null }} />);
+    const trigger = screen.getByTestId("context-usage-trigger");
+    expect(trigger).toHaveTextContent("82k tokens");
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("meter")).toBeNull();
+  });
+
+  it("stays out of the desktop composer below the warning level", () => {
+    render(<ContextUsageMeter usage={snapshot({ used_tokens: 82_000 })} />);
+    expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
   });
 });

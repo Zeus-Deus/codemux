@@ -17,7 +17,9 @@ import { useSidebarDensityStore } from "@/stores/sidebar-density-store";
  * under the collapsed rail never mounts one, and the jump to the next
  * workspace that needs you orders by that stamp, longest-waiting first.
  * `observeStatus` is a no-op when the status is unchanged, so this never
- * resets a mounted row's stamp.
+ * resets a mounted row's stamp. For the same reason a hidden workspace that
+ * unblocks has its stamp moved on here: left as it was, blocking again would
+ * be "unchanged" and keep the old time, ahead of workspaces waiting longer.
  */
 export function NeedsYouAnnouncer() {
   const workspaces = useAppStore((s) => s.appState?.workspaces);
@@ -30,8 +32,17 @@ export function NeedsYouAnnouncer() {
     if (!workspaces || !paneStatuses) return;
     const blocked = new Set<string>();
     const newlyBlocked: string[] = [];
+    const marks = useSidebarDensityStore.getState().statusSince;
     for (const ws of workspaces) {
-      if (getWorkspaceStatus(ws.surfaces, paneStatuses) !== "permission") continue;
+      const status = getWorkspaceStatus(ws.surfaces, paneStatuses);
+      if (status !== "permission") {
+        // Only a stamp nothing else has moved on: a mounted row records its
+        // own status, and that newer mark stands.
+        if (marks[ws.workspace_id]?.status === "permission") {
+          observeStatus(ws.workspace_id, status);
+        }
+        continue;
+      }
       blocked.add(ws.workspace_id);
       observeStatus(ws.workspace_id, "permission");
       if (blockedRef.current && !blockedRef.current.has(ws.workspace_id)) {

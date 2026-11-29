@@ -223,6 +223,22 @@ describe("rows", () => {
     expect(screen.getByTestId(`pr-row-${ROOT}-30`)).toHaveTextContent("Draft");
   });
 
+  it("labels a closed or merged draft by where it ended up", () => {
+    renderList({
+      rows: [
+        row({ number: 40, author: VIEWER, is_draft: true, state: "CLOSED" }),
+        row({ number: 50, author: VIEWER, is_draft: true, state: "MERGED" }),
+      ],
+    });
+
+    const closed = screen.getByTestId(`pr-row-${ROOT}-40`);
+    expect(within(closed).getByTestId("pr-row-state-label")).toHaveTextContent("Closed");
+    expect(closed).not.toHaveTextContent("Draft");
+    const merged = screen.getByTestId(`pr-row-${ROOT}-50`);
+    expect(within(merged).getByTestId("pr-row-state-label")).toHaveTextContent("Merged");
+    expect(merged).not.toHaveTextContent("Draft");
+  });
+
   it("does not call a red PR ready to merge", () => {
     renderList({
       rows: [row({ number: 10, author: VIEWER, review_decision: "APPROVED", checks: "failing" })],

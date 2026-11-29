@@ -229,6 +229,18 @@ describe("PaneTabStrip — drag-to-reorder", () => {
     expect(onClose).toHaveBeenCalledWith("files");
   });
 
+  it("keeps the close button off the label, and inert until it shows", () => {
+    renderStrip();
+    const close = screen.getByLabelText("Close Files");
+    const label = close.previousElementSibling as HTMLElement;
+    // The label reserves the close button's width instead of sitting under it.
+    expect(label.className).toMatch(/(^|\s)pr-6(\s|$)/);
+    expect(close.className).toMatch(/(^|\s)pointer-events-none(\s|$)/);
+    expect(close.className).toContain("group-hover/tab:pointer-events-auto");
+    expect(close.className).toContain("focus-visible:pointer-events-auto");
+    expect(close.className).toContain("pointer-coarse:pointer-events-auto");
+  });
+
   it("closes on middle-click", () => {
     const { chip, onClose } = renderStrip();
     chip("changes").dispatchEvent(

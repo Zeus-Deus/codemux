@@ -791,10 +791,12 @@ export function MultiProviderModelPicker({
         </TooltipContent>
       </Tooltip>
       <PopoverContent
-        // A fixed-height provider rail and model list (they scroll on their
-        // own instead of growing the popup) over the strip that sets the
-        // current model's effort, speed and context.
-        className="flex w-145 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl p-0"
+        // A provider rail and model list of a set height (they scroll on
+        // their own instead of growing the popup) over the strip that sets
+        // the current model's effort, speed and context. In a short window
+        // the lists give up height first, and past that the popup itself
+        // scrolls, so the strip is never cut off.
+        className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-145 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto rounded-xl p-0"
         aria-label="Choose model"
         {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}
         // Keep the popup inside the chat column's gutter on phones.
@@ -804,7 +806,7 @@ export function MultiProviderModelPicker({
         {/* `minmax(0,…)` (not bare `fr`): grid items default to min-width
             auto, so a long unbreakable label would otherwise force the
             list column past the popup width. */}
-        <div className="grid h-80 grid-cols-[minmax(0,2fr)_minmax(0,5fr)] gap-x-1.5 overflow-hidden">
+        <div className="grid h-80 min-h-40 shrink grid-cols-[minmax(0,2fr)_minmax(0,5fr)] grid-rows-[minmax(0,1fr)] gap-x-1.5 overflow-hidden">
           <ProviderRail
             providers={railProviders}
             acpEntries={acpRailEntries}

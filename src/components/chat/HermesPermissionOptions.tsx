@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { ApprovalDecision } from "@/tauri/events";
 
@@ -16,7 +16,21 @@ export function isExactOptionPermission(payload: unknown): boolean {
   return isHermesPermission(payload) ||
     (!!payload && typeof payload === "object" && (payload as { _codemuxExactOptions?: boolean })._codemuxExactOptions === true);
 }
-export function HermesPermissionOptions({ payload, onDecide }: { payload: unknown; onDecide: (decision: ApprovalDecision) => void }) {
+export function HermesPermissionOptions({
+  payload,
+  onDecide,
+  summary,
+  fallbackInput = null,
+}: {
+  payload: unknown;
+  onDecide: (decision: ApprovalDecision) => void;
+  /** The transcript's own line for the call ("Ran npm test"). Shown under
+   *  the title so a request that names nothing still says what it covers. */
+  summary?: ReactNode;
+  /** The call's input as the transcript holds it, shown when the request
+   *  itself carries none. */
+  fallbackInput?: string | null;
+}) {
   const submitted = useRef(false);
   const [disabled, setDisabled] = useState(false);
   const p = payload as { options?: Array<{ optionId: string; name: string; kind: string }>; toolCall?: { title?: string; rawInput?: unknown } };
@@ -27,7 +41,10 @@ export function HermesPermissionOptions({ payload, onDecide }: { payload: unknow
   const choose = (decision: ApprovalDecision) => { if (submitted.current) return; submitted.current = true; setDisabled(true); onDecide(decision); };
   return <AskSection aria-label="Approval request with the agent's own choices">
     <AskTitle>{p.toolCall?.title ?? (hermes ? "Hermes requests permission" : "Permission requested")}</AskTitle>
-    {p.toolCall?.rawInput != null && <ToolCallBlock content={null} text={JSON.stringify(p.toolCall.rawInput, null, 2)} />}
+    {summary && <p data-testid="permission-tool-summary" className="min-w-0 truncate text-body-sm text-muted-foreground">{summary}</p>}
+    {p.toolCall?.rawInput != null
+      ? <ToolCallBlock content={null} text={JSON.stringify(p.toolCall.rawInput, null, 2)} />
+      : fallbackInput && <ToolCallBlock content={null} text={fallbackInput} />}
     <AskActions>{(p.options ?? []).filter(o => typeof o.optionId === "string" && typeof o.name === "string").map(o => <Button type="button" variant="outline" size="sm" disabled={disabled} key={o.optionId} onClick={() => choose({ decision: "provider_option", option_id: o.optionId })}>{o.name}</Button>)}<Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={() => choose({ decision: "cancel" })}>Cancel</Button></AskActions>
     {lasting && <p className="text-label text-subtle-foreground text-pretty">The agent offers no one-time approval here. An “always” choice can be saved in the agent’s own settings and apply beyond this chat.</p>}
   </AskSection>;

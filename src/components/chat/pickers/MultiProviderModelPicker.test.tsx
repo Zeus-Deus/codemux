@@ -329,7 +329,12 @@ describe("MultiProviderModelPicker — trigger", () => {
     const user = userEvent.setup();
     renderPicker();
     await openPicker(user);
-    expect(screen.getByRole("dialog", { name: "Choose model" })).toBeInTheDocument();
+    const popup = screen.getByRole("dialog", { name: "Choose model" });
+    expect(popup).toBeInTheDocument();
+    // A short window caps the popup and lets it scroll, so the effort and
+    // speed strip under the lists is never cut off.
+    expect(popup.className).toContain("max-h-(--radix-popover-content-available-height)");
+    expect(popup.className).toContain("overflow-y-auto");
     expect(screen.getByRole("combobox", { name: "Search models" })).toBeInTheDocument();
   });
 

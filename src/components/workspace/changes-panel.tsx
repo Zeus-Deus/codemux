@@ -829,8 +829,24 @@ export function ChangesPanel({
   const messageBody = messageRest.join("\n").trim();
 
   const changedPaths = useMemo(() => new Set(files.map((f) => f.path)), [files]);
+  // The diff belongs to a row, not a path: staging the selected file moves
+  // it to another row, and a section filter can hide the one it was on.
+  const selectedRowVisible = useMemo(() => {
+    if (!selectedFile) return false;
+    const shows = (section: ChangesSectionFilter) =>
+      sectionFilter === "all" || sectionFilter === section;
+    return files.some(
+      (f) =>
+        f.path === selectedFile.path &&
+        (selectedFile.staged
+          ? shows("staged") && f.is_staged
+          : f.status === "conflicted"
+            ? shows("conflicts")
+            : shows("unstaged") && f.is_unstaged),
+    );
+  }, [files, selectedFile, sectionFilter]);
   const inlineDiff =
-    renderInlineDiff && selectedFile && changedPaths.has(selectedFile.path)
+    renderInlineDiff && selectedFile && selectedRowVisible
       ? renderInlineDiff(() => {
           const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-file-row]") ?? [];
           Array.from(rows)
@@ -1004,7 +1020,6 @@ export function ChangesPanel({
           {inlineDiff}
         </div>
       )}
-      {!inlineDiff && totalChanges > 0 && <div className="flex-1" />}
 
       {/* Hidden for non-git folders — every action here (commit, push, pull,
           fetch) needs a repo, and the empty state above already offers
