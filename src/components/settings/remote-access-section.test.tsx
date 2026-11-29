@@ -52,6 +52,8 @@ const cmds = vi.hoisted(() => ({
   webRemoteSetConfig: vi.fn(),
   webRemoteCreatePairing: vi.fn(),
   webRemoteListEndpoints: vi.fn(),
+  webRemoteListBlockedRelayBrowsers: vi.fn(),
+  webRemoteRestoreRelayBrowser: vi.fn(),
   webRemoteListSessions: vi.fn(),
   webRemoteRevokeSession: vi.fn(),
   webRemoteApproveSession: vi.fn(),
@@ -192,6 +194,8 @@ beforeEach(() => {
   vi.mocked(toast.info).mockReset();
   cmds.webRemoteStatus.mockResolvedValue(status({}));
   cmds.webRemoteListEndpoints.mockResolvedValue(endpoints());
+  cmds.webRemoteListBlockedRelayBrowsers.mockResolvedValue([]);
+  cmds.webRemoteRestoreRelayBrowser.mockResolvedValue(enabledStatus());
   cmds.webRemoteEnable.mockResolvedValue(enabledStatus());
   cmds.webRemoteDisable.mockResolvedValue(status({}));
   cmds.webRemoteApproveSession.mockResolvedValue(enabledStatus());
@@ -309,9 +313,8 @@ describe("RemoteAccessSection — disabled", () => {
     expect(screen.getByRole("heading", { name: /^Remote Access$/i })).toBeInTheDocument();
     const toggle = screen.getByRole("switch", { name: /toggle remote access/i });
     expect(toggle).toHaveAttribute("data-state", "unchecked");
-    // A legacy config (no `lan_enabled`) still has its listener on, scoped to
-    // all networks — so turning this on really would open every interface.
-    expect(screen.getByText(/every network interface/i)).toBeInTheDocument();
+    // A legacy config with no scope now previews the loopback listener.
+    expect(screen.getByText(/this device only \(127\.0\.0\.1\)/i)).toBeInTheDocument();
 
     // Collapsed while off.
     expect(screen.queryByText(/Ways to connect/i)).toBeNull();
@@ -394,6 +397,29 @@ describe("RemoteAccessSection — enabled", () => {
     );
   });
 
+  it("moves a blocked relay browser to pending and keeps other approvals", async () => {
+    const user = userEvent.setup();
+    const browser = { id: "blocked", name: "Relay browser 7C91AB23" };
+    const ready = { ...enabledStatus(), account_signed_in: true };
+    cmds.webRemoteStatus.mockResolvedValue(ready);
+    cmds.webRemoteListBlockedRelayBrowsers
+      .mockResolvedValueOnce([browser])
+      .mockResolvedValue([]);
+    cmds.webRemoteRestoreRelayBrowser.mockResolvedValue({
+      ...ready,
+      sessions: [...ready.sessions, sess({ ...browser, approved: false, source: "account" })],
+    });
+
+    render(<RemoteAccessSection />);
+    await user.click(await screen.findByRole("button", { name: "Move to pending" }));
+    expect(cmds.webRemoteRestoreRelayBrowser).toHaveBeenCalledWith(browser.id);
+    expect(cmds.webRemoteApproveSession).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByText("Blocked relay browsers")).not.toBeInTheDocument());
+    expect(screen.getByText(browser.name)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(2);
+    expect(screen.getByText("MacBook Air")).toBeInTheDocument();
+  });
+
   it("rejects a pending device", async () => {
     const user = userEvent.setup();
     render(<RemoteAccessSection />);
@@ -430,9 +456,40 @@ describe("RemoteAccessSection — enabled", () => {
       expect(screen.getByText("http://192.168.1.42:4377/#pair=tok")).toBeInTheDocument(),
     );
     expect(screen.getByLabelText(/pairing QR code/i)).toBeInTheDocument();
+    expect(screen.getByText(/network observers can read this pairing secret/i)).toBeInTheDocument();
   });
 
-  it("defaults the access scope to All networks and switches to Tailscale only", async () => {
+  it("keeps relay descriptors out of a loopback-only pairing link", async () => {
+    const user = userEvent.setup();
+    cmds.webRemoteListEndpoints.mockResolvedValue([
+      endpoints()[0],
+      {
+        kind: "iroh",
+        group: "from_anywhere",
+        host: "node-id",
+        port: 0,
+        url: "iroh://node-id",
+        secure: true,
+        recommended: false,
+        label: "Relay",
+      },
+    ]);
+    render(<RemoteAccessSection />);
+    expect(
+      await screen.findByText(/create a one-time link to open on this device or through a local tunnel/i),
+    ).toBeInTheDocument();
+    const reachable = screen.getByText("Reachable at (1)").closest("details")!;
+    expect(within(reachable).queryByText("iroh://node-id")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: /create pairing link/i }));
+
+    expect(await screen.findByText("http://127.0.0.1:4377/#pair=tok")).toBeInTheDocument();
+    expect(screen.getByText("Open this link here")).toBeInTheDocument();
+    expect(screen.getByText(/another device cannot scan it directly/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/pairing QR code/i)).toBeNull();
+    expect(screen.queryByText("iroh://node-id/#pair=tok")).toBeNull();
+  });
+
+  it("defaults the access scope to This device only and switches to Tailscale only", async () => {
     const user = userEvent.setup();
     cmds.webRemoteSetConfig.mockResolvedValueOnce(
       status({
@@ -444,10 +501,8 @@ describe("RemoteAccessSection — enabled", () => {
     );
     render(<RemoteAccessSection />);
 
-    // No explicit bind_scope on the initial status → the control defaults to
-    // "All networks" being selected.
-    const allBtn = await screen.findByRole("radio", { name: /all networks/i });
-    await waitFor(() => expect(allBtn).toHaveAttribute("aria-checked", "true"));
+    const loopbackBtn = await screen.findByRole("radio", { name: /this device only/i });
+    await waitFor(() => expect(loopbackBtn).toHaveAttribute("aria-checked", "true"));
 
     await user.click(screen.getByRole("radio", { name: /tailscale only/i }));
     await waitFor(() =>
@@ -459,6 +514,27 @@ describe("RemoteAccessSection — enabled", () => {
         "aria-checked",
         "true",
       ),
+    );
+  });
+
+  it("requires confirmation before exposing plain HTTP on all networks", async () => {
+    const user = userEvent.setup();
+    cmds.webRemoteStatus.mockResolvedValue(enabledStatus());
+    cmds.webRemoteSetConfig.mockResolvedValueOnce(status({
+      enabled: true,
+      running: true,
+      bind_scope: "all",
+    }));
+    render(<RemoteAccessSection />);
+
+    await user.click(await screen.findByRole("radio", { name: /all networks/i }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(within(dialog).getByText(/session credentials/i)).toBeInTheDocument();
+    expect(cmds.webRemoteSetConfig).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: /expose on all networks/i }));
+    await waitFor(() =>
+      expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({ bindScope: "all" }),
     );
   });
 
@@ -1107,7 +1183,7 @@ describe("RemoteAccessSection — web-client rebind disconnect", () => {
       expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({ bindScope: "tailscale" }),
     );
 
-    // Optimistic value sticks (no snap-back to All networks)…
+    // Optimistic value sticks (no snap-back to this device only)…
     await waitFor(() =>
       expect(
         screen.getByRole("radio", { name: /tailscale only/i }),
@@ -1135,7 +1211,7 @@ describe("RemoteAccessSection — web-client rebind disconnect", () => {
     // Reverted: the control snaps back to the server's actual scope.
     await waitFor(() =>
       expect(
-        screen.getByRole("radio", { name: /all networks/i }),
+        screen.getByRole("radio", { name: /this device only/i }),
       ).toHaveAttribute("aria-checked", "true"),
     );
     expect(screen.queryByText(/reconnecting to this device/i)).toBeNull();

@@ -122,6 +122,7 @@ export interface WorktreeIncludesApplied {
   workspace_id: string;
   source: "file" | "setting" | "defaults";
   copied: string[];
+    skipped_nested?: string[];
 }
 
 export const onWorktreeIncludesApplied = (
@@ -157,6 +158,11 @@ export const onAuthStateChanged = (
   cb: EventCallback<AuthStatePayload>,
 ): Promise<UnlistenFn> =>
   listen<AuthStatePayload>("auth-state-changed", (e) => cb(e.payload));
+
+export const onAuthStorageErrorCleared = (
+  cb: EventCallback<string>,
+): Promise<UnlistenFn> =>
+  listen<string>("auth-storage-error-cleared", (e) => cb(e.payload));
 
 // Stage 2 sync state changes: emitted by the backend after signin,
 // signout, sync setup, and sync repair.
@@ -380,13 +386,15 @@ export interface TurnUsage {
  *
  *  `used_tokens` is the live occupancy of the model's context window
  *  (bounded — the number the meter visualizes); `total_processed_tokens`
- *  is the monotonic lifetime sum for the thread including everything
+ *  is the provider's monotonic lifetime sum including everything
  *  compaction discarded (unbounded, text-only). After a compaction the
  *  former drops while the latter keeps climbing. Optional fields are
  *  `#[serde(default)]` on the Rust side — absent means unknown, and the
  *  UI degrades (no bar/percent without `max_tokens`) rather than
  *  guessing a denominator. */
 export interface ContextUsageSnapshot {
+  /** Source provider. Older transcript rows may omit it. */
+  provider?: AgentChatProviderKind | null;
   used_tokens: number;
   /** Omitted unless strictly greater than `used_tokens`. */
   total_processed_tokens?: number | null;

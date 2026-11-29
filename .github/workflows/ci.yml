@@ -19,7 +19,9 @@ on:
   pull_request:
     branches:
       - main
-      - fix/browser-listener-auth
+
+permissions:
+  contents: read
 
 # Cancel in-flight runs for the same branch when a new commit is pushed.
 concurrency:
@@ -46,7 +48,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # A pull_request checkout is the merge commit, so HEAD^1 is the base
           # branch tip and the diff is exactly what the PR changes.
@@ -105,7 +107,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Installer unit tests
         if: matrix.os == 'ubuntu-latest'
@@ -118,7 +120,7 @@ jobs:
         run: bash scripts/ci-changes.test.sh
 
       - name: Setup Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           # Node 22 for the project's npm scripts. The action itself is on
           # @v5 (Node 24 runtime) so it won't trip GitHub's Node-20-actions
@@ -131,7 +133,7 @@ jobs:
         run: npm ci
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.3.12"
 
@@ -214,15 +216,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Setup Rust with wasm target
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: wasm32-unknown-unknown
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: iroh-wasm -> target
           key: wasm32-unknown-unknown
@@ -265,7 +267,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Free disk space (Linux)
         if: matrix.os == 'ubuntu-latest'
@@ -309,6 +311,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
             build-essential \
+            fish \
             libssl-dev \
             libgtk-3-dev \
             libayatana-appindicator3-dev \
@@ -316,12 +319,16 @@ jobs:
             patchelf \
             file \
             ripgrep
+        # ripgrep is required by `commands::files::tests::grep_count_pattern_*`,
+        # which shells out to `rg` to count CODEMUX_DEBUG markers.
         # This matches the package list installed in release.yml so the CI
         # toolchain is a strict subset of what the release pipeline uses.
         # libfuse2 is excluded — it is only needed by `tauri build`'s
         # AppImage packager, not by `cargo check` or `cargo test`.
-        # ripgrep is required by `commands::files::tests::grep_count_pattern_*`,
-        # which shells out to `rg` to count CODEMUX_DEBUG markers.
+
+      - name: Install Fish for launch-shell regression tests
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get install -y --no-install-recommends fish
 
       - name: Install Windows system dependencies
         if: matrix.os == 'windows-latest'
@@ -350,7 +357,7 @@ jobs:
         shell: pwsh
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Select native Perl for MSVC dependencies
         if: runner.os == 'Windows'
@@ -358,7 +365,7 @@ jobs:
         run: ./scripts/windows-native-perl.ps1
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
           # Scope the cache per OS so Linux and Windows artifacts never
@@ -366,7 +373,7 @@ jobs:
           key: ${{ matrix.os }}
 
       - name: Setup Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           # Node 22 for the project's npm scripts. The action itself is on
           # @v5 (Node 24 runtime) so it won't trip GitHub's Node-20-actions
@@ -382,7 +389,7 @@ jobs:
         # Needed to build the bundled sidecar below. Installed here so the
         # stage step can produce the per-target binary before `cargo check`
         # fails tauri-build's `bundle.resources` validation.
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.3.12"
 
@@ -550,7 +557,7 @@ jobs:
           echo "[ci] OpenCode test executable: $CODEMUX_TEST_OPENCODE_TEST_EXECUTABLE"
           node scripts/e2e/opencode-native-smoke.mjs
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && !inputs.claude_install_only
         with:
           name: opencode-native-${{ matrix.os }}
@@ -588,7 +595,7 @@ jobs:
           node scripts/windows-claude-smoke.mjs $installer[0].FullName
           if ($LASTEXITCODE -ne 0) { throw 'Windows Claude installation smoke failed' }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && runner.os == 'Windows'
         with:
           name: windows-claude-${{ matrix.method || 'powershell' }}
@@ -605,9 +612,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Test patched browser pipe lifecycle
         env:
           CODEMUX_BROWSER_RUN_PIPE_TESTS: '1'
@@ -620,11 +627,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Setup Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
       - name: Build and test authenticated browser sidecar

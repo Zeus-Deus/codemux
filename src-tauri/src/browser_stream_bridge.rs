@@ -226,7 +226,7 @@ async fn bridge_ws<R: Runtime>(
                 tokio::select! {
                     biased;
                     _ = authorization.changed() => {}
-                    _ = crate::web_remote::proxy::bridge_ws(socket, target.identity) => {}
+                    _ = crate::web_remote::proxy::bridge_ws(socket, target.identity, || true) => {}
                 }
             }
         }
@@ -283,11 +283,12 @@ async fn bridge_http<R: Runtime>(
         None,
         &daemon_headers,
         body,
+        || Ok(()),
     )
     .await
     {
         Ok(response) => with_cors(response, origin),
-        Err(()) => StatusCode::BAD_GATEWAY.into_response(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }
 

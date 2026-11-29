@@ -53,7 +53,7 @@ import {
   enqueueAgentChatEvent,
   flushAgentChatEvents,
 } from "@/lib/agent-chat/event-batcher";
-import { resolveContextWindowTokens } from "@/lib/agent-chat/context-usage";
+import { contextUsageForProvider, resolveContextWindowTokens } from "@/lib/agent-chat/context-usage";
 import { applyAllPrefixes } from "@/lib/agent-chat/mode-prefix";
 import { codexTurnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
 import {
@@ -72,6 +72,7 @@ import { hasUltrathinkInBodyText } from "@/lib/agent-chat/ultrathink";
 import { basename } from "@/lib/path";
 import { ATTACHMENT_HARD_LIMIT } from "@/lib/agent-chat/attachment-limits";
 import { metadataFromSessionContext } from "@/lib/agent-chat/session-handoff";
+import { resumeCursorForSession } from "@/lib/agent-chat/session-history";
 import { switchRefusal } from "@/lib/agent-chat/provider-switch";
 import { utilitySelectionFromStores } from "@/lib/utility-agent";
 import { toast } from "@/lib/toast";
@@ -1033,7 +1034,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   // usage lands once per provider report while a turn streams, and folding it
   // into `settings` would re-run every settings consumer on each report.
   const contextUsage = useAgentChatStore((s) =>
-    threadId ? (s.threads[threadId]?.contextUsage ?? null) : null,
+    contextUsageForProvider(threadId ? (s.threads[threadId]?.contextUsage ?? null) : null, provider),
   );
   const contextUsageSeedMaxTokens = resolveContextWindowTokens(
     activeModel,
@@ -1094,7 +1095,8 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   // falling back to the provider default only when the row (or its
   // model column) is absent. Fetching FIRST and seeding once avoids
   // flashing the Opus default and then swapping to the persisted
-  // model. `resumeCursor` is restored from `sdk_session_id` so a
+  // model. `resumeCursor` is restored from `sdk_session_id` and Codex's
+  // saved catalog key so a
   // picker-triggered silent restart resumes the SDK session instead
   // of starting fresh.
   //
@@ -1179,7 +1181,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         if (!current || current.resumeCursor == null)
           setStoreResumeCursor(
             seedThreadId,
-            record.sdk_session_id ? { resume: record.sdk_session_id } : null,
+            resumeCursorForSession(record),
           );
       }
     })();
@@ -2146,6 +2148,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
             metadata: {
               label: filename,
               lineCount: info.lineCount,
+              lineCountLowerBound: info.lineCountLowerBound,
               bytes: info.bytes,
               isTruncated: info.truncated,
               isLoading: false,

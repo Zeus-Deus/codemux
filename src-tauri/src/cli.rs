@@ -94,6 +94,22 @@ pub enum CommandSet {
         #[arg(long, value_enum, value_name = "LEVEL")]
         access: Option<args::AccessArg>,
     },
+    /// Review the MCP servers a project's own files define (`.mcp.json`,
+    /// `.cursor/mcp.json`, `.codemux/mcp.json`, `opencode.json`) and approve
+    /// one to run on this computer. Lists what waits for approval and what
+    /// is approved; with `--fingerprint`, approves that exact definition and
+    /// starts it; with `--revoke`, forgets an approval and stops the server.
+    /// Settings approves the same way on the desktop.
+    McpApprove {
+        /// The project folder or worktree (default: the current directory).
+        path: Option<std::path::PathBuf>,
+        /// The fingerprint the list printed for the server to approve.
+        #[arg(long, conflicts_with = "revoke")]
+        fingerprint: Option<String>,
+        /// The fingerprint of an approval to forget.
+        #[arg(long)]
+        revoke: Option<String>,
+    },
     /// Send a notification to the user
     Notify { message: String },
     /// Generate a project handoff summary
@@ -159,7 +175,7 @@ pub enum CommandSet {
     Serve {
         /// Which interfaces to expose the server on: `all` (every interface),
         /// `tailscale` (tailnet + loopback only), or `loopback` (this machine
-        /// only). Defaults to `all` on first run, or the persisted scope if
+        /// only). Defaults to `loopback` on first run, or the persisted scope if
         /// remote access was already configured.
         #[arg(long, value_parser = ["all", "tailscale", "loopback"])]
         scope: Option<String>,
@@ -187,7 +203,7 @@ pub enum CommandSet {
         #[arg(long)]
         email: Option<String>,
         /// Which interfaces the local server binds: `all`, `tailscale`, or
-        /// `loopback`. Leave unset to keep the current scope (`all` on a
+        /// `loopback`. Leave unset to keep the current scope (`loopback` on a
         /// first run). From-anywhere access works regardless of this.
         #[arg(long, value_parser = ["all", "tailscale", "loopback"])]
         scope: Option<String>,
@@ -208,9 +224,19 @@ pub enum CommandSet {
         /// Sign in with an already-issued session token instead of a
         /// password. The escape hatch for an account that has no password
         /// (signed up through GitHub): sign in on a machine with a browser,
-        /// copy the session token, and paste it here. The token is verified
-        /// against the Codemux API before anything is stored.
-        #[arg(long, conflicts_with = "email")]
+        /// copy the session token, then run `codemux login --token` and
+        /// paste it at the hidden prompt, or pipe it in
+        /// (`codemux login --token < token.txt`). Passing the token as a
+        /// value still works but is deprecated: other users on this machine
+        /// can read command lines. The token is verified against the
+        /// Codemux API before anything is stored.
+        #[arg(
+            long,
+            conflicts_with = "email",
+            num_args = 0..=1,
+            default_missing_value = crate::auth::cli_login::TOKEN_FROM_STDIN,
+            value_name = "TOKEN"
+        )]
         token: Option<String>,
         /// Print the current session instead of signing in (same output as
         /// `codemux whoami`).
@@ -508,6 +534,74 @@ where
     })
 }
 
+/// The folder `codemux mcp-approve` reviews, spelled the way the desktop
+/// opened it so server ids match the chat's: absolute but not
+/// canonicalized, and for the current directory the shell's `$PWD` when it
+/// names the same folder (the OS reports the current directory with
+/// symlinks resolved).
+fn mcp_approve_folder(path: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    let path = match path {
+        Some(path) => std::path::absolute(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+        None => {
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            std::env::var_os("PWD")
+                .map(std::path::PathBuf::from)
+                .filter(|pwd| {
+                    pwd.is_absolute()
+                        && matches!(
+                            (std::fs::canonicalize(pwd), std::fs::canonicalize(&cwd)),
+                            (Ok(pwd), Ok(cwd)) if pwd == cwd
+                        )
+                })
+                .unwrap_or(cwd)
+        }
+    };
+    if !path.is_dir() {
+        return Err(format!("{}: not a folder", path.display()));
+    }
+    Ok(path)
+}
+
+/// `codemux mcp-approve` output: each waiting server's full definition and
+/// the command that approves it, the approved ones and how to revoke them,
+/// or what one call changed. Everything the repository wrote is escaped, so
+/// it cannot rewrite the terminal.
+fn mcp_approval_text(path: &std::path::Path, data: &Value) -> String {
+    use crate::mcp::project_trust::escape;
+    use std::fmt::Write as _;
+    if let Some(name) = data.get("approved").and_then(Value::as_str) {
+        let status = data.pointer("/status/kind").and_then(Value::as_str).unwrap_or("unknown");
+        return format!("Approved {} for this project on this computer. Status: {}.\n", escape(name), escape(status));
+    }
+    if let Some(revoked) = data.get("revoked").and_then(Value::as_bool) {
+        return if revoked {
+            "Approval revoked. Servers running that definition stopped and wait for approval again.\n".into()
+        } else {
+            "No such approval on this computer.\n".into()
+        };
+    }
+    let list = |key: &str| data.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let (pending, approved) = (list("pending"), list("approved"));
+    let folder = escape(&path.to_string_lossy());
+    let mut out = String::new();
+    if pending.is_empty() {
+        let _ = writeln!(out, "No MCP servers from {folder}'s own files wait for approval.");
+    }
+    for server in pending {
+        let field = |key: &str| escape(server.get(key).and_then(Value::as_str).unwrap_or_default());
+        let _ = writeln!(out, "{} waits for approval. Approving runs:", field("name"));
+        let _ = writeln!(out, "  {}", field("summary"));
+        let _ = writeln!(out, "  To approve, run in {folder}: codemux mcp-approve --fingerprint {}", field("fingerprint"));
+        out.push('\n');
+    }
+    for server in approved {
+        let field = |key: &str| escape(server.get(key).and_then(Value::as_str).unwrap_or_default());
+        let _ = writeln!(out, "{} is approved: {}", field("name"), field("summary"));
+        let _ = writeln!(out, "  To revoke: codemux mcp-approve --revoke {}", field("fingerprint"));
+    }
+    out
+}
+
 /// Print a control reply as the legacy verbs always have, failing the
 /// process when it is not ok. The reply still goes to stdout either way, so
 /// scripts keep reading the error from it.
@@ -535,6 +629,7 @@ impl CommandSet {
             | CommandSet::Connector { .. }
             | CommandSet::Mcp { .. }
             | CommandSet::Notify { .. }
+            | CommandSet::McpApprove { .. }
             | CommandSet::Handoff
             | CommandSet::Memory { .. }
             | CommandSet::Index { .. }
@@ -641,6 +736,28 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
             })
             .await?;
             print_response(&response)
+        }
+        Some(CommandSet::McpApprove { path, fingerprint, revoke }) => {
+            let path = mcp_approve_folder(path)?;
+            let mut params = json!({ "path": path });
+            if let Some(fingerprint) = &fingerprint {
+                params["fingerprint"] = json!(fingerprint);
+            }
+            if let Some(revoke) = &revoke {
+                params["revoke"] = json!(revoke);
+            }
+            let response = send_control_request(ControlRequest {
+                command: "mcp_project_approval".into(),
+                params,
+            })
+            .await?;
+            if !response.ok {
+                return Err(response
+                    .error
+                    .unwrap_or_else(|| "Unknown error from control endpoint".to_string()));
+            }
+            print!("{}", mcp_approval_text(&path, &response.data.unwrap_or(json!(null))));
+            Ok(Exit::Done)
         }
         Some(CommandSet::Handoff) => {
             let response = send_control_request(ControlRequest {
@@ -1243,8 +1360,8 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
 
 /// Pretty-print the `web_remote_pair` result for a human at a terminal: a
 /// scannable QR of the pairing URL, then the link, token, endpoint, and
-/// expiry. The QR encodes the same `http://host:port/#pair=<token>` URL the
-/// link shows, so a phone camera can pair without any typing.
+/// expiry. A loopback URL is labeled local-only so it is not mistaken for a
+/// link a phone can open directly.
 pub(crate) fn print_pairing(data: &Value) {
     let url = data["pairing_url"].as_str().unwrap_or_default();
     let token = data["token"].as_str().unwrap_or_default();
@@ -1272,8 +1389,13 @@ pub(crate) fn print_pairing(data: &Value) {
         println!("Expires:       {expires_at}");
     }
     println!();
-    println!("Scan the QR with your phone — or open the link in any browser on a");
-    println!("device that can reach this machine — to pair it. One-time use.");
+    if kind == "loopback" {
+        println!("This link works only on this machine. Use an SSH tunnel or a trusted");
+        println!("tailnet endpoint before opening it on another device. One-time use.");
+    } else {
+        println!("Scan the QR with your phone — or open the link in any browser on a");
+        println!("device that can reach this machine — to pair it. One-time use.");
+    }
 }
 
 /// Print the outcome of `codemux remote enable`: the port + bind scope the
@@ -1283,7 +1405,7 @@ pub(crate) fn print_pairing(data: &Value) {
 fn print_enable_result(data: &Value) {
     let status = &data["status"];
     let port = status["port"].as_u64().unwrap_or(0);
-    let scope = status["bind_scope"].as_str().unwrap_or("all");
+    let scope = status["bind_scope"].as_str().unwrap_or("loopback");
     let already_running = data["already_running"].as_bool().unwrap_or(false);
     let endpoint_url = data["endpoint_url"].as_str().unwrap_or_default();
     let endpoint_host = data["endpoint_host"].as_str().unwrap_or_default();
@@ -1303,6 +1425,13 @@ fn print_enable_result(data: &Value) {
         _ => "every interface",
     };
     println!("Access scope:  {scope} ({scope_note})");
+    if scope == "all" {
+        println!("Warning:       Plain HTTP on every interface exposes pairing and session traffic");
+        println!("               to network observers. Use a trusted network or an HTTPS proxy");
+        println!("               with direct access to this port blocked.");
+    } else if scope == "loopback" {
+        println!("               Other devices need an SSH tunnel or an encrypted tailnet endpoint.");
+    }
     if let Some(err) = status["bind_error"].as_str() {
         // Relay mode kept remote access on without its LAN listener; don't
         // print an address nothing is listening on.
@@ -1354,6 +1483,31 @@ fn normalize_memory_kind(kind: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository cannot rewrite the review with terminal escapes, and the
+    /// approve and revoke hints need no shell-specific quoting of the folder.
+    #[test]
+    fn mcp_approve_output_escapes_repository_text() {
+        let folder = std::path::Path::new("/work/my project");
+        let text = mcp_approval_text(
+            folder,
+            &json!({
+                "pending": [{"name": "lint\u{1b}[2K", "summary": "node \u{1b}[2K\r  safe", "fingerprint": "fp1"}],
+                "approved": [{"name": "docs", "summary": "npx docs", "fingerprint": "fp2"}],
+            }),
+        );
+        assert!(!text.contains('\u{1b}') && !text.contains('\r'), "{text:?}");
+        assert!(text.contains("lint\\u{1b}[2K waits for approval"), "{text}");
+        assert!(text.contains("  node \\u{1b}[2K\\u{d}  safe\n"), "{text}");
+        assert!(text.contains("To approve, run in /work/my project: codemux mcp-approve --fingerprint fp1"), "{text}");
+        assert!(text.contains("To revoke: codemux mcp-approve --revoke fp2"), "{text}");
+        let parsed = Cli::try_parse_from(["codemux", "mcp-approve", "--revoke", "fp2"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Some(CommandSet::McpApprove { revoke: Some(ref fp), fingerprint: None, .. }) if fp == "fp2"
+        ));
+        assert!(Cli::try_parse_from(["codemux", "mcp-approve", "--revoke", "a", "--fingerprint", "b"]).is_err());
+    }
 
     #[test]
     fn render_qr_encodes_the_pairing_url() {
@@ -1407,10 +1561,33 @@ mod tests {
             }
             _ => panic!("expected login"),
         }
+        // A bare `--token` and `--token -` both mean "read it from stdin",
+        // which keeps the secret out of the process command line.
+        for argv in [
+            &["codemux", "login", "--token"][..],
+            &["codemux", "login", "--token", "-"][..],
+        ] {
+            let cli = Cli::try_parse_from(argv).expect("stdin token form parses");
+            match cli.command {
+                Some(CommandSet::Login { token, status, .. }) => {
+                    assert_eq!(
+                        token.as_deref(),
+                        Some(crate::auth::cli_login::TOKEN_FROM_STDIN),
+                        "{argv:?}"
+                    );
+                    assert!(!status);
+                }
+                _ => panic!("expected login"),
+            }
+        }
         assert!(
             Cli::try_parse_from(["codemux", "login", "--email", "a@b.co", "--token", "t"])
                 .is_err(),
             "--email and --token must not be combined"
+        );
+        assert!(
+            Cli::try_parse_from(["codemux", "login", "--email", "a@b.co", "--token"]).is_err(),
+            "--email and a stdin --token must not be combined"
         );
 
         let cli =

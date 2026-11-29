@@ -1500,10 +1500,12 @@ async fn workflow_actual_scheduler_stress_hundreds_of_tasks_without_model_tokens
         let driver = driver.clone();
         async move { service.run_driver(driver).await }
     })));
-    // Full Windows CI shares its runner with thousands of other tests and
-    // persists three transitions per task. Observe coalesced changes rather
-    // than repeatedly decoding this large snapshot on a 5ms polling loop.
-    let deadline = Duration::from_secs(if cfg!(windows) { 120 } else { 30 });
+    // Full CI shares its runner with thousands of other tests and persists
+    // three transitions per task; a debug build spends about 12 s of CPU here
+    // even on an idle desktop. The deadline only catches a stuck scheduler.
+    // Observe coalesced changes rather than repeatedly decoding this large
+    // snapshot on a 5ms polling loop.
+    let deadline = Duration::from_secs(120);
     let completed = tokio::time::timeout(deadline, async {
         loop {
             let snapshot = service.snapshot(&run.id).unwrap();

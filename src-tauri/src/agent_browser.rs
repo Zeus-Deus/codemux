@@ -2593,13 +2593,12 @@ fn stop_owned_browser_daemon(session: &str, record: &BrowserPidRecord, bin: &str
     }
     #[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
     {
-        let mut cmd = std::process::Command::new("sh");
+        let mut cmd = std::process::Command::new(bin);
         if set_browser_owner_env(&mut cmd, session).is_ok() {
-            cmd.args([
-                "-c",
-                &format!("{} close --session {} 2>/dev/null", shell_binary(bin), shell_quote(session)),
-            ]);
-            let _ = output_capture_with_timeout(cmd, CLOSE_TIMEOUT);
+            cmd.args(["close", "--session", session])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            let _ = spawn_wait_collect(cmd, CLOSE_TIMEOUT);
         }
     }
     #[cfg(windows)]
@@ -4806,21 +4805,17 @@ fn validate_session_name(name: &str) -> Result<(), String> {
     // Match the v0.44 CLI grammar and keep PID/socket paths to one segment.
     if name.is_empty()
         || name.len() > 64
-        || !name.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+        || !name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
     {
         return Err("Invalid browser session name".into());
     }
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Quote a fixture path for the test-only shell scripts.
+#[cfg(all(test, not(target_os = "windows")))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn shell_binary(binary: &str) -> String {
-    shell_quote(binary)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -5160,13 +5155,15 @@ fn format_dpr(dpr: f64) -> String {
     }
 }
 
-/// Argv-form sibling of `build_agent_browser_command`. Direct execution lets
+/// Build browser actions as arguments so session names, page content, and
+/// executable paths never pass through a shell. Direct execution also lets
 /// Unix distinguish an exec failure from a launcher that actually ran.
 fn build_agent_browser_argv_groups(
     session: &str,
     action: &str,
     params: &serde_json::Value,
 ) -> Result<Vec<Vec<String>>, String> {
+    validate_session_name(session)?;
     let s = session.to_string();
     let groups: Vec<Vec<String>> = match action {
         "close" => vec![vec!["close".into(), "--json".into(), "--session".into(), s]],
@@ -6205,112 +6202,6 @@ fn relay_browser_command(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn build_agent_browser_command_for_binary(
-    resolved: &str,
-    session: &str,
-    action: &str,
-    params: &serde_json::Value,
-) -> Result<String, String> {
-    require_unix_browser_launcher(resolved)?;
-    build_agent_browser_command(resolved, session, action, params)
-}
-
-#[cfg(not(target_os = "windows"))]
-fn build_agent_browser_command(binary: &str, session: &str, action: &str, params: &serde_json::Value) -> Result<String, String> {
-    let bin = shell_binary(binary);
-    let session = shell_quote(session);
-    let command = match action {
-        "open_url" | "open" => {
-            let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("about:blank");
-            format!(
-                "{bin} open {url} --session {s}",
-                bin = bin,
-                url = shell_quote(url),
-                s = session,
-            )
-        }
-        "close" => format!("{} close --json --session {}", bin, session),
-        "screenshot" => format!("{} screenshot --session {}", bin, session),
-        "snapshot" | "accessibility_snapshot" => {
-            format!("{} snapshot -i --session {}", bin, session)
-        }
-        "click" => {
-            let selector = params.get("selector").and_then(|v| v.as_str()).unwrap_or("body");
-            format!("{} click {} --session {}", bin, shell_quote(selector), session)
-        }
-        "fill" => {
-            let selector = params.get("selector").and_then(|v| v.as_str()).unwrap_or("body");
-            let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
-            format!(
-                "{} fill {} {} --session {}",
-                bin,
-                shell_quote(selector),
-                shell_quote(value),
-                session
-            )
-        }
-        "type_text" => {
-            let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            format!("{} type body {} --session {}", bin, shell_quote(text), session)
-        }
-        "console_logs" | "console" => format!("{} console --session {}", bin, session),
-        "evaluate" | "eval" => {
-            let script = params.get("script").and_then(|v| v.as_str()).unwrap_or("");
-            format!("{} eval {} --session {}", bin, shell_quote(script), session)
-        }
-        "back" => format!("{} back --session {}", bin, session),
-        "forward" => format!("{} forward --session {}", bin, session),
-        "reload" => format!("{} reload --session {}", bin, session),
-        "viewport" => {
-            let spec = resolve_viewport_params(params);
-            // Match the argv builder: only emit the scale arg when it
-            // differs from 1.0 so existing call sites that pass plain
-            // {width, height} produce the same exact shell string.
-            if (spec.dpr - 1.0).abs() > f64::EPSILON {
-                format!(
-                    "{} set viewport {} {} {} --session {}",
-                    bin,
-                    spec.width,
-                    spec.height,
-                    format_dpr(spec.dpr),
-                    session
-                )
-            } else {
-                format!(
-                    "{} set viewport {} {} --session {}",
-                    bin, spec.width, spec.height, session
-                )
-            }
-        }
-        // New v0.24.0 commands
-        "get_styles" => {
-            let selector = params.get("selector").and_then(|v| v.as_str()).unwrap_or("body");
-            format!("{} get styles {} --json --session {}", bin, shell_quote(selector), session)
-        }
-        "wait" => {
-            let selector = params.get("selector").and_then(|v| v.as_str()).unwrap_or("");
-            let text = params.get("text").and_then(|v| v.as_str());
-            if let Some(text) = text {
-                format!("{} wait --text {} --session {}", bin, shell_quote(text), session)
-            } else {
-                format!("{} wait {} --session {}", bin, shell_quote(selector), session)
-            }
-        }
-        "get_text" => {
-            let selector = params.get("selector").and_then(|v| v.as_str()).unwrap_or("body");
-            format!("{} get text {} --session {}", bin, shell_quote(selector), session)
-        }
-        "get_box" => {
-            let selector = params.get("selector").and_then(|v| v.as_str()).unwrap_or("body");
-            format!("{} get box {} --json --session {}", bin, shell_quote(selector), session)
-        }
-        _ => return Err(format!("Unknown action: {}", action)),
-    };
-
-    Ok(command)
-}
-
 fn make_request_id() -> String {
     format!(
         "req-{}",
@@ -6844,12 +6735,8 @@ fn capture_screenshot_with_binary(session: &str, port: u16, bin: &str) -> Result
     ).map_err(|e| format!("Failed to get screenshot: {e}"))?;
     #[cfg(not(target_os = "windows"))]
     let output = {
-        let mut cmd = std::process::Command::new("sh");
-        set_browser_owner_env(&mut cmd, session)?;
-        cmd.args(["-c", &format!("{} screenshot --session {}", shell_binary(bin), shell_quote(session))])
-            .env("AGENT_BROWSER_STREAM_PORT", port.to_string())
-            .env("AGENT_BROWSER_ARGS", STEALTH_CHROMIUM_ARGS)
-            .env("AGENT_BROWSER_USER_AGENT", stealth_user_agent());
+        let argv = ["screenshot".to_owned(), "--session".to_owned(), session.to_owned()];
+        let cmd = browser_action_command(bin, &argv, session, port)?;
         output_capture_and_track_browser_daemon(cmd, ACTION_TIMEOUT, session)
             .map_err(|e| format!("Failed to get screenshot: {e}"))?
     };
@@ -6987,17 +6874,11 @@ fn execute_agent_browser_action_with_binary(
             }
         };
         #[cfg(not(target_os = "windows"))]
-        let dom_output_opt = match build_agent_browser_command(&bin, session, "eval", &dom_params) {
-            Ok(dom_cmd) => {
-                let mut cmd = std::process::Command::new("sh");
-                if set_browser_owner_env(&mut cmd, session).is_err() {
-                    None
-                } else {
-                    cmd.args(["-c", &dom_cmd]);
-                    output_capture_with_timeout(cmd, ACTION_TIMEOUT).ok()
-                }
-            }
-            Err(_) => None,
+        let dom_output_opt = match build_agent_browser_argv_groups(session, "eval", &dom_params) {
+            Ok(groups) if !groups.is_empty() => browser_action_command(&bin, &groups[0], session, stream_port)
+                .ok()
+                .and_then(|cmd| output_capture_with_timeout(cmd, ACTION_TIMEOUT).ok()),
+            _ => None,
         };
 
         if let Some(dom_output) = dom_output_opt {
@@ -12733,8 +12614,9 @@ mod tests {
 
         std::fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let command = build_agent_browser_command_for_binary(binary, session, "open", &params).unwrap();
-        assert!(command.contains("open 'about:blank' --session 'browser-launcher-retry'"));
+        require_unix_browser_launcher(binary).unwrap();
+        let argv = build_agent_browser_argv_groups(session, "open", &params).unwrap().remove(0);
+        assert_eq!(argv, ["open", "about:blank", "--session", "browser-launcher-retry"]);
         assert!(!manager.prepare_unix_action(session, session, "open", &params, binary).await.unwrap(),
             "the same session must accept a fresh first action");
     }
@@ -13055,30 +12937,64 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn build_command_open_uses_navigation_load_wait_only() {
-        let cmd = build_agent_browser_command("agent-browser", "test-session", "open", &serde_json::json!({"url": "https://example.com"})).unwrap();
-        assert!(cmd.starts_with("'agent-browser'"), "Command should start with the selected binary: {}", cmd);
-        assert!(cmd.contains("--session 'test-session'"));
+        let cmd = build_action_args_for_test("test-session", "open", &serde_json::json!({"url": "https://example.com"})).unwrap();
+        assert!(cmd.starts_with("open "), "Command should start with open: {}", cmd);
+        assert!(cmd.contains("--session test-session"));
         assert!(cmd.contains("https://example.com"));
         assert!(!cmd.contains("wait --load"), "open already waits for load: {}", cmd);
         assert!(!cmd.contains("stream disable"), "Should NOT restart stream: {}", cmd);
     }
 
     #[cfg(not(target_os = "windows"))]
+    fn build_action_args_for_test(session: &str, action: &str, params: &serde_json::Value) -> Result<String, String> {
+        let groups = build_agent_browser_argv_groups(session, action, params)?;
+        Ok(groups[0].join(" "))
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn browser_command_treats_session_metacharacters_as_one_argument() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("injected");
-        let session = format!("browser; touch {} #", marker.display());
-        let cmd = build_agent_browser_command("agent-browser", &session, "screenshot", &serde_json::json!({})).unwrap();
-        let session_arg = cmd.split_once("--session ").unwrap().1;
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("set -- {session_arg}; printf '%s' \"$1\""))
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), session);
-        assert!(!marker.exists());
+    fn direct_browser_actions_keep_session_and_executable_path_intact() {
+        let bin = "/tmp/my browser/agent-browser";
+        let groups = build_agent_browser_argv_groups(
+            "app-v2",
+            "click",
+            &serde_json::json!({"selector": "button[data-id='save now']"}),
+        ).unwrap();
+        let action = browser_action_command(bin, &groups[0], "app-v2", 9223).unwrap();
+        assert_eq!(action.get_program(), std::ffi::OsStr::new(bin));
+        let args = action.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(args, ["click", "button[data-id='save now']", "--session", "app-v2"]);
+
+        let open = browser_open_command(bin, "browser-safe_session", 9223).unwrap();
+        assert_eq!(open.get_program(), std::ffi::OsStr::new(bin));
+        let args = open.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(args, ["open", "about:blank", "--json", "--session", "browser-safe_session"]);
+    }
+
+    #[tokio::test]
+    async fn generated_dotted_workspace_session_is_accepted() {
+        let session = crate::state::stable_browser_session_name("/workspaces/app.v2");
+        assert!(session.starts_with("ws-app-v2-"));
+        validate_session_name(&session).unwrap();
+        let manager = AgentBrowserManager::new();
+        assert!(manager.allocate_port(&session).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn direct_browser_callers_reject_unsafe_session_names() {
+        let manager = AgentBrowserManager::new();
+        for session in ["browser-$(id)", "browser;touch", "../escape", "browser name", "app.v2", "caf\u{e9}"] {
+            assert!(manager.allocate_port(session).await.is_err());
+            assert!(manager.spawn(session).await.is_err());
+            assert!(manager.start_stream(session).await.is_err());
+            assert!(manager.get_screenshot(session).await.is_err());
+            assert!(manager.run_command(session, "snapshot", serde_json::json!({})).await.is_err());
+            assert!(manager.close(session).await.is_err());
+            assert!(build_agent_browser_argv_groups(session, "snapshot", &serde_json::json!({})).is_err());
+            assert!(session_pid_path(session).is_none());
+            assert!(session_log_path(session).is_none());
+            assert_eq!(manager.get_port(session).await, None);
+        }
     }
 
     #[tokio::test]
@@ -13093,7 +13009,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn build_command_viewport_uses_set_viewport() {
-        let cmd = build_agent_browser_command("agent-browser", "s", "viewport", &serde_json::json!({"width": 800, "height": 600})).unwrap();
+        let cmd = build_action_args_for_test("s", "viewport", &serde_json::json!({"width": 800, "height": 600})).unwrap();
         assert!(cmd.contains("set viewport 800 600"), "v0.24.0 uses 'set viewport', got: {}", cmd);
     }
 
@@ -13104,9 +13020,7 @@ mod tests {
         // ResizeObserver, the old socket clients): a plain {width, height}
         // payload must produce the same exact `set viewport W H` shell
         // string with no trailing scale arg.
-        let cmd = build_agent_browser_command(
-            "agent-browser",
-            "s",
+        let cmd = build_action_args_for_test("s",
             "viewport",
             &serde_json::json!({"width": 800, "height": 600, "scale": 1.0}),
         )
@@ -13125,9 +13039,7 @@ mod tests {
         // Mobile presets always pass scale=2 or scale=3 — that must
         // surface as a 3rd positional arg so agent-browser actually
         // applies the retina factor (not just resizes the box).
-        let cmd = build_agent_browser_command(
-            "agent-browser",
-            "s",
+        let cmd = build_action_args_for_test("s",
             "viewport",
             &serde_json::json!({"width": 390, "height": 844, "scale": 3.0}),
         )
@@ -13146,9 +13058,7 @@ mod tests {
         // browser_viewport::parse_spec and produce the right argv —
         // catches a regression where someone forgets to wire preset
         // resolution into the legacy width/height path.
-        let cmd = build_agent_browser_command(
-            "agent-browser",
-            "s",
+        let cmd = build_action_args_for_test("s",
             "viewport",
             &serde_json::json!({"preset": "mobile"}),
         )
@@ -13167,9 +13077,7 @@ mod tests {
         // An unknown preset must fall back to width/height defaults
         // (1280×720) rather than fail mid-stream. The CLI / MCP layer is
         // expected to validate up front; this is the last-line defence.
-        let cmd = build_agent_browser_command(
-            "agent-browser",
-            "s",
+        let cmd = build_action_args_for_test("s",
             "viewport",
             &serde_json::json!({"preset": "iphone-99-pro-max-ultra"}),
         )
@@ -13186,9 +13094,7 @@ mod tests {
     fn build_command_viewport_preset_reset() {
         // "reset" preset = RESET_SPEC = 1280x800 @ DPR 1.0; DPR 1.0 must
         // be omitted from argv (same backwards-compat rule).
-        let cmd = build_agent_browser_command(
-            "agent-browser",
-            "s",
+        let cmd = build_action_args_for_test("s",
             "viewport",
             &serde_json::json!({"preset": "reset"}),
         )
@@ -13225,7 +13131,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn build_command_unknown_action_returns_error() {
-        let result = build_agent_browser_command("agent-browser", "s", "nonexistent_action", &serde_json::json!({}));
+        let result = build_action_args_for_test("s", "nonexistent_action", &serde_json::json!({}));
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Unknown action"));
     }

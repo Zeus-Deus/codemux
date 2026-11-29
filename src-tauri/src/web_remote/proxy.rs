@@ -206,18 +206,21 @@ pub(super) async fn ws_proxy<R: Runtime>(
         let connection = shared.connections.register_browser_proxy(&session.id, close);
         // Register before checking again so a revocation during the upgrade
         // is either visible here or can signal this bridge to close.
-        if super::server::session_active(&app, &session.id)
-            && app.state::<AgentBrowserManager>()
+        let db = app.state::<crate::database::DatabaseStore>();
+        if let Some(account) = super::auth::AccountSessionGuard::new(&db, &session.id) {
+            if app.state::<AgentBrowserManager>()
                 .verified_stream_identity_for_port(port).await == Some(identity)
-        {
-            if let Some(mut authorization) = app.state::<AgentBrowserManager>()
-                .subscribe_active_stream(identity).await {
-                tokio::select! {
-                    biased;
-                    _ = authorization.changed() => {}
-                    _ = closed.changed() => {}
-                    _ = life.stopped() => {}
-                    _ = bridge_ws(socket, identity) => {}
+            {
+                if let Some(mut authorization) = app.state::<AgentBrowserManager>()
+                    .subscribe_active_stream(identity).await {
+                    tokio::select! {
+                        biased;
+                        _ = authorization.changed() => {}
+                        _ = closed.changed() => {}
+                        _ = life.stopped() => {}
+                        _ = account.expired() => {}
+                        _ = bridge_ws(socket, identity, || account.active()) => {}
+                    }
                 }
             }
         }
@@ -228,7 +231,12 @@ pub(super) async fn ws_proxy<R: Runtime>(
 /// Bidirectionally pipe an upgraded client socket to the loopback daemon at
 /// `port`. Both directions await each send, so a slow peer stalls the reader
 /// on the other side (TCP backpressure) instead of buffering unboundedly.
-pub(crate) async fn bridge_ws(client: WebSocket, identity: BrowserStreamIdentity) {
+/// `active` is rechecked before each frame is delivered in either direction.
+pub(crate) async fn bridge_ws(
+    client: WebSocket,
+    identity: BrowserStreamIdentity,
+    active: impl Fn() -> bool,
+) {
     let daemon = match crate::agent_browser::connect_verified_stream_peer(identity).await {
         Ok(stream) => tokio_tungstenite::client_async(
             crate::agent_browser::authenticated_stream_request(identity), stream,
@@ -253,9 +261,13 @@ pub(crate) async fn bridge_ws(client: WebSocket, identity: BrowserStreamIdentity
     let (mut client_tx, mut client_rx) = client.split();
     let (mut daemon_tx, mut daemon_rx) = daemon.split();
 
+    let active = &active;
     // Client → daemon.
     let c2d = async move {
         while let Some(Ok(msg)) = client_rx.next().await {
+            if !active() {
+                break;
+            }
             let closing = matches!(msg, AxumMessage::Close(_));
             if let Some(out) = axum_to_tungstenite(msg) {
                 if daemon_tx.send(out).await.is_err() {
@@ -274,7 +286,7 @@ pub(crate) async fn bridge_ws(client: WebSocket, identity: BrowserStreamIdentity
         while let Some(Ok(msg)) = daemon_rx.next().await {
             let closing = matches!(msg, TungMessage::Close(_));
             if let Some(out) = tungstenite_to_axum(msg) {
-                if client_tx.send(out).await.is_err() {
+                if !active() || client_tx.send(out).await.is_err() {
                     break;
                 }
             }
@@ -322,57 +334,88 @@ fn tungstenite_to_axum(msg: TungMessage) -> Option<AxumMessage> {
 
 /// Forward only the browser pane's status GET and typed command POST with a
 /// minimal request carrying the verified session's listener credential.
-pub async fn http_forward<R: Runtime>(
+pub(super) async fn http_forward<R: Runtime>(
     State(app): State<AppHandle<R>>,
+    life: Option<Extension<ListenerLife>>,
     Path((port, rest)): Path<(u16, String)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(resp) = super::server::require_session(&app, &headers) {
-        return resp;
-    }
-    if !port_in_range(port) {
-        return (StatusCode::BAD_REQUEST, "port out of range").into_response();
-    }
-    // Reject a percent-decoded CR/LF (or other control char) in the path before
-    // it reaches the raw request line — no header/request smuggling to the daemon.
-    if has_control_char(&rest) {
-        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
-    }
-    if !allowed_browser_api(&method, &rest) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if uri.query().is_some() {
-        return (StatusCode::BAD_REQUEST, "browser proxy does not accept query parameters").into_response();
-    }
-    let daemon_body = if method == Method::POST {
-        let Some(body) = paired_pane_command_body(&body) else {
-            return (StatusCode::BAD_REQUEST, "invalid pane command").into_response();
+    // Every outcome, including auth failure and revocation, is private.
+    let response = async {
+        let session = match super::server::require_session(&app, &headers) {
+            Ok(session) => session,
+            Err(resp) => return resp,
         };
-        body
-    } else if body.is_empty() {
-        Vec::new()
-    } else {
-        return (StatusCode::BAD_REQUEST, "status request must not have a body").into_response();
-    };
-    let mut daemon_headers = HeaderMap::new();
-    if method == Method::POST {
-        daemon_headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        if !port_in_range(port) {
+            return (StatusCode::BAD_REQUEST, "port out of range").into_response();
+        }
+        // Reject a percent-decoded CR/LF (or other control char) in the path before
+        // it reaches the raw request line — no header/request smuggling to the daemon.
+        if has_control_char(&rest) {
+            return (StatusCode::BAD_REQUEST, "invalid path").into_response();
+        }
+        if !allowed_browser_api(&method, &rest) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if uri.query().is_some() {
+            return (StatusCode::BAD_REQUEST, "browser proxy does not accept query parameters").into_response();
+        }
+        let daemon_body = if method == Method::POST {
+            let Some(body) = paired_pane_command_body(&body) else {
+                return (StatusCode::BAD_REQUEST, "invalid pane command").into_response();
+            };
+            body
+        } else if body.is_empty() {
+            Vec::new()
+        } else {
+            return (StatusCode::BAD_REQUEST, "status request must not have a body").into_response();
+        };
+        let Some(Extension(life)) = life else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let shared = app.state::<WebRemoteState>().shared();
+        let check_access = || {
+            if !life.live() || !super::lan_wanted(&shared.config.lock().unwrap()) {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            if !super::server::session_active(&app, &session.id) {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Ok(())
+        };
+        let mut daemon_headers = HeaderMap::new();
+        if method == Method::POST {
+            daemon_headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        }
+        let Some(identity) = app.state::<AgentBrowserManager>()
+            .verified_stream_identity_for_port(port).await else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let Some(authorization) = app.state::<AgentBrowserManager>()
+            .subscribe_active_stream(identity).await else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let mut shutdown = life.clone();
+        let upstream = tokio::select! {
+            biased;
+            _ = shutdown.stopped() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            result = forward(
+                identity, authorization, &method, &rest, None, &daemon_headers, &daemon_body, &check_access,
+            ) => result,
+        };
+        // The daemon response, including its entire body, is buffered upstream.
+        // Release it only if the original session still has access.
+        match check_access().and(upstream) {
+            Ok(resp) => resp,
+            Err(StatusCode::BAD_GATEWAY) => (StatusCode::BAD_GATEWAY, "daemon unreachable").into_response(),
+            Err(status) => status.into_response(),
+        }
     }
-    let Some(identity) = app.state::<AgentBrowserManager>()
-        .verified_stream_identity_for_port(port).await else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
-    let Some(authorization) = app.state::<AgentBrowserManager>()
-        .subscribe_active_stream(identity).await else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
-    match forward(identity, authorization, &method, &rest, None, &daemon_headers, &daemon_body).await {
-        Ok(resp) => resp,
-        Err(()) => (StatusCode::BAD_GATEWAY, "daemon unreachable").into_response(),
-    }
+    .await;
+    super::private_response(response)
 }
 
 /// Open a raw TCP connection to the daemon, write a minimal single-segment
@@ -385,7 +428,9 @@ pub(crate) async fn forward(
     query: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<Response, ()> {
+    check_access: impl Fn() -> Result<(), StatusCode>,
+) -> Result<Response, StatusCode> {
+    let upstream_error = StatusCode::BAD_GATEWAY;
     let port = identity.port;
     let target = match query {
         Some(q) if !q.is_empty() => format!("/api/{rest}?{q}"),
@@ -416,36 +461,39 @@ pub(crate) async fn forward(
     let mut wire = head.into_bytes();
     wire.extend_from_slice(body);
 
+    check_access()?;
     let mut stream = tokio::select! {
         biased;
-        _ = authorization.changed() => return Err(()),
-        result = crate::agent_browser::connect_verified_stream_peer(identity) => result.map_err(|_| ())?,
+        _ = authorization.changed() => return Err(upstream_error),
+        result = crate::agent_browser::connect_verified_stream_peer(identity) =>
+            result.map_err(|_| upstream_error)?,
     };
 
+    check_access()?;
     // One write_all → the whole request lands in a single loopback segment,
     // satisfying the daemon's single-peek read.
     tokio::select! {
         biased;
-        _ = authorization.changed() => return Err(()),
-        result = stream.write_all(&wire) => result.map_err(|_| ())?,
+        _ = authorization.changed() => return Err(upstream_error),
+        result = stream.write_all(&wire) => result.map_err(|_| upstream_error)?,
     }
     let _ = stream.flush().await;
 
     let raw = tokio::select! {
         biased;
-        _ = authorization.changed() => return Err(()),
+        _ = authorization.changed() => return Err(upstream_error),
         result = tokio::time::timeout(Duration::from_secs(30), read_response(&mut stream, method)) =>
-            result.map_err(|_| ())?.map_err(|_| ())?,
+            result.map_err(|_| upstream_error)?.map_err(|_| upstream_error)?,
     };
 
-    let parsed = parse_http_response(&raw, method).ok_or(())?;
+    let parsed = parse_http_response(&raw, method).ok_or(upstream_error)?;
     let mut builder = axum::response::Response::builder().status(parsed.status);
     if let Some(ct) = parsed.content_type {
         builder = builder.header(header::CONTENT_TYPE, ct);
     }
     builder
         .body(axum::body::Body::from(parsed.body))
-        .map_err(|_| ())
+        .map_err(|_| upstream_error)
 }
 
 /// Read a full HTTP/1.1 response off `stream`.
@@ -743,6 +791,20 @@ mod tests {
         panic!("no free loopback port in the browser daemon range");
     }
 
+    /// Enable LAN access and return a live listener for direct handler calls.
+    /// Keep the sender alive for as long as the listener must stay live.
+    fn enable_test_remote<R: Runtime>(app: &AppHandle<R>) -> (watch::Sender<bool>, ListenerLife) {
+        app.manage(WebRemoteState::default());
+        {
+            let shared = app.state::<WebRemoteState>().shared();
+            let mut config = shared.config.lock().unwrap();
+            config.enabled = true;
+            config.lan_enabled = true;
+        }
+        let (shutdown, rx) = watch::channel(false);
+        (shutdown, ListenerLife(rx))
+    }
+
     #[tokio::test]
     async fn paired_proxy_rejects_host_only_commands_before_daemon_connection() {
         let app = tauri::test::mock_app();
@@ -752,6 +814,7 @@ mod tests {
         app.manage(db);
         let manager = crate::agent_browser::AgentBrowserManager::new();
         app.manage(manager.clone());
+        let (_shutdown, life) = enable_test_remote(app.handle());
         let daemon = bind_test_daemon().await;
         let port = daemon.local_addr().unwrap().port();
         manager.allow_test_stream_session("browser-typed-command", port).await;
@@ -764,6 +827,7 @@ mod tests {
             headers.insert(header::AUTHORIZATION, "Bearer phone".parse().unwrap());
             let response = http_forward(
                 State(app.handle().clone()),
+                Some(Extension(life.clone())),
                 Path((port, "command".to_owned())),
                 Method::POST,
                 "/api/command".parse().unwrap(),
@@ -785,6 +849,7 @@ mod tests {
         app.manage(db);
         let manager = crate::agent_browser::AgentBrowserManager::new();
         app.manage(manager.clone());
+        let (_shutdown, life) = enable_test_remote(app.handle());
         let daemon = bind_test_daemon().await;
         let port = daemon.local_addr().unwrap().port();
         manager.allow_test_stream_session("browser-typed-command", port).await;
@@ -820,6 +885,7 @@ mod tests {
             headers.insert(header::AUTHORIZATION, "Bearer phone".parse().unwrap());
             let response = http_forward(
                 State(app.handle().clone()),
+                Some(Extension(life.clone())),
                 Path((port, "command".to_owned())),
                 Method::POST,
                 "/api/command".parse().unwrap(),
@@ -866,6 +932,7 @@ mod tests {
             None,
             &headers,
             br#"{"action":"stream_status"}"#,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -890,6 +957,7 @@ mod tests {
             app.manage(db);
             let manager = crate::agent_browser::AgentBrowserManager::new();
             app.manage(manager.clone());
+            let (_shutdown, life) = enable_test_remote(app.handle());
             let daemon = bind_test_daemon().await;
             let port = daemon.local_addr().unwrap().port();
             manager.allow_test_stream_session("browser-http-pending", port).await;
@@ -900,6 +968,7 @@ mod tests {
                     headers.insert(header::AUTHORIZATION, "Bearer phone".parse().unwrap());
                     http_forward(
                         State(app),
+                        Some(Extension(life)),
                         Path((port, "command".to_owned())),
                         Method::POST,
                         "/api/command".parse().unwrap(),
@@ -943,6 +1012,7 @@ mod tests {
             None,
             &HeaderMap::new(),
             br#"{"action":"stream_status"}"#,
+            || Ok(()),
         )
         .await;
         let received = server.await.unwrap();
@@ -968,7 +1038,7 @@ mod tests {
             State(identity): State<BrowserStreamIdentity>,
             ws: WebSocketUpgrade,
         ) -> Response {
-            ws.on_upgrade(move |socket| bridge_ws(socket, identity))
+            ws.on_upgrade(move |socket| bridge_ws(socket, identity, || true))
         }
         let bridge_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bridge_address = bridge_listener.local_addr().unwrap();
@@ -1003,6 +1073,7 @@ mod tests {
             .unwrap();
         app.manage(db);
         app.manage(crate::agent_browser::AgentBrowserManager::new());
+        let (_shutdown, life) = enable_test_remote(app.handle());
 
         let unrelated = bind_test_daemon().await;
         let port = unrelated.local_addr().unwrap().port();
@@ -1010,6 +1081,7 @@ mod tests {
         headers.insert(header::AUTHORIZATION, "Bearer phone".parse().unwrap());
         let response = http_forward(
             State(app.handle().clone()),
+            Some(Extension(life)),
             Path((port, "status".to_owned())),
             Method::GET,
             "/api/status".parse().unwrap(),
@@ -1081,6 +1153,7 @@ mod tests {
                 db.web_remote_insert_session(id, None, None, &auth::sha256_hex(id), true)
                     .unwrap();
             }
+            auth::seed_account_browser(&db, "account", "account-browser");
             app.manage(db);
             app.manage(WebRemoteState::default());
             app.manage(crate::agent_browser::AgentBrowserManager::new());
@@ -1103,8 +1176,17 @@ mod tests {
 
             let (mut phone, mut phone_daemon) = open_bridge(proxy, &daemon, "phone").await;
             let (mut tablet, mut tablet_daemon) = open_bridge(proxy, &daemon, "tablet").await;
+            let (mut account, mut account_daemon) = open_bridge(proxy, &daemon, "account-browser").await;
             forward_frame(&mut phone, &mut phone_daemon, "phone input").await;
             forward_frame(&mut tablet, &mut tablet_daemon, "tablet input").await;
+            forward_frame(&mut account_daemon, &mut account, "before sign-out").await;
+
+            // A separate process can sign out by updating SQLite alone.
+            app.state::<crate::database::DatabaseStore>().clear_auth_token().unwrap();
+            account_daemon.send(TungMessage::text("after sign-out")).await.unwrap();
+            assert_peer_closed(&mut account).await;
+            assert_peer_closed(&mut account_daemon).await;
+            forward_frame(&mut tablet_daemon, &mut tablet, "code-paired after sign-out").await;
 
             crate::web_remote::web_remote_revoke_session(app.handle().clone(), "phone".into())
                 .unwrap();
@@ -1190,6 +1272,149 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), life.stopped())
             .await
             .expect("an upgrade on the old listener must observe its shutdown");
+    }
+
+    #[tokio::test]
+    async fn browser_proxy_responses_are_private_on_success_and_errors() {
+        let app = tauri::test::mock_app();
+        let db = crate::database::DatabaseStore::new_in_memory();
+        db.web_remote_insert_session("proxy-test", None, None, &auth::sha256_hex("token"), true)
+            .unwrap();
+        app.manage(db);
+        let manager = crate::agent_browser::AgentBrowserManager::new();
+        app.manage(manager.clone());
+        let (_shutdown, life) = enable_test_remote(app.handle());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("{}=token", server::SESSION_COOKIE).parse().unwrap(),
+        );
+
+        let daemon = bind_test_daemon().await;
+        let port = daemon.local_addr().unwrap().port();
+        manager.allow_test_stream_session("browser-private-response", port).await;
+        let daemon_task = tokio::spawn(async move {
+            for raw in [
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}".as_slice(),
+                b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"secret\":true}",
+            ] {
+                let (mut socket, _) = daemon.accept().await.unwrap();
+                let mut request = [0u8; 4096];
+                let n = socket.read(&mut request).await.unwrap();
+                assert!(n > 0);
+                socket.write_all(raw).await.unwrap();
+            }
+        });
+
+        for (rest, method, body, expected_status) in [
+            ("status", Method::GET, Bytes::new(), StatusCode::OK),
+            ("command", Method::POST, Bytes::from_static(br#"{"operation":"selection"}"#), StatusCode::FORBIDDEN),
+        ] {
+            let response = http_forward(
+                State(app.handle().clone()),
+                Some(Extension(life.clone())),
+                Path((port, rest.to_owned())),
+                method,
+                format!("/proxy/browser/{port}/api/{rest}").parse().unwrap(),
+                headers.clone(),
+                body,
+            )
+            .await;
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        }
+        daemon_task.await.unwrap();
+
+        for (port, rest, request_headers, expected_status) in [
+            (port, "status", HeaderMap::new(), StatusCode::UNAUTHORIZED),
+            (0, "status", headers.clone(), StatusCode::BAD_REQUEST),
+            (port, "status\r\nInjected: true", headers, StatusCode::BAD_REQUEST),
+        ] {
+            let response = http_forward(
+                State(app.handle().clone()),
+                Some(Extension(life.clone())),
+                Path((port, rest.to_owned())),
+                Method::GET,
+                format!("/proxy/browser/{port}/api/status").parse().unwrap(),
+                request_headers,
+                Bytes::new(),
+            )
+            .await;
+            assert_eq!(response.status(), expected_status);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_proxy_drops_a_pending_account_response_after_logout() {
+        use axum::{body::Body, http::Request};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tower::ServiceExt;
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let app = tauri::test::mock_app();
+            let db = crate::database::DatabaseStore::new_in_memory();
+            auth::seed_account_browser(&db, "account", "account-browser");
+            db.web_remote_insert_session("paired", None, None, &auth::sha256_hex("paired-browser"), true)
+                .unwrap();
+            app.manage(db);
+            let manager = crate::agent_browser::AgentBrowserManager::new();
+            app.manage(manager.clone());
+            let (_shutdown, life) = enable_test_remote(app.handle());
+            let shared = app.state::<WebRemoteState>().shared();
+
+            let daemon = bind_test_daemon().await;
+            let port = daemon.local_addr().unwrap().port();
+            manager.allow_test_stream_session("browser-account-logout", port).await;
+            let router = server::router(app.handle().clone()).layer(Extension(life));
+            let request = |token: &str| {
+                Request::builder()
+                    .uri(format!("/proxy/browser/{port}/api/status"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap()
+            };
+
+            let db = app.state::<crate::database::DatabaseStore>();
+            let daemon_replies = async {
+                for sign_out in [true, false] {
+                    let (stream, _) = daemon.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut request_line = String::new();
+                    stream.read_line(&mut request_line).await.unwrap();
+                    assert_eq!(request_line, "GET /api/status HTTP/1.1\r\n");
+                    if sign_out {
+                        db.clear_auth_token().unwrap();
+                    }
+                    stream
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 20\r\n\r\nmock daemon response")
+                        .await
+                        .unwrap();
+                }
+            };
+            let proxy_requests = async {
+                let revoked = router.clone().oneshot(request("account-browser")).await.unwrap();
+                assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+                assert!(axum::body::to_bytes(revoked.into_body(), 1024).await.unwrap().is_empty());
+
+                let paired = router.clone().oneshot(request("paired-browser")).await.unwrap();
+                assert_eq!(paired.status(), StatusCode::OK);
+                assert_eq!(paired.headers()[header::CONTENT_TYPE], "text/plain");
+                let body = axum::body::to_bytes(paired.into_body(), 1024).await.unwrap();
+                assert_eq!(body.as_ref(), b"mock daemon response");
+            };
+            tokio::join!(daemon_replies, proxy_requests);
+
+            shared.config.lock().unwrap().lan_enabled = false;
+            let disabled = router.oneshot(request("paired-browser")).await.unwrap();
+            assert_eq!(disabled.status(), StatusCode::SERVICE_UNAVAILABLE);
+        })
+        .await
+        .expect("loopback HTTP proxy requests must complete");
     }
 
     #[test]
