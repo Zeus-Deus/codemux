@@ -94,7 +94,7 @@ export function PlatformPluginSettingsForm({ installation }: { installation: Plu
             const fieldError = errors[setting.key];
             const describedBy = fieldError || setting.description ? `${id}-hint` : undefined;
             const hint = fieldError ? (
-              <p id={`${id}-hint`} className="text-label text-destructive" role="alert">
+              <p id={`${id}-hint`} className="text-label text-bad" role="alert">
                 {fieldError}
               </p>
             ) : setting.description ? (
@@ -166,7 +166,7 @@ export function PlatformPluginSettingsForm({ installation }: { installation: Plu
             );
           })}
           {error ? (
-            <p className="text-body-sm text-destructive" role="alert">
+            <p className="text-body-sm text-bad" role="alert">
               {error}
             </p>
           ) : null}

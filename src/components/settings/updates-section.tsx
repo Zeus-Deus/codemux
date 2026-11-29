@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { ArrowUpRight, Check, CircleAlert, Laptop, Monitor, RefreshCw } from "lucide-react";
+import { ArrowUpRight, CircleAlert, Laptop, Monitor, RefreshCw } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
 import { ProviderLogo } from "@/components/chat/provider-logo";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { cn } from "@/lib/utils";
+import { StatusIndicator } from "@/components/ui/status-indicator";
 import { toast } from "@/lib/toast";
 import { useHosts, useHostsStore } from "@/stores/hosts-store";
 import { useLocalDeviceName } from "@/stores/local-device-store";
@@ -38,7 +39,7 @@ import {
   type MachineState,
   type UpdatePlan,
 } from "@/stores/update-all-store";
-import { SectionHeader, SettingsCard, SubsectionHeader } from "./settings-primitives";
+import { SectionHeader, SubsectionHeader } from "./settings-primitives";
 
 const RELEASES_URL = "https://github.com/Zeus-Deus/codemux/releases";
 
@@ -143,7 +144,7 @@ export function UpdatesSection() {
       />
 
       {summary && !running && (
-        <p role="status" className="-mt-3 mb-6 text-body-sm text-muted-foreground">
+        <p role="status" className="-mt-2 mb-5 text-body-sm text-muted-foreground">
           {summary.failed.length
             ? `${summary.updated} updated, ${summary.failed.length} failed. Failed items show why below.`
             : `${summary.updated} updated. Running chats weren't interrupted; restart Codemux when it suits you to use the new versions.`}
@@ -151,12 +152,10 @@ export function UpdatesSection() {
       )}
 
       <SubsectionHeader title={names[LOCAL]} />
-      <SettingsCard className="p-0">
-        <ul className="divide-y divide-border/40">
-          <AppRow app={app} remote={remote} />
-          <ProviderRows machine={LOCAL} state={known[LOCAL]} />
-        </ul>
-      </SettingsCard>
+      <ul>
+        <AppRow app={app} remote={remote} />
+        <ProviderRows machine={LOCAL} state={known[LOCAL]} />
+      </ul>
 
       {hosts.map((host) => {
         const key = hostKey(host.id);
@@ -164,12 +163,10 @@ export function UpdatesSection() {
         return (
           <div key={host.id} className="mt-8">
             <SubsectionHeader title={host.name} />
-            <SettingsCard className="p-0">
-              <ul className="divide-y divide-border/40">
-                <HelperRow machine={key} state={state} />
-                {state?.helperVersion && <ProviderRows machine={key} state={state} />}
-              </ul>
-            </SettingsCard>
+            <ul>
+              <HelperRow machine={key} state={state} />
+              {state?.helperVersion && <ProviderRows machine={key} state={state} />}
+            </ul>
           </div>
         );
       })}
@@ -246,18 +243,18 @@ function Row({
   children?: React.ReactNode;
 }) {
   return (
-    <li className="flex items-center gap-3 px-4 py-3" data-settings-row>
-      <div className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40">{icon}</div>
+    <li className="flex min-h-11 items-center gap-3 py-1" data-settings-row>
+      <div className="flex size-4 shrink-0 items-center justify-center">{icon}</div>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-body font-medium text-foreground">{title}</p>
+        <p className="truncate text-body-sm font-medium text-foreground">{title}</p>
         <p
           title={tone === "error" && typeof detail === "string" ? detail : undefined}
           className={cn(
             "text-label",
             tone === "error" ? "line-clamp-2 break-words" : "truncate",
             tone === "available" && "text-foreground",
-            tone === "error" && "text-destructive",
-            tone === "done" && "text-success",
+            tone === "error" && "text-bad",
+            tone === "done" && "text-ok",
             tone === "muted" && "text-subtle-foreground",
           )}
         >
@@ -281,9 +278,7 @@ function ProgressBadge({ item }: { item: ItemState | undefined }) {
     );
   if (item.phase === "updated")
     return (
-      <span className="inline-flex items-center gap-1 text-label text-success">
-        <Check className="size-3.5" /> Updated
-      </span>
+      <StatusIndicator showLabel size="sm" status="done" label="Updated" className="text-label" />
     );
   return null;
 }
@@ -294,14 +289,14 @@ function ProviderRows({ machine, state }: { machine: MachineKey; state: MachineS
   const running = useUpdateAll((s) => s.running);
   if (!state || (state.loading && state.providers.length === 0)) {
     return (
-      <li className="flex items-center gap-2 px-4 py-3 text-body-sm text-muted-foreground">
+      <li className="flex min-h-9 items-center gap-2 text-body-sm text-subtle-foreground">
         <Spinner className="size-3.5" aria-hidden /> Checking coding agents…
       </li>
     );
   }
   if (state.providers.length === 0) {
     return (
-      <li className="px-4 py-3 text-body-sm text-subtle-foreground">
+      <li className="flex min-h-9 items-center text-body-sm text-subtle-foreground">
         {state.error && machine === LOCAL ? state.error : "No coding agents installed."}
       </li>
     );

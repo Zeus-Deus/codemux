@@ -123,9 +123,8 @@ export function formatCheckedAgo(at: number, now: number): string {
 
 /** Fill tone by quota LEFT, the inverse of the lane meters' used-share tone. */
 function remainingTone(remaining: number): string {
-  if (remaining <= 15) return "bg-status-attention";
-  if (remaining <= 40) return "bg-accent-ember";
-  return "bg-status-open";
+  if (remaining <= 15) return "bg-needs-you";
+  return "bg-muted-foreground";
 }
 
 const PACE: Record<LimitPace, { word: string; label: string; icon: typeof Gauge }> = {
@@ -154,7 +153,7 @@ function PaceLabel({ pace }: { pace: LimitPace }) {
           aria-label={`${PACE[pace].word}: ${PACE[pace].label}`}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-sm text-label outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-            pace === "ahead" ? "text-status-attention" : "text-muted-foreground",
+            pace === "ahead" ? "font-medium text-needs-you" : "text-muted-foreground",
           )}
         >
           <Icon className="size-3.5 shrink-0" aria-hidden />
@@ -191,7 +190,7 @@ function WindowBar({ window, now }: { window: PlanUsageWindow; now: number }) {
           tabIndex={0}
           className="relative h-5 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <div className="absolute inset-x-0 inset-y-[7px] rounded-full bg-muted-foreground/20" />
+          <div className="absolute inset-x-0 inset-y-[7px] rounded-full bg-line-strong" />
           {remaining > 0 && (
             <div
               className={cn(
@@ -268,9 +267,9 @@ function ProviderLimits({
     <section className="flex flex-col gap-2.5">
       <div className="flex items-center gap-2.5">
         {isKnownProvider(provider) ? (
-          <ProviderLogo provider={provider} className="h-[18px] w-[18px]" />
+          <ProviderLogo provider={provider} className="size-4.5" />
         ) : (
-          <span className="h-[18px] w-[18px]" aria-hidden />
+          <span className="size-4.5" aria-hidden />
         )}
         <h3 className="text-body font-medium">
           {seriesLabel(provider)}
@@ -288,7 +287,7 @@ function ProviderLimits({
           <span
             className={cn(
               "ml-auto text-caption",
-              stale ? "text-status-attention" : "text-subtle-foreground",
+              stale ? "text-muted-foreground" : "text-subtle-foreground",
             )}
             title={new Date(quota.received_at_ms).toLocaleString()}
           >
@@ -299,7 +298,7 @@ function ProviderLimits({
       </div>
 
       {windows.length > 0 && (
-        <div className="grid grid-cols-[minmax(0,9.5rem)_4.75rem_minmax(0,1fr)_8.5rem_7.5rem] items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/60 bg-muted/30 px-4 py-3">
+        <div className="grid grid-cols-[minmax(0,9.5rem)_4.75rem_minmax(0,1fr)_8.5rem_7.5rem] items-center gap-x-4 gap-y-1.5 py-1">
           {windows.map((window, index) => {
             const pace = paceOf(window, now);
             const resetsIn = formatResetsIn(window, now);
@@ -310,7 +309,7 @@ function ProviderLimits({
                 <span className="truncate text-label text-muted-foreground">
                   {limitWindowLabel(window)}
                 </span>
-                <span className="select-text text-right font-mono text-body-sm tabular-nums">
+                <span className="select-text text-right text-body-sm tabular-nums">
                   {remainingPercent(window)}%{" "}
                   <span className="font-sans text-caption text-muted-foreground">left</span>
                 </span>
@@ -335,9 +334,9 @@ function ProviderLimits({
       {notice?.message && (
         <p
           className={cn(
-            "flex items-center gap-2 rounded-lg border border-border/60 px-4 py-2.5 text-label",
+            "flex items-center gap-2 text-label",
             notice.outcome === "failed"
-              ? "text-status-attention"
+              ? "text-bad"
               : "text-muted-foreground",
           )}
         >
@@ -403,7 +402,7 @@ export function UsageLimitsView({
   );
 
   const errorNotice = error ? (
-    <p className="flex items-center gap-2 rounded-lg border border-border/60 px-4 py-2.5 text-label text-status-attention">
+    <p className="flex items-center gap-2 text-label text-bad">
       <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
       Could not read plan limits: {error}
     </p>
@@ -412,12 +411,12 @@ export function UsageLimitsView({
   if (providers.length === 0) {
     if (errorNotice && !loading) return errorNotice;
     return loading ? (
-      <div className="flex items-center gap-2 py-6 text-body text-muted-foreground">
-        <Spinner className="size-4" aria-hidden />
+      <div className="flex items-center gap-2 py-4 text-body-sm text-subtle-foreground">
+        <Spinner className="size-3.5" aria-hidden />
         Reading plan limits…
       </div>
     ) : (
-      <div className="rounded-lg border border-border/60 bg-muted/30 px-4 py-10 text-center text-body text-muted-foreground">
+      <div className="py-4 text-body-sm text-subtle-foreground">
         No provider on this machine reports plan limits. Claude Code and Codex
         report them when signed in with a subscription.
       </div>
@@ -440,7 +439,7 @@ export function UsageLimitsView({
       <div className="flex flex-col gap-1.5 px-1 text-label leading-relaxed text-muted-foreground">
         <p className="flex flex-wrap items-center gap-x-5 gap-y-1">
           <span className="inline-flex items-center gap-2">
-            <span className="h-1.5 w-6 rounded-full bg-status-open" aria-hidden />
+            <span className="h-1 w-6 rounded-full bg-muted-foreground" aria-hidden />
             Bar: how much of the limit is left
           </span>
           <span className="inline-flex items-center gap-2">

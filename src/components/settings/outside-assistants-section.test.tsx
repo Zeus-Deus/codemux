@@ -358,7 +358,7 @@ it("keeps an unsaved public origin when only network enablement is changed", asy
 
 it("does not show old clipboard success for a changed setup command", async () => {
   render(<OutsideAssistantsSection />);
-  const copied = () => screen.getByRole("button", { name: "Copy Codex command" }).querySelector(".text-status-open");
+  const copied = () => screen.getByRole("button", { name: "Copy Codex command" }).querySelector(".text-ok");
   fireEvent.click(await screen.findByRole("button", { name: "Copy Codex command" }));
   await waitFor(() => expect(copied()).not.toBeNull());
   api.status.mockResolvedValue(snapshot({ localExecutable: "/opt/new-codemux" }));

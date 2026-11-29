@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Info, RotateCw, Server } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -15,6 +14,7 @@ import {
 import { useMcpRuntime } from "@/hooks/use-mcp-runtime";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicator";
 import { useMcpStore } from "@/stores/mcp-store";
 import {
   listMcpServers,
@@ -148,10 +148,7 @@ function OutboundMcpSection({ projectRoot }: Props) {
             aria-busy={loading}
             aria-label="Refresh MCP servers"
           >
-            <RotateCw
-              className={cn("mr-1 size-3", loading && "animate-spin")}
-              aria-hidden
-            />
+            <RotateCw className="size-3.5" aria-hidden />
             Refresh
           </Button>
         }
@@ -160,7 +157,7 @@ function OutboundMcpSection({ projectRoot }: Props) {
       {error && (
         <p
           data-testid="mcp-error"
-          className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-label text-destructive"
+          className="mb-4 text-body-sm text-bad"
         >
           Failed to load MCP servers: {error}
         </p>
@@ -169,15 +166,15 @@ function OutboundMcpSection({ projectRoot }: Props) {
       {loading && !loaded ? (
         <div
           data-testid="mcp-loading"
-          className="flex items-center gap-2 py-6 text-body text-muted-foreground"
+          className="flex items-center gap-2 py-4 text-body-sm text-subtle-foreground"
         >
-          <Spinner className="size-4" aria-hidden />
+          <Spinner className="size-3.5" aria-hidden />
           Loading MCP servers…
         </div>
       ) : servers.length === 0 && !error ? (
         <p
           data-testid="mcp-empty"
-          className="py-6 text-center text-body text-muted-foreground"
+          className="py-4 text-body-sm text-subtle-foreground"
         >
           No MCP servers discovered.
         </p>
@@ -221,7 +218,7 @@ function ToolLoadNote({ total }: { total: number }) {
   return (
     <div
       data-testid="mcp-tool-load-note"
-      className="mb-4 flex items-start gap-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-label text-muted-foreground"
+      className="mb-5 flex items-start gap-2 text-label text-muted-foreground"
     >
       <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden />
       <p className="flex-1">
@@ -262,7 +259,7 @@ function ServerGroup({
           {servers.length} server{servers.length === 1 ? "" : "s"}
         </span>
       </header>
-      <ul className="divide-y divide-border/40 rounded-md border border-border/50">
+      <ul className="-mx-2">
         {servers.map((server) => (
           <li key={server.id}>
             <ServerRow
@@ -324,28 +321,28 @@ function ServerRow({
 
   return (
     <div
-      className="group flex items-center gap-3 px-3 py-2"
+      className="group flex min-h-11 items-center gap-3 rounded-control px-2 py-1 transition-colors duration-100 hover:bg-sel"
       data-testid={`mcp-row-${server.id}`}
     >
       <Server
         className={cn(
-          "size-3.5 shrink-0 text-muted-foreground",
-          disabled && "opacity-50",
+          "size-3.5 shrink-0",
+          disabled ? "text-subtle-foreground" : "text-muted-foreground",
         )}
         aria-hidden
       />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <span
             className={cn(
-              "truncate text-body font-medium",
-              disabled && "opacity-60",
+              "truncate text-body-sm font-medium",
+              disabled ? "text-subtle-foreground" : "text-foreground",
             )}
           >
             {server.name}
           </span>
           {server.sources.includes("plugin") && (
-            <Badge variant="outline" className="text-caption">Plugin: {server.id.split(":")[1]}</Badge>
+            <span className="text-caption text-subtle-foreground">Plugin: {server.id.split(":")[1]}</span>
           )}
           {showSourceDisambiguator && (
             <Tooltip>
@@ -364,14 +361,10 @@ function ServerRow({
             </Tooltip>
           )}
           {server.sources.includes("codemux") && (
-            <Badge variant="secondary" className="text-caption">
-              always on
-            </Badge>
+            <span className="text-caption text-subtle-foreground">Always on</span>
           )}
           {server.transport === "http" && (
-            <Badge variant="outline" className="text-caption">
-              HTTP
-            </Badge>
+            <span className="font-mono text-caption text-subtle-foreground">HTTP</span>
           )}
           <McpStatusBadge runtime={runtime} disabled={disabled} server={server} />
           {additionalSources.length > 0 && (
@@ -383,7 +376,7 @@ function ServerRow({
             </span>
           )}
         </div>
-        <p className="mt-0.5 truncate font-mono text-label text-muted-foreground">
+        <p className="mt-0.5 truncate font-mono text-label text-subtle-foreground">
           {commandPreview(server)}
         </p>
       </div>
@@ -432,58 +425,31 @@ function McpStatusBadge({
   disabled: boolean;
   server: McpServerConfig;
 }) {
-  if (disabled) {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-subtle-foreground"
-        data-testid={`mcp-row-${server.id}-status`}
-        data-status="disabled"
-      >
-        <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-        disabled
-      </span>
-    );
-  }
-
-  if (!runtime || runtime.status.kind === "discovered") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-subtle-foreground"
-        data-testid={`mcp-row-${server.id}-status`}
-        data-status="discovered"
-      >
-        <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-        discovered
-      </span>
-    );
-  }
+  const testId = `mcp-row-${server.id}-status`;
+  const line = (status: StatusKind, label: string, kind: string) => (
+    <span className="inline-flex text-caption" data-testid={testId} data-status={kind}>
+      <StatusIndicator showLabel size="sm" status={status} label={label} />
+    </span>
+  );
+  if (disabled) return line("idle", "Disabled", "disabled");
+  if (!runtime || runtime.status.kind === "discovered") return line("idle", "Discovered", "discovered");
 
   if (runtime.status.kind === "starting" || runtime.status.kind === "stopping") {
     const startedAt = runtime.startedAtMs ?? Date.now();
     const elapsedMs = Date.now() - startedAt;
     const slow = elapsedMs > SLOW_START_THRESHOLD_MS;
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-muted-foreground"
-        data-testid={`mcp-row-${server.id}-status`}
-        data-status={runtime.status.kind === "stopping" ? "stopping" : slow ? "starting-slow" : "starting"}
-      >
-        <Spinner className="size-3" aria-hidden />
-        {runtime.status.kind === "stopping" ? "stopping…" : slow ? "slow start — taking longer than usual" : "starting…"}
-      </span>
+    return line(
+      "working",
+      runtime.status.kind === "stopping" ? "Stopping…" : slow ? "Slow start — taking longer than usual" : "Starting…",
+      runtime.status.kind === "stopping" ? "stopping" : slow ? "starting-slow" : "starting",
     );
   }
 
   if (runtime.status.kind === "running") {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-status-open dark:text-status-open"
-        data-testid={`mcp-row-${server.id}-status`}
-        data-status="running"
-      >
-        <span className="size-1.5 rounded-full bg-status-open" />
-        {runtime.status.toolCount} tool{runtime.status.toolCount === 1 ? "" : "s"}
-      </span>
+    return line(
+      "done",
+      `${runtime.status.toolCount} tool${runtime.status.toolCount === 1 ? "" : "s"}`,
+      "running",
     );
   }
 
@@ -492,14 +458,7 @@ function McpStatusBadge({
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <span
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-destructive"
-            data-testid={`mcp-row-${server.id}-status`}
-            data-status="errored"
-          >
-            <span className="size-1.5 rounded-full bg-destructive" />
-            errored
-          </span>
+          {line("failed", "Errored", "errored")}
         </TooltipTrigger>
         <TooltipContent className="max-w-md whitespace-pre-wrap font-mono text-caption">
           {runtime.errorMessage ?? "MCP server error"}
@@ -509,17 +468,7 @@ function McpStatusBadge({
     );
   }
 
-  // stopped
-  return (
-    <span
-      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-subtle-foreground"
-      data-testid={`mcp-row-${server.id}-status`}
-      data-status="stopped"
-    >
-      <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-      stopped
-    </span>
-  );
+  return line("idle", "Stopped", "stopped");
 }
 
 function commandPreview(server: McpServerConfig): string {

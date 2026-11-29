@@ -43,6 +43,6 @@ describe("SettingsSyncIndicator", () => {
 
     act(() => useSyncedSettingsStore.setState({ syncIssue: "failed" }));
     expect(visibleText(container)).toBe("Couldn't save");
-    expect(screen.getByText("Couldn't save").closest("span")).toHaveClass("text-destructive");
+    expect(screen.getByText("Couldn't save").closest("span")).toHaveClass("text-bad");
   });
 });

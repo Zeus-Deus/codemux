@@ -96,12 +96,12 @@ export function ThemeMarketplacePanel({
   };
 
   return (
-    <div className="flex flex-col gap-[7px]">
-      <span className="text-body-sm font-semibold text-muted-foreground">
+    <div className="flex flex-col gap-1.75">
+      <span className="text-caption font-medium text-subtle-foreground">
         Search the Marketplace
       </span>
 
-      <label className="flex h-[34px] items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5">
+      <label className="flex h-8.5 items-center gap-2 rounded-md border border-line-strong bg-popover px-2.5 focus-within:border-ring">
         <Search className="size-3 flex-none text-muted-foreground" />
         <input
           value={query}
@@ -114,7 +114,7 @@ export function ThemeMarketplacePanel({
       </label>
 
       {error && (
-        <p className="rounded-lg border border-destructive/25 bg-destructive/10 px-2.5 py-2 text-label leading-relaxed text-destructive">
+        <p className="rounded-md bg-bad-soft px-2.5 py-2 text-label leading-relaxed text-bad">
           {error}
         </p>
       )}
@@ -136,8 +136,8 @@ export function ThemeMarketplacePanel({
                   type="button"
                   onClick={() => openExtension(theme)}
                   className={cn(
-                    "flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left transition-colors duration-150",
-                    open ? "bg-muted" : "hover:bg-muted/60",
+                    "flex items-center gap-2.5 rounded-control px-2.5 py-1.5 text-left transition-colors duration-100",
+                    open ? "bg-sel" : "hover:bg-sel",
                   )}
                 >
                   <span className="min-w-0 flex-1">
@@ -152,7 +152,7 @@ export function ThemeMarketplacePanel({
                     <Spinner className="size-3 flex-none text-muted-foreground" />
                   )}
                   {open && variants && (
-                    <span className="flex-none font-mono text-caption text-muted-foreground">
+                    <span className="flex-none text-caption text-subtle-foreground">
                       {variants.length} variant{variants.length === 1 ? "" : "s"}
                     </span>
                   )}
@@ -166,7 +166,7 @@ export function ThemeMarketplacePanel({
                         key={variant.label}
                         type="button"
                         onClick={() => onPick(variant.content, variant.label)}
-                        className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body-sm text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
+                        className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
                       >
                         <span className="min-w-0 flex-1 truncate">{variant.label}</span>
                         {/* What the manifest declared. The parser re-derives

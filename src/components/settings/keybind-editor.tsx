@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { RotateCcw, ChevronDown, Search } from "lucide-react";
+import { Ban, RotateCcw, ChevronDown, Search } from "lucide-react";
+import { Kbd } from "@/components/ui/kbd";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { cn } from "@/lib/utils";
 import {
   Collapsible,
@@ -164,27 +166,29 @@ export function KeybindEditor() {
       <SectionHeader
         title="Keyboard shortcuts"
         description="Click a shortcut to rebind it. Press Escape to cancel."
-        action={
-          hasAnyOverrides && (
-            <Button variant="outline" size="sm" onClick={resetAll}>
-              <RotateCcw className="size-3.5" />
-              Reset all
-            </Button>
-          )
-        }
+        className="mb-0"
       />
 
-      <div className="relative mb-6">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-subtle-foreground pointer-events-none" />
-        <Input
-          placeholder="Search shortcuts…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="pl-9 text-body"
-        />
+      <div className="sticky top-0 z-10 flex items-center gap-3 bg-background pt-3.5 pb-2">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
+          <Input
+            aria-label="Search shortcuts"
+            placeholder="Search shortcuts…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-8"
+          />
+        </div>
+        {hasAnyOverrides && (
+          <Button variant="outline" size="sm" onClick={resetAll}>
+            <RotateCcw className="size-3.5" />
+            Reset all
+          </Button>
+        )}
       </div>
 
-      <div className="space-y-1">
+      <div className="space-y-4 pt-2">
         {KEYBIND_CATEGORIES.map((cat) => {
           const entries = filteredEntries(cat);
           if (entries.length === 0) return null;
@@ -231,16 +235,16 @@ function CategoryGroup({
   children: React.ReactNode;
 }) {
   return (
-    <Collapsible defaultOpen className="border-b border-border/40 last:border-b-0 pb-1.5">
+    <Collapsible defaultOpen>
       <CollapsibleTrigger className={cn(
           eyebrowVariants(),
-          "group flex items-center gap-1.5 w-full pt-5 pb-2 hover:text-foreground transition-colors duration-150",
+          "group flex h-6.5 items-center gap-1.5 rounded-sm transition-colors duration-100 hover:text-foreground",
         )}>
-        <ChevronDown className="size-3 transition-transform duration-150 group-data-[state=closed]:-rotate-90 opacity-60" />
+        <ChevronDown className="size-3 transition-transform duration-150 group-data-[state=closed]:-rotate-90" />
         {CATEGORY_LABELS[category]}
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className="space-y-px">{children}</div>
+        <div>{children}</div>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -279,18 +283,18 @@ function KeybindRow({
   const isUnbound = activeKeys === "";
 
   return (
-    <div className="group/kb flex items-start justify-between gap-4 py-2 px-2 -mx-2 rounded-md hover:bg-muted/30 transition-colors duration-150">
-      <div className="space-y-0.5 min-w-0 flex-1 pt-1">
-        <span className="text-body text-foreground">{entry.label}</span>
+    <div className="group/kb flex min-h-7.5 items-start justify-between gap-3 py-0.5">
+      <div className="min-w-0 flex-1 py-0.5">
+        <span className="text-body-sm leading-5.5 text-foreground">{entry.label}</span>
         {entry.description && (
-          <p className="text-body-sm text-subtle-foreground leading-relaxed">
+          <p className="max-w-prose text-label leading-relaxed text-subtle-foreground">
             {entry.description}
           </p>
         )}
 
         {/* Recording timeout hint */}
         {isRecording && recordingTimedOut && !pendingConflict && (
-          <p className="text-body-sm text-subtle-foreground mt-1.5 leading-relaxed">
+          <p className="mt-1 max-w-prose text-label leading-relaxed text-muted-foreground">
             Some shortcuts (e.g. Ctrl+W, Ctrl+T) are captured by the system and
             can't be recorded. Press Escape to cancel.
           </p>
@@ -300,14 +304,21 @@ function KeybindRow({
         {pendingConflict?.reserved && (() => {
           const owner = keybindMap.get(pendingConflict.conflictIds[0]);
           return (
-          <div className="mt-2 flex items-center gap-2 flex-wrap rounded-md border border-warning/30 bg-warning/10 px-2.5 py-2">
-            <span className="text-body-sm text-warning">
-              {owner?.activeKeys ?? pendingConflict.combo} is reserved for{" "}
-              <span className="font-medium">{owner?.label ?? pendingConflict.conflictIds[0]}</span>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="flex items-center gap-1.5 text-body-sm text-muted-foreground">
+              <Ban aria-hidden className="size-3.5 shrink-0" />
+              <span>
+                <span className="font-mono text-label text-foreground">{owner?.activeKeys ?? pendingConflict.combo}</span>{" "}
+                is reserved for{" "}
+                <span className="font-semibold text-foreground">{owner?.label ?? pendingConflict.conflictIds[0]}</span>
+              </span>
             </span>
-            <Button variant="ghost" size="xs" className="ml-auto" onClick={onCancelConflict}>
-              Cancel
-            </Button>
+            <span className="flex items-center gap-1">
+              <Button variant="ghost" size="xs" onClick={onCancelConflict}>
+                Cancel
+              </Button>
+              <Kbd>Esc</Kbd>
+            </span>
           </div>
           );
         })()}
@@ -316,17 +327,20 @@ function KeybindRow({
         {pendingConflict && !pendingConflict.reserved && (() => {
           const affectsCritical = pendingConflict.conflictIds.some((id) => CRITICAL_IDS.has(id));
           return (
-            <div className="space-y-1.5 mt-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-body-sm text-warning">
-                  Already used by{" "}
-                  <span className="font-medium">
-                    {pendingConflict.conflictIds
-                      .map((id) => keybindMap.get(id)?.label ?? id)
-                      .join(", ")}
+            <div className="mt-1.5 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="flex items-center gap-1.5 text-body-sm text-foreground">
+                  <StatusSymbol status="needs-you" size="sm" labelled={false} />
+                  <span>
+                    Already used by{" "}
+                    <span className="font-semibold">
+                      {pendingConflict.conflictIds
+                        .map((id) => keybindMap.get(id)?.label ?? id)
+                        .join(", ")}
+                    </span>
                   </span>
                 </span>
-                <div className="flex items-center gap-1 ml-auto">
+                <span className="flex items-center gap-1">
                   <Button
                     variant="outline"
                     size="xs"
@@ -341,10 +355,11 @@ function KeybindRow({
                   >
                     Cancel
                   </Button>
-                </div>
+                  <Kbd>Esc</Kbd>
+                </span>
               </div>
               {affectsCritical && (
-                <p className="text-label text-warning">
+                <p className="text-label text-muted-foreground">
                   This will unbind a navigation shortcut. You can always reach settings from the menu.
                 </p>
               )}
@@ -353,39 +368,47 @@ function KeybindRow({
         })()}
       </div>
 
-      <div className="flex items-center gap-1 shrink-0 pt-0.5">
+      {/* A key's own padding hangs past the column, so its text lines up
+          with the right edge of the controls above. The recording box is
+          drawn, so it stays inside. */}
+      <div className={cn("flex shrink-0 items-center gap-1", !isRecording && "-mr-2")}>
         {/* Reset button (only for customized bindings) */}
         {entry.isCustom && !isRecording && (
           <button
+            type="button"
             onClick={onReset}
-            className="opacity-0 group-hover/kb:opacity-100 text-subtle-foreground hover:text-foreground transition-opacity duration-150 p-1 rounded-sm hover:bg-muted/60"
+            aria-label={`Reset ${entry.label} to default`}
+            className="flex size-6.5 items-center justify-center rounded-sm text-subtle-foreground opacity-0 transition-[opacity,color,background-color] duration-100 group-focus-within/kb:opacity-100 group-hover/kb:opacity-100 hover:bg-sel hover:text-foreground"
             title="Reset to default"
           >
             <RotateCcw className="size-3" />
           </button>
         )}
 
-        {/* Key combo badge. Native shortcuts are fixed, so theirs is inert. */}
+        {/* Key combo. Native shortcuts are fixed, so theirs is inert. */}
         {entry.native ? (
           <span
             title="Handled by the desktop app, so it works even when the interface is frozen. Can't be changed."
-            className="text-body-sm font-mono px-2.5 h-7 inline-flex items-center justify-center rounded-md border min-w-[88px] tracking-tight text-foreground/85 border-border/60 bg-muted/40 cursor-default"
+            className="inline-flex h-6.5 cursor-default items-center gap-3 px-2 font-mono text-label text-muted-foreground"
           >
+            <span className="font-sans text-caption text-subtle-foreground">Can't be changed</span>
             {activeKeys}
           </span>
         ) : (
           <button
             ref={badgeRef}
+            type="button"
             onClick={isRecording ? undefined : onStartRecording}
+            title={isRecording ? undefined : `Rebind ${entry.label}`}
             className={cn(
-              "text-body-sm font-mono px-2.5 h-7 inline-flex items-center justify-center rounded-md border min-w-[88px] tracking-tight transition-[color,background-color,border-color] duration-150",
+              "inline-flex h-6.5 items-center justify-center rounded-sm px-2 font-mono text-label transition-[color,background-color,box-shadow] duration-100",
               isRecording
-                ? "border-primary/40 bg-primary/10 text-primary-foreground motion-safe:animate-pulse cursor-default"
+                ? "cursor-default bg-popover font-sans text-body-sm font-medium text-foreground shadow-[inset_0_0_0_1px_var(--color-line-strong)]"
                 : isUnbound
-                  ? "text-subtle-foreground border-dashed border-border bg-transparent hover:border-border hover:bg-muted/40 cursor-pointer"
+                  ? "cursor-pointer text-subtle-foreground hover:bg-sel"
                   : entry.isCustom
-                    ? "text-foreground border-primary/30 bg-primary/5 hover:bg-primary/10 cursor-pointer"
-                    : "text-foreground/85 border-border/60 bg-muted/40 hover:bg-muted hover:border-border cursor-pointer",
+                    ? "cursor-pointer font-semibold text-foreground hover:bg-sel"
+                    : "cursor-pointer text-muted-foreground hover:bg-sel hover:text-foreground",
             )}
           >
             {isRecording

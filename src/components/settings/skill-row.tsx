@@ -73,24 +73,24 @@ export function SkillRow({
       data-testid={`skill-row-${skill.id}`}
       data-enabled={enabled}
       className={cn(
-        "group flex items-center gap-3 px-3 py-2 transition-colors duration-150",
-        "hover:bg-surface-2",
-        // Disabled skills render at half-opacity so users can see
+        "group flex min-h-12 items-center gap-3 rounded-control px-2 py-1.5 transition-colors duration-100",
+        "hover:bg-sel",
+        // Disabled skills render in the quiet ink so users can see
         // they're still discovered but won't fire — the per-row
         // switch is the affordance to bring them back.
-        !enabled && "opacity-50",
+        !enabled && "text-subtle-foreground",
       )}
     >
       <BookOpen
-        className="size-3.5 shrink-0 text-muted-foreground"
+        className={cn("size-3.5 shrink-0", enabled ? "text-muted-foreground" : "text-subtle-foreground")}
         aria-hidden
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span
             className={cn(
-              "truncate text-body font-medium text-foreground",
-              !enabled && "line-through decoration-muted-foreground/50",
+              "truncate text-body-sm font-medium",
+              enabled ? "text-foreground" : "text-subtle-foreground line-through decoration-line-strong",
             )}
           >
             {skill.name}
@@ -98,7 +98,7 @@ export function SkillRow({
           {!enabled && (
             <span
               data-testid="skill-row-disabled-badge"
-              className="rounded-sm bg-muted px-1.5 py-0.5 text-caption font-medium text-muted-foreground"
+              className="shrink-0 text-caption text-subtle-foreground"
             >
               Disabled
             </span>
@@ -125,7 +125,7 @@ export function SkillRow({
           )}
         </div>
         {skill.description && (
-          <p className="mt-0.5 truncate text-label text-muted-foreground">
+          <p className={cn("mt-0.5 truncate text-label", enabled ? "text-muted-foreground" : "text-subtle-foreground")}>
             {skill.description}
           </p>
         )}
@@ -150,7 +150,7 @@ export function SkillRow({
               size="sm"
               onClick={onView}
             >
-              <Eye className="mr-1 size-3" aria-hidden />
+              <Eye className="size-3.5" aria-hidden />
               View
             </Button>
           )}
@@ -161,7 +161,7 @@ export function SkillRow({
               onClick={onOpenFile}
               aria-label={`Open ${skill.name} in editor`}
             >
-              <ExternalLink className="size-3" aria-hidden />
+              <ExternalLink className="size-3.5" aria-hidden />
             </Button>
           )}
         </div>
@@ -188,14 +188,14 @@ export function SkillRow({
   );
 }
 
-/** Small outlined tags naming each source of a skill. */
+/** Quiet labels naming each source of a skill. */
 export function SourceTags({ sources }: { sources: string[] }) {
   return (
-    <span className="flex items-center gap-1" data-testid="skill-source-tags">
+    <span className="flex items-center gap-2.5" data-testid="skill-source-tags">
       {sources.map((source) => (
         <span
           key={source}
-          className="rounded-sm border border-border/60 px-1.5 py-px text-caption text-muted-foreground"
+          className="whitespace-nowrap text-caption text-subtle-foreground"
         >
           {source}
         </span>

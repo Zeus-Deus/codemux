@@ -293,7 +293,7 @@ export function UsageTrendChart({
                   dominantBaseline="middle"
                   textAnchor="end"
                   fontSize={TICK_LABEL_PX}
-                  className="font-mono tabular-nums"
+                  className="tabular-nums"
                   fill="var(--muted-foreground)"
                   fillOpacity={0.95}
                 >
@@ -400,7 +400,7 @@ export function UsageTrendChart({
               y={height - 6}
               textAnchor={anchor}
               fontSize={TICK_LABEL_PX}
-              className="font-mono uppercase tracking-[0.06em]"
+              className="tabular-nums"
               fill="var(--foreground)"
               fillOpacity={hovered === i ? 1 : 0.7}
             >
@@ -414,7 +414,7 @@ export function UsageTrendChart({
         <div
           id={tooltipId}
           role="tooltip"
-          className="pointer-events-none absolute top-1 z-10 min-w-[200px] rounded-md border border-border/70 bg-popover/95 px-3 py-2 shadow-lg backdrop-blur-sm"
+          className="pointer-events-none absolute top-1 z-10 min-w-50 rounded-lg bg-popover px-3 py-2 shadow-float"
           style={
             readoutOnLeft
               ? { right: Math.max(0, width - hoverX + readoutGap) }
@@ -482,7 +482,7 @@ function Readout({
               <span
                 className={cn(
                   "inline-flex min-w-0 items-center gap-2",
-                  empty ? "text-subtle-foreground" : "text-foreground/85",
+                  empty ? "text-subtle-foreground" : "text-foreground",
                 )}
               >
                 <span
@@ -497,18 +497,18 @@ function Readout({
               </span>
               <span
                 className={cn(
-                  "text-right font-mono tabular-nums",
+                  "text-right tabular-nums",
                   empty ? "text-subtle-foreground" : "text-foreground",
                 )}
               >
                 {empty ? "—" : formatValue(value)}
               </span>
               {showSecondary && (
-                <span className="text-right font-mono text-label tabular-nums text-foreground/70">
+                <span className="text-right text-label tabular-nums text-muted-foreground">
                   {secondary[k] ?? ""}
                 </span>
               )}
-              <span className="text-right font-mono text-label tabular-nums text-foreground/70">
+              <span className="text-right text-label tabular-nums text-muted-foreground">
                 {empty || total <= 0 ? "" : formatPercent(value / total)}
               </span>
             </div>
@@ -516,15 +516,15 @@ function Readout({
         })}
       </div>
       {series.length > 1 && (
-        <p className="mt-1.5 flex items-center justify-between gap-4 border-t border-border/50 pt-1.5 text-label">
+        <p className="mt-1.5 flex items-center justify-between gap-4 pt-1.5 text-label">
           <span className="text-muted-foreground">Total</span>
-          <span className="font-mono font-semibold tabular-nums">{formatValue(total)}</span>
+          <span className="font-semibold tabular-nums">{formatValue(total)}</span>
         </p>
       )}
       {delta !== null && (
-        <p className="mt-1 flex items-center justify-between gap-4 text-label text-foreground/70">
+        <p className="mt-1 flex items-center justify-between gap-4 text-label text-muted-foreground">
           <span>vs period average</span>
-          <span className="font-mono tabular-nums">
+          <span className="tabular-nums">
             {deltaPercent > 0 ? "+" : deltaPercent < 0 ? "−" : ""}
             {Math.abs(deltaPercent)}%
           </span>
@@ -653,7 +653,7 @@ export function UsageSparkline({
       {hoveredText && (
         <span
           role="tooltip"
-          className="pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-sm border border-border/70 bg-popover px-1.5 py-0.5 font-mono text-label tabular-nums text-popover-foreground shadow-md"
+          className="pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap rounded-sm bg-popover px-1.5 py-0.5 text-label tabular-nums text-popover-foreground shadow-md"
           style={
             align === "start"
               ? { left: 0 }

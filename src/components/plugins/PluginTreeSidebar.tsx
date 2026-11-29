@@ -142,7 +142,7 @@ function SectionToggle({
       aria-expanded={!folded}
       onClick={onToggle}
       {...data}
-      className="flex h-8 w-full min-w-0 items-center gap-2 rounded-lg pl-1.5 pr-1 text-left text-body font-semibold text-foreground outline-none transition-colors duration-150 hover:bg-surface-2 focus-visible:bg-surface-2"
+      className="flex h-8 w-full min-w-0 items-center gap-2 rounded-control pl-1.5 pr-1 text-left text-body-sm font-semibold text-foreground outline-none transition-colors duration-100 hover:bg-sel focus-visible:bg-sel"
     >
       <ChevronRight
         aria-hidden
@@ -252,7 +252,7 @@ function SidebarLayoutMenu() {
               type="button"
               aria-label="Sidebar layout"
               data-plugin-layout-menu
-              className="flex h-8 w-4 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:w-8"
+              className="flex h-8 w-4 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-100 hover:bg-sel hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:w-8"
             >
               <ChevronDown className="size-3" />
             </button>

@@ -150,16 +150,20 @@ export function ProvidersSection() {
       <SectionHeader
         title="Providers"
         description="The agents Codemux can run, and the accounts they use."
-        action={
-          <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={checking} onClick={checkAll}>
-            {showChecking ? <Spinner immediate className="size-3.5" aria-hidden /> : <RefreshCw />}
-            Check all
-          </Button>
-        }
       />
       <div className="@container">
-        <div className="grid min-h-[520px] grid-cols-1 overflow-hidden rounded-lg border border-border bg-card/40 @2xl:grid-cols-[240px_minmax(0,1fr)]">
-          <nav aria-label="Providers" className="flex flex-col gap-px border-b border-border p-1.5 @2xl:border-r @2xl:border-b-0">
+        <div className="grid grid-cols-1 gap-x-9 gap-y-8 @2xl:grid-cols-[15.5rem_minmax(0,1fr)]">
+          <nav aria-label="Providers" className="-mx-2 flex flex-col gap-px">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mb-1.5 self-start text-muted-foreground"
+              disabled={checking}
+              onClick={checkAll}
+            >
+              {showChecking ? <Spinner immediate className="size-3.5" aria-hidden /> : <RefreshCw />}
+              Check all
+            </Button>
             {BUILT_IN.map((p) => (
               <ProviderListRow
                 key={p.id}
@@ -184,7 +188,7 @@ export function ProvidersSection() {
             />
             {!remote && (
               <>
-                <Eyebrow className="px-2.5 pt-3 pb-1">Custom agents</Eyebrow>
+                <Eyebrow className="px-2 pt-4 pb-1">Custom agents</Eyebrow>
                 {agents?.map((agent) => (
                   <ProviderListRow
                     key={agent.id}
@@ -204,14 +208,14 @@ export function ProvidersSection() {
                   type="button"
                   onClick={() => setSelected({ kind: "acp-new" })}
                   className={cn(
-                    "flex h-9 items-center gap-2 rounded-md px-2.5 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-surface-2 hover:text-foreground",
-                    selected.kind === "acp-new" && "bg-surface-3 text-foreground",
+                    "flex h-9 items-center gap-2.5 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
+                    selected.kind === "acp-new" && "bg-sel text-foreground",
                   )}
                 >
                   <Plus className="size-3.5" />
                   <span>Add custom agent</span>
                 </button>
-                {acpWarning && <p role="status" className="px-2.5 pt-1 text-label text-muted-foreground">{acpWarning}</p>}
+                {acpWarning && <p role="status" className="px-2 pt-1 text-label text-muted-foreground">{acpWarning}</p>}
               </>
             )}
           </nav>
@@ -291,19 +295,19 @@ function ProviderListRow({
   return (
     <div
       className={cn(
-        "flex items-center gap-2 rounded-md pr-2.5 transition-colors duration-100",
-        selected ? "bg-surface-3" : "hover:bg-surface-2",
+        "flex items-center gap-2 rounded-sm pr-2 transition-colors duration-100",
+        selected ? "bg-sel" : "hover:bg-sel",
       )}
     >
       <button
         type="button"
         aria-current={selected ? "true" : undefined}
         onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring rounded-md"
+        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm py-1.5 pl-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
-        <span aria-hidden className={cn("flex size-5 shrink-0 items-center justify-center", !enabled && "opacity-50")}>{logo}</span>
+        <span aria-hidden className={cn("flex size-4 shrink-0 items-center justify-center", !enabled && "opacity-50")}>{logo}</span>
         <span className="min-w-0 flex-1">
-          <span className={cn("block truncate text-body font-medium", enabled ? "text-foreground" : "text-muted-foreground")}>{name}</span>
+          <span className={cn("block truncate text-body-sm font-medium", enabled ? "text-foreground" : "text-subtle-foreground")}>{name}</span>
           <StatusLine status={status} className="flex" />
         </span>
       </button>
@@ -367,7 +371,7 @@ function BuiltInDetail({
         )}
       />
       {lockedReason && enabled && (
-        <p className="-mt-2 px-5 pb-3 text-label text-muted-foreground">{lockedReason}</p>
+        <p className="mt-1 text-label text-subtle-foreground">{lockedReason}</p>
       )}
       {!enabled ? (
         <DetailSection title="Turned off">
@@ -397,14 +401,14 @@ function BuiltInDetail({
           {ready && (
             <DetailSection title="Models">
               {models.length ? (
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-body-sm">
                   {models.slice(0, 12).map((m) => (
-                    <span key={m.id} className="rounded-md border border-hairline bg-surface-1 px-2 py-0.5 text-label text-foreground">{m.label}</span>
+                    <span key={m.id} className="text-foreground">{m.label}</span>
                   ))}
-                  {models.length > 12 && <span className="px-1 py-0.5 text-label text-muted-foreground">+{models.length - 12} more</span>}
+                  {models.length > 12 && <span className="text-subtle-foreground">+{models.length - 12} more</span>}
                 </div>
               ) : (
-                <p className="text-body-sm text-muted-foreground">Loading models…</p>
+                <p className="text-body-sm text-subtle-foreground">Loading models…</p>
               )}
             </DetailSection>
           )}
@@ -447,7 +451,7 @@ function ChatGptAccounts() {
         )
       }
     >
-      <div className="space-y-2">
+      <div className="space-y-1">
         {pending && (
           <DetailRow>
             <Spinner className="size-3.5" aria-hidden />
@@ -458,11 +462,11 @@ function ChatGptAccounts() {
         {saved.map((profile) => (
           <DetailRow key={profile.id}>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 text-body font-medium">
+              <div className="flex items-baseline gap-2 text-body-sm font-medium text-foreground">
                 <span className="truncate">{profile.email ?? "ChatGPT account"}</span>
-                {active(profile.id) && <span className="rounded-full border border-border px-2 text-label font-normal text-muted-foreground">In use</span>}
+                {active(profile.id) && <span className="shrink-0 text-caption font-normal text-subtle-foreground">In use</span>}
               </div>
-              <div className="truncate text-label text-muted-foreground">{profile.label}</div>
+              <div className="truncate text-label text-subtle-foreground">{profile.label}</div>
             </div>
             {active(profile.id) ? (
               <>
@@ -477,7 +481,7 @@ function ChatGptAccounts() {
         {!saved.length && !pending && (
           <p className="text-body-sm text-muted-foreground">No ChatGPT account connected. Codex uses its own CLI sign-in.</p>
         )}
-        {(error || status?.error) && <p role="alert" className="text-body-sm text-destructive">{error ?? status?.error}</p>}
+        {(error || status?.error) && <p role="alert" className="text-body-sm text-bad">{error ?? status?.error}</p>}
       </div>
     </DetailSection>
   );

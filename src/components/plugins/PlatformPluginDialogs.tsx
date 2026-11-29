@@ -61,11 +61,11 @@ function Notice({ tone, children }: { tone: "info" | "warning"; children: ReactN
     <div
       role={tone === "warning" ? "alert" : "status"}
       className={cn(
-        "flex items-start gap-2 rounded-md border px-3 py-2 text-body-sm",
-        tone === "warning" ? "border-status-attention/40 text-foreground" : "border-hairline text-muted-foreground",
+        "flex items-start gap-2 rounded-md px-3 py-2 text-body-sm",
+        tone === "warning" ? "bg-bad-soft text-foreground" : "bg-popover text-muted-foreground",
       )}
     >
-      <Icon aria-hidden className={cn("mt-0.5 size-3.5 shrink-0", tone === "warning" && "text-status-attention")} />
+      <Icon aria-hidden className={cn("mt-0.5 size-3.5 shrink-0", tone === "warning" && "text-bad")} />
       <div className="min-w-0">{children}</div>
     </div>
   );
@@ -152,7 +152,7 @@ export function InstallPlatformPluginDialog({
               }}
             />
             {error ? (
-              <p className="text-body-sm text-destructive" role="alert">
+              <p className="text-body-sm text-bad" role="alert">
                 {error}
               </p>
             ) : (
@@ -449,7 +449,7 @@ export function ReviewPlatformPluginDialog({
                         onCheckedChange={(checked) => entry.known && toggleCapability(entry.capability, checked === true)}
                       />
                       <span className="min-w-0 text-body-sm">
-                        <span id={`${id}-grant-${index}`} className={entry.known ? "" : "text-destructive"}>
+                        <span id={`${id}-grant-${index}`} className={entry.known ? "" : "text-bad"}>
                           {entry.title}
                         </span>
                         {subject.newCapabilities.includes(entry.capability) ? (
@@ -547,14 +547,14 @@ export function ReviewPlatformPluginDialog({
             </section>
           ) : null}
           {incompatible ? (
-            <p className="text-body-sm text-destructive" role="alert">
+            <p className="text-body-sm text-bad" role="alert">
               {unsupported.length > 0
                 ? `Needs ${unsupported.join(", ")}, which this version of Codemux does not support, so it cannot be turned on.`
                 : (installation.error ?? "This plugin needs something this version of Codemux does not support.")}
             </p>
           ) : null}
           {error ? (
-            <p className="text-body-sm text-destructive" role="alert">
+            <p className="text-body-sm text-bad" role="alert">
               {error}
             </p>
           ) : null}
@@ -634,7 +634,7 @@ export function RemovePlatformPluginDialog({
           Also delete its settings and stored data
         </label>
         {error ? (
-          <p className="text-body-sm text-destructive" role="alert">
+          <p className="text-body-sm text-bad" role="alert">
             {error}
           </p>
         ) : null}

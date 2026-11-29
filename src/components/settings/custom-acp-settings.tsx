@@ -8,7 +8,7 @@ import { ProviderLogo } from "@/components/chat/provider-logo";
 import { acpDeleteAgent, acpSaveAgent, type AcpAgent, type AcpAgentInput } from "@/tauri/custom-acp";
 import { acpCatalogKey, useCustomAcp } from "@/stores/custom-acp-store";
 import { runAcpMutation, useAcpMutating } from "@/stores/acp-mutation-lock";
-import { DetailHeader, DetailRow, DetailSection, type ProviderStatus } from "./provider-parts";
+import { DetailHeader, DetailSection, type ProviderStatus } from "./provider-parts";
 
 const emptyAgent = (): AcpAgentInput => ({ name: "", executable: "", args: [], environment: {}, enabled: true, auth_method: null });
 type EnvRow = { key: string; value: string | null };
@@ -128,7 +128,7 @@ export function CustomAcpDetail({
       : catalog ? { tone: "ok", label: "Ready" } : { tone: "pending", label: "Not tested yet" };
 
   if (agentId && !agent) {
-    return <div className="p-5 text-body-sm text-muted-foreground">{agents ? "This custom agent was removed." : "Loading custom agents…"}</div>;
+    return <div className="text-body-sm text-subtle-foreground">{agents ? "This custom agent was removed." : "Loading custom agents…"}</div>;
   }
 
   return <section aria-label={agent ? agent.name : "New custom agent"}>
@@ -145,7 +145,7 @@ export function CustomAcpDetail({
         {probing ? <Spinner immediate className="size-3.5" aria-hidden /> : <FlaskConical />}Test
       </Button>}
     />
-    {error && <div className="px-5 pb-3"><p role="alert" className="text-body-sm text-destructive">{error} <button type="button" className="underline" onClick={() => { setError(null); void useCustomAcp.getState().loadAgents(true).catch(e => setError(String(e))); }}>Refresh</button></p></div>}
+    {error && <div className="pt-3"><p role="alert" className="text-body-sm text-bad">{error} <button type="button" className="underline" onClick={() => { setError(null); void useCustomAcp.getState().loadAgents(true).catch(e => setError(String(e))); }}>Refresh</button></p></div>}
     {editor ? <AgentEditor
       editor={editor}
       setEditor={setEditor}
@@ -161,12 +161,12 @@ export function CustomAcpDetail({
         title="Launch"
         action={<Button variant="ghost" size="xs" aria-label={`Edit ${agent.name}`} disabled={inert} onClick={() => edit(agent)}><Pencil />Edit</Button>}
       >
-        <DetailRow>
+        <div className="flex min-h-9 items-center rounded-md bg-popover px-3 py-1">
           <code className="min-w-0 flex-1 truncate font-mono text-label text-foreground" title={[agent.executable, ...agent.args].join(" ")}>
             {agent.executable}{agent.args.length ? ` ${agent.args.join(" ")}` : ""}
           </code>
-        </DetailRow>
-        <p className="mt-2 text-label text-muted-foreground">
+        </div>
+        <p className="mt-2 text-label text-subtle-foreground">
           {agent.args.length} {agent.args.length === 1 ? "argument" : "arguments"} · {Object.keys(agent.environment).length} environment {Object.keys(agent.environment).length === 1 ? "variable" : "variables"}{agent.auth_method ? ` · sign-in ${agent.auth_method}` : ""}
         </p>
       </DetailSection>
@@ -174,18 +174,18 @@ export function CustomAcpDetail({
         {catalog
           ? <p role="status" className="text-body-sm text-muted-foreground">{catalog.capabilities.models.length ? `${catalog.capabilities.models.length} models advertised` : "No models advertised · agent default remains available"} · {catalog.supports_resume ? "Resume supported" : "Resume unavailable"} · {catalog.supports_images ? "Images supported" : "Text only"}</p>
           : <p className="text-body-sm text-muted-foreground">Test starts a temporary session without a coding prompt and reads what the agent supports.</p>}
-        {probeError && <p role="alert" className="mt-2 text-body-sm text-destructive">{probeError}</p>}
+        {probeError && <p role="alert" className="mt-2 text-body-sm text-bad">{probeError}</p>}
       </DetailSection>
       <DetailSection title="Remove">
         {deleting
           ? <div className="space-y-2">
-            <p className="text-body-sm">Delete {agent.name}? Active sessions will disconnect. Chat history remains, but this agent's chats cannot resume.</p>
+            <p className="text-body-sm text-foreground">Delete {agent.name}? Active sessions will disconnect. Chat history remains, but this agent's chats cannot resume.</p>
             <div className="flex gap-2"><Button size="sm" variant="destructive" disabled={inert} onClick={() => void remove(agent.id)}>Confirm delete</Button><Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setDeleting(false)}>Cancel</Button></div>
           </div>
-          : <Button variant="ghost" size="sm" className="text-destructive" aria-label={`Delete ${agent.name}`} disabled={inert} onClick={() => setDeleting(true)}><Trash2 />Remove custom agent</Button>}
+          : <Button variant="destructive" size="sm" aria-label={`Delete ${agent.name}`} disabled={inert} onClick={() => setDeleting(true)}><Trash2 />Remove custom agent</Button>}
       </DetailSection>
     </>}
-    <p className="border-t border-hairline px-5 py-3 text-label text-muted-foreground">ACP approvals stay supervised. Agent modes are not a sandbox. Codemux-specific MCP injection, delegation and host-managed skills are unavailable for custom harnesses.</p>
+    <p className="max-w-prose pt-7 text-label leading-relaxed text-subtle-foreground">ACP approvals stay supervised. Agent modes are not a sandbox. Codemux-specific MCP injection, delegation and host-managed skills are unavailable for custom harnesses.</p>
   </section>;
 }
 
@@ -202,18 +202,18 @@ function AgentEditor({
   onCancel: () => void;
   onSave: () => void;
 }) {
-  return <form className="border-t border-hairline px-5 py-4" onSubmit={e => { e.preventDefault(); onSave(); }}>
+  return <form className="pt-5" onSubmit={e => { e.preventDefault(); onSave(); }}>
     <fieldset disabled={!!busy} className="space-y-4">
       {!existing && <p className="text-body-sm text-muted-foreground">Connect an installed ACP v1 harness. It runs directly, without a shell, with your OS account's access. Configuration stays on this machine; environment values are stored encrypted.</p>}
       <div className="grid grid-cols-2 gap-3">
         <label className="text-label text-muted-foreground">Agent name<Input aria-label="Agent name" className="mt-1" autoFocus value={editor.name} onChange={e => setEditor({ ...editor, name: e.target.value })} /></label>
         <label className="text-label text-muted-foreground">Executable<Input aria-label="Executable" className="mt-1 font-mono" placeholder="agent-cli or /path/to/executable" value={editor.executable} onChange={e => setEditor({ ...editor, executable: e.target.value })} /></label>
       </div>
-      <div><div className="mb-1 flex items-center justify-between"><span className="text-label font-medium">Arguments</span><Button type="button" variant="ghost" size="xs" onClick={() => setEditor({ ...editor, args: [...editor.args, ""] })}><Plus />Add argument</Button></div>
+      <div><div className="mb-1 flex items-center justify-between"><span className="text-body-sm font-medium text-foreground">Arguments</span><Button type="button" variant="ghost" size="xs" onClick={() => setEditor({ ...editor, args: [...editor.args, ""] })}><Plus />Add argument</Button></div>
         <p className="mb-2 text-label text-muted-foreground">One literal argument per row. Spaces, quotes and $ are not interpreted.</p>
         {editor.args.map((arg, i) => <div key={i} className="mb-1 flex items-center gap-2"><span className="w-4 text-label tabular-nums text-muted-foreground">{i + 1}</span><Input aria-label={`Argument ${i + 1}`} className="font-mono" value={arg} onChange={e => setEditor({ ...editor, args: editor.args.map((v, j) => j === i ? e.target.value : v) })} /><Button type="button" size="icon-sm" variant="ghost" aria-label={`Remove argument ${i + 1}`} onClick={() => setEditor({ ...editor, args: editor.args.filter((_, j) => j !== i) })}><Trash2 /></Button></div>)}
       </div>
-      <div><div className="mb-1 flex items-center justify-between"><span className="text-label font-medium">Environment</span><Button type="button" variant="ghost" size="xs" onClick={() => setEnvironment([...environment, { key: "", value: "" }])}><Plus />Add environment variable</Button></div>
+      <div><div className="mb-1 flex items-center justify-between"><span className="text-body-sm font-medium text-foreground">Environment</span><Button type="button" variant="ghost" size="xs" onClick={() => setEnvironment([...environment, { key: "", value: "" }])}><Plus />Add environment variable</Button></div>
         <p className="mb-2 text-label text-muted-foreground">Saved values are never shown. Leave a saved row untouched to retain it; remove a row to delete it.</p>
         {environment.map((row, i) => <div key={i} className="mb-1 flex gap-2"><Input aria-label={`Environment key ${i + 1}`} className="w-1/3 font-mono" value={row.key} onChange={e => setEnvironment(environment.map((v, j) => j === i ? { ...v, key: e.target.value, value: v.key === e.target.value ? v.value : "" } : v))} /><Input aria-label={`Environment value ${i + 1}`} className="flex-1 font-mono" type="password" autoComplete="new-password" placeholder={row.value === null ? "Saved · retained" : "Value (may be empty)"} value={row.value ?? ""} onChange={e => setEnvironment(environment.map((v, j) => j === i ? { ...v, value: e.target.value } : v))} /><Button type="button" size="icon-sm" variant="ghost" aria-label={`Remove environment variable ${i + 1}`} onClick={() => setEnvironment(environment.filter((_, j) => j !== i))}><Trash2 /></Button></div>)}
       </div>

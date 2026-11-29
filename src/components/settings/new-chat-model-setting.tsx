@@ -8,7 +8,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Eyebrow } from "@/components/ui/eyebrow";
 import {
   NEW_CHAT_DEFAULT_PROVIDERS,
   NEW_CHAT_SETTING_KEYS,
@@ -70,7 +69,7 @@ export function NewChatModelSetting() {
     <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
       <Select value={custom ? "custom" : "auto"} onValueChange={setMode}>
         <SelectTrigger
-          className="w-[104px] bg-muted/35 text-label"
+          className="order-last w-26"
           aria-label="Default model mode"
         >
           <SelectValue />
@@ -102,23 +101,25 @@ export function NewChatModelSetting() {
             selectedContext={null}
             defaultContext={null}
             onContextChange={() => undefined}
-            triggerClassName="h-8 rounded-md bg-muted/35"
+            triggerClassName="h-8 rounded-md border border-line-strong bg-popover hover:bg-sel"
           />
         </>
       ) : (
         <div
-          className="flex h-8 min-w-[200px] items-center gap-2 rounded-md border border-border/70 bg-muted/25 px-3"
+          className="flex h-8 min-w-0 items-center gap-2"
           data-testid="new-chat-model-auto-resolution"
         >
           <ProviderLogo
             provider={resolved.provider}
             className="size-4 shrink-0"
           />
-          <div className="min-w-0 text-left leading-tight">
-            <div className="truncate text-label font-medium text-foreground">
+          <div className="flex min-w-0 items-baseline gap-2 text-left">
+            <span className="truncate text-body-sm font-medium text-foreground">
               {model?.label ?? resolved.model ?? "Loading models…"}
-            </div>
-            <Eyebrow>{resolved.provider === "codex" ? "ChatGPT plan" : "Claude default"}</Eyebrow>
+            </span>
+            <span className="shrink-0 text-caption text-subtle-foreground">
+              {resolved.provider === "codex" ? "ChatGPT plan" : "Claude default"}
+            </span>
           </div>
         </div>
       )}

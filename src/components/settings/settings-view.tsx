@@ -12,11 +12,10 @@ import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format-bytes";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { WindowChrome } from "@/components/layout/window-chrome";
+import { WindowChrome, WindowControls } from "@/components/layout/window-chrome";
+import { TitlebarActions } from "@/contrib/react/titlebar-actions";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { basename } from "@/lib/path";
 import { toast } from "@/lib/toast";
@@ -194,6 +193,9 @@ const WIDE_SECTIONS: ReadonlySet<Section> = new Set<Section>(["usage"]);
 /** Sections laid out as a list beside a detail panel: wider than the
  *  reading measure so both columns fit, narrower than the dashboard. */
 const SPLIT_SECTIONS: ReadonlySet<Section> = new Set<Section>(["providers"]);
+/** Stacked pages with rows marked as this-device-only, which explain the
+ *  mark once under the page description. */
+const DEVICE_SCOPED_PAGES: ReadonlySet<string> = new Set(["agents", "workspaces", "tools", "git"]);
 
 import { KeybindEditor } from "./keybind-editor";
 import { ArchiveSection } from "./archive-section";
@@ -203,6 +205,9 @@ import { SourceControlSection } from "./source-control-section";
 import {
   SectionHeader,
   SegmentedControl,
+  SettingsPageTitleProvider,
+  DeviceOnlyLegend,
+  SettingsNotice,
   SettingsCard,
   SettingRow,
   StackedSections,
@@ -237,7 +242,7 @@ function SectionGroup({
   className?: string;
 }) {
   return (
-    <section className={cn("mt-10 first:mt-0", className)}>{children}</section>
+    <section className={cn("mt-8 first:mt-0", className)}>{children}</section>
   );
 }
 
@@ -265,25 +270,25 @@ function FormField({
 }) {
   return (
     <div className={cn("space-y-2", className)}>
-      <div className="space-y-1">
+      <div className="space-y-0.5">
         <div className="flex items-center justify-between gap-4">
           <label
             htmlFor={htmlFor}
-            className="text-body font-medium text-foreground leading-none block"
+            className="block text-body-sm leading-normal font-medium text-foreground"
           >
             {label}
           </label>
           {status}
         </div>
         {helper && (
-          <p className="text-body-sm text-muted-foreground leading-relaxed">
+          <p className="text-label leading-relaxed text-subtle-foreground">
             {helper}
           </p>
         )}
       </div>
       {children}
       {caption && (
-        <p className="text-label text-subtle-foreground leading-relaxed">
+        <p className="text-label leading-relaxed text-subtle-foreground">
           {caption}
         </p>
       )}
@@ -303,18 +308,17 @@ function SettingsNavItem({ icon: Icon, label, active, onClick }: {
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group/nav w-full flex items-center gap-2.5 px-2.5 h-8 rounded-md text-body font-medium text-left transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+        "group/nav flex h-7.5 w-full items-center gap-2.5 rounded-control px-2 text-left text-body-sm transition-colors duration-100",
         active
-          ? "bg-surface-3 text-foreground"
-          : "text-muted-foreground hover:bg-surface-2 hover:text-foreground",
+          ? "bg-sel font-semibold text-foreground"
+          : "text-muted-foreground hover:bg-sel hover:text-foreground",
       )}
     >
       <Icon
+        aria-hidden
         className={cn(
-          "size-4 shrink-0 transition-colors duration-150",
-          active
-            ? "text-foreground/85"
-            : "text-subtle-foreground group-hover/nav:text-foreground/80",
+          "size-4 shrink-0",
+          active ? "text-foreground" : "text-subtle-foreground group-hover/nav:text-muted-foreground",
         )}
       />
       <span className="truncate">{label}</span>
@@ -390,8 +394,8 @@ function SettingsNavResizer({
   );
 }
 
-/** The sections of a stacked page, beside it while there is room. The
- *  section being read is marked; choosing one scrolls to it. */
+/** The sections of a stacked page, listed under its nav row. The section
+ *  being read is marked; choosing one scrolls to it. */
 function OnThisPage({
   sections,
   current,
@@ -402,10 +406,7 @@ function OnThisPage({
   onSelect: (section: Section, index: number) => void;
 }) {
   return (
-    <nav
-      aria-label="On this page"
-      className="sticky top-8 mt-1 hidden w-40 shrink-0 border-l border-hairline @min-[60rem]:block"
-    >
+    <nav aria-label="On this page" className="flex flex-col pt-px pb-1.5">
       {sections.map((item, index) => (
         <button
           key={item.id}
@@ -413,15 +414,13 @@ function OnThisPage({
           aria-current={current === item.id ? "location" : undefined}
           onClick={() => onSelect(item.id, index)}
           className={cn(
-            // The global focus outline shows here: a colour change alone is
-            // invisible on the item that is already current.
-            "-ml-px block w-full truncate rounded-r-sm border-l-2 py-1 pl-3 text-left text-body-sm transition-colors duration-150 focus-visible:text-foreground",
+            "flex h-7 w-full items-center truncate rounded-control pr-2 pl-8.5 text-left text-label transition-colors duration-100 hover:bg-sel",
             current === item.id
-              ? "border-accent-ember text-foreground"
-              : "border-transparent text-subtle-foreground hover:text-foreground",
+              ? "font-semibold text-foreground"
+              : "text-subtle-foreground hover:text-foreground",
           )}
         >
-          {item.label}
+          <span className="truncate">{item.label}</span>
         </button>
       ))}
     </nav>
@@ -488,7 +487,7 @@ function CommitSlider({
   useEffect(() => setLive(value), [value]);
   return (
     <div className="flex items-center gap-3">
-      <span className="min-w-[6.5rem] text-right font-mono text-label tabular-nums text-muted-foreground">
+      <span className="min-w-26 text-right text-label tabular-nums text-muted-foreground">
         {format(live)}
       </span>
       <Slider
@@ -615,16 +614,14 @@ function BrowserSection() {
             </SelectContent>
           </Select>
         </SettingRow>
-        <Separator />
         <SettingRow
           label="Profile storage"
           description="Total size of cached browser data, screenshots, and session files."
         >
-          <span className="text-body font-mono text-muted-foreground tabular-nums">
-            {dataSize === null ? "..." : formatBytes(dataSize)}
+          <span className="text-body-sm text-muted-foreground tabular-nums">
+            {dataSize === null ? "…" : formatBytes(dataSize)}
           </span>
         </SettingRow>
-        <Separator />
         <SettingRow
           label="Clear cookies & site data"
           description="Removes saved cookies and session storage. You'll need to re-accept cookie consent pages."
@@ -638,14 +635,14 @@ function BrowserSection() {
             {clearing === "cookies" ? "Clearing…" : "Clear cookies"}
           </Button>
         </SettingRow>
-        <Separator />
         <SettingRow
           label="Clear all browser data"
           description="Completely resets the browser profile. Removes cookies, cache, screenshots, and all saved data."
         >
           <Button
-            variant="destructive"
+            variant="outline"
             size="sm"
+            className="text-bad hover:bg-bad-soft"
             disabled={clearing !== null}
             onClick={handleClearAll}
           >
@@ -654,18 +651,13 @@ function BrowserSection() {
         </SettingRow>
       </div>
       {message && (
-        <SettingsCard
+        <SettingsNotice
+          status={message.failed ? "failed" : "done"}
           role={message.failed ? "alert" : "status"}
-          className="mt-4 flex items-start gap-3"
+          className="mt-3"
         >
-          <div
-            className={cn(
-              "size-1.5 rounded-full shrink-0 mt-1.5",
-              message.failed ? "bg-destructive" : "bg-success",
-            )}
-          />
-          <p className="text-body-sm text-muted-foreground leading-relaxed">{message.text}</p>
-        </SettingsCard>
+          {message.text}
+        </SettingsNotice>
       )}
       {confirmDialog}
     </div>
@@ -677,7 +669,7 @@ function BrowserSection() {
 // the composer's rounded-full pills. tailwind-merge lets these override the
 // pickers' built-in pill classes (rounded-full, text-label, etc.).
 const LAUNCH_FIELD_TRIGGER =
-  "h-8 w-full justify-between rounded-lg border-input bg-transparent px-3 text-body font-normal text-foreground dark:bg-input/30 dark:hover:bg-input/50";
+  "h-8 w-full justify-between rounded-md border border-line-strong bg-popover px-2.5 text-body-sm font-normal text-foreground hover:bg-sel";
 
 /** Wrap a string as a double-quoted shell argument. */
 function quotePrompt(value: string): string {
@@ -1105,7 +1097,7 @@ function PresetEditorSheet({
         showCloseButton={false}
       >
         {/* Header */}
-        <SheetHeader className="border-b p-4">
+        <SheetHeader className="px-5 pt-5 pb-3">
           <SheetTitle className="flex items-center gap-2 text-body">
             <PresetIcon icon={agentIcon} className="size-4 shrink-0" />
             {name || preset.name}
@@ -1116,10 +1108,10 @@ function PresetEditorSheet({
         </SheetHeader>
 
         {/* Scrollable content */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-6">
+        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-3">
           {/* Name */}
           <div className="space-y-2">
-            <label className="text-body font-medium">Name</label>
+            <label className="text-body-sm font-medium text-foreground">Name</label>
             <Input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -1130,7 +1122,7 @@ function PresetEditorSheet({
 
           {/* Description */}
           <div className="space-y-2">
-            <label className="text-body font-medium">Description</label>
+            <label className="text-body-sm font-medium text-foreground">Description</label>
             <Input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -1141,7 +1133,7 @@ function PresetEditorSheet({
 
           {/* Type — agent launcher vs raw command */}
           <div className="space-y-2">
-            <label className="text-body font-medium">Type</label>
+            <label className="text-body-sm font-medium text-foreground">Type</label>
             <Select value={structured ? "structured" : "raw"} onValueChange={handleModeChange}>
               <SelectTrigger>
                 <SelectValue />
@@ -1162,7 +1154,7 @@ function PresetEditorSheet({
             <div className="space-y-5">
               {/* Agent */}
               <div className="space-y-2">
-                <label className="text-body font-medium">Agent</label>
+                <label className="text-body-sm font-medium text-foreground">Agent</label>
                 <Select value={selectedAgentId} onValueChange={handleAgentChange}>
                   <SelectTrigger>
                     <SelectValue placeholder="Select an agent" />
@@ -1190,7 +1182,7 @@ function PresetEditorSheet({
               {launchFamily ? (
                 <>
                   <div className="space-y-2">
-                    <label className="text-body font-medium">Model</label>
+                    <label className="text-body-sm font-medium text-foreground">Model</label>
                     <LaunchModelPicker
                       providerKind={launchProviderKind}
                       models={launchModels}
@@ -1203,7 +1195,7 @@ function PresetEditorSheet({
                   {(reasoningOptions.length > 0 ||
                     launchContextOptions.length > 0) && (
                     <div className="space-y-2">
-                      <label className="text-body font-medium">Reasoning</label>
+                      <label className="text-body-sm font-medium text-foreground">Reasoning</label>
                       <LaunchReasoningPicker
                         reasoningOptions={reasoningOptions}
                         selectedReasoning={effectiveReasoning}
@@ -1227,7 +1219,7 @@ function PresetEditorSheet({
                 </>
               ) : (
                 <div className="space-y-2">
-                  <label className="text-body font-medium">Model</label>
+                  <label className="text-body-sm font-medium text-foreground">Model</label>
                   <p className="text-label text-muted-foreground">
                     Model selection isn't available for this agent.
                   </p>
@@ -1236,13 +1228,13 @@ function PresetEditorSheet({
 
               {/* Prompt */}
               <div className="space-y-2">
-                <label className="text-body font-medium">Prompt</label>
+                <label className="text-body-sm font-medium text-foreground">Prompt</label>
                 <Textarea
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   onBlur={() => save()}
                   placeholder="e.g. pull the latest changes and resolve any conflicts"
-                  className="min-h-[72px] text-body"
+                  className="min-h-18 text-body-sm"
                 />
                 <p className="text-label text-muted-foreground">
                   Sent to the agent as its first instruction. Leave blank to just launch the agent.
@@ -1252,7 +1244,7 @@ function PresetEditorSheet({
           ) : (
             /* Raw commands */
             <div className="space-y-2">
-              <label className="text-body font-medium">Commands</label>
+              <label className="text-body-sm font-medium text-foreground">Commands</label>
               <div className="flex flex-col gap-1.5">
                 {commands.map((cmd, i) => (
                   <div key={i} className="group/cmd flex items-center gap-2">
@@ -1261,14 +1253,14 @@ function PresetEditorSheet({
                       onChange={(e) => handleCommandChange(i, e.target.value)}
                       onBlur={handleCommandBlur}
                       placeholder="e.g. bun run dev"
-                      className="flex-1 font-mono text-body"
+                      className="flex-1 font-mono text-body-sm"
                     />
                     {commands.length > 1 && (
                       <Button
                         variant="ghost"
                         size="icon-xs"
                         onClick={() => removeCommand(i)}
-                        className="shrink-0 opacity-0 group-hover/cmd:opacity-100 transition-opacity duration-150 hover:bg-destructive/10 hover:text-destructive"
+                        className="shrink-0 opacity-0 transition-opacity duration-150 group-focus-within/cmd:opacity-100 group-hover/cmd:opacity-100 hover:bg-bad-soft hover:text-bad"
                         aria-label="Remove command"
                       >
                         <X className="size-3.5" />
@@ -1279,24 +1271,23 @@ function PresetEditorSheet({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="mt-1 w-fit text-muted-foreground hover:text-foreground"
+                  className="mt-1 w-fit text-muted-foreground"
                   onClick={addCommand}
                 >
-                  + Add command
+                  <Plus className="size-3.5" />
+                  Add command
                 </Button>
               </div>
             </div>
           )}
 
           {/* Advanced section */}
-          <div className="space-y-5 border-t border-border/40 pt-5">
-            <Eyebrow>
-              Advanced
-            </Eyebrow>
+          <div className="space-y-5 pt-3">
+            <Eyebrow>Advanced</Eyebrow>
 
             {/* Launch Mode */}
             <div className="space-y-2">
-              <label className="text-body font-medium">Launch Mode</label>
+              <label className="text-body-sm font-medium text-foreground">Launch mode</label>
               <Select
                 value={launchMode}
                 onValueChange={(v: LaunchMode) => {
@@ -1318,7 +1309,7 @@ function PresetEditorSheet({
                 preset; configurable after the preset is created). */}
             {!isDraft && (
             <div className="space-y-3">
-              <label className="text-body font-medium">Auto-run</label>
+              <label className="text-body-sm font-medium text-foreground">Auto-run</label>
               <div className="space-y-4">
                 <div className="flex items-start gap-3">
                   <Switch
@@ -1330,7 +1321,7 @@ function PresetEditorSheet({
                     className="mt-0.5"
                   />
                   <div className="space-y-0.5">
-                    <p className="text-body font-medium">When creating a workspace</p>
+                    <p className="text-body-sm font-medium text-foreground">When creating a workspace</p>
                     <p className="text-label text-muted-foreground">
                       Automatically launch this preset for new workspaces.
                     </p>
@@ -1346,7 +1337,7 @@ function PresetEditorSheet({
                     className="mt-0.5"
                   />
                   <div className="space-y-0.5">
-                    <p className="text-body font-medium">When opening a new tab</p>
+                    <p className="text-body-sm font-medium text-foreground">When opening a new tab</p>
                     <p className="text-label text-muted-foreground">
                       Automatically launch this preset for new tabs.
                     </p>
@@ -1359,7 +1350,7 @@ function PresetEditorSheet({
             {/* Pinned */}
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <p className="text-body font-medium">Show in preset bar</p>
+                <p className="text-body-sm font-medium text-foreground">Show in preset bar</p>
                 <p className="text-label text-muted-foreground">
                   Pin this preset to the quick-launch bar
                 </p>
@@ -1370,17 +1361,16 @@ function PresetEditorSheet({
         </div>
 
         {/* Footer */}
-        <SheetFooter className="border-t p-4 sm:flex-row sm:items-center sm:justify-between">
+        <SheetFooter className="px-5 pt-3 pb-5 sm:flex-row sm:items-center sm:justify-between">
           {isDraft ? (
             <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
           ) : !preset.is_builtin ? (
             <Button
-              variant="ghost"
+              variant="destructive"
               size="sm"
               onClick={() => void handleDelete()}
-              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
             >
               Delete preset
             </Button>
@@ -1388,7 +1378,6 @@ function PresetEditorSheet({
             <div />
           )}
           <Button
-            variant="inverse"
             size="sm"
             onClick={
               isDraft
@@ -1468,7 +1457,7 @@ function AiCommitMessageAgentRow({ disabled }: { disabled: boolean }) {
         </Button>
       ) : (
         <span className="flex items-center gap-1 whitespace-nowrap text-label text-muted-foreground">
-          <Sparkles className="size-3.5 text-primary/70" />
+          <Sparkles className="size-3.5 text-subtle-foreground" />
           Utility agent
         </span>
       )}
@@ -1667,6 +1656,7 @@ export function SettingsView() {
 
   // Settings search: a result opens its page, then lights the row it named.
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const closeKeys = useShortcutLabel("closeOverlay");
   const navigateToSearchResult = useCallback(
     (result: SettingsSearchResult) => openSection(result.section, result.anchor),
     [openSection],
@@ -2031,45 +2021,54 @@ export function SettingsView() {
               title="Account"
               description="Your Codemux account details."
             />
-            <div className="space-y-1">
-              {authUser ? (
-                <>
-                  <SettingRow label="Email" description="Your sign-in email address.">
-                    <span className="select-text text-body text-muted-foreground">{authUser.email}</span>
-                  </SettingRow>
-                  <Separator />
-                  <SettingRow label="Name" description="Your display name.">
-                    <span className="select-text text-body text-muted-foreground">{authUser.name ?? "—"}</span>
-                  </SettingRow>
-                  <Separator />
-                  <SettingRow
-                    label="Sign out of Codemux"
-                    description="You'll need to sign in again to sync settings and use cloud features."
+            {authUser ? (
+              <>
+                <dl className="mb-2">
+                  {[
+                    { label: "Email", value: authUser.email },
+                    { label: "Name", value: authUser.name ?? "—" },
+                  ].map((row) => (
+                    <div key={row.label} data-settings-row className="flex min-h-7.5 items-center gap-2.5 text-body-sm">
+                      <dt className="w-19 shrink-0 text-subtle-foreground">{row.label}</dt>
+                      <dd className="min-w-0 flex-1 truncate text-foreground select-text">{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <SettingRow
+                  label="Sign out of Codemux"
+                  description="You'll need to sign in again to sync settings and use cloud features."
+                >
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="text-bad"
+                    onClick={() => {
+                      signOut();
+                      setShowSettings(false);
+                    }}
                   >
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="text-destructive border-destructive/30 hover:bg-destructive/10 hover:text-destructive hover:border-destructive/50"
-                      onClick={() => {
-                        signOut();
-                        setShowSettings(false);
-                      }}
-                    >
-                      <LogOut className="size-3.5" />
-                      Sign out
-                    </Button>
-                  </SettingRow>
-                </>
-              ) : (
-                <div className="py-4 text-body text-muted-foreground">
-                  <p className="mb-3">You’re using CodeMux locally. Connect a CodeMux account to sync across devices; your ChatGPT connection stays separate.</p>
-                  <Button variant="outline" onClick={() => {
+                    <LogOut className="size-3.5" />
+                    Sign out
+                  </Button>
+                </SettingRow>
+              </>
+            ) : (
+              <div className="space-y-3">
+                <p className="max-w-prose text-body-sm leading-relaxed text-muted-foreground">
+                  You’re using CodeMux locally. Connect a CodeMux account to sync across devices; your ChatGPT connection stays separate.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
                     useChatGptStore.setState({ cloudLogin: true });
                     setShowSettings(false);
-                  }}>Sign in for sync</Button>
-                </div>
-              )}
-            </div>
+                  }}
+                >
+                  Sign in for sync
+                </Button>
+              </div>
+            )}
 
             {authUser && enableAgentChat && (
               <SectionGroup>
@@ -2092,50 +2091,30 @@ export function SettingsView() {
           <div>
             <SectionHeader
               title="Appearance"
-              description="Customize how Codemux looks. Theme changes apply immediately."
+              description={
+                <>
+                  Customize how Codemux looks. Theme changes apply immediately.
+                  <DeviceOnlyLegend />
+                </>
+              }
             />
-            {/* Typography, Theme and Sidebar are this page's sections, so
-                they take the section heading level other pages use. */}
+            {/* Theme, Typography, Display and Sidebar are this page's
+                sections, so they take the section heading level other pages
+                use. */}
             <StackedSections>
-              <TypographySettings />
-              <div className="mt-10 space-y-1">
-                <SettingRow
-                  label="Resource monitor"
-                  description="Show the CPU/memory monitor icon in the title bar."
-                >
-                  <Switch
-                    checked={syncedSettings.appearance.show_resource_monitor}
-                    onCheckedChange={(checked) => {
-                      updateSyncedSetting(
-                        "appearance",
-                        "show_resource_monitor",
-                        checked,
-                      ).catch(console.error);
-                    }}
+              <div className="space-y-12">
+                <section>
+                  <SectionHeader
+                    title="Theme"
+                    description="Pick one from the command palette, where the whole app repaints as you arrow through the list. Your selection and custom themes sync between devices."
                   />
-                </SettingRow>
-                <Separator />
-                <SettingRow
-                  label="Reduce motion"
-                  description="Stop looping and sliding animations, and swap spinners for a slow fade. Always on when your system asks for reduced motion."
-                >
-                  <Switch
-                    aria-label="Reduce motion"
-                    checked={reduceMotion}
-                    onCheckedChange={(checked) =>
-                      storeSet("appearance.reduce_motion", checked ? "true" : "false")
-                    }
-                  />
-                </SettingRow>
-              </div>
+                  <ThemeSettings />
+                </section>
 
-              <SectionGroup>
-                <SectionHeader
-                  title="Theme"
-                  description="One palette drives the app shell, terminal ANSI colors, chat code, and the file editor. Pick one from the command palette — open it, then type a theme name — where the whole app repaints as you arrow through the list. Your selection and custom themes sync between devices."
-                />
-                <ThemeSettings />
-                <div className="mt-4 space-y-1">
+                <TypographySettings />
+
+                <section>
+                  <SectionHeader title="Display" />
                   <SettingRow
                     label="Density"
                     description="Comfortable gives cards and lists more breathing room. Compact tightens padding and gaps to fit more on screen."
@@ -2149,6 +2128,18 @@ export function SettingsView() {
                         { value: "comfortable", label: "Comfortable" },
                         { value: "compact", label: "Compact" },
                       ]}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label="Reduce motion"
+                    description="Stop looping and sliding animations, and swap spinners for a slow fade. Always on when your system asks for reduced motion."
+                  >
+                    <Switch
+                      aria-label="Reduce motion"
+                      checked={reduceMotion}
+                      onCheckedChange={(checked) =>
+                        storeSet("appearance.reduce_motion", checked ? "true" : "false")
+                      }
                     />
                   </SettingRow>
                   <SettingRow
@@ -2178,15 +2169,28 @@ export function SettingsView() {
                       ]}
                     />
                   </SettingRow>
-                </div>
-              </SectionGroup>
+                  <SettingRow
+                    label="Resource monitor"
+                    description="Show the CPU/memory monitor icon in the title bar."
+                  >
+                    <Switch
+                      checked={syncedSettings.appearance.show_resource_monitor}
+                      onCheckedChange={(checked) => {
+                        updateSyncedSetting(
+                          "appearance",
+                          "show_resource_monitor",
+                          checked,
+                        ).catch(console.error);
+                      }}
+                    />
+                  </SettingRow>
+                </section>
 
-              <SectionGroup>
-                <SectionHeader
-                  title="Sidebar"
-                  description="What the workspace inbox shows on each card."
-                />
-                <div className="space-y-1">
+                <section>
+                  <SectionHeader
+                    title="Sidebar"
+                    description="What the workspace inbox shows on each card."
+                  />
                   <SettingRow
                     label="Show git stats"
                     description="Show the ↑ahead and +/− diff numbers on workspace cards. The branch name always shows."
@@ -2219,9 +2223,8 @@ export function SettingsView() {
                       ]}
                     />
                   </SettingRow>
-                </div>
-              </SectionGroup>
-
+                </section>
+              </div>
             </StackedSections>
 
             {/* Plugin appearance options. Nothing renders without one. */}
@@ -2267,22 +2270,22 @@ export function SettingsView() {
                   title="Detected editors"
                   description="Editors found on this machine — selecting one above routes file opens to that command."
                 />
-                <SettingsCard className="divide-y divide-border/40 p-0">
+                <div>
                   {editors.map((ed) => (
                     <div
                       key={ed.id}
-                      className="flex items-center justify-between gap-4 px-4 py-2.5"
+                      className="flex min-h-7.5 items-center justify-between gap-4"
                     >
-                      <span className="flex items-center gap-2 text-body text-foreground">
+                      <span className="flex items-center gap-2 text-body-sm text-foreground">
                         <EditorIcon id={ed.id} className="size-4" />
                         {ed.name}
                       </span>
-                      <code className="text-label text-muted-foreground font-mono bg-background/60 px-2 py-0.5 rounded-sm border border-border/40">
+                      <code className="truncate font-mono text-label text-subtle-foreground">
                         {ed.command}
                       </code>
                     </div>
                   ))}
-                </SettingsCard>
+                </div>
               </SectionGroup>
             )}
           </div>
@@ -2301,15 +2304,13 @@ export function SettingsView() {
                 description="Family, size, and live terminal preview live with the rest of Codemux typography."
               >
                 <Button
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
-                  className="text-muted-foreground"
                   onClick={() => openSection("appearance")}
                 >
                   Open Appearance
                 </Button>
               </SettingRow>
-              <Separator />
               <SettingRow label="Cursor style" description="The shape of the cursor in terminal panes.">
                 <Select value={cursorStyle} onValueChange={setCursorStyle}>
                   <SelectTrigger className="w-36">
@@ -2322,7 +2323,6 @@ export function SettingsView() {
                   </SelectContent>
                 </Select>
               </SettingRow>
-              <Separator />
               <SettingRow label="Color theme" description="How the terminal gets its colors." scope="device">
                 <Select value={terminalThemeMode} onValueChange={setTerminalThemeMode}>
                   <SelectTrigger className="w-44">
@@ -2380,7 +2380,7 @@ export function SettingsView() {
                     items={presetStore.presets.map((p) => p.id)}
                     strategy={verticalListSortingStrategy}
                   >
-                    <div className="overflow-hidden rounded-md border border-hairline">
+                    <div className="-mx-2">
                       {presetStore.presets.map((preset) => (
                         <SortablePresetRow
                           key={preset.id}
@@ -2403,13 +2403,13 @@ export function SettingsView() {
                   </SortableContext>
                 </DndContext>
               ) : (
-                <p className="text-body text-muted-foreground">Loading presets…</p>
+                <p className="text-body-sm text-subtle-foreground">Loading presets…</p>
               )}
             </SectionGroup>
 
-            <p className="text-body-sm text-subtle-foreground leading-relaxed mt-8">
+            <p className="mt-6 text-label leading-relaxed text-subtle-foreground">
               Agents in Codemux terminals automatically receive workspace context.{" "}
-              <a href="https://docs.codemux.org/agent-awareness" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 decoration-border hover:decoration-foreground hover:text-foreground transition-colors duration-150">
+              <a href="https://docs.codemux.org/agent-awareness" target="_blank" rel="noopener noreferrer" className="text-muted-foreground underline decoration-line-strong underline-offset-2 transition-colors duration-100 hover:text-foreground hover:decoration-foreground">
                 Learn how to configure it for your tools
               </a>
             </p>
@@ -2496,7 +2496,7 @@ export function SettingsView() {
 
             <SectionGroup>
               <SubsectionHeader
-                title="AI Tools"
+                title="AI tools"
                 description="AI-assisted git workflows. Requires the Claude CLI."
               />
               <div className="space-y-1">
@@ -2532,7 +2532,7 @@ export function SettingsView() {
 
             <SectionGroup>
               <SubsectionHeader
-                title="Merge Conflict Resolver"
+                title="Merge conflict resolver"
                 description="AI-powered merge conflict resolution. When conflicts are detected, the AI works on a temp branch and you review the diff before applying."
               />
               <div className="space-y-1">
@@ -2603,7 +2603,7 @@ export function SettingsView() {
             <SectionHeader
               title="Models & behavior"
               description={<>How chats start and behave. Set up agents and accounts in{" "}
-                <button type="button" className="text-foreground underline-offset-4 hover:underline" onClick={() => openSection("providers")}>Providers</button>.</>}
+                <button type="button" className="text-foreground underline decoration-line-strong underline-offset-2 transition-colors duration-100 hover:decoration-foreground" onClick={() => openSection("providers")}>Providers</button>.</>}
             />
             {/* Chat drafts are an Agent Chat surface; the CLI interface
                 launches agents from presets instead. */}
@@ -2649,7 +2649,6 @@ export function SettingsView() {
                 </SettingRow>
                 {enableAgentChat && (
                   <>
-                    <Separator />
                     <SettingRow
                       label="Resume automatically after usage limits reset"
                       description="Continue an interrupted run when the limit resets. Retries at most twice."
@@ -2665,7 +2664,6 @@ export function SettingsView() {
                         }
                       />
                     </SettingRow>
-                    <Separator />
                     <SettingRow
                       label="Auto-resume agents after restart"
                       description="When Codemux quits or crashes mid-run, Claude and Codex chats continue on the next launch. They check the current state first. Chats waiting on you are flagged instead."
@@ -2681,7 +2679,6 @@ export function SettingsView() {
                         }
                       />
                     </SettingRow>
-                    <Separator />
                     <SettingRow
                       label="Let agents work with other chats"
                       description="Claude and Codex agents can start chats, message them, and hand them tasks within the current chat’s permissions. Delegated tasks open as tabs. Turn this off to remove these tools from new sessions."
@@ -2697,7 +2694,6 @@ export function SettingsView() {
                       />
                     </SettingRow>
                     {/* True turn checkpoints are an Agent Chat affordance. */}
-                    <Separator />
                     <SettingRow
                       label="Per-turn revert checkpoints"
                       description="Snapshot the workspace before each turn so Revert can undo files, conversation and transcript together. Codex only for now."
@@ -2746,7 +2742,7 @@ export function SettingsView() {
         // Same defensive guard as Permissions below: the nav row is
         // hidden when the Agent Chat GUI is off, but a stale URL hash
         // can still route here.
-        return enableAgentChat ? <UsageSection /> : <InterfaceSection />;
+        return enableAgentChat ? <UsageSection showTitle={false} /> : <InterfaceSection />;
 
       case "workflows":
         return enableAgentChat ? <WorkflowsSection /> : <InterfaceSection />;
@@ -2833,8 +2829,8 @@ export function SettingsView() {
                 title="Projects"
                 description="Lifecycle scripts and worktree files for each project."
               />
-              <SettingsCard className="flex flex-col items-start gap-3">
-                <p className="text-body text-muted-foreground">
+              <div className="flex flex-col items-start gap-3">
+                <p className="text-body-sm text-muted-foreground">
                   Open a project to configure its lifecycle scripts.
                 </p>
                 <Button
@@ -2847,7 +2843,7 @@ export function SettingsView() {
                   <FolderOpen className="size-3.5" />
                   Open project…
                 </Button>
-              </SettingsCard>
+              </div>
             </div>
           );
         }
@@ -2882,11 +2878,9 @@ export function SettingsView() {
               }
             />
             {!scriptsReady && (
-              <SettingsCard className="mb-6">
-                <p role={scriptsLoadError ? "alert" : "status"} className="text-body text-muted-foreground">
-                  {scriptsLoadError ? `Couldn't load ${basename(scriptsRoot)}'s scripts: ${scriptsLoadError}` : "Loading project scripts…"}
-                </p>
-              </SettingsCard>
+              <p role={scriptsLoadError ? "alert" : "status"} className={cn("mb-6 text-body-sm", scriptsLoadError ? "text-bad" : "text-subtle-foreground")}>
+                {scriptsLoadError ? `Couldn't load ${basename(scriptsRoot)}'s scripts: ${scriptsLoadError}` : "Loading project scripts…"}
+              </p>
             )}
             {scriptsReady && scriptReview && (
               <SettingsCard className="mb-6 space-y-3">
@@ -2909,10 +2903,9 @@ export function SettingsView() {
               <p className="mb-6 text-body-sm text-muted-foreground" role="status">Reviewed scripts saved.</p>
             )}
             {hasConfigFile && (
-              <SettingsCard className="mb-6 flex items-start gap-3">
-                <div className="size-1.5 rounded-full bg-warning shrink-0 mt-1.5" />
+              <SettingsCard className="mb-6">
                 <p className="text-body-sm text-muted-foreground leading-relaxed">
-                  A <code className="font-mono text-label bg-background/60 border border-border/40 px-1.5 py-0.5 rounded-sm">.codemux/config.json</code> file was found.
+                  A <code className="font-mono text-label text-foreground">.codemux/config.json</code> file was found.
                   Automatic setup and teardown use the commands saved below. The file supplies
                   worktree include patterns and commands for Re-run setup and Run.
                 </p>
@@ -2926,23 +2919,23 @@ export function SettingsView() {
                 helper="New worktrees copy matching top-level files. Use Re-run setup to include nested files. One pattern per line."
                 caption={
                   <>
-                    Create a <code className="font-mono text-label bg-muted/60 border border-border/40 px-1.5 py-0.5 rounded-sm">.codemuxinclude</code> file
+                    Create a <code className="font-mono text-label text-foreground">.codemuxinclude</code> file
                     in your project root to share patterns with your team. When empty, defaults to{" "}
-                    <code className="font-mono text-label bg-muted/60 border border-border/40 px-1.5 py-0.5 rounded-sm">.env .env.* .env.local</code>.{" "}
-                    <a href="https://docs.codemux.org" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 decoration-border hover:decoration-foreground hover:text-foreground transition-colors duration-150">Learn more</a>
+                    <code className="font-mono text-label text-foreground">.env .env.* .env.local</code>.{" "}
+                    <a href="https://docs.codemux.org" target="_blank" rel="noopener noreferrer" className="text-muted-foreground underline decoration-line-strong underline-offset-2 transition-colors duration-100 hover:text-foreground hover:decoration-foreground">Learn more</a>
                   </>
                 }
               >
                 {hasIncludeFile && (
-                  <SettingsCard className="py-2.5 px-3 mb-2">
+                  <SettingsCard className="mb-2 px-3 py-2.5">
                     <p className="text-body-sm text-muted-foreground leading-relaxed">
-                      This project has a <code className="font-mono text-label bg-background/60 border border-border/40 px-1.5 py-0.5 rounded-sm">.codemuxinclude</code> file —
+                      This project has a <code className="font-mono text-label text-foreground">.codemuxinclude</code> file —
                       those patterns take priority over the settings below.
                     </p>
                   </SettingsCard>
                 )}
                 <Textarea
-                  className="font-mono text-body min-h-[90px] leading-relaxed"
+                  className="min-h-22.5 font-mono text-body-sm leading-relaxed"
                   placeholder={".env\n.env.*\n.env.local"}
                   value={worktreeIncludes}
                   disabled={!scriptsReady || reviewSaving}
@@ -2957,7 +2950,7 @@ export function SettingsView() {
                 helper="Runs when a new workspace is created. One command per line."
               >
                 <Textarea
-                  className="font-mono text-body min-h-[90px] leading-relaxed"
+                  className="min-h-22.5 font-mono text-body-sm leading-relaxed"
                   placeholder="e.g. npm install"
                   value={setupScripts}
                   disabled={!scriptsReady || reviewSaving}
@@ -2972,7 +2965,7 @@ export function SettingsView() {
                 helper="Runs when a workspace is deleted. One command per line."
               >
                 <Textarea
-                  className="font-mono text-body min-h-[90px] leading-relaxed"
+                  className="min-h-22.5 font-mono text-body-sm leading-relaxed"
                   placeholder="e.g. docker compose down"
                   value={teardownScripts}
                   disabled={!scriptsReady || reviewSaving}
@@ -2991,7 +2984,7 @@ export function SettingsView() {
                 }
               >
                 <Input
-                  className="font-mono text-body"
+                  className="font-mono text-body-sm"
                   placeholder="e.g. npm run dev"
                   value={runCommand}
                   disabled={!scriptsReady || reviewSaving}
@@ -3006,17 +2999,17 @@ export function SettingsView() {
                 title="Environment variables"
                 description="Available to all scripts above. Reference them with $NAME in commands."
               />
-              <SettingsCard className="divide-y divide-border/40 p-0">
+              <dl>
                 {ENV_VARS.map(([name, desc]) => (
                   <div
                     key={name}
-                    className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] items-center gap-4 px-4 py-2"
+                    className="grid min-h-7.5 grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] items-center gap-4"
                   >
-                    <code className="font-mono text-body-sm text-foreground/90 truncate">{name}</code>
-                    <span className="text-body-sm text-muted-foreground truncate">{desc}</span>
+                    <dt className="truncate font-mono text-label text-foreground">{name}</dt>
+                    <dd className="truncate text-body-sm text-muted-foreground">{desc}</dd>
                   </div>
                 ))}
-              </SettingsCard>
+              </dl>
             </SectionGroup>
           </div>
         );
@@ -3050,7 +3043,6 @@ export function SettingsView() {
                   }}
                 />
               </SettingRow>
-              <Separator />
               <SettingRow
                 label="Desktop notifications"
                 description="Show a system notification when an agent finishes, or when a chat agent needs your approval or an answer. Click it to open the agent."
@@ -3086,7 +3078,6 @@ export function SettingsView() {
                   }}
                 />
               </SettingRow>
-              <Separator />
               <SettingRow
                 label="Scrollback lines"
                 description="Lines saved per terminal pane."
@@ -3102,7 +3093,6 @@ export function SettingsView() {
                   step={1000}
                 />
               </SettingRow>
-              <Separator />
               <SettingRow
                 label="Max disk usage"
                 description="Maximum for all saved scrollback."
@@ -3145,48 +3135,84 @@ export function SettingsView() {
     if (!stacked) return sections;
     return (
       <>
-        <SectionHeader title={page.label} description={page.description} className="mb-10" />
+        {page.description && (
+          <div className="mb-8 max-w-prose text-body-sm leading-normal text-pretty text-subtle-foreground">
+            <p>{page.description}</p>
+            {DEVICE_SCOPED_PAGES.has(page.id) && <DeviceOnlyLegend />}
+          </div>
+        )}
         <StackedSections>
-          <div className="space-y-14">{sections}</div>
+          <div className="space-y-12">{sections}</div>
         </StackedSections>
       </>
     );
   };
 
-  return (
-    <div className="relative flex h-screen flex-col bg-background">
-      <WindowChrome />
-      {/* Header. `WindowChrome` is an absolute 28px drag-region strip
-          with z-50 that overlays the top of the page; if header content
-          sits in y=0..28 the drag region eats its clicks. We give the
-          header `pt-7` (= 28px) so the back button and title are
-          rendered ENTIRELY below the drag strip and their full hit area
-          stays clickable. The remaining `pb-2` keeps the bar visually
-          tight without growing the chrome unnecessarily. The page title
-          says where you are, so the header carries no breadcrumb. */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 pt-7 pb-2">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Close settings"
-          className="text-muted-foreground hover:text-foreground hover:bg-muted/50"
-          onClick={() => setShowSettings(false)}
-        >
-          <ArrowLeft className="size-4" />
-        </Button>
-        <span className="text-body-lg font-semibold tracking-tight text-foreground">Settings</span>
-        <div className="ml-2">
-          <SettingsSyncIndicator />
-        </div>
-        {/* On a stacked page, the pin follows the section being read. */}
-        {pageAvailable && !pluginSettingsId && !mobile && currentSection && (
-          <SettingsFooterPin section={currentSection} />
-        )}
-      </div>
+  const pageTitle = !pageAvailable
+    ? "Settings"
+    : pluginSettingsId
+      ? (pluginNavItems.find((item) => item.id === activePage)?.label ?? "Plugin settings")
+      : (page?.label ?? "Settings");
 
-      {/* Body */}
-      <div className={cn("flex flex-1 min-h-0", mobile && "flex-col")}>
-        {mobile && (
+  const closeButton = (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label="Close settings"
+      className="text-muted-foreground"
+      onClick={() => setShowSettings(false)}
+    >
+      <ArrowLeft className="size-4" />
+    </Button>
+  );
+
+  const navList = (
+    <div className="space-y-px px-2">
+      {pages.map((item) => {
+        const active = activePage === item.id;
+        return (
+          <div key={item.id}>
+            <SettingsNavItem
+              icon={item.icon}
+              label={item.label}
+              active={active}
+              onClick={() => setActivePage(item.id)}
+            />
+            {active && stacked && (
+              <OnThisPage sections={item.sections} current={currentSection} onSelect={jumpToSection} />
+            )}
+          </div>
+        );
+      })}
+      {pluginNavItems.length > 0 && (
+        <div role="group" aria-labelledby="settings-nav-plugin-settings" className="space-y-px pt-5">
+          <Eyebrow id="settings-nav-plugin-settings" className="block px-2 pb-1">
+            Plugin settings
+          </Eyebrow>
+          {pluginNavItems.map((item) => (
+            <SettingsNavItem
+              key={item.id}
+              icon={Blocks}
+              label={item.label}
+              active={activePage === item.id}
+              onClick={() => setActivePage(item.id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className={cn("relative flex h-screen bg-sidebar", mobile && "flex-col")}>
+      {mobile && (
+        <>
+          <WindowChrome />
+          <div className="flex shrink-0 items-center gap-2 px-3 pt-7 pb-2">
+            {closeButton}
+            <span className="text-body font-semibold text-foreground">Settings</span>
+            <SettingsSyncIndicator />
+          </div>
           <select
             aria-label="Settings page"
             className="mobile-pane-picker"
@@ -3200,92 +3226,78 @@ export function SettingsView() {
               </optgroup>
             )}
           </select>
-        )}
-        {/* Left nav: one quiet row per page. Only plugin-owned pages get a
-            caption, so it's clear they come from a plugin; the list still
-            reads at a glance. It shares the app sidebar's
-            width, so opening Settings doesn't shift the content edge, and
-            resizing either one resizes both. */}
-        {!mobile && (
-          <nav
-            ref={navRef}
-            style={{ width: navWidth }}
-            className="relative flex shrink-0 flex-col border-r border-border bg-sidebar pt-4"
+        </>
+      )}
+      {/* Left nav: one quiet row per page, the open page's sections under
+          it. It shares the app sidebar's width, so opening Settings doesn't
+          shift the content edge, and resizing either one resizes both. */}
+      {!mobile && (
+        <nav
+          ref={navRef}
+          aria-label="Settings"
+          // Sidebar surface: selection fills resolve to the sidebar's own.
+          data-slot="sidebar"
+          style={{ width: navWidth }}
+          className="relative flex shrink-0 flex-col border-r border-line bg-sidebar"
+        >
+          <div data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-1.5 pr-3 pl-2">
+            {closeButton}
+            <span data-tauri-drag-region className="text-body font-semibold text-foreground">
+              Settings
+            </span>
+            <span data-tauri-drag-region className="h-full flex-1" />
+            {closeKeys && <Kbd>{closeKeys === "Escape" ? "Esc" : closeKeys}</Kbd>}
+          </div>
+          <SettingsNavSearch
+            agentChatEnabled={enableAgentChat}
+            signedIn={!!authUser}
+            activePage={activePage}
+            inputRef={searchInputRef}
+            onNavigate={navigateToSearchResult}
           >
-            <SettingsNavSearch
-              agentChatEnabled={enableAgentChat}
-              signedIn={!!authUser}
-              activePage={activePage}
-              inputRef={searchInputRef}
-              onNavigate={navigateToSearchResult}
-            >
-              <div className="space-y-px px-3">
-                {pages.map((item) => (
-                  <SettingsNavItem
-                    key={item.id}
-                    icon={item.icon}
-                    label={item.label}
-                    active={activePage === item.id}
-                    onClick={() => setActivePage(item.id)}
-                  />
-                ))}
+            {navList}
+          </SettingsNavSearch>
+          <SettingsNavResizer navRef={navRef} width={navWidth} onWidthChange={setNavWidth} />
+        </nav>
+      )}
+
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        {!mobile && (
+          <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-2 pr-1 pl-6">
+            <h1 data-tauri-drag-region className="min-w-0 truncate text-body font-semibold text-foreground">
+              {pageTitle}
+            </h1>
+            <span data-tauri-drag-region className="h-full min-w-0 flex-1" />
+            <SettingsSyncIndicator />
+            {/* On a stacked page, the pin follows the section being read. */}
+            {pageAvailable && !pluginSettingsId && currentSection && (
+              <SettingsFooterPin section={currentSection} />
+            )}
+            <div className="flex items-center">
+              <TitlebarActions />
+              <div className="overflow-hidden rounded-md">
+                <WindowControls />
               </div>
-              {pluginNavItems.length > 0 && (
-                <div
-                  role="group"
-                  aria-labelledby="settings-nav-plugin-settings"
-                  className="mx-3 mt-3 space-y-px border-t border-hairline pt-3"
-                >
-                  <div id="settings-nav-plugin-settings" className="px-2.5 pb-1 text-caption text-muted-foreground">
-                    Plugin settings
-                  </div>
-                  {pluginNavItems.map((item) => (
-                    <SettingsNavItem
-                      key={item.id}
-                      icon={Blocks}
-                      label={item.label}
-                      active={activePage === item.id}
-                      onClick={() => setActivePage(item.id)}
-                    />
-                  ))}
-                </div>
-              )}
-            </SettingsNavSearch>
-            <SettingsNavResizer navRef={navRef} width={navWidth} onWidthChange={setNavWidth} />
-          </nav>
+            </div>
+          </header>
         )}
 
-        {/* Content */}
-        <ScrollArea ref={contentScrollRef} className="flex-1 bg-background">
-          {/* The container query shows "On this page" only where it fits
-              beside the reading measure. Every page starts at the stacked
-              page's left edge and wider pages grow to the right, so moving
-              between pages never slides the column sideways; a single page's
-              48rem and a stacked page's reading column (61rem less the rail)
-              share one measure. `transition-none`: without it the enter
-              animation also tweens max-width from page to page. */}
-          <div className="@container">
-            <div
-              ref={contentRef}
-              className={cn(
-                "animate-in fade-in-0 slide-in-from-bottom-1 transition-none motion-reduce:animate-none",
-                mobile ? "mx-auto min-w-0 px-4 pt-5 pb-20" : "mr-auto ml-[max(0px,calc((100%-61rem)/2))] px-11 pt-8 pb-20",
-                wide
-                  ? "max-w-[1400px]"
-                  : split
-                    ? "max-w-5xl"
-                    : stacked && !mobile
-                      ? "max-w-3xl @min-[60rem]:flex @min-[60rem]:max-w-[61rem] @min-[60rem]:items-start @min-[60rem]:gap-12"
-                      : "max-w-3xl",
-              )}
-            >
+        <ScrollArea ref={contentScrollRef} className="min-h-0 flex-1">
+          {/* Every page starts at the same left edge and wider pages grow to
+              the right, so moving between pages never slides the column
+              sideways. `transition-none`: without it the enter animation
+              also tweens max-width from page to page. */}
+          <div
+            ref={contentRef}
+            className={cn(
+              "animate-in fade-in-0 slide-in-from-bottom-1 transition-none motion-reduce:animate-none",
+              mobile ? "mx-auto min-w-0 px-4 pt-5 pb-20" : "px-6 pt-3 pb-20",
+              wide ? "max-w-[1400px]" : split ? "max-w-5xl" : "max-w-3xl",
+            )}
+          >
+            <SettingsPageTitleProvider title={mobile ? null : pageTitle}>
               {pageAvailable ? (
-                <>
-                  <div className="min-w-0 flex-1">{renderPage()}</div>
-                  {stacked && !mobile && page && (
-                    <OnThisPage sections={page.sections} current={currentSection} onSelect={jumpToSection} />
-                  )}
-                </>
+                renderPage()
               ) : (
                 <div role="status">
                   <SectionHeader
@@ -3294,10 +3306,10 @@ export function SettingsView() {
                   />
                 </div>
               )}
-            </div>
+            </SettingsPageTitleProvider>
           </div>
         </ScrollArea>
-      </div>
+      </main>
 
       {/* Settings replaces the whole shell, so the shell's palette isn't
           mounted here. Appearance's "Change" opens the theme picker, and that
@@ -3358,13 +3370,13 @@ function SortablePresetRow({
       ref={setNodeRef}
       style={style}
       className={cn(
-        "group/preset flex items-center gap-3 pl-2 pr-2.5 border-b border-hairline last:border-b-0 transition-colors duration-150",
-        selected ? "bg-surface-3" : "hover:bg-surface-2",
+        "group/preset flex items-center gap-1 rounded-sm pr-1 pl-0.5 transition-colors duration-100",
+        selected ? "bg-sel" : "hover:bg-sel",
       )}
     >
       <button
         type="button"
-        className="p-1 rounded-sm text-subtle-foreground hover:text-muted-foreground hover:bg-surface-2 cursor-grab active:cursor-grabbing touch-none opacity-0 group-hover/preset:opacity-100 group-focus-within/preset:opacity-100 transition-opacity duration-150"
+        className="cursor-grab touch-none rounded-sm p-1 text-subtle-foreground opacity-0 transition-opacity duration-150 group-focus-within/preset:opacity-100 group-hover/preset:opacity-100 hover:text-muted-foreground active:cursor-grabbing"
         title="Drag to reorder"
         {...attributes}
         {...listeners}
@@ -3379,28 +3391,22 @@ function SortablePresetRow({
         onClick={onSelect}
         aria-label={`Edit ${preset.name}`}
         // Inset ring: the list clips anything drawn outside a row.
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-sm py-2 text-left focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-inset focus-visible:outline-none"
       >
-      {/* Glyph tile — the agent icon seated in a rounded tile, per the
-          design's preset rows. */}
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-2">
-        <PresetIcon icon={preset.icon} className="size-3.5" />
-      </span>
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <span className="text-body font-medium truncate text-foreground">{preset.name}</span>
-          {preset.is_builtin && (
-            <Badge variant="secondary" className="text-micro px-1.5 py-0 h-4 font-normal uppercase tracking-wider">
-              built-in
-            </Badge>
+        <PresetIcon icon={preset.icon} className="size-4 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-body-sm font-medium text-foreground">{preset.name}</span>
+            {preset.is_builtin && (
+              <span className="shrink-0 text-caption text-subtle-foreground">Built-in</span>
+            )}
+          </div>
+          {preset.commands.length > 0 && (
+            <code className="mt-0.5 block truncate font-mono text-label text-subtle-foreground">
+              {preset.commands[0]}
+            </code>
           )}
         </div>
-        {preset.commands.length > 0 && (
-          <code className="text-label text-subtle-foreground font-mono truncate block mt-0.5">
-            {preset.commands[0]}
-          </code>
-        )}
-      </div>
       </button>
       <div className="flex items-center gap-0.5 shrink-0">
         {/* Delete sits to the LEFT of the pin so the pin stays anchored to
@@ -3412,7 +3418,7 @@ function SortablePresetRow({
             size="icon-sm"
             title="Delete preset"
             aria-label={`Delete preset ${preset.name}`}
-            className="opacity-0 group-hover/preset:opacity-100 group-focus-within/preset:opacity-100 transition-opacity duration-150 hover:bg-destructive/10 hover:text-destructive"
+            className="text-muted-foreground opacity-0 transition-opacity duration-150 group-focus-within/preset:opacity-100 group-hover/preset:opacity-100 hover:bg-bad-soft hover:text-bad"
             onClick={onDelete}
           >
             <Trash2 className="size-3.5" />
@@ -3428,7 +3434,7 @@ function SortablePresetRow({
             "transition-opacity duration-150",
             preset.pinned
               ? "opacity-100"
-              : "opacity-60 group-hover/preset:opacity-100 group-focus-within/preset:opacity-100",
+              : "opacity-0 group-focus-within/preset:opacity-100 group-hover/preset:opacity-100",
           )}
           onClick={onTogglePin}
         >

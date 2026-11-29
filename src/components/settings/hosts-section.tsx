@@ -43,6 +43,7 @@ import {
   type DeviceTone,
 } from "@/components/devices/use-device-cards";
 import { cn } from "@/lib/utils";
+import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicator";
 import { toast } from "@/lib/toast";
 import {
   hostsAdd,
@@ -60,7 +61,7 @@ import { useHosts, useHostsStore } from "@/stores/hosts-store";
 import { useHostStatusStore, useHostStatuses } from "@/stores/host-status-store";
 import { useLocalDeviceName } from "@/stores/local-device-store";
 import { useAddDeviceDialogStore } from "@/stores/add-device-dialog-store";
-import { SettingsCard, SubsectionHeader } from "./settings-primitives";
+import { SubsectionHeader } from "./settings-primitives";
 import { Spinner } from "@/components/ui/spinner";
 
 /**
@@ -90,12 +91,12 @@ const STATUS_LABEL: Record<DeviceTone, string> = {
   checking: "Checking…",
 };
 
-const STATUS_DOT: Record<DeviceTone, string> = {
-  online: "bg-status-open",
-  updating: "bg-status-remote motion-safe:animate-pulse",
-  attention: "bg-status-working",
-  offline: "bg-muted-foreground/60",
-  checking: "bg-muted-foreground/40",
+const STATUS_KIND: Record<DeviceTone, StatusKind> = {
+  online: "done",
+  updating: "working",
+  attention: "needs-you",
+  offline: "idle",
+  checking: "working",
 };
 
 function isReady(result: HostTestResult): boolean {
@@ -250,17 +251,17 @@ export function HostsSection() {
   return (
     <div>
       <SubsectionHeader title="This machine" />
-      <SettingsCard className="flex items-center gap-3 px-4 py-3">
-        <Monitor className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <div className="flex min-h-11 items-center gap-3 py-1">
+        <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <div className="min-w-0">
-          <p className="truncate text-body font-medium text-foreground">
+          <p className="truncate text-body-sm font-medium text-foreground">
             {localName ?? "This machine"}
           </p>
           <p className="text-label text-subtle-foreground">
             This computer · always available
           </p>
         </div>
-      </SettingsCard>
+      </div>
 
       <SubsectionHeader
         className="mt-8"
@@ -278,20 +279,20 @@ export function HostsSection() {
           </Button>
         }
       />
-      <SettingsCard className="p-0">
+      <div>
         {!loaded ? (
-          <p className="flex items-center gap-2 px-4 py-3 text-body-sm text-muted-foreground">
+          <p className="flex items-center gap-2 py-2 text-body-sm text-subtle-foreground">
             <Spinner className="size-3.5" aria-hidden />
             Loading devices…
           </p>
         ) : hosts.length === 0 ? (
-          <p className="px-4 py-4 text-body-sm leading-relaxed text-subtle-foreground">
+          <p className="py-2 text-body-sm leading-relaxed text-subtle-foreground">
             {loadError
               ? `Couldn't load devices: ${loadError}`
               : "No devices yet. Add a home server, a desktop, or a cloud VM — anything you can SSH into."}
           </p>
         ) : (
-          <ul className="divide-y divide-border/40">
+          <ul>
             {hosts.map((host) => (
               <DeviceRow
                 key={host.id}
@@ -306,7 +307,7 @@ export function HostsSection() {
             ))}
           </ul>
         )}
-      </SettingsCard>
+      </div>
 
       <AddDeviceDialog hosts={hosts} onTested={recordTest} />
 
@@ -376,31 +377,29 @@ function DeviceRow({
   onRemove: () => void;
 }) {
   return (
-    <li className="flex items-center gap-3 px-4 py-2.5">
-      <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    <li className="flex min-h-11 items-center gap-3 py-1">
+      <Server className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-body font-medium text-foreground">{host.name}</p>
+        <p className="truncate text-body-sm font-medium text-foreground">{host.name}</p>
         <p
           className="flex min-w-0 items-center gap-1.5 text-label text-subtle-foreground"
           title={status.detail ?? undefined}
         >
           <span className="truncate">SSH {host.ssh_target}</span>
           <span aria-hidden>·</span>
-          {busy ? (
-            <Spinner className="size-3 shrink-0" aria-hidden />
-          ) : (
-            <span
-              aria-hidden
-              className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[status.tone])}
-            />
-          )}
-          <span className="shrink-0">
-            {busy === "testing"
-              ? "Testing…"
-              : busy === "setup"
-                ? "Setting up…"
-                : STATUS_LABEL[status.tone]}
-          </span>
+          <StatusIndicator
+            showLabel
+            size="sm"
+            className="shrink-0"
+            status={busy ? "working" : STATUS_KIND[status.tone]}
+            label={
+              busy === "testing"
+                ? "Testing…"
+                : busy === "setup"
+                  ? "Setting up…"
+                  : STATUS_LABEL[status.tone]
+            }
+          />
         </p>
       </div>
       <DropdownMenu>
@@ -661,7 +660,7 @@ function AddDeviceForm({
                   setTarget(suggestion);
                   inputRef.current?.focus();
                 }}
-                className="rounded-sm border border-border/60 bg-surface-1 px-1.5 py-0.5 font-mono text-label text-muted-foreground transition-colors duration-100 hover:bg-surface-2 hover:text-foreground"
+                className="rounded-sm px-1.5 py-0.5 font-mono text-label text-muted-foreground shadow-[inset_0_0_0_1px_var(--color-line-strong)] transition-colors duration-100 hover:bg-sel hover:text-foreground"
               >
                 {suggestion}
               </button>
@@ -705,7 +704,7 @@ function AddDeviceForm({
                 </p>
                 {steps[id] === "failed" && failure && (
                   <div className="mt-0.5 space-y-0.5 text-label leading-relaxed">
-                    <p className="select-text text-destructive">{failure.message}</p>
+                    <p className="select-text text-bad">{failure.message}</p>
                     {failure.sshHint && (
                       <p className="text-subtle-foreground">
                         Make sure{" "}
@@ -741,11 +740,11 @@ function StepIcon({ state }: { state: StepState }) {
     case "running":
       return <Spinner className="size-3.5 text-muted-foreground" aria-hidden />;
     case "done":
-      return <Check className="size-3.5 text-status-open" aria-hidden />;
+      return <Check className="size-3.5 text-ok" aria-hidden />;
     case "skipped":
       return <Minus className="size-3.5 text-subtle-foreground" aria-hidden />;
     case "failed":
-      return <X className="size-3.5 text-destructive" aria-hidden />;
+      return <X className="size-3.5 text-bad" aria-hidden />;
     default:
       return <span aria-hidden className="size-1.5 rounded-full bg-muted-foreground/40" />;
   }

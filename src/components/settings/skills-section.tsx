@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { ChevronDown, ExternalLink, RotateCw, Search } from "lucide-react";
+import { ChevronDown, CircleAlert, ExternalLink, RotateCw, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -192,21 +192,18 @@ export function SkillsSection({ projectRoot }: Props) {
             aria-busy={loading}
             aria-label="Refresh skills"
           >
-            <RotateCw
-              className={loading ? "mr-1 size-3 animate-spin" : "mr-1 size-3"}
-              aria-hidden
-            />
+            <RotateCw className="size-3.5" aria-hidden />
             Refresh
           </Button>
         }
       />
 
-      <div className="mb-4 flex items-center justify-between rounded-md border border-border/50 p-3">
+      <div data-settings-row className="mb-4 flex items-center justify-between gap-6 py-2">
         <div className="min-w-0 flex-1">
-          <Label htmlFor="include-plugins" className="text-body font-medium">
+          <Label htmlFor="include-plugins" className="text-body-sm font-medium">
             Include plugin-bundled skills
           </Label>
-          <p className="mt-0.5 text-label text-muted-foreground">
+          <p className="mt-0.5 text-label text-subtle-foreground">
             Plugin skills come from{" "}
             <code className="font-mono text-label">~/.claude/plugins/</code>,
             including marketplace and external installs.
@@ -220,7 +217,7 @@ export function SkillsSection({ projectRoot }: Props) {
         />
       </div>
 
-      <p className="mb-4 text-label text-muted-foreground">
+      <p className="mb-5 max-w-prose text-label leading-relaxed text-subtle-foreground">
         Each row controls whether the skill is available in Codemux, for every
         source it was found in. Turning it off does not change provider
         configuration, so its native provider may still discover or invoke it
@@ -230,14 +227,14 @@ export function SkillsSection({ projectRoot }: Props) {
       {error && (
         <p
           data-testid="skills-error"
-          className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-label text-destructive"
+          className="mb-4 text-body-sm text-bad"
         >
           Failed to load skills: {error}
         </p>
       )}
 
       {adapterErrors.length > 0 && (
-        <div className="mb-4 rounded-md border border-border/50 bg-muted/30 px-3 py-2 text-label text-muted-foreground">
+        <div className="mb-4 rounded-md bg-popover px-3 py-2 text-label text-muted-foreground">
           Some provider catalogs could not be refreshed. Readable filesystem
           skills are still available.
           <ul className="mt-1 list-inside list-disc">
@@ -253,15 +250,15 @@ export function SkillsSection({ projectRoot }: Props) {
       {loading && !loaded ? (
         <div
           data-testid="skills-loading"
-          className="flex items-center gap-2 py-6 text-body text-muted-foreground"
+          className="flex items-center gap-2 py-4 text-body-sm text-subtle-foreground"
         >
-          <Spinner className="size-4" aria-hidden />
+          <Spinner className="size-3.5" aria-hidden />
           Loading skills…
         </div>
       ) : skills.length === 0 && !error ? (
         <p
           data-testid="skills-empty"
-          className="py-6 text-center text-body text-muted-foreground"
+          className="py-4 text-body-sm text-subtle-foreground"
         >
           No skills found. Skills live in{" "}
           <code className="font-mono text-label">~/.claude/skills/</code>,{" "}
@@ -273,19 +270,22 @@ export function SkillsSection({ projectRoot }: Props) {
           {differing > 0 && (
             <p
               data-testid="skills-differing-note"
-              className="mb-3 rounded-md border border-status-working/30 bg-status-working/5 px-3 py-2 text-label text-muted-foreground"
+              className="mb-3 flex items-start gap-1.5 text-label text-muted-foreground"
             >
-              <span className="font-medium text-status-working">
+              <CircleAlert aria-hidden className="mt-0.5 size-3 shrink-0" />
+              <span>
+              <span className="font-medium text-foreground">
                 {differing} skill{differing === 1 ? " has" : "s have"} different
                 versions
               </span>{" "}
               in different folders. Open a row's versions to compare them.
+              </span>
             </p>
           )}
           <div className="mb-2 flex flex-wrap items-center gap-2">
             <div className="relative min-w-40 flex-1">
               <Search
-                className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-subtle-foreground"
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-subtle-foreground"
                 aria-hidden
               />
               <Input
@@ -293,14 +293,13 @@ export function SkillsSection({ projectRoot }: Props) {
                 aria-label="Filter skills"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                className="pl-9 text-body"
+                className="pl-8"
               />
             </div>
             {sources.length > 1 && (
               <ToggleGroup
                 type="single"
                 size="sm"
-                variant="outline"
                 spacing={0}
                 value={activeSource}
                 onValueChange={(next) => setSourceFilter(next || "all")}
@@ -318,12 +317,12 @@ export function SkillsSection({ projectRoot }: Props) {
           {shownEntries.length === 0 ? (
             <p
               data-testid="skills-no-matches"
-              className="py-6 text-center text-body text-muted-foreground"
+              className="py-4 text-body-sm text-subtle-foreground"
             >
               No skills match this filter.
             </p>
           ) : (
-            <ul className="divide-y divide-border/40 rounded-md border border-border/50">
+            <ul className="-mx-2">
               {shownEntries.map((entry) => (
                 <li key={entry.name}>
                   <SkillEntryRow
@@ -427,7 +426,7 @@ function SkillEntryRow({
               onClick={() => setExpanded((open) => !open)}
               aria-expanded={expanded}
               aria-controls={versionsId}
-              className="inline-flex items-center gap-1 rounded-sm border border-status-working/40 bg-status-working/5 px-1.5 py-px text-caption text-status-working hover:bg-status-working/10"
+              className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-caption font-medium text-foreground shadow-[inset_0_0_0_1px_var(--color-line-strong)] transition-colors duration-100 hover:bg-sel"
             >
               {entry.versions.length} versions
               <ChevronDown
@@ -445,7 +444,7 @@ function SkillEntryRow({
         <ul
           id={versionsId}
           data-testid={`skill-versions-${entry.name}`}
-          className="divide-y divide-border/30 border-t border-border/40 bg-surface-1/50 pl-9"
+          className="pb-1 pl-9"
         >
           {entry.versions.map((version) => (
             <li key={version.copies[0].id}>
@@ -485,13 +484,13 @@ function SkillVersionRow({
   const enabled = anyEnabled(ids, disabledIds);
   const canToggle = ids.length > 0;
   return (
-    <div className="group flex items-center gap-3 py-1.5 pr-3">
+    <div className="group flex items-center gap-3 py-1.5 pr-2">
       <div className="min-w-0 flex-1">
         <p className="truncate font-mono text-label text-foreground">
           {skillTokenFor(skill, allSkills)}
         </p>
         <p
-          className="truncate text-caption text-muted-foreground"
+          className="truncate font-mono text-caption text-subtle-foreground"
           title={skill.filePath}
         >
           {skill.filePath}
@@ -510,7 +509,7 @@ function SkillVersionRow({
               onClick={() => onOpenFile(skill)}
               aria-label={`Open ${skillTokenFor(skill, allSkills)} in editor`}
             >
-              <ExternalLink className="size-3" aria-hidden />
+              <ExternalLink className="size-3.5" aria-hidden />
             </Button>
           )}
         </div>
