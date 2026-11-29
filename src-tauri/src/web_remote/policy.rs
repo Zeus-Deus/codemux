@@ -90,7 +90,6 @@ pub(super) fn affects_workspace_layout(cmd: &str) -> bool {
             | "resize_pty"
             | "resize_split"
             | "restart_terminal_session"
-            | "set_workspace_host"
             | "set_workspace_muted"
             | "set_workspace_pinned"
             | "split_pane"
@@ -593,6 +592,7 @@ mod tests {
             "web_remote_restore_relay_browser",
             "hosts_add",
             "hosts_ssh_config_hosts",
+            "set_workspace_host",
             "plugin:shell|execute",
             "future_command",
             // Webhook URL tokens, signing setup and the secret store stay on
@@ -603,6 +603,9 @@ mod tests {
             "secrets_store",
             "secrets_list",
             "secrets_delete",
+            // Approving a project's own MCP servers runs repository
+            // commands, so it stays on the desktop.
+            "approve_mcp_server",
         ] {
             assert!(!allowed(cmd), "{cmd}");
         }

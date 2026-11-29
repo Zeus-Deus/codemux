@@ -32,7 +32,7 @@ use std::time::Duration;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, Query, State,
+        ConnectInfo, Extension, Query, State,
     },
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -52,7 +52,7 @@ use crate::database::DatabaseStore;
 
 use super::auth;
 use super::compress::{self, FrameCompressor, WireStats};
-use super::{Shared, WebRemoteState};
+use super::{ListenerLife, Shared, WebRemoteState};
 
 /// Cookie name for the HttpOnly session token (asset/`<img>` GET auth).
 pub const SESSION_COOKIE: &str = "cmux_web_session";
@@ -878,6 +878,7 @@ async fn withdraw<R: Runtime>(State(app): State<AppHandle<R>>, headers: HeaderMa
 async fn ws_upgrade<R: Runtime>(
     State(app): State<AppHandle<R>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    life: Option<Extension<ListenerLife>>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
@@ -885,6 +886,9 @@ async fn ws_upgrade<R: Runtime>(
     if !auth::origin_ok(&headers) {
         return (StatusCode::FORBIDDEN, "origin mismatch").into_response();
     }
+    let Some(Extension(life)) = life.filter(|Extension(life)| life.live()) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let ticket = match params.get("ticket") {
         Some(t) => t.clone(),
         None => return (StatusCode::BAD_REQUEST, "missing ticket").into_response(),
@@ -910,7 +914,7 @@ async fn ws_upgrade<R: Runtime>(
     let plaintext = !headers.contains_key(header::ORIGIN)
         || account_transport(peer, &headers) == AccountTransport::Insecure;
     ws.on_upgrade(move |socket| {
-        handle_socket(app_for_socket, session_id, socket, compress_frames, plaintext)
+        handle_socket(app_for_socket, session_id, socket, compress_frames, plaintext, life)
     })
 }
 
@@ -1014,6 +1018,7 @@ async fn handle_socket<R: Runtime>(
     socket: WebSocket,
     compress_frames: bool,
     plaintext: bool,
+    mut life: ListenerLife,
 ) {
     let shared = app.state::<WebRemoteState>().shared();
 
@@ -1028,8 +1033,9 @@ async fn handle_socket<R: Runtime>(
         .connections
         .register(&session_id, Transport::Lan, out_tx.clone(), close_tx.clone());
     // Register before the final check so explicit device revocation can
-    // either see this connection or be observed in the database here.
-    if !auth::session_status(&db, &session_id).is_approved() {
+    // either see this connection or be observed in the database here. A
+    // listener stopped during the upgrade drops the socket the same way.
+    if !life.live() || !auth::session_status(&db, &session_id).is_approved() {
         shared.connections.unregister(conn_id);
         return;
     }
@@ -1116,6 +1122,8 @@ async fn handle_socket<R: Runtime>(
     tokio::pin!(account_expired);
     loop {
         tokio::select! {
+            biased;
+            _ = life.stopped() => break,
             _ = &mut account_expired => break,
             changed = close_rx.changed() => {
                 if changed.is_err() || *close_rx.borrow() {

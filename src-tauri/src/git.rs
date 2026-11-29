@@ -2145,6 +2145,11 @@ fn fast_forward_checkout(checkout: &Path, base_branch: &str, commit: &str) -> Re
     }
     ensure_checkout_idle(checkout)?;
     verify_checkout_merge_policy(checkout, base_branch, commit)?;
+    // `read-tree -m` trusts the index's stat data, so refresh it first as
+    // `git merge` does. A file whose bytes are unchanged but whose ctime moved
+    // (a refused attempt renames files out and back) would otherwise be
+    // reported as a local edit. Unmerged entries are left to read-tree.
+    run_git_with_index(checkout, &lock, &["update-index", "-q", "--unmerged", "--ignore-submodules", "--refresh"])?;
     run_git_with_index(checkout, &lock, &["read-tree", "-n", "-u", "-m", &old, commit])?;
     let mut files = checkout::PreparedCheckout::new(checkout, &lock, &old, commit)?;
     let update = advance_checkout_head(checkout, &base_ref, &old, commit, || {
@@ -8234,6 +8239,13 @@ exit 0
         assert_eq!(std::fs::read(&private).unwrap(), b"private contents");
         assert_eq!(std::fs::read(repo.join("docs/intro")).unwrap(), b"page");
         std::fs::remove_file(private).unwrap();
+        // The rollback leaves the bytes intact but may move stat data, which
+        // is only visible when it crosses a second. Make it certain: a clean
+        // file whose cached stat data is stale must not block the retry.
+        let intro = std::fs::File::options().write(true).open(repo.join("docs/intro")).unwrap();
+        intro.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        drop(intro);
+        assert_eq!(std::fs::read(repo.join("docs/intro")).unwrap(), b"page");
         fast_forward_checkout(&repo, main, &new).unwrap();
         assert_eq!(std::fs::read(repo.join("docs")).unwrap(), b"replacement");
         assert!(git_status(&repo).unwrap().is_empty());

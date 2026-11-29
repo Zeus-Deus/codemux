@@ -65,6 +65,7 @@ pub mod os_input;
 pub mod plugins;
 pub mod ports;
 pub mod presets;
+pub mod private_dir;
 pub mod provider_accounts;
 pub mod project;
 // The PTY daemon is Unix-only for now. Windows builds get the in-process
@@ -2929,6 +2930,7 @@ fn build_core_app<R: tauri::Runtime>(
             commands::start_mcp_server_cmd,
             commands::stop_mcp_server_cmd,
             commands::restart_mcp_server_cmd,
+            commands::approve_mcp_server,
             commands::list_mcp_tools,
             commands::list_mcp_tools_for_server,
             commands::create_workspace_with_preset,
@@ -3310,7 +3312,6 @@ fn build_core_app<R: tauri::Runtime>(
             commands::get_local_device_name,
             commands::hosts_ssh_config_hosts,
             commands::remote_workspace::create_workspace_on_host,
-            commands::set_workspace_host,
             commands::workspace_push_to_host,
             commands::workspace_pull_back,
             commands::automations_list,
