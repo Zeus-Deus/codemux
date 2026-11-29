@@ -527,7 +527,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..8d2d8de 100644
+index 6b70830..5d56b8b 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -1962,7 +1962,7 @@ index 6b70830..8d2d8de 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,84 +21639,1705 @@ mod tests {
+@@ -20967,84 +21639,1837 @@ mod tests {
          );
      }
  
@@ -3128,6 +3128,138 @@ index 6b70830..8d2d8de 100644
 +        assert_eq!(state.managed_chrome_cleanup.load(Ordering::Acquire), 0);
 +    }
 +
++    /// A stalled filesystem, unlike a stalled CDP reply, used to hold close
++    /// in synchronous snapshot I/O. Close must now reach Chrome cleanup
++    /// within its save budget while the publication is still blocked.
++    #[cfg(unix)]
++    #[tokio::test]
++    #[allow(clippy::await_holding_lock)]
++    async fn pipe_managed_close_bounds_stalled_snapshot_filesystem() {
++        use std::os::unix::fs::PermissionsExt;
++        use std::time::{Duration, Instant};
++
++        let (_env, mut state, saved, original) = isolated_home_restore_session("pipe-fs-stall");
++        state.restore_save = "always".into();
++        let dir = tempfile::tempdir().unwrap();
++        let staged = dir.path().join("chrome.tmp");
++        fs::write(
++            &staged,
++            r#"#!/bin/sh
++set -eu
++exec perl -e '
++use strict;
++use warnings;
++open my $input, "<&=3" or die $!;
++open my $output, ">&=4" or die $!;
++while (1) {
++    my $frame = "";
++    my $byte;
++    while (sysread($input, $byte, 1)) {
++        last if $byte eq "\0";
++        $frame .= $byte;
++    }
++    last unless length $frame;
++    my ($id) = $frame =~ /"id":(\d+)/;
++    my ($method) = $frame =~ /"method":"([^"]+)"/;
++    die "missing command id or method" unless defined $id && defined $method;
++    my $result = $method eq "Target.createTarget" ? q({"targetId":"page-1"})
++        : $method eq "Target.attachToTarget" ? q({"sessionId":"session-1"})
++        : $method eq "Network.getAllCookies" ? q({"cookies":[]})
++        : q({});
++    syswrite($output, "{\"id\":$id,\"result\":$result}\0") or die $!;
++    last if $method eq "Browser.close";
++}
++'
++"#,
++        )
++        .unwrap();
++        fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
++        // Publish the fixture by rename so no writer fd can race its exec.
++        let executable = dir.path().join("chrome");
++        fs::rename(&staged, &executable).unwrap();
++        let options = LaunchOptions {
++            executable_path: Some(executable.to_string_lossy().into_owned()),
++            cleanup_tracker: Some(state.managed_chrome_cleanup.clone()),
++            ..LaunchOptions::default()
++        };
++        let mut chrome =
++            tokio::task::spawn_blocking(move || super::super::cdp::chrome::launch_chrome(&options))
++                .await
++                .unwrap()
++                .unwrap();
++        let (reader, writer) = chrome.take_pipe().unwrap();
++        let mut manager = BrowserManager::for_test_with_chrome(
++            CdpClient::connect_pipe(reader, writer, None),
++            Arc::new(std::sync::Mutex::new(chrome)),
++        );
++        manager.ensure_page().await.unwrap();
++        state.browser = Some(manager);
++
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-fs-stall".into(), stalled));
++        let started = Instant::now();
++        let response = tokio::time::timeout(
++            Duration::from_secs(8),
++            execute_command(&json!({ "id": "close-fs-stall", "action": "close" }), &mut state),
++        )
++        .await
++        .expect("managed close waited on stalled snapshot I/O");
++        assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
++        assert!(
++            state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_none(),
++            "the publication must have reached its stalled filesystem step"
++        );
++        assert_eq!(response["success"], true, "{response}");
++        assert_eq!(response["data"]["closed"], true, "{response}");
++        assert_eq!(response["data"]["saveStatus"], "error", "{response}");
++        assert_eq!(fs::read(&saved).unwrap(), original);
++        assert!(state.browser.is_none());
++        assert_eq!(state.managed_chrome_cleanup.load(Ordering::Acquire), 0);
++        let _ = release.send(());
++    }
++
++    /// An expired publication that resumes after a newer snapshot was saved
++    /// must give way rather than overwrite it.
++    #[test]
++    fn pipe_expired_snapshot_publication_cannot_replace_a_newer_one() {
++        let (_env, state, saved, _original) = isolated_home_restore_session("pipe-order");
++        let publication = |sequence, json: &str| state::AutoStatePublication {
++            session_name: "pipe-order".into(),
++            session_id: state.session_id.clone(),
++            sequence,
++            json: json.into(),
++            encryption_key: None,
++        };
++        let older = state::next_auto_state_sequence();
++        let newer = state::next_auto_state_sequence();
++        let older_json = r#"{"cookies":[],"origins":[{"origin":"https://old.example","localStorage":[]}]}"#;
++        let newer_json = r#"{"cookies":[],"origins":[{"origin":"https://new.example","localStorage":[]}]}"#;
++
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() = Some(("pipe-order".into(), stalled));
++        let expired = std::thread::spawn({
++            let publication = publication(older, older_json);
++            move || state::publish_auto_state(publication)
++        });
++        while state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_some() {
++            std::thread::yield_now();
++        }
++        state::publish_auto_state(publication(newer, newer_json)).unwrap();
++        assert_eq!(fs::read_to_string(&saved).unwrap(), newer_json);
++
++        release.send(()).unwrap();
++        let error = expired.join().unwrap().unwrap_err();
++        assert!(error.contains("newer restore state"), "{error}");
++        assert_eq!(fs::read_to_string(&saved).unwrap(), newer_json);
++        let leftovers = fs::read_dir(saved.parent().unwrap().join(".tmp"))
++            .unwrap()
++            .filter_map(Result::ok)
++            .filter(|entry| entry.file_name().to_string_lossy().contains("pipe-order"))
++            .count();
++        assert_eq!(leftovers, 0, "a superseded candidate was left behind");
++    }
++
 +    #[cfg(unix)]
 +    #[tokio::test]
 +    async fn pipe_implicit_relaunch_stops_after_detached_close() {
@@ -3719,7 +3851,7 @@ index 6b70830..8d2d8de 100644
          assert_eq!(
              second["data"]["result"]["data"]["confirmation_required"],
              true
-@@ -21443,15 +23736,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +23868,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -3738,7 +3870,7 @@ index 6b70830..8d2d8de 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +24710,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +24842,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -8901,16 +9033,20 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..a7b25e9 100644
+index 791691f..fd8e8fe 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
-@@ -5,9 +5,13 @@ use serde_json::{json, Value};
+@@ -3,11 +3,16 @@ use base64::Engine;
+ use serde::{Deserialize, Serialize};
+ use serde_json::{json, Value};
  use sha2::{Digest, Sha256};
- use std::collections::HashSet;
+-use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
  use std::fs;
 +use std::io::{self, Read};
  use std::path::PathBuf;
-+use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, OnceLock};
 +use std::time::Duration;
 +use tokio::sync::oneshot;
  
@@ -8919,7 +9055,7 @@ index 791691f..a7b25e9 100644
  use super::cdp::types::{
      AttachToTargetParams, AttachToTargetResult, CloseTargetParams, CreateTargetParams,
      CreateTargetResult, EvaluateParams,
-@@ -15,6 +19,8 @@ use super::cdp::types::{
+@@ -15,6 +20,8 @@ use super::cdp::types::{
  use super::cookies::{self, Cookie};
  use crate::validation::{is_valid_session_name, sanitize_session_component, session_name_error};
  
@@ -8928,7 +9064,7 @@ index 791691f..a7b25e9 100644
  #[derive(Debug, Serialize, Deserialize)]
  #[serde(rename_all = "camelCase")]
  pub struct StorageState {
-@@ -107,38 +113,116 @@ async fn eval_origin_storage(
+@@ -107,38 +114,116 @@ async fn eval_origin_storage(
      parse_origin_storage(&data)
  }
  
@@ -9060,7 +9196,7 @@ index 791691f..a7b25e9 100644
  }
  
  async fn collect_storage_in_target(
-@@ -246,7 +330,7 @@ async fn collect_storage_in_target(
+@@ -246,12 +331,56 @@ async fn collect_storage_in_target(
  }
  
  pub async fn save_state(
@@ -9069,7 +9205,56 @@ index 791691f..a7b25e9 100644
      session_id: &str,
      path: Option<&str>,
      session_name: Option<&str>,
-@@ -298,10 +382,11 @@ pub async fn save_state(
+     session_id_str: &str,
+     visited_origins: &HashSet<String>,
++) -> Result<String, String> {
++    let json_str = collect_state_json(client, session_id, visited_origins).await?;
++
++    let save_path = match path {
++        Some(p) => p.to_string(),
++        None => {
++            let dir = get_sessions_dir();
++            let _ = fs::create_dir_all(&dir);
++            let name = session_name.unwrap_or("default");
++            if !is_valid_session_name(name) {
++                return Err(session_name_error(name));
++            }
++            dir.join(format!("{}-{}.json", name, session_id_str))
++                .to_string_lossy()
++                .to_string()
++        }
++    };
++    write_state_file(save_path, &json_str, std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").ok())
++}
++
++/// Write serialized state, encrypting it and adding `.enc` when a key is set.
++fn write_state_file(
++    mut save_path: String,
++    json_str: &str,
++    encryption_key: Option<String>,
++) -> Result<String, String> {
++    if let Some(key) = encryption_key {
++        let encrypted = encrypt_data(json_str.as_bytes(), &key)?;
++        save_path.push_str(".enc");
++        fs::write(&save_path, &encrypted)
++            .map_err(|e| format!("Failed to write state to {}: {}", save_path, e))?;
++    } else {
++        fs::write(&save_path, json_str)
++            .map_err(|e| format!("Failed to write state to {}: {}", save_path, e))?;
++    }
++    Ok(save_path)
++}
++
++/// Collect cookies and origin storage over CDP. This part only awaits, so a
++/// caller's timeout can cancel it; no file is touched here.
++async fn collect_state_json(
++    client: &Arc<CdpClient>,
++    session_id: &str,
++    visited_origins: &HashSet<String>,
+ ) -> Result<String, String> {
+     let cookies = cookies::get_all_cookies(client, session_id).await?;
+ 
+@@ -298,47 +427,28 @@ pub async fn save_state(
      all_origins.remove(&current_origin);
      if !all_origins.is_empty() {
          let remaining: Vec<String> = all_origins.into_iter().collect();
@@ -9085,16 +9270,222 @@ index 791691f..a7b25e9 100644
          }
      }
  
-@@ -338,7 +423,7 @@ pub async fn save_state(
+     let state = StorageState { cookies, origins };
+-    let json_str = serde_json::to_string_pretty(&state)
+-        .map_err(|e| format!("Failed to serialize state: {}", e))?;
+-
+-    let mut save_path = match path {
+-        Some(p) => p.to_string(),
+-        None => {
+-            let dir = get_sessions_dir();
+-            let _ = fs::create_dir_all(&dir);
+-            let name = session_name.unwrap_or("default");
+-            if !is_valid_session_name(name) {
+-                return Err(session_name_error(name));
+-            }
+-            dir.join(format!("{}-{}.json", name, session_id_str))
+-                .to_string_lossy()
+-                .to_string()
+-        }
+-    };
+-
+-    if let Ok(key) = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY") {
+-        let encrypted = encrypt_data(json_str.as_bytes(), &key)?;
+-        save_path.push_str(".enc");
+-        fs::write(&save_path, &encrypted)
+-            .map_err(|e| format!("Failed to write state to {}: {}", save_path, e))?;
+-    } else {
+-        fs::write(&save_path, &json_str)
+-            .map_err(|e| format!("Failed to write state to {}: {}", save_path, e))?;
+-    }
+-
+-    Ok(save_path)
++    serde_json::to_string_pretty(&state).map_err(|e| format!("Failed to serialize state: {}", e))
  }
  
++/// Collect a restore snapshot, then publish it from a dedicated thread.
++///
++/// Directory creation, the candidate write, validation and the rename are
++/// blocking filesystem calls that a tokio timeout cannot interrupt. Running
++/// them off the command path lets close and relaunch stop waiting at their
++/// budget and still reach Chrome cleanup. A publication that outlives its
++/// caller keeps running, but a sequence check under one lock makes it give
++/// way to any snapshot collected after it.
  pub async fn save_auto_state_transactional(
 -    client: &CdpClient,
 +    client: &Arc<CdpClient>,
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -422,23 +507,64 @@ pub async fn save_auto_state_transactional(
+@@ -347,6 +457,82 @@ pub async fn save_auto_state_transactional(
+     if !is_valid_session_name(session_name) {
+         return Err(session_name_error(session_name));
+     }
++    let json_str = collect_state_json(client, session_id, visited_origins).await?;
++    let sequence = AUTO_STATE_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
++    let publication = AutoStatePublication {
++        session_name: session_name.to_owned(),
++        session_id: session_id_str.to_owned(),
++        sequence,
++        json: json_str,
++        encryption_key: std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").ok(),
++    };
++    let (reply, published) = oneshot::channel();
++    std::thread::Builder::new()
++        .name("agent-browser-state-save".into())
++        .spawn(move || {
++            let _ = reply.send(publish_auto_state(publication));
++        })
++        .map_err(|e| format!("Failed to start state save: {}", e))?;
++    published
++        .await
++        .map_err(|_| "State save stopped before reporting a result".to_string())?
++}
++
++/// Snapshot order across this daemon. Assigned once collection finishes, so a
++/// higher number always holds newer page state.
++static AUTO_STATE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
++
++/// Highest sequence promoted to each final path. Its lock also serializes
++/// the rotate and rename of every publication.
++fn published_auto_states() -> &'static Mutex<HashMap<PathBuf, u64>> {
++    static PUBLISHED: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
++    PUBLISHED.get_or_init(|| Mutex::new(HashMap::new()))
++}
++
++pub(crate) struct AutoStatePublication {
++    pub(crate) session_name: String,
++    pub(crate) session_id: String,
++    pub(crate) sequence: u64,
++    pub(crate) json: String,
++    pub(crate) encryption_key: Option<String>,
++}
++
++#[cfg(test)]
++pub(crate) fn next_auto_state_sequence() -> u64 {
++    AUTO_STATE_SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1
++}
++
++/// Test-only stand-in for a filesystem that stops answering: the next
++/// publication for this session waits for a release before its first write.
++#[cfg(test)]
++pub(crate) static STALL_AUTO_STATE_PUBLICATION: Mutex<Option<(String, std::sync::mpsc::Receiver<()>)>> =
++    Mutex::new(None);
++
++pub(crate) fn publish_auto_state(publication: AutoStatePublication) -> Result<String, String> {
++    let AutoStatePublication {
++        session_name,
++        session_id,
++        sequence,
++        json,
++        encryption_key,
++    } = publication;
++
++    #[cfg(test)]
++    {
++        let stall = {
++            let mut stall = STALL_AUTO_STATE_PUBLICATION
++                .lock()
++                .unwrap_or_else(|poison| poison.into_inner());
++            if stall.as_ref().is_some_and(|(name, _)| *name == session_name) {
++                stall.take()
++            } else {
++                None
++            }
++        };
++        if let Some((_, release)) = stall {
++            let _ = release.recv();
++        }
++    }
+ 
+     let dir = get_sessions_dir();
+     fs::create_dir_all(&dir)
+@@ -361,46 +547,52 @@ pub async fn save_auto_state_transactional(
+         )
+     })?;
+ 
+-    let base_name = format!("{}-{}", session_name, session_id_str);
++    let base_name = format!("{}-{}", session_name, session_id);
+     let final_json_path = dir.join(format!("{}.json", base_name));
+-    let final_path = if std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").is_ok() {
++    let final_path = if encryption_key.is_some() {
+         PathBuf::from(format!("{}.enc", final_json_path.to_string_lossy()))
+     } else {
+         final_json_path
+     };
++    // Each publication owns its candidate, so overlapping saves never share
++    // a temporary file.
+     let candidate_json_path = tmp_dir.join(format!(
+-        "{}-candidate-{}.json",
++        "{}-candidate-{}-{}.json",
+         base_name,
+-        std::process::id()
++        std::process::id(),
++        sequence
+     ));
+-    let candidate_arg = candidate_json_path.to_string_lossy().to_string();
+-
+-    let candidate_path = save_state(
+-        client,
+-        session_id,
+-        Some(&candidate_arg),
+-        Some(session_name),
+-        session_id_str,
+-        visited_origins,
+-    )
+-    .await?;
++    let candidate_path = write_state_file(
++        candidate_json_path.to_string_lossy().to_string(),
++        &json,
++        encryption_key,
++    )?;
+ 
+     if let Err(err) = validate_state_file(&candidate_path) {
+         let _ = fs::remove_file(&candidate_path);
+         return Err(err);
+     }
+ 
++    let mut published = published_auto_states()
++        .lock()
++        .unwrap_or_else(|poison| poison.into_inner());
++    if published.get(&final_path).is_some_and(|newest| *newest >= sequence) {
++        let _ = fs::remove_file(&candidate_path);
++        return Err("A newer restore state snapshot was already saved".to_string());
++    }
++
+     let previous_path = PathBuf::from(format!("{}.previous", final_path.to_string_lossy()));
+     if final_path.exists() {
+         let _ = fs::remove_file(&previous_path);
+-        fs::rename(&final_path, &previous_path).map_err(|e| {
+-            format!(
++        if let Err(e) = fs::rename(&final_path, &previous_path) {
++            let _ = fs::remove_file(&candidate_path);
++            return Err(format!(
+                 "Failed to rotate previous state {} to {}: {}",
+                 final_path.display(),
+                 previous_path.display(),
+                 e
+-            )
+-        })?;
++            ));
++        }
+     }
+ 
+     let candidate = PathBuf::from(&candidate_path);
+@@ -408,6 +600,7 @@ pub async fn save_auto_state_transactional(
+         if previous_path.exists() && !final_path.exists() {
+             let _ = fs::rename(&previous_path, &final_path);
+         }
++        let _ = fs::remove_file(&candidate);
+         return Err(format!(
+             "Failed to promote state {} to {}: {}",
+             candidate.display(),
+@@ -418,27 +611,69 @@ pub async fn save_auto_state_transactional(
+     if previous_path.exists() {
+         let _ = fs::remove_file(&previous_path);
+     }
++    published.insert(final_path.clone(), sequence);
+ 
      Ok(final_path.to_string_lossy().to_string())
  }
  
@@ -9163,7 +9554,7 @@ index 791691f..a7b25e9 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +594,15 @@ pub async fn load_state(
+@@ -468,10 +703,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -9183,7 +9574,7 @@ index 791691f..a7b25e9 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -855,6 +986,730 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +1095,730 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
