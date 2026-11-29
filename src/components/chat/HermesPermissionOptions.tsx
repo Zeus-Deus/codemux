@@ -1,7 +1,9 @@
-import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ApprovalDecision } from "@/tauri/events";
+
+import { AskActions, AskSection, AskTitle } from "./ask";
+import { ToolCallBlock } from "./ToolCallBlock";
 
 export function isHermesPermission(payload: unknown): boolean {
   return !!payload && typeof payload === "object" && (payload as { _codemuxProvider?: string })._codemuxProvider === "hermes";
@@ -23,12 +25,12 @@ export function HermesPermissionOptions({ payload, onDecide }: { payload: unknow
   // can be saved in its own settings, beyond this chat.
   const lasting = !hermes && (p.options ?? []).some(o => o.kind === "allow_always");
   const choose = (decision: ApprovalDecision) => { if (submitted.current) return; submitted.current = true; setDisabled(true); onDecide(decision); };
-  return <div className="space-y-2 border-t border-hairline p-3 text-label">
-    <p>{p.toolCall?.title ?? (hermes ? "Hermes requests permission" : "Permission requested")}</p>
-    {p.toolCall?.rawInput != null && <CodeBlock><CodeBlockContent className="max-h-40 whitespace-pre-wrap pt-3 text-muted-foreground">{JSON.stringify(p.toolCall.rawInput, null, 2)}</CodeBlockContent></CodeBlock>}
-    <div className="flex flex-wrap gap-2">{(p.options ?? []).filter(o => typeof o.optionId === "string" && typeof o.name === "string").map(o => <Button type="button" variant="outline" size="sm" disabled={disabled} key={o.optionId} onClick={() => choose({ decision: "provider_option", option_id: o.optionId })}>{o.name}</Button>)}<Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => choose({ decision: "cancel" })}>Cancel</Button></div>
-    {lasting && <p className="text-caption text-muted-foreground">The agent offers no one-time approval here. An “always” choice can be saved in the agent’s own settings and apply beyond this chat.</p>}
-  </div>;
+  return <AskSection aria-label="Approval request with the agent's own choices">
+    <AskTitle>{p.toolCall?.title ?? (hermes ? "Hermes requests permission" : "Permission requested")}</AskTitle>
+    {p.toolCall?.rawInput != null && <ToolCallBlock content={null} text={JSON.stringify(p.toolCall.rawInput, null, 2)} />}
+    <AskActions>{(p.options ?? []).filter(o => typeof o.optionId === "string" && typeof o.name === "string").map(o => <Button type="button" variant="outline" size="sm" disabled={disabled} key={o.optionId} onClick={() => choose({ decision: "provider_option", option_id: o.optionId })}>{o.name}</Button>)}<Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={() => choose({ decision: "cancel" })}>Cancel</Button></AskActions>
+    {lasting && <p className="text-label text-subtle-foreground text-pretty">The agent offers no one-time approval here. An “always” choice can be saved in the agent’s own settings and apply beyond this chat.</p>}
+  </AskSection>;
 }
 
 export function hermesPermissionAllowed(payload: unknown, optionId: string): boolean {

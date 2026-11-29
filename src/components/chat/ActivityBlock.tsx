@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, HelpCircle, Lightbulb, ListTree } from "lucide-react";
+import { ArrowRight, Bot, HelpCircle, Lightbulb, ListTree, X } from "lucide-react";
 import { ContribBoundary, ContribRender } from "@/contrib/react/boundary";
 import { usePluginToolRenderer } from "@/contrib/tool-renderers";
 import { memo, useState } from "react";
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/trace";
 import { presentationToolName } from "@/lib/agent-chat/native-tool-call";
 import type { SubagentRunItem } from "@/lib/agent-chat/types";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
 
@@ -42,6 +43,19 @@ export const WORK_LOG_HISTORY_WINDOW = 10;
 
 /** Durations, counts and outcome notes: data, but not code, so sans. */
 const META_CLASS = "text-label tabular-nums";
+
+/** Opened detail sits indented under its line, with no rule beside it. */
+const NESTED_CONTENT_CLASS = "ml-0 border-l-0 pl-6";
+
+/** The live step reads in full ink. A failed one keeps the quiet ink: its
+ *  cross and its words ("Failed to run") carry the failure. A pending one is
+ *  dimmed with the quiet ink, not with opacity. */
+const LINE_TONE_CLASS = cn(
+  "[&_[data-slot=trace-line][data-status=running]]:font-medium [&_[data-slot=trace-line][data-status=running]]:text-foreground",
+  "[&_[data-slot=trace-line][data-status=error]]:text-muted-foreground [&_[data-slot=trace-collapsible-trigger]:has([data-status=error])]:text-muted-foreground",
+  "[&_[data-slot=trace-collapsible-trigger]:hover_[data-slot=trace-line][data-status=error]]:text-foreground",
+  "[&_[data-slot=trace-line][data-status=pending]]:text-subtle-foreground [&_[data-slot=trace-line][data-status=pending]]:opacity-100",
+);
 
 /**
  * One line for one uninterrupted stretch of mechanical work: tool calls,
@@ -146,14 +160,14 @@ export const ActivityBlock = memo(function ActivityBlock({
               <TraceIcon>
                 <ListTree />
               </TraceIcon>
-              <TraceTitle className="font-medium text-foreground/80">Work log</TraceTitle>
+              <TraceTitle className="font-medium text-foreground">Work log</TraceTitle>
               <TotalsLabel totals={totals} />
             </TraceLine>
           ) : (
             <CollapsedLine entry={latest} live={working} totals={totals} />
           )}
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
+        <TraceCollapsibleContent className={NESTED_CONTENT_CLASS}>
           <Trace>
             {hiddenCount > 0 && (
               <button type="button" onClick={() => setShowAll(true)}>
@@ -171,7 +185,7 @@ export const ActivityBlock = memo(function ActivityBlock({
 
   return (
     <div
-      className="-mx-1 select-text px-1 py-0.5"
+      className={cn("-mx-1 select-text px-1 py-0.5", LINE_TONE_CLASS)}
       data-subagent-card={runs[0]?.id}
     >
       {/* Subagent jump requests address run ids. These zero-size anchors keep
@@ -190,8 +204,23 @@ function traceStatus(status: StepStatus): TraceStatus | undefined {
   return undefined;
 }
 
-/** Icon slot for a step: the tool's own glyph, a bulb for a thought. */
-function StepIcon({ step }: { step: ActivityStep }) {
+/** Icon slot for a step: the tool's own glyph, a bulb for a thought, a
+ *  spinner while the step runs. */
+function StepIcon({ step, running = false }: { step: ActivityStep; running?: boolean }) {
+  if (running && step.kind !== "reasoning") {
+    return (
+      <TraceIcon>
+        <Spinner className="size-3" immediate label="Running" />
+      </TraceIcon>
+    );
+  }
+  if (step.kind !== "reasoning" && stepStatus(step) === "error") {
+    return (
+      <TraceIcon>
+        <X className="text-bad" />
+      </TraceIcon>
+    );
+  }
   if (step.kind !== "reasoning" && step.status === "unconfirmed") {
     return (
       <TraceIcon title="No completion result was reported">
@@ -281,7 +310,7 @@ function CollapsedLine({
   if (isLiveThinking(entry, live)) return <ThinkingLine />;
   return (
     <TraceLine status={traceStatus(stepStatus(entry))}>
-      <StepIcon step={entry} />
+      <StepIcon step={entry} running={live && stepStatus(entry) === "running"} />
       <StepTitle step={entry} />
       {stepStatus(entry) === "unconfirmed" ? (
         <TraceDescription className={META_CLASS}>outcome unconfirmed</TraceDescription>
@@ -297,7 +326,7 @@ function TotalsLabel({ totals }: { totals: WorkLogTotals }) {
     <TraceDescription className={META_CLASS}>
       {totals.label}
       {totals.failed > 0 ? (
-        <span className="text-status-attention">
+        <span className="text-bad">
           {totals.label ? " · " : ""}
           {totals.failed} failed
         </span>
@@ -337,7 +366,7 @@ function StepLine({
           <ThinkingLine />
         ) : (
           <TraceLine status={traceStatus(status)}>
-            <StepIcon step={step} />
+            <StepIcon step={step} running={runningLive} />
             <StepTitle step={step} />
             {ticking ? (
               <StepElapsed step={step} className={cn(META_CLASS, "text-subtle-foreground")} />
@@ -347,7 +376,7 @@ function StepLine({
           </TraceLine>
         )}
       </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
+      <TraceCollapsibleContent className={NESTED_CONTENT_CLASS}>
         {step.kind === "reasoning" ? (
           <p className="whitespace-pre-wrap break-words text-body italic leading-[1.6] text-muted-foreground">
             {step.text}

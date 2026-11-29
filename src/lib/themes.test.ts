@@ -21,6 +21,8 @@ import {
   selectedFill,
   selectedFills,
   serializeTheme,
+  SOFT_FILL_CONTRAST,
+  softFill,
 } from "./themes";
 
 describe("theme registry", () => {
@@ -545,5 +547,29 @@ describe("selected fills", () => {
     const style = document.documentElement.style;
     expect(style.getPropertyValue("--cm-theme-sel")).toBe(selectedFills(daylight.roles).panel);
     expect(style.getPropertyValue("--cm-theme-sidebar-sel")).toBe("#ffffff");
+  });
+});
+
+describe("soft fill", () => {
+  it.each(BUILT_IN_THEMES.map((theme) => [theme.id, theme] as const))(
+    "stands off the panel in %s",
+    (_id, theme) => {
+      const backdrop = normalizeColor(theme.roles.background)!;
+      const fill = normalizeColor(softFill(theme.roles), backdrop)!;
+      expect(contrastRatio(fill, backdrop)).toBeGreaterThanOrEqual(SOFT_FILL_CONTRAST);
+    },
+  );
+
+  it("keeps the raised surface when it already stands off the panel", () => {
+    const daylight = BUILT_IN_THEMES.find((theme) => theme.id === "daylight")!;
+    expect(softFill(daylight.roles)).toBe(normalizeColor(daylight.roles.popover));
+  });
+
+  it("is written with the theme", () => {
+    const light = BUILT_IN_THEMES.find((theme) => theme.id === "graphite-light")!;
+    applyTheme(light, { animate: false, persist: false });
+    const value = document.documentElement.style.getPropertyValue("--cm-theme-soft");
+    expect(value).toBe(softFill(light.roles));
+    expect(value).not.toBe("#ffffff");
   });
 });

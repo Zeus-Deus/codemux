@@ -2,7 +2,7 @@ import { InlineButton } from "@/components/ui/button";
 import { messageAttribution, outsideAttribution } from "@/lib/agent-chat/message-provenance";
 import { openDelegatedChat } from "./delegation-actions";
 import { memo, useCallback, useEffect, useState } from "react";
-import { CornerDownLeft, ImageOff, Redo2, Undo2, X } from "lucide-react";
+import { Clock, CornerDownLeft, ImageOff, Redo2, Undo2, X } from "lucide-react";
 
 import {
   ImageLightbox,
@@ -150,7 +150,7 @@ export const UserMessage = memo(function UserMessage({
     // one shared with assistant messages, whose prose runs unnamed groups of
     // its own.
     <div className={cn(MESSAGE_GROUP_CLASS, "group flex justify-end")}>
-      <div className="flex max-w-[82%] flex-col items-end gap-1">
+      <div className="flex max-w-[78%] flex-col items-end gap-1">
         {attribution && <p className="me-1 max-w-full text-caption text-subtle-foreground" data-user-message-attribution={attribution}>
           {attribution === "agent" ? (item.sender_thread_id && senderExists === true
             ? <InlineButton tone="muted" aria-label="Open sending chat" title={item.sender_title} onClick={() => { if (item.sender_thread_id) void openDelegatedChat(item.sender_thread_id); }}>Sent by another agent</InlineButton>
@@ -173,10 +173,10 @@ export const UserMessage = memo(function UserMessage({
         </span>}
         <div
           className={cn(
-            "conversation-text flex flex-col gap-2 rounded-[14px_14px_5px_14px] border px-[15px] py-[11px] leading-relaxed",
+            "conversation-text flex flex-col gap-2 rounded-lg px-3.5 py-2.5 leading-relaxed text-pretty",
             queued
-              ? "border-hairline bg-surface-1 text-subtle-foreground"
-              : "border-hairline bg-card text-foreground",
+              ? "bg-transparent text-muted-foreground ring-1 ring-inset ring-line-strong"
+              : "bg-soft text-foreground",
           )}
         >
           {images.length > 0 ? (
@@ -197,14 +197,14 @@ export const UserMessage = memo(function UserMessage({
         {queued ? (
           <div className="relative flex h-4 items-center justify-end pr-0.5">
             <div className="mr-2 flex items-center gap-2">
-              {onSteerQueued && <button type="button" aria-label="Steer with queued message" title="Guide the current task without stopping tools" onClick={() => onSteerQueued(queued.queuedId)} className="rounded-sm px-1 text-caption text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring">Steer</button>}
+              {onSteerQueued && <button type="button" aria-label="Steer with queued message" title="Guide the current task without stopping tools" onClick={() => onSteerQueued(queued.queuedId)} className="rounded-sm px-1 text-caption text-muted-foreground transition-colors duration-100 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring">Steer</button>}
               {onSendQueuedNow ? (
                 <button
                   type="button"
                   aria-label="Interrupt and send queued message"
                   title="Stop current work and send this message"
                   onClick={() => onSendQueuedNow(queued.queuedId)}
-                  className="inline-flex items-center gap-1 rounded-sm px-1 text-caption text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  className="inline-flex items-center gap-1 rounded-sm px-1 text-caption text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
                   <CornerDownLeft className="size-3" aria-hidden />
                   Interrupt
@@ -216,14 +216,14 @@ export const UserMessage = memo(function UserMessage({
                   aria-label="Cancel queued message"
                   title="Remove from queue and return to the composer"
                   onClick={() => onCancelQueued(queued.queuedId, item.text)}
-                  className="inline-flex size-4 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-150 hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  className="inline-flex size-4 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-100 hover:bg-bad-soft hover:text-bad focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
                   <X className="size-3" aria-hidden />
                 </button>
               ) : null}
             </div>
-            <span className="inline-flex h-4 items-center gap-1 text-caption font-medium text-subtle-foreground">
-              <span className="size-1 rounded-full bg-muted-foreground/45" aria-hidden />
+            <span className="inline-flex h-4 items-center gap-1.5 text-caption font-medium text-subtle-foreground">
+              <Clock className="size-3" aria-hidden />
               Queued
             </span>
           </div>
@@ -288,10 +288,10 @@ function ImageThumbnail({
   if (failed || !src) {
     return (
       <div
-        className="flex h-20 w-28 items-center justify-center rounded-lg border border-hairline bg-surface-1 text-muted-foreground"
+        className="flex h-20 w-28 items-center justify-center rounded-md bg-line-strong text-subtle-foreground"
         aria-label="Image failed to load"
       >
-        <ImageOff className="size-5 opacity-40" aria-hidden />
+        <ImageOff className="size-4" aria-hidden />
       </div>
     );
   }
@@ -301,12 +301,12 @@ function ImageThumbnail({
       type="button"
       onClick={onOpen}
       aria-label="Open attached image"
-      className="cursor-pointer overflow-hidden rounded-lg border border-hairline transition-opacity duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+      className="cursor-pointer overflow-hidden rounded-md transition-opacity duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
     >
       <img
         src={src}
         alt={image.mediaType ?? "attached image"}
-        className="max-h-40 max-w-[200px] object-contain"
+        className="max-h-40 max-w-50 object-contain"
         onError={onError}
       />
     </button>
@@ -322,7 +322,7 @@ function LightboxImage({ image }: { image: UserMessageImage }) {
   if (failed || !src) {
     return (
       <div className={IMAGE_LIGHTBOX_FALLBACK_CLASS}>
-        <ImageOff className="size-8 opacity-40" aria-hidden />
+        <ImageOff className="size-4" aria-hidden />
         <span className="text-label">Failed to load image</span>
       </div>
     );

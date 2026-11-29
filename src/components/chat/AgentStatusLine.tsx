@@ -72,7 +72,7 @@ export function AgentStatusLine({
               anyReady ? "bg-success" : "bg-muted-foreground/60",
             )}
           />
-          <span className="text-foreground/80">{leadText}</span>
+          <span className="text-foreground">{leadText}</span>
           {setupText && (
             <>
               {SEPARATOR}

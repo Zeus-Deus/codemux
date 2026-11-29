@@ -52,6 +52,7 @@ of them.
 | Main panel background           | `bg-background`                      | theme `background`              |
 | Raised: floating panels, inputs, soft blocks | `bg-popover` (`bg-card`) | theme `popover` / `card`        |
 | Selected or hovered row         | `bg-sel`                             | solved per theme (below)        |
+| Soft block on the panel         | `bg-soft`                            | `popover`, solved per theme (below) |
 | Hairline, column divider        | `border-line`                        | theme `border`                  |
 | Stronger line: input borders, neutral chips, the float ring | `border-line-strong` | theme `input` |
 | Primary ink                     | `text-foreground`                    | theme `foreground`              |
@@ -71,6 +72,11 @@ raised surface, and `--cm-theme-sidebar-sel` from the sidebar accent so it
 stands off the sidebar. Inside `[data-slot="sidebar"]` `bg-sel` resolves to
 the sidebar one automatically. Use `bg-sel` for both hover and selected; a
 row that is selected and hovered does not get a third step.
+
+`bg-soft` is the raised surface for a block that rests on the panel (the
+person's message, a code block, a tool's input). Most palettes already raise
+their popover off the canvas; one that does not (a white popover on a white
+panel) gets `--cm-theme-soft` pulled toward the ink just far enough to show.
 
 Existing tokens keep working and still have their place: the surface alpha
 ladder (`bg-surface-1/2/3`) for a resting card fill on top of another fill,
@@ -141,7 +147,7 @@ composer seam. Clamp instead of hardcoding where an optical cap is needed:
   — a 1px ring in the stronger line plus one soft cast shadow. No `border`.
   `.cm-menu-surface` carries the same recipe for hand-built menus.
 - **Soft blocks** (the person's message, a code block, a quoted reply) are
-  `bg-popover` with no border.
+  `bg-soft` with no border.
 - **Inputs** are the one boxed thing on a panel: `border-line-strong` on
   `bg-popover`, `rounded-md`.
 - No inner separator lines in cards, dialog footers or menus. A dialog

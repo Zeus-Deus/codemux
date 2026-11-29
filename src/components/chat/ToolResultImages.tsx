@@ -163,7 +163,7 @@ function ToolResultThumbnail({
         <AlertDialogTrigger asChild>
           <button
             type="button"
-            className="flex h-20 w-28 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-hairline bg-surface-1 text-label text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="flex h-20 w-28 cursor-pointer flex-col items-center justify-center gap-1 rounded-md bg-soft text-label text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             aria-label="Load remote image"
           >
             <ImageIcon className="size-5" aria-hidden />
@@ -183,7 +183,7 @@ function ToolResultThumbnail({
               role="region"
               aria-label="Full image URL"
               tabIndex={0}
-              className="thin-scrollbar max-h-48 overflow-y-auto select-text break-all rounded-lg bg-muted px-3 py-2 font-mono text-label text-muted-foreground"
+              className="thin-scrollbar max-h-48 overflow-y-auto select-text break-all rounded-md bg-soft px-3 py-2 font-mono text-label text-muted-foreground"
             >
               {image.src}
             </div>
@@ -210,12 +210,12 @@ function ToolResultThumbnail({
         ref={approvedButtonRef}
         type="button"
         onClick={loading ? undefined : () => onRetry ? onRetry() : setFailed(false)}
-        className="flex h-20 w-28 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-hairline bg-surface-1 text-label text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="flex h-20 w-28 cursor-pointer flex-col items-center justify-center gap-1 rounded-md bg-soft text-label text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         aria-label={loading ? "Loading image" : onRetry ? "Image preview unavailable — retry" : "Retry image"}
         aria-disabled={loading || undefined}
         aria-busy={loading || undefined}
       >
-        {loading ? "Loading image…" : <><ImageOff className="size-5 opacity-40" aria-hidden />Retry image</>}
+        {loading ? "Loading image…" : <><ImageOff className="size-4 text-subtle-foreground" aria-hidden />Retry image</>}
       </button>
     );
   }
@@ -226,13 +226,13 @@ function ToolResultThumbnail({
       type="button"
       onClick={onOpen}
       aria-label="Open image"
-      className="cursor-pointer overflow-hidden rounded-lg border border-hairline transition-opacity duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+      className="cursor-pointer overflow-hidden rounded-md transition-opacity duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
     >
       <img
         src={image.src}
         referrerPolicy="no-referrer"
         alt={image.mediaType ?? "tool result image"}
-        className="max-h-40 max-w-[240px] object-contain"
+        className="max-h-40 max-w-60 object-contain"
         onError={onImageError ?? (() => setFailed(true))}
       />
     </button>
@@ -251,7 +251,7 @@ function LightboxImage({ image, onImageError }: {
   if (failed) {
     return (
       <div className={IMAGE_LIGHTBOX_FALLBACK_CLASS}>
-        <ImageOff className="size-8 opacity-40" aria-hidden />
+        <ImageOff className="size-4 text-subtle-foreground" aria-hidden />
         <span className="text-label">Failed to load image</span>
       </div>
     );

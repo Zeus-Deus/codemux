@@ -12,8 +12,8 @@ export function ChildOriginMarker() {
       data-testid="child-origin-marker"
       className="flex items-center gap-3 text-subtle-foreground"
     >
-      <span className="h-px flex-1 bg-border/60" />
-      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-label font-medium tracking-wide">
+      <span className="h-px flex-1 bg-line" />
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-label font-medium">
         <Bot className="size-3 shrink-0" aria-hidden />
         <span className="truncate">
           Subagent of · {origin.parent_title || "Parent chat"}
@@ -27,7 +27,7 @@ export function ChildOriginMarker() {
           </InlineButton>
         )}
       </span>
-      <span className="h-px flex-1 bg-border/60" />
+      <span className="h-px flex-1 bg-line" />
     </div>
   );
 }

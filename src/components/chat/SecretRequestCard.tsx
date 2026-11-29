@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
-import { KeyRound, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useEaseInOnce } from "@/hooks/use-ease-in-once";
@@ -103,19 +104,17 @@ function SecretRequestCard({
         ease && "animate-in fade-in-0 slide-in-from-bottom-2 duration-150 ease-out",
       )}
     >
-      {/* Inset like the composer's strip and chin, so the card lines up
-          with them instead of overhanging. */}
-      <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD, "px-5")}>
+      <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
         <form
           data-testid="secret-request-card"
           autoComplete="off"
           onSubmit={onSubmit}
-          className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3 shadow-sm"
+          className="flex min-w-0 flex-col gap-3 rounded-lg bg-background py-3"
         >
           <div className="flex min-w-0 flex-col gap-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <KeyRound className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              <label htmlFor={inputId} className="min-w-0 truncate text-body font-medium text-foreground">
+            <div className="flex min-w-0 items-baseline gap-2.25">
+              <StatusSymbol status="needs-you" labelled={false} className="size-3.75 shrink-0 self-center" />
+              <label htmlFor={inputId} className="min-w-0 truncate text-lead font-semibold text-foreground">
                 {request.label}
               </label>
               {more > 0 && (
@@ -125,7 +124,7 @@ function SecretRequestCard({
               )}
             </div>
             {request.reason && (
-              <p className="text-body-sm text-muted-foreground">{request.reason}</p>
+              <p className="pl-6 text-body-sm text-muted-foreground">{request.reason}</p>
             )}
           </div>
           <div className="flex min-w-0 items-center gap-2">
@@ -153,14 +152,14 @@ function SecretRequestCard({
             </Button>
           </div>
           {error !== null && (
-            <p id={errorId} role="alert" className="text-label text-destructive">
+            <p id={errorId} role="alert" className="text-label text-bad">
               {error}
             </p>
           )}
           <div className="flex min-w-0 items-center justify-between gap-2">
             <p
               id={privacyId}
-              className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground"
+              className="flex min-w-0 items-center gap-1.5 text-caption text-subtle-foreground"
             >
               <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
               {canSubmit ? SECRET_PRIVACY_NOTE : SECRET_SUBMISSION_UNAVAILABLE}
@@ -168,10 +167,10 @@ function SecretRequestCard({
             <Button
               type="button"
               size="xs"
-              variant="ghost"
+              variant="secondary"
               disabled={submitting}
               onClick={() => void send({ type: "decline" })}
-              className="shrink-0 text-muted-foreground"
+              className="shrink-0"
             >
               Decline
             </Button>

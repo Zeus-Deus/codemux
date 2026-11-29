@@ -80,7 +80,7 @@ export function MessageCopyButton({
         )}
       >
         {copied ? (
-          <Check className="size-3 text-status-open" aria-hidden />
+          <Check className="size-3 text-ok" aria-hidden />
         ) : (
           <Copy className="size-3" aria-hidden />
         )}

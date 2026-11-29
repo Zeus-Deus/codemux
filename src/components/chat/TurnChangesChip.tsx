@@ -24,8 +24,8 @@ function displayPath(path: string, cwd?: string | null): string {
 function Counts({ added, removed }: { added: number; removed: number }) {
   return (
     <span className="shrink-0 font-mono tabular-nums">
-      <span className="text-status-open">+{added}</span>{" "}
-      <span className="text-status-attention">−{removed}</span>
+      <span className="text-ok">+{added}</span>{" "}
+      <span className="text-bad">−{removed}</span>
     </span>
   );
 }

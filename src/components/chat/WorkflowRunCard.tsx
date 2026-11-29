@@ -6,11 +6,11 @@ import {
   CheckCircle2,
   ChevronRight,
   FileCode,
-  Workflow as WorkflowIcon,
   XCircle,
 } from "lucide-react";
 
 import { Spinner } from "@/components/ui/spinner";
+import { Meter } from "@/components/ui/meter";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import type { ApprovalDecision } from "@/tauri/events";
 import { useUIStore } from "@/stores/ui-store";
 import { useDismissOnDisconnect } from "./use-dismiss-on-disconnect";
+import { AskActions, AskResolvedLine, AskSection, AskTitle } from "./ask";
 
 interface Props {
   item: WorkflowRunItem;
@@ -149,36 +150,29 @@ function WorkflowApprovalCard({
   const busy = isResponding || pressed !== null;
 
   return (
-    <div
+    <AskSection
       data-testid="workflow-approval-card"
-      className="overflow-hidden rounded-lg border border-accent-ember/30 bg-accent-ember/5"
+      aria-label="Workflow approval from the agent"
     >
-      <div className="flex items-center gap-2.5 border-b border-border/60 px-3.5 py-3">
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent-ember/20 text-accent-ember">
-          <WorkflowIcon className="size-3.5" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="text-body font-bold text-foreground">
-            Run as a workflow?
-          </div>
-          <div className="text-body-sm text-muted-foreground">
-            Claude wrote a script to orchestrate this — you can read it before
-            running.
-          </div>
-        </div>
+      <div className="flex flex-col gap-1">
+        <AskTitle>Run as a workflow?</AskTitle>
+        <p className="pl-6 text-body-sm text-muted-foreground">
+          Claude wrote a script to orchestrate this — you can read it before
+          running.
+        </p>
       </div>
 
       {item.plannedPhases.length > 0 && (
-        <div className="flex flex-col gap-1.5 px-3.5 py-2.5">
+        <ol className="flex flex-col gap-1.5">
           {item.plannedPhases.map((phase, i) => (
-            <div
+            <li
               key={`${phase.title}-${i}`}
-              className="flex items-center gap-2.5 text-body-sm"
+              className="flex items-baseline gap-2.5 text-body-sm"
             >
-              <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm bg-surface-3 font-mono text-caption font-semibold text-muted-foreground">
-                {i + 1}
+              <span className="w-4 shrink-0 text-subtle-foreground tabular-nums">
+                {i + 1}.
               </span>
-              <span className="flex-1 font-medium text-foreground/90">
+              <span className="min-w-0 flex-1 text-foreground">
                 {phase.title}
               </span>
               {phase.detail && (
@@ -186,26 +180,20 @@ function WorkflowApprovalCard({
                   {phase.detail}
                 </span>
               )}
-            </div>
+            </li>
           ))}
-        </div>
+        </ol>
       )}
 
-      <div className="flex items-center gap-2.5 border-t border-border/60 bg-status-working/[0.04] px-3.5 py-2.5">
-        <AlertTriangle
-          className="size-3.5 shrink-0 text-status-working"
-          aria-hidden
-        />
-        <span className="flex-1 text-label text-muted-foreground">
-          {workflowCostLabel(item)}
-        </span>
+      <div className="flex items-center gap-2.5 text-label text-muted-foreground">
+        <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+        <span className="flex-1">{workflowCostLabel(item)}</span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-border/60 px-3.5 py-2.5">
+      <AskActions>
         <Button
           type="button"
           size="sm"
-          variant="inverse"
           onClick={runOnce}
           disabled={busy}
         >
@@ -224,27 +212,23 @@ function WorkflowApprovalCard({
           type="button"
           variant="outline"
           size="sm"
-          className="bg-transparent"
           onClick={() => setScriptOpen(true)}
         >
           View script
         </Button>
         <Button
           type="button"
-          variant="ghost"
+          variant="secondary"
           size="sm"
-          className="ml-auto text-muted-foreground hover:text-foreground"
           onClick={deny}
           disabled={busy}
         >
           {pressed === "deny" ? "Denying…" : "Deny"}
         </Button>
-      </div>
+      </AskActions>
 
       {isResponding && (
-        <div className="border-t border-border/60 px-3.5 py-2 text-label text-muted-foreground">
-          Submitting decision…
-        </div>
+        <AskResolvedLine outcome="pending">Submitting decision…</AskResolvedLine>
       )}
 
       <Dialog open={scriptOpen} onOpenChange={setScriptOpen}>
@@ -270,7 +254,7 @@ function WorkflowApprovalCard({
           </CodeBlock>
         </DialogContent>
       </Dialog>
-    </div>
+    </AskSection>
   );
 }
 
@@ -331,34 +315,34 @@ function WorkflowRunningRow({
           onOpenPanel();
         }
       }}
-      className="cursor-pointer overflow-hidden rounded-lg border border-border bg-surface-1 hover:border-muted-foreground/60"
+      className="group/workflow -mx-2 flex cursor-pointer flex-col gap-1.5 rounded-sm px-2 py-1.5 transition-colors duration-100 hover:bg-sel focus-visible:outline-2 focus-visible:outline-ring"
     >
-      <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-        <span className="flex size-5 shrink-0 items-center justify-center">
-          <Spinner className="text-muted-foreground" role="presentation" aria-hidden />
+      <div className="flex min-w-0 items-center gap-2.5 text-body-sm">
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          <Spinner className="size-3 text-foreground" immediate role="presentation" aria-hidden />
         </span>
-        <span className="shrink-0 text-body font-bold text-foreground">
+        <span className="shrink-0 font-medium text-foreground">
           Workflow running
         </span>
         <span className="min-w-0 flex-1 overflow-hidden">
-          <span className="shimmer block truncate text-body-sm">
+          <span className="shimmer block truncate text-muted-foreground">
             {statusLine}
           </span>
         </span>
         <span
           data-testid="workflow-open-panel"
-          className="flex h-[26px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-label font-semibold text-muted-foreground"
+          className="flex shrink-0 items-center gap-1 text-label font-medium text-muted-foreground group-hover/workflow:text-foreground"
         >
           Open panel
           <ChevronRight className="size-3" aria-hidden />
         </span>
       </div>
-      <div className="h-[3px] bg-border/60">
-        <div
-          className="h-full bg-status-working"
-          style={{ width: `${progressPct}%` }}
-        />
-      </div>
+      <Meter
+        value={progressPct}
+        max={100}
+        label="Workflow progress"
+        className="pl-6.5"
+      />
     </div>
   );
 }
@@ -394,10 +378,10 @@ function WorkflowSummaryRow({
         : Ban;
   const iconClass =
     item.status === "completed"
-      ? "text-status-open"
+      ? "text-ok"
       : item.status === "failed"
-        ? "text-status-attention"
-        : "text-muted-foreground";
+        ? "text-bad"
+        : "text-subtle-foreground";
 
   return (
     <div
@@ -413,15 +397,18 @@ function WorkflowSummaryRow({
         }
       }}
       title={`${agents} agents · ${phases} phases · ${tokens} tokens · ${elapsed}`}
-      className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border/60 bg-muted/30 px-3.5 py-2.5 hover:border-muted-foreground/60"
+      className="group/workflow -mx-2 flex cursor-pointer items-center gap-2.5 rounded-sm px-2 py-1.5 text-body-sm transition-colors duration-100 hover:bg-sel focus-visible:outline-2 focus-visible:outline-ring"
     >
-      <Icon className={cn("size-4 shrink-0", iconClass)} aria-hidden />
-      <span className="flex-1 text-body font-semibold text-muted-foreground">
+      <span className="flex size-4 shrink-0 items-center justify-center">
+        <Icon className={cn("size-3.5", iconClass)} aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1 text-muted-foreground group-hover/workflow:text-foreground">
         {label} · {agents} agent{agents === 1 ? "" : "s"} · {phases} phase
         {phases === 1 ? "" : "s"} · {elapsed}
       </span>
-      <span className="font-mono text-label text-muted-foreground">
+      <span className="flex shrink-0 items-center gap-1 text-label font-medium text-muted-foreground group-hover/workflow:text-foreground">
         View run
+        <ChevronRight className="size-3" aria-hidden />
       </span>
     </div>
   );

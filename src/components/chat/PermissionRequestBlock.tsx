@@ -1,10 +1,11 @@
-import { HermesPermissionOptions, isExactOptionPermission } from "./HermesPermissionOptions";
+import { HermesPermissionOptions, hermesPermissionAllowed, isExactOptionPermission } from "./HermesPermissionOptions";
 import { memo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { PermissionRequestItem } from "@/lib/agent-chat/types";
 import type { ApprovalDecision } from "@/tauri/events";
 
+import { AskActions, AskResolvedLine, AskSection, AskTitle, DenyReasonField, type AskOutcome } from "./ask";
 import { ToolCallBlock } from "./ToolCallBlock";
 import { useChatProvider } from "./chat-provider-context";
 
@@ -31,24 +32,18 @@ export const PermissionRequestBlock = memo(function PermissionRequestBlock({
 
   if (item.resolution.state === "resolved") {
     return (
-      <div className="py-0.5 text-label text-muted-foreground">
+      <AskResolvedLine outcome={resolvedOutcome(item.resolution.decision, item.payload)}>
         {resolvedLabel(item.resolution.decision)}
-      </div>
+      </AskResolvedLine>
     );
   }
 
   if (item.resolution.state === "responding") {
-    return (
-      <div className="py-0.5 text-label text-muted-foreground">Pending…</div>
-    );
+    return <AskResolvedLine outcome="pending">Pending…</AskResolvedLine>;
   }
 
   if (item.resolution.state === "failed") {
-    return (
-      <div className="py-0.5 text-label text-muted-foreground">
-        {item.resolution.message}
-      </div>
-    );
+    return <AskResolvedLine outcome="info">{item.resolution.message}</AskResolvedLine>;
   }
 
   if (isExactOptionPermission(item.payload)) return <HermesPermissionOptions payload={item.payload} onDecide={onDecide} />;
@@ -65,26 +60,14 @@ export const PermissionRequestBlock = memo(function PermissionRequestBlock({
   };
 
   return (
-    <div className="rounded-lg border border-hairline bg-surface-1 p-3 space-y-2">
-      <div className="text-label text-muted-foreground">
-        Approval requested{toolName ? `: ${toolName}` : ""}
-      </div>
+    <AskSection aria-label="Approval request from the agent">
+      <AskTitle>Approval requested{toolName ? `: ${toolName}` : ""}</AskTitle>
       {inputText && (
         <ToolCallBlock content={null} text={inputText} />
       )}
       {!denying ? (
-        // Allow is the primary affirmative path, so promote it to the
-        // `inverse` Button variant (foreground ink on canvas) — same
-        // pattern PlanProposalBlock's "Accept & execute" uses. Keeps
-        // the approval hierarchy obvious without reaching for accent
-        // colour inside the conversation.
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="inverse"
-            onClick={allow}
-          >
+        <AskActions>
+          <Button type="button" size="sm" onClick={allow}>
             Allow
           </Button>
           {offersAllowSession && (
@@ -99,41 +82,30 @@ export const PermissionRequestBlock = memo(function PermissionRequestBlock({
           )}
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="sm"
-            className="text-muted-foreground hover:text-foreground"
             onClick={() => setDenying(true)}
           >
             Deny
           </Button>
-        </div>
+        </AskActions>
       ) : (
-        <div className="space-y-2">
-          <textarea
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="Reason (optional)"
-            className="w-full resize-none rounded-md bg-background px-2 py-1.5 text-label text-foreground outline-none ring-1 ring-border focus:ring-muted-foreground/60"
-            rows={2}
-          />
-          {/* Confirm-deny is the sole sanctioned use of --danger in
-              the conversation per the chat-ui skill (destructive
-              confirmations via variant=destructive). Cancel drops to
-              ghost so the primary intent reads at a glance. */}
-          <div className="flex items-center gap-2">
+        <>
+          <DenyReasonField value={reason} onChange={setReason} />
+          <AskActions>
             <Button
               type="button"
               variant="destructive"
               size="sm"
+              className="border-line-strong"
               onClick={confirmDeny}
             >
               Confirm deny
             </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="sm"
-              className="text-muted-foreground hover:text-foreground"
               onClick={() => {
                 setDenying(false);
                 setReason("");
@@ -141,12 +113,26 @@ export const PermissionRequestBlock = memo(function PermissionRequestBlock({
             >
               Cancel
             </Button>
-          </div>
-        </div>
+          </AskActions>
+        </>
       )}
-    </div>
+    </AskSection>
   );
 });
+
+function resolvedOutcome(decision: ApprovalDecision, payload: unknown): AskOutcome {
+  switch (decision.decision) {
+    case "allow":
+    case "allow_for_session":
+      return "allowed";
+    case "deny":
+      return "denied";
+    case "cancel":
+      return "cancelled";
+    case "provider_option":
+      return hermesPermissionAllowed(payload, decision.option_id) ? "allowed" : "denied";
+  }
+}
 
 function resolvedLabel(decision: ApprovalDecision): string {
   switch (decision.decision) {

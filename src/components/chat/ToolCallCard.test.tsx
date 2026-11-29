@@ -288,7 +288,11 @@ describe("ToolCallCard", () => {
     );
     const card = container.firstElementChild as HTMLElement;
     expect(card).toHaveAttribute("data-approval-pending", "true");
-    expect(card.className).toContain("ring-status-working/40");
+    // It reads as a question to the person: a named region whose title
+    // carries the needs-you symbol, not a finished activity line.
+    expect(card).toBe(screen.getByRole("region", { name: "Approval request from the agent" }));
+    expect(within(card).getByRole("img", { name: "Needs you" })).toBeInTheDocument();
+    expect(card.querySelector("[data-tool-call-line]")).toBeNull();
   });
 
   it("focuses Allow when nothing else has focus, once per request", () => {
