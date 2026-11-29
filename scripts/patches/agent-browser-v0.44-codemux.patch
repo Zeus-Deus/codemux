@@ -230,7 +230,7 @@ index 0000000..6eaa79c
 +    }
 +}
 diff --git a/cli/src/connection.rs b/cli/src/connection.rs
-index 9ed53cd..fc197b0 100644
+index 9ed53cd..e3634cc 100644
 --- a/cli/src/connection.rs
 +++ b/cli/src/connection.rs
 @@ -859,7 +859,7 @@ fn concurrent_daemon_config_error(session: &str) -> String {
@@ -388,10 +388,17 @@ index 9ed53cd..fc197b0 100644
      json_str.push('\n');
  
      let stream = connect(session).map_err(SendError::NotSent)?;
-@@ -1544,6 +1605,115 @@ mod tests {
+@@ -1544,6 +1605,122 @@ mod tests {
          assert_eq!(resp.code.as_deref(), Some("outcome_unknown"));
      }
  
++    /// A private directory short enough for a Unix socket path. A deep
++    /// `$TMPDIR`, as in CI's build tree, would exceed `SUN_LEN`.
++    #[cfg(unix)]
++    fn short_socket_dir() -> tempfile::TempDir {
++        tempfile::Builder::new().prefix("cmx-").tempdir_in("/tmp").unwrap()
++    }
++
 +    /// The kernel-reported peer must be the daemon Codemux named before a
 +    /// request byte is written: a wrong PID, a recycled PID with another
 +    /// start time, and `spawn` without a daemon of our own all fail closed.
@@ -401,7 +408,7 @@ index 9ed53cd..fc197b0 100644
 +        use crate::codemux_auth::{process_start_time, DAEMON_PEER_ENV};
 +        use std::os::unix::net::UnixListener;
 +
-+        let dir = tempfile::tempdir().unwrap();
++        let dir = short_socket_dir();
 +        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR", DAEMON_PEER_ENV]);
 +        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
 +        let session = "codemux-peer-check";
@@ -448,7 +455,7 @@ index 9ed53cd..fc197b0 100644
 +        };
 +        use std::os::unix::net::UnixListener;
 +
-+        let dir = tempfile::tempdir().unwrap();
++        let dir = short_socket_dir();
 +        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR", DAEMON_PEER_ENV]);
 +        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
 +        guard.set(DAEMON_PEER_ENV, "spawn");
@@ -484,7 +491,7 @@ index 9ed53cd..fc197b0 100644
 +        use crate::codemux_auth::DAEMON_PEER_ENV;
 +        use std::os::unix::net::UnixListener;
 +
-+        let dir = tempfile::tempdir().unwrap();
++        let dir = short_socket_dir();
 +        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR", DAEMON_PEER_ENV]);
 +        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
 +        let session = "codemux-peer-spawn";
