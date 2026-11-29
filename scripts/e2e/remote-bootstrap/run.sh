@@ -517,27 +517,44 @@ run_distro() {
     assert_contains "GET / serves the embedded web UI (HTML)" "$root_html" "<!doctype html"
     assert_contains "embedded UI references a built asset bundle" "$root_html" "/assets/"
 
-    # ── (d) managed pairing credentials stay private ─────────────────────
+    # ── (d) a second SSH session pairs; the link stays out of the journal ─
     #
-    # The managed unit discards stdout so its startup pairing code never lands
-    # in a durable journal. A later SSH CLI has no owner proof and cannot mint
-    # another code over the control socket.
-    banner "${distro} · step d — managed pairing stays private"
+    # Asked the way a user would: `codemux remote pair` from a second SSH
+    # session, which reaches the running unit over the control socket that
+    # `codemux serve` publishes. With the owner lock off (the default) that
+    # needs no passphrase. The link is printed only to that session; the
+    # managed unit discards its own startup stdout, so no pairing credential
+    # reaches the journal. Captured output is never echoed: it holds a token.
+    banner "${distro} · step d — pairing from a second SSH session"
 
-    local pair_out serve_log
-    if pair_out=$(uexec "$distro" "codemux remote pair"); then
-        fail "standalone SSH cannot mint another pairing code" "unexpected success; output redacted"
+    local pair_out pair_url serve_log
+    pair_out=$(uexec "$distro" "codemux remote pair")
+    pair_url=$(printf '%s' "$pair_out" | sed -n 's/^Pairing link:[[:space:]]*//p' | head -1 | tr -d '\r')
+    if [ -z "$pair_url" ]; then
+        fail "codemux remote pair works against the running unit" "no 'Pairing link:' line; output redacted"
     else
-        pass "standalone SSH cannot mint another pairing code"
-    fi
-    if [[ "$pair_out" == *"needs verified owner access"* ]]; then
-        pass "standalone pairing reports owner access required"
-    else
-        fail "standalone pairing reports owner access required" "expected owner refusal; output redacted"
+        pass "codemux remote pair works against the running unit"
+        if [[ "$pair_url" == *"//${ip}:${CODEMUX_PORT}"* ]]; then
+            pass "pairing URL host is the container IP (${ip})"
+        else
+            fail "pairing URL host is the container IP (${ip})" "other host; URL redacted"
+        fi
+        if [[ "$pair_url" == *"127.0.0.1"* || "$pair_url" == *"localhost"* ]]; then
+            fail "pairing URL is NOT loopback" "loopback host; URL redacted"
+        else
+            pass "pairing URL is NOT loopback"
+        fi
+        # The endpoint the CLI recommends should be the reachable one, and it
+        # must say so rather than silently picking loopback.
+        if [[ "$pair_out" == *"Endpoint:      ${ip}"* ]]; then
+            pass "pair reports a non-loopback endpoint"
+        else
+            fail "pair reports a non-loopback endpoint" "output redacted"
+        fi
     fi
     if serve_log=$(rexec "$distro" journalctl "_UID=${uid}" --no-pager -o cat 2>&1); then
         pass "managed service journal is readable"
-        if [[ "$serve_log" == *"Pairing link:"* ]]; then
+        if [[ "$serve_log" == *"Pairing link:"* || ( -n "$pair_url" && "$serve_log" == *"$pair_url"* ) ]]; then
             fail "managed service journal has no pairing link" "unexpected pairing link; journal contents redacted"
         else
             pass "managed service journal has no pairing link"
@@ -683,22 +700,31 @@ except Exception as e:
     assert_contains "port was not reset" "$row_after" "\"port\":${CODEMUX_PORT}"
     assert_contains "bind_scope was not reset" "$row_after" '"bind_scope":"all"'
 
-    # ── (e3) a second SSH CLI cannot change the live listener ────────────
-    banner "${distro} · step e3 — standalone Remote Access change refused"
-    local enable_out
-    if enable_out=$(uexec "$distro" "codemux remote enable --port 4399"); then
-        fail "standalone SSH cannot change Remote Access" "unexpected success; output redacted"
+    # ── (e3) serve honours a persisted non-default port ─────────────────
+    #
+    # Config is applied on boot, not just when a flag is passed: change the
+    # persisted port through the running instance, restart, and the unit must
+    # come back on the new port with no `--port` anywhere.
+    banner "${distro} · step e3 — serve binds the persisted port"
+    local alt_port=4399
+    uexec "$distro" "codemux remote enable --port ${alt_port}" >/dev/null 2>&1
+    uexec "$distro" "systemctl --user restart codemux.service" >/dev/null
+    wait_for_port "$distro" "$alt_port"
+    local alt_listen
+    alt_listen=$(rexec "$distro" ss -ltn 2>/dev/null | grep ":${alt_port} ")
+    if [ -n "$alt_listen" ]; then
+        pass "serve rebinds to the persisted port ${alt_port}" "$(printf '%s' "$alt_listen" | awk '{print $4}' | head -1)"
     else
-        pass "standalone SSH cannot change Remote Access"
+        fail "serve rebinds to the persisted port ${alt_port}" "nothing bound on ${alt_port}"
+        info "$(rexec "$distro" ss -ltn 2>/dev/null | grep -E ':(4377|4399) ')"
     fi
-    if [[ "$enable_out" == *"needs verified owner access"* ]]; then
-        pass "Remote Access change reports owner access required"
-    else
-        fail "Remote Access change reports owner access required" "expected owner refusal; output redacted"
-    fi
+    assert_contains "persisted port is in the settings row" "$(settings_row "$distro")" "\"port\":${alt_port}"
+
+    # Restore the default port for the remaining steps.
+    uexec "$distro" "codemux remote enable --port ${CODEMUX_PORT}" >/dev/null 2>&1
     uexec "$distro" "systemctl --user restart codemux.service" >/dev/null
     wait_for_port "$distro" "$CODEMUX_PORT"
-    assert_contains "refused change did not persist port 4399" "$(settings_row "$distro")" "\"port\":${CODEMUX_PORT}"
+    assert_contains "port restored to ${CODEMUX_PORT}" "$(settings_row "$distro")" "\"port\":${CODEMUX_PORT}"
 
     # ── (f) status / off / idempotence ───────────────────────────────────
     banner "${distro} · step f — status, off, idempotence"
@@ -724,7 +750,7 @@ except Exception as e:
     fi
     assert_contains "status names the device" "$status_out" "Device name:     codemux-e2e-${distro}"
     # `control_server_is_running()` must see the serve-managed instance — the
-    # same fact the mutual-exclusion guard and read-only status key off.
+    # same fact the mutual-exclusion guard and `remote pair` key off.
     assert_contains "status sees the running instance" "$status_out" "Codemux running: yes"
 
     local off_out

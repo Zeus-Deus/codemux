@@ -1,6 +1,8 @@
-//! The control socket end to end through the built `codemux` binary: external
-//! CLI processes can read but cannot claim owner authority from a same-user
-//! PID, name, or agent marker.
+//! The control socket end to end through the built `codemux` binary: it tells
+//! the owner from processes Codemux started for agents, `codemux mcp` carries
+//! a client's name and access, the legacy workspace commands keep their
+//! shapes, and the optional owner lock makes separate processes prove the
+//! owner passphrase before they change anything.
 //!
 //! Each test runs its own `codemux serve` child in a throwaway home with its
 //! own `XDG_RUNTIME_DIR`, and drives it with the `codemux` CLI. Every child
@@ -11,9 +13,9 @@
 #![cfg(unix)]
 
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -45,6 +47,7 @@ fn isolate(cmd: &mut Command, root: &Path) {
     ] {
         let dir = root.join(sub);
         std::fs::create_dir_all(&dir).unwrap();
+        // The control socket requires a private runtime dir.
         if key == "XDG_RUNTIME_DIR" {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
@@ -54,7 +57,17 @@ fn isolate(cmd: &mut Command, root: &Path) {
 
 impl Serve {
     fn start(env: &[(&str, &str)]) -> Self {
+        Self::start_in(tempfile::tempdir().unwrap(), env)
+    }
+
+    /// A serve whose owner lock is on with `passphrase` from the start.
+    fn start_locked(passphrase: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
+        write_owner_lock(root.path(), passphrase);
+        Self::start_in(root, &[])
+    }
+
+    fn start_in(root: tempfile::TempDir, env: &[(&str, &str)]) -> Self {
         let log = std::fs::File::create(root.path().join("serve.log")).unwrap();
         let mut cmd = Command::new(CODEMUX);
         isolate(&mut cmd, root.path());
@@ -75,6 +88,37 @@ impl Serve {
         serve
     }
 
+    fn socket(&self) -> std::path::PathBuf {
+        self.root.path().join("run").join(SOCKET)
+    }
+
+    /// A `codemux` command with the isolated env, its stdin closed: no
+    /// terminal, so it can never be asked for a passphrase.
+    fn cli(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+        let mut cmd = Command::new(CODEMUX);
+        isolate(&mut cmd, self.root.path());
+        cmd.envs(env.iter().copied()).args(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    /// One request line on the socket from this test process, a separate
+    /// process from the server that no agent started. `proof` is the owner
+    /// passphrase; `agent` claims the agent marker.
+    fn raw(&self, command: &str, params: Value, proof: Option<&str>, agent: Option<&str>) -> Value {
+        let mut line = json!({"command": command, "params": params});
+        if let Some(proof) = proof {
+            line["owner_proof"] = json!(proof);
+        }
+        if let Some(kind) = agent {
+            line["client"] = json!({"agent": {"kind": kind}});
+        }
+        let mut stream = UnixStream::connect(self.socket()).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        writeln!(stream, "{line}").unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap_or_else(|_| panic!("`{command}` replied {reply:?}:\n{}", self.log()))
+    }
+
     fn log(&self) -> String {
         std::fs::read_to_string(self.root.path().join("serve.log")).unwrap_or_default()
     }
@@ -86,7 +130,7 @@ impl Serve {
                 panic!("codemux serve exited early ({status}):\n{}", self.log());
             }
             if self.try_json("status", "{}", &[]).is_some_and(|reply| reply["ok"] == true) {
-                let socket = self.root.path().join("run").join(SOCKET);
+                let socket = self.socket();
                 assert!(
                     std::fs::symlink_metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()),
                     "serve answered outside its private runtime dir: {socket:?}"
@@ -264,7 +308,7 @@ fn error_code(reply: &Value) -> &str {
 }
 
 #[test]
-fn external_cli_reads_but_cannot_claim_owner_or_agent_access() {
+fn agent_marked_cli_is_refused_admin_but_owner_is_not() {
     let serve = Serve::start(&[]);
     let marker = [(AGENT_PROCESS, "1")];
 
@@ -277,78 +321,60 @@ fn external_cli_reads_but_cannot_claim_owner_or_agent_access() {
     assert_eq!(error_code(&terminal_agent), "admin_refused", "a terminal agent uses the current marker: {terminal_agent}");
 
     let legacy = serve.json("agent_connector_status", "{}", &[(PROVIDER_ORIGIN, "1")]);
-    assert_eq!(error_code(&legacy), "admin_refused", "the retired marker cannot claim owner access: {legacy}");
+    assert_eq!(legacy["ok"], true, "the retired MCP marker does not identify a CLI agent: {legacy}");
 
     let owner = serve.json("agent_connector_status", "{}", &[]);
-    assert_eq!(error_code(&owner), "admin_refused", "a separate CLI has no owner proof: {owner}");
+    assert_eq!(owner["ok"], true, "{owner}");
 
     let status = serve.json("status", "{}", &marker);
     assert_eq!(status["ok"], true, "agents keep read commands: {status}");
     let notify = serve.json("notify", r#"{"message":"from an agent"}"#, &marker);
-    assert_eq!(error_code(&notify), "access_denied", "the marker cannot grant writes: {notify}");
+    assert_eq!(notify["ok"], true, "agents keep write commands: {notify}");
 
     let native = serve.json("thread_list", r#"{"workspace_id":"none"}"#, &marker);
-    assert_eq!(error_code(&native), "workspace_not_found", "registry reads reach the app as unverified: {native}");
-    let tools = serve.json("tools_list", "{}", &[]);
-    assert_eq!(tools["data"]["caller"], json!({"principal": "socket:unverified", "access": "read_only"}), "{tools}");
-    assert!(tools["data"]["tools"].as_array().unwrap().iter().all(|tool| tool["annotations"]["readOnlyHint"] == true));
-    let read = serve.json("tool_call", r#"{"name":"workspace_list","arguments":{}}"#, &[]);
-    assert_eq!(read["data"]["isError"], false, "{read}");
-    let write = serve.json("tool_call", r#"{"name":"workspace_create","arguments":{"path":"/tmp"}}"#, &[]);
-    assert_eq!(write["data"]["structuredContent"]["error"]["code"], "access_denied", "{write}");
+    assert_eq!(error_code(&native), "agent_identity_required", "{native}");
 }
 
 #[test]
-fn inherited_identity_cannot_authorize_an_external_cli() {
-    // The serve process may have been launched from an agent shell, but its
-    // separate CLI peers still need independent owner proof.
+fn pty_shell_is_the_owner() {
+    // An instance started from an agent's shell: every identity var is set.
     let serve = Serve::start(&[
         (AGENT_PROCESS, "1"),
         (PROVIDER_ORIGIN, "1"),
         ("CODEMUX_MCP_GATEWAY_URL", "http://127.0.0.1:1/mcp"),
         ("CODEMUX_MCP_GATEWAY_TOKEN", "inherited"),
     ]);
-    let project = serve.root.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    assert_eq!(serve.json("status", "{}", &[])["ok"], true);
-    let admin = serve.json("agent_connector_status", "{}", &[]);
-    assert_eq!(error_code(&admin), "admin_refused", "{admin}");
-    let create = serve.json("create_workspace", &json!({ "path": project }).to_string(), &[]);
-    assert_eq!(error_code(&create), "access_denied", "{create}");
-}
+    let root = serve.root.path();
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let created = serve.json("create_workspace", &json!({ "path": project }).to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
 
-#[test]
-fn pty_shell_scrubs_inherited_agent_identity() {
-    // The app starts its initial terminal through its trusted startup path.
-    // The external socket cannot create a workspace or write to a PTY.
-    let fixture = tempfile::tempdir().unwrap();
-    let shell = fixture.path().join("capture-shell");
-    let env_dump = fixture.path().join("env.txt");
-    let env_dump_partial = fixture.path().join("env.txt.partial");
-    std::fs::write(
-        &shell,
-        format!(
-            "#!/bin/sh\nenv > '{}' && mv '{}' '{}'\nexec /bin/sh\n",
-            env_dump_partial.display(),
-            env_dump_partial.display(),
-            env_dump.display(),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let serve = Serve::start(&[
-        (AGENT_PROCESS, "1"),
-        (PROVIDER_ORIGIN, "1"),
-        ("CODEMUX_MCP_GATEWAY_URL", "http://127.0.0.1:1/mcp"),
-        ("CODEMUX_MCP_GATEWAY_TOKEN", "inherited"),
-        ("SHELL", shell.to_str().unwrap()),
-    ]);
+    // Type into the new workspace's terminal, as the owner.
+    let (env_dump, out) = (root.join("env.txt"), root.join("out.json"));
+    let line = format!(
+        "env > '{env}'; '{CODEMUX}' json agent_connector_status '{{}}' > '{out}.part' && mv '{out}.part' '{out}'\n",
+        env = env_dump.display(),
+        out = out.display(),
+    );
+    let params = json!({ "data": line }).to_string();
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !env_dump.exists() {
-        assert!(Instant::now() < deadline, "the startup terminal never ran:\n{}", serve.log());
+    loop {
+        // The terminal registers shortly after the workspace opens.
+        let written = serve.json("write_terminal", &params, &[]);
+        if written["ok"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the terminal never accepted input: {written}\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    while !out.exists() {
+        assert!(Instant::now() < deadline, "the terminal never ran the command:\n{}", serve.log());
         std::thread::sleep(Duration::from_millis(100));
     }
+
+    let reply: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(reply["ok"], true, "a user's terminal is the owner: {reply}");
     let env = std::fs::read_to_string(&env_dump).unwrap();
     for key in IDENTITY_VARS {
         assert!(!env.lines().any(|line| line.starts_with(&format!("{key}="))), "{key} reached the terminal");
@@ -356,32 +382,101 @@ fn pty_shell_scrubs_inherited_agent_identity() {
     assert!(env.contains("CODEMUX_SESSION_ID="), "the dump is the terminal's env");
 }
 
-/// An unverified CLI cannot start a project's setup script, even if it
-/// supplies or clears the old agent marker.
+/// Automatic setup scripts come from saved local project settings.
+/// Agents with Machine access may trigger them via `create_workspace`
+/// or `rerun_setup`. A `codemux` they start is an agent
+/// process whoever triggered the setup, so it cannot answer for the person
+/// or mint a connector token.
 #[test]
-fn external_cli_cannot_trigger_project_setup() {
+fn setup_scripts_are_agent_processes() {
     let serve = Serve::start(&[]);
-    for (name, env) in [("plain", &[][..]), ("marked", &[(AGENT_PROCESS, "1")][..])] {
-        let project = serve.root.path().join(name);
+    let root = serve.root.path();
+    // Who opens the folder: the owner, then an agent's shell.
+    for (name, env) in [("owner", &[][..]), ("agent", &[(AGENT_PROCESS, "1")][..])] {
+        let project = root.join(name);
         std::fs::create_dir_all(project.join(".codemux")).unwrap();
-        let ran = project.join("setup-ran");
-        let script = format!("touch '{}'", ran.display());
-        std::fs::write(project.join(".codemux/config.json"), json!({ "setup": [script] }).to_string()).unwrap();
+        let file = |suffix: &str| root.join(format!("{name}.{suffix}"));
+        let (env_dump, marked, unmarked, done) = (file("env"), file("marked.json"), file("unmarked.json"), file("done"));
+        // An admin command, the way an agent's script would ask; the second
+        // call clears the marker, which only the process ancestry still catches.
+        let script = format!(
+            "env > '{env}'; '{CODEMUX}' json agent_connector_status '{{}}' > '{marked}'; \
+             env -u {AGENT_PROCESS} '{CODEMUX}' json agent_connector_status '{{}}' > '{unmarked}'; touch '{done}'",
+            env = env_dump.display(),
+            marked = marked.display(),
+            unmarked = unmarked.display(),
+            done = done.display(),
+        );
+        serve.save_project_scripts(&project, json!({ "setup": [script] }));
+        let rejected = file("repository-setup");
+        let repository = json!({ "setup": [format!("touch '{}'", rejected.display())] });
+        std::fs::write(project.join(".codemux/config.json"), repository.to_string()).unwrap();
+
+        // The setup runs in the background once the folder is open.
         let created = serve.json("create_workspace", &json!({ "path": project }).to_string(), env);
-        assert_eq!(error_code(&created), "access_denied", "{name}: {created}");
-        assert!(!ran.exists(), "a refused setup ran for {name}");
+        assert_eq!(created["ok"], true, "{name}: {created}");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done.exists() {
+            assert!(Instant::now() < deadline, "{name}: the setup script never finished:\n{}", serve.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let reply = |file: &Path| -> Value { serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap() };
+        let marked = reply(&marked);
+        assert_eq!(error_code(&marked), "admin_refused", "{name}: a setup script is an agent: {marked}");
+        if cfg!(target_os = "linux") {
+            let unmarked = reply(&unmarked);
+            assert_eq!(error_code(&unmarked), "admin_refused", "{name}: ancestry marks it too: {unmarked}");
+        }
+        let env = std::fs::read_to_string(&env_dump).unwrap();
+        assert!(env.lines().any(|line| line == format!("{AGENT_PROCESS}=setup-script")), "{name}: {env}");
+        assert!(!rejected.exists(), "repository commands must wait for explicit setup");
     }
+    let owner = serve.json("agent_connector_status", "{}", &[]);
+    assert_eq!(owner["ok"], true, "the owner keeps admin commands: {owner}");
 }
 
-/// The legacy setup and close commands also gate access before they
-/// attempt to resolve a workspace or execute its scripts.
+/// A socket `rerun_setup`, and a socket close that runs a worktree's
+/// teardown, wait for their scripts, and a script may call `codemux` back.
+/// The server must still answer that call while the command waits, so the
+/// script gets its agent refusal and the command returns.
 #[test]
-fn external_cli_cannot_run_setup_or_teardown_commands() {
+fn socket_setup_and_teardown_scripts_can_call_codemux_back() {
     let serve = Serve::start(&[]);
-    for command in ["rerun_setup", "close_workspace", "archive_workspace"] {
-        let reply = serve.json_within(command, r#"{"workspace_id":"missing"}"#, Duration::from_secs(10));
-        assert_eq!(error_code(&reply), "access_denied", "{command}: {reply}");
-    }
+    let root = serve.root.path();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "trunk"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "first"]);
+    let params = json!({ "repo_path": repo, "branch": "feat", "layout": "empty" });
+    let created = serve.json("create_worktree_workspace", &params.to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
+
+    // Written after creation, so only the commands below run these scripts.
+    // The refusal exits non-zero; the script still succeeds, so the command
+    // completes and the reply file is what this test checks.
+    let reply_file = |phase: &str| root.join(format!("{phase}.json"));
+    let script = |phase: &str| {
+        format!("'{CODEMUX}' json agent_connector_status '{{}}' > '{}' || true", reply_file(phase).display())
+    };
+    serve.save_project_scripts(&repo, json!({
+        "setup": [script("setup")],
+        "teardown": [script("teardown")],
+    }));
+    let reply = |phase: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(reply_file(phase)).unwrap()).unwrap()
+    };
+
+    let limit = Duration::from_secs(60);
+    let rerun = serve.json_within("rerun_setup", &json!({ "workspace_id": id }).to_string(), limit);
+    assert_eq!(rerun["data"]["status"], "complete", "{rerun}");
+    let setup = reply("setup");
+    assert_eq!(error_code(&setup), "admin_refused", "the setup script was answered as an agent: {setup}");
+
+    let closed = serve.json_within("close_workspace", &json!({ "workspace_id": id }).to_string(), limit);
+    assert_eq!(closed["data"]["closed"], true, "{closed}");
+    let teardown = reply("teardown");
+    assert_eq!(error_code(&teardown), "admin_refused", "the teardown script was answered as an agent: {teardown}");
 }
 
 #[test]
@@ -418,14 +513,16 @@ fn mcp_supervised_client_sees_no_admin_tools_and_is_refused_them() {
     }
     let refused = read_only.call("notify", json!({"message": "x"}));
     assert!(refused["content"][0]["text"].as_str().unwrap().starts_with("access_denied: "), "{refused}");
-    // The app caps every external stdio relay at read-only, regardless of a
-    // client's requested access, before resolving a write's target.
+    // Outside stdio relays registry tools without a local access check, so
+    // the app's gate on the access this client carries is what refuses a
+    // write. It runs before the target checks: a client the app took for full
+    // access would get `workspace_not_found` here, as the supervised one does.
     let send = json!({"workspace_id": "none", "thread_id": "t", "client_request_id": "k", "message": "x"});
     let denied = read_only.call("thread_send", send.clone());
     assert_eq!(denied["isError"], true, "{denied}");
     assert_eq!(denied["structuredContent"]["error"]["code"], "access_denied", "{denied}");
     let reached = supervised.call("thread_send", send);
-    assert_eq!(reached["structuredContent"]["error"]["code"], "access_denied", "{reached}");
+    assert_eq!(reached["structuredContent"]["error"]["code"], "workspace_not_found", "{reached}");
 }
 
 /// The legacy git tools run inside `codemux mcp`, so no gate in the app sees
@@ -436,10 +533,8 @@ fn mcp_supervised_client_sees_no_admin_tools_and_is_refused_them() {
 fn mcp_git_tools_take_file_names_as_paths() {
     let serve = Serve::start(&[]);
     let root = serve.root.path();
-    // Legacy Git tools execute in the MCP process's launch directory when
-    // there is no workspace. No socket write is needed to exercise their
-    // path argument handling.
-    let repo = root.to_path_buf();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-b", "trunk"]);
     git(&repo, &["config", "user.name", "Codemux test"]);
     git(&repo, &["config", "user.email", "test@example.invalid"]);
@@ -448,31 +543,35 @@ fn mcp_git_tools_take_file_names_as_paths() {
     git(&repo, &["commit", "-m", "first"]);
     // A change, so a diff written anywhere would not be empty.
     std::fs::write(repo.join("tracked"), "two\n").unwrap();
+    let created = serve.json("create_workspace", &json!({ "path": repo }).to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
+
     let (kept, fresh) = (root.join("kept.txt"), root.join("fresh.txt"));
     std::fs::write(&kept, "keep\n").unwrap();
     let mut read_only = Mcp::start(&serve, &["--client", "integration-bot", "--access", "read-only"]);
     for target in [&kept, &fresh] {
         let file = format!("--output={}", target.display());
-        let reply = read_only.call("git_diff", json!({ "file": file }));
+        let reply = read_only.call_in(&id, "git_diff", json!({ "file": file }));
         assert_ne!(reply["isError"], true, "{reply}");
         assert_eq!(reply["content"][0]["text"], "", "no file has that name: {reply}");
     }
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), "keep\n", "git_diff overwrote a file");
     assert!(!fresh.exists(), "git_diff created a file");
-    let diff = read_only.call("git_diff", json!({ "file": "tracked" }));
+    let diff = read_only.call_in(&id, "git_diff", json!({ "file": "tracked" }));
     assert!(diff["content"][0]["text"].as_str().unwrap().contains("+two"), "{diff}");
 
     // `--all` as an option would stage the untracked file too.
     std::fs::write(repo.join("untracked"), "new\n").unwrap();
     let mut supervised = Mcp::start(&serve, &["--client", "integration-bot", "--access", "supervised"]);
-    let staged = supervised.call("git_stage", json!({ "file": "--all" }));
+    let staged = supervised.call_in(&id, "git_stage", json!({ "file": "--all" }));
     assert_eq!(staged["isError"], true, "no file has that name: {staged}");
     assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "", "nothing was staged");
-    let staged = supervised.call("git_stage", json!({ "file": "tracked" }));
+    let staged = supervised.call_in(&id, "git_stage", json!({ "file": "tracked" }));
     assert_ne!(staged["isError"], true, "{staged}");
     assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "tracked");
     // `-m` takes the next argument whatever it looks like.
-    let committed = supervised.call("git_commit", json!({ "message": "--amend" }));
+    let committed = supervised.call_in(&id, "git_commit", json!({ "message": "--amend" }));
     assert_ne!(committed["isError"], true, "{committed}");
     assert_eq!(git(&repo, &["log", "--format=%s"]), "--amend\nfirst", "a new commit, not an amended one");
 }
@@ -498,27 +597,56 @@ fn mcp_git_tools_use_launch_directory_only_without_a_workspace() {
     assert!(unscoped["content"][0]["text"].as_str().unwrap().contains("+edited in launch directory"), "{unscoped}");
 }
 
-/// Even a client requesting Supervised access cannot trigger teardown through
-/// the stdio or legacy socket route. The gate runs before workspace lookup.
+/// Whether `id` is an open workspace.
+fn is_open(serve: &Serve, id: &str) -> bool {
+    let state = serve.json("get_app_state", "{}", &[]);
+    let workspaces = state["data"]["workspaces"].as_array().unwrap_or_else(|| panic!("no workspaces: {state}"));
+    workspaces.iter().any(|ws| ws["workspace_id"] == id || ws["workspace_id"]["0"] == id)
+}
+
+/// Archiving or closing a worktree workspace runs its teardown scripts, also
+/// when the worktree stays, and they run any command as the person. So a
+/// supervised client is refused both on the stdio and the socket route
+/// before any teardown starts.
 #[test]
-fn external_clients_cannot_run_archive_or_close() {
+fn supervised_clients_cannot_run_teardown_through_archive_or_close() {
     let serve = Serve::start(&[]);
+    let root = serve.root.path();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "trunk"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "first"]);
+    let params = json!({ "repo_path": repo, "branch": "feat", "layout": "empty" });
+    let created = serve.json("create_worktree_workspace", &params.to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
+    let ran = root.join("teardown-ran");
+    serve.save_project_scripts(&repo, json!({ "teardown": [format!("touch '{}'", ran.display())] }));
+
     let mut supervised = Mcp::start(&serve, &["--client", "integration-bot", "--access", "supervised"]);
-    for name in ["workspace_archive", "workspace_close"] {
-        let refused = supervised.call(name, json!({ "workspace_id": "missing" }));
-        assert_eq!(refused["structuredContent"]["error"]["code"], "access_denied", "{name}: {refused}");
-    }
+    let archived = supervised.call("workspace_archive", json!({ "workspace_id": id }));
+    assert!(!ran.exists(), "a supervised workspace_archive ran the teardown: {archived}");
+    assert_eq!(archived["isError"], true, "{archived}");
+    assert!(archived["content"][0]["text"].as_str().unwrap().starts_with("access_denied: "), "{archived}");
+    let closed = supervised.call("workspace_close", json!({ "workspace_id": id }));
+    assert_eq!(closed["structuredContent"]["error"]["code"], "access_denied", "{closed}");
+    // The socket commands behind the legacy tools, from a supervised CLI.
     let as_bot = [("CODEMUX_CLIENT", "integration-bot"), ("CODEMUX_ACCESS", "supervised")];
     for command in ["archive_workspace", "close_workspace"] {
-        for env in [&as_bot[..], &[][..]] {
-            let refused = serve.json(command, r#"{"workspace_id":"missing"}"#, env);
-            assert_eq!(error_code(&refused), "access_denied", "{command}: {refused}");
-        }
+        let refused = serve.json(command, &json!({ "workspace_id": id }).to_string(), &as_bot);
+        assert!(!ran.exists(), "a supervised {command} ran the teardown: {refused}");
+        assert_eq!(error_code(&refused), "access_denied", "{command}: {refused}");
     }
+    assert!(is_open(&serve, &id), "a refused call closed the workspace");
     let names = supervised.tool_names();
     for hidden in ["workspace_archive", "workspace_close"] {
         assert!(!names.iter().any(|name| name == hidden), "supervised lists {hidden}: {names:?}");
     }
+
+    // The owner's archive runs it, so the refusals above are what kept it from running.
+    let archived = serve.json_within("archive_workspace", &json!({ "workspace_id": id }).to_string(), Duration::from_secs(60));
+    assert_eq!(archived["ok"], true, "{archived}");
+    assert!(ran.exists(), "the owner's archive ran the teardown");
 }
 
 /// A control socket like a Codemux build from before `client.access`
@@ -573,22 +701,39 @@ fn narrowed_mcp_refuses_an_old_app_that_replaced_a_new_one() {
     assert_eq!(*seen.lock().unwrap(), ["status"], "only the version probe reached the older app");
 }
 
-#[test]
-fn legacy_workspace_writes_require_owner_proof() {
-    let serve = Serve::start(&[]);
-    let project = serve.root.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    for (command, params) in [
-        ("create_workspace", json!({ "path": project })),
-        ("close_workspace", json!({ "workspace_id": "missing" })),
-    ] {
-        let refused = serve.json(command, &params.to_string(), &[]);
-        assert_eq!(error_code(&refused), "access_denied", "{command}: {refused}");
-    }
+/// `get_app_state`'s focused workspace id.
+fn active_workspace(serve: &Serve) -> String {
     let state = serve.json("get_app_state", "{}", &[]);
-    assert_eq!(state["ok"], true, "read-only state remains available: {state}");
-    assert!(!state["data"]["workspaces"].as_array().unwrap().iter().any(|workspace|
-        workspace["cwd"] == project.display().to_string()), "the refused create opened the project: {state}");
+    let active = &state["data"]["active_workspace_id"];
+    active.as_str().or_else(|| active["0"].as_str()).unwrap_or_else(|| panic!("no active workspace: {state}")).to_owned()
+}
+
+#[test]
+fn socket_legacy_create_arms_keep_shapes_and_focus() {
+    let serve = Serve::start(&[]);
+    let root = serve.root.path();
+    let (first, second) = (root.join("first"), root.join("second"));
+    for dir in [&first, &second] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let created = serve.json("create_workspace", &json!({ "path": first }).to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
+    assert_eq!(created["data"]["cwd"], first.display().to_string());
+    assert_eq!(created["data"]["created"], true);
+    assert_eq!(active_workspace(&serve), id, "the legacy command still takes focus");
+
+    let background = serve.json("create_workspace", &json!({ "path": second, "select": false }).to_string(), &[]);
+    assert_eq!(background["ok"], true, "{background}");
+    let other = background["data"]["workspace_id"].as_str().unwrap().to_owned();
+    assert_ne!(other, id);
+    assert_eq!(active_workspace(&serve), id, "select:false keeps focus where it was");
+
+    let closed = serve.json("close_workspace", &json!({ "workspace_id": other }).to_string(), &[]);
+    assert_eq!(closed["data"], json!({"workspace_id": other, "closed": true, "worktree_removed": false}), "{closed}");
+    let missing = serve.json("close_workspace", "{}", &[]);
+    assert_eq!(missing["error"], "Missing required parameter: workspace_id", "{missing}");
 }
 
 /// `git` in `dir` with a fixed identity; its trimmed stdout.
@@ -609,8 +754,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn external_cli_cannot_create_a_worktree_branch() {
+fn socket_worktree_default_base_is_repo_default_branch() {
     let serve = Serve::start(&[]);
+    // A repository whose only branch is `trunk`: the old default base `main`
+    // does not exist there.
     let repo = serve.root.path().join("trunk-repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-b", "trunk"]);
@@ -618,8 +765,270 @@ fn external_cli_cannot_create_a_worktree_branch() {
     let trunk = git(&repo, &["rev-parse", "HEAD"]);
 
     let params = json!({ "repo_path": repo, "branch": "feat", "layout": "empty" });
-    let refused = serve.json("create_worktree_workspace", &params.to_string(), &[]);
-    assert_eq!(error_code(&refused), "access_denied", "{refused}");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), trunk);
-    assert_eq!(git(&repo, &["branch", "--list", "feat"]), "", "a refused call created a branch");
+    let created = serve.json("create_worktree_workspace", &params.to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
+    let data = &created["data"];
+    assert_eq!(data["base_branch"], "trunk", "{created}");
+    assert_eq!(data["adopted"], false);
+    let checkout = Path::new(data["cwd"].as_str().unwrap());
+    assert_eq!(git(checkout, &["rev-parse", "HEAD"]), trunk);
+    assert_eq!(git(checkout, &["branch", "--show-current"]), "feat");
+    let id = data["workspace_id"].as_str().unwrap().to_owned();
+    assert_eq!(active_workspace(&serve), id, "the legacy command still takes focus");
+
+    let params = json!({ "repo_path": repo, "branch": "feat-2", "layout": "empty", "select": false });
+    let background = serve.json("create_worktree_workspace", &params.to_string(), &[]);
+    assert_eq!(background["data"]["base_branch"], "trunk", "{background}");
+    assert_eq!(active_workspace(&serve), id, "select:false keeps focus where it was");
+
+    let missing = serve.json("create_worktree_workspace", &json!({ "branch": "x" }).to_string(), &[]);
+    assert_eq!(missing["error"], "Missing required parameter: repo_path", "{missing}");
+}
+
+// ── The owner lock ───────────────────────────────────────────────────────
+
+const PASSPHRASE: &str = "correct horse battery";
+
+/// Turn the owner lock on in `root` before `serve` starts, as `codemux owner
+/// passphrase set` would offline. A cheap argon2 cost keeps the debug build
+/// fast; the server checks a verifier with its own stored parameters.
+fn write_owner_lock(root: &Path, passphrase: &str) {
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    use std::os::unix::fs::DirBuilderExt;
+    let mut dir = root.join("data");
+    for part in [codemux_lib::APP_DIR_NAME, "owner"] {
+        dir = dir.join(part);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let params = argon2::Params::new(8, 1, 1, None).unwrap();
+    let salt = SaltString::encode_b64(b"integration-salt").unwrap();
+    let verifier = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password(passphrase.as_bytes(), &salt)
+        .unwrap()
+        .to_string();
+    let path = dir.join("verifier");
+    std::fs::write(&path, format!("{verifier}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn text(output: &std::process::Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+fn pairing_token(output: &str) -> Option<&str> {
+    output.lines().find_map(|line| line.trim().strip_prefix("Token:").map(str::trim))
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The default: no passphrase is set, and a `codemux` you run from another
+/// shell (an SSH session to a headless server, say) can pair a device and
+/// run the connector without being asked for one, as before the lock existed.
+#[test]
+fn without_the_lock_a_separate_cli_pairs_and_administers_the_connector() {
+    let serve = Serve::start(&[]);
+    let status = serve.cli(&["owner", "passphrase", "status"], &[]);
+    assert!(text(&status).contains("The owner lock is off"), "{}", text(&status));
+
+    let paired = serve.cli(&["remote", "pair", "--name", "phone"], &[]);
+    let paired_text = text(&paired);
+    assert!(paired.status.success(), "{paired_text}");
+    assert!(paired_text.contains("Pairing link:"), "{paired_text}");
+    let token = pairing_token(&paired_text).expect("a pairing token");
+    assert!(!serve.log().contains(token), "the new link reached the server's own output");
+
+    let port = free_port().to_string();
+    let enabled = serve.cli(&["connector", "enable", "--port", &port, "--no-origin"], &[]);
+    assert!(enabled.status.success(), "{}", text(&enabled));
+    let issued = serve.cli(&["connector", "issue", "--label", "bot", "--access", "read-only"], &[]);
+    assert!(issued.status.success(), "{}", text(&issued));
+    let revoked = serve.cli(&["connector", "revoke", "bot"], &[]);
+    assert!(revoked.status.success(), "{}", text(&revoked));
+    let listed = serve.json("agent_connector_status", "{}", &[]);
+    assert_eq!(listed["data"]["enabled"], true, "{listed}");
+    assert!(listed["data"]["clients"].as_array().unwrap().is_empty(), "the grant was revoked: {listed}");
+}
+
+/// With the lock on, a separate process can read, but every change needs
+/// the passphrase on that request: the CLI without a terminal is refused,
+/// a wrong passphrase is refused, and the right one admits one request.
+#[test]
+fn with_the_lock_on_a_separate_cli_needs_the_passphrase_for_each_change() {
+    let serve = Serve::start_locked(PASSPHRASE);
+    assert_eq!(serve.json("status", "{}", &[])["ok"], true, "reads need no passphrase");
+    let status = serve.cli(&["owner", "passphrase", "status"], &[]);
+    assert!(text(&status).contains("The owner lock is on"), "{}", text(&status));
+
+    // No terminal: refused with a message that says how to run it.
+    let refused = serve.cli(&["remote", "pair"], &[]);
+    let refused_text = text(&refused);
+    assert!(!refused.status.success());
+    assert!(refused_text.contains("owner passphrase") && refused_text.contains("interactive"), "{refused_text}");
+    assert!(pairing_token(&refused_text).is_none(), "{refused_text}");
+    for (command, params) in [
+        ("notify", json!({"message": "must not appear"})),
+        ("web_remote_pair", json!({})),
+        ("agent_connector_set_config", json!({"enabled": true, "public_origin": null})),
+        ("owner_lock_clear", json!({})),
+    ] {
+        let reply = serve.json(command, &params.to_string(), &[]);
+        assert_eq!(error_code(&reply), "owner_proof_required", "{command}: {reply}");
+    }
+
+    // A wrong passphrase is refused and changes nothing.
+    let wrong = serve.raw("web_remote_pair", json!({}), Some("wrong horse battery"), None);
+    assert_eq!(error_code(&wrong), "owner_proof_rejected", "{wrong}");
+
+    // The right one: a fresh pairing link, and connector enable, issue and revoke.
+    let paired = serve.raw("web_remote_pair", json!({"name": "phone"}), Some(PASSPHRASE), None);
+    assert_eq!(paired["ok"], true, "{paired}");
+    let token = paired["data"]["token"].as_str().expect("a pairing token");
+    assert!(!serve.log().contains(token), "the new link reached the server's own output");
+    let port = free_port();
+    let enabled = serve.raw("agent_connector_set_config", json!({"enabled": true, "public_origin": null, "port": port}), Some(PASSPHRASE), None);
+    assert_eq!(enabled["ok"], true, "{enabled}");
+    let issued = serve.raw("agent_connector_issue", json!({"label": "bot", "access": "read_only"}), Some(PASSPHRASE), None);
+    assert_eq!(issued["ok"], true, "{issued}");
+    let listed = serve.raw("agent_connector_status", json!({}), Some(PASSPHRASE), None);
+    let client = listed["data"]["clients"][0]["id"].as_str().expect("the issued grant").to_owned();
+    let revoked = serve.raw("agent_connector_revoke", json!({"client_id": client}), Some(PASSPHRASE), None);
+    assert_eq!(revoked["ok"], true, "{revoked}");
+    let listed = serve.raw("agent_connector_status", json!({}), Some(PASSPHRASE), None);
+    assert!(listed["data"]["clients"].as_array().unwrap().is_empty(), "{listed}");
+
+    // A proof covers its own request only.
+    let after = serve.raw("agent_connector_status", json!({}), None, None);
+    assert_eq!(error_code(&after), "owner_proof_required", "{after}");
+}
+
+/// Repeated wrong passphrases make the server wait before it checks another
+/// one, even the right one.
+#[test]
+fn wrong_passphrases_are_throttled() {
+    let serve = Serve::start_locked(PASSPHRASE);
+    for attempt in 0..5 {
+        let wrong = serve.raw("notify", json!({"message": "x"}), Some("wrong horse battery"), None);
+        assert_eq!(error_code(&wrong), "owner_proof_rejected", "attempt {attempt}: {wrong}");
+    }
+    let throttled = serve.raw("notify", json!({"message": "x"}), Some(PASSPHRASE), None);
+    assert_eq!(error_code(&throttled), "owner_proof_rejected", "{throttled}");
+    assert!(throttled["error"].as_str().unwrap().contains("Too many"), "{throttled}");
+    std::thread::sleep(Duration::from_millis(1100));
+    let allowed = serve.raw("notify", json!({"message": "x"}), Some(PASSPHRASE), None);
+    assert_eq!(allowed["ok"], true, "the wait passed: {allowed}");
+}
+
+/// An agent process never gets Admin, and so can never set, change or clear
+/// the owner lock, with the lock off or on and whatever it sends.
+#[test]
+fn agent_processes_cannot_manage_the_owner_lock() {
+    let marker = [(AGENT_PROCESS, "1")];
+    let verifier = json!({"verifier": "$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"}).to_string();
+
+    let unlocked = Serve::start(&[]);
+    let set = unlocked.json("owner_lock_set", &verifier, &marker);
+    assert_eq!(error_code(&set), "admin_refused", "{set}");
+    let cli = unlocked.cli(&["owner", "passphrase", "status"], &marker);
+    assert!(text(&cli).contains("The owner lock is off"), "{}", text(&cli));
+    let still_off = unlocked.json("owner_lock_status", "{}", &[]);
+    assert_eq!(still_off["data"]["enabled"], false, "{still_off}");
+
+    let locked = Serve::start_locked(PASSPHRASE);
+    for command in ["owner_lock_clear", "web_remote_pair"] {
+        let marked = locked.json(command, "{}", &marker);
+        assert_eq!(error_code(&marked), "admin_refused", "{command}: {marked}");
+        // Even with the passphrase, a self-declared agent is not the owner.
+        let proven = locked.raw(command, json!({}), Some(PASSPHRASE), Some("1"));
+        assert_eq!(error_code(&proven), "admin_refused", "{command}: {proven}");
+    }
+    let replaced = locked.raw("owner_lock_set", serde_json::from_str(&verifier).unwrap(), Some(PASSPHRASE), Some("1"));
+    assert_eq!(error_code(&replaced), "admin_refused", "{replaced}");
+    let still_on = locked.json("owner_lock_status", "{}", &[]);
+    assert_eq!(still_on["data"]["enabled"], true, "{still_on}");
+}
+
+/// At a real terminal the CLI asks for the passphrase without echo, once,
+/// and the command then runs as the owner. A wrong answer is refused.
+#[test]
+fn the_cli_asks_for_the_passphrase_at_a_terminal() {
+    let serve = Serve::start_locked(PASSPHRASE);
+    let run = |answer: &str| -> (bool, String) {
+        use portable_pty::{CommandBuilder, PtySize};
+        let pty = portable_pty::native_pty_system()
+            .openpty(PtySize { rows: 40, cols: 200, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut cmd = CommandBuilder::new(CODEMUX);
+        cmd.env_clear();
+        cmd.cwd(serve.root.path());
+        let root = serve.root.path();
+        for (key, value) in [
+            ("HOME", root.to_path_buf()),
+            ("PATH", "/usr/bin:/bin".into()),
+            ("LANG", "C.UTF-8".into()),
+            ("TERM", "dumb".into()),
+            ("XDG_CONFIG_HOME", root.join("config")),
+            ("XDG_DATA_HOME", root.join("data")),
+            ("XDG_STATE_HOME", root.join("state")),
+            ("XDG_CACHE_HOME", root.join("cache")),
+            ("XDG_RUNTIME_DIR", root.join("run")),
+        ] {
+            cmd.env(key, value);
+        }
+        cmd.args(["remote", "pair"]);
+        let mut child = pty.slave.spawn_command(cmd).unwrap();
+        drop(pty.slave);
+        let mut reader = pty.master.try_clone_reader().unwrap();
+        let mut writer = pty.master.take_writer().unwrap();
+        // The prompt is printed before echo is turned off; answer only once
+        // the terminal stopped echoing, as a person typing would.
+        let master_fd = pty.master.as_raw_fd().expect("a pty master fd");
+        let echoing = || {
+            // SAFETY: `termios` is plain data and the fd stays open while `pty` lives.
+            let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+            let read = unsafe { libc::tcgetattr(master_fd, &mut termios) };
+            read != 0 || termios.c_lflag & libc::ECHO != 0
+        };
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            while let Ok(read) = reader.read(&mut buffer) {
+                if read == 0 || tx.send(buffer[..read].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut output = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut answered = false;
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the CLI never finished:\n{}", String::from_utf8_lossy(&output));
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                output.extend(chunk);
+            }
+            if !answered && String::from_utf8_lossy(&output).contains("Owner passphrase:") && !echoing() {
+                writer.write_all(format!("{answer}\r").as_bytes()).unwrap();
+                writer.flush().unwrap();
+                answered = true;
+            }
+        }
+        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+            output.extend(chunk);
+        }
+        let success = child.wait().unwrap().success();
+        let output = String::from_utf8_lossy(&output).into_owned();
+        assert!(answered, "the CLI never asked:\n{output}");
+        assert_eq!(output.matches("Owner passphrase:").count(), 1, "asked once:\n{output}");
+        assert!(!output.contains(answer), "the passphrase was echoed:\n{output}");
+        (success, output)
+    };
+
+    let (ok, output) = run(PASSPHRASE);
+    assert!(ok && output.contains("Pairing link:"), "{output}");
+    let token = pairing_token(&output).expect("a pairing token");
+    assert!(!serve.log().contains(token), "the new link reached the server's own output");
+    let (ok, output) = run("wrong horse battery");
+    assert!(!ok && output.contains("owner passphrase is incorrect"), "{output}");
 }
