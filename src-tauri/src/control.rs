@@ -2579,8 +2579,13 @@ async fn dispatch_socket_request<R: Runtime>(
         // changes neither the saved session nor the remote settings.
         // Changes nothing: answers whether this caller may administer remote
         // access here (the Admin gate ran before this arm). `connect off`
-        // asks it before it stops the managed service or saves anything.
-        "web_remote_admin_check" => Ok(serde_json::json!({ "ready": true })),
+        // asks it before it stops the managed service or saves anything, and
+        // trusts the answer only from that service's own run: systemd sets
+        // `INVOCATION_ID` in every process of a service invocation.
+        "web_remote_admin_check" => Ok(serde_json::json!({
+            "ready": true,
+            "invocation_id": std::env::var("INVOCATION_ID").ok().filter(|id| !id.is_empty()),
+        })),
         "web_remote_connect" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args {

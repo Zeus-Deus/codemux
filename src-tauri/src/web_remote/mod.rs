@@ -779,13 +779,17 @@ async fn live_connect_with<D: TransportDriver>(
             requested.port
         ));
     }
-    let restored = {
+    // Restoring the address and restarting the listener are separate: the
+    // rollback is saved whenever the address is still this request's, and
+    // the listener is restarted only if it is still wanted (Settings may
+    // have turned it off while the bind failed).
+    let (restored, restart) = {
         let mut cfg = shared.config.lock().unwrap();
-        let unchanged = ListenAddress::of(&cfg) == requested;
-        if unchanged {
+        let restored = ListenAddress::of(&cfg) == requested;
+        if restored {
             previous.apply(&mut cfg);
         }
-        unchanged && lan_wanted(&cfg)
+        (restored, restored && lan_wanted(&cfg))
     };
     if !restored {
         return Err(format!(
@@ -794,6 +798,12 @@ async fn live_connect_with<D: TransportDriver>(
         ));
     }
     persist();
+    if !restart {
+        return Err(format!(
+            "Relay is on, but the network listener could not move to port {}: {error}. Port {} is kept, and the listener stays off as it is now set.",
+            requested.port, previous.port
+        ));
+    }
     match driver.start_lan().await {
         Ok(()) => Err(format!(
             "Relay is on, but the network listener could not move to port {}: {error}. It stays on port {}.",
@@ -2999,6 +3009,45 @@ mod tests {
         let error = live_connect_with(&shared, &driver, || {}, true, None, Some(4399)).await.unwrap_err();
         assert!(error.contains("changed again meanwhile"), "{error}");
         assert_eq!(shared.config.lock().unwrap().port, 4500);
+    }
+
+    #[tokio::test]
+    async fn a_failed_rebind_saves_the_old_address_even_if_lan_was_turned_off_meanwhile() {
+        let shared = shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: true,
+            relay_mode_enabled: false,
+            port: 4377,
+            ..WebRemoteConfig::default()
+        });
+        // Settings turns LAN off while the new port fails to bind.
+        struct OffMeanwhile<'a>(TakenPortDriver<'a>);
+        impl TransportDriver for OffMeanwhile<'_> {
+            async fn start_lan(&self) -> Result<(), String> {
+                let result = self.0.start_lan().await;
+                apply_config_change(&mut self.0.shared.config.lock().unwrap(), ConfigChange {
+                    lan_enabled: Some(false),
+                    ..ConfigChange::default()
+                });
+                result
+            }
+            fn stop_lan(&self) { self.0.stop_lan() }
+            async fn start_relay(&self) { self.0.start_relay().await }
+            fn stop_relay(&self) { self.0.stop_relay() }
+        }
+        let driver = OffMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
+        let saved = Mutex::new(Vec::new());
+        let error = live_connect_with(&shared, &driver, || saved.lock().unwrap().push(shared.config.lock().unwrap().clone()), true, None, Some(4399))
+            .await
+            .unwrap_err();
+        assert!(error.contains("Port 4377 is kept") && error.contains("stays off"), "{error}");
+        let saved = saved.lock().unwrap();
+        let last = saved.last().expect("the rollback was saved");
+        assert_eq!(last.port, 4377, "the failed address is not left on disk");
+        assert!(!last.lan_enabled && last.lan_explicitly_disabled, "the LAN-off choice is saved too: {last:?}");
+        assert_eq!(saved.len(), 2);
+        assert!(!lan_wanted(&shared.config.lock().unwrap()));
+        assert_eq!(*driver.0.calls.lock().unwrap(), ["stop_lan", "start_lan 4399", "start_relay"], "the listener was not restarted");
     }
 
     #[tokio::test]

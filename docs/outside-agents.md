@@ -307,7 +307,7 @@ Run `codemux serve` on the server. A bot on the same server uses the [On this co
 - `codemux remote pair` prints a fresh pairing link for a phone or browser while the server keeps running, also when the `codemux connect` service runs it. The link is printed only in that SSH session, never to the server's log or the journal.
 - With the [owner lock](#the-owner-lock) on, each of these asks for the owner passphrase first.
 
-For a managed headless service, `codemux connect off` first asks the running service whether you may turn it off (agents can't; with the owner lock on, it asks for the passphrase). Then it stops the service and saves relay and LAN access as off. If the service runs but doesn't answer, nothing is changed: wait for it to start, or stop it with `systemctl --user stop codemux.service`, then run `codemux connect off` again. If the service cannot be removed, it reports that separately after saving the off settings.
+For a managed headless service, `codemux connect off` first asks the running service whether you may turn it off (agents can't; with the owner lock on, it asks for the passphrase). Only the service's own run can approve it: if another Codemux, such as the desktop app, answers instead, nothing is changed. Then it stops the service and saves relay and LAN access as off. If the service runs but doesn't answer yet, nothing is changed: wait for it to start, or stop it with `systemctl --user stop codemux.service`, then run `codemux connect off` again. If the service cannot be removed, it reports that separately after saving the off settings.
 
 ## The end-to-end flow
 
