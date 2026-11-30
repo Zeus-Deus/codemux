@@ -115,14 +115,12 @@ export function openEnvironmentConnection(
     }
     instance = next;
   };
-  const acceptSnapshot = (snapshot: AppStateSnapshot) => {
+  const acceptSnapshot = (snapshot: AppStateSnapshot, fetched = false) => {
     observeInstance(snapshot.snapshot_instance);
     const incoming = snapshot.snapshot_revision ?? 0;
-    if (appState && incoming > 0 && incoming <= revision) {
-      if (awaitingSnapshot && incoming === revision) {
-        receivedSnapshot = true;
-        drain();
-      }
+    // A fetch can include changes that have not yet been emitted and given
+    // a new revision. A repeated event at the same revision is a duplicate.
+    if (appState && incoming > 0 && (incoming < revision || (!fetched && incoming === revision))) {
       return;
     }
     receivedSnapshot = true;
@@ -140,7 +138,7 @@ export function openEnvironmentConnection(
       .invoke("get_app_state")
       .then((snapshot) => {
         if (closed || epoch !== fetchEpoch) return;
-        acceptSnapshot(snapshot as AppStateSnapshot);
+        acceptSnapshot(snapshot as AppStateSnapshot, true);
         update({ error: null });
         succeeded = true;
       })

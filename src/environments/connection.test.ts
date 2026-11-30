@@ -194,7 +194,7 @@ describe("openEnvironmentConnection", () => {
   });
 
   it.each(["removed", "unchanged"] as const)(
-    "keeps a cached blocker out of the queue until a reconnect confirms it was %s",
+    "keeps a cached blocker out of the queue until a same-revision reconnect snapshot shows it was %s",
     async (outcome) => {
       vi.useFakeTimers();
       const blockedState = (id: string): AppStateSnapshot => {
@@ -251,7 +251,7 @@ describe("openEnvironmentConnection", () => {
         const request = reconnected.frames.find((frame) => frame.cmd === "get_app_state");
         expect(request).toBeDefined();
         reconnected.send({
-          t: "ok", id: request?.id, data: outcome === "removed" ? snapshot(2, []) : cached,
+          t: "ok", id: request?.id, data: outcome === "removed" ? snapshot(1, []) : cached,
         });
         await vi.advanceTimersByTimeAsync(0);
         expect(useEnvironmentsStore.getState().environments[device.deviceId].awaitingSnapshot).toBe(false);
