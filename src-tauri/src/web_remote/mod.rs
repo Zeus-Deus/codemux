@@ -794,8 +794,8 @@ impl ListenAddress {
 /// the config lock, then reconcile. Nothing is awaited between the decision
 /// and the switch change, and a change whose save fails is not made at all.
 ///
-/// Relay stays on whatever the listener does. A listener that cannot bind is
-/// reported as an error rather than swallowed. When the request moved a
+/// The relay is reconciled independently of the LAN listener. A listener
+/// that cannot bind is reported as an error. When the request moved a
 /// listener that was working, the previous address is restored and rebound,
 /// but only if the saved address is still the one this request set, so a
 /// later change in Settings is never overwritten.
@@ -845,13 +845,12 @@ async fn reconcile_after_connect<D: TransportDriver>(
         driver.stop_lan();
     }
     let (lan, relay) = reconcile_transports_outcome_with(shared, driver).await;
-    let relay = ConnectRelay::of(&relay, relay_wanted_now(shared));
     let Err(error) = lan else {
-        return Ok(relay);
+        return Ok(ConnectRelay::of(&relay, relay_wanted_now(shared)));
     };
     if !rebind {
         return Err(format!(
-            "Relay is on, but the network listener could not bind port {}: {error}. Codemux keeps retrying.",
+            "The network listener could not bind port {}: {error}. Codemux keeps retrying.",
             requested.port
         ));
     }
@@ -870,30 +869,30 @@ async fn reconcile_after_connect<D: TransportDriver>(
         Ok(outcome) => outcome,
         Err(save) => {
             return Err(format!(
-                "Relay is on, but the network listener could not move to port {}: {error}. Restoring port {} could not be saved: {save}.",
+                "The network listener could not move to port {}: {error}. Restoring port {} could not be saved: {save}.",
                 requested.port, previous.port
             ));
         }
     };
     if !restored {
         return Err(format!(
-            "Relay is on, but the network listener could not bind port {}: {error}. The address was changed again meanwhile and is left as saved.",
+            "The network listener could not bind port {}: {error}. The address was changed again meanwhile and is left as saved.",
             requested.port
         ));
     }
     if !restart {
         return Err(format!(
-            "Relay is on, but the network listener could not move to port {}: {error}. Port {} is kept, and the listener stays off as it is now set.",
+            "The network listener could not move to port {}: {error}. Port {} is kept, and the listener stays off as it is now set.",
             requested.port, previous.port
         ));
     }
     match driver.start_lan().await {
         Ok(()) => Err(format!(
-            "Relay is on, but the network listener could not move to port {}: {error}. It stays on port {}.",
+            "The network listener could not move to port {}: {error}. It stays on port {}.",
             requested.port, previous.port
         )),
         Err(again) => Err(format!(
-            "Relay is on, but the network listener could not move to port {}: {error}. Port {} is kept, but could not be bound again either: {again}. Codemux keeps retrying.",
+            "The network listener could not move to port {}: {error}. Port {} is kept, but could not be bound again either: {again}. Codemux keeps retrying.",
             requested.port, previous.port
         )),
     }
@@ -1134,8 +1133,8 @@ pub(crate) enum RelaySync {
     /// teardown joined, no endpoint installed.
     Stopped,
     /// The saved switch was on. `accepting` says whether the endpoint was up
-    /// when the transition ended; if not, its start failed in a way the
-    /// registration supervisor retries.
+    /// when the transition ended. If it is down, the supervisor retries
+    /// while relay is still wanted.
     Started { accepting: bool },
 }
 
@@ -1147,8 +1146,8 @@ pub(crate) enum ConnectRelay {
     Started,
     /// Relay is still wanted but not up yet; the supervisor keeps trying.
     Starting,
-    /// A change saved meanwhile turned relay off again before this
-    /// `connect`'s transition ran; nothing will start it.
+    /// A change saved meanwhile turned relay off before this `connect`
+    /// brought it up.
     Superseded,
 }
 
@@ -1156,12 +1155,9 @@ impl ConnectRelay {
     fn of(synced: &Result<RelaySync, String>, still_wanted: bool) -> Self {
         match synced {
             Ok(RelaySync::Started { accepting: true }) => Self::Started,
-            Ok(RelaySync::Started { accepting: false }) => Self::Starting,
             Ok(RelaySync::Stopped) => Self::Superseded,
-            // Busy or still stopping: the supervisor retries while relay is
-            // wanted.
-            Err(_) if still_wanted => Self::Starting,
-            Err(_) => Self::Superseded,
+            _ if still_wanted => Self::Starting,
+            _ => Self::Superseded,
         }
     }
 
@@ -3423,7 +3419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_rebind_saves_the_old_address_even_if_lan_was_turned_off_meanwhile() {
+    async fn a_failed_rebind_saves_the_old_address_when_both_transports_are_turned_off() {
         let shared = shared_with(WebRemoteConfig {
             enabled: true,
             lan_enabled: true,
@@ -3431,19 +3427,20 @@ mod tests {
             port: 4377,
             ..WebRemoteConfig::default()
         });
-        // Settings turns LAN off while the new port fails to bind.
+        // Settings turns both transports off while the new port fails to bind.
         struct OffMeanwhile<'a>(TakenPortDriver<'a>);
         impl TransportDriver for OffMeanwhile<'_> {
             async fn start_lan(&self) -> Result<(), String> {
                 let result = self.0.start_lan().await;
                 apply_config_change(&mut self.0.shared.config.lock().unwrap(), ConfigChange {
                     lan_enabled: Some(false),
+                    relay_mode_enabled: Some(false),
                     ..ConfigChange::default()
                 });
                 result
             }
             fn stop_lan(&self) { self.0.stop_lan() }
-            async fn start_relay(&self) -> Result<RelaySync, String> { self.0.start_relay().await }
+            async fn start_relay(&self) -> Result<RelaySync, String> { self.0.stop_relay().await }
             async fn stop_relay(&self) -> Result<RelaySync, String> { self.0.stop_relay().await }
         }
         let driver = OffMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
@@ -3452,13 +3449,15 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("Port 4377 is kept") && error.contains("stays off"), "{error}");
+        assert!(error.starts_with("The network listener could not move to port 4399:"), "{error}");
         let saved = saved.lock().unwrap();
         let last = saved.last().expect("the rollback was saved");
         assert_eq!(last.port, 4377, "the failed address is not left on disk");
         assert!(!last.lan_enabled && last.lan_explicitly_disabled, "the LAN-off choice is saved too: {last:?}");
+        assert!(!last.relay_mode_enabled, "the relay-off choice is saved too: {last:?}");
         assert_eq!(saved.len(), 2);
-        assert!(!lan_wanted(&shared.config.lock().unwrap()));
-        assert_eq!(*driver.0.calls.lock().unwrap(), ["stop_lan", "start_lan 4399", "start_relay"], "the listener was not restarted");
+        assert_eq!(desired_transports(&shared.config.lock().unwrap()), (false, false));
+        assert_eq!(*driver.0.calls.lock().unwrap(), ["stop_lan", "start_lan 4399", "stop_relay"], "the listener was not restarted");
     }
 
     #[test]
@@ -3608,7 +3607,7 @@ mod tests {
         });
         let driver = TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) };
         let error = live_connect_with(&shared, &driver, saved_ok, saved_ok, false, None, None).await.unwrap_err();
-        assert!(error.contains("Relay is on") && error.contains("4399"), "{error}");
+        assert!(error.starts_with("The network listener could not bind port 4399:"), "{error}");
         assert!(error.ends_with(CONNECT_SAVED_NOTE), "a post-commit error says what stays saved: {error}");
         assert!(shared.config.lock().unwrap().relay_mode_enabled);
     }

@@ -74,6 +74,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(test)]
+use tokio::sync::oneshot;
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
@@ -2709,11 +2711,29 @@ pub(crate) struct TestHooks {
     /// Bind direct-only endpoints with a throwaway key: no relay server, and
     /// no key file written.
     pub(crate) local_bind: std::sync::atomic::AtomicBool,
+    /// Pause a bound endpoint immediately before the install check.
+    before_install: Mutex<Option<BindPause>>,
     /// When set, every teardown waits here, before it joins the accept loop,
     /// for a permit.
     pub(crate) teardown_gate: Mutex<Option<Arc<Semaphore>>>,
     /// Use [`TEST_STOP_WAIT`] and [`TEST_TRANSITION_DEADLINE`].
     pub(crate) short_deadlines: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+struct BindPause {
+    bound: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+impl TestHooks {
+    pub(crate) fn pause_before_install(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (bound, wait_until_bound) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.before_install.lock().unwrap() = Some(BindPause { bound, resume });
+        (wait_until_bound, release)
+    }
 }
 
 #[cfg(test)]
@@ -2861,6 +2881,14 @@ pub(crate) async fn start_locked<R: Runtime>(
         return Ok(());
     }
     let endpoint = bind_endpoint(shared).await?;
+    #[cfg(test)]
+    {
+        let pause = shared.iroh.test.before_install.lock().unwrap().take();
+        if let Some(pause) = pause {
+            let _ = pause.bound.send(());
+            let _ = pause.resume.await;
+        }
+    }
 
     // Relay (or remote access) may have been switched off while the bind was
     // in flight. Check and install under one config-lock hold: every disable

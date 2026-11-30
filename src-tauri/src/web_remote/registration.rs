@@ -140,6 +140,14 @@ impl RegistrationManager {
         self.inner.lock().unwrap().refresh.is_some()
     }
 
+    /// Park the supervisor so a manual transition owns the first bind.
+    #[cfg(test)]
+    pub(crate) fn park_for_test(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        assert!(inner.refresh.is_none());
+        inner.refresh = Some(tauri::async_runtime::spawn(std::future::pending()));
+    }
+
     fn record_success(&self, reg: &DeviceRegistration) {
         let mut inner = self.inner.lock().unwrap();
         inner.status.registered = true;

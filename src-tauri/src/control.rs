@@ -3492,6 +3492,17 @@ mod tests {
     /// success banner with a "still starting" note. The sign-in stays saved.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_live_connect_overtaken_by_a_relay_off_is_reported_superseded() {
+        assert_live_connect_superseded(false).await;
+    }
+
+    /// Relay-off is saved after `connect` binds, before it installs the
+    /// endpoint. The CLI must report that the newer setting took effect.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_connect_overtaken_during_relay_bind_is_reported_superseded() {
+        assert_live_connect_superseded(true).await;
+    }
+
+    async fn assert_live_connect_superseded(during_bind: bool) {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
         crate::web_remote::update_config_headless(&db, |cfg| {
@@ -3514,26 +3525,49 @@ mod tests {
         shared.iroh.test_hooks().local_bind.store(true, std::sync::atomic::Ordering::Release);
         crate::web_remote::ensure_config_hydrated(app.handle(), &shared);
 
-        let held = shared.iroh.transition().await.unwrap();
+        let (held, bind_pause) = if during_bind {
+            shared.registration.park_for_test();
+            (None, Some(shared.iroh.test_hooks().pause_before_install()))
+        } else {
+            (Some(shared.iroh.transition().await.unwrap()), None)
+        };
         let connect = tokio::spawn({
             let app = app.handle().clone();
-            async move { dispatch_request(&app, request("web_remote_connect", serde_json::json!({"session": session}))).await }
+            async move {
+                dispatch_request(
+                    &app,
+                    request("web_remote_connect", serde_json::json!({"session": session})),
+                )
+                .await
+            }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled {
-                tokio::task::yield_now().await;
+        let resume_bind = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            if let Some((bound, resume)) = bind_pause {
+                bound.await.expect("connect bound a relay endpoint");
+                Some(resume)
+            } else {
+                while !crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled {
+                    tokio::task::yield_now().await;
+                }
+                None
             }
         })
         .await
-        .expect("connect saved relay on");
+        .expect("connect reached the expected pause");
         crate::web_remote::commit_live_config(app.handle(), |cfg| {
             crate::web_remote::connect::apply_disconnect_request(cfg);
             Ok(((), true))
         })
         .unwrap();
         drop(held);
+        if let Some(resume) = resume_bind {
+            resume
+                .send(())
+                .expect("connect is still waiting to install the endpoint");
+        }
 
         let reply = connect.await.unwrap();
+        crate::web_remote::registration::stop(&shared);
         let data = reply.data.expect("the sign-in and settings were saved");
         assert_eq!(data["relay_outcome"], "superseded", "{data}");
         let refused = crate::web_remote::connect::live_connect_relay(&data).unwrap_err();
