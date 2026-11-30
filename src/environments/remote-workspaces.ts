@@ -12,8 +12,8 @@ export interface RemoteWorkspace {
    *  `<deviceId>/<workspace_id>`: ids are only unique per machine, and every
    *  per-workspace store in the sidebar is keyed by that id. */
   workspace: WorkspaceSnapshot;
-  /** `live` is false while the machine is unreachable: the card shows its
-   *  last known workspace without claiming a live agent state. */
+  /** Without a confirmed connection snapshot the card shows the last known
+   *  workspace without claiming a live agent state. */
   machine: RemoteMachine;
   status: ActivePaneStatus | null;
   repo: { name: string; path: string };
@@ -41,7 +41,7 @@ function scoped(machineId: string, workspace: WorkspaceSnapshot): WorkspaceSnaps
 const machineCache = new Map<string, RemoteMachine>();
 
 function machineOf(view: EnvironmentView): RemoteMachine {
-  const live = view.status === "connected";
+  const live = view.status === "connected" && !view.awaitingSnapshot;
   const key = `${view.device.deviceId}\n${view.device.name}\n${live}`;
   let machine = machineCache.get(key);
   if (!machine) {

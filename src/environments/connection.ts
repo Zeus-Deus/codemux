@@ -61,6 +61,8 @@ export function openEnvironmentConnection(
   let buffer = new Map<number, AppStateDelta>();
   let gapTimer: ReturnType<typeof setTimeout> | undefined;
   let connected = false;
+  let awaitingSnapshot = false;
+  let receivedSnapshot = false;
   let fetching = false;
   let fetchEpoch = 0;
   let requiredRevision = 0;
@@ -88,7 +90,13 @@ export function openEnvironmentConnection(
       appState = drained.appState.snapshot_revision === revision
         ? drained.appState
         : { ...drained.appState, snapshot_revision: revision };
-      update({ appState });
+      if (awaitingSnapshot && receivedSnapshot && buffer.size === 0 && revision >= requiredRevision) {
+        awaitingSnapshot = false;
+        // Make the state and its confirmation visible in the same update.
+        update({ appState, awaitingSnapshot: false });
+      } else {
+        update({ appState });
+      }
     }
     followGap();
   };
@@ -96,6 +104,7 @@ export function openEnvironmentConnection(
     if (!next) return;
     if (instance && instance !== next) {
       appState = null;
+      receivedSnapshot = false;
       revision = 0;
       requiredRevision = 0;
       buffer = new Map();
@@ -109,7 +118,14 @@ export function openEnvironmentConnection(
   const acceptSnapshot = (snapshot: AppStateSnapshot) => {
     observeInstance(snapshot.snapshot_instance);
     const incoming = snapshot.snapshot_revision ?? 0;
-    if (appState && incoming > 0 && incoming <= revision) return;
+    if (appState && incoming > 0 && incoming <= revision) {
+      if (awaitingSnapshot && incoming === revision) {
+        receivedSnapshot = true;
+        drain();
+      }
+      return;
+    }
+    receivedSnapshot = true;
     appState = snapshot;
     revision = incoming > 0 ? incoming : revision;
     drain();
@@ -153,7 +169,7 @@ export function openEnvironmentConnection(
   const acceptHeartbeat = (payload: RevisionHeartbeat) => {
     observeInstance(payload.instance);
     requiredRevision = Math.max(requiredRevision, payload.revision);
-    if (!appState || requiredRevision > revision) resync();
+    if (!appState || (awaitingSnapshot && !receivedSnapshot) || requiredRevision > revision) resync();
   };
 
   const deps = createIrohConnection({
@@ -192,8 +208,10 @@ export function openEnvironmentConnection(
         }
       },
       onStatusChange: (status) => {
-        update({ status, ...(status === "connected" ? { error: null } : {}) });
         connected = status === "connected";
+        awaitingSnapshot = connected;
+        receivedSnapshot = false;
+        update({ status, ...(connected ? { error: null, awaitingSnapshot: true } : {}) });
         fetchEpoch += 1;
         fetching = false;
         clearGap();
