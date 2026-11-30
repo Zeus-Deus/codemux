@@ -225,18 +225,15 @@ async fn checkpoint_case(kind: ProviderKind, action: &str) {
         let binary = if kind == ProviderKind::Codex {
             wrapper(root, "parent", json!([]))
         } else {
-            use std::os::unix::fs::PermissionsExt;
             let binary = root.join("bin/parent");
-            std::fs::write(
+            write_executable(
                 &binary,
-                format!(
+                &format!(
                     "#!/bin/sh\nexport FAKE_CLAUDE_SIDECAR_CAPTURE='{}'\nexec '{}' \"$@\"\n",
                     root.join("parent-trace.jsonl").display(),
                     helper.display()
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            );
             binary
         };
         if matches!(action, "unknown" | "empty") {
@@ -777,7 +774,6 @@ async fn ordinary_queue_and_stop_before_ack_preserve_native_turn_tracking() {
 async fn completion_before_ack(kind: ProviderKind, mode: &str) {
     use crate::agent_provider::{ProviderRuntimeEvent, SendTurnInput, SessionStatus};
     use futures_util::StreamExt;
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("bin")).unwrap();
@@ -841,8 +837,7 @@ async fn completion_before_ack(kind: ProviderKind, mode: &str) {
         "FAKE_CLAUDE_SIDECAR_SCRIPT"
     };
     let ack_env = if mode == "inner-normal" { String::new() } else { format!("export FAKE_{prefix}_FIRST_ACK_GATE='{}'\n", gate.display()) };
-    std::fs::write(&binary, format!("#!/bin/sh\nexport {script_key}='{}'\nexport FAKE_CLAUDE_SIDECAR_CAPTURE='{}'\n{ack_env}exec '{}' \"$@\"\n",root.join("script.json").display(),root.join("trace.jsonl").display(),helper.display())).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&binary, &format!("#!/bin/sh\nexport {script_key}='{}'\nexport FAKE_CLAUDE_SIDECAR_CAPTURE='{}'\n{ack_env}exec '{}' \"$@\"\n",root.join("script.json").display(),root.join("trace.jsonl").display(),helper.display()));
     let provider: Arc<dyn AgentProvider> = if kind == ProviderKind::Codex {
         Arc::new(crate::agent_provider::codex::CodexAgentProvider::new(
             crate::agent_provider::codex::CodexProviderConfig {
@@ -1069,15 +1064,30 @@ impl FixtureTransport {
         result
     }
 }
+/// Writes an executable fixture from a short-lived `sh`, so this process never
+/// holds a write descriptor to it. A sibling test that forks while such a
+/// descriptor is open keeps a copy until its child execs, and exec'ing the
+/// fixture in that window fails with ETXTBSY ("Text file busy"). Its own
+/// PATH, because other tests point this process's PATH elsewhere for a while.
+fn write_executable(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .env("PATH", "/usr/bin:/bin")
+        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "cannot write fixture {}", path.display());
+}
 fn wrapper(root: &Path, name: &str, script: Value) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let script_path = root.join(format!("{name}.json"));
     std::fs::write(&script_path, script.to_string()).unwrap();
     let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/fake_codex_app_server");
     assert!(helper.is_file());
     let path = root.join("bin").join(name);
-    std::fs::write(&path,format!("#!/bin/sh\nexport FAKE_CODEX_SCRIPT='{}'\nexport FAKE_CODEX_TRACE='{}'\nexec '{}' \"$@\"\n",script_path.display(),root.join(format!("{name}-trace.jsonl")).display(),helper.display())).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&path, &format!("#!/bin/sh\nexport FAKE_CODEX_SCRIPT='{}'\nexport FAKE_CODEX_TRACE='{}'\nexec '{}' \"$@\"\n",script_path.display(),root.join(format!("{name}-trace.jsonl")).display(),helper.display()));
     path
 }
 async fn invoke(app: &tauri::AppHandle<tauri::test::MockRuntime>, cmd: &str, args: Value) -> Value {
@@ -1542,7 +1552,6 @@ async fn control_launch_lost_reply_restart_follow_and_normal_idle_native_parent_
 async fn claude_callback_authority_ends_with_turn_and_callback_job_ends_with_runtime() {
     use crate::agent_provider::{ProviderRuntimeEvent, SendTurnInput};
     use futures_util::StreamExt;
-    use std::os::unix::fs::PermissionsExt;
     use tokio::sync::{oneshot, Notify};
     for (replacement, early_result, stop_callback, reject_callback) in [(false, false, false, false), (false, true, false, false), (true, false, false, false), (false, false, true, false), (false, false, false, true)] {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1575,10 +1584,8 @@ async fn claude_callback_authority_ends_with_turn_and_callback_job_ends_with_run
         } else {
             ""
         };
-        std::fs::write(&sidecar, format!("#!/bin/sh\nexport HOME='{}'\nexport XDG_CONFIG_HOME='{}'\nexport XDG_DATA_HOME='{}'\nexport FAKE_CLAUDE_SIDECAR_SCRIPT='{}'\n{}exec '{}' \"$@\"\n", root.display(),root.join("config").display(),root.join("data").display(),script_path.display(),early_ack,helper.display())).unwrap();
-        let wrapper = std::fs::read_to_string(&sidecar).unwrap();
-        std::fs::write(&sidecar, wrapper.replace("#!/bin/sh\n", &format!("#!/bin/sh\nexport FAKE_CLAUDE_SIDECAR_CAPTURE='{}'\n", root.join("trace.jsonl").display()))).unwrap();
-        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let wrapper = format!("#!/bin/sh\nexport HOME='{}'\nexport XDG_CONFIG_HOME='{}'\nexport XDG_DATA_HOME='{}'\nexport FAKE_CLAUDE_SIDECAR_SCRIPT='{}'\n{}exec '{}' \"$@\"\n", root.display(),root.join("config").display(),root.join("data").display(),script_path.display(),early_ack,helper.display());
+        write_executable(&sidecar, &wrapper.replace("#!/bin/sh\n", &format!("#!/bin/sh\nexport FAKE_CLAUDE_SIDECAR_CAPTURE='{}'\n", root.join("trace.jsonl").display())));
         let app = tauri::test::mock_app();
         let state = crate::state::AppStateStore::default();
         let ws = state.snapshot().active_workspace_id.0;
@@ -2247,7 +2254,6 @@ async fn codex_delayed_native_admission_is_denied_after_completed_stop() {
 async fn native_callbacks_before_ack_keep_the_original_turn_authority() {
     use crate::agent_provider::{ProviderRuntimeEvent, SendTurnInput};
     use futures_util::StreamExt;
-    use std::os::unix::fs::PermissionsExt;
     for kind in [ProviderKind::Codex, ProviderKind::Claude] {
         let dir = tempfile::TempDir::new().unwrap();
         let root = dir.path();
@@ -2271,8 +2277,7 @@ async fn native_callbacks_before_ack_keep_the_original_turn_authority() {
         let prefix = if codex { "CODEX" } else { "CLAUDE" };
         let script_key = if codex { "FAKE_CODEX_SCRIPT" } else { "FAKE_CLAUDE_SIDECAR_SCRIPT" };
         let binary = root.join("fixture");
-        std::fs::write(&binary, format!("#!/bin/sh\nexport {script_key}='{}'\nexport FAKE_{prefix}_FIRST_ACK_GATE='{}'\nexec '{}' \"$@\"\n", root.join("script.json").display(), gate.display(), helper.display())).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&binary, &format!("#!/bin/sh\nexport {script_key}='{}'\nexport FAKE_{prefix}_FIRST_ACK_GATE='{}'\nexec '{}' \"$@\"\n", root.join("script.json").display(), gate.display(), helper.display()));
         let registry = crate::mcp::registry::McpRegistry::new();
         registry.insert_native_delegation_tools_for_test().await;
         let (tx, rx) = tokio::sync::oneshot::channel();

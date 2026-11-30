@@ -686,13 +686,19 @@ impl Drop for OwnedGitChild {
         self.kill_tree();
     }
 }
+/// Measured while git runs, so an entry can vanish between listing and stat:
+/// git renames its temporary objects, packs and locks into place. A vanished
+/// entry holds no bytes; any other unreadable entry still fails closed.
 fn directory_budget_exceeded(root: &Path) -> bool {
+    let vanished = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut pending = vec![root.to_owned()];
     let mut size = 0;
     let mut count = 0;
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return true;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if dir != root && vanished(&e) => continue,
+            Err(_) => return true,
         };
         for entry in entries {
             count += 1;
@@ -702,8 +708,10 @@ fn directory_budget_exceeded(root: &Path) -> bool {
             let Ok(entry) = entry else {
                 return true;
             };
-            let Ok(meta) = entry.metadata() else {
-                return true;
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(e) if vanished(&e) => continue,
+                Err(_) => return true,
             };
             if meta.is_dir() {
                 pending.push(entry.path());
@@ -824,6 +832,18 @@ mod tests {
         std::fs::write(repair.join("main.mjs"), "edited").unwrap();
         assert!(store.verify(&one.digest).is_ok());
         assert!(repair.join(".git/HEAD").is_file());
+    }
+    #[test]
+    fn disk_budget_counts_bytes_and_fails_closed_on_a_missing_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("objects/ab")).unwrap();
+        std::fs::write(tmp.path().join("objects/ab/small"), b"small").unwrap();
+        assert!(!directory_budget_exceeded(tmp.path()));
+        // Sparse: its length counts without writing the bytes.
+        let big = std::fs::File::create(tmp.path().join("objects/ab/big")).unwrap();
+        big.set_len(MAX_GIT_BYTES + 1).unwrap();
+        assert!(directory_budget_exceeded(tmp.path()));
+        assert!(directory_budget_exceeded(&tmp.path().join("missing")));
     }
     #[test]
     fn future_activation_records_are_retained_before_promotion() {
