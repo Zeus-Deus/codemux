@@ -1,6 +1,6 @@
 import { useSidebarViewStore } from "@/components/layout/sidebar-view-store";
 import { remoteWorkspaces, type RemoteWorkspace } from "@/environments/remote-workspaces";
-import { useEnvironmentsStore } from "@/environments/store";
+import { useEnvironmentsStore, type EnvironmentView } from "@/environments/store";
 import { getWorkspaceStatus } from "@/lib/pane-status";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
@@ -76,6 +76,26 @@ export function remoteNeedsYouWorkspaceIds(rows: readonly RemoteWorkspace[]): st
     .map((row) => row.workspace.workspace_id);
 }
 
+/** Observe every remote snapshot, including transitions between React renders. */
+export function trackRemoteNeedsYou(): () => void {
+  const { observeStatus } = useSidebarDensityStore.getState();
+  let blocked = new Set<string>();
+  const update = (environments: Record<string, EnvironmentView>) => {
+    const next = new Set(remoteNeedsYouWorkspaceIds(remoteWorkspaces(Object.values(environments))));
+    for (const id of blocked) {
+      if (!next.has(id) && useSidebarDensityStore.getState().statusSince[id]?.status === "permission") {
+        observeStatus(id, null);
+      }
+    }
+    for (const id of next) observeStatus(id, "permission");
+    blocked = next;
+  };
+  update(useEnvironmentsStore.getState().environments);
+  return useEnvironmentsStore.subscribe((state, previous) => {
+    if (state.environments !== previous.environments) update(state.environments);
+  });
+}
+
 /** The last jump that landed on another machine's workspace. Such a jump
  *  cannot activate its target, so this is what lets the next press walk on
  *  from it, for as long as the user stays on the workspace they jumped from. */
@@ -84,9 +104,9 @@ let lastRemoteJump: { id: string; from: string | null } | null = null;
 function needsYouQueue() {
   const store = useAppStore.getState();
   const activeId = selectActiveWorkspaceId(store);
-  const remoteIds = remoteNeedsYouWorkspaceIds(remoteWorkspaces(
-    Object.values(useEnvironmentsStore.getState().environments),
-  ));
+  const remoteIds = useSidebarInboxStore.getState().remoteJumpAvailable
+    ? remoteNeedsYouWorkspaceIds(remoteWorkspaces(Object.values(useEnvironmentsStore.getState().environments)))
+    : [];
   const ids = needsYouWorkspaceIds(
     store.appState?.workspaces ?? [],
     store.appState?.pane_statuses ?? {},

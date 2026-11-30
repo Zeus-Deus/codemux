@@ -36,6 +36,7 @@ import { PlatformPluginPage } from "@/components/plugins/PlatformPluginViews";
 import { parsePlatformPageId } from "@/components/plugins/plugin-actions";
 import { markStartup } from "@/lib/perf/interaction-trace";
 import { scheduleSequentialIdlePrefetch } from "@/lib/idle-prefetch";
+import { trackRemoteNeedsYou } from "@/lib/needs-you";
 
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 
@@ -89,6 +90,7 @@ const BrowserPeekOverlay = lazy(() =>
 );
 
 export function AppShell(props: { onFirstPaint?: () => void } = {}) {
+  useEffect(trackRemoteNeedsYou, []);
   const showImport = useUIStore((s) => s.showLocalSessionImport);
   const mobile = useMobileLayout();
   const addProjectOpen = useUIStore((s) => s.addProjectSheet !== null);

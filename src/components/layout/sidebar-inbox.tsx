@@ -1868,6 +1868,7 @@ export function SidebarInbox() {
     if (card) {
       followUntilRef.current = 0;
       const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      card.focus({ preventScroll: true });
       card.scrollIntoView?.({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
     }
     setRemoteJumpId(null);

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetSidebarViewStoreForTests, useSidebarViewStore } from "@/components/layout/sidebar-view-store";
 import { useEnvironmentsStore, type EnvironmentView } from "@/environments/store";
 import { useAppStore } from "@/stores/app-store";
+import { useSidebarDensityStore } from "@/stores/sidebar-density-store";
 import { __resetSidebarInboxStoreForTests, useSidebarInboxStore } from "@/stores/sidebar-inbox-store";
 import type { AppStateSnapshot, PaneStatus, WorkspaceSnapshot } from "@/tauri/types";
 import {
@@ -9,6 +10,7 @@ import {
   jumpToNextNeedsYou,
   needsYouWorkspaceIds,
   nextNeedsYouTarget,
+  trackRemoteNeedsYou,
 } from "./needs-you";
 
 const activate = vi.hoisted(() => vi.fn(() => Promise.resolve()));
@@ -87,10 +89,12 @@ describe("jumpToNextNeedsYou", () => {
     __resetSidebarViewStoreForTests();
     useEnvironmentsStore.setState({ environments: {} });
     useAppStore.setState({ appState: null });
+    useSidebarDensityStore.setState({ statusSince: {} });
   });
 
   function setUp({ localBlocker }: { localBlocker: boolean }) {
     vi.mocked(dbSetUiState).mockResolvedValue(undefined);
+    useSidebarInboxStore.setState({ remoteJumpAvailable: true });
     useAppStore.setState({
       appState: {
         active_workspace_id: "a",
@@ -135,5 +139,53 @@ describe("jumpToNextNeedsYou", () => {
     expect(useSidebarViewStore.getState().view).toBe("activity");
     expect(useSidebarInboxStore.getState().remoteJumpId).toBe("m1/r");
     expect(activate).not.toHaveBeenCalled();
+  });
+
+  it("only offers local targets when Settings replaces the sidebar", () => {
+    setUp({ localBlocker: false });
+    useSidebarInboxStore.setState({ remoteJumpAvailable: false });
+    expect(canJumpToNextNeedsYou()).toBe(false);
+    expect(jumpToNextNeedsYou()).toBe(false);
+    expect(useSidebarInboxStore.getState().remoteJumpId).toBeNull();
+
+    useAppStore.setState((state) => ({
+      appState: { ...state.appState!, pane_statuses: { "p-a": "working", "p-b": "permission" } },
+    }));
+    expect(canJumpToNextNeedsYou()).toBe(true);
+    expect(jumpToNextNeedsYou()).toBe(true);
+    expect(activate).toHaveBeenCalledWith("b");
+  });
+
+  it("ranks a remote workspace from when it blocks again with Activity hidden", () => {
+    setUp({ localBlocker: false });
+    useSidebarViewStore.getState().setView("projects");
+    const now = vi.spyOn(Date, "now").mockReturnValue(100);
+    const stop = trackRemoteNeedsYou();
+    try {
+      const { m1 } = useEnvironmentsStore.getState().environments;
+      const update = (firstStatus: PaneStatus) => useEnvironmentsStore.setState({
+        environments: {
+          m1: {
+            ...m1,
+            appState: {
+              ...m1.appState!,
+              workspaces: [...m1.appState!.workspaces, { ...ws("s"), cwd: "/home/dev/app" }],
+              pane_statuses: { "p-r": firstStatus, "p-s": "permission" },
+            },
+          },
+        },
+      });
+      now.mockReturnValue(200);
+      update("working");
+      now.mockReturnValue(300);
+      update("permission");
+
+      const { statusSince } = useSidebarDensityStore.getState();
+      expect(needsYouWorkspaceIds([], {}, statusSince, ["m1/r", "m1/s"])).toEqual(["m1/s", "m1/r"]);
+      expect(statusSince["m1/r"]?.at).toBe(300);
+    } finally {
+      stop();
+      now.mockRestore();
+    }
   });
 });

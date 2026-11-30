@@ -106,6 +106,8 @@ interface SidebarInboxStore {
   filter: string | null;
   /** Remote Activity card to reveal after opening the sidebar. Session-only. */
   remoteJumpId: string | null;
+  /** The desktop sidebar can reveal remote Activity cards while mounted. */
+  remoteJumpAvailable: boolean;
   setRemoteJumpId: (id: string | null) => void;
   /** Load the persisted blob once at inbox mount. Idempotent. */
   load: () => Promise<void>;
@@ -282,6 +284,7 @@ export const useSidebarInboxStore = create<SidebarInboxStore>((set, get) => ({
   activity: {},
   filter: null,
   remoteJumpId: null,
+  remoteJumpAvailable: false,
   setRemoteJumpId: (remoteJumpId) => set({ remoteJumpId }),
 
   load: () => {
@@ -568,5 +571,6 @@ export function __resetSidebarInboxStoreForTests(): void {
     activity: {},
     filter: null,
     remoteJumpId: null,
+    remoteJumpAvailable: false,
   });
 }

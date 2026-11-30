@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarRail, useSidebar } from "@/components/ui/sidebar";
 import { Slot } from "@/contrib/react/slot";
 import { SIDEBAR_SECTION_AREA } from "@/sdk/areas";
@@ -13,6 +13,10 @@ import { useSidebarInboxStore } from "@/stores/sidebar-inbox-store";
 export function AppSidebar() {
   const remoteJumpId = useSidebarInboxStore((s) => s.remoteJumpId);
   const { isMobile, open, openMobile, setOpen, setOpenMobile } = useSidebar();
+  useLayoutEffect(() => {
+    useSidebarInboxStore.setState({ remoteJumpAvailable: true });
+    return () => useSidebarInboxStore.setState({ remoteJumpAvailable: false, remoteJumpId: null });
+  }, []);
   useEffect(() => {
     if (!remoteJumpId) return;
     if (isMobile) {

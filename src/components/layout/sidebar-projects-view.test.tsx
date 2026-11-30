@@ -292,13 +292,16 @@ describe("Sidebar Needs You navigation", () => {
         expect(screen.queryByText(remote.title)).toBeNull();
 
         if (from === "collapsed rail") {
-          fireEvent.click(screen.getByRole("button", { name: /1 workspace needs you/ }));
+          const button = screen.getByRole("button", { name: /1 workspace needs you/ });
+          button.focus();
+          fireEvent.click(button, { detail: 0 });
         } else {
           act(() => expect(jumpToNextNeedsYou()).toBe(true));
         }
 
         const row = (await screen.findByText(remote.title)).closest("[data-inbox-card]");
         expect(row).toHaveAttribute("data-inbox-card", `laptop/${remote.workspace_id}`);
+        expect(row).toHaveFocus();
         expect(scrollIntoView.mock.contexts).toContain(row);
         expect(container.querySelector("[data-rail-needs-you]")).toBeNull();
         expect(activateWorkspace).not.toHaveBeenCalled();
