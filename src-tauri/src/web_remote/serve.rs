@@ -261,7 +261,9 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         crate::mcp_connector::listener::stop(app.handle());
         let remote = app.state::<web_remote::WebRemoteState>().shared();
         web_remote::stop_lan(&remote);
-        web_remote::stop_relay(&remote);
+        if let Err(error) = web_remote::shutdown_relay(&remote).await {
+            eprintln!("[codemux serve] relay transport: {error}");
+        }
         if let Some(platform) =
             app.try_state::<crate::plugins::platform_transport::PluginPlatformState>()
         {
