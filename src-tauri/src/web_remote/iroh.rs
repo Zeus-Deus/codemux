@@ -2800,6 +2800,36 @@ pub(crate) fn stop(shared: &Arc<Shared>) {
     }
 }
 
+/// [`stop`], returning only once the accept loop has ended and the endpoint
+/// has closed (or `CLOSE_WAIT` passed; it accepts nothing either way).
+pub(crate) async fn stop_and_wait(shared: &Arc<Shared>) {
+    const CLOSE_WAIT: Duration = Duration::from_secs(5);
+    let Some(running) = shared.iroh.take() else {
+        return;
+    };
+    running.shutdown.send_replace(true);
+    running.accept.abort();
+    let _ = running.accept.await;
+    if tokio::time::timeout(CLOSE_WAIT, running.endpoint.close()).await.is_err() {
+        log::warn!("[codemux::web_remote] the iroh endpoint did not finish closing in time");
+    }
+}
+
+/// Install a direct-only endpoint as the running relay transport, for tests
+/// that need a relay up without the network.
+#[cfg(test)]
+pub(crate) async fn install_test_endpoint<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .alpns(vec![IROH_ALPN.to_vec()])
+        .bind()
+        .await
+        .expect("test endpoint binds");
+    let (shutdown, life) = watch::channel(false);
+    let accept = tauri::async_runtime::spawn(accept_loop(app.clone(), shared.clone(), endpoint.clone(), ListenerLife(life)));
+    let node_id = endpoint.id().to_string();
+    shared.iroh.install(RunningIroh { endpoint, accept, shutdown }, node_id);
+}
+
 // ── Accept + connection bridge ──────────────────────────────────────
 
 /// Accept incoming iroh connections until the endpoint closes.

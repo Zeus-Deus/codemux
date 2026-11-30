@@ -1133,7 +1133,23 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
             service: ServiceReport::RunningInstance,
         })
     );
+    if let Some(note) = relay_start_note(&data["enable"]["status"]) {
+        println!("{note}");
+    }
     Ok(())
+}
+
+/// What a live `connect` says when its reply shows the relay transport not
+/// running yet: the settings are saved, but the device can't be reached
+/// from anywhere until it starts.
+fn relay_start_note(status: &Value) -> Option<String> {
+    if status["relay_running"].as_bool() != Some(false) {
+        return None;
+    }
+    Some(match status["registration_error"].as_str() {
+        Some(error) => format!("⚠ The relay transport is not running yet ({error}). Codemux keeps retrying; check with `codemux connect status`."),
+        None => "⚠ The relay transport is still starting. Check with `codemux connect status`.".to_string(),
+    })
 }
 
 const LIVE_CONNECT_UNSUPPORTED: &str = "The running Codemux is older than this `codemux` command and can't set up remote access from the command line. Restart it with the updated version, then run `codemux connect` again.";
@@ -1521,6 +1537,7 @@ async fn disconnect_live(
             .error
             .unwrap_or_else(|| "the running Codemux instance refused to disable relay mode".into()));
     }
+    relay_off_confirmed(&resp.data.unwrap_or(Value::Null))?;
     let service_supported = unsupported_reason(host).is_none();
     // The unit was idle when routed here. Never stop one that started since:
     // that needs its own authorized `connect off`.
@@ -1540,6 +1557,18 @@ async fn disconnect_live(
         identity: None,
     })
 }
+
+/// Success for a live relay-off is the instance's reply showing the relay
+/// switch off and the relay transport down, not just an accepted request.
+pub(crate) fn relay_off_confirmed(status: &Value) -> Result<(), String> {
+    if status["relay_mode_enabled"].as_bool() == Some(false) && status["relay_running"].as_bool() == Some(false) {
+        Ok(())
+    } else {
+        Err(RELAY_NOT_CONFIRMED_OFF.into())
+    }
+}
+
+const RELAY_NOT_CONFIRMED_OFF: &str = "The running Codemux did not confirm that the relay transport stopped, so from-anywhere access may still be on. Nothing else was changed. Run `codemux connect off` again, or turn relay off in Settings.";
 
 const RUNNING_BACKEND_GUIDANCE: &str = "A Codemux instance still owns this configuration (it may still be starting or stopping). Run `codemux connect off` again once it answers, and it will turn relay off through that instance.";
 
@@ -1609,6 +1638,28 @@ mod tests {
     use super::*;
     use std::path::Path;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn live_relay_off_needs_the_instance_to_confirm_the_relay_stopped() {
+        assert!(relay_off_confirmed(&json!({"relay_mode_enabled": false, "relay_running": false})).is_ok());
+        for reply in [
+            json!({"relay_mode_enabled": false, "relay_running": true}),
+            json!({"relay_mode_enabled": true, "relay_running": false}),
+            json!({"relay_mode_enabled": false}),
+            Value::Null,
+        ] {
+            assert_eq!(relay_off_confirmed(&reply).unwrap_err(), RELAY_NOT_CONFIRMED_OFF, "{reply}");
+        }
+    }
+
+    #[test]
+    fn a_live_connect_says_when_the_relay_is_not_running_yet() {
+        assert_eq!(relay_start_note(&json!({"relay_running": true})), None);
+        let starting = relay_start_note(&json!({"relay_running": false})).unwrap();
+        assert!(starting.contains("still starting"), "{starting}");
+        let failed = relay_start_note(&json!({"relay_running": false, "registration_error": "relay transport couldn't start: no network"})).unwrap();
+        assert!(failed.contains("not running yet") && failed.contains("no network"), "{failed}");
+    }
 
     // ── Unit file ────────────────────────────────────────────────
 

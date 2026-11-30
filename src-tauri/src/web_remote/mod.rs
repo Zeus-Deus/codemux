@@ -1094,8 +1094,11 @@ async fn enable_request<R: Runtime>(
 /// made live only if that write succeeded; a failed write is returned and
 /// changes nothing. The row is written even when the switch already matches,
 /// so an earlier best-effort save that failed cannot leave relay on on disk.
-/// Then — whenever remote access is on, whether or not the LAN listener is
-/// bound — the iroh endpoint plus device registration start/stop to match.
+/// Then the relay alone is brought to the saved switch, whether or not this
+/// call changed it: a Settings change that saved the same switch may still be
+/// reconciling. The relay switch never changes whether the LAN listener is
+/// wanted, so nothing here waits on LAN work. Turning relay off returns only
+/// once the relay is confirmed stopped, and fails otherwise.
 /// Deliberately the only way the CLI flips relay mode on a live instance:
 /// writing the setting row directly would be silently overwritten the next
 /// time the instance persists its in-memory config.
@@ -1103,17 +1106,39 @@ pub async fn control_set_relay<R: Runtime>(
     app: &AppHandle<R>,
     enabled: bool,
 ) -> Result<WebRemoteStatus, String> {
-    let switched = commit_live_config(app, |cfg| {
-        let before = (cfg.enabled, cfg.relay_mode_enabled, cfg.lan_enabled);
+    commit_live_config(app, |cfg| {
         apply_config_change(cfg, ConfigChange { relay_mode_enabled: Some(enabled), ..ConfigChange::default() });
-        Ok((before != (cfg.enabled, cfg.relay_mode_enabled, cfg.lan_enabled), true))
+        Ok(((), true))
     })?;
     let shared = app.state::<WebRemoteState>().shared();
-    if switched {
-        let _ = reconcile_transports(app, &shared).await;
-    }
+    let wanted = relay_wanted(&shared.config.lock().unwrap());
+    let stopped = if wanted {
+        start_relay(app, &shared).await;
+        Ok(())
+    } else {
+        stop_relay_confirmed(&shared).await
+    };
     emit_state_changed(app);
+    stopped?;
     Ok(build_status(app, &shared))
+}
+
+pub(crate) const RELAY_STILL_RUNNING: &str = "Relay mode is saved as off, but the relay transport did not stop. Run `codemux connect off` again.";
+
+/// [`stop_relay`], returning once the registration task and the endpoint's
+/// accept loop have ended, and an error if a relay endpoint is still
+/// installed. The relay switch is off in the config by then, so no start in
+/// flight can install a new one (see `iroh::start`).
+async fn stop_relay_confirmed(shared: &Arc<Shared>) -> Result<(), String> {
+    shared.connections.close_transport(server::Transport::Relay);
+    if let Some(refresh) = registration::stop_taking(shared) {
+        let _ = refresh.await;
+    }
+    iroh::stop_and_wait(shared).await;
+    if shared.iroh.is_running() {
+        return Err(RELAY_STILL_RUNNING.into());
+    }
+    Ok(())
 }
 
 /// Disable web remote access from the same-machine control socket (the

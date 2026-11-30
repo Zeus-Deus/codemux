@@ -370,11 +370,19 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
 /// registry (it goes stale via `lastSeenAt` and the picker filters on that);
 /// hard de-registration is an account-side action (`DELETE /api/devices/:id`).
 pub(crate) fn stop(shared: &Arc<Shared>) {
+    drop(stop_taking(shared));
+}
+
+/// [`stop`], handing back the aborted refresh task so a caller can wait
+/// until it has ended.
+pub(crate) fn stop_taking(shared: &Arc<Shared>) -> Option<tauri::async_runtime::JoinHandle<()>> {
     let mut inner = shared.registration.inner.lock().unwrap();
-    if let Some(handle) = inner.refresh.take() {
+    let handle = inner.refresh.take();
+    if let Some(handle) = &handle {
         handle.abort();
     }
     inner.status.registered = false;
+    handle
 }
 
 #[cfg(test)]

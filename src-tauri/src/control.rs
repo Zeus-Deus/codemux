@@ -3447,6 +3447,36 @@ mod tests {
         assert!(crate::auth::load_token(&file).is_none(), "no session in the file");
     }
 
+    /// A Settings relay-off saved the switch but has not stopped the relay
+    /// yet (its reconcile is still on LAN work). A live `connect off` then
+    /// changes no switch, but still stops the relay, and its reply, which the
+    /// CLI requires, confirms the relay is down.
+    #[tokio::test]
+    async fn a_live_relay_off_stops_a_relay_still_running_under_a_saved_off_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
+        crate::web_remote::update_config_headless(&db, |cfg| {
+            cfg.enabled = true;
+            cfg.lan_enabled = false;
+            cfg.relay_mode_enabled = false;
+            Ok(())
+        })
+        .unwrap();
+        let app = operation_app_with(db);
+        app.manage(crate::web_remote::WebRemoteState::default());
+        let shared = app.state::<crate::web_remote::WebRemoteState>().shared();
+        crate::web_remote::ensure_config_hydrated(app.handle(), &shared);
+        crate::web_remote::iroh::install_test_endpoint(app.handle(), &shared).await;
+        crate::web_remote::registration::start(app.handle(), &shared);
+        assert!(crate::web_remote::web_remote_status(app.handle().clone()).relay_running, "relay up, switch off");
+
+        let reply = dispatch_request(app.handle(), request("web_remote_set_relay", serde_json::json!({"enabled": false}))).await;
+        let status = reply.data.expect("relay-off succeeds");
+        assert_eq!(status["relay_running"], false, "{status}");
+        crate::web_remote::connect::relay_off_confirmed(&status).expect("the CLI accepts this reply");
+        assert!(!crate::web_remote::web_remote_status(app.handle().clone()).relay_running, "stopped before the reply");
+    }
+
     /// Live `connect off` against an instance whose database file rejects
     /// the settings write: the command fails, and relay stays on both in
     /// the running instance and on disk, so the CLI never reports it off.
