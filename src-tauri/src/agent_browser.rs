@@ -122,7 +122,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interactive DOM actions (click, fill, screenshot, snapshot, eval, …).
 /// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
-const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.23";
+const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.24";
 /// Patched builds whose daemon owns a managed Chrome cleanup lease and may
 /// still be reaping Chrome after its control socket is gone. `.1` carried
 /// only listener authentication; the lease arrived with the CDP pipe patch in
@@ -150,6 +150,7 @@ const MANAGED_CLEANUP_BROWSER_VERSIONS: &[&str] = &[
     "0.44.0+codemux.20",
     "0.44.0+codemux.21",
     "0.44.0+codemux.22",
+    "0.44.0+codemux.23",
     PATCHED_BROWSER_VERSION,
 ];
 
@@ -11156,7 +11157,7 @@ mod tests {
         let app_dir = temp.path().join("app");
         std::fs::create_dir(&app_dir).unwrap();
         let binary = app_dir.join("agent-browser");
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.23'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.24'\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(bundled_browser_binary_name(), "agent-browser");
         let candidates = native_binary_candidates(
@@ -11211,7 +11212,7 @@ mod tests {
             assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
         }
 
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.23'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.24'\n").unwrap();
         assert_eq!(resolve_verified_candidate(&[binary.clone()]).unwrap(), binary.to_string_lossy());
     }
 
