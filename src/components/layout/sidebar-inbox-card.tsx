@@ -405,8 +405,8 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
   // client-side — the backend stamps no status-changed-at.
   const observeStatus = useSidebarDensityStore((s) => s.observeStatus);
   useEffect(() => {
-    observeStatus(workspace.workspace_id, status);
-  }, [observeStatus, workspace.workspace_id, status]);
+    if (machine?.live !== false) observeStatus(workspace.workspace_id, status);
+  }, [observeStatus, workspace.workspace_id, status, machine?.live]);
   const settledAt = useSidebarDensityStore(
     (s) => s.settledAt[workspace.workspace_id],
   );

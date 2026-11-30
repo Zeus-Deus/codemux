@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetSidebarViewStoreForTests, useSidebarViewStore } from "@/components/layout/sidebar-view-store";
+import { remoteWorkspaces } from "@/environments/remote-workspaces";
 import { useEnvironmentsStore, type EnvironmentView } from "@/environments/store";
 import { useAppStore } from "@/stores/app-store";
 import { useSidebarDensityStore } from "@/stores/sidebar-density-store";
@@ -10,6 +11,7 @@ import {
   jumpToNextNeedsYou,
   needsYouWorkspaceIds,
   nextNeedsYouTarget,
+  remoteNeedsYouWorkspaceIds,
   trackRemoteNeedsYou,
 } from "./needs-you";
 
@@ -183,6 +185,47 @@ describe("jumpToNextNeedsYou", () => {
       const { statusSince } = useSidebarDensityStore.getState();
       expect(needsYouWorkspaceIds([], {}, statusSince, ["m1/r", "m1/s"])).toEqual(["m1/s", "m1/r"]);
       expect(statusSince["m1/r"]?.at).toBe(300);
+    } finally {
+      stop();
+      now.mockRestore();
+    }
+  });
+
+  it("preserves a remote blocker's place across a reconnect", () => {
+    setUp({ localBlocker: false });
+    const now = vi.spyOn(Date, "now").mockReturnValue(100);
+    const stop = trackRemoteNeedsYou();
+    try {
+      const { update, environments: { m1 } } = useEnvironmentsStore.getState();
+      const snapshot = m1.appState!;
+      const queue = () => needsYouWorkspaceIds(
+        [],
+        {},
+        useSidebarDensityStore.getState().statusSince,
+        remoteNeedsYouWorkspaceIds(remoteWorkspaces(Object.values(useEnvironmentsStore.getState().environments))),
+      );
+      update("m1", { status: "reconnecting" });
+      now.mockReturnValue(200);
+      useEnvironmentsStore.setState((state) => ({
+        environments: {
+          ...state.environments,
+          m2: {
+            ...m1,
+            device: { ...m1.device, id: "m2", deviceId: "m2", name: "Desktop" },
+            appState: { ...snapshot, workspaces: snapshot.workspaces.map((workspace) => ({ ...workspace })) },
+          },
+        },
+      }));
+      expect(queue()).toEqual(["m2/r"]);
+
+      now.mockReturnValue(300);
+      update("m1", { status: "connected" });
+      expect(queue()).toEqual(["m1/r", "m2/r"]);
+      expect(useSidebarDensityStore.getState().statusSince["m1/r"]?.at).toBe(100);
+
+      update("m1", { appState: { ...snapshot, workspaces: [] } });
+      expect(queue()).toEqual(["m2/r"]);
+      expect(useSidebarDensityStore.getState().statusSince["m1/r"]).toBeUndefined();
     } finally {
       stop();
       now.mockRestore();

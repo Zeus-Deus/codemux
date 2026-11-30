@@ -950,6 +950,17 @@ describe("SidebarInboxCard — another machine's workspace", () => {
     expect(screen.getByRole("img", { name: "Runs on studio (offline)" })).toBeInTheDocument();
   });
 
+  it("leaves the last observed blocker timestamp intact while offline", () => {
+    const workspace = makeWorkspace({ workspace_id: "studio/ws-1" });
+    const mark = { status: "permission" as const, at: 100 };
+    useSidebarDensityStore.setState({ statusSince: { [workspace.workspace_id]: mark } });
+
+    renderCard({ workspace, machine: { name: "studio", live: false }, status: null });
+
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(useSidebarDensityStore.getState().statusSince[workspace.workspace_id]).toEqual(mark);
+  });
+
   it("offers no local lifecycle actions and does not open locally", async () => {
     const { props, card } = renderCard({ machine, status: "review" });
     expect(screen.queryByRole("button", { name: /^Settle/ })).toBeNull();

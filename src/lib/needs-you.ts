@@ -81,13 +81,22 @@ export function trackRemoteNeedsYou(): () => void {
   const { observeStatus } = useSidebarDensityStore.getState();
   let blocked = new Set<string>();
   const update = (environments: Record<string, EnvironmentView>) => {
-    const next = new Set(remoteNeedsYouWorkspaceIds(remoteWorkspaces(Object.values(environments))));
+    const next = new Set<string>();
+    for (const { workspace, machine, status } of remoteWorkspaces(Object.values(environments))) {
+      const id = workspace.workspace_id;
+      if (status === "permission") {
+        observeStatus(id, "permission");
+        next.add(id);
+      } else if (!machine.live && blocked.has(id)) {
+        // A dropped connection says nothing about whether the agent unblocked.
+        next.add(id);
+      }
+    }
     for (const id of blocked) {
       if (!next.has(id) && useSidebarDensityStore.getState().statusSince[id]?.status === "permission") {
         observeStatus(id, null);
       }
     }
-    for (const id of next) observeStatus(id, "permission");
     blocked = next;
   };
   update(useEnvironmentsStore.getState().environments);
