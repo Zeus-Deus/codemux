@@ -527,7 +527,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..40d787b 100644
+index 6b70830..527b12f 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -1963,7 +1963,7 @@ index 6b70830..40d787b 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,86 +21644,2244 @@ mod tests {
+@@ -20967,86 +21644,2316 @@ mod tests {
          );
      }
  
@@ -3528,6 +3528,78 @@ index 6b70830..40d787b 100644
 +        drain_state_worker();
 +    }
 +
++    /// A save stuck holding the state lock must not make `state clear` wait
++    /// forever. Clear gives up at its deadline with a retryable error and
++    /// changes nothing; once the save finishes, a retry succeeds.
++    #[test]
++    fn pipe_state_clear_gives_up_behind_a_stuck_save_without_changing_anything() {
++        let (_env, state, saved, original) = isolated_home_restore_session("pipe-clear-stuck");
++        let sessions = state::get_sessions_dir();
++        let generation = state::read_state_clear_generation(&sessions).unwrap();
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-clear-stuck".into(), state::PublicationStall::AtPromotion, stalled));
++        let held = state::submit_auto_state_publication(
++            clear_test_publication(&state, &sessions, "pipe-clear-stuck", r#"{"cookies":[],"origins":[]}"#),
++        );
++        let started = std::time::Instant::now();
++        while state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_some() {
++            assert!(started.elapsed() < std::time::Duration::from_secs(5), "save never took the lock");
++            std::thread::yield_now();
++        }
++
++        let started = std::time::Instant::now();
++        let error = state::state_clear_within(None, std::time::Duration::from_millis(300)).unwrap_err();
++        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
++        assert_eq!(error, state::STATE_LOCK_BUSY);
++        assert_eq!(state::read_state_clear_generation(&sessions).unwrap(), generation,
++            "a clear that did not get the lock advanced the generation");
++        assert_eq!(fs::read(&saved).unwrap(), original, "a clear that did not get the lock deleted state");
++
++        release.send(()).unwrap();
++        assert!(held.blocking_recv().unwrap().is_ok());
++        drain_state_worker();
++        assert!(state::state_clear(None).is_ok());
++        assert!(!saved.exists());
++    }
++
++    /// A temporary snapshot that clear cannot delete must make clear fail
++    /// instead of reporting success with cookies left on disk. The failure is
++    /// forced by making `.tmp` read-only, so this needs a non-root user.
++    #[cfg(unix)]
++    #[test]
++    fn pipe_state_clear_reports_a_candidate_it_cannot_delete() {
++        use std::os::unix::fs::PermissionsExt;
++
++        if unsafe { libc::geteuid() } == 0 {
++            eprintln!("skipping: root can delete from a read-only directory");
++            return;
++        }
++        let (_env, _state, saved, _original) = isolated_home_restore_session("pipe-clear-denied");
++        let sessions = state::get_sessions_dir();
++        let tmp = sessions.join(".tmp");
++        fs::create_dir_all(&tmp).unwrap();
++        let candidate = tmp.join("pipe-clear-denied-candidate-1-1.json");
++        fs::write(&candidate, STALE_COOKIE_STATE).unwrap();
++        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o500)).unwrap();
++        struct RestoreMode(PathBuf);
++        impl Drop for RestoreMode {
++            fn drop(&mut self) {
++                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
++            }
++        }
++        let restore = RestoreMode(tmp.clone());
++
++        let error = state::state_clear(None).unwrap_err();
++        assert!(error.contains("pipe-clear-denied-candidate"), "{error}");
++        assert!(candidate.exists());
++
++        drop(restore);
++        assert!(state::state_clear(None).is_ok());
++        assert!(!candidate.exists());
++        assert!(!saved.exists());
++    }
++
 +    /// A save whose generation read stalls on the filesystem must not hold
 +    /// close: the read runs on the state worker and close stops waiting at
 +    /// its budget, before any CDP collection.
@@ -4261,7 +4333,7 @@ index 6b70830..40d787b 100644
              true
          );
          assert_eq!(
-@@ -21443,15 +24278,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +24350,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -4280,7 +4352,7 @@ index 6b70830..40d787b 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +25252,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +25324,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -9453,7 +9525,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..add2b23 100644
+index 791691f..7c180f7 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -9741,7 +9813,7 @@ index 791691f..add2b23 100644
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,10 +461,369 @@ pub async fn save_auto_state_transactional(
+@@ -347,10 +461,419 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
@@ -9785,8 +9857,12 @@ index 791691f..add2b23 100644
 +    _file: fs::File,
 +}
 +
++pub(crate) const STATE_LOCK_BUSY: &str =
++    "Saved state is busy with a save that has not finished; retry the command";
++const STATE_CLEAR_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
++
 +impl StateDirLock {
-+    fn acquire(dir: &std::path::Path) -> Result<Self, String> {
++    fn open(dir: &std::path::Path) -> Result<fs::File, String> {
 +        fs::create_dir_all(dir)
 +            .map_err(|e| format!("Failed to create state directory {}: {}", dir.display(), e))?;
 +        let path = dir.join(STATE_LOCK_FILE);
@@ -9797,15 +9873,41 @@ index 791691f..add2b23 100644
 +            use std::os::unix::fs::OpenOptionsExt;
 +            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
 +        }
-+        let file = options
++        options
 +            .open(&path)
-+            .map_err(|e| format!("Failed to open state lock {}: {}", path.display(), e))?;
++            .map_err(|e| format!("Failed to open state lock {}: {}", path.display(), e))
++    }
++
++    /// Blocking acquire, used only on the state worker, whose callers wait
++    /// for it with their own deadline.
++    fn acquire(dir: &std::path::Path) -> Result<Self, String> {
++        let file = Self::open(dir)?;
 +        file.lock()
 +            .map_err(|e| format!("Failed to lock state directory {}: {}", dir.display(), e))?;
 +        Ok(Self { _file: file })
 +    }
-+}
 +
++    /// Non-blocking attempts until `wait` has passed, for callers that must
++    /// not wait behind a stalled save and must not leave a waiter behind.
++    fn try_acquire_within(dir: &std::path::Path, wait: std::time::Duration) -> Result<Self, String> {
++        let file = Self::open(dir)?;
++        let deadline = std::time::Instant::now() + wait;
++        loop {
++            match file.try_lock() {
++                Ok(()) => return Ok(Self { _file: file }),
++                Err(fs::TryLockError::WouldBlock) => {}
++                Err(fs::TryLockError::Error(e)) => {
++                    return Err(format!("Failed to lock state directory {}: {}", dir.display(), e));
++                }
++            }
++            if std::time::Instant::now() >= deadline {
++                return Err(STATE_LOCK_BUSY.to_string());
++            }
++            std::thread::sleep(std::time::Duration::from_millis(20));
++        }
++    }
++}
+ 
 +/// How many times saved state has been cleared. A missing file is zero; an
 +/// unreadable or malformed one fails closed so a save cannot outrun a clear.
 +pub(crate) fn read_state_clear_generation(dir: &std::path::Path) -> Result<u64, String> {
@@ -9819,16 +9921,35 @@ index 791691f..add2b23 100644
 +        Err(e) => Err(format!("Failed to read {}: {}", path.display(), e)),
 +    }
 +}
- 
++
 +/// Remove every file in the temporary state directory. Call with the state
 +/// lock held.
-+fn remove_state_temp_files(dir: &std::path::Path) {
-+    if let Ok(entries) = fs::read_dir(dir.join(".tmp")) {
-+        for entry in entries.flatten() {
-+            if entry.file_type().is_ok_and(|kind| !kind.is_dir()) {
-+                let _ = fs::remove_file(entry.path());
++fn remove_state_temp_files(dir: &std::path::Path) -> Result<(), String> {
++    let tmp_dir = dir.join(".tmp");
++    let entries = match fs::read_dir(&tmp_dir) {
++        Ok(entries) => entries,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
++        Err(e) => return Err(format!("Failed to list {}: {}", tmp_dir.display(), e)),
++    };
++    let mut failures = Vec::new();
++    for entry in entries {
++        let result = entry.and_then(|entry| {
++            if entry.file_type()?.is_dir() {
++                return Ok(());
 +            }
++            match fs::remove_file(entry.path()) {
++                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
++                other => other.map_err(|e| io::Error::new(e.kind(), format!("{}: {}", entry.path().display(), e))),
++            }
++        });
++        if let Err(e) = result {
++            failures.push(e.to_string());
 +        }
++    }
++    if failures.is_empty() {
++        Ok(())
++    } else {
++        Err(format!("Failed to delete temporary saved state: {}", failures.join("; ")))
 +    }
 +}
 +
@@ -9846,8 +9967,9 @@ index 791691f..add2b23 100644
 +            if !dir.join(".tmp").exists() {
 +                return;
 +            }
-+            if let Ok(_lock) = StateDirLock::acquire(&dir) {
-+                remove_state_temp_files(&dir);
++            // Best effort: a busy or failing sweep is retried at next start.
++            if let Ok(_lock) = StateDirLock::try_acquire_within(&dir, STATE_CLEAR_LOCK_WAIT) {
++                let _ = remove_state_temp_files(&dir);
 +            }
 +        });
 +}
@@ -10113,7 +10235,7 @@ index 791691f..add2b23 100644
  
      let tmp_dir = dir.join(".tmp");
      fs::create_dir_all(&tmp_dir).map_err(|e| {
-@@ -361,53 +834,49 @@ pub async fn save_auto_state_transactional(
+@@ -361,53 +884,49 @@ pub async fn save_auto_state_transactional(
          )
      })?;
  
@@ -10192,7 +10314,7 @@ index 791691f..add2b23 100644
          return Err(format!(
              "Failed to promote state {} to {}: {}",
              candidate.display(),
-@@ -415,30 +884,69 @@ pub async fn save_auto_state_transactional(
+@@ -415,30 +934,69 @@ pub async fn save_auto_state_transactional(
              err
          ));
      }
@@ -10269,7 +10391,7 @@ index 791691f..add2b23 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +976,15 @@ pub async fn load_state(
+@@ -468,10 +1026,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -10289,19 +10411,28 @@ index 791691f..add2b23 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -640,16 +1153,21 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -640,26 +1203,57 @@ pub fn state_show(path: &str) -> Result<Value, String> {
  }
  
  pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
++    state_clear_within(path, STATE_CLEAR_LOCK_WAIT)
++}
++
++pub(crate) fn state_clear_within(
++    path: Option<&str>,
++    lock_wait: std::time::Duration,
++) -> Result<Value, String> {
 +    let dir = get_sessions_dir();
 +    // Order this clear against autosave promotion, including a save from a
 +    // daemon in another process: a snapshot collected before the clear can
-+    // no longer be promoted afterwards.
-+    let _state_lock = StateDirLock::acquire(&dir)?;
++    // no longer be promoted afterwards. A save stalled on the filesystem may
++    // hold the lock; give up after a bounded wait, before changing anything,
++    // and ask for a retry rather than report a clear that did not happen.
++    let _state_lock = StateDirLock::try_acquire_within(&dir, lock_wait)?;
 +    advance_state_clear_generation(&dir)?;
 +    // Saves create candidates only while holding this lock, so anything left
 +    // in `.tmp` belongs to a save that died; it may hold cleared cookies.
-+    remove_state_temp_files(&dir);
++    remove_state_temp_files(&dir)?;
 +
      if let Some(p) = path {
          fs::remove_file(p).map_err(|e| format!("Failed to delete state: {}", e))?;
@@ -10314,9 +10445,42 @@ index 791691f..add2b23 100644
 -    }
 -
      let mut count = 0;
-     if let Ok(entries) = fs::read_dir(&dir) {
-         for entry in entries.flatten() {
-@@ -855,6 +1373,730 @@ pub fn get_sessions_dir() -> PathBuf {
+-    if let Ok(entries) = fs::read_dir(&dir) {
+-        for entry in entries.flatten() {
+-            let path = entry.path();
+-            if is_state_file(&path) {
+-                let _ = fs::remove_file(&path);
+-                count += 1;
++    let entries = match fs::read_dir(&dir) {
++        Ok(entries) => entries,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(json!({ "deleted": 0 })),
++        Err(e) => return Err(format!("Failed to list saved state in {}: {}", dir.display(), e)),
++    };
++    let mut failures = Vec::new();
++    for entry in entries {
++        let entry = match entry {
++            Ok(entry) => entry,
++            Err(e) => {
++                failures.push(format!("{}: {}", dir.display(), e));
++                continue;
++            }
++        };
++        let path = entry.path();
++        if is_state_file(&path) {
++            match fs::remove_file(&path) {
++                Ok(()) => count += 1,
++                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++                Err(e) => failures.push(format!("{}: {}", path.display(), e)),
+             }
+         }
+     }
++    if !failures.is_empty() {
++        return Err(format!("Failed to delete saved state: {}", failures.join("; ")));
++    }
+ 
+     Ok(json!({ "deleted": count }))
+ }
+@@ -855,6 +1449,730 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
