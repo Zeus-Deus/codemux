@@ -527,7 +527,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..527b12f 100644
+index 6b70830..c4f5db0 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -1963,7 +1963,7 @@ index 6b70830..527b12f 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,86 +21644,2316 @@ mod tests {
+@@ -20967,86 +21644,2387 @@ mod tests {
          );
      }
  
@@ -3593,11 +3593,82 @@ index 6b70830..527b12f 100644
 +        let error = state::state_clear(None).unwrap_err();
 +        assert!(error.contains("pipe-clear-denied-candidate"), "{error}");
 +        assert!(candidate.exists());
++        // The stuck candidate must not keep the live snapshot on disk.
++        assert!(!saved.exists(), "a failed candidate cleanup left the restorable snapshot");
++        assert_eq!(state::find_auto_state_file("pipe-clear-denied"), None);
++
++        // Nor may it block clearing an unrelated exported file.
++        let export_dir = tempfile::tempdir().unwrap();
++        let export = export_dir.path().join("export.json");
++        fs::write(&export, STALE_COOKIE_STATE).unwrap();
++        let error = state::state_clear(export.to_str()).unwrap_err();
++        assert!(error.contains("pipe-clear-denied-candidate"), "{error}");
++        assert!(!export.exists(), "a failed candidate cleanup blocked an explicit clear");
 +
 +        drop(restore);
 +        assert!(state::state_clear(None).is_ok());
 +        assert!(!candidate.exists());
 +        assert!(!saved.exists());
++    }
++
++    /// The clear token is fresh and random, and clear never reads the old
++    /// one, so an unreadable token file cannot make a clear reuse a token a
++    /// waiting save holds. A save that cannot read the token never publishes.
++    #[cfg(unix)]
++    #[test]
++    fn pipe_unreadable_clear_token_never_lets_a_pre_clear_save_publish() {
++        use std::os::unix::fs::PermissionsExt;
++
++        if unsafe { libc::geteuid() } == 0 {
++            eprintln!("skipping: root can read a mode 000 file");
++            return;
++        }
++        let (_env, state, saved, _original) = isolated_home_restore_session("pipe-token");
++        let sessions = state::get_sessions_dir();
++        // Give the directory a token, then let a save record it and wait.
++        state::state_clear(None).unwrap();
++        let recorded = state::read_state_clear_generation(&sessions).unwrap();
++        assert!(!recorded.is_empty());
++        let token_path = sessions.join(".clear-generation");
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-token".into(), state::PublicationStall::BeforeWrite, stalled));
++        let held = state::submit_auto_state_publication(
++            clear_test_publication(&state, &sessions, "pipe-token", STALE_COOKIE_STATE),
++        );
++        let started = std::time::Instant::now();
++        while state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_some() {
++            assert!(started.elapsed() < std::time::Duration::from_secs(5), "save was never held");
++            std::thread::yield_now();
++        }
++
++        // The old token becomes unreadable; clear still succeeds with a new one.
++        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o000)).unwrap();
++        state::state_clear(None).unwrap();
++        let fresh = state::read_state_clear_generation(&sessions).unwrap();
++        assert_ne!(fresh, recorded);
++
++        release.send(()).unwrap();
++        assert_eq!(held.blocking_recv().unwrap(), Err(state::CLEARED_AUTO_STATE.to_string()));
++        assert!(!saved.exists(), "a save recorded before the clear was published");
++        drain_state_worker();
++
++        // A save that cannot read the current token never publishes.
++        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o000)).unwrap();
++        let blind = state::AutoStatePublication {
++            dir: sessions.clone(),
++            clear_generation: fresh,
++            session_name: "pipe-token".into(),
++            session_id: state.session_id.clone(),
++            sequence: state::next_auto_state_sequence(),
++            json: STALE_COOKIE_STATE.into(),
++            encryption_key: None,
++        };
++        assert!(state::submit_auto_state_publication(blind).blocking_recv().unwrap().is_err());
++        assert!(!saved.exists());
++        assert_eq!(state_temp_files(&sessions), 0);
++        drain_state_worker();
++        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
 +    }
 +
 +    /// A save whose generation read stalls on the filesystem must not hold
@@ -4333,7 +4404,7 @@ index 6b70830..527b12f 100644
              true
          );
          assert_eq!(
-@@ -21443,15 +24350,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +24421,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -4352,7 +4423,7 @@ index 6b70830..527b12f 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +25324,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +25395,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -9525,7 +9596,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..7c180f7 100644
+index 791691f..e708bdf 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -9718,7 +9789,7 @@ index 791691f..7c180f7 100644
 +    write_state_file(
 +        save_path.to_string(),
 +        &json_str,
-+        std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").ok(),
++        state_encryption_key()?,
 +    )
 +}
 +
@@ -9813,7 +9884,7 @@ index 791691f..7c180f7 100644
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,10 +461,419 @@ pub async fn save_auto_state_transactional(
+@@ -347,10 +461,444 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
@@ -9838,7 +9909,7 @@ index 791691f..7c180f7 100644
 +        sequence,
 +        clear_generation,
 +        json: json_str,
-+        encryption_key: std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").ok(),
++        encryption_key: state_encryption_key()?,
 +    };
 +    submit_auto_state_publication(publication)
 +        .await
@@ -9847,7 +9918,7 @@ index 791691f..7c180f7 100644
 +
 +pub(crate) const SUPERSEDED_AUTO_STATE: &str = "A newer restore state snapshot was already saved";
 +pub(crate) const CLEARED_AUTO_STATE: &str = "Saved state was cleared after this snapshot was collected";
-+
+ 
 +const STATE_LOCK_FILE: &str = ".state.lock";
 +const STATE_CLEAR_GENERATION_FILE: &str = ".clear-generation";
 +
@@ -9907,17 +9978,17 @@ index 791691f..7c180f7 100644
 +        }
 +    }
 +}
- 
-+/// How many times saved state has been cleared. A missing file is zero; an
-+/// unreadable or malformed one fails closed so a save cannot outrun a clear.
-+pub(crate) fn read_state_clear_generation(dir: &std::path::Path) -> Result<u64, String> {
++
++/// The token of the last `state clear`, or empty if state was never
++/// cleared. A save records it before collecting and publishes only if it is
++/// byte-equal under the state lock. Each clear writes a fresh random token,
++/// so no failure to read an earlier token can make a clear reuse one that a
++/// pending save holds. A read error is an error; it never yields a token.
++pub(crate) fn read_state_clear_generation(dir: &std::path::Path) -> Result<String, String> {
 +    let path = dir.join(STATE_CLEAR_GENERATION_FILE);
 +    match fs::read_to_string(&path) {
-+        Ok(text) => text
-+            .trim()
-+            .parse::<u64>()
-+            .map_err(|_| format!("Malformed state clear generation in {}", path.display())),
-+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
++        Ok(text) => Ok(text.trim().to_owned()),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
 +        Err(e) => Err(format!("Failed to read {}: {}", path.display(), e)),
 +    }
 +}
@@ -9974,12 +10045,14 @@ index 791691f..7c180f7 100644
 +        });
 +}
 +
-+/// Called with the state lock held, before anything is deleted.
++/// Record a new clear token. Called with the state lock held, before
++/// anything is deleted. The old token is never read here, so no failure to
++/// read it can produce a value that a pending save already holds.
 +fn advance_state_clear_generation(dir: &std::path::Path) -> Result<(), String> {
-+    let next = read_state_clear_generation(dir).unwrap_or(0).saturating_add(1);
++    let next = uuid::Uuid::new_v4().simple().to_string();
 +    let path = dir.join(STATE_CLEAR_GENERATION_FILE);
 +    let staged = dir.join(format!("{}.{}", STATE_CLEAR_GENERATION_FILE, std::process::id()));
-+    fs::write(&staged, next.to_string())
++    fs::write(&staged, &next)
 +        .and_then(|()| fs::rename(&staged, &path))
 +        .map_err(|e| {
 +            let _ = fs::remove_file(&staged);
@@ -10003,7 +10076,7 @@ index 791691f..7c180f7 100644
 +    ReadGeneration {
 +        dir: PathBuf,
 +        session_name: String,
-+        reply: oneshot::Sender<Result<u64, String>>,
++        reply: oneshot::Sender<Result<String, String>>,
 +    },
 +    Publish(AutoStatePublication, PublicationReply),
 +}
@@ -10024,7 +10097,7 @@ index 791691f..7c180f7 100644
 +    dir: PathBuf,
 +    session_name: &str,
 +    budget: std::time::Duration,
-+) -> Result<u64, String> {
++) -> Result<String, String> {
 +    let deadline = tokio::time::Instant::now() + budget;
 +    loop {
 +        let idle = state_worker_idle().notified();
@@ -10159,7 +10232,7 @@ index 791691f..7c180f7 100644
 +
 +pub(crate) struct AutoStatePublication {
 +    pub(crate) dir: PathBuf,
-+    pub(crate) clear_generation: u64,
++    pub(crate) clear_generation: String,
 +    pub(crate) session_name: String,
 +    pub(crate) session_id: String,
 +    pub(crate) sequence: u64,
@@ -10207,6 +10280,29 @@ index 791691f..7c180f7 100644
 +    }
 +}
 +
++/// Remove an unpromoted candidate. A failure is added to the save's error,
++/// since the file may hold cookies; `state clear` and the start-up sweep
++/// retry its removal.
++fn discard_candidate(path: &str) -> String {
++    match fs::remove_file(path) {
++        Ok(()) => String::new(),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
++        Err(e) => format!(" (and the temporary snapshot {path} could not be removed: {e})"),
++    }
++}
++
++/// The key that encrypts saved state. A key that is set but not valid
++/// Unicode is an error, never a reason to write cookies unencrypted.
++fn state_encryption_key() -> Result<Option<String>, String> {
++    match std::env::var("AGENT_BROWSER_ENCRYPTION_KEY") {
++        Ok(key) => Ok(Some(key)),
++        Err(std::env::VarError::NotPresent) => Ok(None),
++        Err(std::env::VarError::NotUnicode(_)) => {
++            Err("AGENT_BROWSER_ENCRYPTION_KEY is not valid Unicode; refusing to save state unencrypted".into())
++        }
++    }
++}
++
 +pub(crate) fn publish_auto_state(publication: AutoStatePublication) -> Result<String, String> {
 +    let AutoStatePublication {
 +        dir,
@@ -10228,14 +10324,14 @@ index 791691f..7c180f7 100644
 +    // and a snapshot collected before a clear is discarded unwritten.
 +    let _state_lock = StateDirLock::acquire(&dir)?;
 +    match read_state_clear_generation(&dir) {
-+        Ok(current) if current == clear_generation => {}
++        Ok(current) if current.as_bytes() == clear_generation.as_bytes() => {}
 +        Ok(_) => return Err(CLEARED_AUTO_STATE.to_string()),
 +        Err(err) => return Err(err),
 +    }
  
      let tmp_dir = dir.join(".tmp");
      fs::create_dir_all(&tmp_dir).map_err(|e| {
-@@ -361,53 +884,49 @@ pub async fn save_auto_state_transactional(
+@@ -361,65 +909,109 @@ pub async fn save_auto_state_transactional(
          )
      })?;
  
@@ -10269,17 +10365,29 @@ index 791691f..7c180f7 100644
 -        visited_origins,
 -    )
 -    .await?;
-+    let candidate_path = write_state_file(
++    let encrypted = encryption_key.is_some();
++    let candidate_path = match write_state_file(
 +        candidate_json_path.to_string_lossy().to_string(),
 +        &json,
 +        encryption_key,
-+    )?;
++    ) {
++        Ok(path) => path,
++        Err(err) => {
++            // A failed write can leave a partial candidate holding cookies.
++            let partial = if encrypted {
++                format!("{}.enc", candidate_json_path.to_string_lossy())
++            } else {
++                candidate_json_path.to_string_lossy().to_string()
++            };
++            return Err(err + &discard_candidate(&partial));
++        }
++    };
  
      if let Err(err) = validate_state_file(&candidate_path) {
-         let _ = fs::remove_file(&candidate_path);
-         return Err(err);
-     }
- 
+-        let _ = fs::remove_file(&candidate_path);
+-        return Err(err);
+-    }
+-
 -    let previous_path = PathBuf::from(format!("{}.previous", final_path.to_string_lossy()));
 -    if final_path.exists() {
 -        let _ = fs::remove_file(&previous_path);
@@ -10291,12 +10399,14 @@ index 791691f..7c180f7 100644
 -                e
 -            )
 -        })?;
++        return Err(err + &discard_candidate(&candidate_path));
++    }
++
 +    let mut published = published_auto_states()
 +        .lock()
 +        .unwrap_or_else(|poison| poison.into_inner());
 +    if published.get(&final_path).is_some_and(|newest| *newest >= sequence) {
-+        let _ = fs::remove_file(&candidate_path);
-+        return Err(SUPERSEDED_AUTO_STATE.to_string());
++        return Err(SUPERSEDED_AUTO_STATE.to_string() + &discard_candidate(&candidate_path));
      }
  
 +    #[cfg(test)]
@@ -10310,22 +10420,18 @@ index 791691f..7c180f7 100644
 -        if previous_path.exists() && !final_path.exists() {
 -            let _ = fs::rename(&previous_path, &final_path);
 -        }
-+        let _ = fs::remove_file(&candidate);
          return Err(format!(
              "Failed to promote state {} to {}: {}",
              candidate.display(),
-@@ -415,30 +934,69 @@ pub async fn save_auto_state_transactional(
+             final_path.display(),
              err
-         ));
-     }
--    if previous_path.exists() {
--        let _ = fs::remove_file(&previous_path);
--    }
++        ) + &discard_candidate(&candidate_path));
++    }
 +    published.insert(final_path.clone(), sequence);
- 
-     Ok(final_path.to_string_lossy().to_string())
- }
- 
++
++    Ok(final_path.to_string_lossy().to_string())
++}
++
 +fn read_regular_file(path: &str) -> io::Result<Vec<u8>> {
 +    let mut options = fs::OpenOptions::new();
 +    options.read(true);
@@ -10342,8 +10448,10 @@ index 791691f..7c180f7 100644
 +        return Err(io::Error::new(
 +            io::ErrorKind::InvalidInput,
 +            "expected a regular file",
-+        ));
-+    }
+         ));
+     }
+-    if previous_path.exists() {
+-        let _ = fs::remove_file(&previous_path);
 +    if metadata.len() > MAX_STARTUP_FILE_BYTES {
 +        return Err(io::Error::new(
 +            io::ErrorKind::InvalidData,
@@ -10358,17 +10466,18 @@ index 791691f..7c180f7 100644
 +            io::ErrorKind::InvalidData,
 +            "file exceeds 64 MiB startup limit",
 +        ));
-+    }
+     }
 +    Ok(data)
 +}
-+
+ 
+-    Ok(final_path.to_string_lossy().to_string())
 +pub(super) fn read_regular_file_to_string(path: &str) -> io::Result<String> {
 +    String::from_utf8(read_regular_file(path)?)
 +        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-+}
-+
+ }
+ 
  fn read_state_json(path: &str) -> Result<String, String> {
-     if is_encrypted_state(std::path::Path::new(path)) {
+@@ -427,18 +1019,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
          let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
              "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
          })?;
@@ -10391,7 +10500,7 @@ index 791691f..7c180f7 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +1026,15 @@ pub async fn load_state(
+@@ -468,10 +1060,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -10411,39 +10520,53 @@ index 791691f..7c180f7 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -640,26 +1203,57 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -640,26 +1237,72 @@ pub fn state_show(path: &str) -> Result<Value, String> {
  }
  
  pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
+-    if let Some(p) = path {
+-        fs::remove_file(p).map_err(|e| format!("Failed to delete state: {}", e))?;
+-        return Ok(json!({ "deleted": p }));
+-    }
 +    state_clear_within(path, STATE_CLEAR_LOCK_WAIT)
 +}
-+
+ 
 +pub(crate) fn state_clear_within(
 +    path: Option<&str>,
 +    lock_wait: std::time::Duration,
 +) -> Result<Value, String> {
-+    let dir = get_sessions_dir();
+     let dir = get_sessions_dir();
+-    if !dir.exists() {
+-        return Ok(json!({ "deleted": 0 }));
 +    // Order this clear against autosave promotion, including a save from a
 +    // daemon in another process: a snapshot collected before the clear can
 +    // no longer be promoted afterwards. A save stalled on the filesystem may
 +    // hold the lock; give up after a bounded wait, before changing anything,
 +    // and ask for a retry rather than report a clear that did not happen.
 +    let _state_lock = StateDirLock::try_acquire_within(&dir, lock_wait)?;
-+    advance_state_clear_generation(&dir)?;
++    // From here on every step is attempted even if an earlier one failed, so
++    // one stuck file cannot keep others, or the live snapshot, on disk. Any
++    // failure fails the whole clear; it never reports success.
++    let mut failures = Vec::new();
++    if let Err(e) = advance_state_clear_generation(&dir) {
++        failures.push(e);
++    }
 +    // Saves create candidates only while holding this lock, so anything left
 +    // in `.tmp` belongs to a save that died; it may hold cleared cookies.
-+    remove_state_temp_files(&dir)?;
++    if let Err(e) = remove_state_temp_files(&dir) {
++        failures.push(e);
++    }
 +
-     if let Some(p) = path {
-         fs::remove_file(p).map_err(|e| format!("Failed to delete state: {}", e))?;
-         return Ok(json!({ "deleted": p }));
++    if let Some(p) = path {
++        if let Err(e) = fs::remove_file(p) {
++            failures.push(format!("Failed to delete state: {}", e));
++        }
++        if !failures.is_empty() {
++            return Err(failures.join("; "));
++        }
++        return Ok(json!({ "deleted": p }));
      }
  
--    let dir = get_sessions_dir();
--    if !dir.exists() {
--        return Ok(json!({ "deleted": 0 }));
--    }
--
      let mut count = 0;
 -    if let Ok(entries) = fs::read_dir(&dir) {
 -        for entry in entries.flatten() {
@@ -10452,12 +10575,14 @@ index 791691f..7c180f7 100644
 -                let _ = fs::remove_file(&path);
 -                count += 1;
 +    let entries = match fs::read_dir(&dir) {
-+        Ok(entries) => entries,
-+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(json!({ "deleted": 0 })),
-+        Err(e) => return Err(format!("Failed to list saved state in {}: {}", dir.display(), e)),
++        Ok(entries) => Some(entries),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
++        Err(e) => {
++            failures.push(format!("Failed to list saved state in {}: {}", dir.display(), e));
++            None
++        }
 +    };
-+    let mut failures = Vec::new();
-+    for entry in entries {
++    for entry in entries.into_iter().flatten() {
 +        let entry = match entry {
 +            Ok(entry) => entry,
 +            Err(e) => {
@@ -10475,12 +10600,12 @@ index 791691f..7c180f7 100644
          }
      }
 +    if !failures.is_empty() {
-+        return Err(format!("Failed to delete saved state: {}", failures.join("; ")));
++        return Err(format!("Failed to clear saved state: {}", failures.join("; ")));
 +    }
  
      Ok(json!({ "deleted": count }))
  }
-@@ -855,6 +1449,730 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +1498,730 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
