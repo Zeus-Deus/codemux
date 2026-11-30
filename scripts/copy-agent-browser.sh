@@ -38,7 +38,7 @@ mkdir -p "$ROOT/src-tauri/binaries" "$BUILD_ROOT"
 if [ -s "$DEST" ] && [ -f "$STAMP" ] &&
    [ "$(cat "$STAMP")" = "$SOURCE_COMMIT $AUTH_PATCH_HASH $PIPE_PATCH_HASH $(hash_file "$DEST")" ] &&
    [ "${CODEMUX_BROWSER_RUN_PIPE_TESTS:-0}" != 1 ] &&
-   [ "$("$DEST" --version)" = "agent-browser 0.44.0+codemux.10" ]; then
+   [ "$("$DEST" --version)" = "agent-browser 0.44.0+codemux.11" ]; then
   exit 0
 fi
 
@@ -61,12 +61,13 @@ git -C "$SOURCE_DIR" apply "$PIPE_PATCH"
 # tests cover cancellation, bounded startup retries, child reaping, daemon peer
 # verification, and confirmation ID binding.
 # Opting in must still run them when a stamped binary is already available.
+# CODEMUX_BROWSER_TEST_FILTER narrows the run, for example on a macOS runner.
 if [ "${CODEMUX_BROWSER_RUN_PIPE_TESTS:-0}" = 1 ]; then
   TMPDIR="${CODEMUX_BROWSER_BUILD_TMPDIR:-${TMPDIR:-$BUILD_ROOT}}" \
     CARGO_TARGET_DIR="$BUILD_ROOT/target" \
     cargo test -j 2 --locked --profile ci --target "$TARGET" \
     --manifest-path "$SOURCE_DIR/cli/Cargo.toml" \
-    --bin agent-browser -- --test-threads=2 pipe_ codemux_ stale_confirmation_ids
+    --bin agent-browser -- --test-threads=2 ${CODEMUX_BROWSER_TEST_FILTER:-pipe_ codemux_ stale_confirmation_ids}
 fi
 
 TMPDIR="${CODEMUX_BROWSER_BUILD_TMPDIR:-${TMPDIR:-$BUILD_ROOT}}" \
@@ -75,7 +76,7 @@ TMPDIR="${CODEMUX_BROWSER_BUILD_TMPDIR:-${TMPDIR:-$BUILD_ROOT}}" \
   --manifest-path "$SOURCE_DIR/cli/Cargo.toml"
 
 BUILT="$BUILD_ROOT/target/$TARGET/ci/agent-browser$SUFFIX"
-if [ ! -s "$BUILT" ] || [ "$("$BUILT" --version)" != "agent-browser 0.44.0+codemux.10" ]; then
+if [ ! -s "$BUILT" ] || [ "$("$BUILT" --version)" != "agent-browser 0.44.0+codemux.11" ]; then
   echo "Pipe-enabled browser sidecar build is missing or has the wrong version" >&2
   exit 1
 fi
