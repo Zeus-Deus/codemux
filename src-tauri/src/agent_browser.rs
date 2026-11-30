@@ -3696,7 +3696,16 @@ fn stop_failed_stream_daemons_on_close(session: &str) -> bool {
     // carrying it, launcher or detached daemon, including a launcher that
     // exited without starting a daemon. A failed process inspection keeps
     // every marker for a later close.
-    let scan = scan_processes_with_open_attempts(session, &attempts);
+    // A browser process that is just starting or exiting can briefly have an
+    // unreadable environment. Rescan a few times before keeping every marker.
+    let mut scan = scan_processes_with_open_attempts(session, &attempts);
+    for _ in 0..4 {
+        if !scan.inconclusive {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        scan = scan_processes_with_open_attempts(session, &attempts);
+    }
     if !scan.inconclusive {
         let live: HashSet<String> = scan.processes.into_iter().map(|(attempt, _)| attempt).collect();
         for attempt in attempts.difference(&live) {
@@ -15745,7 +15754,8 @@ mod tests {
         let staged = dir.join(format!("{session}.pid.tmp"));
         std::fs::write(&staged, std::process::id().to_string()).unwrap();
         std::fs::rename(&staged, dir.join(format!("{session}.pid"))).unwrap();
-        std::thread::sleep(Duration::from_secs(20));
+        // The test kills this process once it has classified it.
+        std::thread::sleep(Duration::from_secs(60));
     }
 
     /// A daemon from the pre-auth build (no listener secret) is classified for
@@ -15795,7 +15805,9 @@ mod tests {
             let pid_path = dir.join(format!("{session}.pid"));
             let started = Instant::now();
             while read_daemon_pid_file(&pid_path) != Some(daemon.0.id()) || UnixStream::connect(&socket).is_err() {
-                assert!(started.elapsed() < Duration::from_secs(5), "legacy fixture did not listen");
+                // Starting the fixture re-runs the test harness, which is slow
+                // on a loaded runner.
+                assert!(started.elapsed() < Duration::from_secs(30), "legacy fixture did not listen");
                 std::thread::sleep(Duration::from_millis(25));
             }
             let record = BrowserPidRecord {
