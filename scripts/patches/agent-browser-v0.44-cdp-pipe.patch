@@ -84,7 +84,7 @@ index 4efd513..64ce8d1 100644
 +    }
  }
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
-index 6eaa79c..cde774e 100644
+index 6eaa79c..093c9d4 100644
 --- a/cli/src/codemux_auth.rs
 +++ b/cli/src/codemux_auth.rs
 @@ -5,7 +5,7 @@ use std::sync::OnceLock;
@@ -92,7 +92,7 @@ index 6eaa79c..cde774e 100644
  pub const HEADER: &str = "x-codemux-browser-token";
  pub const FIELD: &str = "codemuxToken";
 -pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
-+pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.21");
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.22");
  
  pub fn expected_token() -> Option<&'static str> {
      static TOKEN: OnceLock<Option<String>> = OnceLock::new();
@@ -536,7 +536,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..ac2279b 100644
+index 6b70830..8acab98 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -1387,7 +1387,7 @@ index 6b70830..ac2279b 100644
      state.restore_skipped_origins.clear();
      let session_name = match state.session_name.as_deref() {
          Some(n) if !n.is_empty() => n.to_string(),
-@@ -5507,7 +5904,16 @@ async fn try_auto_restore_state(state: &mut DaemonState) {
+@@ -5507,7 +5904,25 @@ async fn try_auto_restore_state(state: &mut DaemonState) {
              return;
          }
      };
@@ -1398,23 +1398,26 @@ index 6b70830..ac2279b 100644
 +    let restore_key = session_name.clone();
 +    let discovery = tokio::task::spawn_blocking(move || state::discover_auto_state(&session_name))
 +        .await
-+        .unwrap_or_default();
++        .unwrap_or_else(|error| state::AutoStateDiscovery {
++            recovery_error: Some(format!("Failed to inspect saved state: {error}")),
++            ..Default::default()
++        });
 +    state.restore_legacy_retained = discovery.legacy_retained;
 +    let retained_first = state.restore_legacy_retained.first().cloned();
-+    if let Some(path) = discovery.path {
-         if let Some(ref mgr) = state.browser {
-             if let Ok(session_id) = mgr.active_session_id() {
-                 match state::load_state(&mgr.client, session_id, &path).await {
-@@ -5531,6 +5937,23 @@ async fn try_auto_restore_state(state: &mut DaemonState) {
-                 }
-             }
-         }
-+    } else if let Some(error) = discovery.recovery_error {
++    if let Some(error) = discovery.recovery_error {
 +        state.restore_status = "load_failed".to_string();
 +        state.restore_status_detail = Some(error);
 +        state.restore_loaded_path = None;
 +        state.restore_load_failed = true;
 +        state.restore_validation_pending = false;
++    } else if let Some(path) = discovery.path {
+         if let Some(ref mgr) = state.browser {
+             if let Ok(session_id) = mgr.active_session_id() {
+                 match state::load_state(&mgr.client, session_id, &path).await {
+@@ -5531,6 +5946,17 @@ async fn try_auto_restore_state(state: &mut DaemonState) {
+                 }
+             }
+         }
 +    } else if let Some(first) = retained_first {
 +        // An older build's file may hold this key's logins, but its name does
 +        // not say which session wrote it. Say so instead of guessing.
@@ -1429,7 +1432,7 @@ index 6b70830..ac2279b 100644
      } else {
          state.restore_status = "missing".to_string();
          state.restore_status_detail = None;
-@@ -5544,15 +5967,15 @@ async fn validate_restore_if_pending(state: &mut DaemonState) {
+@@ -5544,15 +5970,15 @@ async fn validate_restore_if_pending(state: &mut DaemonState) {
      if !state.restore_validation_pending {
          return;
      }
@@ -1447,7 +1450,7 @@ index 6b70830..ac2279b 100644
              state.restore_status = "loaded_but_invalid".to_string();
              state.restore_status_detail = Some(err);
              state.restore_load_failed = true;
-@@ -5656,7 +6079,17 @@ pub(crate) async fn maybe_autosave_restore_state(state: &mut DaemonState, interv
+@@ -5656,7 +6082,17 @@ pub(crate) async fn maybe_autosave_restore_state(state: &mut DaemonState, interv
          return;
      }
      state.last_autosave_attempt = Some(std::time::Instant::now());
@@ -1466,7 +1469,7 @@ index 6b70830..ac2279b 100644
  }
  
  pub(crate) async fn auto_save_restore_state(
-@@ -5730,6 +6163,44 @@ pub(crate) async fn auto_save_restore_state(
+@@ -5730,6 +6166,44 @@ pub(crate) async fn auto_save_restore_state(
      }
  }
  
@@ -1511,12 +1514,11 @@ index 6b70830..ac2279b 100644
  /// Load storage state if a path is configured.
  ///
  /// Explicit launch should surface this error. Best-effort callers can ignore
-@@ -5855,15 +6326,52 @@ async fn handle_launch_with_deadline(
+@@ -5855,15 +6329,52 @@ async fn handle_launch_with_deadline(
      state: &mut DaemonState,
      deadline: std::time::Duration,
  ) -> Result<Value, String> {
 -    let mut resolved = resolve_launch_target(cmd, state.attached_target.as_ref());
--    if let Some(launch) = resolved.as_mut() {
 +    handle_launch_with_managed_budget(
 +        cmd,
 +        state,
@@ -1548,7 +1550,7 @@ index 6b70830..ac2279b 100644
 +    managed_deadline: std::time::Instant,
 +) -> Result<Value, String> {
 +    let mut resolved = resolve_launch_target(cmd, state.attached_target.as_ref());
-+    if let Some(launch) = resolved.as_mut() {
+     if let Some(launch) = resolved.as_mut() {
          attach_saved_cdp_headers(launch, state);
      }
      let cmd = resolved.as_ref().unwrap_or(cmd);
@@ -1568,7 +1570,7 @@ index 6b70830..ac2279b 100644
      }
      result
  }
-@@ -5884,6 +6392,35 @@ async fn start_flow_capture(state: &mut DaemonState) -> Result<(), String> {
+@@ -5884,6 +6395,35 @@ async fn start_flow_capture(state: &mut DaemonState) -> Result<(), String> {
      Ok(())
  }
  
@@ -1604,7 +1606,7 @@ index 6b70830..ac2279b 100644
  /// Rejects capture modes the daemon cannot record, before they are stored.
  fn check_capture_setting(patch: &Patch) -> Result<(), String> {
      match patch.value(Key::Capture) {
-@@ -5913,6 +6450,7 @@ async fn handle_launch_for_target(
+@@ -5913,6 +6453,7 @@ async fn handle_launch_for_target(
      cmd: &Value,
      state: &mut DaemonState,
      deadline: std::time::Duration,
@@ -1612,7 +1614,7 @@ index 6b70830..ac2279b 100644
  ) -> Result<Value, String> {
      if cmd.get("cdpUrl").and_then(Value::as_str).is_some()
          || cmd.get("cdpPort").and_then(Value::as_u64).is_some()
-@@ -5922,12 +6460,17 @@ async fn handle_launch_for_target(
+@@ -5922,12 +6463,17 @@ async fn handle_launch_for_target(
              .and_then(Value::as_str)
              .is_some_and(provider_is_browser_use)
      {
@@ -1632,7 +1634,7 @@ index 6b70830..ac2279b 100644
          Ok(result) => result,
          Err(_) => Err(browser_use_setup_timeout(state).await),
      };
-@@ -6244,15 +6787,25 @@ fn with_rollback_error(error: &str, rollback: Option<String>) -> String {
+@@ -6244,15 +6790,25 @@ fn with_rollback_error(error: &str, rollback: Option<String>) -> String {
  /// CA trust is compared by content, not by path: the same certificates from
  /// another path change nothing, and an edited file at the same path is a
  /// change.
@@ -1661,7 +1663,7 @@ index 6b70830..ac2279b 100644
      let digest = |ca: &Option<EffectiveCaCert>| ca.as_ref().map(|ca| *ca.bundle.digest());
      let running_path = state.settings.get(Key::CaCert).and_then(Value::as_str);
      match ca_trust_change(
-@@ -6268,7 +6821,7 @@ fn adjust_ca_patch(state: &mut DaemonState, patch: &mut Patch) -> Result<(), Str
+@@ -6268,7 +6824,7 @@ fn adjust_ca_patch(state: &mut DaemonState, patch: &mut Patch) -> Result<(), Str
          CaTrustChange::EditedInPlace => patch.mark_changed_in_place(Key::CaCert),
          CaTrustChange::Replaced => {}
      }
@@ -1670,7 +1672,7 @@ index 6b70830..ac2279b 100644
  }
  
  /// Writes `pin` into the session's tab binding, when one exists.
-@@ -6307,12 +6860,35 @@ async fn apply_settings_patch(
+@@ -6307,12 +6863,35 @@ async fn apply_settings_patch(
      state: &mut DaemonState,
      patch: &Patch,
      launches: bool,
@@ -1708,7 +1710,7 @@ index 6b70830..ac2279b 100644
  
      let full = state.settings.plan(&patch);
      if full.is_empty() && full.ignored.is_empty() {
-@@ -6331,15 +6907,23 @@ async fn apply_settings_patch(
+@@ -6331,15 +6910,23 @@ async fn apply_settings_patch(
          let live = patch.without_launch_settings_for(state.session_name.as_deref());
          (state.settings.plan(&live), deferred)
      };
@@ -1737,7 +1739,7 @@ index 6b70830..ac2279b 100644
      } else {
          None
      };
-@@ -6482,18 +7066,39 @@ async fn apply_settings_patch(
+@@ -6482,18 +7069,39 @@ async fn apply_settings_patch(
      state.settings = next;
  
      if relaunch && had_browser {
@@ -1782,7 +1784,7 @@ index 6b70830..ac2279b 100644
          }
          state.ref_map.invalidate_all_documents();
      }
-@@ -6570,6 +7175,15 @@ fn attach_settings_outcome(resp: &mut Value, outcome: &SettingsOutcome) {
+@@ -6570,6 +7178,15 @@ fn attach_settings_outcome(resp: &mut Value, outcome: &SettingsOutcome) {
  }
  
  async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
@@ -1798,7 +1800,7 @@ index 6b70830..ac2279b 100644
      let engine = cmd
          .get("engine")
          .and_then(Value::as_str)
-@@ -6578,14 +7192,30 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
+@@ -6578,14 +7195,30 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
      let patch = launch_envelope_patch(cmd, engine.as_deref())?;
      check_capture_setting(&patch)?;
      let had_browser_before_launch = has_active_browser_session(state);
@@ -1834,7 +1836,7 @@ index 6b70830..ac2279b 100644
      if reusable {
          return Ok(json!({ "launched": true, "reused": true, "relaunchedBrowser": false }));
      }
-@@ -6594,8 +7224,35 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
+@@ -6594,8 +7227,35 @@ async fn handle_launch_inner(cmd: &Value, state: &mut DaemonState) -> Result<Val
      let strict_state = patch.value(Key::StorageState).is_some()
          || Patch::from_wire(cmd.get("settings"))
              .is_ok_and(|settings| settings.value(Key::StorageState).is_some());
@@ -1871,7 +1873,7 @@ index 6b70830..ac2279b 100644
              let mut result = json!({
                  "launched": true,
                  "relaunchedBrowser": had_browser_before_launch,
-@@ -6708,6 +7365,18 @@ async fn launch_local_driver(
+@@ -6708,6 +7368,18 @@ async fn launch_local_driver(
      }))
  }
  
@@ -1890,7 +1892,7 @@ index 6b70830..ac2279b 100644
  async fn handle_navigate(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
      let url = cmd
          .get("url")
-@@ -6910,6 +7579,9 @@ async fn handle_read(cmd: &Value, state: &DaemonState) -> Result<Value, String>
+@@ -6910,6 +7582,9 @@ async fn handle_read(cmd: &Value, state: &DaemonState) -> Result<Value, String>
  
  async fn handle_cdp_url(state: &DaemonState) -> Result<Value, String> {
      let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
@@ -1900,7 +1902,7 @@ index 6b70830..ac2279b 100644
      if !mgr.is_connection_alive().await {
          return Err("Browser not launched".to_string());
      }
-@@ -6918,6 +7590,9 @@ async fn handle_cdp_url(state: &DaemonState) -> Result<Value, String> {
+@@ -6918,6 +7593,9 @@ async fn handle_cdp_url(state: &DaemonState) -> Result<Value, String> {
  
  async fn handle_inspect(state: &mut DaemonState) -> Result<Value, String> {
      let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
@@ -1910,7 +1912,7 @@ index 6b70830..ac2279b 100644
  
      // Shut down any existing inspect server so we always target the current page
      if let Some(server) = state.inspect_server.take() {
-@@ -7021,12 +7696,21 @@ async fn handle_close(state: &mut DaemonState) -> Result<Value, String> {
+@@ -7021,12 +7699,21 @@ async fn handle_close(state: &mut DaemonState) -> Result<Value, String> {
  /// forgotten only when `forget_settings` is set and the close succeeded: the
  /// daemon restarts the CLI asks for (upgrade, changed options) keep them.
  async fn close_session(state: &mut DaemonState, forget_settings: bool) -> Result<Value, String> {
@@ -1933,7 +1935,7 @@ index 6b70830..ac2279b 100644
      state.attached_target = None;
  
      // Stop background Fetch handler
-@@ -8648,6 +9332,7 @@ async fn handle_session_info(state: &DaemonState) -> Result<Value, String> {
+@@ -8648,6 +9335,7 @@ async fn handle_session_info(state: &DaemonState) -> Result<Value, String> {
          "restoreKey": state.session_name,
          "restoreStatus": state.restore_status,
          "restoreStatusDetail": state.restore_status_detail,
@@ -1941,7 +1943,7 @@ index 6b70830..ac2279b 100644
          "restoreSkippedOrigins": state.restore_skipped_origins,
          "restoreLoadedPath": state.restore_loaded_path,
          "restoreValidationPending": state.restore_validation_pending,
-@@ -16484,6 +17169,8 @@ fn error_response(id: &str, error: &str) -> Value {
+@@ -16484,6 +17172,8 @@ fn error_response(id: &str, error: &str) -> Value {
          resp["code"] = json!("tab_gone");
      } else if error.starts_with(super::browser::PAGE_WEDGED_PREFIX) {
          resp["code"] = json!("page_wedged");
@@ -1950,7 +1952,7 @@ index 6b70830..ac2279b 100644
      } else if let Some(code) = interaction::form_error_code(error) {
          resp["code"] = json!(code);
      } else if let Some(code) = super::browser::precondition_code(error) {
-@@ -16938,15 +17625,9 @@ mod tests {
+@@ -16938,15 +17628,9 @@ mod tests {
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_attached_download_fails_before_browser_or_filesystem_changes() {
@@ -1968,7 +1970,7 @@ index 6b70830..ac2279b 100644
          let dir = tempfile::tempdir().unwrap();
          let destination = dir.path().join("new-directory").join("output.bin");
  
-@@ -16958,7 +17639,6 @@ mod tests {
+@@ -16958,7 +17642,6 @@ mod tests {
          .unwrap_err();
          assert!(error.contains("--cdp"), "{error}");
          assert!(!destination.parent().unwrap().exists());
@@ -1976,7 +1978,7 @@ index 6b70830..ac2279b 100644
      }
  
      async fn start_finished_download(
-@@ -17101,17 +17781,37 @@ mod tests {
+@@ -17101,17 +17784,37 @@ mod tests {
          let dir = tempfile::tempdir().unwrap();
          let download_dir = dir.path().join("downloads");
          std::fs::create_dir_all(&download_dir).unwrap();
@@ -2023,7 +2025,7 @@ index 6b70830..ac2279b 100644
  
          let mut attached = super::DaemonState::new();
          for cmd in [
-@@ -19995,6 +20695,7 @@ mod tests {
+@@ -19995,6 +20698,7 @@ mod tests {
              .filter(|name| name.starts_with("AGENT_BROWSER_"))
              .collect();
          for name in [
@@ -2031,7 +2033,7 @@ index 6b70830..ac2279b 100644
              "AGENT_BROWSER_SOCKET_DIR",
              "HOME",
              "USERPROFILE",
-@@ -20018,7 +20719,7 @@ mod tests {
+@@ -20018,7 +20722,7 @@ mod tests {
          state.session_name = Some(key.to_string());
          let sessions = state::get_sessions_dir();
          fs::create_dir_all(&sessions).unwrap();
@@ -2040,7 +2042,7 @@ index 6b70830..ac2279b 100644
          let original = br#"{"cookies":[{"name":"sid","value":"victim","domain":"example.com","path":"/","expires":-1,"size":9,"httpOnly":true,"secure":true,"session":true}],"origins":[]}"#.to_vec();
          fs::write(&saved, &original).unwrap();
          (
-@@ -20959,6 +21660,7 @@ mod tests {
+@@ -20959,6 +21663,7 @@ mod tests {
              Vec::new(),
              &cmd,
              false,
@@ -2048,7 +2050,7 @@ index 6b70830..ac2279b 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,84 +21669,3142 @@ mod tests {
+@@ -20967,85 +21672,3181 @@ mod tests {
          );
      }
  
@@ -2330,7 +2332,7 @@ index 6b70830..ac2279b 100644
 -            &json!({ "id": "policy-plugin-confirm-2", "action": "confirm", "confirmationId": first_id }),
 +        let start = Instant::now();
 +        launch_browser_from_settings_with_budget(
-+            &mut state,
+             &mut state,
 +            Vec::new(),
 +            &Value::Null,
 +            false,
@@ -2354,12 +2356,13 @@ index 6b70830..ac2279b 100644
 +        attach_optional_availability_until(
 +            &mut response,
 +            "navigate",
-             &mut state,
++            &mut state,
 +            Some(hint_started + Duration::from_millis(100)),
          )
          .await;
 -
 -        assert_eq!(second["success"], true);
+-        assert_eq!(
 +        assert!(hint_started.elapsed() < Duration::from_secs(1));
 +        assert_eq!(response["success"], true);
 +        let pid: i32 = fs::read_to_string(dir.path().join("pid"))
@@ -4286,6 +4289,44 @@ index 6b70830..ac2279b 100644
 +        }
 +    }
 +
++    #[tokio::test]
++    #[allow(clippy::await_holding_lock)]
++    async fn codemux_windows_backup_or_legacy_restore_lock_timeout_preserves_state() {
++        let key = "restorebusy";
++        let (_env, mut state, live, original) = isolated_home_restore_session(key);
++        let sessions = state::get_sessions_dir();
++        let pending = if cfg!(windows) {
++            live.with_extension("json.previous")
++        } else {
++            sessions.join(format!("{key}-default.json"))
++        };
++        fs::rename(&live, &pending).unwrap();
++        let lock = fs::OpenOptions::new()
++            .create(true)
++            .truncate(false)
++            .write(true)
++            .open(sessions.join(".state.lock"))
++            .unwrap();
++        lock.lock().unwrap();
++        try_auto_restore_state(&mut state).await;
++        drop(lock);
++
++        assert_eq!(state.restore_status, "load_failed");
++        assert_eq!(state.restore_status_detail.as_deref(), Some(state::STATE_LOCK_BUSY));
++        assert!(state.restore_loaded_path.is_none());
++        let (mut browser, _) = recording_state(&[], &["S-W"]).await;
++        state.browser = browser.browser.take();
++        assert_eq!(auto_save_restore_state(&mut state).await.unwrap(), None);
++        assert_eq!(state.restore_save_status, "skipped_restore_failed");
++        assert!(!live.exists());
++        assert_eq!(fs::read(&pending).unwrap(), original);
++
++        let recovered = state::discover_auto_state(key);
++        assert!(recovered.recovery_error.is_none(), "{recovered:?}");
++        let restored = recovered.path.expect("restore discovers the original state");
++        assert_eq!(fs::read(restored).unwrap(), original);
++    }
++
 +    #[cfg(windows)]
 +    #[tokio::test]
 +    #[allow(clippy::await_holding_lock)]
@@ -5238,10 +5279,11 @@ index 6b70830..ac2279b 100644
 +        .await;
 +
 +        assert_eq!(second["success"], true);
-         assert_eq!(
++        assert_eq!(
              second["data"]["result"]["data"]["confirmation_required"],
              true
-@@ -21443,15 +25203,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+         );
+@@ -21443,15 +25244,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -5260,7 +5302,7 @@ index 6b70830..ac2279b 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +26177,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +26218,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -10433,7 +10475,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..947ab90 100644
+index 791691f..bb4836b 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -11941,14 +11983,44 @@ index 791691f..947ab90 100644
          client
              .send_command(
                  "DOMStorage.setDOMStorageItem",
-@@ -639,29 +1645,435 @@ pub fn state_show(path: &str) -> Result<Value, String> {
-     }))
- }
+@@ -614,54 +1620,460 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+         fs::read_to_string(path).map_err(|e| format!("Failed to read state file: {}", e))?
+     };
  
--pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
--    if let Some(p) = path {
--        fs::remove_file(p).map_err(|e| format!("Failed to delete state: {}", e))?;
--        return Ok(json!({ "deleted": p }));
+-    let state: StorageState =
+-        serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
+-
+-    let metadata = fs::metadata(path).ok();
+-    let filename = std::path::Path::new(path)
+-        .file_name()
+-        .unwrap_or_default()
+-        .to_string_lossy()
+-        .to_string();
++    let state: StorageState =
++        serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
++
++    let metadata = fs::metadata(path).ok();
++    let filename = std::path::Path::new(path)
++        .file_name()
++        .unwrap_or_default()
++        .to_string_lossy()
++        .to_string();
++
++    Ok(json!({
++        "filename": filename,
++        "path": path,
++        "size": metadata.as_ref().map(|m| m.len()).unwrap_or(0),
++        "modified": metadata.as_ref()
++            .and_then(|m| m.modified().ok())
++            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
++            .map(|d| d.as_secs())
++            .unwrap_or(0),
++        "encrypted": encrypted,
++        "summary": format!("{} cookies, {} origins", state.cookies.len(), state.origins.len()),
++        "state": state,
++    }))
++}
++
 +/// What one `state clear` removes, as upstream defined it: `--all` clears
 +/// every saved state, a session name clears the states saved under that
 +/// name, and no argument clears nothing. An explicit path removes that one
@@ -11989,9 +12061,9 @@ index 791691f..947ab90 100644
 +            Self::Session(name) => state_file_owned_by(&state_file_owner(file_name), name),
 +            Self::Path(_) | Self::Nothing => None,
 +        }
-     }
++    }
 +}
-
++
 +/// Identity of a file or directory: device and inode on Unix, volume serial
 +/// number and file index on Windows. `follow` resolves a final symlink;
 +/// without it a link is identified as itself, since unlinking a link leaves
@@ -12269,7 +12341,20 @@ index 791691f..947ab90 100644
 +    let scope = path.map_or(StateClearScope::All, StateClearScope::Path);
 +    state_clear_scoped(scope, STATE_CLEAR_LOCK_WAIT)
 +}
-+
+
+-    Ok(json!({
+-        "filename": filename,
+-        "path": path,
+-        "size": metadata.as_ref().map(|m| m.len()).unwrap_or(0),
+-        "modified": metadata.as_ref()
+-            .and_then(|m| m.modified().ok())
+-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+-            .map(|d| d.as_secs())
+-            .unwrap_or(0),
+-        "encrypted": encrypted,
+-        "summary": format!("{} cookies, {} origins", state.cookies.len(), state.origins.len()),
+-        "state": state,
+-    }))
 +#[cfg(test)]
 +pub(crate) fn state_clear_within(
 +    path: Option<&str>,
@@ -12277,15 +12362,20 @@ index 791691f..947ab90 100644
 +) -> Result<Value, String> {
 +    let scope = path.map_or(StateClearScope::All, StateClearScope::Path);
 +    state_clear_scoped(scope, lock_wait)
-+}
-+
+ }
+
+-pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
+-    if let Some(p) = path {
+-        fs::remove_file(p).map_err(|e| format!("Failed to delete state: {}", e))?;
+-        return Ok(json!({ "deleted": p }));
 +pub(crate) fn state_clear_scoped(
 +    scope: StateClearScope<'_>,
 +    lock_wait: std::time::Duration,
 +) -> Result<Value, String> {
 +    if scope == StateClearScope::Nothing {
 +        return Ok(json!({ "cleared": 0, "deleted": 0 }));
-+    }
+     }
+-
      let dir = get_sessions_dir();
 -    if !dir.exists() {
 -        return Ok(json!({ "deleted": 0 }));
@@ -12494,30 +12584,58 @@ index 791691f..947ab90 100644
      fs::rename(&old, &new_path).map_err(|e| format!("Failed to rename state: {}", e))?;
  
      Ok(json!({
-@@ -764,7 +2246,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
-     if !dir.exists() {
+@@ -759,37 +2241,244 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+     if !is_valid_session_name(session_name) {
          return None;
      }
++    scan_auto_state_files(&get_sessions_dir(), session_name).ok().flatten()
++}
+
+-    let dir = get_sessions_dir();
+-    if !dir.exists() {
+-        return None;
+-    }
 -    let prefix = format!("{}-", session_name);
++fn scan_auto_state_files(dir: &Path, session_name: &str) -> io::Result<Option<String>> {
++    let entries = match fs::read_dir(dir) {
++        Ok(entries) => entries,
++        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
++        Err(error) => return Err(error),
++    };
      let mut best_path: Option<(String, std::time::SystemTime)> = None;
++    for entry in entries {
++        let entry = entry?;
++        let filename = entry.file_name();
++        let name = filename.to_string_lossy();
++        if managed_snapshot_name_key(&name).as_deref() != Some(session_name) {
++            continue;
++        }
++        let path = entry.path();
++        let metadata = match fs::metadata(&path) {
++            Ok(metadata) => metadata,
++            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
++            Err(error) => return Err(error),
++        };
++        let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
++        if best_path.as_ref().is_none_or(|(_, time)| modified > *time) {
++            best_path = Some((path.to_string_lossy().into_owned(), modified));
++        }
++    }
++    Ok(best_path.map(|(path, _)| path))
++}
  
-     if let Ok(entries) = fs::read_dir(&dir) {
-@@ -775,7 +2256,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
-                 .unwrap_or_default()
-                 .to_string_lossy()
-                 .to_string();
+-    if let Ok(entries) = fs::read_dir(&dir) {
+-        for entry in entries.flatten() {
+-            let path = entry.path();
+-            let fname = path
+-                .file_name()
+-                .unwrap_or_default()
+-                .to_string_lossy()
+-                .to_string();
 -            let is_match = fname.starts_with(&prefix)
-+            // Only this key's own snapshots: upstream's `{key}-` prefix also
-+            // matched another key that starts with `{key}-`, so `work` could
-+            // restore `work-2`'s cookies. Legacy `-` names are not restored.
-+            let is_match = snapshot_key(&fname).as_deref() == Some(session_name)
-                 && (fname.ends_with(".json") || fname.ends_with(".json.enc"));
-             if !is_match {
-                 continue;
-@@ -792,6 +2276,167 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
-     best_path.map(|(p, _)| p)
- }
- 
+-                && (fname.ends_with(".json") || fname.ends_with(".json.enc"));
+-            if !is_match {
+-                continue;
 +/// Whose saved state a file in the sessions directory is, as far as can be
 +/// told from its name. Clear and restore both decide with this one rule.
 +#[derive(Debug, PartialEq, Eq)]
@@ -12593,6 +12711,26 @@ index 791691f..947ab90 100644
 +}
 +
 +impl AutoStateDiscovery {
++    fn lock_for_recovery(&mut self, dir: &Path, key: &str) -> Option<StateDirLock> {
++        let result = StateDirLock::try_acquire_within(dir, Duration::from_secs(1)).and_then(|lock| {
++            recover_path_clear(dir, Some(key))?;
++            Ok(lock)
++        });
++        match result {
++            Ok(lock) => Some(lock),
++            Err(error) => {
++                self.recovery_error = Some(error);
++                None
+             }
+-            let modified = fs::metadata(&path)
+-                .ok()
+-                .and_then(|m| m.modified().ok())
+-                .unwrap_or(std::time::UNIX_EPOCH);
+-            if best_path.as_ref().is_none_or(|(_, t)| modified > *t) {
+-                best_path = Some((path.to_string_lossy().to_string(), modified));
++        }
++    }
++
 +    fn migration_target_available(&mut self, target: &Path) -> bool {
 +        #[cfg(windows)]
 +        match windows_snapshot::recover_backup(target) {
@@ -12622,13 +12760,42 @@ index 791691f..947ab90 100644
 +        return discovery;
 +    }
 +    let dir = get_sessions_dir();
-+    let Ok(entries) = fs::read_dir(&dir) else {
-+        return discovery;
++    let mut lock = None;
++    if cfg!(windows) {
++        // A replace can temporarily leave only the backup. Inspect the live
++        // and backup names together while publication and clear are excluded.
++        match dir.try_exists() {
++            Ok(false) => return discovery,
++            Ok(true) => {}
++            Err(error) => {
++                discovery.recovery_error = Some(format!("Failed to inspect saved state {}: {error}", dir.display()));
++                return discovery;
++            }
++        }
++        lock = discovery.lock_for_recovery(&dir, key);
++        if lock.is_none() {
++            return discovery;
++        }
++    }
++    let entries = match fs::read_dir(&dir) {
++        Ok(entries) => entries,
++        Err(error) if error.kind() == io::ErrorKind::NotFound => return discovery,
++        Err(error) => {
++            discovery.recovery_error = Some(format!("Failed to list saved state {}: {error}", dir.display()));
++            return discovery;
++        }
 +    };
 +    let mut migrate = Vec::new();
 +    #[cfg(windows)]
 +    let mut backups = HashSet::new();
-+    for entry in entries.flatten() {
++    for entry in entries {
++        let entry = match entry {
++            Ok(entry) => entry,
++            Err(error) => {
++                discovery.recovery_error = Some(format!("Failed to list saved state {}: {error}", dir.display()));
++                return discovery;
++            }
++        };
 +        let name = entry.file_name().to_string_lossy().into_owned();
 +        if let Some(_live) = name.strip_suffix(".previous") {
 +            // Only our Windows replacement backups have a known owner and
@@ -12636,7 +12803,7 @@ index 791691f..947ab90 100644
 +            #[cfg(windows)]
 +            if managed_snapshot_name_key(_live).as_deref() == Some(key) {
 +                backups.insert(dir.join(_live));
-+            }
+             }
 +            continue;
 +        }
 +        let owner = state_file_owner(&name);
@@ -12648,41 +12815,45 @@ index 791691f..947ab90 100644
 +            _ => {}
 +        }
 +    }
-+    let needs_lock = !migrate.is_empty();
-+    #[cfg(windows)]
-+    let needs_lock = needs_lock || !backups.is_empty();
-+    if needs_lock {
-+        let lock = StateDirLock::try_acquire_within(&dir, Duration::from_secs(1));
-+        let can_migrate = lock.is_ok() && recover_path_clear(&dir, Some(key)).is_ok();
-+        for (path, session, ext) in migrate {
-+            let migrated = can_migrate && check_state_names(key, &session).is_ok() && {
-+                let target = dir.join(format!("{}{ext}", snapshot_base_name(key, &session)));
-+                #[cfg(windows)]
-+                backups.remove(&target);
-+                // A failed rollback still reserves the destination for its
-+                // managed snapshot. Migrate only once it is truly empty.
-+                discovery.migration_target_available(&target) && fs::rename(&path, &target).is_ok()
-+            };
-+            if !migrated {
-+                discovery.legacy_retained.push(path.to_string_lossy().into_owned());
-+            }
-+        }
-+        #[cfg(windows)]
-+        if can_migrate {
-+            for path in backups {
-+                discovery.migration_target_available(&path);
-+            }
++    if lock.is_none() && !migrate.is_empty() {
++        lock = discovery.lock_for_recovery(&dir, key);
++        if lock.is_none() {
++            return discovery;
 +        }
 +    }
++    for (path, session, ext) in migrate {
++        let migrated = check_state_names(key, &session).is_ok() && {
++            let target = dir.join(format!("{}{ext}", snapshot_base_name(key, &session)));
++            #[cfg(windows)]
++            backups.remove(&target);
++            // A failed rollback still reserves the destination for its
++            // managed snapshot. Migrate only once it is truly empty.
++            discovery.migration_target_available(&target) && fs::rename(&path, &target).is_ok()
++        };
++        if !migrated {
++            discovery.legacy_retained.push(path.to_string_lossy().into_owned());
+         }
+     }
+-    best_path.map(|(p, _)| p)
++    #[cfg(windows)]
++    for path in backups {
++        discovery.migration_target_available(&path);
++    }
 +    discovery.legacy_retained.sort();
-+    discovery.path = find_auto_state_file(key);
++    match scan_auto_state_files(&dir, key) {
++        Ok(path) => discovery.path = path,
++        Err(error) => {
++            discovery.recovery_error.get_or_insert_with(|| {
++                format!("Failed to inspect saved state {}: {error}", dir.display())
++            });
++        }
++    }
++    drop(lock);
 +    discovery
-+}
-+
+ }
+
  /// Dispatch a state management command from its JSON payload.
- /// Returns `Some(result)` for recognised state_* actions, `None` otherwise.
- pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
-@@ -804,29 +2449,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+@@ -804,29 +2493,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
                  .ok_or_else(|| "Missing 'path' parameter".to_string())
                  .and_then(state_show),
          ),
@@ -12723,7 +12894,7 @@ index 791691f..947ab90 100644
  /// Return the agent-browser state root (`~/.agent-browser`, falling back to
  /// `<tempdir>/agent-browser` when the home directory can't be resolved).
  /// This is the parent of `sessions/`, auth storage, and the encryption key.
-@@ -855,6 +2496,892 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +2540,892 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
