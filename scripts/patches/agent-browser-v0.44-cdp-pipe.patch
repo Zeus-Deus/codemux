@@ -84,7 +84,7 @@ index 4efd513..64ce8d1 100644
 +    }
  }
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
-index 6eaa79c..7b2c3ea 100644
+index 6eaa79c..d7df44d 100644
 --- a/cli/src/codemux_auth.rs
 +++ b/cli/src/codemux_auth.rs
 @@ -5,7 +5,7 @@ use std::sync::OnceLock;
@@ -92,7 +92,7 @@ index 6eaa79c..7b2c3ea 100644
  pub const HEADER: &str = "x-codemux-browser-token";
  pub const FIELD: &str = "codemuxToken";
 -pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
-+pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.25");
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.26");
  
  pub fn expected_token() -> Option<&'static str> {
      static TOKEN: OnceLock<Option<String>> = OnceLock::new();
@@ -536,7 +536,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..9001137 100644
+index 6b70830..e7ea08c 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -2050,7 +2050,7 @@ index 6b70830..9001137 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,85 +21672,3336 @@ mod tests {
+@@ -20967,85 +21672,3341 @@ mod tests {
          );
      }
  
@@ -4443,26 +4443,12 @@ index 6b70830..9001137 100644
 +    #[tokio::test]
 +    #[allow(clippy::await_holding_lock)]
 +    async fn codemux_windows_short_snapshot_name_cannot_bypass_export_protection() {
-+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
-+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-+
 +        let (_env, mut state, live, original) = isolated_home_restore_session("short-name");
 +        let (mut browser, seen) = recording_state(&[], &["S-W"]).await;
 +        state.browser = browser.browser.take();
 +        let backup = live.with_extension("json.previous");
 +        fs::rename(&live, &backup).unwrap();
-+        let name: Vec<_> = backup.as_os_str().encode_wide().chain(Some(0)).collect();
-+        // SAFETY: the name is NUL-terminated and the first call queries the size.
-+        let size = unsafe { GetShortPathNameW(name.as_ptr(), std::ptr::null_mut(), 0) };
-+        assert_ne!(size, 0, "looking up a short path: {}", std::io::Error::last_os_error());
-+        let mut buffer = vec![0; size as usize];
-+        // SAFETY: the buffer has space for `size` UTF-16 code units.
-+        let written = unsafe { GetShortPathNameW(name.as_ptr(), buffer.as_mut_ptr(), size) };
-+        assert!(written > 0 && written < size, "looking up a short path: {}", std::io::Error::last_os_error());
-+        let alias = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..written as usize]));
-+        if alias.file_name() == backup.file_name() {
-+            eprintln!("No 8.3 filename alias was allocated on this test volume");
-+        }
++        let alias = state::fixture_short_alias(&backup).unwrap_or_else(|| backup.clone());
 +
 +        let args = ["state".into(), "save".into(), alias.to_str().unwrap().into()];
 +        let command = crate::commands::parse_command(&args, &crate::flags::parse_flags(&[])).unwrap();
@@ -4483,6 +4469,24 @@ index 6b70830..9001137 100644
 +    }
 +
 +    #[cfg(windows)]
++    #[test]
++    fn codemux_windows_short_snapshot_rename_retires_retained_backup() {
++        let key = "short-rename";
++        let (_env, _, live, original) = isolated_home_restore_session(key);
++        let backup = live.with_extension("json.previous");
++        fs::write(&backup, &original).unwrap();
++        let alias = state::fixture_short_alias(&live).unwrap_or_else(|| live.clone());
++
++        let result = state::state_rename(alias.to_str().unwrap(), "ordinaryexport").unwrap();
++        assert_eq!(fs::read(result["to"].as_str().unwrap()).unwrap(), original);
++        assert!(!live.exists());
++        assert!(!backup.exists());
++        let discovery = state::discover_auto_state(key);
++        assert!(discovery.path.is_none(), "{discovery:?}");
++        assert!(discovery.recovery_error.is_none(), "{discovery:?}");
++    }
++
++    #[cfg(windows)]
 +    #[tokio::test]
 +    #[allow(clippy::await_holding_lock)]
 +    async fn codemux_windows_managed_export_keeps_live_state_on_staging_failure() {
@@ -4495,8 +4499,9 @@ index 6b70830..9001137 100644
 +        };
 +
 +        let unnamed = saved.with_extension("json::$DATA");
++        let canonical = fs::canonicalize(&saved).unwrap();
 +        for path in [&saved, &unnamed] {
-+            *state::FAIL_CANDIDATE_WRITE.lock().unwrap() = Some(saved.clone());
++            *state::FAIL_CANDIDATE_WRITE.lock().unwrap() = Some(canonical.clone());
 +            let failed = execute_command(&command(path), &mut state).await;
 +            assert_eq!(failed["success"], false, "{failed}");
 +            assert!(failed["error"].as_str().unwrap().contains("injected staging write failure"), "{failed}");
@@ -5438,7 +5443,7 @@ index 6b70830..9001137 100644
              second["data"]["result"]["data"]["confirmation_required"],
              true
          );
-@@ -21443,15 +25399,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +25404,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -5457,7 +5462,7 @@ index 6b70830..9001137 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +26373,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +26378,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -10630,7 +10635,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..658dc4a 100644
+index 791691f..0c70718 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -10661,7 +10666,7 @@ index 791691f..658dc4a 100644
 +#[cfg(windows)]
 +mod windows_snapshot;
 +#[cfg(all(test, windows))]
-+pub(super) use windows_snapshot::FAIL_CANDIDATE_WRITE;
++pub(super) use windows_snapshot::{fixture_short_alias, FAIL_CANDIDATE_WRITE};
 +
 +const MAX_STARTUP_FILE_BYTES: u64 = 64 * 1024 * 1024;
 +
@@ -12217,7 +12222,7 @@ index 791691f..658dc4a 100644
          .filter(|o| o.is_tuple())
          .map(|o| o.ascii_serialization())
          .unwrap_or_else(|| origin.origin.trim_end_matches('/').to_string());
-@@ -617,51 +1737,488 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -617,51 +1737,495 @@ pub fn state_show(path: &str) -> Result<Value, String> {
      let state: StorageState =
          serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
 
@@ -12442,8 +12447,8 @@ index 791691f..658dc4a 100644
 +/// resolving pending clears for the entries that the rename could move.
 +fn lock_state_rename(
 +    dir: &Path,
-+    source: &Path,
-+    destination: &Path,
++    source: &mut PathBuf,
++    destination: &mut PathBuf,
 +    deadline: Instant,
 +) -> Result<Option<StateFileLock>, String> {
 +    let source_managed = is_state_path_parent(dir, source)?;
@@ -12452,8 +12457,15 @@ index 791691f..658dc4a 100644
 +        return Ok(None);
 +    }
 +    let lock = StateFileLock::directory(dir, Some(deadline))?;
++    #[cfg(windows)]
++    for (path, inside) in [(&mut *source, source_managed), (&mut *destination, destination_managed)] {
++        if inside {
++            *path = windows_snapshot::resolve_rename_entry(path)
++                .map_err(|error| state_write_error(path, error))?;
++        }
++    }
 +    let mut keys = HashSet::new();
-+    for (path, inside) in [(source, source_managed), (destination, destination_managed)] {
++    for (path, inside) in [(source.as_path(), source_managed), (destination.as_path(), destination_managed)] {
 +        if !inside {
 +            continue;
 +        }
@@ -12739,7 +12751,7 @@ index 791691f..658dc4a 100644
  }
  
  pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
-@@ -670,6 +2227,9 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -670,6 +2234,9 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
          return Ok(json!({ "cleaned": 0, "keptCount": 0, "days": max_age_days }));
      }
 
@@ -12749,7 +12761,7 @@ index 791691f..658dc4a 100644
      let now = std::time::SystemTime::now();
      let max_age = std::time::Duration::from_secs(max_age_days * 86400);
      let mut deleted = 0;
-@@ -682,10 +2242,26 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -682,10 +2249,26 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
                  continue;
              }
 
@@ -12777,10 +12789,11 @@ index 791691f..658dc4a 100644
                              let _ = fs::remove_file(&path);
                              deleted += 1;
                              continue;
-@@ -701,7 +2277,26 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -701,15 +2284,69 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
  }
 
  pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
+-    let old = PathBuf::from(old_path);
 +    rename_state(old_path, new_name, &get_sessions_dir(), None)
 +}
 +
@@ -12799,20 +12812,23 @@ index 791691f..658dc4a 100644
 +    sessions: &Path,
 +    operation: Option<&StateIoOperation>,
 +) -> Result<Value, String> {
-     let old = PathBuf::from(old_path);
++    let mut old = PathBuf::from(old_path);
 +    #[cfg(not(windows))]
      if !old.exists() {
          return Err(format!("State file not found: {}", old_path));
      }
-@@ -710,6 +2305,41 @@ pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
+
+     let fallback = PathBuf::from(".");
      let dir = old.parent().unwrap_or(&fallback);
-     let new_path = dir.join(format!("{}.json", new_name));
- 
+-    let new_path = dir.join(format!("{}.json", new_name));
+-
++    let mut new_path = dir.join(format!("{}.json", new_name));
++
 +    let deadline = operation.map_or_else(
 +        || Instant::now() + STATE_CLEAR_LOCK_WAIT,
 +        StateIoOperation::lock_deadline,
 +    );
-+    let _lock = lock_state_rename(sessions, &old, &new_path, deadline)?;
++    let _lock = lock_state_rename(sessions, &mut old, &mut new_path, deadline)?;
 +    if let Some(operation) = operation {
 +        operation.begin_commit()?;
 +    }
@@ -12846,7 +12862,7 @@ index 791691f..658dc4a 100644
      fs::rename(&old, &new_path).map_err(|e| format!("Failed to rename state: {}", e))?;
  
      Ok(json!({
-@@ -759,37 +2389,260 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -759,37 +2396,260 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      if !is_valid_session_name(session_name) {
          return None;
      }
@@ -13131,7 +13147,7 @@ index 791691f..658dc4a 100644
  }
 
  /// Dispatch a state management command from its JSON payload.
-@@ -804,29 +2657,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+@@ -804,29 +2664,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
                  .ok_or_else(|| "Missing 'path' parameter".to_string())
                  .and_then(state_show),
          ),
@@ -13172,7 +13188,7 @@ index 791691f..658dc4a 100644
  /// Return the agent-browser state root (`~/.agent-browser`, falling back to
  /// `<tempdir>/agent-browser` when the home directory can't be resolved).
  /// This is the parent of `sessions/`, auth storage, and the encryption key.
-@@ -855,6 +2704,928 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +2711,928 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
@@ -14103,10 +14119,10 @@ index 791691f..658dc4a 100644
          let state = StorageState {
 diff --git a/cli/src/native/state/windows_snapshot.rs b/cli/src/native/state/windows_snapshot.rs
 new file mode 100644
-index 0000000..9d682a0
+index 0000000..5866c9b
 --- /dev/null
 +++ b/cli/src/native/state/windows_snapshot.rs
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,621 @@
 +//! Publication of ordinary managed state files on Windows.
 +
 +use std::fs::{self, File};
@@ -14128,8 +14144,9 @@ index 0000000..9d682a0
 +    GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 +};
 +use windows_sys::Win32::Storage::FileSystem::{
-+    CreateFileW, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, MoveFileExW, ReplaceFileW, CREATE_NEW,
-+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, MAX_SID_SIZE,
++    CreateFileW, FindClose, FindFirstFileW, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
++    MoveFileExW, ReplaceFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
++    FILE_READ_ATTRIBUTES, MAX_SID_SIZE, WIN32_FIND_DATAW,
 +};
 +use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 +use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -14259,6 +14276,79 @@ index 0000000..9d682a0
 +        return Err(io::Error::other("state export destination changed while opening"));
 +    }
 +    Ok(std::ffi::OsString::from_wide(&name[..written as usize]).into())
++}
++
++/// Expand a short rename path without following the last symbolic link.
++pub(super) fn resolve_rename_entry(path: &Path) -> io::Result<PathBuf> {
++    let base = unnamed_stream_base(path).unwrap_or_else(|| path.to_owned());
++    if let Some(name) = base.file_name().and_then(|name| name.to_str()) {
++        if name.contains(['*', '?']) {
++            return Err(io::Error::new(io::ErrorKind::InvalidInput, "wildcards in state path"));
++        }
++        if name.contains(':') {
++            return Ok(base);
++        }
++    }
++    let name = wide_path(&base)?;
++    let mut data = std::mem::MaybeUninit::<WIN32_FIND_DATAW>::uninit();
++    // SAFETY: the name is NUL-terminated and the data pointer is writable.
++    // FindFirstFileW returns metadata for a symlink itself.
++    let handle = unsafe { FindFirstFileW(name.as_ptr(), data.as_mut_ptr()) };
++    if handle == INVALID_HANDLE_VALUE {
++        let error = io::Error::last_os_error();
++        return match error.kind() {
++            io::ErrorKind::NotFound => Ok(base),
++            _ => Err(error),
++        };
++    }
++    // SAFETY: the successful call owns a search handle and initialized data.
++    unsafe { FindClose(handle) };
++    let name = unsafe { data.assume_init() }.cFileName;
++    let length = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
++    Ok(base.with_file_name(std::ffi::OsString::from_wide(&name[..length])))
++}
++
++#[cfg(test)]
++pub(crate) fn fixture_short_alias(path: &Path) -> Option<PathBuf> {
++    use std::os::windows::fs::OpenOptionsExt;
++    use windows_sys::Win32::Storage::FileSystem::{
++        GetShortPathNameW, SetFileShortNameW, DELETE, FILE_WRITE_ATTRIBUTES,
++    };
++
++    fn lookup(name: &[u16]) -> PathBuf {
++        // SAFETY: name is NUL-terminated and the first call queries the size.
++        let size = unsafe { GetShortPathNameW(name.as_ptr(), null_mut(), 0) };
++        assert_ne!(size, 0, "looking up a short path: {}", io::Error::last_os_error());
++        let mut buffer = vec![0; size as usize];
++        // SAFETY: the buffer has space for `size` UTF-16 code units.
++        let written = unsafe { GetShortPathNameW(name.as_ptr(), buffer.as_mut_ptr(), size) };
++        assert!(written > 0 && written < size, "looking up a short path: {}", io::Error::last_os_error());
++        std::ffi::OsString::from_wide(&buffer[..written as usize]).into()
++    }
++
++    let distinct = |alias: &Path| {
++        !alias.file_name().unwrap().to_string_lossy()
++            .eq_ignore_ascii_case(&path.file_name().unwrap().to_string_lossy())
++    };
++    let name = wide_path(path).unwrap();
++    let mut alias = lookup(&name);
++    if !distinct(&alias) {
++        // Some volumes disable automatic 8.3 naming. Try assigning an alias
++        // to this fixture only, without modifying volume settings.
++        let file = fs::OpenOptions::new()
++            .access_mode(DELETE | FILE_WRITE_ATTRIBUTES)
++            .open(path)
++            .unwrap();
++        let fixture_name: Vec<u16> = "CMXTEST1.BAK".encode_utf16().chain(Some(0)).collect();
++        // SAFETY: the file handle is live and the short name is NUL-terminated.
++        if unsafe { SetFileShortNameW(file.as_raw_handle() as HANDLE, fixture_name.as_ptr()) } == 0 {
++            eprintln!("8.3 alias unavailable for this fixture: {}", io::Error::last_os_error());
++            return None;
++        }
++        alias = lookup(&name);
++    }
++    assert!(distinct(&alias), "fixture alias did not shorten the filename: {alias:?}");
++    Some(alias)
 +}
 +
 +fn create_candidate(path: &Path, descriptor: &LocalAllocation) -> io::Result<File> {
