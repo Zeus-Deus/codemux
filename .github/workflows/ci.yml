@@ -622,6 +622,19 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Prepare Windows short filename fixtures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $volume = [IO.Path]::GetPathRoot($env:RUNNER_TEMP).TrimEnd('\')
+          fsutil 8dot3name set 2
+          if ($LASTEXITCODE -ne 0) { throw 'Could not select per-volume 8.3 settings' }
+          fsutil 8dot3name set $volume 0
+          if ($LASTEXITCODE -ne 0) { throw "Could not enable 8.3 names on $volume" }
+          $fixtures = Join-Path $env:RUNNER_TEMP 'browser-sidecar-fixtures'
+          New-Item -ItemType Directory -Path $fixtures -Force | Out-Null
+          "TEMP=$fixtures", "TMP=$fixtures", 'CODEMUX_REQUIRE_SHORT_NAME_TESTS=1' |
+            Add-Content -Path $env:GITHUB_ENV
       - name: Test patched browser sidecar
         shell: bash
         env:

@@ -84,7 +84,7 @@ index 4efd513..64ce8d1 100644
 +    }
  }
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
-index 6eaa79c..d7df44d 100644
+index 6eaa79c..e19f130 100644
 --- a/cli/src/codemux_auth.rs
 +++ b/cli/src/codemux_auth.rs
 @@ -5,7 +5,7 @@ use std::sync::OnceLock;
@@ -92,7 +92,7 @@ index 6eaa79c..d7df44d 100644
  pub const HEADER: &str = "x-codemux-browser-token";
  pub const FIELD: &str = "codemuxToken";
 -pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
-+pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.26");
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.27");
  
  pub fn expected_token() -> Option<&'static str> {
      static TOKEN: OnceLock<Option<String>> = OnceLock::new();
@@ -536,7 +536,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..e7ea08c 100644
+index 6b70830..874a2fe 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -2050,7 +2050,7 @@ index 6b70830..e7ea08c 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,85 +21672,3341 @@ mod tests {
+@@ -20967,85 +21672,3359 @@ mod tests {
          );
      }
  
@@ -4448,7 +4448,7 @@ index 6b70830..e7ea08c 100644
 +        state.browser = browser.browser.take();
 +        let backup = live.with_extension("json.previous");
 +        fs::rename(&live, &backup).unwrap();
-+        let alias = state::fixture_short_alias(&backup).unwrap_or_else(|| backup.clone());
++        let Some(alias) = state::fixture_short_alias(&backup) else { return };
 +
 +        let args = ["state".into(), "save".into(), alias.to_str().unwrap().into()];
 +        let command = crate::commands::parse_command(&args, &crate::flags::parse_flags(&[])).unwrap();
@@ -4475,7 +4475,7 @@ index 6b70830..e7ea08c 100644
 +        let (_env, _, live, original) = isolated_home_restore_session(key);
 +        let backup = live.with_extension("json.previous");
 +        fs::write(&backup, &original).unwrap();
-+        let alias = state::fixture_short_alias(&live).unwrap_or_else(|| live.clone());
++        let Some(alias) = state::fixture_short_alias(&live) else { return };
 +
 +        let result = state::state_rename(alias.to_str().unwrap(), "ordinaryexport").unwrap();
 +        assert_eq!(fs::read(result["to"].as_str().unwrap()).unwrap(), original);
@@ -4484,6 +4484,24 @@ index 6b70830..e7ea08c 100644
 +        let discovery = state::discover_auto_state(key);
 +        assert!(discovery.path.is_none(), "{discovery:?}");
 +        assert!(discovery.recovery_error.is_none(), "{discovery:?}");
++    }
++
++    #[cfg(windows)]
++    #[test]
++    fn codemux_windows_state_rename_keeps_requested_case() {
++        let (_env, _, _, original) = isolated_home_restore_session("rename-case");
++        let sessions = state::get_sessions_dir();
++        let source = sessions.join("export.json");
++        fs::write(&source, &original).unwrap();
++        state::state_rename(source.to_str().unwrap(), "Export").unwrap();
++
++        let names = fs::read_dir(&sessions)
++            .unwrap()
++            .map(|entry| entry.unwrap().file_name())
++            .collect::<Vec<_>>();
++        assert!(names.iter().any(|name| name == "Export.json"), "{names:?}");
++        assert!(!names.iter().any(|name| name == "export.json"), "{names:?}");
++        assert_eq!(fs::read(sessions.join("Export.json")).unwrap(), original);
 +    }
 +
 +    #[cfg(windows)]
@@ -5443,7 +5461,7 @@ index 6b70830..e7ea08c 100644
              second["data"]["result"]["data"]["confirmation_required"],
              true
          );
-@@ -21443,15 +25404,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +25422,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -5462,7 +5480,7 @@ index 6b70830..e7ea08c 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +26378,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +26396,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -10635,7 +10653,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..0c70718 100644
+index 791691f..8bd3993 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -12222,7 +12240,7 @@ index 791691f..0c70718 100644
          .filter(|o| o.is_tuple())
          .map(|o| o.ascii_serialization())
          .unwrap_or_else(|| origin.origin.trim_end_matches('/').to_string());
-@@ -617,51 +1737,495 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -617,51 +1737,502 @@ pub fn state_show(path: &str) -> Result<Value, String> {
      let state: StorageState =
          serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
 
@@ -12448,7 +12466,7 @@ index 791691f..0c70718 100644
 +fn lock_state_rename(
 +    dir: &Path,
 +    source: &mut PathBuf,
-+    destination: &mut PathBuf,
++    destination: &Path,
 +    deadline: Instant,
 +) -> Result<Option<StateFileLock>, String> {
 +    let source_managed = is_state_path_parent(dir, source)?;
@@ -12458,14 +12476,21 @@ index 791691f..0c70718 100644
 +    }
 +    let lock = StateFileLock::directory(dir, Some(deadline))?;
 +    #[cfg(windows)]
-+    for (path, inside) in [(&mut *source, source_managed), (&mut *destination, destination_managed)] {
-+        if inside {
-+            *path = windows_snapshot::resolve_rename_entry(path)
-+                .map_err(|error| state_write_error(path, error))?;
-+        }
++    if source_managed {
++        *source = windows_snapshot::resolve_rename_entry(source)
++            .map_err(|error| state_write_error(source, error))?;
 +    }
++    // The existing destination name is relevant to recovery, but the
++    // requested spelling is still needed for a case-only rename.
++    #[cfg(windows)]
++    let resolved_destination = destination_managed
++        .then(|| windows_snapshot::resolve_rename_entry(destination))
++        .transpose()
++        .map_err(|error| state_write_error(destination, error))?;
++    #[cfg(windows)]
++    let destination = resolved_destination.as_deref().unwrap_or(destination);
 +    let mut keys = HashSet::new();
-+    for (path, inside) in [(source.as_path(), source_managed), (destination.as_path(), destination_managed)] {
++    for (path, inside) in [(source.as_path(), source_managed), (destination, destination_managed)] {
 +        if !inside {
 +            continue;
 +        }
@@ -12751,7 +12776,7 @@ index 791691f..0c70718 100644
  }
  
  pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
-@@ -670,6 +2234,9 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -670,6 +2241,9 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
          return Ok(json!({ "cleaned": 0, "keptCount": 0, "days": max_age_days }));
      }
 
@@ -12761,7 +12786,7 @@ index 791691f..0c70718 100644
      let now = std::time::SystemTime::now();
      let max_age = std::time::Duration::from_secs(max_age_days * 86400);
      let mut deleted = 0;
-@@ -682,10 +2249,26 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -682,10 +2256,26 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
                  continue;
              }
 
@@ -12789,7 +12814,7 @@ index 791691f..0c70718 100644
                              let _ = fs::remove_file(&path);
                              deleted += 1;
                              continue;
-@@ -701,15 +2284,69 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -701,7 +2291,26 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
  }
 
  pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
@@ -12817,18 +12842,15 @@ index 791691f..0c70718 100644
      if !old.exists() {
          return Err(format!("State file not found: {}", old_path));
      }
-
-     let fallback = PathBuf::from(".");
+@@ -710,6 +2319,41 @@ pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
      let dir = old.parent().unwrap_or(&fallback);
--    let new_path = dir.join(format!("{}.json", new_name));
--
-+    let mut new_path = dir.join(format!("{}.json", new_name));
-+
+     let new_path = dir.join(format!("{}.json", new_name));
+
 +    let deadline = operation.map_or_else(
 +        || Instant::now() + STATE_CLEAR_LOCK_WAIT,
 +        StateIoOperation::lock_deadline,
 +    );
-+    let _lock = lock_state_rename(sessions, &mut old, &mut new_path, deadline)?;
++    let _lock = lock_state_rename(sessions, &mut old, &new_path, deadline)?;
 +    if let Some(operation) = operation {
 +        operation.begin_commit()?;
 +    }
@@ -12862,7 +12884,7 @@ index 791691f..0c70718 100644
      fs::rename(&old, &new_path).map_err(|e| format!("Failed to rename state: {}", e))?;
  
      Ok(json!({
-@@ -759,37 +2396,260 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -759,37 +2403,260 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      if !is_valid_session_name(session_name) {
          return None;
      }
@@ -13147,7 +13169,7 @@ index 791691f..0c70718 100644
  }
 
  /// Dispatch a state management command from its JSON payload.
-@@ -804,29 +2664,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+@@ -804,29 +2671,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
                  .ok_or_else(|| "Missing 'path' parameter".to_string())
                  .and_then(state_show),
          ),
@@ -13188,7 +13210,7 @@ index 791691f..0c70718 100644
  /// Return the agent-browser state root (`~/.agent-browser`, falling back to
  /// `<tempdir>/agent-browser` when the home directory can't be resolved).
  /// This is the parent of `sessions/`, auth storage, and the encryption key.
-@@ -855,6 +2711,928 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +2718,928 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
@@ -14119,10 +14141,10 @@ index 791691f..0c70718 100644
          let state = StorageState {
 diff --git a/cli/src/native/state/windows_snapshot.rs b/cli/src/native/state/windows_snapshot.rs
 new file mode 100644
-index 0000000..5866c9b
+index 0000000..f7e78c8
 --- /dev/null
 +++ b/cli/src/native/state/windows_snapshot.rs
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,627 @@
 +//! Publication of ordinary managed state files on Windows.
 +
 +use std::fs::{self, File};
@@ -14342,7 +14364,13 @@ index 0000000..5866c9b
 +        let fixture_name: Vec<u16> = "CMXTEST1.BAK".encode_utf16().chain(Some(0)).collect();
 +        // SAFETY: the file handle is live and the short name is NUL-terminated.
 +        if unsafe { SetFileShortNameW(file.as_raw_handle() as HANDLE, fixture_name.as_ptr()) } == 0 {
-+            eprintln!("8.3 alias unavailable for this fixture: {}", io::Error::last_os_error());
++            let error = io::Error::last_os_error();
++            assert_ne!(
++                std::env::var("CODEMUX_REQUIRE_SHORT_NAME_TESTS").as_deref(),
++                Ok("1"),
++                "Windows CI requires an 8.3 alias for {path:?}: {error}"
++            );
++            eprintln!("Skipping 8.3 alias test for {path:?}: {error}");
 +            return None;
 +        }
 +        alias = lookup(&name);
