@@ -15179,10 +15179,11 @@ mod tests {
         let Some(socket) = std::env::var_os("CODEMUX_TEST_PENDING_DAEMON_SOCKET") else { return };
         let listener = UnixListener::bind(socket).unwrap();
         for connection in listener.incoming() {
-            let mut stream = connection.unwrap();
+            let Ok(mut stream) = connection else { continue };
             let mut request = String::new();
-            std::io::BufReader::new(&stream).read_line(&mut request).unwrap();
-            if request.is_empty() {
+            // Readiness probes connect and close at once; a reset or an empty
+            // read is not a request.
+            if std::io::BufReader::new(&stream).read_line(&mut request).is_err() || request.is_empty() {
                 continue;
             }
             let request: serde_json::Value = serde_json::from_str(&request).unwrap();
@@ -15832,11 +15833,15 @@ mod tests {
         std::fs::write(dir.join(format!("{session}.stream")), "43210").unwrap();
         let listener = UnixListener::bind(dir.join(format!("{session}.sock"))).unwrap();
         loop {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let Ok((mut stream, _)) = listener.accept() else { continue };
+            // The test probes readiness by connecting and closing at once.
+            // macOS rejects SO_RCVTIMEO on a socket whose peer already left,
+            // and reads can see a reset, so a probe must not end the fixture.
+            if stream.set_read_timeout(Some(Duration::from_secs(5))).is_err() { continue; }
             let mut line = String::new();
-            std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
-            if line.is_empty() { continue; }
+            if std::io::BufReader::new(&stream).read_line(&mut line).is_err() || line.is_empty() {
+                continue;
+            }
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
             if request["action"] != "close" {
                 stream.write_all(b"{\"success\":true}\n").unwrap();
