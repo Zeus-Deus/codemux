@@ -367,18 +367,23 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
 //
 // The heading names the project and the workspace. Tabs appear only once
 // there is more than one: a lone tab has nothing to switch to, and the
-// heading carries its menu and chat history instead.
+// heading carries its label, menu and chat history.
 function TitleBarWorkspaceSlots() {
   const workspace = useActiveWorkspace();
   const homeDir = useHomeDir();
   if (!workspace) return null;
   const projectName = projectDisplayName(resolveProjectRoot(workspace), homeDir);
+  const soleTabId = workspace.tabs.length === 1 ? workspace.tabs[0].tab_id : null;
   return (
     <div
       className="flex min-w-0 items-center gap-1.5 pl-4.5"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <TitleBarHeading workspace={workspace} projectName={projectName} />
+      <TitleBarHeading
+        key={`${workspace.workspace_id}/${soleTabId ?? ""}`}
+        workspace={workspace}
+        projectName={projectName}
+      />
       <div className="flex min-w-0 items-center gap-0.5 pl-1">
         {workspace.tabs.length > 1 && <TitleBarTabs workspace={workspace} />}
         <AgentLauncher workspace={workspace} />

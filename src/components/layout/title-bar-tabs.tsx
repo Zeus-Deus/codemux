@@ -584,9 +584,8 @@ function ActiveChatTab({
  * The window's heading: the project, quietly, then the workspace title.
  *
  * A workspace with one tab shows no tab strip, so the heading carries what
- * that lone tab offered: its right-click menu (close, split) and, for a chat,
- * the session-history chevron beside the title. The menu offers no rename:
- * the lone tab's name is not on screen, so a new one would not show.
+ * that lone tab offered: its label, right-click menu and, for a chat, the
+ * session-history chevron beside the title.
  */
 export function TitleBarHeading({
   workspace,
@@ -596,6 +595,7 @@ export function TitleBarHeading({
   projectName: string | null;
 }) {
   const soleTab = workspace.tabs.length === 1 ? workspace.tabs[0] : null;
+  const rename = useTabRename();
   const soleSurface = soleTab?.surface_id
     ? workspace.surfaces.find((s) => s.surface_id === soleTab.surface_id)
     : undefined;
@@ -625,7 +625,29 @@ export function TitleBarHeading({
       >
         {workspace.title}
       </h1>
-      {soleTab?.kind === "editor" && <EditorDirtyDot tabId={soleTab.tab_id} />}
+      {soleTab && (
+        <div data-tab-id={soleTab.tab_id} className="flex min-w-0 items-center gap-1">
+          {rename.renaming ? (
+            <TabTitleInput
+              workspaceId={workspace.workspace_id}
+              tabId={soleTab.tab_id}
+              title={soleTab.title}
+              onDone={rename.stop}
+            />
+          ) : (
+            <button
+              type="button"
+              className="min-w-0 max-w-32.5 truncate rounded-control px-1 text-label text-muted-foreground hover:bg-sel hover:text-foreground"
+              onClick={rename.start}
+              aria-label={`Rename tab ${soleTab.title}`}
+              title={soleTab.title}
+            >
+              {soleTab.title}
+            </button>
+          )}
+          {soleTab.kind === "editor" && <EditorDirtyDot tabId={soleTab.tab_id} />}
+        </div>
+      )}
     </div>
   );
 
@@ -633,7 +655,7 @@ export function TitleBarHeading({
 
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <TabContextMenu workspace={workspace} tabId={soleTab.tab_id}>
+      <TabContextMenu workspace={workspace} tabId={soleTab.tab_id} onRename={rename.start}>
         {heading}
       </TabContextMenu>
       {soleChat && (

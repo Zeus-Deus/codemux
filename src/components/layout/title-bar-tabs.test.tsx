@@ -781,10 +781,30 @@ describe("TitleBarHeading", () => {
     );
     fireEvent.contextMenu(screen.getByTestId("titlebar-heading"));
     expect(await screen.findByText("Close tab")).toBeInTheDocument();
-    // The lone tab's name is not on screen, so a rename would not show.
-    expect(screen.queryByText("Rename tab")).toBeNull();
     fireEvent.click(screen.getByText("Close tab"));
     await waitFor(() => expect(mocks.closeTab).toHaveBeenCalledWith("ws-1", "tab-chat"));
+  });
+
+  it("renames the lone tab and displays its saved name alongside the workspace heading", async () => {
+    const workspace = makeWorkspace(chatPane("thread-1"));
+    const { rerender } = render(<TitleBarHeading workspace={workspace} projectName="codemux" />);
+
+    fireEvent.contextMenu(screen.getByTestId("titlebar-heading"));
+    fireEvent.click(await screen.findByText("Rename tab"));
+    const input = await screen.findByRole("textbox", { name: "Tab name" });
+    expect(input).toHaveValue("Agent Chat");
+    fireEvent.change(input, { target: { value: "Review bot" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mocks.renameTab).toHaveBeenCalledWith("ws-1", "tab-chat", "Review bot");
+
+    rerender(
+      <TitleBarHeading
+        workspace={{ ...workspace, tabs: [{ ...workspace.tabs[0], title: "Review bot" }] }}
+        projectName="codemux"
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "demo" })).toBeVisible();
+    expect(screen.getByText("Review bot")).toBeVisible();
   });
 
   it("leaves history and the tab menu to the strip when there are several tabs", () => {

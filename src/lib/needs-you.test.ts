@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { __resetSidebarViewStoreForTests, useSidebarViewStore } from "@/components/layout/sidebar-view-store";
 import { useEnvironmentsStore, type EnvironmentView } from "@/environments/store";
 import { useAppStore } from "@/stores/app-store";
+import { __resetSidebarInboxStoreForTests, useSidebarInboxStore } from "@/stores/sidebar-inbox-store";
 import type { AppStateSnapshot, PaneStatus, WorkspaceSnapshot } from "@/tauri/types";
 import {
   canJumpToNextNeedsYou,
@@ -13,6 +15,8 @@ const activate = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/lib/perf/instrumented-activate", () => ({
   activateWorkspaceInteraction: activate,
 }));
+vi.mock("@/tauri/commands", { spy: true });
+import { dbSetUiState } from "@/tauri/commands";
 
 const ws = (id: string) =>
   ({
@@ -78,18 +82,20 @@ describe("nextNeedsYouTarget", () => {
 
 describe("jumpToNextNeedsYou", () => {
   afterEach(() => {
-    document.body.innerHTML = "";
     activate.mockClear();
+    __resetSidebarInboxStoreForTests();
+    __resetSidebarViewStoreForTests();
     useEnvironmentsStore.setState({ environments: {} });
     useAppStore.setState({ appState: null });
   });
 
-  function setUp({ remoteCard }: { remoteCard: boolean }) {
+  function setUp({ localBlocker }: { localBlocker: boolean }) {
+    vi.mocked(dbSetUiState).mockResolvedValue(undefined);
     useAppStore.setState({
       appState: {
         active_workspace_id: "a",
         workspaces: [ws("a"), ws("b")],
-        pane_statuses: { "p-a": "working", "p-b": "permission" },
+        pane_statuses: { "p-a": "working", "p-b": localBlocker ? "permission" : "working" },
       } as unknown as AppStateSnapshot,
     });
     useEnvironmentsStore.setState({
@@ -106,26 +112,28 @@ describe("jumpToNextNeedsYou", () => {
         } satisfies EnvironmentView,
       },
     });
-    const card = document.createElement("div");
-    card.setAttribute("data-inbox-card", "m1/r");
-    card.scrollIntoView = vi.fn();
-    if (remoteCard) document.body.append(card);
-    return card;
   }
 
-  it("scrolls to another machine's blocker, then walks on to a local one", () => {
-    const card = setUp({ remoteCard: true });
+  it("requests another machine's blocker, then walks on to a local one", () => {
+    setUp({ localBlocker: true });
     expect(jumpToNextNeedsYou()).toBe(true);
-    expect(card.scrollIntoView).toHaveBeenCalled();
+    expect(useSidebarInboxStore.getState().remoteJumpId).toBe("m1/r");
     expect(activate).not.toHaveBeenCalled();
     expect(jumpToNextNeedsYou()).toBe(true);
     expect(activate).toHaveBeenCalledWith("b");
+    expect(useSidebarInboxStore.getState().remoteJumpId).toBeNull();
   });
 
-  it("skips another machine's blocker whose card the sidebar is not showing", () => {
-    setUp({ remoteCard: false });
+  it("can reveal a lone remote blocker again after leaving Activity", () => {
+    setUp({ localBlocker: false });
+    expect(jumpToNextNeedsYou()).toBe(true);
+    useSidebarInboxStore.getState().setRemoteJumpId(null);
+    useSidebarViewStore.getState().setView("projects");
+
     expect(canJumpToNextNeedsYou()).toBe(true);
     expect(jumpToNextNeedsYou()).toBe(true);
-    expect(activate).toHaveBeenCalledWith("b");
+    expect(useSidebarViewStore.getState().view).toBe("activity");
+    expect(useSidebarInboxStore.getState().remoteJumpId).toBe("m1/r");
+    expect(activate).not.toHaveBeenCalled();
   });
 });

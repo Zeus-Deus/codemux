@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from "react";
+import { useRemoteWorkspaces } from "@/environments/remote-workspaces";
 import { orderInboxWorkspaces } from "./sidebar-inbox-order";
 import { ProjectAvatar } from "@/components/ui/project-avatar";
 import { WorkspaceHoverCard } from "./workspace-hover-card";
@@ -27,7 +28,7 @@ import {
 } from "./sidebar-draft-block";
 import { MAX_JUMP_HINTS, setJumpTargets } from "./sidebar-inbox-jump";
 import { useJumpHintsVisible } from "./use-jump-hints-visible";
-import { jumpToNextNeedsYou } from "@/lib/needs-you";
+import { jumpToNextNeedsYou, remoteNeedsYouWorkspaceIds } from "@/lib/needs-you";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { formatKeyCombo } from "@/components/ui/menu-chrome";
 
@@ -352,7 +353,7 @@ export function SidebarRailWorkspaces() {
  * click (or Ctrl+Shift+J) moves to the next one, longest-waiting first.
  */
 function RailNeedsYouChip() {
-  const count = useAppStore((s) => {
+  const localCount = useAppStore((s) => {
     const app = s.appState;
     if (!app) return 0;
     let n = 0;
@@ -361,6 +362,7 @@ function RailNeedsYouChip() {
     }
     return n;
   });
+  const count = localCount + remoteNeedsYouWorkspaceIds(useRemoteWorkspaces()).length;
   const { getKeysForAction } = useResolvedKeybinds();
   if (count === 0) return null;
   const keys = getKeysForAction("jumpToNeedsYou");

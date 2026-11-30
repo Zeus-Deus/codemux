@@ -104,6 +104,9 @@ interface SidebarInboxStore {
   /** Active repo filter — a project path, or null for "All". Session-only:
    *  a fresh launch always starts on All. */
   filter: string | null;
+  /** Remote Activity card to reveal after opening the sidebar. Session-only. */
+  remoteJumpId: string | null;
+  setRemoteJumpId: (id: string | null) => void;
   /** Load the persisted blob once at inbox mount. Idempotent. */
   load: () => Promise<void>;
   /** Settle a card. Also clears any keep-active pin on it (an explicit settle
@@ -278,6 +281,8 @@ export const useSidebarInboxStore = create<SidebarInboxStore>((set, get) => ({
   keepActive: {},
   activity: {},
   filter: null,
+  remoteJumpId: null,
+  setRemoteJumpId: (remoteJumpId) => set({ remoteJumpId }),
 
   load: () => {
     if (loadPromise) return loadPromise;
@@ -562,5 +567,6 @@ export function __resetSidebarInboxStoreForTests(): void {
     keepActive: {},
     activity: {},
     filter: null,
+    remoteJumpId: null,
   });
 }

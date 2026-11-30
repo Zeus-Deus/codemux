@@ -1,8 +1,10 @@
-import { remoteWorkspaces } from "@/environments/remote-workspaces";
+import { useSidebarViewStore } from "@/components/layout/sidebar-view-store";
+import { remoteWorkspaces, type RemoteWorkspace } from "@/environments/remote-workspaces";
 import { useEnvironmentsStore } from "@/environments/store";
 import { getWorkspaceStatus } from "@/lib/pane-status";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
+import { useSidebarInboxStore } from "@/stores/sidebar-inbox-store";
 import {
   useSidebarDensityStore,
   type StatusMark,
@@ -68,11 +70,10 @@ export function nextNeedsYouTarget(
   return target === currentId ? null : target;
 }
 
-function inboxCard(workspaceId: string): HTMLElement | null {
-  if (typeof document === "undefined") return null;
-  return document.querySelector<HTMLElement>(
-    `[data-inbox-card="${CSS.escape(workspaceId)}"]`,
-  );
+export function remoteNeedsYouWorkspaceIds(rows: readonly RemoteWorkspace[]): string[] {
+  return rows
+    .filter((row) => row.status === "permission")
+    .map((row) => row.workspace.workspace_id);
 }
 
 /** The last jump that landed on another machine's workspace. Such a jump
@@ -83,22 +84,19 @@ let lastRemoteJump: { id: string; from: string | null } | null = null;
 function needsYouQueue() {
   const store = useAppStore.getState();
   const activeId = selectActiveWorkspaceId(store);
-  // Another machine's workspace cannot be opened from here yet, so a jump to
-  // one scrolls to its sidebar card. Only blockers whose card is on screen
-  // are reachable; the collapsed rail and a project filter hide the rest.
-  const remoteIds = remoteWorkspaces(
+  const remoteIds = remoteNeedsYouWorkspaceIds(remoteWorkspaces(
     Object.values(useEnvironmentsStore.getState().environments),
-  )
-    .filter((r) => r.status === "permission")
-    .map((r) => r.workspace.workspace_id)
-    .filter((id) => inboxCard(id) !== null);
+  ));
   const ids = needsYouWorkspaceIds(
     store.appState?.workspaces ?? [],
     store.appState?.pane_statuses ?? {},
     useSidebarDensityStore.getState().statusSince,
     remoteIds,
   );
+  // A lone remote blocker remains a jump target so the user can reveal its
+  // row again after moving away from Activity.
   const current =
+    ids.length > 1 &&
     lastRemoteJump &&
     lastRemoteJump.from === activeId &&
     remoteIds.includes(lastRemoteJump.id)
@@ -120,14 +118,12 @@ export function jumpToNextNeedsYou(): boolean {
   if (!target) return false;
   if (remoteIds.includes(target)) {
     lastRemoteJump = { id: target, from: activeId };
-    try {
-      inboxCard(target)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    } catch {
-      /* jsdom / unsupported */
-    }
+    useSidebarViewStore.getState().setView("activity");
+    useSidebarInboxStore.getState().setRemoteJumpId(target);
     return true;
   }
   lastRemoteJump = null;
+  useSidebarInboxStore.getState().setRemoteJumpId(null);
   activateWorkspaceInteraction(target).catch(console.error);
   return true;
 }

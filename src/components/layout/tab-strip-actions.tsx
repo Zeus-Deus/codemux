@@ -23,9 +23,7 @@ import type { WorkspaceSnapshot } from "@/tauri/types";
 interface TabContextMenuProps {
   workspace: WorkspaceSnapshot;
   tabId: string;
-  /** Omitted where the tab's name is not on screen, so renaming it would
-   *  have no visible effect. */
-  onRename?: () => void;
+  onRename: () => void;
   /** The tab element itself; must accept a ref and spread props. */
   children: React.ReactNode;
 }
@@ -68,7 +66,7 @@ export function TabContextMenu({
           if (!renamePendingRef.current) return;
           renamePendingRef.current = false;
           e.preventDefault();
-          onRename?.();
+          onRename();
         }}
       >
         <ContextMenuItem onSelect={() => void closeAll([tabId])}>
@@ -104,18 +102,10 @@ export function TabContextMenu({
         <ContextMenuItem onSelect={() => handleSplit("vertical")}>
           Split down
         </ContextMenuItem>
-        {onRename && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onSelect={() => {
-                renamePendingRef.current = true;
-              }}
-            >
-              Rename tab
-            </ContextMenuItem>
-          </>
-        )}
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={() => { renamePendingRef.current = true; }}>
+          Rename tab
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );

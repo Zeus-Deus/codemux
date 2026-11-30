@@ -928,6 +928,8 @@ export function SidebarInbox() {
   useEffect(() => { if (appStateLoaded) reconcilePins(allWorkspaces); }, [allWorkspaces, appStateLoaded, reconcilePins, pinOverrides]);
   const filter = useSidebarInboxStore((s) => s.filter);
   const setFilter = useSidebarInboxStore((s) => s.setFilter);
+  const remoteJumpId = useSidebarInboxStore((s) => s.remoteJumpId);
+  const setRemoteJumpId = useSidebarInboxStore((s) => s.setRemoteJumpId);
   const frozenActiveDraftRow = useFrozenActiveDraftRow(
     sidebarDraftCatalog,
     filter,
@@ -1465,6 +1467,9 @@ export function SidebarInbox() {
   const visibleRemote = remoteWorkspaces.filter(
     (r) => !filter || r.repo.name === filterName,
   );
+  const remoteJump = remoteJumpId
+    ? remoteWorkspaces.find((r) => r.workspace.workspace_id === remoteJumpId)
+    : undefined;
 
   const hasContentBelowPinned =
     topTier.length > 0 ||
@@ -1849,6 +1854,24 @@ export function SidebarInbox() {
       scroller.removeEventListener("touchstart", release);
     };
   }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    if (!remoteJumpId) return;
+    if (remoteJump && filter && remoteJump.repo.name !== filterName) {
+      setFilter(null);
+      return;
+    }
+    // Activity can mount in response to the jump. Wait for its row to commit
+    // and compare IDs directly, including IDs scoped to another device.
+    const cards = inboxRef.current?.querySelectorAll<HTMLElement>("[data-inbox-card]");
+    const card = Array.from(cards ?? []).find((row) => row.dataset.inboxCard === remoteJumpId);
+    if (card) {
+      followUntilRef.current = 0;
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      card.scrollIntoView?.({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+    }
+    setRemoteJumpId(null);
+  }, [remoteJumpId, remoteJump, filter, filterName, setFilter, setRemoteJumpId]);
 
   /** Bring a shelf that was just opened into view: its rows list above the
    *  toggles, which stick to the bottom of a long list, so they would
