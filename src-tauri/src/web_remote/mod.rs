@@ -1088,23 +1088,32 @@ async fn enable_request<R: Runtime>(
 /// from the same-machine control socket (`codemux connect` / `codemux connect
 /// off` when a GUI or `serve` already holds the control endpoint).
 ///
-/// Goes through the same [`set_config_core`] the Settings pane's relay switch
-/// uses, so the flag is persisted and — whenever remote access is on, whether or
-/// not the LAN listener is bound — the iroh endpoint plus device registration
-/// start/stop in lockstep. Deliberately the
-/// only way the CLI flips relay mode on a live instance: writing the setting
-/// row directly would be silently overwritten the next time the instance
-/// persists its in-memory config.
+/// The CLI reports the change as saved, so unlike the Settings pane's
+/// best-effort switch ([`set_config_core`]) it is a checked commit: the
+/// settings row is written first, under the save lock, and the switch is
+/// made live only if that write succeeded; a failed write is returned and
+/// changes nothing. The row is written even when the switch already matches,
+/// so an earlier best-effort save that failed cannot leave relay on on disk.
+/// Then — whenever remote access is on, whether or not the LAN listener is
+/// bound — the iroh endpoint plus device registration start/stop to match.
+/// Deliberately the only way the CLI flips relay mode on a live instance:
+/// writing the setting row directly would be silently overwritten the next
+/// time the instance persists its in-memory config.
 pub async fn control_set_relay<R: Runtime>(
     app: &AppHandle<R>,
     enabled: bool,
 ) -> Result<WebRemoteStatus, String> {
+    let switched = commit_live_config(app, |cfg| {
+        let before = (cfg.enabled, cfg.relay_mode_enabled, cfg.lan_enabled);
+        apply_config_change(cfg, ConfigChange { relay_mode_enabled: Some(enabled), ..ConfigChange::default() });
+        Ok((before != (cfg.enabled, cfg.relay_mode_enabled, cfg.lan_enabled), true))
+    })?;
     let shared = app.state::<WebRemoteState>().shared();
-    let change = ConfigChange {
-        relay_mode_enabled: Some(enabled),
-        ..ConfigChange::default()
-    };
-    set_config_core(app, &shared, change).await
+    if switched {
+        let _ = reconcile_transports(app, &shared).await;
+    }
+    emit_state_changed(app);
+    Ok(build_status(app, &shared))
 }
 
 /// Disable web remote access from the same-machine control socket (the

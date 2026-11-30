@@ -2767,11 +2767,11 @@ async fn dispatch_socket_request<R: Runtime>(
         // instance (`codemux connect` / `codemux connect off` when a GUI or
         // `serve` already holds the control endpoint). The CLI cannot just
         // write the setting row in that case — the running instance owns the
-        // in-memory config and re-persists it — so relay mode has to be flipped
-        // through the live `set_config_core` path, exactly like the Settings
-        // pane's switch. Returns the resulting status. The CLI reports the
-        // change as saved, so a backend on the in-memory fallback refuses it
-        // (Settings itself still works there).
+        // in-memory config and re-persists it — so relay mode is flipped in
+        // the live config, with the same switch rules as the Settings pane,
+        // but saved with a checked write before it is made live: a failed
+        // write is returned to the CLI. Returns the resulting status. The CLI reports the change as saved, so a backend on the
+        // in-memory fallback refuses it (Settings itself still works there).
         "web_remote_set_relay" => match request.params.get("enabled").and_then(Value::as_bool) {
             None => Err("web_remote_set_relay requires a boolean `enabled`".to_string()),
             Some(enabled) => match app.state::<crate::database::DatabaseStore>().require_persistent_storage() {
@@ -3445,9 +3445,47 @@ mod tests {
         assert!(db.get_setting("web_remote.config").is_none(), "nothing saved, even in memory");
         assert!(file.get_setting("web_remote.config").is_none(), "the file was not written");
         assert!(crate::auth::load_token(&file).is_none(), "no session in the file");
-        // The Settings path under the socket arm still accepts the fallback.
-        let settings = crate::web_remote::control_set_relay(app.handle(), false).await;
-        assert!(settings.is_ok(), "{settings:?}");
+    }
+
+    /// Live `connect off` against an instance whose database file rejects
+    /// the settings write: the command fails, and relay stays on both in
+    /// the running instance and on disk, so the CLI never reports it off.
+    #[tokio::test]
+    async fn a_live_relay_off_whose_settings_write_fails_is_reported_and_not_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
+        crate::web_remote::update_config_headless(&db, |cfg| {
+            cfg.enabled = true;
+            cfg.lan_enabled = false;
+            cfg.relay_mode_enabled = true;
+            Ok(())
+        })
+        .unwrap();
+        db.execute_batch_for_test(
+            "CREATE TEMP TRIGGER fail_remote_settings BEFORE UPDATE ON settings
+             WHEN NEW.key = 'web_remote.config' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let app = operation_app_with(db);
+        app.manage(crate::web_remote::WebRemoteState::default());
+        let off = || dispatch_request(app.handle(), request("web_remote_set_relay", serde_json::json!({"enabled": false})));
+        let db = app.state::<crate::database::DatabaseStore>();
+
+        let failed = off().await;
+        assert!(failed.error.as_deref().is_some_and(|error| error.contains("injected")), "{failed:?}");
+        assert!(crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled, "not switched off in memory");
+        assert!(crate::web_remote::load_config_from_db(&db).relay_mode_enabled, "still on on disk");
+
+        db.execute_batch_for_test("DROP TRIGGER fail_remote_settings;");
+        let saved = off().await;
+        assert!(saved.ok, "{:?}", saved.error);
+        assert!(!crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled);
+        assert!(!crate::web_remote::load_config_from_db(&db).relay_mode_enabled, "saved off");
+        // Already off: the row is written again, and a failure still surfaces.
+        db.execute_batch_for_test(
+            "CREATE TEMP TRIGGER fail_remote_settings BEFORE UPDATE ON settings
+             WHEN NEW.key = 'web_remote.config' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        assert!(!off().await.ok, "an unchanged switch is still saved and checked");
     }
 
     #[tokio::test]
