@@ -101,7 +101,7 @@ export function SettingsNavSearch({
   let index = -1;
   return (
     <>
-      <div className="shrink-0 px-3 pb-4">
+      <div className="shrink-0 px-2.5 pt-1 pb-3.5">
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
           <input
@@ -121,7 +121,7 @@ export function SettingsNavSearch({
             }}
             onKeyDown={onKeyDown}
             spellCheck={false}
-            className="h-8 w-full rounded-md border border-hairline-strong bg-surface-1 pr-8 pl-8 text-body-sm text-foreground transition-colors duration-100 outline-none placeholder:text-subtle-foreground hover:bg-surface-2 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="h-8.5 w-full rounded-md border border-line-strong bg-popover pr-8 pl-8 text-body-sm text-foreground transition-colors duration-100 outline-none placeholder:text-subtle-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-focus-ring"
           />
           {searching ? (
             <button
@@ -131,7 +131,7 @@ export function SettingsNavSearch({
                 setQuery("");
                 inputRef.current?.focus();
               }}
-              className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-surface-2 hover:text-foreground"
+              className="absolute top-1/2 right-1.5 flex size-5.5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
             >
               <X className="size-3" />
             </button>
@@ -146,15 +146,15 @@ export function SettingsNavSearch({
         {!searching ? (
           children
         ) : groups.length === 0 ? (
-          <p className="px-4 text-body-sm text-muted-foreground" role="status">
+          <p className="px-4 text-body-sm text-subtle-foreground" role="status">
             No settings match “{query.trim()}”.
           </p>
         ) : (
-          <div id={listId} role="listbox" aria-label="Settings search results" className="space-y-4">
+          <div id={listId} role="listbox" aria-label="Settings search results" className="space-y-4 pt-0.5">
             {groups.map((group) => (
               <div key={group.section} role="group" aria-label={group.sectionLabel}>
-                <Eyebrow className="px-4 pb-1.5">{searchGroupTitle(group, agentChatEnabled)}</Eyebrow>
-                <div className="space-y-px px-3">
+                <Eyebrow className="px-4 pb-1">{searchGroupTitle(group, agentChatEnabled)}</Eyebrow>
+                <div className="space-y-px px-2">
                   {group.results.map((result) => {
                     index += 1;
                     const selected = index === active;
@@ -170,8 +170,8 @@ export function SettingsNavSearch({
                         onMouseMove={() => setActiveIndex(optionIndex)}
                         onClick={() => go(result)}
                         className={cn(
-                          "flex min-h-8 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-body transition-colors duration-150",
-                          selected ? "bg-surface-3 text-foreground" : "text-muted-foreground",
+                          "flex min-h-8 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-body-sm transition-colors duration-100",
+                          selected ? "bg-sel text-foreground" : "text-muted-foreground",
                         )}
                       >
                         {/* Long labels wrap rather than truncate: the nav is
@@ -179,15 +179,20 @@ export function SettingsNavSearch({
                         <span className="min-w-0 flex-1 leading-snug break-words">
                           <Highlighted text={result.label} query={query} />
                           {result.matchedKeyword && (
-                            <span className="block text-label text-subtle-foreground">
+                            <span className="block text-caption text-subtle-foreground">
                               Matches <Highlighted text={result.matchedKeyword} query={query} />
                             </span>
                           )}
                         </span>
                         {result.anchor === null && (
-                          <span className="shrink-0 self-start pt-px text-label text-subtle-foreground">
+                          <span className="shrink-0 self-start pt-px text-caption text-subtle-foreground">
                             Page
                           </span>
+                        )}
+                        {selected && (
+                          <Kbd aria-hidden className="self-start">
+                            ↵
+                          </Kbd>
                         )}
                       </div>
                     );

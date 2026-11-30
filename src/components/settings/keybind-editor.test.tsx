@@ -52,7 +52,7 @@ describe("KeybindEditor native shortcuts", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Ctrl+K" }));
     fireEvent.keyDown(window, { key: "r", ctrlKey: true, altKey: true });
 
-    expect(within(row).getByText(/Ctrl\+Alt\+R is reserved for/)).toBeInTheDocument();
+    expect(row).toHaveTextContent(/Ctrl\+Alt\+R is reserved for Reload interface/);
     expect(within(row).getByText("Reload interface")).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Override" })).toBeNull();
     expect(updateSettingSpy).not.toHaveBeenCalled();

@@ -47,7 +47,7 @@ vi.mock("@/lib/toast", () => ({
 }));
 
 import { useEditorStore } from "@/stores/editor-store";
-import { TitleBarTabs } from "./title-bar-tabs";
+import { TitleBarHeading, TitleBarTabs } from "./title-bar-tabs";
 
 function makeSession(
   overrides: Partial<AgentChatSessionRecord>,
@@ -443,9 +443,15 @@ describe("TitleBarTabs", () => {
     // grows one, so it reserves nothing.
     expect(label("Agent Chat").querySelector("svg.invisible")).not.toBeNull();
     expect(label("zsh").querySelector("svg")).toBeNull();
-    // One weight for both states, so the label never changes width either.
-    expect(screen.getByText("zsh").closest("[data-tab-id]")).toHaveClass("font-medium");
-    expect(screen.getByText("zsh").closest("[data-tab-id]")).not.toHaveClass("font-semibold");
+    // The selected tab is heavier, but every label reserves the heavy width
+    // through its pseudo-element copy, so switching never changes a width.
+    expect(screen.getByText("zsh").closest("[data-tab-id]")).toHaveClass("font-semibold");
+    expect(screen.getByText("Agent Chat").closest("[data-tab-id]")).toHaveClass("font-medium");
+    for (const title of ["zsh", "Agent Chat"]) {
+      const reserve = screen.getByText(title).parentElement as HTMLElement;
+      expect(reserve).toHaveAttribute("data-label", title);
+      expect(reserve.className).toContain("after:font-semibold");
+    }
   });
 });
 
@@ -732,5 +738,77 @@ describe("TitleBarTabs overflow", () => {
   it("keeps a revealed tab clear of the edge fade", () => {
     render(<TitleBarTabs workspace={makeThreeTabWorkspace()} />);
     expect(screen.getByTestId("titlebar-tabs-scroll")).toHaveClass("scroll-px-4");
+  });
+});
+
+describe("TitleBarHeading", () => {
+  it("names the project quietly and the workspace as the heading", () => {
+    render(
+      <TitleBarHeading
+        workspace={makeWorkspace(chatPane("thread-1"))}
+        projectName="codemux"
+      />,
+    );
+    expect(screen.getByText("codemux")).toHaveClass("text-subtle-foreground");
+    expect(screen.getByRole("heading", { level: 1, name: "demo" })).toBeInTheDocument();
+  });
+
+  it("carries a lone chat tab's history behind a chevron", async () => {
+    mocks.listSessions.mockResolvedValue([
+      makeSession({ thread_id: "t-old", title: "Earlier chat" }),
+    ]);
+    render(
+      <TitleBarHeading
+        workspace={makeWorkspace(chatPane("thread-1"))}
+        projectName="codemux"
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "Chat history" });
+    act(() => {
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+      fireEvent.click(trigger);
+    });
+    await waitFor(() => expect(screen.getByText("Earlier chat")).toBeInTheDocument());
+    expect(screen.getByTestId("session-selector-new-chat")).toBeInTheDocument();
+  });
+
+  it("carries a lone tab's context menu on the heading", async () => {
+    render(
+      <TitleBarHeading
+        workspace={makeWorkspace(chatPane("thread-1"))}
+        projectName="codemux"
+      />,
+    );
+    fireEvent.contextMenu(screen.getByTestId("titlebar-heading"));
+    expect(await screen.findByText("Close tab")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Close tab"));
+    await waitFor(() => expect(mocks.closeTab).toHaveBeenCalledWith("ws-1", "tab-chat"));
+  });
+
+  it("renames the lone tab and displays its saved name alongside the workspace heading", async () => {
+    const workspace = makeWorkspace(chatPane("thread-1"));
+    const { rerender } = render(<TitleBarHeading workspace={workspace} projectName="codemux" />);
+
+    fireEvent.contextMenu(screen.getByTestId("titlebar-heading"));
+    fireEvent.click(await screen.findByText("Rename tab"));
+    const input = await screen.findByRole("textbox", { name: "Tab name" });
+    expect(input).toHaveValue("Agent Chat");
+    fireEvent.change(input, { target: { value: "Review bot" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mocks.renameTab).toHaveBeenCalledWith("ws-1", "tab-chat", "Review bot");
+
+    rerender(
+      <TitleBarHeading
+        workspace={{ ...workspace, tabs: [{ ...workspace.tabs[0], title: "Review bot" }] }}
+        projectName="codemux"
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "demo" })).toBeVisible();
+    expect(screen.getByText("Review bot")).toBeVisible();
+  });
+
+  it("leaves history and the tab menu to the strip when there are several tabs", () => {
+    render(<TitleBarHeading workspace={makeThreeTabWorkspace()} projectName="codemux" />);
+    expect(screen.queryByRole("button", { name: "Chat history" })).toBeNull();
   });
 });

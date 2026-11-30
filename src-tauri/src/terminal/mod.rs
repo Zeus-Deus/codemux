@@ -2350,7 +2350,11 @@ fn spawn_pty_for_session_in_process<R: Runtime>(
     cmd.env("CODEMUX_SURFACE_ID", session_id.clone());
     cmd.env("CODEMUX_SESSION_ID", session_id.clone());
     cmd.env("CODEMUX_BROWSER_CMD", "codemux browser");
-    cmd.env("BROWSER", "codemux browser open");
+    // `codemux browser open` is a socket write: with the owner lock on it
+    // would stop to ask for the passphrase, so keep the user's own opener.
+    if !crate::owner_auth::lock_enabled() {
+        cmd.env("BROWSER", "codemux browser open");
+    }
 
     if let Some(ws) = owning_ws {
         cmd.env("CODEMUX_WORKSPACE_ID", &ws.workspace_id.0);

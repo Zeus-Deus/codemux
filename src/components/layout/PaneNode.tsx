@@ -20,7 +20,6 @@ import { useFeatureFlags } from "@/stores/feature-flags";
 import { StatusIndicator } from "@/components/ui/status-indicator";
 import { TerminalBackgroundBrowserIndicator } from "@/components/browser/background-browser-indicator";
 import { LazyBoundary } from "@/components/ui/lazy-boundary";
-import { PanelHeader } from "@/components/ui/panel-header";
 import { containsPane } from "@/lib/pane-navigation";
 import { reportFailure } from "@/lib/toast";
 
@@ -246,19 +245,17 @@ function SplitResizeHandle({
     >
       {/* The pane borders already draw the seam at rest; this 3px line is
           the hover, drag and focus state, centred on the 1px grid gap. The
-          keyboard-focus line is ember, the same "your keys drive this" cue
-          as the active pane's border, so where the two meet it continues
-          that border instead of greying it out. The handle is inset 4px at
-          each end; the line overhangs by the same 4px so it runs the full
-          seam and meets the pane borders without a notch. */}
+          handle is inset 4px at each end; the line overhangs by the same 4px
+          so it runs the full seam and meets the pane borders without a
+          notch. */}
       <span
         aria-hidden
         className={cn(
           "pointer-events-none absolute rounded-full bg-transparent transition-colors duration-100",
-          "group-hover/split:bg-foreground/30 group-focus-visible/split:bg-accent-ember/60 group-data-[dragging=true]/split:bg-foreground/40",
+          "group-hover/split:bg-line-strong group-focus-visible/split:bg-ring group-data-[dragging=true]/split:bg-muted-foreground",
           columns
-            ? "-inset-y-1 left-1/2 w-[3px] -translate-x-1/2"
-            : "-inset-x-1 top-1/2 h-[3px] -translate-y-1/2",
+            ? "-inset-y-1 left-1/2 w-0.75 -translate-x-1/2"
+            : "-inset-x-1 top-1/2 h-0.75 -translate-y-1/2",
         )}
       />
     </div>
@@ -350,6 +347,54 @@ function handleDragStart(
   window.addEventListener("pointercancel", onUp);
 }
 
+// ── Pane header actions ──
+
+/**
+ * Split right, split down and close, as bare icons at the right of a pane's
+ * header. Always there on the pane that has focus; on the others they
+ * appear on hover or keyboard focus.
+ */
+function PaneHeaderActions({
+  active,
+  onSplit,
+  onClose,
+  leading,
+  testAttr,
+}: {
+  active: boolean;
+  onSplit: (direction: "horizontal" | "vertical") => void;
+  onClose: () => void;
+  leading?: React.ReactNode;
+  testAttr?: "terminal";
+}) {
+  return (
+    <div
+      className={cn(
+        "ml-auto flex shrink-0 items-center gap-0.5 transition-opacity duration-150",
+        active ? "opacity-100" : "opacity-0 group-hover/pane:opacity-100 focus-within:opacity-100",
+      )}
+      data-terminal-pane-actions={testAttr === "terminal" ? true : undefined}
+    >
+      {leading}
+      <ShortcutTooltip label="Split right" shortcut="splitPaneRight">
+        <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-foreground" onClick={() => onSplit("horizontal")} aria-label="Split right">
+          <SplitSquareHorizontal />
+        </Button>
+      </ShortcutTooltip>
+      <ShortcutTooltip label="Split down" shortcut="splitPaneDown">
+        <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-foreground" onClick={() => onSplit("vertical")} aria-label="Split down">
+          <SplitSquareVertical />
+        </Button>
+      </ShortcutTooltip>
+      <ShortcutTooltip label="Close pane" shortcut="closePane">
+        <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-bad-soft hover:text-bad" onClick={onClose} aria-label="Close pane">
+          <X />
+        </Button>
+      </ShortcutTooltip>
+    </div>
+  );
+}
+
 // ── Component ──
 
 function PaneNodeImpl({
@@ -399,7 +444,9 @@ function PaneNodeImpl({
         : { display: "grid", gridTemplateRows: template, gap: zoomed ? 0 : "1px", height: "100%", width: "100%" };
 
     return (
-      <div style={gridStyle} data-split-container data-split-pane-id={node.pane_id}>
+      // The 1px grid gap shows this fill between the panes: one hairline
+      // seam per split, like a column divider, instead of a frame per pane.
+      <div style={gridStyle} className="bg-line" data-split-container data-split-pane-id={node.pane_id}>
         {node.children.map((child, i) => (
           // The cell itself is not clipped, so the seam handle can reach past
           // its edge and its centre, not just its near half, is hit-testable.
@@ -426,18 +473,16 @@ function PaneNodeImpl({
 
   const isActive = node.pane_id === activePaneId;
   // In a split, near-identical panes make it easy to type into the wrong
-  // one, so the pane that takes keystrokes carries an accent border. A sole
+  // one, so the pane that takes keystrokes carries a frame and a bright
+  // header while the others have a quiet header and no frame (the split's
+  // own hairline seam divides them). A terminal paints its own background,
+  // so the frame, not a fill, is what reaches all the way round it. A sole
   // pane has nothing to be confused with and stays chrome-free.
   const paneShell = cn(
-    "group/pane flex h-full w-full flex-col min-w-0 min-h-0 overflow-hidden border transition-[border-color] duration-150",
-    isSurfaceRoot
-      ? "border-border/30"
-      : isActive
-        ? "border-accent-ember/45"
-        : // The other panes still need an edge, or the seam between two
-          // dark panes disappears into the background.
-          "border-hairline-strong",
+    "group/pane flex h-full w-full flex-col min-w-0 min-h-0 overflow-hidden border bg-background transition-[border-color] duration-150",
+    isSurfaceRoot || !isActive ? "border-transparent" : "border-muted-foreground/40",
   );
+  const headerInk = isActive || isSurfaceRoot ? "text-foreground" : "text-subtle-foreground";
 
   const handleActivate = () => {
     if (!isActive) activatePane(node.pane_id).catch(console.error);
@@ -464,37 +509,36 @@ function PaneNodeImpl({
         onPointerDown={handleActivate}
       >
         <header
-          className="relative flex h-7 shrink-0 items-center gap-1 px-1.5 cursor-grab active:cursor-grabbing"
+          className="relative flex h-8 shrink-0 items-center gap-2 pl-3 pr-1.5 text-label cursor-grab active:cursor-grabbing"
           data-terminal-pane-chrome
           onPointerDown={(e) => handleDragStart(e, node.pane_id)}
         >
           {showTerminalContext && (
             <span
-              className={cn(
-                "flex h-6 min-w-0 max-w-[70%] items-center gap-1.5 rounded-md px-2 text-label shadow-sm ring-1 ring-border/30 backdrop-blur-md",
-                isActive
-                  ? "bg-card/70 text-muted-foreground"
-                  : "bg-background/65 text-subtle-foreground",
-              )}
+              className="flex min-w-0 items-center gap-2"
               data-terminal-pane-context
             >
               {showTerminalTitle && PRESET_TITLE_TO_ICON[node.title] && (
-                <PresetIcon icon={PRESET_TITLE_TO_ICON[node.title]} className="size-3" />
+                <PresetIcon
+                  icon={PRESET_TITLE_TO_ICON[node.title]}
+                  className={cn("size-3.5 shrink-0", headerInk)}
+                />
               )}
               {/* A split pane needs a local identity. A sole-root terminal is
-                  already named by the workspace tab, so repeating "Terminal"
-                  here only recreates the second full-width header visually. */}
+                  already named by the workspace heading, so repeating
+                  "Terminal" here only recreates a second header. */}
               {showTerminalTitle && (
-                <span className="shrink-0 text-foreground/80">{node.title}</span>
+                <span className={cn("shrink-0", headerInk, isActive && "font-medium")}>
+                  {node.title}
+                </span>
               )}
               {/* Live working directory, rendered only when it differs from the
-                  workspace root (see `formatCwdHint`). Mono per the design
-                  system's rule that path-like metadata is code-like. The
-                  untrimmed path is on the tooltip since the label elides its
-                  head to keep the meaningful tail. */}
+                  workspace root (see `formatCwdHint`). Mono, as path-like
+                  metadata is code-like. The untrimmed path is on the tooltip
+                  since the label elides its head to keep the meaningful tail. */}
               {cwdHint && (
                 <span
-                  className="min-w-0 truncate font-mono text-label text-subtle-foreground"
+                  className="min-w-0 truncate font-mono text-caption text-subtle-foreground"
                   title={cwdHint.full}
                   data-pane-cwd={cwdHint.full}
                 >
@@ -502,37 +546,17 @@ function PaneNodeImpl({
                 </span>
               )}
               {showTerminalStatus && (
-                <span className="shrink-0">
-                  <StatusIndicator status={paneStatus} />
-                </span>
+                <StatusIndicator status={paneStatus} showLabel size="sm" className="shrink-0" />
               )}
             </span>
           )}
-          <div
-            className={cn(
-              "ml-auto flex h-6 items-center gap-0.5 rounded-md bg-card/65 px-0.5 shadow-sm ring-1 ring-border/30 backdrop-blur-md transition-opacity duration-150",
-              isActive ? "opacity-70" : "opacity-0",
-              "group-hover/pane:opacity-100 focus-within:opacity-100",
-            )}
-            data-terminal-pane-actions
-          >
-            <TerminalBackgroundBrowserIndicator active={isActive} />
-            <ShortcutTooltip label="Split right" shortcut="splitPaneRight">
-              <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-foreground" onClick={() => handleSplit("horizontal")} aria-label="Split right">
-                <SplitSquareHorizontal />
-              </Button>
-            </ShortcutTooltip>
-            <ShortcutTooltip label="Split down" shortcut="splitPaneDown">
-              <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:text-foreground" onClick={() => handleSplit("vertical")} aria-label="Split down">
-                <SplitSquareVertical />
-              </Button>
-            </ShortcutTooltip>
-            <ShortcutTooltip label="Close pane" shortcut="closePane">
-              <Button variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground" onClick={handleClose} aria-label="Close pane">
-                <X />
-              </Button>
-            </ShortcutTooltip>
-          </div>
+          <PaneHeaderActions
+            active={isActive}
+            onSplit={handleSplit}
+            onClose={handleClose}
+            leading={<TerminalBackgroundBrowserIndicator active={isActive} />}
+            testAttr="terminal"
+          />
         </header>
         <div className="flex-1 min-h-0 overflow-hidden">
           <LazyBoundary label="terminal" className="h-full">
@@ -616,31 +640,19 @@ function PaneNodeImpl({
         data-pane-drop-id={node.pane_id}
         onPointerDown={handleActivate}
       >
-        <PanelHeader
-          className={cn("gap-1 cursor-grab active:cursor-grabbing transition-colors duration-150", isActive ? "bg-card" : "bg-background")}
+        <header
+          className="flex h-8 shrink-0 items-center gap-2 pl-3 pr-1.5 text-label cursor-grab active:cursor-grabbing"
           onPointerDown={(e) => handleDragStart(e, node.pane_id)}
         >
-          <span className="flex-1 truncate text-label text-muted-foreground">
+          <span className={cn("min-w-0 flex-1 truncate", headerInk, isActive && "font-medium")}>
             {node.title}
           </span>
-          <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/pane:opacity-100">
-            <ShortcutTooltip label="Split right" shortcut="splitPaneRight">
-              <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-foreground" onClick={() => handleSplit("horizontal")} aria-label="Split right">
-                <SplitSquareHorizontal className="size-3.5" />
-              </Button>
-            </ShortcutTooltip>
-            <ShortcutTooltip label="Split down" shortcut="splitPaneDown">
-              <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-foreground" onClick={() => handleSplit("vertical")} aria-label="Split down">
-                <SplitSquareVertical className="size-3.5" />
-              </Button>
-            </ShortcutTooltip>
-            <ShortcutTooltip label="Close pane" shortcut="closePane">
-              <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground" onClick={handleClose} aria-label="Close pane">
-                <X className="size-3.5" />
-              </Button>
-            </ShortcutTooltip>
-          </div>
-        </PanelHeader>
+          <PaneHeaderActions
+            active={isActive}
+            onSplit={handleSplit}
+            onClose={handleClose}
+          />
+        </header>
         <div className="flex-1 min-h-0 overflow-hidden">
           <LazyBoundary label="browser" className="h-full">
             <BrowserPane

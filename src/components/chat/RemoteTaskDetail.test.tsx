@@ -101,7 +101,7 @@ it('P3 cancelled delivery notice detail preserves the full diagnostic as muted i
   const notice = screen.getByText(task.wake_error!, { normalizer: text => text });
   expect(notice.textContent).toBe(task.wake_error);
   expect(notice, 'P3: confirmed stopped no-attempt suppression is informational').toHaveClass('text-muted-foreground');
-  expect(notice).not.toHaveClass('text-destructive');
+  expect(notice).not.toHaveClass('text-bad');
   expect(screen.getByText('Stopped')).toBeInTheDocument();
   expect(screen.getByText('Parent delivery suppressed')).toBeInTheDocument();
   expect(screen.getByText('Task was cancelled; parent delivery is unavailable.')).toBeInTheDocument();
@@ -143,9 +143,9 @@ it.each<{ qualification: string; patch: Partial<LocalTask>; writable?: boolean; 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh task' })).toBeEnabled());
   const notice = screen.getByText(task.wake_error!, { normalizer: text => text });
   expect(notice.textContent).toBe(task.wake_error);
-  expect(notice).toHaveClass(informational ? 'text-muted-foreground' : 'text-destructive');
-  expect(notice).not.toHaveClass(informational ? 'text-destructive' : 'text-muted-foreground');
-  if (task.remote?.error) expect(screen.getByText(task.remote.error).closest('[role=alert]')).toHaveClass('text-destructive');
+  expect(notice).toHaveClass(informational ? 'text-muted-foreground' : 'text-bad');
+  expect(notice).not.toHaveClass(informational ? 'text-bad' : 'text-muted-foreground');
+  if (task.remote?.error) expect(screen.getByText(task.remote.error).closest('[role=alert]')).toHaveClass('text-bad');
   if (failedRead) expect(screen.getByRole('alert')).toHaveTextContent('Authoritative read failed');
   else {
     const raw = screen.getByText('Raw event').closest('details')!.querySelector('pre')!;
@@ -172,8 +172,8 @@ it('P3 cancelled delivery notice detail never mutes an actual unconfirmed delive
   view.rerender(<Detail task={saved} paneId="pane" writable onBack={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh task' })).toBeEnabled());
   expect(screen.getByRole('alert').textContent).toBe(fullError);
-  expect(screen.getByRole('alert')).toHaveClass('text-destructive');
-  expect(screen.getByText(saved.wake_error!)).toHaveClass('text-destructive');
+  expect(screen.getByRole('alert')).toHaveClass('text-bad');
+  expect(screen.getByText(saved.wake_error!)).toHaveClass('text-bad');
   expect(screen.getByText('Original complete result')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Deliver to parent' })).not.toBeInTheDocument();
   expect(native.invoke.mock.calls.filter(([cmd]) => cmd === 'delegation_deliver')).toEqual([['delegation_deliver', { paneId: 'pane', taskId: task.id }]]);
@@ -188,10 +188,10 @@ it('P3 cancelled delivery notice detail uses the actual readback ledger and reta
   renderHook(() => useDelegationTasks('pane', 'thread-1'));
   render(<Detail task={task} paneId="pane" writable onBack={vi.fn()} />);
   const notice = screen.getByText(task.wake_error!);
-  expect(notice).toHaveClass('text-destructive');
+  expect(notice).toHaveClass('text-bad');
   const unknown = { ...task, delivery: { outcome: 'unknown' as const, eligible: false, reason: 'cancelled' as const } };
   await act(async () => resolveRead({ task: unknown, events: [], next_cursor: 0, has_more: false }));
-  expect(screen.getByText(task.wake_error!)).toHaveClass('text-destructive');
+  expect(screen.getByText(task.wake_error!)).toHaveClass('text-bad');
   expect(screen.getByText('Parent delivery outcome is unknown. Resending is forbidden.')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Refresh task' }));
   await act(async () => resolveRead({ task, events: [], next_cursor: 0, has_more: false }));
@@ -199,7 +199,7 @@ it('P3 cancelled delivery notice detail uses the actual readback ledger and reta
   native.invoke.mockImplementation(cmd => cmd === 'delegation_read' ? Promise.reject(new Error('Later authoritative read failure')) : Promise.resolve([task]));
   fireEvent.click(screen.getByRole('button', { name: 'Refresh task' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Later authoritative read failure');
-  expect(screen.getByText(task.wake_error!)).toHaveClass('text-destructive');
+  expect(screen.getByText(task.wake_error!)).toHaveClass('text-bad');
   expect(native.invoke.mock.calls.filter(([cmd]) => /cancel|deliver|respond|launch/.test(cmd))).toHaveLength(0);
 });
 

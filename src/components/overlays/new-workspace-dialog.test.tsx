@@ -58,6 +58,7 @@ vi.mock("@/tauri/commands", () => ({
   applyPreset: vi.fn().mockResolvedValue(undefined),
   dbAddRecentProject: vi.fn().mockResolvedValue(undefined),
   dbGetRecentProjects: vi.fn().mockResolvedValue([]),
+  dbGetUiState: vi.fn().mockResolvedValue(null),
   generateBranchName: vi.fn().mockResolvedValue("fix-login-bug"),
   generateWorkspaceTitle: vi.fn().mockResolvedValue("Fix Login Bug"),
   generateRandomBranchName: vi.fn().mockResolvedValue("swift-bolt"),
@@ -375,7 +376,8 @@ describe("NewWorkspaceDialog", () => {
     const dialog = await screen.findByRole("dialog");
     const keycap = within(dialog).getByText("Ctrl+Enter");
     expect(keycap.tagName).toBe("KBD");
-    expect(keycap.parentElement).toHaveTextContent("Ctrl+Enter to create");
+    // The key sits right before the create button it triggers.
+    expect(keycap.nextElementSibling).toBe(within(dialog).getByRole("button", { name: "Create" }));
   });
 
   it("fetches branches for the project directory", async () => {

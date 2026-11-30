@@ -340,24 +340,24 @@ describe("terminal pane header background browser", () => {
 describe("active pane cue", () => {
   const shell = () => document.querySelector('[data-pane-drop-id="p1"]');
 
-  it("borders the active pane of a split in the accent", () => {
+  it("frames the active pane of a split and brightens its header", () => {
     mount("Terminal", { isSurfaceRoot: false, activePaneId: "p1" });
-    expect(shell()).toHaveClass("border-accent-ember/45");
-    expect(shell()).not.toHaveClass("border-border/30");
+    expect(shell()).toHaveClass("border-muted-foreground/40");
+    expect(shell()).not.toHaveClass("border-transparent");
+    expect(screen.getByText("Terminal")).toHaveClass("text-foreground");
   });
 
-  // border-border/30 is ~(19,17,16) on a (12,10,9) pane: invisible, so the
-  // seam between two inactive panes vanished.
-  it("gives inactive split panes a visible hairline", () => {
+  it("gives inactive split panes no frame and a quiet header", () => {
     mount("Terminal", { isSurfaceRoot: false, activePaneId: "p2" });
-    expect(shell()).toHaveClass("border-hairline-strong");
-    expect(shell()).not.toHaveClass("border-accent-ember/45");
+    expect(shell()).toHaveClass("border-transparent");
+    expect(shell()).not.toHaveClass("border-muted-foreground/40");
+    expect(screen.getByText("Terminal")).toHaveClass("text-subtle-foreground");
   });
 
   it("keeps a sole pane chrome-free", () => {
     mount("Terminal", { isSurfaceRoot: true, activePaneId: "p1" });
-    expect(shell()).toHaveClass("border-border/30");
-    expect(shell()).not.toHaveClass("border-accent-ember/45");
+    expect(shell()).toHaveClass("border-transparent");
+    expect(shell()).not.toHaveClass("border-muted-foreground/40");
   });
 });
 
@@ -385,6 +385,15 @@ describe("split resize handle", () => {
     });
     return screen.getByRole("separator", { name: "Resize split" });
   }
+
+  // The seam between two inactive panes must stay visible: the split's 1px
+  // gap shows the hairline fill behind the panes.
+  it("draws one hairline seam between the panes", () => {
+    mountSplit();
+    const container = document.querySelector("[data-split-container]") as HTMLElement;
+    expect(container).toHaveClass("bg-line");
+    expect(container.style.gap).toBe("1px");
+  });
 
   it("is a focusable vertical separator between columns", () => {
     const seam = mountSplit();

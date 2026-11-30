@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  GitCompare,
 } from "lucide-react";
 import { getGitDiff, getGitStatus, getBaseBranchDiff, getBaseBranchFileDiff } from "@/tauri/commands";
 import { useDiffStore } from "@/stores/diff-store";
@@ -33,6 +32,12 @@ interface Props {
   /** Escape from the focused diff. The deck uses it to return to the
    *  Changes list the file was picked from. */
   onBack?: () => void;
+  /** Extra controls at the end of the embedded file header (open in a
+   *  tab, layout and wrap). */
+  headerActions?: React.ReactNode;
+  /** Leave the file's path out of the embedded header, for a host that
+   *  already shows which file this is (the Changes list's selected row). */
+  hidePath?: boolean;
 }
 
 /** The diff on screen and which read it came from. Kept together so a
@@ -65,6 +70,8 @@ export function DiffPane({
   embedded = false,
   wrap = false,
   onBack,
+  headerActions,
+  hidePath = false,
 }: Props) {
   const cwd = workspace.worktree_path ?? workspace.cwd;
   const tab = useDiffStore((s) => s.getTab(tabId));
@@ -338,7 +345,10 @@ export function DiffPane({
       tabIndex={-1}
       onKeyDown={handleKeyDown}
       data-testid="diff-pane"
-      className="flex h-full w-full flex-col overflow-hidden bg-card outline-none"
+      className={cn(
+        "flex h-full w-full flex-col overflow-hidden outline-none",
+        embedded ? "bg-transparent" : "bg-background",
+      )}
     >
       {toolbar}
       {children}
@@ -348,9 +358,8 @@ export function DiffPane({
   // Empty state
   if (!tab.filePath) {
     return root(
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
-        <GitCompare className="size-8 opacity-30" />
-        <p className="text-label">Select a file to view changes</p>
+      <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">
+        <p className="text-body-sm font-medium text-foreground">Select a file to view changes</p>
         {filteredFiles.length > 0 && (
           <p className="text-caption text-subtle-foreground">
             {filteredFiles.length} file{filteredFiles.length !== 1 ? "s" : ""}{" "}
@@ -372,13 +381,12 @@ export function DiffPane({
     body = (
       <div
         role="alert"
-        className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center text-muted-foreground"
+        className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 text-center"
       >
-        <p className="text-label">Couldn&apos;t read the diff — {error}</p>
+        <p className="text-body-sm text-muted-foreground">Couldn&apos;t read the diff — {error}</p>
         <Button
-          size="xs"
-          variant="ghost"
-          className="bg-surface-2 text-foreground hover:bg-surface-3"
+          size="sm"
+          variant="outline"
           onClick={() => setRetryKey((n) => n + 1)}
           disabled={loading}
         >
@@ -388,15 +396,14 @@ export function DiffPane({
     );
   } else if (!diff) {
     body = (
-      <div className="flex flex-1 items-center justify-center text-muted-foreground">
-        <p className="text-label">Loading diff…</p>
+      <div className="flex flex-1 items-center justify-center">
+        <p className="text-body-sm text-subtle-foreground">Loading diff…</p>
       </div>
     );
   } else if (current && diff.lines.length === 0 && !diff.truncated) {
     body = (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
-        <GitCompare className="size-6 opacity-30" />
-        <p className="text-label">No changes in this file</p>
+      <div className="flex flex-1 flex-col items-center justify-center">
+        <p className="text-body-sm text-subtle-foreground">No changes in this file</p>
       </div>
     );
   } else {
@@ -416,7 +423,7 @@ export function DiffPane({
         {diff.truncated && (
           <p
             data-testid="diff-truncated"
-            className="shrink-0 border-b border-hairline px-3 py-1 text-caption text-muted-foreground"
+            className="shrink-0 px-3 py-1 text-caption text-subtle-foreground"
           >
             Diff too large — showing the first {diff.lines.length.toLocaleString()}{" "}
             {diff.lines.length === 1 ? "line" : "lines"}
@@ -436,22 +443,26 @@ export function DiffPane({
       {embedded && (
         <div
           data-testid="diff-file-header"
-          className="flex h-7 shrink-0 items-center gap-1 border-b border-hairline pr-1 pl-2.5"
+          className="flex h-8 shrink-0 items-center gap-0.5 pr-1.5 pl-3"
         >
           {/* The directory truncates first, and from its start: the file
               name and the folders nearest it are what tell two files apart
               in a narrow panel. The inner ltr span keeps the trailing slash
               where it belongs inside the rtl truncation. */}
-          <span className="flex min-w-0 flex-1 font-mono text-label" title={tab.filePath}>
+          <span
+            className={cn("flex min-w-0 flex-1 font-mono text-label", hidePath && "sr-only")}
+            title={tab.filePath}
+          >
             <span dir="rtl" className="truncate text-subtle-foreground">
               <span dir="ltr">{dir}</span>
             </span>
             <span className="shrink-0 text-foreground">{name}</span>
           </span>
+          {hidePath && <span className="flex-1" />}
           {entry && (entry.additions > 0 || entry.deletions > 0) && (
-            <span className="flex shrink-0 gap-1 font-mono text-caption tabular-nums">
-              {entry.additions > 0 && <span className="text-success">+{entry.additions}</span>}
-              {entry.deletions > 0 && <span className="text-danger">−{entry.deletions}</span>}
+            <span className="mr-1 flex shrink-0 gap-1 font-mono text-label tabular-nums">
+              {entry.additions > 0 && <span className="text-ok">+{entry.additions}</span>}
+              {entry.deletions > 0 && <span className="text-bad">−{entry.deletions}</span>}
             </span>
           )}
           <Button
@@ -461,7 +472,7 @@ export function DiffPane({
             aria-label="Previous change"
             title="Previous change (k)"
           >
-            <ChevronUp className="size-3" />
+            <ChevronUp className="size-3.5" />
           </Button>
           <Button
             size="icon-xs"
@@ -470,7 +481,7 @@ export function DiffPane({
             aria-label="Next change"
             title="Next change (j)"
           >
-            <ChevronDown className="size-3" />
+            <ChevronDown className="size-3.5" />
           </Button>
           <Button
             size="icon-xs"
@@ -480,11 +491,11 @@ export function DiffPane({
             aria-label="Previous file"
             title="Previous file (Shift+K)"
           >
-            <ChevronLeft className="size-3" />
+            <ChevronLeft className="size-3.5" />
           </Button>
           <span
             data-testid="diff-file-position"
-            className="min-w-7 text-center text-caption tabular-nums text-muted-foreground"
+            className="min-w-7 text-center text-caption tabular-nums text-subtle-foreground"
           >
             {entry ? `${tab.fileIndex + 1}/${fileCount}` : `–/${fileCount}`}
           </span>
@@ -496,8 +507,9 @@ export function DiffPane({
             aria-label="Next file"
             title="Next file (Shift+J)"
           >
-            <ChevronRight className="size-3" />
+            <ChevronRight className="size-3.5" />
           </Button>
+          {headerActions}
         </div>
       )}
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -506,7 +518,7 @@ export function DiffPane({
         {loading && diff && (
           <div
             data-testid="diff-loading-bar"
-            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-primary/60 motion-safe:animate-pulse"
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-muted-foreground motion-safe:animate-pulse"
           />
         )}
         {/* Always mounted, so screen readers announce the text when it
@@ -520,7 +532,7 @@ export function DiffPane({
           {updatedTick > 0 && !error && (
             <span
               key={updatedTick}
-              className="block rounded-sm bg-surface-3 px-1.5 text-caption text-muted-foreground motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150"
+              className="block rounded-sm bg-sel px-1.5 text-caption text-muted-foreground motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150"
             >
               Updated
             </span>

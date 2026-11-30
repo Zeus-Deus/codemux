@@ -134,7 +134,7 @@ describe("ShortcutsSheet", () => {
 
   it("names the bound close key in the footer and hides it when unbound", () => {
     const { unmount } = render(<ShortcutsSheet />);
-    expect(screen.getByText("escape to close")).toBeInTheDocument();
+    expect(screen.getByText("to close")).toHaveTextContent(/^Escape\s*to close$/);
     unmount();
     useSyncedSettingsStore.setState({
       settings: {

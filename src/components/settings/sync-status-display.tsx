@@ -17,7 +17,8 @@
 // its own via `useTickEvery(30s)` so the user sees the relative
 // label drift forward without a manual refresh.
 
-import { AlertCircle, CheckCircle2, RefreshCw } from "lucide-react";
+import { AlertCircle, Check, RefreshCw } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 import { useSkillsSyncStatus } from "@/hooks/use-skills-sync-status";
 import { useTickEvery } from "@/hooks/use-tick-every";
@@ -36,19 +37,19 @@ export function SyncStateIcon({ state }: { state: SyncStateKind }) {
   switch (state) {
     case "idle":
       return (
-        <CheckCircle2
-          className="size-4 shrink-0 text-status-open"
+        <Check
+          className="size-3.5 shrink-0 text-ok"
           aria-label="Sync ready"
         />
       );
     case "syncing":
       return (
-        <Spinner className="text-foreground" label="Syncing" />
+        <Spinner className="size-3.5 text-foreground" label="Syncing" />
       );
     case "error":
       return (
         <AlertCircle
-          className="size-4 shrink-0 text-destructive"
+          className="size-3.5 shrink-0 text-bad"
           aria-label="Sync error"
         />
       );
@@ -100,19 +101,26 @@ export function SyncStatusDisplay() {
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-3">
-        <SyncStateIcon state={status.state} />
-        <div className="min-w-0 flex-1">
-          <div className="text-body font-medium">{stateLabel(status.state)}</div>
+      <div className="flex min-h-7 items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-body-sm">
+          <SyncStateIcon state={status.state} />
+          <span
+            className={cn(
+              "shrink-0 font-medium",
+              status.state === "idle" ? "text-ok" : status.state === "error" ? "text-bad" : "text-foreground",
+            )}
+          >
+            {stateLabel(status.state)}
+          </span>
           {status.lastSyncAt && (
-            <div className="text-label text-muted-foreground">
+            <span className="truncate text-subtle-foreground">
               Last synced {relativeTime(status.lastSyncAt)}
-            </div>
+            </span>
           )}
           {status.state === "syncing" && status.startedAt && (
-            <div className="text-label text-muted-foreground">
+            <span className="truncate text-subtle-foreground">
               Started {relativeTime(status.startedAt)}
-            </div>
+            </span>
           )}
         </div>
         <Button
@@ -134,9 +142,9 @@ export function SyncStatusDisplay() {
       {status.state === "error" && status.lastError && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-label text-foreground"
+          className="flex items-start gap-2 rounded-md bg-bad-soft px-3 py-2 text-label text-foreground"
         >
-          <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-bad" />
           <span className="break-words">{status.lastError}</span>
         </div>
       )}
@@ -149,12 +157,9 @@ export function SyncStatusDisplay() {
 /// state so the layout doesn't shift.
 function SyncStatusSkeleton() {
   return (
-    <div className="flex items-center gap-3">
-      <div className="size-4 motion-safe:animate-pulse rounded-full bg-muted" />
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="h-3.5 w-24 motion-safe:animate-pulse rounded-sm bg-muted" />
-        <div className="h-3 w-32 motion-safe:animate-pulse rounded-sm bg-muted/60" />
-      </div>
+    <div className="flex min-h-7 items-center gap-3" aria-busy="true" aria-label="Loading sync status">
+      <div className="size-3.5 rounded-full bg-sel" />
+      <div className="h-3.5 w-48 rounded-sm bg-sel" />
     </div>
   );
 }

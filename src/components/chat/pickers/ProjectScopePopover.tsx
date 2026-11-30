@@ -50,13 +50,10 @@ const EMPTY_WORKSPACES: WorkspaceSnapshot[] = [];
 /** Location-picker row geometry, shared by the Home row and the project
  *  rows so both sections line up on the same baseline. */
 const PICKER_ITEM =
-  "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-label font-medium text-foreground";
-/** Tints `CommandItem`'s built-in trailing check (its last child) to the
- *  accent the location picker has always used for "this is the current
- *  target". Falls back to the neutral check if the selector ever stops
- *  matching, so the affordance can't disappear. */
+  "flex h-7.5 min-h-7.5 w-full items-center gap-2.5 rounded-sm px-2 py-0 text-left text-body-sm text-foreground";
+/** The current target's row: weight 600 and its check in full ink. */
 const CHECKED_ACCENT =
-  "data-[checked=true]:[&>svg:last-child]:text-accent-ember";
+  "data-[checked=true]:font-semibold data-[checked=true]:[&>svg:last-child]:text-foreground";
 
 interface ProjectAvatarState {
   color: string | null;
@@ -310,7 +307,7 @@ export function ProjectScopePopover({
         // Bounded by the space Radix actually has beside the trigger, so the
         // taller sectioned popover can't clip off a short window —
         // `CommandList` is the flex child that gives way.
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-[260px] flex-col p-0"
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-65 flex-col p-0"
         align={align}
         side={side}
         collisionPadding={10}
@@ -326,17 +323,16 @@ export function ProjectScopePopover({
             initials-style queries win and the Active/Settled split
             survives a search. cmdk still owns highlight + Enter. */}
         <Command label="Search projects" shouldFilter={false} loop>
-          <Eyebrow className="px-2.5 pb-1 pt-2">
+          <Eyebrow className="px-3.5 pb-0 pt-2.5">
             Run in
           </Eyebrow>
           <CommandInput
             placeholder="Search projects…"
             value={query}
             onValueChange={setQuery}
-            className="text-label"
           />
           <CommandList
-            className="max-h-[280px] min-h-0 flex-1 overflow-y-auto p-1.5 pb-0 thin-scrollbar"
+            className="max-h-70 min-h-0 flex-1 overflow-y-auto p-1.5 pb-0 thin-scrollbar"
             onWheel={(e) => e.stopPropagation()}
           >
             {noMatches && (
@@ -351,7 +347,7 @@ export function ProjectScopePopover({
                 className={cn(PICKER_ITEM, CHECKED_ACCENT)}
                 data-checked={isHome ? "true" : undefined}
               >
-                <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-sel text-muted-foreground">
                   <Home className="size-3" />
                 </span>
                 <span className="min-w-0 flex-1 truncate">
@@ -383,7 +379,7 @@ export function ProjectScopePopover({
                   <CommandItem
                     value="show-all-settled-projects"
                     onSelect={() => setSettledExpanded(true)}
-                    className="gap-2 rounded-lg px-2 py-1.5 text-body-sm text-muted-foreground"
+                    className="h-7.5 min-h-7.5 gap-2.5 rounded-sm px-2 py-0 text-body-sm text-muted-foreground"
                   >
                     <ChevronDown className="size-3.5 shrink-0" />
                     Show {hiddenSettledCount} more
@@ -395,7 +391,7 @@ export function ProjectScopePopover({
           {/* Outside the list, and never filtered: the escape hatch has
               to stay reachable precisely when nothing matched — and it
               must never scroll away behind a long project list. */}
-          <div className="mt-1.5 border-t border-border p-1.5">
+          <div className="p-1.5">
             <button
               type="button"
               onClick={async () => {
@@ -408,7 +404,7 @@ export function ProjectScopePopover({
                   if (chosenRef.current) requestAnimationFrame(focusComposer);
                 }
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-body-sm text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
+              className="flex h-7.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground"
             >
               <FolderPlus className="size-3.5" />
               Open another project…

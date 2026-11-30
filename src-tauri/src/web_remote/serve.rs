@@ -26,6 +26,40 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
+/// Lets the headless server be asked to stop itself, through the same
+/// graceful teardown as SIGTERM. Only `codemux serve` manages it, so only a
+/// headless server can be shut down this way.
+#[derive(Default)]
+pub struct ServeShutdown {
+    requested: Arc<tokio::sync::Notify>,
+    /// An owner-approved `connect off` asked for this stop, after its off
+    /// settings were saved.
+    accepted: AtomicBool,
+}
+
+/// Starts the line `serve` logs when the teardown after an accepted
+/// `connect off` reported a problem; `codemux connect off` looks for it in
+/// that run's journal.
+pub(crate) const MANAGED_STOP_NOTE: &str = "[codemux serve] stopped for `codemux connect off`; teardown reported:";
+
+impl ServeShutdown {
+    /// Stop shortly after the current reply has been written. Only called
+    /// once the off settings are saved.
+    pub(crate) fn request(&self) {
+        self.accepted.store(true, Ordering::Release);
+        let requested = Arc::clone(&self.requested);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            requested.notify_one();
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn was_requested(&self) -> bool {
+        self.accepted.load(Ordering::Acquire)
+    }
+}
+
 /// Tracks admitted headless requests until they finish changing state.
 #[derive(Default)]
 pub(crate) struct ShutdownAdmission {
@@ -41,6 +75,14 @@ impl ShutdownAdmission {
         app: &AppHandle<R>,
     ) -> Result<Option<ShutdownLease>, &'static str> {
         app.try_state::<Self>().map(|admission| admission.try_admit()).transpose()
+    }
+
+    /// Refuse new requests from now on without waiting for those in flight:
+    /// an accepted `connect off` has made the settings final.
+    pub(crate) fn close_now<R: Runtime>(app: &AppHandle<R>) {
+        if let Some(admission) = app.try_state::<Self>() {
+            admission.closed.store(true, Ordering::Release);
+        }
     }
 
     pub(super) fn check_open<R: Runtime>(app: &AppHandle<R>) -> Result<(), &'static str> {
@@ -129,6 +171,7 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         Err(e) => return Err(format!("failed to boot the headless backend: {e}")),
     };
     let handle = app.handle().clone();
+    let stop_requested = Arc::clone(&app.state::<ServeShutdown>().requested);
 
     // Run startup and the signal wait inside the async runtime. Keep `app`
     // alive through teardown.
@@ -152,18 +195,23 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         // 4. Startup banner + pairing code. Relay-only has no pairing link:
         //    nothing listens on the network for it to point at.
         print_banner(&handle, &result);
-        let relay_only = !result.status.lan_enabled;
-        if relay_only {
+        let listening = if !result.status.lan_enabled && result.status.relay_mode_enabled {
             println!();
             println!(
                 "Open https://app.codemux.org in a browser signed into your Codemux account \
                  and pick this machine."
             );
+            false
+        } else if !result.status.lan_enabled {
+            println!();
+            println!("No remote transport is enabled. Run `codemux remote enable` or `codemux connect` from another session to turn one on.");
+            false
         } else {
             match web_remote::control_pair(&handle, None) {
                 Ok(pairing) => {
                     let value = serde_json::to_value(&pairing).unwrap_or(serde_json::Value::Null);
                     crate::cli::print_pairing(&value);
+                    true
                 }
                 Err(e) => {
                     // Shouldn't happen once the server is enabled — keep serving so
@@ -172,23 +220,33 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
                         "[codemux serve] could not mint a pairing code: {e} \
                          (the server is still running — run `codemux remote pair` to try again)"
                     );
+                    true
                 }
             }
-        }
+        };
         // The outside-assistant connector is independent of web remote and
         // was restored (or not) by setup; report it for relay-only too.
         let connector = crate::mcp_connector::agent_connector_status(handle.clone()).ok();
         if let Some(line) = connector.as_ref().and_then(connector_line) {
             println!("  {line}");
         }
-        print_footer(relay_only, connector.is_some_and(|status| status.enabled));
+        print_footer(
+            listening,
+            result.status.relay_mode_enabled && !result.status.lan_enabled,
+            connector.is_some_and(|status| status.enabled),
+            crate::owner_auth::lock_enabled(),
+        );
 
         // 5. Keep-alive: block until SIGINT / SIGTERM. Still no `app.run()` —
         //    `MockRuntime::run` is an infinite polling loop with no windowing
         //    system to drive, and this process's "event loop" is the signal
         //    wait below. (`build_headless_app` runs the one thing `run()` would
         //    otherwise have been needed for: the `setup` hook.)
-        shutdown_signal.await;
+        // `codemux connect off` can also ask a managed server to stop itself.
+        tokio::select! {
+            _ = shutdown_signal => {}
+            _ = stop_requested.notified() => {}
+        }
         eprintln!("\n[codemux serve] shutting down…");
         Ok::<(), String>(())
     });
@@ -203,7 +261,9 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         crate::mcp_connector::listener::stop(app.handle());
         let remote = app.state::<web_remote::WebRemoteState>().shared();
         web_remote::stop_lan(&remote);
-        web_remote::stop_relay(&remote);
+        if let Err(error) = web_remote::shutdown_relay(&remote).await {
+            eprintln!("[codemux serve] relay transport: {error}");
+        }
         if let Some(platform) =
             app.try_state::<crate::plugins::platform_transport::PluginPlatformState>()
         {
@@ -230,8 +290,25 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
     });
     let persistence_result = flush_shutdown_state(app.handle(), drain_result);
     crate::agent_browser::kill_stream_daemons();
+    let accepted = app.state::<ServeShutdown>().accepted.load(Ordering::Acquire);
     drop(app);
-    result.and(coordinator_result).and(persistence_result)
+    let (outcome, note) = stop_outcome(accepted, result.and(coordinator_result).and(persistence_result));
+    if let Some(note) = note {
+        eprintln!("{note}");
+    }
+    outcome
+}
+
+/// The exit outcome of `serve`. After an accepted `connect off` the stop is
+/// intentional and its off settings are already on disk, so a teardown
+/// problem (a request that outlived the drain, a failed cleanup) is logged
+/// rather than returned: returning it would exit non-zero, and the unit's
+/// `Restart=on-failure` would start the service again.
+fn stop_outcome(accepted_managed_stop: bool, outcome: Result<(), String>) -> (Result<(), String>, Option<String>) {
+    match outcome {
+        Err(error) if accepted_managed_stop => (Ok(()), Some(format!("{MANAGED_STOP_NOTE} {error}"))),
+        outcome => (outcome, None),
+    }
 }
 
 fn flush_shutdown_state<R: Runtime>(app: &AppHandle<R>, drain_result: Result<(), String>) -> Result<(), String> {
@@ -282,40 +359,41 @@ pub async fn serve_startup<R: tauri::Runtime>(
 ) -> Result<web_remote::ControlEnableResult, String> {
     // `restore_on_boot` may already have bound the server (GUI mode); under
     // serve it only hydrates, and `control_enable` handles both (`already_running`).
-    let persisted = web_remote::web_remote_status(handle.clone());
-    // Decide relay-only on the switches as persisted, BEFORE `--relay` below
-    // turns relay mode on (which would make a fresh config look relay-only).
-    // An explicit relay-only setup stays relay-only even with the kill switch
-    // off, and then keeps its persisted scope too — the first-run `loopback`
-    // default below exists to open a listener.
-    let keep_relay_only = web_remote::keeps_relay_only(
-        persisted.relay_mode_enabled,
-        persisted.lan_enabled,
-        opts.scope.is_some() || opts.port.is_some(),
-    );
-    let scope = if keep_relay_only {
-        None
-    } else {
-        resolve_scope(opts.scope.clone(), persisted.enabled)
-    };
-
-    // `--relay` first: flip relay mode on through the same config path the
-    // Settings pane uses, BEFORE binding. Relay mode does not need the LAN
-    // listener, so with it on, the enable below keeps running (relay-only)
-    // even if the listener can't bind — ordering it after the enable would let
-    // a taken port abort serve before relay mode was ever recorded. The flag is
-    // NOT passed as `Some(false)` when absent, so an omitted `--relay` can
-    // never turn a persisted relay off.
-    if opts.relay {
-        if let Err(e) = web_remote::control_set_relay(handle, true).await {
-            eprintln!("[codemux serve] relay transport could not be enabled: {e}");
+    // Decide whether LAN stays off from the persisted switches, and turn relay
+    // mode on for `--relay`, in one critical section, so no change saved
+    // meanwhile is answered with a stale decision. The LAN decision is taken
+    // BEFORE `--relay` turns relay mode on (which would make a fresh config
+    // look relay-only); the choice survives the kill switch and a later
+    // relay-off. The first-run `loopback` default exists to open a listener.
+    // Relay mode does not need the LAN listener, so the enable below keeps
+    // running relay-only even if the listener can't bind, and the transport
+    // itself starts there. An omitted `--relay` never turns a persisted relay
+    // off.
+    let has_lan_flags = opts.scope.is_some() || opts.port.is_some();
+    let (scope, keep_lan_disabled) = web_remote::commit_live_config(handle, |cfg| {
+        let keep_lan_disabled = web_remote::keeps_lan_disabled(
+            cfg.relay_mode_enabled,
+            cfg.lan_enabled,
+            cfg.lan_explicitly_disabled,
+            has_lan_flags,
+        );
+        let scope = if keep_lan_disabled {
+            None
+        } else {
+            resolve_scope(opts.scope.clone(), cfg.enabled)
+        };
+        let turn_relay_on = opts.relay && !cfg.relay_mode_enabled;
+        if turn_relay_on {
+            cfg.relay_mode_enabled = true;
         }
-    }
+        Ok(((scope, keep_lan_disabled), turn_relay_on))
+    })
+    .map_err(|e| format!("could not turn the relay on: {e}"))?;
 
-    // As configured, not "open the listener": a relay-only setup (the user
-    // switched "On my network" off) must not come back listening on the LAN
-    // after a restart. Explicit `--scope` / `--port` still turn it on.
-    web_remote::control_enable_as_configured(handle, scope, opts.port, keep_relay_only)
+    // A saved LAN-off choice must not come back listening on the network after
+    // a restart, even if relay mode was turned off. Explicit `--scope` /
+    // `--port` still turn the listener on.
+    web_remote::control_enable_as_configured(handle, scope, opts.port, keep_lan_disabled)
         .await
         .map_err(|e| format!("could not enable the web-remote server: {e}"))
 }
@@ -341,13 +419,17 @@ fn print_banner<R: tauri::Runtime>(
         println!("Codemux headless server started.");
     }
     if !result.status.lan_enabled {
-        // An explicit relay-only setup, kept as configured: there is no port
-        // or scope to report, and no address to list.
-        println!("  Mode:         relay only — nothing listens on your network");
-        println!(
-            "  Relay:        {}",
-            if result.status.relay_running { "up" } else { "starting" }
-        );
+        // There is no listener address to report. Relay may also be off after
+        // a relay-only setup was disconnected while its unit remained installed.
+        if result.status.relay_mode_enabled {
+            println!("  Mode:         relay only — nothing listens on your network");
+            println!(
+                "  Relay:        {}",
+                if result.status.relay_running { "up" } else { "starting" }
+            );
+        } else {
+            println!("  Mode:         no remote transport enabled");
+        }
         return;
     }
     println!("  Port:         {port}");
@@ -397,17 +479,23 @@ fn connector_line(status: &crate::mcp_connector::ConnectorStatus) -> Option<Stri
 }
 
 /// Print the closing lines: how to mint more codes (or, relay-only, how to add
-/// the network listener), how to turn the connector on, the account-mode note,
-/// and the stop hint.
-fn print_footer(relay_only: bool, connector_enabled: bool) {
+/// the network listener), how to turn the connector on, what the owner lock
+/// asks of those commands, the account-mode note, and the stop hint. A
+/// pairing link from another session prints only to that session's terminal.
+fn print_footer(listening: bool, relay_only: bool, connector_enabled: bool, owner_locked: bool) {
     println!();
     if relay_only {
         println!("Run `codemux remote enable` from another SSH session to also listen on your network.");
-    } else {
+    } else if listening {
         println!("Run `codemux remote pair` from another SSH session to mint more pairing codes.");
     }
     if !connector_enabled {
         println!("Run `codemux connector enable` to let outside agents connect over HTTP.");
+    }
+    if owner_locked {
+        println!("The owner lock is on: those commands ask for the owner passphrase.");
+    } else {
+        println!("Any `codemux` command you run can change these settings; run `codemux owner passphrase set` to require a passphrase.");
     }
     println!("Account-mode / hosted access continues to work if it was configured.");
     println!("Press Ctrl-C (or send SIGTERM) to stop the server.");
@@ -449,6 +537,17 @@ fn dev_dist_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accepted_managed_stop_exits_cleanly_even_if_teardown_fails() {
+        let (outcome, note) = stop_outcome(true, Err("a request outlived the drain".into()));
+        assert_eq!(outcome, Ok(()), "a clean exit, so Restart=on-failure leaves it stopped");
+        let note = note.expect("the problem is still logged");
+        assert!(note.starts_with(MANAGED_STOP_NOTE) && note.contains("outlived the drain"), "{note}");
+        assert_eq!(stop_outcome(true, Ok(())), (Ok(()), None));
+        // Any other stop keeps reporting failure, so a crash still restarts.
+        assert_eq!(stop_outcome(false, Err("boom".into())), (Err("boom".into()), None));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn timed_out_shutdown_keeps_requests_closed() {

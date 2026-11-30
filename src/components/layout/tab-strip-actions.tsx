@@ -103,11 +103,7 @@ export function TabContextMenu({
           Split down
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem
-          onSelect={() => {
-            renamePendingRef.current = true;
-          }}
-        >
+        <ContextMenuItem onSelect={() => { renamePendingRef.current = true; }}>
           Rename tab
         </ContextMenuItem>
       </ContextMenuContent>
@@ -194,7 +190,7 @@ export function TabTitleInput({
         }
       }}
       className={cn(
-        "h-5 w-[130px] min-w-0 rounded-sm border border-input bg-background px-1 text-label text-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
+        "h-5 w-32.5 min-w-0 rounded-sm border border-line-strong bg-popover px-1 text-label text-foreground outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
         className,
       )}
     />

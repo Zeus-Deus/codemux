@@ -1,15 +1,17 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuSeparator,
+  DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
+import { MENU_ROW, MENU_ROW_META, MENU_SECTION_LABEL } from "@/components/ui/menu-chrome";
+import { Kbd } from "@/components/ui/kbd";
 import {
   Tooltip,
   TooltipTrigger,
@@ -27,21 +29,13 @@ import {
   Minus,
   Check,
   ChevronDown,
-  X,
   AlertTriangle,
-  GitMerge,
   Pencil,
   Undo2,
   Archive,
   ArchiveRestore,
   Send,
 } from "lucide-react";
-import {
-  VscDiffAdded,
-  VscDiffModified,
-  VscDiffRemoved,
-  VscDiffRenamed,
-} from "react-icons/vsc";
 import {
   getGitStatus,
   getGitBranchInfo,
@@ -72,7 +66,6 @@ import { useAiCommitStore } from "@/stores/ai-commit-store";
 import { showNoGitState, useInitializeGit } from "@/hooks/use-initialize-git";
 import { cn } from "@/lib/utils";
 import { aiTextCliSelection, utilitySelectionFromStores } from "@/lib/utility-agent";
-import { PanelHeader } from "@/components/ui/panel-header";
 import type {
   WorkspaceSnapshot,
   GitFileStatus,
@@ -80,6 +73,7 @@ import type {
   MergeState,
 } from "@/tauri/types";
 import { Eyebrow } from "@/components/ui/eyebrow";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { Spinner } from "@/components/ui/spinner";
 import { useDelayedPending } from "@/hooks/use-delayed-pending";
 
@@ -100,19 +94,27 @@ interface Props {
    *  once the list loads, so the keyboard review loop (Enter, Escape,
    *  ArrowDown, Enter) picks up where it left off. */
   returnFocusPath?: string | null;
+  /** The deck's controls for this pane (filter, refresh). Given, the panel
+   *  draws its own summary bar with them: "5 files changed +12 −3". */
+  headerActions?: ReactNode;
+  /** The file whose diff is showing, drawn as the selected row. */
+  selectedFile?: { path: string; staged: boolean } | null;
+  /** The selected file's diff, shown under the list while that file is
+   *  still in it. `onBack` hands focus back to the file's row. */
+  renderInlineDiff?: (onBack: () => void) => ReactNode;
 }
 
-// ── File-status icon mapping ──
+// ── File status ──
 //
-// Each git status carries a color through the file row; everything else
-// stays muted so the eye lands on what changed, not on the chrome.
-const STATUS_META: Record<string, { icon: React.ReactNode; color: string; label: string }> = {
-  added:      { icon: <VscDiffAdded className="size-3" />,    color: "text-success",  label: "Added" },
-  modified:   { icon: <VscDiffModified className="size-3" />, color: "text-warning",  label: "Modified" },
-  removed:    { icon: <VscDiffRemoved className="size-3" />,  color: "text-danger",   label: "Removed" },
-  renamed:    { icon: <VscDiffRenamed className="size-3" />,  color: "text-info",     label: "Renamed" },
-  untracked:  { icon: <VscDiffAdded className="size-3" />,    color: "text-success", label: "Untracked" },
-  conflicted: { icon: <AlertTriangle className="size-3" />,   color: "text-danger",   label: "Conflict" },
+// A modified file is the default and says nothing; every other status
+// names itself beside the counts, so it is never carried by colour alone.
+const STATUS_WORD: Record<string, string> = {
+  added: "Added",
+  deleted: "Deleted",
+  renamed: "Renamed",
+  copied: "Copied",
+  untracked: "Untracked",
+  conflicted: "Conflict",
 };
 
 function fileName(path: string): string {
@@ -144,16 +146,17 @@ function FileRow({
   cwd,
   onRefresh,
   onOpenDiff,
+  selected,
 }: {
   file: GitFileStatus;
   staged: boolean;
   cwd: string;
   onRefresh: () => void;
   onOpenDiff: (filePath: string, staged: boolean) => void;
+  selected: boolean;
 }) {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const meta = STATUS_META[file.status] ?? STATUS_META.modified;
   const name = fileName(file.path);
   const dir = file.path.length > name.length ? file.path.slice(0, -name.length - 1) : "";
 
@@ -225,6 +228,9 @@ function FileRow({
     }
   };
 
+  const word = STATUS_WORD[file.status];
+  const conflict = file.status === "conflicted";
+
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -233,34 +239,60 @@ function FileRow({
           tabIndex={0}
           data-file-row
           data-path={file.path}
+          aria-current={selected ? "true" : undefined}
           data-confirm-discard={confirmDiscard ? "true" : undefined}
           onClick={() => onOpenDiff(file.path, staged)}
           onKeyDown={handleKeyDown}
           className={cn(
-            "group/file relative flex items-center gap-1.5 px-2.5 h-6 cursor-default rounded-sm transition-colors duration-150",
-            confirmDiscard ? "bg-danger/10" : "hover:bg-muted/40",
+            "group/file relative flex h-7.5 cursor-default items-center gap-2 rounded-sm px-2 transition-colors duration-150",
+            confirmDiscard ? "bg-bad-soft" : selected ? "bg-sel" : "hover:bg-sel",
           )}
         >
-          <span className={cn("shrink-0 flex items-center justify-center w-3", meta.color)}>
-            {meta.icon}
-          </span>
-          <span className="truncate text-label text-foreground min-w-0 flex-1">
-            {name}
+          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+            <span
+              className={cn(
+                "shrink-0 truncate text-body-sm text-foreground",
+                selected ? "font-semibold" : "font-medium",
+              )}
+            >
+              {name}
+            </span>
             {dir && (
-              <span className="ml-1 text-caption text-subtle-foreground">{dir}</span>
+              <span className="min-w-0 truncate text-label text-subtle-foreground">{dir}</span>
             )}
           </span>
-          {(file.additions > 0 || file.deletions > 0) && (
-            <span className="shrink-0 flex items-center gap-1 text-caption tabular-nums text-subtle-foreground group-hover/file:opacity-0 group-focus-within/file:opacity-0 transition-opacity duration-150">
-              {file.additions > 0 && <span className="text-success">+{file.additions}</span>}
-              {file.deletions > 0 && <span className="text-danger">{file.deletions}</span>}
-            </span>
-          )}
-          <span className="shrink-0 hidden group-hover/file:flex group-focus-within/file:flex items-center gap-0.5 ml-auto absolute right-1">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className={cn("size-5", confirmDiscard ? "text-danger" : "text-muted-foreground hover:text-foreground")}
+          <span className="flex shrink-0 items-center gap-2 transition-opacity duration-150 group-hover/file:opacity-0 group-focus-within/file:opacity-0">
+            {word && (
+              <span
+                className={cn(
+                  "flex items-center gap-1 text-label",
+                  conflict ? "text-bad" : "text-subtle-foreground",
+                )}
+              >
+                {conflict ? (
+                  <AlertTriangle className="size-3" aria-hidden />
+                ) : file.status === "untracked" || file.status === "added" ? (
+                  <Plus className="size-3" aria-hidden />
+                ) : file.status === "deleted" ? (
+                  <Minus className="size-3" aria-hidden />
+                ) : null}
+                {word}
+              </span>
+            )}
+            {(file.additions > 0 || file.deletions > 0) && (
+              <span className="flex items-center gap-1.5 font-mono text-label tabular-nums">
+                {file.additions > 0 && <span className="text-ok">+{file.additions}</span>}
+                {file.deletions > 0 && <span className="text-bad">−{file.deletions}</span>}
+              </span>
+            )}
+          </span>
+          <span className="absolute right-1 hidden items-center gap-0.5 group-hover/file:flex group-focus-within/file:flex">
+            <button
+              type="button"
+              className={cn(
+                "flex size-6 items-center justify-center rounded-sm transition-colors duration-100 hover:bg-sel",
+                confirmDiscard ? "text-bad" : "text-muted-foreground hover:text-foreground",
+              )}
               onClick={(e) => {
                 e.stopPropagation();
                 void discard();
@@ -268,12 +300,11 @@ function FileRow({
               aria-label={confirmDiscard ? "Confirm discard" : "Discard changes"}
               title={confirmDiscard ? "Click again to discard" : "Discard changes (Delete)"}
             >
-              <Trash2 className="size-3" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="size-5 text-muted-foreground hover:text-foreground"
+              <Trash2 className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
               onClick={(e) => {
                 e.stopPropagation();
                 void toggleStage();
@@ -281,8 +312,8 @@ function FileRow({
               aria-label={staged ? "Unstage" : "Stage"}
               title={staged ? "Unstage (S)" : "Stage (S)"}
             >
-              {staged ? <Minus className="size-3" /> : <Plus className="size-3" />}
-            </Button>
+              {staged ? <Minus className="size-3.5" /> : <Plus className="size-3.5" />}
+            </button>
           </span>
         </div>
       </TooltipTrigger>
@@ -296,8 +327,8 @@ function FileRow({
 // ── FileSection (Staged / Changed grouping) ──
 
 const BULK_ACTIONS = {
-  stage: { label: "Stage all", icon: Plus },
-  unstage: { label: "Unstage all", icon: Minus },
+  stage: { label: "Stage all" },
+  unstage: { label: "Unstage all" },
 } as const;
 
 function FileSection({
@@ -308,6 +339,7 @@ function FileSection({
   onRefresh,
   onOpenDiff,
   bulkAction,
+  selectedFile,
 }: {
   label: string;
   files: GitFileStatus[];
@@ -315,6 +347,7 @@ function FileSection({
   cwd: string;
   onRefresh: () => void;
   onOpenDiff: (filePath: string, staged: boolean) => void;
+  selectedFile: { path: string; staged: boolean } | null;
   /** The section-wide counterpart of the rows' own +/− button. */
   bulkAction?: keyof typeof BULK_ACTIONS;
 }) {
@@ -332,26 +365,23 @@ function FileSection({
     }
   };
   return (
-    <div className="group/section mb-2">
-      <div className="flex h-5 items-center pr-1">
-        <Eyebrow className="flex flex-1 items-center px-2.5">
+    <div className="pb-2">
+      <div className="flex h-7.5 items-center pl-2">
+        <Eyebrow className="flex flex-1 items-center gap-1.5">
           <span>{label}</span>
-          <span className="ml-1.5 tabular-nums text-subtle-foreground">{files.length}</span>
+          <span className="tabular-nums">{files.length}</span>
         </Eyebrow>
         {bulk && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="size-5 text-muted-foreground opacity-0 transition-opacity duration-100 group-hover/section:opacity-100 hover:text-foreground focus-visible:opacity-100"
+          <button
+            type="button"
+            className="flex h-6.5 items-center rounded-sm px-2 text-label font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
             onClick={() => void runBulk()}
-            aria-label={bulk.label}
-            title={bulk.label}
           >
-            <bulk.icon className="size-3" />
-          </Button>
+            {bulk.label}
+          </button>
         )}
       </div>
-      <div className="flex flex-col">
+      <div className="flex flex-col gap-px">
         {files.map((file) => (
           <FileRow
             key={`${staged ? "s" : "u"}-${file.path}`}
@@ -360,6 +390,7 @@ function FileSection({
             cwd={cwd}
             onRefresh={onRefresh}
             onOpenDiff={onOpenDiff}
+            selected={selectedFile?.path === file.path && selectedFile.staged === staged}
           />
         ))}
       </div>
@@ -367,36 +398,35 @@ function FileSection({
   );
 }
 
-// ── BranchPill ──
+// ── BranchLabel ──
 
-function BranchPill({ info }: { info: GitBranchInfo | null }) {
-  if (!info?.branch) return null;
+function BranchLabel({ info }: { info: GitBranchInfo | null }) {
+  if (!info?.branch) return <span className="flex-1" />;
   const ahead = info.ahead ?? 0;
   const behind = info.behind ?? 0;
   return (
-    <PanelHeader className="gap-1.5 text-label text-subtle-foreground">
-      <GitBranch className="size-3 shrink-0" />
-      <span className="truncate font-mono text-foreground/90">{info.branch}</span>
-      {(ahead > 0 || behind > 0) && (
-        <span className="ml-auto flex items-center gap-1.5 tabular-nums text-caption">
-          {behind > 0 && (
-            <span className="flex items-center gap-0.5 text-warning">
-              <ArrowDown className="size-3" />
-              {behind}
-            </span>
-          )}
-          {ahead > 0 && (
-            <span className="flex items-center gap-0.5 text-info">
-              <ArrowUp className="size-3" />
-              {ahead}
-            </span>
-          )}
+    <span
+      data-testid="changes-branch"
+      className="flex min-w-0 flex-1 items-center gap-1.5 text-label text-muted-foreground"
+    >
+      <GitBranch className="size-3.5 shrink-0" aria-hidden />
+      <span className="truncate font-mono">{info.branch}</span>
+      {behind > 0 && (
+        <span className="flex shrink-0 items-center gap-0.5 font-mono tabular-nums" title={`${behind} behind`}>
+          <ArrowDown className="size-3" aria-label="behind" />
+          {behind}
+        </span>
+      )}
+      {ahead > 0 && (
+        <span className="flex shrink-0 items-center gap-0.5 font-mono tabular-nums" title={`${ahead} ahead`}>
+          <ArrowUp className="size-3" aria-label="ahead" />
+          {ahead}
         </span>
       )}
       {!info.has_upstream && (
-        <span className="ml-auto text-caption italic text-subtle-foreground">no remote</span>
+        <span className="shrink-0 text-subtle-foreground">no remote</span>
       )}
-    </PanelHeader>
+    </span>
   );
 }
 
@@ -408,6 +438,9 @@ export function ChangesPanel({
   sectionFilter = "all",
   onOpenDiff: onOpenDiffOverride,
   returnFocusPath = null,
+  headerActions,
+  selectedFile = null,
+  renderInlineDiff,
 }: Props) {
   const cwd = workspace.worktree_path ?? workspace.cwd;
   const queryClient = useQueryClient();
@@ -792,28 +825,92 @@ export function ChangesPanel({
   const isGenerating = generation?.status === "generating";
   const showPreview = !!generatedMsg && !editing;
   const showEditor = editing;
+  const [messageTitle, ...messageRest] = generatedMsg.split("\n");
+  const messageBody = messageRest.join("\n").trim();
+
+  const changedPaths = useMemo(() => new Set(files.map((f) => f.path)), [files]);
+  // The diff belongs to a row, not a path: staging the selected file moves
+  // it to another row, and a section filter can hide the one it was on.
+  const selectedRowVisible = useMemo(() => {
+    if (!selectedFile) return false;
+    const shows = (section: ChangesSectionFilter) =>
+      sectionFilter === "all" || sectionFilter === section;
+    return files.some(
+      (f) =>
+        f.path === selectedFile.path &&
+        (selectedFile.staged
+          ? shows("staged") && f.is_staged
+          : f.status === "conflicted"
+            ? shows("conflicts")
+            : shows("unstaged") && f.is_unstaged),
+    );
+  }, [files, selectedFile, sectionFilter]);
+  const inlineDiff =
+    renderInlineDiff && selectedFile && selectedRowVisible
+      ? renderInlineDiff(() => {
+          const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-file-row]") ?? [];
+          Array.from(rows)
+            .find((row) => row.dataset.path === selectedFile.path)
+            ?.focus();
+        })
+      : null;
+
+  const summary = headerActions !== undefined && (
+    <div
+      data-testid="changes-summary"
+      className="flex h-10 shrink-0 items-center gap-2 pr-2.5 pl-4.5"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        {loaded && !showNoGit && (
+          totalChanges === 0 ? (
+            <span className="flex items-center gap-2 text-body font-semibold text-foreground">
+              <Check className="size-3.5 text-ok" aria-hidden />
+              Working tree clean
+            </span>
+          ) : (
+            <>
+              <span className="truncate text-body font-semibold text-foreground">
+                {changedPaths.size} {changedPaths.size === 1 ? "file" : "files"} changed
+              </span>
+              {(workspace.git_additions > 0 || workspace.git_deletions > 0) && (
+                <span className="flex shrink-0 items-center gap-1.5 font-mono text-label tabular-nums">
+                  {workspace.git_additions > 0 && (
+                    <span className="text-ok">+{workspace.git_additions.toLocaleString()}</span>
+                  )}
+                  {workspace.git_deletions > 0 && (
+                    <span className="text-bad">−{workspace.git_deletions.toLocaleString()}</span>
+                  )}
+                </span>
+              )}
+            </>
+          )
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">{headerActions}</div>
+    </div>
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* No header row: the title, the change count and Refresh moved to
-          the deck's shared pane bar, which also carries the +N/−N totals. */}
-      <BranchPill info={branchInfo} />
+      {summary}
 
       {isMerging && (
-        <div className="flex items-center gap-2 px-2.5 py-2 bg-warning/10 border-b border-warning/30">
-          <GitMerge className="size-3.5 text-warning shrink-0" />
-          <div className="flex-1 min-w-0">
-            <p className="text-label font-medium text-foreground">Merge in progress</p>
+        <div
+          role="status"
+          className="mx-2.5 mb-1.5 flex items-center gap-2.5 rounded-md bg-needs-you-soft py-2 pr-1.5 pl-3"
+        >
+          <StatusSymbol status="needs-you" labelled={false} />
+          <div className="min-w-0 flex-1">
+            <p className="text-body-sm font-semibold text-foreground">Merge in progress</p>
             {conflicted.length > 0 && (
-              <p className="text-caption text-muted-foreground">
+              <p className="text-label text-muted-foreground">
                 {conflicted.length} conflict{conflicted.length === 1 ? "" : "s"} to resolve
               </p>
             )}
           </div>
           <Button
             variant="ghost"
-            size="xs"
-            className="text-caption text-muted-foreground hover:text-foreground"
+            size="sm"
             onClick={handleAbortMerge}
             disabled={busy !== null}
           >
@@ -821,9 +918,7 @@ export function ChangesPanel({
           </Button>
           {conflicted.length === 0 && (
             <Button
-              size="xs"
-              variant="ghost"
-              className="text-caption bg-surface-2 hover:bg-surface-3 text-foreground border border-border/60"
+              size="sm"
               onClick={handleContinueMerge}
               disabled={busy !== null}
             >
@@ -833,118 +928,132 @@ export function ChangesPanel({
         </div>
       )}
 
-      <ScrollArea className="flex-1 min-h-0">
-        <div className="py-1">
-          {!loaded && !showNoGit ? (
-            <div
-              data-testid="changes-loading"
-              aria-busy="true"
-              aria-label="Loading changes"
-              className="flex flex-col px-2.5"
-            >
-              {["w-3/4", "w-1/2", "w-2/3"].map((width) => (
-                <div key={width} className="flex h-6 items-center gap-1.5">
-                  <Skeleton className="size-3 rounded-sm" />
-                  <Skeleton className={cn("h-2.5 rounded-sm", width)} />
-                </div>
-              ))}
-            </div>
-          ) : totalChanges === 0 ? (
-            showNoGit ? (
-              <div className="flex flex-col items-center justify-center px-4 py-10 gap-2 text-center text-subtle-foreground">
-                <GitBranch className="size-4 opacity-50" />
-                <p className="text-label">
-                  Not a git repository — changes can&apos;t be tracked
-                </p>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  className="text-caption bg-surface-2 hover:bg-surface-3 text-foreground border border-border/60"
-                  onClick={async () => {
-                    await initialize();
-                    refresh();
-                  }}
-                  disabled={initializing}
-                >
-                  {initializing ? "Initializing…" : "Initialize Git"}
-                </Button>
+      <div
+        className={cn(
+          "thin-scrollbar min-h-0 overflow-y-auto px-2.5",
+          inlineDiff ? "max-h-[45%] shrink-0" : "flex-1",
+        )}
+      >
+        {!loaded && !showNoGit ? (
+          <div
+            data-testid="changes-loading"
+            aria-busy="true"
+            aria-label="Loading changes"
+            className="flex flex-col px-2 pt-1"
+          >
+            {["w-3/4", "w-1/2", "w-2/3"].map((width) => (
+              <div key={width} className="flex h-7.5 items-center">
+                <Skeleton className={cn("h-2.5 rounded-sm", width)} />
               </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center py-10 gap-1.5 text-subtle-foreground">
-                <Check className="size-4 opacity-50" />
-                <p className="text-label">Working tree clean</p>
-              </div>
-            )
-          ) : (
-            <div ref={listRef} data-changes-list className="motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150">
-              {(sectionFilter === "all" || sectionFilter === "staged") && (
-                <FileSection
-                  label="Staged"
-                  files={staged}
-                  staged
-                  cwd={cwd}
-                  onRefresh={refresh}
-                  onOpenDiff={openDiff}
-                  bulkAction="unstage"
-                />
-              )}
-              {(sectionFilter === "all" || sectionFilter === "unstaged") && (
-                <FileSection
-                  label="Changed"
-                  files={unstaged.filter((f) => f.status !== "conflicted")}
-                  staged={false}
-                  cwd={cwd}
-                  onRefresh={refresh}
-                  onOpenDiff={openDiff}
-                  bulkAction="stage"
-                />
-              )}
-              {(sectionFilter === "all" || sectionFilter === "conflicts") && (
-                <FileSection
-                  label="Conflicts"
-                  files={conflicted}
-                  staged={false}
-                  cwd={cwd}
-                  onRefresh={refresh}
-                  onOpenDiff={openDiff}
-                />
-              )}
-            </div>
-          )}
-        </div>
-      </ScrollArea>
-
-      {/* Action bar — the panel's single moment of weight. Holds the
-          AI-message preview banner (when present) above the smart
-          Commit button. Banner uses a left-rule pull-quote treatment
-          so the generated text reads as an editorial artifact, not
-          just another form field. Hidden for non-git folders — every
-          action here (commit/push/pull/fetch) needs a repo, and the
-          empty state above already offers Initialize Git. */}
-      {!showNoGit && (
-      <div className="shrink-0 border-t border-border/60 bg-card/40 p-2 space-y-2">
-        {showPreview && (
-          <div className="rounded-md border border-border/60 bg-background overflow-hidden">
-            <div className="flex items-start gap-2 px-2.5 py-2 border-l-2 border-l-primary/70">
-              <Sparkles className="size-3 text-primary/80 mt-0.5 shrink-0" />
-              <p className="select-text flex-1 text-label leading-snug text-foreground whitespace-pre-wrap break-words">
-                {generatedMsg}
+            ))}
+          </div>
+        ) : totalChanges === 0 ? (
+          showNoGit ? (
+            <div className="flex flex-col items-center justify-center gap-3 px-4 py-12 text-center">
+              <p className="text-body-sm text-muted-foreground">
+                Not a git repository — changes can&apos;t be tracked
               </p>
-            </div>
-            <div className="flex items-center gap-1 px-1.5 py-1 border-t border-border/40">
               <Button
-                size="xs"
-                variant="ghost"
-                className="text-caption flex-1 bg-surface-2 hover:bg-surface-3 text-foreground border border-border/60"
-                onClick={() => finalizeCommit(generatedMsg)}
-                disabled={busy !== null}
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  await initialize();
+                  refresh();
+                }}
+                disabled={initializing}
               >
-                {committing ? <Spinner immediate className="size-3" /> : "Commit"}
+                {initializing ? "Initializing…" : "Initialize Git"}
+              </Button>
+            </div>
+          ) : headerActions !== undefined ? null : (
+            <div className="flex items-center justify-center gap-2 py-12 text-body-sm text-muted-foreground">
+              <Check className="size-3.5 text-ok" aria-hidden />
+              Working tree clean
+            </div>
+          )
+        ) : (
+          <div ref={listRef} data-changes-list className="motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150">
+            {(sectionFilter === "all" || sectionFilter === "staged") && (
+              <FileSection
+                label="Staged"
+                files={staged}
+                staged
+                cwd={cwd}
+                onRefresh={refresh}
+                onOpenDiff={openDiff}
+                bulkAction="unstage"
+                selectedFile={selectedFile}
+              />
+            )}
+            {(sectionFilter === "all" || sectionFilter === "unstaged") && (
+              <FileSection
+                label="Changed"
+                files={unstaged.filter((f) => f.status !== "conflicted")}
+                staged={false}
+                cwd={cwd}
+                onRefresh={refresh}
+                onOpenDiff={openDiff}
+                bulkAction="stage"
+                selectedFile={selectedFile}
+              />
+            )}
+            {(sectionFilter === "all" || sectionFilter === "conflicts") && (
+              <FileSection
+                label="Conflicts"
+                files={conflicted}
+                staged={false}
+                cwd={cwd}
+                onRefresh={refresh}
+                onOpenDiff={openDiff}
+                selectedFile={selectedFile}
+              />
+            )}
+          </div>
+        )}
+      </div>
+
+      {inlineDiff && (
+        <div
+          data-testid="changes-inline-diff"
+          className="mx-2.5 mt-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-popover"
+        >
+          {inlineDiff}
+        </div>
+      )}
+
+      {/* Hidden for non-git folders — every action here (commit, push, pull,
+          fetch) needs a repo, and the empty state above already offers
+          Initialize Git. */}
+      {!showNoGit && (
+      <div className="flex shrink-0 flex-col gap-2 px-2.5 pt-2 pb-2.5">
+        {showPreview && (
+          <div data-testid="commit-message-preview" className="flex flex-col gap-1.5 rounded-lg bg-popover px-3.5 pt-3 pb-2.5">
+            <span className="flex items-center gap-1.5 text-caption font-medium text-subtle-foreground">
+              <Sparkles className="size-3" aria-hidden />
+              Suggested message
+            </span>
+            <div className="select-text">
+              <p className="text-body font-semibold break-words text-foreground">{messageTitle}</p>
+              {messageBody && (
+                <p className="mt-0.5 text-label whitespace-pre-wrap break-words text-muted-foreground">
+                  {messageBody}
+                </p>
+              )}
+            </div>
+            <div className="mt-1 flex items-center gap-1">
+              <BranchLabel info={branchInfo} />
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => clearGeneration(workspace.workspace_id)}
+                disabled={busy !== null}
+                aria-label="Discard message"
+              >
+                Discard
               </Button>
               <Button
-                size="xs"
+                size="sm"
                 variant="ghost"
-                className="text-caption text-muted-foreground hover:text-foreground"
                 onClick={() => {
                   const msg = consumeMessage(workspace.workspace_id) ?? generatedMsg;
                   setEditedMsg(msg);
@@ -955,27 +1064,25 @@ export function ChangesPanel({
                 Edit
               </Button>
               <Button
-                size="icon-xs"
-                variant="ghost"
-                className="text-muted-foreground hover:text-foreground"
-                onClick={() => clearGeneration(workspace.workspace_id)}
+                size="sm"
+                onClick={() => finalizeCommit(generatedMsg)}
                 disabled={busy !== null}
-                aria-label="Discard message"
               >
-                <X className="size-3" />
+                {committing ? <Spinner immediate className="size-3" /> : "Commit"}
               </Button>
             </div>
           </div>
         )}
 
         {showEditor && (
-          <div className="rounded-md border border-border/60 bg-background overflow-hidden">
+          <div className="flex flex-col gap-2">
             <Textarea
               autoFocus
+              aria-label="Commit message"
               value={editedMsg}
               onChange={(e) => setEditedMsg(e.target.value)}
               placeholder="Commit message"
-              className="text-label leading-snug resize-none border-0 rounded-none min-h-16 focus-visible:ring-0"
+              className="min-h-20 resize-none text-body-sm"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
@@ -983,52 +1090,54 @@ export function ChangesPanel({
                 }
               }}
             />
-            <div className="flex items-center gap-1 px-1.5 py-1 border-t border-border/40">
+            <div className="flex items-center gap-1">
+              <BranchLabel info={branchInfo} />
+              <Kbd className="mr-1.5">Ctrl+Enter</Kbd>
               <Button
-                size="xs"
+                size="sm"
                 variant="ghost"
-                className="text-caption flex-1 bg-surface-2 hover:bg-surface-3 text-foreground border border-border/60"
-                onClick={() => finalizeCommit(editedMsg)}
-                disabled={!editedMsg.trim() || busy !== null}
-              >
-                {committing ? <Spinner immediate className="size-3" /> : "Commit"}
-              </Button>
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                className="text-muted-foreground hover:text-foreground"
                 onClick={() => { setEditing(false); setEditedMsg(""); }}
                 disabled={busy !== null}
                 aria-label="Cancel"
               >
-                <X className="size-3" />
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => finalizeCommit(editedMsg)}
+                disabled={!editedMsg.trim() || busy !== null}
+              >
+                {committing ? <Spinner immediate className="size-3" /> : "Commit"}
               </Button>
             </div>
           </div>
         )}
 
         {!showPreview && !showEditor && (
-          <SmartCommitButton
-            loading={!loaded}
-            hasChanges={totalChanges > 0}
-            staged={staged.length}
-            isGenerating={isGenerating ?? false}
-            isMerging={isMerging}
-            busy={busy}
-            justDone={justDone}
-            onCommit={() => beginCommit(false)}
-            onCommitAndPush={() => beginCommit(true)}
-            onAmend={handleAmend}
-            onUndoLastCommit={handleUndoLastCommit}
-            onStashPush={handleStashPush}
-            onStashPop={handleStashPop}
-            onPush={handlePush}
-            onPull={handlePull}
-            onSync={handleSync}
-            onFetch={handleFetch}
-            ahead={branchInfo?.ahead ?? 0}
-            behind={branchInfo?.behind ?? 0}
-          />
+          <div className="flex items-center gap-2 pl-2">
+            <BranchLabel info={branchInfo} />
+            <SmartCommitButton
+              loading={!loaded}
+              hasChanges={totalChanges > 0}
+              staged={staged.length}
+              isGenerating={isGenerating ?? false}
+              isMerging={isMerging}
+              busy={busy}
+              justDone={justDone}
+              onCommit={() => beginCommit(false)}
+              onCommitAndPush={() => beginCommit(true)}
+              onAmend={handleAmend}
+              onUndoLastCommit={handleUndoLastCommit}
+              onStashPush={handleStashPush}
+              onStashPop={handleStashPop}
+              onPush={handlePush}
+              onPull={handlePull}
+              onSync={handleSync}
+              onFetch={handleFetch}
+              ahead={branchInfo?.ahead ?? 0}
+              behind={branchInfo?.behind ?? 0}
+            />
+          </div>
         )}
       </div>
       )}
@@ -1147,36 +1256,24 @@ export function SmartCommitButton({
         ? {
             label: DONE_LABEL[justDone],
             icon: (
-              <Check className="size-3 text-status-open motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150" />
+              <Check className="size-3 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150" />
             ),
           }
         : primary;
 
   if (!primary || !display) {
     return (
-      <div className="text-caption text-subtle-foreground text-center py-1">
+      <div className="text-label text-subtle-foreground">
         Resolve or abort the merge above.
       </div>
     );
   }
 
-  // Neutral fill matched to the panel chrome instead of the theme's
-  // `--primary` accent — `--primary` is theme-defined (orange on
-  // ember-dark, blue on default-dark) and the sidebar reads cleaner
-  // when the action button blends with the card surface rather than
-  // competing with it.
-  const fillCls =
-    "bg-surface-2 hover:bg-surface-3 text-foreground border border-border/60";
-
   return (
-    <div className="flex items-stretch gap-px rounded-md overflow-hidden">
+    <div className="flex shrink-0 items-stretch gap-px">
       <Button
         size="sm"
-        variant="ghost"
-        className={cn(
-          "flex-1 rounded-r-none border-r-0",
-          fillCls,
-        )}
+        className="rounded-r-none"
         onClick={primary.action}
         disabled={primary.disabled}
         aria-busy={inFlight ? true : undefined}
@@ -1187,66 +1284,69 @@ export function SmartCommitButton({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            // `icon` is the 32px square rung: same height as the `sm`
-            // primary half beside it, and no padding to override — a
-            // segmented pair has to share a baseline.
-            size="icon"
-            variant="ghost"
-            className={cn("rounded-l-none border-l-0", fillCls)}
+            size="icon-sm"
+            className="rounded-l-none"
             aria-label="More actions"
             disabled={loading || busy !== null}
           >
             <ChevronDown className="size-3.5" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-[200px]">
+        <DropdownMenuContent align="end" className="min-w-[220px]">
           {hasChanges && (
-            <>
-              <DropdownMenuItem onClick={onCommit} disabled={isGenerating}>
-                <Sparkles className="size-3 mr-2" />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel className={MENU_SECTION_LABEL}>Commit</DropdownMenuLabel>
+              <DropdownMenuItem className={MENU_ROW} onClick={onCommit} disabled={isGenerating}>
+                <Sparkles />
                 Commit (AI message)
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={onCommitAndPush} disabled={isGenerating}>
-                <Send className="size-3 mr-2" />
+              <DropdownMenuItem className={MENU_ROW} onClick={onCommitAndPush} disabled={isGenerating}>
+                <Send />
                 Commit & Push
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={onAmend}>
-                <Pencil className="size-3 mr-2" />
+              <DropdownMenuItem className={MENU_ROW} onClick={onAmend}>
+                <Pencil />
                 {staged > 0 ? "Amend last commit" : "Amend with all changes"}
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
+            </DropdownMenuGroup>
           )}
-          <DropdownMenuItem onClick={onPush}>
-            <ArrowUp className="size-3 mr-2" />
-            Push {ahead > 0 && <span className="ml-auto text-caption tabular-nums text-foreground/70">{ahead}</span>}
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={onPull}>
-            <ArrowDown className="size-3 mr-2" />
-            Pull {behind > 0 && <span className="ml-auto text-caption tabular-nums text-foreground/70">{behind}</span>}
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={onSync}>
-            <ArrowUpDown className="size-3 mr-2" />
-            Sync
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={onFetch}>
-            <Download className="size-3 mr-2" />
-            Fetch
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={onStashPush} disabled={!hasChanges}>
-            <Archive className="size-3 mr-2" />
-            Stash changes
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={onStashPop}>
-            <ArchiveRestore className="size-3 mr-2" />
-            Pop stash
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={onUndoLastCommit} className="text-muted-foreground focus:text-foreground">
-            <Undo2 className="size-3 mr-2" />
-            Undo last commit
-          </DropdownMenuItem>
+          <DropdownMenuGroup className={hasChanges ? "mt-1.5" : undefined}>
+            <DropdownMenuLabel className={MENU_SECTION_LABEL}>Remote</DropdownMenuLabel>
+            <DropdownMenuItem className={MENU_ROW} onClick={onPush}>
+              <ArrowUp />
+              Push {ahead > 0 && <span className={cn(MENU_ROW_META, "tabular-nums")}>{ahead}</span>}
+            </DropdownMenuItem>
+            <DropdownMenuItem className={MENU_ROW} onClick={onPull}>
+              <ArrowDown />
+              Pull {behind > 0 && <span className={cn(MENU_ROW_META, "tabular-nums")}>{behind}</span>}
+            </DropdownMenuItem>
+            <DropdownMenuItem className={MENU_ROW} onClick={onSync}>
+              <ArrowUpDown />
+              Sync
+            </DropdownMenuItem>
+            <DropdownMenuItem className={MENU_ROW} onClick={onFetch}>
+              <Download />
+              Fetch
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuGroup className="mt-1.5">
+            <DropdownMenuLabel className={MENU_SECTION_LABEL}>Stash</DropdownMenuLabel>
+            <DropdownMenuItem className={MENU_ROW} onClick={onStashPush} disabled={!hasChanges}>
+              <Archive />
+              Stash changes
+            </DropdownMenuItem>
+            <DropdownMenuItem className={MENU_ROW} onClick={onStashPop}>
+              <ArchiveRestore />
+              Pop stash
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuGroup className="mt-1.5">
+            <DropdownMenuLabel className={MENU_SECTION_LABEL}>Last commit</DropdownMenuLabel>
+            <DropdownMenuItem className={MENU_ROW} onClick={onUndoLastCommit}>
+              <Undo2 />
+              Undo last commit
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

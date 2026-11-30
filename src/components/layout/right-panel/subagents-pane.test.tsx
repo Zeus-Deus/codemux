@@ -133,7 +133,7 @@ describe("SubagentsPane — live list", () => {
       />,
     );
 
-    expect(screen.getByText("WORKING · 2")).toBeInTheDocument();
+    expect(screen.getByText("Working 2")).toBeInTheDocument();
     expect(screen.getByTestId("live-wave-title")).toHaveTextContent(
       "Verification pass · Audit pricing · Trace the regression",
     );
@@ -321,8 +321,12 @@ describe("SubagentsPane — needs attention", () => {
     );
 
     const card = screen.getByTestId("attention-card");
-    expect(screen.getByText("Needs attention · 1")).toBeInTheDocument();
-    expect(card).toHaveClass("border-status-attention/25");
+    const heading = screen.getByRole("region", { name: "Needs attention" });
+    expect(heading).toHaveTextContent("Needs you1");
+    expect(
+      heading.querySelector('[data-slot="status-symbol"][data-status-kind="needs-you"]'),
+    ).not.toBeNull();
+    expect(card).toHaveTextContent("Failed");
     expect(card.querySelector('[data-row-glyph="failed"]')).not.toBeNull();
     expect(
       within(card).getByText(

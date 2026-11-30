@@ -1,6 +1,6 @@
 import { Kbd } from "@/components/ui/kbd";
 import { useState, useEffect, useRef, type FormEvent } from "react";
-import { Check, ChevronDown, Play, Plus, Settings } from "lucide-react";
+import { Check, ChevronDown, Play, Settings } from "lucide-react";
 import {
   Tooltip,
   TooltipContent,
@@ -17,13 +17,10 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 import { Input } from "@/components/ui/input";
 import { useShortcutLabel } from "@/components/ui/menu-chrome";
 import {
-  DETAILS_CHEVRON,
-  DETAILS_ICON,
-  DETAILS_SPLIT_GROUP,
-  DETAILS_SPLIT_PRIMARY,
-  DETAILS_SPLIT_SECONDARY,
-  DETAILS_SPLIT_SEPARATOR,
-} from "@/components/layout/workspace-details/styles";
+  BAND_ACTIVE_FILL,
+  BAND_CONTROL_HOVER,
+  BAND_CONTROL_RADIUS,
+} from "@/components/layout/titlebar-control-style";
 import { useActiveWorkspaceProjectRoot } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
 import { cn } from "@/lib/utils";
@@ -40,12 +37,11 @@ import { reportFailure } from "@/lib/toast";
 
 interface RunButtonProps {
   workspaceId: string;
-  /** Rendering shape. `"legacy"` (default) is the original ghost
-   *  [Run/Set Run + badge] button + standalone gear pair — used by the
-   *  legacy (flag-off) PresetBar, which must stay byte-identical. `"panel"`
-   *  is the Workspace details card's split row: the main segment runs, the
-   *  chevron configures. */
-  variant?: "legacy" | "panel";
+  /** Rendering shape. `"legacy"` (default) is the ghost [Run + key] button
+   *  and gear pair used by the legacy (flag-off) PresetBar. `"titlebar"` is
+   *  the title bar's icon: the play glyph runs, the narrow chevron beside it
+   *  configures. */
+  variant?: "legacy" | "titlebar";
 }
 
 export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
@@ -107,15 +103,15 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
 
   const isConfigured = !!runCommand;
 
-  if (variant === "panel") {
-    // Workspace details card row: the main segment runs, or opens the run
-    // command popover while nothing is set; the chevron always opens it.
-    // The popover offers detected scripts, a typed command and a link to
-    // Settings, so setting up Run never leaves the workspace.
+  if (variant === "titlebar") {
+    // The play glyph runs, or opens the run command popover while nothing
+    // is set; the chevron always opens it. The popover offers detected
+    // scripts, a typed command and a link to Settings, so setting up Run
+    // never leaves the workspace.
     return (
       <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
         <PopoverAnchor asChild>
-          <div role="group" className={DETAILS_SPLIT_GROUP}>
+          <div role="group" aria-label="Run" className="flex shrink-0 items-center">
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -124,39 +120,33 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
                   // The command itself is in the tooltip; naming the button
                   // by it would collide with the popover's detected rows.
                   aria-label={isConfigured ? "Run" : "Set run command"}
-                  className={DETAILS_SPLIT_PRIMARY}
+                  data-testid="titlebar-run"
+                  className={cn(
+                    "flex size-7 items-center justify-center text-muted-foreground",
+                    BAND_CONTROL_RADIUS,
+                    BAND_CONTROL_HOVER,
+                  )}
                 >
-                  {isConfigured ? (
-                    <Play
-                      className="size-3.5 shrink-0 text-status-open"
-                      fill="currentColor"
-                    />
-                  ) : (
-                    <Plus className={DETAILS_ICON} />
-                  )}
-                  <span className="shrink-0">
-                    {isConfigured ? "Run" : "Set run command"}
-                  </span>
-                  {isConfigured && (
-                    <span className="min-w-0 flex-1 truncate text-right font-mono text-label text-muted-foreground">
-                      {runCommand}
-                    </span>
-                  )}
+                  <Play className="size-3" fill="currentColor" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent side="left" sideOffset={8} shortcut="runDevCommand">
+              <TooltipContent side="bottom" shortcut="runDevCommand">
                 {isConfigured ? runCommand : "Set a run command"}
               </TooltipContent>
             </Tooltip>
-            <span aria-hidden className={DETAILS_SPLIT_SEPARATOR} />
             <PopoverTrigger asChild>
               <button
                 type="button"
                 aria-label="Configure run command"
                 title="Configure run command"
-                className={DETAILS_SPLIT_SECONDARY}
+                className={cn(
+                  "-ml-0.5 flex h-7 w-4 items-center justify-center text-subtle-foreground",
+                  BAND_CONTROL_RADIUS,
+                  BAND_CONTROL_HOVER,
+                  popoverOpen && cn(BAND_ACTIVE_FILL, "text-foreground"),
+                )}
               >
-                <ChevronDown className={DETAILS_CHEVRON} />
+                <ChevronDown className="size-3" />
               </button>
             </PopoverTrigger>
           </div>
@@ -188,7 +178,7 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
               }}
             />
           )}
-          <div className={cn("p-1.5", projectRoot && "border-t")}>
+          <div className="p-1.5">
             <button
               type="button"
               onClick={() => {
@@ -249,7 +239,7 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
 
 /** One 32px clickable row inside the run command popover. */
 const POPOVER_ROW =
-  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-body-sm text-foreground transition-colors duration-100 hover:bg-surface-2 focus-visible:bg-surface-2 disabled:pointer-events-none disabled:opacity-50";
+  "flex h-7.5 w-full min-w-0 items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-foreground transition-colors duration-100 hover:bg-sel focus-visible:bg-sel disabled:pointer-events-none disabled:text-subtle-foreground";
 
 interface RunCommandFormProps {
   projectRoot: string;
@@ -369,9 +359,9 @@ function RunCommandForm({
                 className={POPOVER_ROW}
               >
                 {isCurrent ? (
-                  <Check className="size-3 shrink-0 text-foreground" />
+                  <Check className="size-3.5 shrink-0 text-foreground" />
                 ) : (
-                  <Play className="size-3 shrink-0 text-muted-foreground" />
+                  <Play className="size-3.5 shrink-0 text-muted-foreground" />
                 )}
                 <span className="min-w-0 flex-1 truncate font-mono text-label">
                   {c.command}
@@ -384,10 +374,7 @@ function RunCommandForm({
           })}
         </div>
       )}
-      <form
-        onSubmit={handleSubmit}
-        className={cn("flex flex-col gap-2 p-3", candidates.length > 0 && "border-t")}
-      >
+      <form onSubmit={handleSubmit} className="flex flex-col gap-2 p-3">
         <Eyebrow asChild>
           <label htmlFor="run-command-input">Run command</label>
         </Eyebrow>
@@ -406,7 +393,7 @@ function RunCommandForm({
             Run
           </Button>
         </div>
-        {error && <p className="text-label text-destructive">{error}</p>}
+        {error && <p className="text-label text-bad">{error}</p>}
       </form>
     </>
   );

@@ -207,7 +207,7 @@ function HtmlRenderDocument({
               This page asked to open a link. Check the address before continuing.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="shrink-0 rounded-lg bg-muted px-3 py-1.5 text-label [@media(max-height:320px)]:py-1">
+          <div className="shrink-0 rounded-md bg-soft px-3 py-1.5 text-label [@media(max-height:320px)]:py-1">
             <div className="text-muted-foreground">Destination origin</div>
             <bdi
               dir="ltr"
@@ -223,7 +223,7 @@ function HtmlRenderDocument({
             role="region"
             aria-label="Full destination address"
             tabIndex={0}
-            className="min-h-12 basis-0 flex-1 overflow-y-auto rounded-lg bg-muted px-3 py-2 text-label focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring [@media(max-height:320px)]:min-h-8 [@media(max-height:320px)]:py-1"
+            className="min-h-12 basis-0 flex-1 overflow-y-auto rounded-md bg-soft px-3 py-2 text-label focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring [@media(max-height:320px)]:min-h-8 [@media(max-height:320px)]:py-1"
           >
             <bdi dir="ltr" className="mt-1 block select-text break-all font-mono text-muted-foreground [unicode-bidi:isolate]">
               {pendingUrl}

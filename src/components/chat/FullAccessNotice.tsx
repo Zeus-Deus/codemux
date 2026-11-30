@@ -43,21 +43,19 @@ export function FullAccessNotice({
     "Full access";
 
   return (
-    // Docked in the composer's strip slot (inside its column). Same tab
-    // language as the scope strip under the composer: inset, top-rounded,
-    // and tucked 18px under the card so the two read as one piece rather
-    // than a separate box with its own border.
-    <div className="relative z-0 px-5">
+    // Docked in the composer's strip slot: a quiet row above the box, in
+    // the strip's own language (symbol, words, one action), never a box.
+    <div className="relative z-0 px-1.5 pb-1.5">
       <div
         role="note"
         className={cn(
-          "-mb-[18px] flex items-start gap-2 rounded-t-[14px] border border-b-0 border-border/70 px-3 pt-2 pb-[26px] text-body-sm text-muted-foreground",
+          "flex min-h-7.5 items-center gap-2.5 px-1.5 text-label text-muted-foreground",
           COMPOSER_STRIP_SURFACE,
         )}
       >
-        <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-        <p className="min-w-0 flex-1 leading-relaxed">
-          <span className="text-foreground">
+        <ShieldAlert className="size-3.5 shrink-0" aria-hidden />
+        <p className="min-w-0 flex-1 leading-snug">
+          <span className="font-medium text-foreground">
             New chats start with {label}.
           </span>{" "}
           Agents run commands and edit files without asking first.
@@ -65,7 +63,7 @@ export function FullAccessNotice({
         <Button
           variant="ghost"
           size="xs"
-          className="shrink-0 text-muted-foreground"
+          className="shrink-0"
           onClick={dismiss}
         >
           Got it

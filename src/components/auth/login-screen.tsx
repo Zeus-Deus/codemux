@@ -22,8 +22,9 @@ export const RESEND_RATE_LIMIT_COOLDOWN_SECONDS = 60;
 const RATE_LIMIT_ERROR_PREFIX = "Too many requests";
 export const MIN_PASSWORD_LENGTH = 8;
 
-const linkButtonClass =
-  "mt-4 text-label text-muted-foreground hover:text-foreground transition-colors duration-150";
+/** A quiet text link in the column ("Forgot password?", "Sign up"). */
+const textLinkClass =
+  "text-label text-muted-foreground transition-colors duration-100 hover:text-foreground";
 
 export function LoginScreen() {
   const isLoading = useAuthStore((s) => s.isLoading);
@@ -92,50 +93,46 @@ export function LoginScreen() {
   let body: ReactNode;
   if (oauthPending) {
     body = (
-      <div className="flex w-full flex-col items-center text-center">
-        <Spinner className="size-4 text-muted-foreground mb-4" aria-hidden />
+      <div className="flex w-full flex-col items-center gap-6 text-center">
         {/* Only the message is live; the actions below stay out of it. */}
-        <div role="status" className="mb-6">
-          <h2 className="text-body font-medium text-foreground mb-2">
+        <div role="status" className="flex flex-col items-center gap-2">
+          <h2 className="flex items-center gap-2.25 text-body font-semibold text-foreground">
+            <Spinner className="size-3.5 text-muted-foreground" aria-hidden />
             Waiting for GitHub
           </h2>
-          <p className="text-label text-muted-foreground">
+          <p className="text-label text-balance text-muted-foreground">
             Finish signing in in your browser. Codemux continues as soon as
             GitHub sends you back.
           </p>
         </div>
-        <Button
-          variant="outline"
-          size="lg"
-          className="w-full gap-2.5"
-          onClick={() => void startOAuthFlow()}
-        >
-          <Github className="size-4" />
-          Reopen browser
-        </Button>
-        <button type="button" className={linkButtonClass} onClick={cancelOAuthFlow}>
-          Cancel
-        </button>
+        <div className="flex w-full flex-col items-center gap-2">
+          <Button
+            variant="outline"
+            className="w-full"
+            onClick={() => void startOAuthFlow()}
+          >
+            <Github />
+            Reopen browser
+          </Button>
+          <Button variant="secondary" onClick={cancelOAuthFlow}>
+            Cancel
+          </Button>
+        </div>
       </div>
     );
   } else if (view === "verify-email") {
     body = (
       <>
-        <Mail className="size-10 text-muted-foreground mb-4" />
-        <h2 className="text-body font-medium text-foreground mb-2">
+        <Mail className="mb-4 size-6 text-subtle-foreground" />
+        <h2 className="mb-2 text-body font-semibold text-foreground">
           Check your email
         </h2>
-        <p className="text-label text-muted-foreground text-center mb-6">
+        <p className="mb-6 text-center text-label text-balance text-muted-foreground">
           We sent a verification link to{" "}
           <span className="text-foreground">{email}</span>. Click the link
           to verify your account.
         </p>
-        <Button
-          variant="inverse"
-          className="w-full"
-          size="lg"
-          onClick={() => switchView("signin")}
-        >
+        <Button className="w-full" onClick={() => switchView("signin")}>
           I've verified my email
         </Button>
         <ResendVerification resend={resend} className="mt-3" />
@@ -144,20 +141,15 @@ export function LoginScreen() {
   } else if (view === "forgot-password") {
     body = (
       <>
-        <div className="text-center mb-6">
-          <p className="text-body text-muted-foreground">Reset your password</p>
-        </div>
+        <h2 className="mb-6 text-center text-body font-semibold text-foreground">
+          Reset your password
+        </h2>
         {resetSent ? (
           <>
-            <p className="text-body text-muted-foreground text-center mb-6">
+            <p className="mb-6 text-center text-body text-muted-foreground">
               If that email exists, we sent a reset link.
             </p>
-            <Button
-              variant="inverse"
-              className="w-full"
-              size="lg"
-              onClick={() => switchView("signin")}
-            >
+            <Button className="w-full" onClick={() => switchView("signin")}>
               Back to sign in
             </Button>
           </>
@@ -172,28 +164,20 @@ export function LoginScreen() {
               autoComplete="email"
               required
             />
-            <Button
-              type="submit"
-              variant="inverse"
-              className="w-full"
-              size="lg"
-              disabled={resetLoading}
-            >
-              {resetLoading && (
-                <Spinner className="size-4 mr-1.5" aria-hidden />
-              )}
+            <Button type="submit" className="w-full" disabled={resetLoading}>
+              {resetLoading && <Spinner aria-hidden />}
               Send reset link
             </Button>
           </form>
         )}
         {!resetSent && (
-          <button
-            type="button"
-            className={linkButtonClass}
+          <Button
+            variant="secondary"
+            className="mt-3"
             onClick={() => switchView("signin")}
           >
             Back to sign in
-          </button>
+          </Button>
         )}
       </>
     );
@@ -253,7 +237,7 @@ export function LoginScreen() {
           <div className="flex justify-end">
             <button
               type="button"
-              className="text-label text-muted-foreground hover:text-foreground transition-colors duration-150"
+              className={textLinkClass}
               onClick={() => switchView("forgot-password")}
             >
               Forgot password?
@@ -264,26 +248,20 @@ export function LoginScreen() {
         {error &&
           (isEmailNotVerified ? (
             <div className="flex flex-col items-center text-center space-y-1">
-              <p className="text-body text-muted-foreground">
+              <p className="text-body-sm text-muted-foreground">
                 Your email hasn't been verified yet.
               </p>
-              <p className="text-body text-muted-foreground">
+              <p className="text-body-sm text-muted-foreground">
                 Check your inbox for the verification link.
               </p>
               <ResendVerification resend={resend} />
             </div>
           ) : (
-            <p className="text-destructive text-body text-center">{error}</p>
+            <p className="text-center text-body-sm text-bad">{error}</p>
           ))}
 
-        <Button
-          type="submit"
-          variant="inverse"
-          className="w-full"
-          size="lg"
-          disabled={isSigningIn}
-        >
-          {isSigningIn && <Spinner className="size-4 mr-1.5" aria-hidden />}
+        <Button type="submit" className="w-full" disabled={isSigningIn}>
+          {isSigningIn && <Spinner aria-hidden />}
           {isSignup ? "Create account" : "Sign in"}
         </Button>
       </form>
@@ -306,13 +284,12 @@ export function LoginScreen() {
             <Button
               // One filled button at a time: GitHub leads until the email
               // form or the ChatGPT card brings its own primary action.
-              variant={emailOpen || chatGptConnected ? "outline" : "inverse"}
-              size="lg"
-              className="w-full gap-2.5"
+              variant={emailOpen || chatGptConnected ? "outline" : "default"}
+              className="w-full"
               onClick={() => void startOAuthFlow()}
               disabled={isSigningIn}
             >
-              <Github className="size-4" />
+              <Github />
               Continue with GitHub
             </Button>
             {!chatGptConnected && <ChatGptConnectButton variant="outline" />}
@@ -321,11 +298,10 @@ export function LoginScreen() {
             ) : (
               <Button
                 variant="outline"
-                size="lg"
-                className="w-full gap-2.5"
+                className="w-full"
                 onClick={() => setEmailExpanded(true)}
               >
-                <Mail className="size-4" />
+                <Mail />
                 Continue with email
               </Button>
             )}
@@ -334,19 +310,19 @@ export function LoginScreen() {
 
         {/* The email form shows its own errors; GitHub's land here. */}
         {error && !emailOpen && (
-          <p role="alert" className="mt-3 text-destructive text-body text-center">
+          <p role="alert" className="mt-3 text-center text-body-sm text-bad">
             {error}
           </p>
         )}
 
-        <div className="mt-3 w-full empty:hidden">
+        <div className="mt-3.5 w-full empty:hidden">
           <ChatGptConnectionNotes />
         </div>
 
         {emailOpen && (
           <button
             type="button"
-            className={linkButtonClass}
+            className={cn(textLinkClass, "mt-4")}
             onClick={() => switchView(isSignup ? "signin" : "signup")}
           >
             {isSignup
@@ -357,21 +333,21 @@ export function LoginScreen() {
 
         {/* Connected already offers "Continue to Codemux". */}
         {!chatGptConnected && (
-          <button
-            type="button"
-            className={cn(linkButtonClass, "mt-6 disabled:pointer-events-none disabled:opacity-64")}
+          <Button
+            variant="secondary"
+            className="mt-8"
             disabled={connecting || isSigningIn}
             onClick={() => void enterLocal()}
           >
             {localMode ? "Back to workbench" : "Continue without an account"}
-          </button>
+          </Button>
         )}
       </>
     );
   }
 
   return (
-    <div className="relative flex flex-col h-screen w-screen bg-background">
+    <div className="relative flex h-screen w-screen flex-col bg-sidebar">
       <WindowChrome />
       {/* Top spacer reserves room for the WindowChrome strip overlay so the
           centered content doesn't visually collide with the controls. */}
@@ -409,7 +385,7 @@ export function LoginScreen() {
 
 function Headline({ subline }: { subline: string }) {
   return (
-    <div className="mb-8 flex flex-col items-center gap-2.5 text-center">
+    <div className="mb-8 flex flex-col items-center gap-2 text-center">
       <h1
         // The sidebar's serif voice, upright here, at display size in rem so
         // it still follows the interface size.
@@ -418,7 +394,7 @@ function Headline({ subline }: { subline: string }) {
       >
         Many agents, one desk.
       </h1>
-      <p className="text-body text-muted-foreground text-balance">{subline}</p>
+      <p className="text-body text-balance text-muted-foreground">{subline}</p>
     </div>
   );
 }
@@ -452,7 +428,7 @@ function PasswordInput(props: Omit<ComponentProps<typeof Input>, "type">) {
         onClick={() => setVisible((v) => !v)}
         // Centered rather than inset-y-0 so the 44px mobile touch target
         // stays on the field's midline.
-        className="absolute right-0 top-1/2 flex size-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors duration-100 hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+        className="absolute top-1/2 right-0 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-subtle-foreground transition-colors duration-100 hover:text-foreground disabled:pointer-events-none disabled:text-subtle-foreground"
       >
         {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
       </button>
@@ -515,9 +491,8 @@ function ResendVerification({
     <div className={cn("flex flex-col items-center gap-1", className)}>
       <Button
         type="button"
-        variant="ghost"
+        variant="secondary"
         size="sm"
-        className="text-muted-foreground"
         disabled={status === "sending" || cooldown > 0}
         onClick={() => void resend.send()}
       >
@@ -533,12 +508,12 @@ function ResendVerification({
         )}
       </Button>
       {status === "sent" && (
-        <p role="status" className="text-label text-muted-foreground">
+        <p role="status" className="text-label text-subtle-foreground">
           Sent. Check your inbox and spam folder.
         </p>
       )}
       {status === "error" && (
-        <p role="alert" className="text-label text-destructive">
+        <p role="alert" className="text-label text-bad">
           {error}
         </p>
       )}

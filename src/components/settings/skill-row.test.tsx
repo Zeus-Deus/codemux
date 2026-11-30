@@ -143,7 +143,8 @@ describe("SkillRow", () => {
     renderRow({ skill: makeSkill({ id: "demo" }), enabled: false });
     const row = screen.getByTestId("skill-row-demo");
     expect(row).toHaveAttribute("data-enabled", "false");
-    expect(row.className).toContain("opacity-50");
+    expect(row.className).toContain("text-subtle-foreground");
+    expect(row.className).not.toContain("opacity-50");
     expect(screen.getByTestId("skill-row-disabled-badge")).toHaveTextContent(
       /disabled/i,
     );

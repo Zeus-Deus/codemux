@@ -132,25 +132,25 @@ export function OrchestrationPanel({ workspace, run, threadId }: Props) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-testid="orchestration-panel">
-      <div className="shrink-0 border-b border-border/60 px-3.5 py-3">
+      <div className="shrink-0 px-3.5 py-3">
         <div className="flex items-center gap-2">
           {level === "agent" && (
             <button
               type="button"
               onClick={() => setLevel("phases")}
               aria-label="Back to phases"
-              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sel hover:text-foreground"
             >
               <ChevronLeft className="size-3.5" aria-hidden />
             </button>
           )}
-          <span className="min-w-0 flex-1 truncate text-body-lg font-bold text-foreground">
+          <span className="min-w-0 flex-1 truncate text-body-lg font-semibold text-foreground">
             {level === "agent" ? "Agent detail" : (run.name ?? "Workflow")}
           </span>
           <span
             className={cn(
-              "shrink-0 rounded-sm px-2 py-0.5 text-label font-bold uppercase tracking-wide",
-              tone.chipBg,
+              "shrink-0 text-label font-medium",
+              tone.text,
             )}
           >
             {STATUS_LABEL[run.status]}
@@ -198,13 +198,12 @@ export function OrchestrationPanel({ workspace, run, threadId }: Props) {
                 // A finished run has nothing to stop; its status chip
                 // already says how it ended.
                 <Button
-                  variant="outline"
+                  variant="destructive"
                   size="icon-sm"
                   disabled={!threadId}
                   aria-label="Stop workflow"
                   data-testid="workflow-stop"
                   onClick={handleStop}
-                  className="border-status-attention/35 bg-status-attention/10 text-status-attention hover:bg-status-attention/20"
                 >
                   <Square fill="currentColor" aria-hidden />
                 </Button>

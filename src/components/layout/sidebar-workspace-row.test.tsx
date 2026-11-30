@@ -1217,7 +1217,7 @@ describe("State-driven row density", () => {
     expect(container.textContent).toContain("+5");
   });
 
-  it("permission: 2-line 'needs you' card with the blocker fallback + red dot", () => {
+  it("permission: 2-line 'needs you' card with the blocker fallback + needs-you symbol", () => {
     useSidebarDensityStore.setState({
       statusSince: { "ws-1": { status: "permission", at: Date.now() } },
       settledAt: {},
@@ -1231,8 +1231,8 @@ describe("State-driven row density", () => {
       }),
     );
     expect(container.textContent).toMatch(/Waiting for your input/);
-    // Red corner dot (StatusIndicator, permission tone).
-    expect(container.querySelector(".bg-status-attention")).not.toBeNull();
+    // Needs-you symbol (StatusIndicator, permission status).
+    expect(container.querySelector('[data-status-kind="needs-you"]')).not.toBeNull();
   });
 
   it("review (unseen): 2-line done card; 'PR opened' when a PR is open", () => {

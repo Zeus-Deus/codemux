@@ -29,9 +29,9 @@ export function VideoViewer({ filePath }: Props) {
     return (
       <div className="flex flex-1 items-center justify-center bg-[var(--background)] px-6 text-center text-muted-foreground">
         <div className="flex max-w-[280px] flex-col items-center">
-          <div className="mb-3 flex size-10 items-center justify-center rounded-full border border-border bg-muted/40">
+          <div className="mb-3 flex size-10 items-center justify-center rounded-full bg-popover">
             <VideoOff
-              className="size-[18px] text-subtle-foreground"
+              className="size-4.5 text-subtle-foreground"
             />
           </div>
           <p className="text-label font-medium text-foreground">Can’t play this video</p>

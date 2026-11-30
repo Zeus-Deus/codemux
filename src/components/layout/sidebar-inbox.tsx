@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlarmClock, ChevronRight, Layers, Undo2 } from "lucide-react";
+import { Layers } from "lucide-react";
 import { openExternalUrl } from "@/lib/open-url";
 import { cn } from "@/lib/utils";
 import {
@@ -11,7 +11,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
+import { SHELF_TOGGLE_LINE } from "./sidebar-row-parts";
 import {
   selectActiveWorkspaceId,
   useAppStore,
@@ -42,7 +43,6 @@ import {
   type DelegatedChild,
   type InboxRepo,
 } from "./sidebar-inbox-card";
-import { SidebarNeedsYouStrip } from "./sidebar-needs-you-strip";
 import { SidebarStickyHeader } from "./sidebar-sticky-header";
 import { PendingWorkspaceRow } from "./pending-workspace-row";
 import { WorkspaceInboxMenu } from "./workspace-inbox-menu";
@@ -91,6 +91,7 @@ import {
   useVisibleSidebarDraftCount,
 } from "./sidebar-draft-block";
 import { Eyebrow } from "@/components/ui/eyebrow";
+import { StatusIndicator } from "@/components/ui/status-indicator";
 import { Button } from "@/components/ui/button";
 import { PresenceList, PresenceRow } from "@/components/ui/presence";
 import { useRemoteWorkspaces } from "@/environments/remote-workspaces";
@@ -349,54 +350,52 @@ function activateFromSidebar(workspaceId: string): void {
   activateWorkspaceInteraction(workspaceId).catch(console.error);
 }
 
-/** Header for the Wrapping up / Snoozed / Settled sections. Collapsing is a plain disclosure
- *  button rather than a hover affordance so the section state is discoverable
- *  and keyboard-reachable. */
-function ShelfHeader({
+/** One of the parked-shelf toggles (Wrapping up, Snoozed, Settled) that sit
+ *  together on one quiet line at the foot of the list. A plain disclosure
+ *  button, so the state is discoverable and keyboard-reachable; the opened
+ *  shelf lists above the line. */
+function ShelfToggle({
   label,
   count,
-  showCount,
-  collapsed,
+  open,
   onToggle,
   marker,
 }: {
   label: string;
   count: number;
-  /** The Snoozed shelf hides its count while expanded — the rows are right
-   *  there to be counted. Settled always shows it. */
-  showCount: boolean;
-  collapsed: boolean;
+  open: boolean;
   onToggle: () => void;
   /** Optional `data-*` attribute name stamped on the button, so tests and
-   *  styling can find a specific section header. */
+   *  styling can find a specific toggle. */
   marker?: `data-${string}`;
 }) {
   return (
     <button
       type="button"
       {...(marker ? { [marker]: "" } : {})}
+      data-shelf-toggle={label}
       onClick={onToggle}
-      aria-expanded={!collapsed}
+      aria-expanded={open}
       aria-label={`${label} (${count})`}
-      className="flex w-full items-center gap-2 px-1 pb-1.5 pt-3"
-    >
-      <ChevronRight
-        aria-hidden="true"
-        className={cn(
-          "size-3 shrink-0 text-subtle-foreground transition-transform duration-150 ease-drawer",
-          !collapsed && "rotate-90",
-        )}
-      />
-      <Eyebrow>
-        {label}
-      </Eyebrow>
-      {showCount && (
-        <span className="text-label tabular-nums text-subtle-foreground">
-          ({count})
-        </span>
+      className={cn(
+        "flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm px-2 text-label transition-colors duration-100",
+        open
+          ? "bg-sel font-semibold text-foreground"
+          : "text-muted-foreground hover:bg-sel hover:text-foreground",
       )}
-      <span className="h-px flex-1 bg-border/60" />
+    >
+      {label}
+      <span className="font-normal tabular-nums text-subtle-foreground">{count}</span>
     </button>
+  );
+}
+
+/** The quiet label above an opened shelf's rows. */
+function ShelfLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <h3 className="flex h-7 items-end px-2 pb-1">
+      <Eyebrow>{children}</Eyebrow>
+    </h3>
   );
 }
 
@@ -526,58 +525,43 @@ const SettledRow = memo(function SettledRow({
       }}
       className={cn(
         // The four tracks are the single source of truth for this row's
-        // columns — avatar, title, PR, meta — and the slots below deliberately
-        // carry no widths of their own. Both fixed tracks are measured, not
-        // guessed: the PR badge is `px-1` (8px) + a 12px icon + a 4px gap + a
-        // 10px JetBrains Mono ref, which is 6px per glyph, so `#1234` needs
-        // 54px and 56px leaves it a hair of slack. The meta track is sized to
-        // the age label, not to the hover control: the widest common label
-        // (`14h19m`, six 6.6px glyphs) is ~40px, and the Un-settle glyph is
-        // 12px, so 48px fits both without leaving a wide gutter between the PR
-        // badge and the age at rest.
-        "group/settled grid h-[30px] cursor-pointer grid-cols-[auto_minmax(0,1fr)_56px_48px] items-center gap-2 rounded-lg px-2",
+        // columns — tag, title, PR, meta — and the slots below carry no
+        // widths of their own. The PR track fits `#1234` with its icon in the
+        // mono caption face; the meta track fits the widest common age
+        // (`14h19m`) and, under the pointer, the Un-settle button that takes
+        // its place.
+        "group/settled grid h-7 cursor-pointer grid-cols-[auto_minmax(0,1fr)_48px_52px] items-center gap-1.5 rounded-sm px-2",
         // Same off-screen containment as the cards (see `SidebarInboxCard`):
-        // the Settled shelf is the list that actually grows without bound, and
-        // paging only limits what is *rendered*, not what the forced-visible
-        // and expanded cases can reach. The hint is exact here — the row's
-        // height is the literal `h-[30px]` above and it carries no margin — so
-        // scroll position can't drift as rows are realised.
-        "[content-visibility:auto] [contain-intrinsic-size:auto_30px]",
-        "outline-none transition-colors duration-150 hover:bg-surface-2 focus-visible:bg-surface-2",
-        isActive && "bg-sidebar-accent",
-        selected && "bg-surface-3 ring-1 ring-inset ring-border",
+        // the Settled shelf is the list that actually grows without bound.
+        // The hint is exact here — the row is `h-7` and carries no margin.
+        "[content-visibility:auto] [contain-intrinsic-size:auto_28px]",
+        "outline-none transition-colors duration-150 hover:bg-sel focus-visible:bg-sel",
+        isActive && "bg-sel",
+        selected && "bg-sel ring-1 ring-inset ring-line-strong",
         justSettled && "rise-in",
       )}
     >
-      <ProjectAvatar
+      <ProjectTag
         name={repo.name}
         color={appearance.customColor}
-        imageUrl={appearance.imageUrl}
-        cacheBust={appearance.imageVersion}
-        size="sm"
-        shape="square"
         className={cn(
-          "font-bold opacity-80",
+          "transition-opacity duration-150",
           dimmed &&
-            "opacity-40 grayscale transition-[opacity,filter] duration-150 group-hover/settled:opacity-100 group-hover/settled:grayscale-0 group-focus-within/settled:opacity-100 group-focus-within/settled:grayscale-0",
+            "opacity-60 group-hover/settled:opacity-100 group-focus-within/settled:opacity-100",
         )}
       />
       <span
         className={cn(
-          "min-w-0 truncate text-label font-medium transition-colors duration-150",
+          "min-w-0 truncate text-body-sm transition-colors duration-150",
           dimmed
             ? "text-subtle-foreground group-hover/settled:text-foreground group-focus-within/settled:text-foreground"
-            : "text-foreground",
+            : "font-medium text-foreground",
         )}
       >
         {workspace.title}
       </span>
       {/* Every settled row reserves the same PR column, including rows without
-          one. Together with the fixed age/action column below, this keeps the
-          historical shelf on one quiet vertical rhythm instead of letting
-          variable title, PR-number and elapsed-label widths nudge each other.
-          The slot takes its width from the grid track above and states none of
-          its own — two places to edit is how a column drifts. */}
+          one, so the shelf keeps one quiet vertical rhythm. */}
       <div data-settled-pr-slot className="flex h-5 min-w-0 items-center">
         {prState && (
           <button
@@ -587,11 +571,9 @@ const SettledRow = memo(function SettledRow({
               if (e.button === 1) handlePrClick(e);
             }}
             disabled={!primaryPr?.url}
-            // The badge's 56px track has room for one reference and nothing
-            // else, so a set that settled with more than one PR reports its
-            // composition here rather than growing the column: settled rows
-            // are history, and the count matters less than it does on a live
-            // card where work is still outstanding.
+            // The badge's track has room for one reference and nothing else,
+            // so a set that settled with more than one PR reports its
+            // composition here rather than growing the column.
             aria-label={
               prSummary.total > 1
                 ? prSetLabel(provider, prs, prSummary)
@@ -602,13 +584,10 @@ const SettledRow = memo(function SettledRow({
                   : `${provider.nounTitle} — ${prState}`
             }
             className={cn(
-              "inline-flex h-5 min-w-0 items-center gap-1 whitespace-nowrap rounded-sm px-1 font-mono text-caption font-medium",
+              "flex h-5 min-w-0 items-center gap-0.5 whitespace-nowrap rounded-sm font-mono text-caption",
               "transition-colors duration-150",
-              // Held one step brighter than the avatar's /40: `#87` is this
-              // control's only label, so the badge has to stay legible at rest
-              // even though it has given its state color up. The row still
-              // reads as one grey block — the difference is a shade, not a
-              // second focal point.
+              // At rest a dim row's badge gives up its state colour and reads
+              // as part of the grey shelf; under the pointer it lights up.
               dimmed
                 ? cn(
                     "text-subtle-foreground",
@@ -616,19 +595,14 @@ const SettledRow = memo(function SettledRow({
                   )
                 : prStatusTextClass(prState),
               primaryPr?.url
-                ? "hover:bg-surface-2"
-                : "cursor-default opacity-65",
+                ? "hover:underline hover:underline-offset-2"
+                : "cursor-default",
             )}
           >
-            {/* `text-current` hands the icon's color to the button above, so
-                the badge's icon and number light up together on hover instead
-                of the icon staying colored while the number is grey. It works
-                because `PrStatusIcon` runs its own `STATE_TO_ICON` color through
-                `cn()` *before* this className: tailwind-merge is caller-wins
-                within a conflicting group, so the later `text-current` drops the
-                built-in `text-status-open`/etc. Swap that argument order inside
-                the icon and this badge silently goes back to a colored glyph on
-                a grey number — there is a test pinning it. */}
+            {/* `text-current` hands the icon's colour to the button above, so
+                the icon and number light up together on hover. It works
+                because `PrStatusIcon` runs its own colour through `cn()`
+                *before* this className — there is a test pinning it. */}
             {isSingleStack(prs) ? (
               <Layers
                 aria-hidden
@@ -652,16 +626,14 @@ const SettledRow = memo(function SettledRow({
       </div>
       {/* Age and Un-settle share one cell: the age is what the row says at
           rest, the button is what it says under the cursor, and stacking them
-          means the swap costs no reflow. `overflow-hidden` is the guarantee
-          that goes with that — whatever the label measures, it is clipped at
-          this column's edge rather than allowed to reach left and swallow
-          clicks meant for the PR badge. Width comes from the grid track. */}
+          means the swap costs no reflow. `overflow-hidden` keeps whatever the
+          label measures inside this column. */}
       <div
         data-settled-meta-slot
         className="relative h-5 overflow-hidden whitespace-nowrap"
       >
         {time && (
-          <span className="absolute inset-y-0 right-0 flex items-center text-label tabular-nums text-subtle-foreground group-hover/settled:hidden group-focus-within/settled:hidden">
+          <span className="absolute inset-y-0 right-0 flex items-center text-caption tabular-nums text-subtle-foreground group-hover/settled:hidden group-focus-within/settled:hidden">
             {time}
           </span>
         )}
@@ -672,23 +644,16 @@ const SettledRow = memo(function SettledRow({
             onUnsettle(workspace.workspace_id);
           }}
           aria-label={`Un-settle "${workspace.title}"`}
-          title="Un-settle"
+          // Fills the slot, right-aligned, so its hit area is exactly its own
+          // column — never a pixel of it over the PR badge next door.
           className={cn(
-            // Borderless and bare, matching the cards' Pin/Snooze glyphs: a
-            // settled row is 30px tall and mostly negative space, and the word
-            // "Un-settle" was wider than this column and rendered clipped. The
-            // undo arrow is the same glyph the right-click "Un-settle
-            // workspace" entry uses, and `title` names the verb on hover.
-            // Filling the slot (`inset-0`, right-aligned content) makes the
-            // control's hit area exactly its own column — never a pixel of it
-            // over the PR badge next door.
             "absolute inset-0 hidden items-center justify-end border-none bg-transparent p-0",
-            "text-muted-foreground transition-colors duration-150",
+            "text-caption font-medium text-muted-foreground transition-colors duration-150",
             "hover:text-foreground",
             "group-hover/settled:inline-flex group-focus-within/settled:inline-flex",
           )}
         >
-          <Undo2 className="size-3" />
+          Un-settle
         </button>
       </div>
     </div>
@@ -775,40 +740,37 @@ const SnoozeRow = memo(function SnoozeRow({
           activateFromSidebar(workspace.workspace_id);
         }}
         className={cn(
-          "group/snoozed flex h-[30px] cursor-pointer items-center gap-2 rounded-lg px-2",
+          "group/snoozed flex h-7 cursor-pointer items-center gap-2 rounded-sm px-2",
           // Identical silhouette to a settled row, so identical containment
-          // hint — 30px exactly, no margin.
-          "[content-visibility:auto] [contain-intrinsic-size:auto_30px]",
-          "outline-none transition-colors duration-150 hover:bg-surface-2 focus-visible:bg-surface-2",
-          isActive && "bg-sidebar-accent",
-          selected && "bg-surface-3 ring-1 ring-inset ring-border",
+          // hint — 28px exactly, no margin.
+          "[content-visibility:auto] [contain-intrinsic-size:auto_28px]",
+          "outline-none transition-colors duration-150 hover:bg-sel focus-visible:bg-sel",
+          isActive && "bg-sel",
+          selected && "bg-sel ring-1 ring-inset ring-line-strong",
         )}
       >
-        <ProjectAvatar
+        <ProjectTag
           name={repo.name}
           color={appearance.customColor}
-          imageUrl={appearance.imageUrl}
-          cacheBust={appearance.imageVersion}
-          size="sm"
-          shape="square"
-          className="font-bold opacity-60"
+          className={cn("opacity-60 transition-opacity duration-150 group-hover/snoozed:opacity-100 group-focus-within/snoozed:opacity-100")}
         />
-        <AlarmClock
-          aria-hidden="true"
-          className="size-3 shrink-0 text-subtle-foreground"
-        />
-        <span className="min-w-0 flex-1 truncate text-label font-medium text-muted-foreground">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-body-sm transition-colors duration-150",
+            isActive || selected
+              ? "text-foreground"
+              : "text-subtle-foreground group-hover/snoozed:text-foreground group-focus-within/snoozed:text-foreground",
+          )}
+        >
           {workspace.title}
         </span>
-        {/* Same face as a settled row's age (sans `tabular-nums`): the two
-            shelves sit directly on top of each other, and a "3h" set
-            differently from its neighbour is exactly the kind of half-match
-            the eye reads as a mistake. */}
+        {/* A snoozed row's whole story is its return ticket, so it shows the
+            time until it wakes; under the pointer, the way to wake it now. */}
         <span
           aria-label={`Wakes in ${timeUntil}`}
-          className="shrink-0 text-label tabular-nums text-subtle-foreground group-hover/snoozed:hidden group-focus-within/snoozed:hidden"
+          className="shrink-0 text-caption tabular-nums text-subtle-foreground group-hover/snoozed:hidden group-focus-within/snoozed:hidden"
         >
-          {timeUntil}
+          in {timeUntil}
         </span>
         <button
           type="button"
@@ -818,13 +780,12 @@ const SnoozeRow = memo(function SnoozeRow({
           }}
           aria-label={`Wake "${workspace.title}" now`}
           className={cn(
-            "hidden h-[19px] shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-[7px]",
-            "text-caption font-semibold text-muted-foreground transition-colors duration-150",
-            "hover:border-muted-foreground/50 hover:text-foreground",
+            "hidden h-5 shrink-0 items-center border-none bg-transparent p-0",
+            "text-caption font-medium text-muted-foreground transition-colors duration-150",
+            "hover:text-foreground",
             "group-hover/snoozed:inline-flex group-focus-within/snoozed:inline-flex",
           )}
         >
-          <AlarmClock className="size-3" />
           Wake now
         </button>
       </div>
@@ -855,9 +816,9 @@ function EnvironmentApprovalRequests() {
   ));
   if (requests.length === 0) return null;
   return (
-    <ul className="space-y-1 px-1 pb-2" aria-label="Environment access requests">
+    <ul className="flex flex-col gap-1 pb-2" aria-label="Environment access requests">
       {requests.map(({ device, status, pendingBrowserLabel }) => (
-        <li key={device.deviceId} className="rounded-md border border-status-working/30 px-2.5 py-2">
+        <li key={device.deviceId} className="flex flex-col gap-1 rounded-control px-2 py-1.5">
           {status === "revoked" ? (
             <div className="flex items-start justify-between gap-2">
               <p className="min-w-0 break-words text-label font-medium text-foreground">
@@ -874,12 +835,16 @@ function EnvironmentApprovalRequests() {
               </Button>
             </div>
           ) : (
-            <p className="break-words text-label font-medium text-status-working">
-              Waiting for approval on {device.name}
-            </p>
+            <StatusIndicator
+              status="needs-you"
+              showLabel
+              size="sm"
+              label={`Waiting for approval on ${device.name}`}
+              className="min-w-0 text-label [&>span:last-child]:whitespace-normal [&>span:last-child]:break-words"
+            />
           )}
           {pendingBrowserLabel && (
-            <p className="mt-0.5 text-body-sm text-muted-foreground">{pendingBrowserLabel}</p>
+            <p className="text-label text-muted-foreground">{pendingBrowserLabel}</p>
           )}
         </li>
       ))}
@@ -963,6 +928,8 @@ export function SidebarInbox() {
   useEffect(() => { if (appStateLoaded) reconcilePins(allWorkspaces); }, [allWorkspaces, appStateLoaded, reconcilePins, pinOverrides]);
   const filter = useSidebarInboxStore((s) => s.filter);
   const setFilter = useSidebarInboxStore((s) => s.setFilter);
+  const remoteJumpId = useSidebarInboxStore((s) => s.remoteJumpId);
+  const setRemoteJumpId = useSidebarInboxStore((s) => s.setRemoteJumpId);
   const frozenActiveDraftRow = useFrozenActiveDraftRow(
     sidebarDraftCatalog,
     filter,
@@ -1500,6 +1467,9 @@ export function SidebarInbox() {
   const visibleRemote = remoteWorkspaces.filter(
     (r) => !filter || r.repo.name === filterName,
   );
+  const remoteJump = remoteJumpId
+    ? remoteWorkspaces.find((r) => r.workspace.workspace_id === remoteJumpId)
+    : undefined;
 
   const hasContentBelowPinned =
     topTier.length > 0 ||
@@ -1848,7 +1818,11 @@ export function SidebarInbox() {
       const rect = row.getBoundingClientRect();
       const header = inbox.querySelector("[data-sidebar-sticky-header]");
       const top = header?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top;
-      return rect.top >= top - 1 && rect.bottom <= scroller.getBoundingClientRect().bottom + 1;
+      // The shelf toggles stick over the bottom of the list, so a row under
+      // them is out of view too.
+      const foot = scroller.querySelector("[data-sidebar-sticky-foot]");
+      const bottom = foot?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+      return rect.top >= top - 1 && rect.bottom <= bottom + 1;
     };
     followUntilRef.current = performance.now() + ACTIVE_FOLLOW_MS;
     let wasInView = inView();
@@ -1880,6 +1854,38 @@ export function SidebarInbox() {
       scroller.removeEventListener("touchstart", release);
     };
   }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    if (!remoteJumpId) return;
+    if (remoteJump && filter && remoteJump.repo.name !== filterName) {
+      setFilter(null);
+      return;
+    }
+    // Activity can mount in response to the jump. Wait for its row to commit
+    // and compare IDs directly, including IDs scoped to another device.
+    const cards = inboxRef.current?.querySelectorAll<HTMLElement>("[data-inbox-card]");
+    const card = Array.from(cards ?? []).find((row) => row.dataset.inboxCard === remoteJumpId);
+    if (card) {
+      followUntilRef.current = 0;
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      card.focus({ preventScroll: true });
+      card.scrollIntoView?.({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+    }
+    setRemoteJumpId(null);
+  }, [remoteJumpId, remoteJump, filter, filterName, setFilter, setRemoteJumpId]);
+
+  /** Bring a shelf that was just opened into view: its rows list above the
+   *  toggles, which stick to the bottom of a long list, so they would
+   *  otherwise open out of sight. */
+  const revealShelf = (label: string) => {
+    requestAnimationFrame(() => {
+      const reduceMotion =
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      inboxRef.current
+        ?.querySelector<HTMLElement>(`[data-shelf-section="${label}"]`)
+        ?.scrollIntoView?.({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+    });
+  };
 
   /** One active card. Both tiers render the identical component — a card that
    *  is wrapping up loses no affordance, only altitude. `visualIndex` is its
@@ -1933,13 +1939,13 @@ export function SidebarInbox() {
 
   return (
     <div ref={inboxRef} className="flex flex-1 flex-col">
-      {/* Sticky header block: the single header row (project menu, search,
-          new agent) plus the "needs you" strip.
-          Both stay put while the card list scrolls beneath them, so blocked
-          work is reachable from anywhere in a long list — that reachability
-          is what lets the list below keep its static, status-blind order. */}
+      {/* Sticky header: the project filter, the view switch, Search and New
+          agent. It stays put while the list scrolls beneath it. Blocked work
+          is reached from anywhere with the jump-to-needs-you shortcut and is
+          announced to screen readers (`NeedsYouAnnouncer`), so the list can
+          keep its static, status-blind order. */}
       <SidebarStickyHeader>
-        <div className="flex items-center gap-1 px-2.5 pb-2.5 min-w-0">
+        <div className="flex h-8 min-w-0 items-center gap-0.5 pl-4 pr-2.5">
           <SidebarProjectFilter
             projectGroups={projectGroups}
             counts={projectCounts}
@@ -1949,22 +1955,11 @@ export function SidebarInbox() {
           />
           <SidebarHeaderActions />
         </div>
-
-        {/* Pinned "needs you" strip. Sits above the list rather than
-            reordering it: blocked work is duplicated as a jump-link, so it is
-            always one click away no matter how far down its card sits, while
-            every card keeps its position. This is the whole reason the list
-            can afford to be status-blind. Renders nothing when no agent is
-            waiting. */}
-        <SidebarNeedsYouStrip
-          projectGroups={projectGroups}
-          filterPath={filter}
-        />
       </SidebarStickyHeader>
 
       {/* A flex column that fills the sidebar, so the empty state can grow
           into the free space and push the parked shelves to the bottom. */}
-      <div className="flex flex-1 flex-col px-2.5 pb-2.5" onContextMenuCapture={handleListContextMenuCapture}>
+      <div className="flex flex-1 flex-col px-2 pt-3" onContextMenuCapture={handleListContextMenuCapture}>
         <SidebarDraftBlock
           catalog={sidebarDraftCatalog}
           filterPath={filter}
@@ -2027,54 +2022,41 @@ export function SidebarInbox() {
         ))}
 
         {filteredPending.map((pw) => (
-          <PendingWorkspaceRow key={pw.id} pending={pw} className="gap-2 px-2 py-2" />
+          <PendingWorkspaceRow key={pw.id} pending={pw} />
         ))}
 
         {/* Wrapping up, Snoozed and Settled sit on the floor of the sidebar,
-            not under the last active card. `mt-auto` soaks up the free space
-            above them, so the top of the list belongs to live work and
-            everything waiting on someone else reads as a separate drawer.
-            Once the list outgrows the viewport the margin collapses to zero
-            and everything scrolls as one column. */}
+            not under the last active card: three quiet toggles on one line,
+            with whichever shelves are open listed just above it. `mt-auto`
+            soaks up the free space above them, so the top of the list belongs
+            to live work. The toggles are a sibling of the shelves rather than
+            inside them, so their sticky box is bounded by the whole list: they
+            stay pinned to the bottom of the scroller wherever it is scrolled. */}
         {(wrappingUpTier.length > 0 || wrappingPreview ||
           snoozedRows.length > 0 ||
           settledRows.length > 0) && (
+          <>
           <div data-parked-shelves className="mt-auto flex flex-col">
             {/* The wind-down tier. Same full card, same actions — only its
                 place in the list changed, and only while the rule above
-                holds. No header at all when nothing qualifies: an empty
-                section header would imply a category the list isn't
-                currently using. */}
-            {(wrappingUpTier.length > 0 || wrappingPreview) && (
-              <>
-                <ShelfHeader
-                  label="Wrapping up"
-                  count={previewWrappingUp?.length ?? wrappingUpTier.length}
-                  showCount={wrappingUpCollapsed && !wrappingPreview}
-                  collapsed={wrappingUpCollapsed && !wrappingPreview}
-                  onToggle={() => setWrappingUpCollapsed((c) => !c)}
-                  marker="data-wrapping-up-divider"
-                />
+                holds. Nothing at all when nothing qualifies. */}
+            {(previewWrappingUp ?? visibleWrappingUp).length > 0 && (
+              <section aria-label="Wrapping up" data-shelf-section="Wrapping up" data-wrapping-up-divider className="flex scroll-mb-12 flex-col">
+                <ShelfLabel>Wrapping up</ShelfLabel>
                 <PresenceList animate={rowMotion}>
                   {/* The drop preview shares the dropped card's key, so the
                       drop swaps the row's contents in place instead of
                       collapsing the preview and regrowing the card. */}
                   {(previewWrappingUp ?? visibleWrappingUp).map((ws, index) => ws.workspace_id === wrappingPreviewId
-                    ? <PresenceRow key={ws.workspace_id}><div data-inbox-wrapping-preview className="mb-1.5 flex min-h-[88px] items-center justify-center rounded-lg border border-dashed border-foreground/25 text-label text-muted-foreground">Unpin into Wrapping up</div></PresenceRow>
+                    ? <PresenceRow key={ws.workspace_id}><div data-inbox-wrapping-preview className="flex min-h-13.5 items-center justify-center rounded-control border border-dashed border-line-strong text-label text-muted-foreground">Unpin into Wrapping up</div></PresenceRow>
                     : <PresenceRow key={ws.workspace_id}>{renderCard(ws, pinnedCards.length + topTier.length + index)}</PresenceRow>)}
                 </PresenceList>
-              </>
+              </section>
             )}
 
-            {snoozedRows.length > 0 && (
-              <>
-                <ShelfHeader
-                  label="Snoozed"
-                  count={snoozedRows.length}
-                  showCount={snoozeCollapsed}
-                  collapsed={snoozeCollapsed}
-                  onToggle={() => setSnoozeCollapsed((c) => !c)}
-                />
+            {visibleSnoozed.length > 0 && (
+              <section aria-label="Snoozed" data-shelf-section="Snoozed" className="flex scroll-mb-12 flex-col">
+                <ShelfLabel>Snoozed</ShelfLabel>
                 <PresenceList animate={rowMotion}>
                   {visibleSnoozed.map(({ entry, workspace }) => {
                     const repo = repoByWorkspace.get(workspace.workspace_id);
@@ -2096,18 +2078,12 @@ export function SidebarInbox() {
                     );
                   })}
                 </PresenceList>
-              </>
+              </section>
             )}
 
-            {settledRows.length > 0 && (
-              <>
-                <ShelfHeader
-                  label="Settled"
-                  count={settledRows.length}
-                  showCount
-                  collapsed={settledCollapsed}
-                  onToggle={() => setSettledCollapsed((c) => !c)}
-                />
+            {visibleSettled.length > 0 && (
+              <section aria-label="Settled" data-shelf-section="Settled" className="flex scroll-mb-12 flex-col">
+                <ShelfLabel>Settled</ShelfLabel>
                 <PresenceList animate={rowMotion}>
                   {visibleSettled.map(({ entry, workspace }) => {
                     const repo = repoByWorkspace.get(workspace.workspace_id);
@@ -2143,15 +2119,57 @@ export function SidebarInbox() {
                         onClick={() =>
                           setSettledVisibleCount((c) => c + SETTLED_PAGE_COUNT)
                         }
-                        className="flex h-7 w-full items-center justify-center rounded-lg text-label text-subtle-foreground transition-colors duration-150 hover:text-foreground"
+                        className="flex h-7 w-full items-center rounded-sm px-2 text-left text-label text-subtle-foreground transition-colors duration-150 hover:bg-sel hover:text-foreground"
                       >
                         {`Show ${next} more (${settledHidden} hidden)`}
                       </button>
                     );
                   })()}
-              </>
+              </section>
             )}
           </div>
+
+            <div
+              data-shelf-toggles
+              data-sidebar-sticky-foot
+              className={SHELF_TOGGLE_LINE}
+            >
+              {(wrappingUpTier.length > 0 || wrappingPreview) && (
+                <ShelfToggle
+                  label="Wrapping up"
+                  count={previewWrappingUp?.length ?? wrappingUpTier.length}
+                  open={!wrappingUpCollapsed || !!wrappingPreview}
+                  onToggle={() => {
+                    if (wrappingUpCollapsed) revealShelf("Wrapping up");
+                    setWrappingUpCollapsed((c) => !c);
+                  }}
+                  marker="data-wrapping-up-toggle"
+                />
+              )}
+              {snoozedRows.length > 0 && (
+                <ShelfToggle
+                  label="Snoozed"
+                  count={snoozedRows.length}
+                  open={!snoozeCollapsed}
+                  onToggle={() => {
+                    if (snoozeCollapsed) revealShelf("Snoozed");
+                    setSnoozeCollapsed((c) => !c);
+                  }}
+                />
+              )}
+              {settledRows.length > 0 && (
+                <ShelfToggle
+                  label="Settled"
+                  count={settledRows.length}
+                  open={!settledCollapsed}
+                  onToggle={() => {
+                    if (settledCollapsed) revealShelf("Settled");
+                    setSettledCollapsed((c) => !c);
+                  }}
+                />
+              )}
+            </div>
+          </>
         )}
       </div>
 
@@ -2180,14 +2198,14 @@ export function SidebarInbox() {
                 guardrail, hiding them empties the menu; the disabled line
                 says why instead of leaving a blank popover. */}
             {!canBulkSettle && (
-              <DropdownMenuItem disabled className="text-label">
+              <DropdownMenuItem disabled>
                 {parkableSelection.length === 0
                   ? "Pinned workspaces must be unpinned first"
                   : "Selection includes working or blocked workspaces"}
               </DropdownMenuItem>
             )}
             {canBulkSettle && (
-              <DropdownMenuItem onClick={handleBulkSettle} className="text-label">
+              <DropdownMenuItem onClick={handleBulkSettle}>
                 {`Settle (${parkableSelection.length})`}
               </DropdownMenuItem>
             )}
@@ -2197,7 +2215,7 @@ export function SidebarInbox() {
                   if (open) setBulkSnoozePresets(computeSnoozePresets(Date.now(), getTimeFormat()));
                 }}
               >
-                <DropdownMenuSubTrigger className="text-label">
+                <DropdownMenuSubTrigger>
                   {`Snooze (${parkableSelection.length})`}
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent>
@@ -2205,10 +2223,10 @@ export function SidebarInbox() {
                     <DropdownMenuItem
                       key={preset.id}
                       onClick={() => handleBulkSnooze(preset.at)}
-                      className="gap-4 text-label"
+                      className="gap-4"
                     >
                       <span className="flex-1">{preset.label}</span>
-                      <span className="shrink-0 text-label tabular-nums text-muted-foreground">
+                      <span className="shrink-0 text-label tabular-nums text-subtle-foreground">
                         {preset.whenLabel}
                       </span>
                     </DropdownMenuItem>

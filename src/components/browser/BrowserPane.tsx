@@ -1484,7 +1484,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
   }, [focused]);
 
   return (
-    <div className="flex h-full w-full flex-col bg-card">
+    <div className="flex h-full w-full flex-col bg-background">
       {!hideToolbar && (
         <BrowserToolbar
           browserId={browserId}
@@ -1509,12 +1509,12 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           onTellAgent={handleTellAgent}
         />
       )}
-      <div ref={containerRef} className="flex-1 min-h-0 overflow-hidden relative">
+      <div ref={containerRef} className="relative mx-2.5 mb-2.5 min-h-0 flex-1 overflow-hidden rounded-lg bg-popover">
         {/* Full-screen states only before the first frame ever arrives.
             Once content exists, reconnects keep the last frame visible
             and surface a corner pill instead of blanking the pane. */}
         {status !== "live" && !hasFrame && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-card z-10 px-4 text-center">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-popover px-4 text-center">
             {currentPendingConfirmation ? (
               <PendingConfirmationNotice
                 pending={currentPendingConfirmation}
@@ -1525,8 +1525,8 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
               />
             ) : status === "error" ? (
               <>
-                <Globe className="size-8 text-subtle-foreground mb-2" />
-                <p className="max-w-sm text-label text-destructive">{errorMsg || "Connection failed"}</p>
+                <Globe className="mb-2 size-5 text-subtle-foreground" />
+                <p className="max-w-sm text-body-sm text-bad">{errorMsg || "Connection failed"}</p>
                 {retryAt !== null && (
                   <p className="mt-1 text-label text-muted-foreground">
                     <RetryCountdown at={retryAt} />
@@ -1545,8 +1545,8 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
               </>
             ) : (
               <>
-                <Spinner className="size-6 text-muted-foreground mb-2" />
-                <p className="text-label text-muted-foreground">
+                <Spinner className="mb-2 size-4 text-muted-foreground" />
+                <p className="text-body-sm text-subtle-foreground">
                   {status === "starting" && "Starting browser…"}
                   {status === "connecting" && "Connecting to stream…"}
                   {status === "waiting" && "Waiting for first frame…"}
@@ -1559,7 +1559,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
           <div
             className={currentPendingConfirmation
               ? "absolute right-2 top-2 z-10 rounded-md border border-border bg-card/95 p-3 shadow-sm backdrop-blur-sm"
-              : "absolute right-2 top-2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-2.5 py-1 shadow-sm backdrop-blur-sm animate-in fade-in duration-250"}
+              : "absolute right-2 top-2 z-10 flex items-center gap-1.5 rounded-full bg-popover px-2.5 py-1 shadow-float animate-in fade-in duration-250"}
             style={{ animationDelay: "400ms", animationFillMode: "backwards" }}
           >
             {currentPendingConfirmation ? (
@@ -1572,8 +1572,8 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
               />
             ) : status === "error" ? (
               <>
-                <Globe className="size-3 text-destructive" />
-                <span className="text-label text-destructive">{errorMsg || "Stream disconnected"}</span>
+                <Globe className="size-3 text-bad" />
+                <span className="text-label text-bad">{errorMsg || "Stream disconnected"}</span>
                 {retryAt !== null && (
                   <span className="text-label text-muted-foreground">
                     · <RetryCountdown at={retryAt} />

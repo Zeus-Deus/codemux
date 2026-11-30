@@ -288,8 +288,7 @@ export function dispatch(actionId: string, event?: KeyboardEvent): boolean {
   }
 
   // ── Jump to the next workspace that needs you ──
-  // The keyboard twin of the sidebar's "Needs you" strip, reachable from
-  // anywhere, including with the sidebar collapsed.
+  // The keyboard twin of the collapsed sidebar's "Needs you" count.
   if (actionId === "jumpToNeedsYou") {
     return jumpToNextNeedsYou();
   }

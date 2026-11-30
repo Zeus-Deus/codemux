@@ -1,8 +1,8 @@
 import { Checkbox } from "@/components/ui/checkbox";
-import { LocalSessionImportEntry } from "@/components/chat/LocalSessionImportEntry";
+import { useCanImportLocalSessions } from "@/components/chat/LocalSessionImportEntry";
 import { useMemo, useRef, useState } from "react";
 
-import { AlertTriangle, Archive, ArchiveRestore, Search, Trash2 } from "lucide-react";
+import { AlertTriangle, ArchiveRestore, Search, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,6 +31,8 @@ import { useForceDelete } from "@/hooks/use-force-delete";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { WorktreeCleanupSettings } from "@/components/worktree-cleanup/worktree-cleanup-settings";
+import { useUIStore } from "@/stores/ui-store";
+import { SettingRow } from "./settings-primitives";
 
 /**
  * Settings → Archive.
@@ -161,7 +163,7 @@ function DeleteArchivedDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent showCloseButton={false} className="max-w-[360px]">
+      <DialogContent showCloseButton={false} className="max-w-90">
         <DialogHeader>
           <DialogTitle className="text-body">
             {isRoot
@@ -176,7 +178,7 @@ function DeleteArchivedDialog({
         </DialogHeader>
 
         {forceMessage !== null && (
-          <div className="flex items-center gap-2 rounded-md border border-status-working/20 bg-status-working/10 px-2.5 py-1.5 text-label text-status-working">
+          <div className="flex items-center gap-2 text-label text-muted-foreground">
             <AlertTriangle className="size-3.5 shrink-0" />
             {forceMessage}
           </div>
@@ -260,28 +262,28 @@ function ArchivedEntryRow({
   };
 
   return (
-    <div className="flex items-center justify-between gap-4 rounded-lg border border-border/60 bg-muted/30 px-3.5 py-2.5">
-      <div className="min-w-0 space-y-1">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="truncate text-body font-medium text-foreground">
+    <div className="group/archive flex min-h-12 items-center justify-between gap-4 rounded-control px-2 py-1.5 transition-colors duration-100 hover:bg-sel">
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <span className="truncate text-body-sm font-medium text-foreground">
             {entry.title}
           </span>
           {isRoot && (
-            <span className="shrink-0 rounded-sm px-1.5 text-caption leading-[16px] text-muted-foreground bg-muted border border-border/60">
-              repo root
+            <span className="shrink-0 text-caption text-subtle-foreground">
+              Repo root
             </span>
           )}
           {entry.git_branch && (
-            <span className="shrink-0 truncate max-w-48 rounded-sm bg-muted px-1.5 font-mono text-caption leading-[16px] text-muted-foreground">
+            <span className="max-w-48 shrink-0 truncate font-mono text-caption text-subtle-foreground">
               {entry.git_branch}
             </span>
           )}
           {isStale && (
             <span
-              className="shrink-0 rounded-sm px-1.5 text-caption leading-[16px] text-subtle-foreground bg-muted/60"
+              className="shrink-0 text-caption text-subtle-foreground"
               title="Archived more than 30 days ago"
             >
-              stale
+              Stale
             </span>
           )}
         </div>
@@ -292,7 +294,7 @@ function ArchivedEntryRow({
 
       <div className="flex items-center gap-1.5 shrink-0">
         <Button
-          variant="secondary"
+          variant="outline"
           size="sm"
           disabled={unarchiving}
           onClick={() => void handleUnarchive()}
@@ -304,7 +306,7 @@ function ArchivedEntryRow({
           <Button
             variant="ghost"
             size="sm"
-            className="text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground"
             onClick={onDeleteRequest}
           >
             Remove from archive
@@ -313,7 +315,7 @@ function ArchivedEntryRow({
           <Button
             variant="ghost"
             size="icon-xs"
-            className="text-muted-foreground hover:text-destructive"
+            className="text-muted-foreground hover:bg-bad-soft hover:text-bad"
             aria-label={`Delete archived workspace "${entry.title}"`}
             onClick={onDeleteRequest}
           >
@@ -369,14 +371,15 @@ export function ArchiveSection() {
   if (archived.length === 0) {
     return (
       <div className="space-y-8">
-        <LocalSessionImportEntry />
-        <WorktreeCleanupSettings />
-        <div className="flex flex-col items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-4 py-10 text-center">
-        <Archive className="size-5 text-subtle-foreground" />
-        <p className="text-body text-muted-foreground">
+        <div>
+          <ImportRecentChatsRow />
+          <WorktreeCleanupSettings />
+        </div>
+        <div className="space-y-0.5">
+        <p className="text-body-sm font-medium text-foreground">
           No archived workspaces
         </p>
-        <p className="text-body-sm text-subtle-foreground max-w-prose">
+        <p className="max-w-prose text-label text-subtle-foreground">
           Archive a workspace from the sidebar to park it here without
           touching its files.
         </p>
@@ -387,29 +390,31 @@ export function ArchiveSection() {
 
   return (
     <div className="space-y-8">
-      <LocalSessionImportEntry />
-      <WorktreeCleanupSettings />
+      <div>
+        <ImportRecentChatsRow />
+        <WorktreeCleanupSettings />
+      </div>
       <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-subtle-foreground pointer-events-none" />
+        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
         <Input
           placeholder="Search archived workspaces…"
           aria-label="Search archived workspaces"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="pl-9 text-body"
+          className="pl-8"
         />
       </div>
       {shownGroups.length === 0 && (
-        <p className="text-body text-muted-foreground" data-testid="archive-no-matches">
+        <p className="text-body-sm text-subtle-foreground" data-testid="archive-no-matches">
           No archived workspaces match &ldquo;{search.trim()}&rdquo;
         </p>
       )}
       {shownGroups.map((group, idx) => (
         <section key={group.path} className={cn(idx === 0 && "mt-0")}>
-          <Eyebrow className="mb-3" title={group.path}>
+          <Eyebrow className="mb-1" title={group.path}>
             {group.label}
           </Eyebrow>
-          <div className="space-y-2">
+          <div className="-mx-2">
             {group.entries.map((entry) => (
               <ArchivedEntryRow
                 key={entry.archive_id}
@@ -439,5 +444,23 @@ export function ArchiveSection() {
         />
       )}
     </div>
+  );
+}
+
+/** Importing copies chat history from this computer, so the row only shows
+ *  where that is possible. */
+function ImportRecentChatsRow() {
+  const canImport = useCanImportLocalSessions();
+  const setOpen = useUIStore((s) => s.setShowLocalSessionImport);
+  if (!canImport) return null;
+  return (
+    <SettingRow
+      label="Recent chats"
+      description="Copy recent Claude Code and Codex chats from this computer into read-only conversations."
+    >
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        Import recent chats
+      </Button>
+    </SettingRow>
   );
 }

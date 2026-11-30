@@ -211,7 +211,7 @@ function SessionRow({ session, isActive, onSelect, onDelete }: SessionRowProps) 
         aria-label="Delete chat"
         data-session-delete
         data-testid={`session-delete-${session.thread_id}`}
-        className="rounded-sm p-1 opacity-0 transition-opacity duration-150 hover:bg-destructive/20 group-hover/row:opacity-100"
+        className="rounded-sm p-1 opacity-0 transition-opacity duration-150 hover:bg-bad-soft hover:text-bad group-hover/row:opacity-100"
         onClick={(e) => {
           e.stopPropagation();
           e.preventDefault();

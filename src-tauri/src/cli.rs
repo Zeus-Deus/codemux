@@ -13,6 +13,7 @@ pub mod connector;
 mod docs_tests;
 mod door;
 mod output;
+pub mod owner;
 pub mod ports;
 pub mod thread;
 mod tools;
@@ -211,6 +212,13 @@ pub enum CommandSet {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Turn the optional owner lock on or off. With it on, separate `codemux`
+    /// processes can only read until you type the owner passphrase at a
+    /// hidden prompt, once per command
+    Owner {
+        #[command(subcommand)]
+        command: owner::OwnerCommand,
+    },
     /// Sign this machine into a Codemux account. Works from a bare shell —
     /// no GUI, no display, and no running Codemux instance required — so a
     /// VPS reached over SSH can be signed in before `codemux serve --relay`
@@ -308,7 +316,9 @@ pub enum RemoteCommand {
     /// Mint a one-time pairing code for the web remote server and print a
     /// scannable link + terminal QR. Requires remote access to be enabled in
     /// Settings first. Handy over SSH: pair a phone/laptop without opening
-    /// the desktop GUI.
+    /// the desktop GUI, also while `codemux serve` runs as a background
+    /// service. The link is printed only here. With the owner lock on, asks
+    /// for the owner passphrase first.
     Pair {
         /// Optional label for the paired device. Used as a fallback name if
         /// the connecting browser doesn't provide one of its own.
@@ -638,6 +648,7 @@ impl CommandSet {
             | CommandSet::Remote { .. }
             | CommandSet::Monitor { .. }
             | CommandSet::Connect { .. }
+            | CommandSet::Owner { .. }
             | CommandSet::ReloadUi
             | CommandSet::Json { .. } => true,
             // The app, `serve` and the internal children must start whatever
@@ -1265,6 +1276,10 @@ async fn run_control_cli(cli: Cli) -> Result<Exit, String> {
                     .await?
                 }
             }
+            Ok(Exit::Done)
+        }
+        Some(CommandSet::Owner { command }) => {
+            owner::run(command).await?;
             Ok(Exit::Done)
         }
         Some(CommandSet::Logout) => {

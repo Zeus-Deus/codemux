@@ -112,10 +112,8 @@ skip() {
     RESULTS+=("${CURRENT_DISTRO}|$1|SKIP|${2:-}")
     printf '%s ○ %s (%s)%s\n' "$C_YELLOW" "$1" "${2:-skipped}" "$C_RESET"
 }
-# NOTE: there is deliberately no "known issue" status any more. Every defect
-# this harness once tolerated that way (no control socket, relay mode reset on
-# boot, no device registration, persisted port ignored) is fixed, so each one is
-# now a hard assertion — a regression must turn the suite red, not yellow.
+# Every supported behavior in this harness is a hard assertion: a regression
+# must turn the suite red, not yellow.
 
 # assert_contains <step> <haystack> <needle> — the workhorse.
 assert_contains() {
@@ -251,6 +249,23 @@ uexec_pw() {
     local ip; ip=$(container_ip "$distro")
     ssh "${SSH_OPTS[@]}" -i "$SSH_KEY" "${E2E_USER}@${ip}" \
         "CODEMUX_API_URL='${MOCK_API}' CODEMUX_PASSWORD='${E2E_PASSWORD}' bash -lc $(printf '%q' "$*")" 2>&1
+}
+
+# Keep failure diagnostics free of service output: foreground `serve` can
+# print one-time pairing credentials, and a broken unit might journal them.
+service_state_diag() {
+    local distro="$1" state line shown=0
+    if state=$(uexec "$distro" "systemctl --user show codemux.service -p ActiveState -p Result --no-pager"); then
+        while IFS= read -r line; do
+            case "$line" in
+                ActiveState=active|ActiveState=inactive|ActiveState=failed|ActiveState=activating|ActiveState=deactivating|ActiveState=reloading|ActiveState=maintenance|Result=success|Result=exit-code|Result=signal|Result=core-dump|Result=timeout|Result=watchdog|Result=start-limit-hit|Result=oom-kill|Result=protocol|Result=resources)
+                    info "$line"
+                    shown=1
+                    ;;
+            esac
+        done <<< "$state"
+    fi
+    [ "$shown" -eq 1 ] || info "service state unavailable"
 }
 
 # Curl from *inside the mock-api container* — proves the target's listener is
@@ -456,6 +471,7 @@ run_distro() {
     assert_contains "unit runs \`serve\`" "$unit_body" " serve"
     assert_contains "unit carries an environment directive" "$unit_body" "Environment="
     assert_contains "unit carries CODEMUX_API_URL" "$unit_body" "CODEMUX_API_URL=${MOCK_API}"
+    assert_contains "unit hides startup pairing credentials" "$unit_body" "StandardOutput=null"
     info "unit file:"; printf '%s\n' "$unit_body" | sed 's/^/      /'
 
     local is_active is_enabled linger
@@ -478,7 +494,7 @@ run_distro() {
         info "$(printf '%s' "$listening" | head -1)"
     else
         fail "port ${CODEMUX_PORT} listening" "nothing bound"
-        info "journal:"; rexec "$distro" journalctl "_UID=${uid}" -n 40 --no-pager 2>&1 | sed 's/^/      /'
+        service_state_diag "$distro"
     fi
 
     local health_local
@@ -501,29 +517,50 @@ run_distro() {
     assert_contains "GET / serves the embedded web UI (HTML)" "$root_html" "<!doctype html"
     assert_contains "embedded UI references a built asset bundle" "$root_html" "/assets/"
 
-    # ── (d) pairing URL uses the container IP, not loopback ──────────────
+    # ── (d) a second SSH session pairs; the link stays out of the journal ─
     #
     # Asked the way a user would: `codemux remote pair` from a second SSH
     # session, which reaches the running unit over the control socket that
-    # `codemux serve` now publishes.
-    banner "${distro} · step d — pairing URL"
+    # `codemux serve` publishes. With the owner lock off (the default) that
+    # needs no passphrase. The link is printed only to that session; the
+    # managed unit discards its own startup stdout, so no pairing credential
+    # reaches the journal. Captured output is never echoed: it holds a token.
+    banner "${distro} · step d — pairing from a second SSH session"
 
-    local pair_out pair_url
+    local pair_out pair_url serve_log
     pair_out=$(uexec "$distro" "codemux remote pair")
-    printf '%s\n' "$pair_out" | grep -E '^(Pairing link|Token|Endpoint|Expires):' | sed 's/^/      /'
     pair_url=$(printf '%s' "$pair_out" | sed -n 's/^Pairing link:[[:space:]]*//p' | head -1 | tr -d '\r')
-
     if [ -z "$pair_url" ]; then
-        fail "codemux remote pair works against the running unit" "no 'Pairing link:' line"
-        printf '%s\n' "$pair_out" | sed 's/^/      /' >&2
+        fail "codemux remote pair works against the running unit" "no 'Pairing link:' line; output redacted"
     else
-        pass "codemux remote pair works against the running unit" "$pair_url"
-        assert_contains "pairing URL host is the container IP (${ip})" "$pair_url" "//${ip}:${CODEMUX_PORT}"
-        assert_not_contains "pairing URL is NOT loopback" "$pair_url" "127.0.0.1"
-        assert_not_contains "pairing URL is NOT localhost" "$pair_url" "localhost"
+        pass "codemux remote pair works against the running unit"
+        if [[ "$pair_url" == *"//${ip}:${CODEMUX_PORT}"* ]]; then
+            pass "pairing URL host is the container IP (${ip})"
+        else
+            fail "pairing URL host is the container IP (${ip})" "other host; URL redacted"
+        fi
+        if [[ "$pair_url" == *"127.0.0.1"* || "$pair_url" == *"localhost"* ]]; then
+            fail "pairing URL is NOT loopback" "loopback host; URL redacted"
+        else
+            pass "pairing URL is NOT loopback"
+        fi
         # The endpoint the CLI recommends should be the reachable one, and it
         # must say so rather than silently picking loopback.
-        assert_contains "pair reports a non-loopback endpoint" "$pair_out" "Endpoint:      ${ip}"
+        if [[ "$pair_out" == *"Endpoint:      ${ip}"* ]]; then
+            pass "pair reports a non-loopback endpoint"
+        else
+            fail "pair reports a non-loopback endpoint" "output redacted"
+        fi
+    fi
+    if serve_log=$(rexec "$distro" journalctl "_UID=${uid}" --no-pager -o cat 2>&1); then
+        pass "managed service journal is readable"
+        if [[ "$serve_log" == *"Pairing link:"* || ( -n "$pair_url" && "$serve_log" == *"$pair_url"* ) ]]; then
+            fail "managed service journal has no pairing link" "unexpected pairing link; journal contents redacted"
+        else
+            pass "managed service journal has no pairing link"
+        fi
+    else
+        fail "managed service journal is readable" "journalctl exited non-zero; contents redacted"
     fi
 
     # ── (d2) a second `serve` refuses cleanly ────────────────────────────
@@ -531,12 +568,27 @@ run_distro() {
     # The mutual-exclusion guard depends on the control socket being visible
     # from another process. It must lose to `run_serve`'s own check, not to a
     # port collision deeper in the stack.
-    local second_serve
-    second_serve=$(uexec "$distro" "codemux serve; echo RC=\$?")
-    printf '%s\n' "$second_serve" | sed 's/^/      /'
-    assert_not_contains "second \`codemux serve\` exits non-zero" "$second_serve" "RC=0"
-    assert_contains "second \`serve\` reports mutual exclusion" "$second_serve" "already running on this machine"
-    assert_not_contains "second \`serve\` did NOT fail on a port collision" "$second_serve" "Address already in use"
+    local second_serve second_serve_rc
+    if second_serve=$(uexec "$distro" "timeout -k 5s 30s codemux serve"); then
+        second_serve_rc=0
+    else
+        second_serve_rc=$?
+    fi
+    if [ "$second_serve_rc" -eq 1 ]; then
+        pass "second \`codemux serve\` exits with status 1"
+    else
+        fail "second \`codemux serve\` exits with status 1" "exit status ${second_serve_rc}; output redacted"
+    fi
+    if [[ "$second_serve" == *"already running on this machine"* ]]; then
+        pass "second \`serve\` reports mutual exclusion"
+    else
+        fail "second \`serve\` reports mutual exclusion" "expected owner guard; output redacted"
+    fi
+    if [[ "$second_serve" == *"Address already in use"* ]]; then
+        fail "second \`serve\` did NOT fail on a port collision" "port collision; output redacted"
+    else
+        pass "second \`serve\` did NOT fail on a port collision"
+    fi
 
     # ── (e) device registration reached the mock ─────────────────────────
     banner "${distro} · step e — device registration"
@@ -549,7 +601,7 @@ run_distro() {
     if [ -z "$dev_line" ]; then
         fail "POST /api/devices arrived at the mock API" "no request recorded within 60s"
         info "recorded requests:"; mock_requests | sed 's/^/      /'
-        info "journal:"; rexec "$distro" journalctl "_UID=${uid}" -n 60 --no-pager 2>&1 | sed 's/^/      /'
+        service_state_diag "$distro"
     else
         pass "POST /api/devices arrived at the mock API"
         info "registration POST: ${dev_line}"
@@ -572,16 +624,15 @@ run_distro() {
     fi
 
     # The desktop's own view of registration, read back over the control
-    # socket. `web_remote_enable` with no scope/port is the no-op read path —
-    # its result carries the full live `WebRemoteStatus`, whose
+    # socket. `web_remote_status` carries the full live `WebRemoteStatus`, whose
     # `device_registered` / `iroh_node_id` / `device_id` are the registry facts
     # (see `WebRemoteStatus` in src-tauri/src/web_remote/mod.rs).
     local status_json reg_probe reg_registered reg_node reg_dev
-    status_json=$(uexec "$distro" "codemux json web_remote_enable '{}'")
+    status_json=$(uexec "$distro" "codemux json web_remote_status '{}'")
     reg_probe=$(printf '%s' "$status_json" | python3 -c '
 import json,sys
 try:
-    s = json.load(sys.stdin)["data"]["status"]
+    s = json.load(sys.stdin)["data"]
     print("%s|%s|%s|%s" % (s["device_registered"], s["iroh_node_id"],
                            s["device_id"], s["relay_mode_enabled"]))
 except Exception as e:
@@ -788,7 +839,7 @@ except Exception as e:
         info "$(printf '%s' "$post_listening" | head -1)"
     else
         fail "port ${CODEMUX_PORT} listening again after reboot" "nothing bound"
-        info "journal:"; rexec "$distro" journalctl "_UID=${uid}" -n 60 --no-pager 2>&1 | sed 's/^/      /'
+        service_state_diag "$distro"
     fi
 
     # Probe the account API through the target's loopback proxy without

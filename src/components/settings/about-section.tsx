@@ -5,7 +5,6 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Check, Copy, ExternalLink } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import {
   AlertDialog,
@@ -76,24 +75,20 @@ export function AboutSection() {
           description={[version && `Codemux v${version}`, channel].filter(Boolean).join(" · ")}
         >
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
-            className="text-muted-foreground"
             onClick={() => void openUrl(releaseNotesUrl).catch(console.error)}
           >
             Release notes
             <ExternalLink className="size-3.5" />
           </Button>
         </SettingRow>
-        <Separator />
         <UpdatesRow canAutoUpdate={canAutoUpdateFormat((format ?? "").toLowerCase())} />
-        <Separator />
         <DiagnosticsRow />
         {/* The web remote can neither open the host's files nor reset its
             settings: the remote policy does not allow `reset_synced_settings`. */}
         {!remote && (
           <>
-            <Separator />
             <SettingRow
               label="Logs"
               description="Codemux keeps one rotating log file. Attach it to a bug report."
@@ -102,7 +97,6 @@ export function AboutSection() {
                 Show log file
               </Button>
             </SettingRow>
-            <Separator />
             <ResetSettingsRow />
           </>
         )}
@@ -249,7 +243,7 @@ function DiagnosticsRow() {
         {copying ? (
           <Spinner className="size-3.5" aria-hidden />
         ) : copied ? (
-          <Check className="size-3.5 text-status-open" aria-hidden />
+          <Check className="size-3.5 text-ok" aria-hidden />
         ) : (
           <Copy className="size-3.5" aria-hidden />
         )}
@@ -284,7 +278,7 @@ function ResetSettingsRow() {
         label="Reset settings"
         description="Return every synced setting (appearance, editor, terminal, Git, shortcuts, notifications, browser, agent chat and session restore) to its default, and delete your custom themes and custom source-control hosts. Signed in, this applies on every device. Preferences kept only on this device, such as density and sidebar options, stay as they are."
       >
-        <Button variant="destructive" size="sm" disabled={resetting} onClick={() => setConfirming(true)}>
+        <Button variant="outline" size="sm" className="text-bad hover:bg-bad-soft" disabled={resetting} onClick={() => setConfirming(true)}>
           {resetting ? "Resetting…" : "Reset…"}
         </Button>
       </SettingRow>

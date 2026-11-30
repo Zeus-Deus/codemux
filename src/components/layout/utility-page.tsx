@@ -43,19 +43,19 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
     return (
       <div className="relative flex h-screen flex-col bg-background">
         <WindowChrome />
-        {/* `pt-7` (= the 28px WindowChrome drag strip) keeps the back
+        {/* `mt-7` (= the 28px WindowChrome drag strip) keeps the back
             button's hit area entirely below the drag region. */}
-        <div className="flex shrink-0 items-center gap-2 px-3 pb-2 pt-7">
+        <div className="flex h-11 shrink-0 items-center gap-1.5 pl-4 pr-6 mt-7">
           <Button
             variant="ghost"
             size="icon-sm"
             aria-label={backLabel}
-            className="text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+            title={backLabel}
             onClick={onBack}
           >
             <ArrowLeft className="size-4" />
           </Button>
-          <h1 className="min-w-0 truncate text-body font-medium text-foreground">{title}</h1>
+          <h1 className="min-w-0 truncate text-body font-semibold text-foreground">{title}</h1>
           <div className="min-w-0 flex-1" />
           {actions}
         </div>
@@ -72,12 +72,12 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
     <div className="flex h-full min-h-0 flex-col bg-background" data-testid="utility-page">
       <header
         data-tauri-drag-region
-        className="flex h-10 shrink-0 items-center gap-3 pl-5"
+        className="flex h-10 shrink-0 items-center gap-3 pl-6"
         style={{ paddingRight: rightReserve + (overlay ? pluginWidth : 0) }}
       >
         <h1
           data-tauri-drag-region
-          className="min-w-0 truncate text-body font-medium text-foreground"
+          className="min-w-0 truncate text-body font-semibold text-foreground"
         >
           {title}
         </h1>

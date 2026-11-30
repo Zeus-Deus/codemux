@@ -1,6 +1,6 @@
 import { Kbd } from "@/components/ui/kbd";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CornerDownLeft, X } from "lucide-react";
+import { X } from "lucide-react";
 
 import {
   Dialog,
@@ -15,7 +15,8 @@ import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
 import { renameWorkspace } from "@/tauri/commands";
-import { Eyebrow } from "@/components/ui/eyebrow";
+import { Button } from "@/components/ui/button";
+import { KeyHint } from "@/components/ui/key-hint";
 
 export const WORKSPACE_NAME_MAX_LENGTH = 48;
 
@@ -176,7 +177,6 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
     >
       <DialogContent
         showCloseButton={false}
-        overlayClassName="!bg-black/60 supports-backdrop-filter:backdrop-blur-[3px]"
         // Escape belongs to the app's close ladder, which knows this dialog
         // sits above Settings and closes exactly one layer per press. Letting
         // the dialog dismiss itself too would close both at once, since the
@@ -187,28 +187,11 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
           inputRef.current?.focus();
           inputRef.current?.select();
         }}
-        className={cn(
-          "top-[46%] flex w-[436px] max-w-[calc(100vw-48px)] flex-col gap-0 overflow-hidden rounded-lg border border-border bg-popover p-0 text-popover-foreground ring-0",
-          // Same elevation language as `.cm-menu-surface`: the cast shadow
-          // stays literal black (a shadow is an absence of light, not a
-          // themed surface) but its alpha is scheme-aware, because a plume
-          // that reads as "lifted" over a dark app reads as "smeared" over a
-          // white one. The inner top highlight IS a light, so it is derived
-          // from --foreground and flips with the scheme on its own.
-          "shadow-[0_32px_90px_oklch(0_0_0/.20),inset_0_2px_0_color-mix(in_oklch,var(--foreground)_4%,transparent)]",
-          "dark:shadow-[0_32px_90px_oklch(0_0_0/.62),inset_0_2px_0_color-mix(in_oklch,var(--foreground)_4%,transparent)]",
-          "sm:max-w-[436px]",
-        )}
+        className="top-[46%] flex w-[436px] max-w-[calc(100vw-48px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[436px]"
       >
-        <div className="flex items-center gap-2.5 border-b border-border/70 py-[13px] pr-3.5 pl-4">
-          <span
-            aria-hidden
-            className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent-ember/20 text-label font-semibold text-accent-ember"
-          >
-            W
-          </span>
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <DialogTitle className="text-body-lg leading-tight font-semibold tracking-[-0.012em]">
+        <div className="flex items-start gap-2.5 pt-3.5 pr-2.5 pl-4">
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5 pt-0.5">
+            <DialogTitle className="text-body leading-tight font-semibold">
               Rename workspace
             </DialogTitle>
             <DialogDescription
@@ -218,28 +201,30 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
             </DialogDescription>
           </span>
           <DialogClose asChild>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               aria-label="Close rename workspace dialog"
-              className="flex size-6 shrink-0 items-center justify-center rounded-md text-subtle-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="text-subtle-foreground"
             >
-              <X className="size-3" />
-            </button>
+              <X className="size-3.5" />
+            </Button>
           </DialogClose>
         </div>
 
         <form onSubmit={(event) => void handleSubmit(event)}>
-          <div className="flex flex-col gap-[9px] px-4 pt-4 pb-3.5">
-            <Eyebrow asChild className="leading-none">
-              <label htmlFor="rename-workspace-name">Workspace name</label>
-            </Eyebrow>
+          <div className="flex flex-col gap-1.5 px-4 pt-4 pb-3">
+            <label htmlFor="rename-workspace-name" className="text-label text-muted-foreground">
+              Workspace name
+            </label>
             <div
               ref={fieldRef}
               className={cn(
-                "flex h-10 items-center gap-[9px] rounded-md border bg-background/70 px-[11px] transition-[border-color,box-shadow] duration-100",
+                "flex h-8.5 items-center gap-2 rounded-md border bg-popover px-2.5 transition-[border-color,box-shadow] duration-100 focus-within:ring-[3px] focus-within:ring-inset",
                 showError
-                  ? "border-status-attention/60 shadow-[0_0_0_3px_color-mix(in_oklch,var(--status-attention)_14%,transparent)]"
-                  : "border-accent-ember/55 shadow-[0_0_0_3px_color-mix(in_oklch,var(--accent-ember)_13%,transparent)]",
+                  ? "border-bad focus-within:ring-bad/20"
+                  : "border-line-strong focus-within:border-ring focus-within:ring-ring/24",
               )}
             >
               <input
@@ -255,7 +240,7 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="add-gpt5-benchmark-runs"
-                className="h-6 min-w-0 flex-1 border-0 bg-transparent p-0 text-body tracking-[-0.005em] text-foreground outline-none placeholder:text-subtle-foreground selection:bg-accent-ember/40"
+                className="h-6 min-w-0 flex-1 border-0 bg-transparent p-0 text-body-lg text-foreground outline-none placeholder:text-subtle-foreground"
               />
               {name.length > 0 && (
                 <button
@@ -266,16 +251,16 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
                     setTouched(true);
                     inputRef.current?.focus();
                   }}
-                  className="flex size-[18px] shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  className="flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
                 >
                   <X className="size-3" />
                 </button>
               )}
               <span
                 className={cn(
-                  "shrink-0 text-label tabular-nums",
+                  "shrink-0 text-caption tabular-nums",
                   trimmedName.length > WORKSPACE_NAME_MAX_LENGTH
-                    ? "text-status-attention"
+                    ? "text-bad"
                     : "text-subtle-foreground",
                 )}
               >
@@ -285,51 +270,32 @@ function RenameWorkspaceDialogBody({ workspaceId }: { workspaceId: string }) {
             <p
               id="rename-workspace-hint"
               className={cn(
-                "min-h-[15px] text-label leading-[15px] text-pretty",
-                showError
-                  ? "text-status-attention"
-                  : status.kind === "ready"
-                    ? "text-subtle-foreground"
-                    : "text-subtle-foreground",
+                "min-h-4 text-label text-pretty",
+                showError ? "text-bad" : "text-subtle-foreground",
               )}
             >
               {status.message}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 border-t border-hairline-strong bg-surface-1 px-3 py-[11px]">
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-label text-subtle-foreground">
-              <Kbd>esc</Kbd>
-              <span>cancel</span>
+          <div className="flex items-center gap-2 px-4 pb-4">
+            <span className="min-w-0 flex-1">
+              <KeyHint keys="esc" label="cancel" />
             </span>
             <DialogClose asChild>
-              <button
-                type="button"
-                className="flex h-[31px] shrink-0 items-center rounded-lg px-[13px] text-body font-medium text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-              >
+              <Button type="button" variant="secondary">
                 Cancel
-              </button>
+              </Button>
             </DialogClose>
-            <button
+            <Button
               type="submit"
               disabled={submitting}
               aria-disabled={!isDirty || isError}
-              className={cn(
-                "flex h-[31px] shrink-0 items-center gap-2 rounded-lg pr-3 pl-[13px] text-body font-semibold tracking-[-0.005em] transition-[background-color,opacity,filter] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
-                isDirty && !isError
-                  // The ink on the brand accent comes from the palette, not
-                  // from a literal: a light theme darkens its ember, and
-                  // `sidebar-primary-foreground` is the readable pair the
-                  // theme already computed for that exact colour.
-                  ? "cursor-pointer bg-accent-ember text-sidebar-primary-foreground hover:brightness-105"
-                  : "cursor-not-allowed bg-accent text-muted-foreground",
-                isError && "opacity-50",
-                submitting && "opacity-60",
-              )}
+              className="aria-disabled:cursor-not-allowed aria-disabled:bg-line-strong aria-disabled:text-subtle-foreground aria-disabled:hover:bg-line-strong"
             >
-              <span>{submitting ? "Renaming…" : "Rename"}</span>
-              <CornerDownLeft className="size-3 opacity-75" />
-            </button>
+              {submitting ? "Renaming…" : "Rename"}
+              <Kbd aria-hidden className="text-current">↵</Kbd>
+            </Button>
           </div>
         </form>
       </DialogContent>

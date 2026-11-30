@@ -19,6 +19,7 @@ const state = {
   tasks: null as TasksSnapshot | null,
   rightPanelTabs: {} as Record<string, string | null>,
   rightPanelMaximized: false,
+  detailsCardPinned: false,
   rightPanelWidth: 320,
   setRightPanelRowWidth: vi.fn(),
   panelWidths: [] as number[],
@@ -109,6 +110,9 @@ vi.mock("@/stores/ui-store", () => ({
         rightPanelWidth: state.rightPanelWidth,
         rightPanelRowWidth: 0,
         rightPanelMaximized: state.rightPanelMaximized,
+        workspaceDetailsHosted: state.detailsCardPinned,
+        workspaceDetailsMode: "pinned",
+        workspaceDetailsOpen: state.detailsCardPinned,
         setRightPanelWidth: (width: number) => state.panelWidths.push(width),
         resetRightPanelWidth: () => {
           state.panelResets += 1;
@@ -194,6 +198,7 @@ beforeEach(() => {
   state.tasks = null;
   state.rightPanelTabs = {};
   state.rightPanelMaximized = false;
+  state.detailsCardPinned = false;
   state.rightPanelWidth = 320;
   state.panelWidths = [];
   state.panelResets = 0;
@@ -328,7 +333,39 @@ describe("WorkspaceMain chrome rows", () => {
     const { getByTestId } = render(<WorkspaceMain />);
     expect(getByTestId("workspace-content-surface")).not.toHaveClass("pt-10");
   });
+
+  it("gives a pinned details card its own lane beside a sole chat", () => {
+    state.enableAgentChat = true;
+    state.workspace = makeWorkspace({ surfaces: [SOLE_CHAT_SURFACE] });
+    const { getByTestId, rerender } = render(<WorkspaceMain />);
+    const surface = getByTestId("workspace-content-surface");
+    expect(surface.style.paddingRight).toBe("");
+    state.detailsCardPinned = true;
+    rerender(<WorkspaceMain />);
+    expect(surface.style.paddingRight).toBe("18.125rem");
+  });
+
+  it("leaves a terminal surface edge to edge under a pinned card", () => {
+    state.enableAgentChat = true;
+    state.detailsCardPinned = true;
+    const { getByTestId } = render(<WorkspaceMain />);
+    expect(getByTestId("workspace-content-surface").style.paddingRight).toBe("");
+  });
 });
+
+const SOLE_CHAT_SURFACE: WorkspaceSnapshot["surfaces"][number] = {
+  surface_id: "surface-1",
+  title: "Agent Chat",
+  active_pane_id: "pane-chat",
+  root: {
+    kind: "agent_chat",
+    pane_id: "pane-chat",
+    title: "Agent Chat",
+    thread_id: "thread-1",
+    provider: "claude",
+    cwd: "/p",
+  },
+};
 
 describe("WorkspaceMain draft branch chrome", () => {
   it("uses the chat draft on mobile even with desktop lazy creation disabled", async () => {

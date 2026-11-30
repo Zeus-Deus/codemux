@@ -64,8 +64,8 @@ describe("SidebarProjectFilter", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: "Filter by project" }));
-    expect(screen.getByRole("menuitemradio", { name: "Alpha" })).toHaveTextContent(/^AAlpha3$/);
-    expect(screen.getByRole("menuitemradio", { name: "Beta" })).toHaveTextContent(/^BBeta$/);
+    expect(screen.getByRole("menuitemradio", { name: "Alpha" })).toHaveTextContent(/^ALAlpha3$/);
+    expect(screen.getByRole("menuitemradio", { name: "Beta" })).toHaveTextContent(/^BTBeta$/);
     expect(screen.getByRole("menuitemradio", { name: "All projects" })).toHaveTextContent(/^All projects3$/);
   });
 });

@@ -1764,6 +1764,19 @@ impl DatabaseStore {
     }
 }
 
+/// What a change that must survive a restart says when the backend runs on
+/// the startup in-memory fallback.
+pub(crate) const NOT_DURABLE: &str = "Codemux is running without its database (it fell back to memory when it started), so this change could not be saved. Restart Codemux and try again.";
+
+/// A test database in a file, for code that refuses the in-memory fallback.
+#[cfg(test)]
+pub fn init_test_file_database(path: &std::path::Path) -> DatabaseStore {
+    let conn = Connection::open(path).expect("Failed to open the test database file");
+    conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    create_schema(&conn).unwrap();
+    DatabaseStore::from_connection(conn)
+}
+
 #[cfg(test)]
 pub fn init_test_database() -> DatabaseStore {
     let conn = Connection::open_in_memory().expect("Failed to open in-memory database");
@@ -6449,6 +6462,19 @@ impl DatabaseStore {
         Self::require_persistent_auth_connection(&conn)
     }
 
+    /// Refuse to acknowledge a change as saved while the backend runs on the
+    /// startup in-memory fallback: it would not survive a restart. The same
+    /// check as [`Self::require_persistent_auth_storage`], with a message for
+    /// the person.
+    pub(crate) fn require_persistent_storage(&self) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        Self::require_persistent_storage_connection(&conn)
+    }
+
+    fn require_persistent_storage_connection(conn: &Connection) -> Result<(), String> {
+        Self::require_persistent_auth_connection(conn).map_err(|_| NOT_DURABLE.to_string())
+    }
+
     fn require_persistent_auth_connection(conn: &Connection) -> Result<(), String> {
         let path: String = conn
             .query_row("PRAGMA database_list", [], |row| row.get(2))
@@ -6530,6 +6556,43 @@ impl DatabaseStore {
             self.mark_account_auth_verified_if_current(encrypted_data);
         }
         Ok(saved)
+    }
+
+    /// [`Self::save_auth_token_if_revision`] and a settings-row write in one
+    /// `IMMEDIATE` transaction: the revision check, the account-session
+    /// revocation, the auth record and the setting all commit together or not
+    /// at all. `Ok(false)` (nothing written) when the revision moved on.
+    pub(crate) fn save_auth_token_and_setting_if_revision(
+        &self,
+        encrypted_data: &[u8],
+        account_id: Option<&str>,
+        expected_revision: i64,
+        setting: (&str, &str),
+    ) -> Result<bool, String> {
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let transaction = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|error| error.to_string())?;
+            Self::require_persistent_storage_connection(&transaction)?;
+            if !Self::advance_auth_revision(&transaction, Some(expected_revision))? {
+                return Ok(false);
+            }
+            Self::revoke_account_sessions(&transaction, None)?;
+            Self::write_auth_token(&transaction, encrypted_data)?;
+            Self::write_setting(&transaction, setting.0, setting.1)?;
+            transaction.commit().map_err(|error| error.to_string())?;
+        }
+        if account_id.is_some() {
+            self.mark_account_auth_verified_if_current(encrypted_data);
+        }
+        Ok(true)
+    }
+
+    /// Run SQL directly, for tests that need to inject a failure.
+    #[cfg(test)]
+    pub(crate) fn execute_batch_for_test(&self, sql: &str) {
+        self.conn.lock().unwrap().execute_batch(sql).unwrap();
     }
 
     fn replace_auth_token(
@@ -7201,6 +7264,47 @@ mod tests {
         assert!(db.load_auth_token().is_none());
         assert!(db.web_remote_get_session("account").unwrap().revoked);
         assert!(!db.web_remote_get_session("pair").unwrap().revoked);
+    }
+
+    #[test]
+    fn a_failed_setting_write_rolls_back_the_auth_save_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = init_test_file_database(&dir.path().join("codemux.db"));
+        db.set_setting("web_remote.config", "before").unwrap();
+        let revision = db.auth_session_revision().unwrap();
+        db.execute_batch_for_test(
+            "CREATE TEMP TRIGGER fail_remote_settings BEFORE UPDATE ON settings
+             WHEN NEW.key = 'web_remote.config' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let error = db
+            .save_auth_token_and_setting_if_revision(b"new-session", Some("u1"), revision, ("web_remote.config", "after"))
+            .unwrap_err();
+        assert!(error.contains("injected"), "{error}");
+        assert_eq!(db.load_auth_token(), None, "the auth record rolled back");
+        assert_eq!(db.auth_session_revision().unwrap(), revision, "and so did the revision");
+        assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("before"));
+
+        db.execute_batch_for_test("DROP TRIGGER fail_remote_settings;");
+        assert!(db.save_auth_token_and_setting_if_revision(b"new-session", Some("u1"), revision, ("web_remote.config", "after")).unwrap());
+        assert_eq!(db.load_auth_token().as_deref(), Some(&b"new-session"[..]));
+        assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("after"));
+        assert_eq!(db.auth_session_revision().unwrap(), revision + 1);
+        // A stale revision writes nothing, the setting included.
+        assert!(!db.save_auth_token_and_setting_if_revision(b"stale", None, revision, ("web_remote.config", "stale")).unwrap());
+        assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("after"));
+    }
+
+    #[test]
+    fn the_in_memory_fallback_refuses_a_change_that_must_survive_a_restart() {
+        let memory = DatabaseStore::new_in_memory();
+        assert_eq!(memory.require_persistent_storage().unwrap_err(), NOT_DURABLE);
+        let revision = memory.auth_session_revision().unwrap();
+        let refused = memory.save_auth_token_and_setting_if_revision(b"s", Some("u1"), revision, ("web_remote.config", "x"));
+        assert_eq!(refused.unwrap_err(), NOT_DURABLE);
+        assert_eq!(memory.load_auth_token(), None);
+        assert_eq!(memory.auth_session_revision().unwrap(), revision);
+        let dir = tempfile::tempdir().unwrap();
+        assert!(init_test_file_database(&dir.path().join("codemux.db")).require_persistent_storage().is_ok());
     }
 
     #[test]

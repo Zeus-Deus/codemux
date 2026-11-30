@@ -11,7 +11,6 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-  CommandSeparator,
 } from "@/components/ui/command";
 import { Check, ChevronDown, FolderOpen, FolderPlus } from "lucide-react";
 import {
@@ -21,9 +20,10 @@ import {
 } from "@/stores/app-store";
 import { useHosts } from "@/stores/hosts-store";
 import { basename } from "@/lib/path";
-import { dbGetRecentProjects, dbGetUiState } from "@/tauri/commands";
+import { dbGetRecentProjects } from "@/tauri/commands";
+import { useProjectAppearance } from "@/components/layout/use-project-appearance";
 import { useProjectActions } from "@/hooks/use-project-actions";
-import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
 
 interface ProjectPickerProps {
   value: string | null;
@@ -35,29 +35,16 @@ interface RecentProject {
   name: string;
 }
 
-/**
- * Per-project avatar inputs, mirrored from the same device-local UI state the
- * sidebar reads (`project.color:`, `project.image:`, `project.image.v:`) so the
- * picker renders the exact same circular favicon/color/letter the sidebar does.
- */
-interface ProjectAvatarState {
-  color: string | null;
-  image: string | null;
-  imageVersion: string | null;
+/** A project's tag in its own colour, read from the shared appearance
+ *  store the sidebar uses. */
+function PickerProjectTag({ name, path }: { name: string; path: string }) {
+  const appearance = useProjectAppearance(path);
+  return <ProjectTag name={name} color={appearance.customColor} />;
 }
-
-const EMPTY_AVATAR: ProjectAvatarState = {
-  color: null,
-  image: null,
-  imageVersion: null,
-};
 
 export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
   const [open, setOpen] = useState(false);
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
-  const [projectAvatars, setProjectAvatars] = useState<
-    Record<string, ProjectAvatarState>
-  >({});
 
   const workspaces = useAppStore((s) => s.appState?.workspaces ?? []);
   const homeDir = useHomeDir();
@@ -67,55 +54,19 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
   const hosts = useHosts();
   const projectGroups = useProjectGroupedWorkspaces(workspaces, homeDir, hosts);
 
-  // Load recent projects plus each project's avatar (accent color + custom
-  // image + favicon cache-bust token) when the popover opens, so the picker
-  // shows the same circular favicon the sidebar does instead of a bare letter.
+  // Load recent projects when the popover opens.
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-
-    const loadAvatar = async (
-      path: string,
-    ): Promise<[string, ProjectAvatarState]> => {
-      const [color, image, imageVersion] = await Promise.all([
-        dbGetUiState(`project.color:${path}`).catch(() => null),
-        dbGetUiState(`project.image:${path}`).catch(() => null),
-        dbGetUiState(`project.image.v:${path}`).catch(() => null),
-      ]);
-      return [
-        path,
-        {
-          color: color || null,
-          image: image || null,
-          imageVersion: imageVersion || null,
-        },
-      ];
-    };
-
-    (async () => {
-      let recents: RecentProject[] = [];
-      try {
-        recents = await dbGetRecentProjects(10);
-      } catch {
-        recents = [];
-      }
-      if (cancelled) return;
-      setRecentProjects(recents);
-
-      // Resolve avatar state for every project shown in either group.
-      const paths = new Set<string>([
-        ...projectGroups.map((g) => g.projectPath),
-        ...recents.map((p) => p.path),
-      ]);
-      const entries = await Promise.all([...paths].map(loadAvatar));
-      if (cancelled) return;
-      setProjectAvatars(Object.fromEntries(entries));
-    })();
-
+    dbGetRecentProjects(10)
+      .catch(() => [] as RecentProject[])
+      .then((recents) => {
+        if (!cancelled) setRecentProjects(recents);
+      });
     return () => {
       cancelled = true;
     };
-  }, [open, projectGroups]);
+  }, [open]);
 
   const activeProjectPaths = useMemo(
     () => new Set(projectGroups.map((g) => g.projectPath)),
@@ -136,9 +87,6 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
     return basename(value);
   }, [value, projectGroups, recentProjects]);
 
-  const selectedAvatar = value
-    ? projectAvatars[value] ?? EMPTY_AVATAR
-    : EMPTY_AVATAR;
   const { openProject, openAddProject } = useProjectActions();
 
   const handleOpenProject = async () => {
@@ -154,28 +102,18 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-1 text-label text-muted-foreground transition-colors duration-150 hover:bg-surface-3 hover:text-foreground"
+          aria-label={`Project: ${selectedName || "none"}`}
+          className="-mx-1.5 inline-flex h-7 min-w-0 items-center gap-1.75 rounded-sm px-1.5 text-body-sm text-foreground transition-colors duration-100 hover:bg-sel"
         >
           {selectedName ? (
-            // `size="sm"` keeps the trigger pill the same height
-            // as the neighboring device + branch pills (their
-            // icons are 14px lucide glyphs). The full-size avatar
-            // is still used inside the dropdown list below.
-            <ProjectAvatar
-              name={selectedName}
-              color={selectedAvatar.color}
-              imageUrl={selectedAvatar.image}
-              cacheBust={selectedAvatar.imageVersion}
-              size="sm"
-              shape="circle"
-            />
+            <PickerProjectTag name={selectedName} path={value ?? ""} />
           ) : (
-            <FolderOpen className="size-3.5" />
+            <FolderOpen className="size-3.5 text-muted-foreground" />
           )}
-          <span className="max-w-[120px] truncate">
+          <span className="max-w-[160px] truncate">
             {selectedName || "Select project"}
           </span>
-          <ChevronDown className="size-3 opacity-40" />
+          <ChevronDown className="size-3 text-subtle-foreground" />
         </button>
       </PopoverTrigger>
       <PopoverContent className="w-60 p-0" align="start">
@@ -193,19 +131,11 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
                       onChange(g.projectPath, g.projectName);
                       setOpen(false);
                     }}
-                    className="text-label gap-2"
                   >
-                    <ProjectAvatar
-                      name={g.projectName}
-                      color={projectAvatars[g.projectPath]?.color}
-                      imageUrl={projectAvatars[g.projectPath]?.image}
-                      cacheBust={projectAvatars[g.projectPath]?.imageVersion}
-                      size="md"
-                      shape="circle"
-                    />
+                    <PickerProjectTag name={g.projectName} path={g.projectPath} />
                     <span className="flex-1 truncate">{g.projectName}</span>
                     {value === g.projectPath && (
-                      <Check className="ml-auto size-3.5 text-primary" />
+                      <Check className="ml-auto size-3.5 text-foreground" />
                     )}
                   </CommandItem>
                 ))}
@@ -221,31 +151,22 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
                       onChange(p.path, p.name);
                       setOpen(false);
                     }}
-                    className="text-label gap-2"
                   >
-                    <ProjectAvatar
-                      name={p.name}
-                      color={projectAvatars[p.path]?.color}
-                      imageUrl={projectAvatars[p.path]?.image}
-                      cacheBust={projectAvatars[p.path]?.imageVersion}
-                      size="md"
-                      shape="circle"
-                    />
+                    <PickerProjectTag name={p.name} path={p.path} />
                     <span className="flex-1 truncate">{p.name}</span>
                     {value === p.path && (
-                      <Check className="ml-auto size-3.5 text-primary" />
+                      <Check className="ml-auto size-3.5 text-foreground" />
                     )}
                   </CommandItem>
                 ))}
               </CommandGroup>
             )}
           </CommandList>
-          <CommandSeparator className="my-1" />
-          <div className="p-1">
+          <div className="px-1 pb-1">
             <button
               type="button"
               onClick={handleOpenProject}
-              className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-label text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors duration-150"
+              className="flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
             >
               <FolderOpen className="size-3.5" />
               Open project
@@ -256,7 +177,7 @@ export function ProjectPicker({ value, onChange }: ProjectPickerProps) {
                 setOpen(false);
                 openAddProject("new");
               }}
-              className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-label text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors duration-150"
+              className="flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-body-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
             >
               <FolderPlus className="size-3.5" />
               New project

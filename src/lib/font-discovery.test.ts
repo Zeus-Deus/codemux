@@ -13,6 +13,8 @@ describe("font discovery", () => {
 
     expect(families.filter((family) => family.toLowerCase() === "fira code")).toHaveLength(1);
     expect(families).toContain("Aptos");
+    expect(families).toContain("Geist Variable");
+    expect(families).toContain("Geist Mono Variable");
     expect(families).toContain("Inter Variable");
     expect(families).toContain("JetBrains Mono Variable");
     expect(families).toContain("system-ui");

@@ -41,19 +41,19 @@ export const TaskSummaryCard = memo(function TaskSummaryCard({
       disabled={!interactive}
       data-testid="task-receipt"
       className={cn(
-        "flex w-full items-center gap-2.5 rounded-lg border border-hairline bg-surface-1 px-3 py-2 text-left transition-colors duration-150",
+        "group/receipt -mx-2 flex w-[calc(100%+1rem)] items-center gap-2.5 rounded-sm px-2 py-1 text-left text-body-sm text-muted-foreground transition-colors duration-100",
         interactive
-          ? "cursor-pointer hover:border-border hover:bg-surface-2"
+          ? "cursor-pointer hover:bg-sel hover:text-foreground"
           : "cursor-default",
       )}
     >
       <ListTodo
-        className="size-3.5 shrink-0 text-muted-foreground"
+        className="size-3.5 shrink-0"
         aria-hidden
       />
-      <span className="min-w-0 flex-1 truncate text-label text-foreground/80">
+      <span className="min-w-0 flex-1 truncate">
         {done > 0 ? "Task list updated" : "Task list created"} ·{" "}
-        <span className="font-semibold text-foreground">
+        <span className="font-medium text-foreground">
           {done > 0
             ? `${done}/${todos.length} done`
             : `${todos.length} item${todos.length === 1 ? "" : "s"}`}
@@ -61,11 +61,11 @@ export const TaskSummaryCard = memo(function TaskSummaryCard({
       </span>
       {interactive && (
         <>
-          <span className="shrink-0 font-mono text-label text-muted-foreground">
+          <span className="shrink-0 text-label font-medium">
             Open in panel
           </span>
           <ChevronRight
-            className="size-3 shrink-0 text-muted-foreground"
+            className="size-3 shrink-0"
             aria-hidden
           />
         </>

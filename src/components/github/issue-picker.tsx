@@ -25,13 +25,13 @@ function IssueRow({
       aria-selected={isFocused}
       className={cn(
         "group/row flex items-center gap-2 px-2 py-1.5 cursor-pointer rounded-sm transition-colors duration-150",
-        isFocused ? "bg-accent" : "hover:bg-accent/50",
+        isFocused ? "bg-sel" : "hover:bg-sel",
       )}
       onClick={onSelect}
       onMouseEnter={onMouseEnter}
     >
       {issue.state === "Open" ? (
-        <CircleDot className="size-3.5 shrink-0 text-success" />
+        <CircleDot className="size-3.5 shrink-0 text-ok" />
       ) : (
         <CircleCheck className="size-3.5 shrink-0 text-muted-foreground" />
       )}
@@ -233,7 +233,7 @@ export function IssuePickerPanel({
 
       {/* Search */}
       <div className="px-2 pb-1.5">
-        <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 h-7">
+        <div className="flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-popover px-2.5">
           <Search className="size-3 text-muted-foreground shrink-0" />
           <input
             ref={inputRef}

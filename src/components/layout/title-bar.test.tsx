@@ -37,7 +37,22 @@ const state = {
 // Heavy / GUI-only children → sentinels.
 vi.mock("./title-bar-tabs", () => ({
   TitleBarTabs: () => <div data-testid="titlebar-tabs" />,
+  TitleBarHeading: ({ projectName }: { projectName: string | null }) => (
+    <div data-testid="titlebar-heading">{projectName}</div>
+  ),
 }));
+vi.mock("./run-button", async () => {
+  const { useState } = await import("react");
+  let mounts = 0;
+  return {
+    // `data-mount` changes only when the component is mounted afresh, the
+    // way the real one loses its open form and draft.
+    RunButton: ({ variant }: { variant?: string }) => {
+      const [mount] = useState(() => ++mounts);
+      return <div data-testid="titlebar-run" data-variant={variant} data-mount={mount} />;
+    },
+  };
+});
 vi.mock("./agent-launcher", () => ({
   AgentLauncher: () => <div data-testid="agent-launcher" />,
   DraftAgentLauncher: () => <div data-testid="draft-agent-launcher" />,
@@ -217,6 +232,12 @@ vi.mock("@/lib/toast", () => ({
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
 
+const twoTabs: WorkspaceSnapshot["tabs"] = [
+  { tab_id: "tab-1", kind: "terminal", title: "Chat", surface_id: "surface-1", browser_id: null, icon: null },
+  { tab_id: "tab-2", kind: "terminal", title: "zsh", surface_id: "surface-2", browser_id: null, icon: null },
+];
+let workspaceTabs: WorkspaceSnapshot["tabs"] = [];
+
 function makeWorkspace(): WorkspaceSnapshot {
   return {
     workspace_id: "ws-1",
@@ -238,7 +259,7 @@ function makeWorkspace(): WorkspaceSnapshot {
     pr_url: null,
     linked_issue: null,
     notifications_muted: false,
-    tabs: [],
+    tabs: workspaceTabs,
     active_tab_id: "tab-1",
     active_surface_id: "surface-1",
     surfaces: [],
@@ -263,6 +284,7 @@ function renderBar() {
 }
 
 beforeEach(() => {
+  workspaceTabs = [];
   sidebarGapWidth = 256;
   state.enableAgentChat = false;
   state.enableLazy = false;
@@ -320,9 +342,36 @@ describe("TitleBar chrome gating", () => {
     expect(queryByTestId("window-controls")).toBeInTheDocument();
   });
 
+  it("names the project and shows no tab strip for a workspace with one tab", () => {
+    state.enableAgentChat = true;
+    workspaceTabs = twoTabs.slice(0, 1);
+    const { getByTestId, queryByTestId } = renderBar();
+    expect(getByTestId("titlebar-heading")).toHaveTextContent("p");
+    expect(queryByTestId("titlebar-tabs")).toBeNull();
+    expect(getByTestId("agent-launcher")).toBeInTheDocument();
+    expect(getByTestId("titlebar-run")).toHaveAttribute("data-variant", "titlebar");
+  });
+
+  it("gives each workspace its own Run button, so a run form never crosses over", () => {
+    state.enableAgentChat = true;
+    workspaceTabs = twoTabs.slice(0, 1);
+    const { getByTestId, rerender } = renderBar();
+    const first = getByTestId("titlebar-run").getAttribute("data-mount");
+
+    state.workspaceId = "ws-2";
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TitleBar sidebarOpen onToggleSidebar={() => {}} />
+      </TooltipProvider>,
+    );
+    expect(getByTestId("titlebar-run").getAttribute("data-mount")).not.toBe(first);
+  });
+
   it("merges tabs + launcher into the bar when the Beta is ON", () => {
     state.enableAgentChat = true;
+    workspaceTabs = twoTabs;
     const { getByRole, getByTestId, queryByTestId } = renderBar();
+    expect(getByTestId("titlebar-heading")).toBeInTheDocument();
     expect(getByTestId("titlebar-tabs")).toBeInTheDocument();
     expect(getByTestId("agent-launcher")).toBeInTheDocument();
     // Rehomed right cluster.
@@ -706,7 +755,7 @@ describe("TitleBar GUI chrome — drag regions", () => {
 });
 
 describe("TitleBar GUI chrome — pinned preset tiles default to none", () => {
-  it("renders no tiles and no divider when the titlebar-pins store is empty, even though every preset has preset.pinned=true", () => {
+  it("renders no tiles when the titlebar-pins store is empty, even though every preset has preset.pinned=true", () => {
     // Regression coverage: `preset.pinned` means "show in the legacy
     // PresetBar" (src-tauri/src/presets.rs ships that true on nearly
     // every built-in). Tiles here must be gated on the separate,
@@ -736,7 +785,7 @@ describe("TitleBar GUI chrome — pinned preset tiles", () => {
     });
   });
 
-  it("renders the ember chat favorite tile and launches a new chat tab on click", async () => {
+  it("renders the chat favorite tile and launches a new chat tab on click", async () => {
     const { getByTestId } = renderBar();
     await userEvent.click(getByTestId("titlebar-favorite-builtin-chat-agent"));
     expect(vi.mocked(agentChatCreatePane)).toHaveBeenCalledWith(
@@ -747,7 +796,7 @@ describe("TitleBar GUI chrome — pinned preset tiles", () => {
     );
   });
 
-  it("renders a neutral tile for a pinned CLI preset, right of a divider", () => {
+  it("renders a tile for a pinned CLI preset", () => {
     const { getByTestId } = renderBar();
     expect(getByTestId("titlebar-pin-cli-claude")).toBeInTheDocument();
   });

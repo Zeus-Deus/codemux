@@ -46,7 +46,7 @@ export function DebugExitDialog({ open, onChoose }: Props) {
         if (!next) onChoose("cancel");
       }}
     >
-      <DialogContent className="sm:max-w-[440px]">
+      <DialogContent className="sm:max-w-110">
         <DialogHeader>
           <DialogTitle>Remove debug markers?</DialogTitle>
           <DialogDescription>

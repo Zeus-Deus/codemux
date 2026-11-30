@@ -213,7 +213,7 @@ describe("WorkspaceStatusCluster", () => {
     mocks.workspace = makeWorkspace({ git_behind: 5, git_ahead: 2 });
     render(<WorkspaceStatusCluster />);
     const ahead = screen.getByTitle("2 commits ahead");
-    expect(ahead).toHaveClass("text-success");
+    expect(ahead).toHaveClass("text-ok");
     expect(ahead).toHaveClass("group-data-[hide-git-counts]/ctx:hidden");
     expect(screen.getByTitle("5 commits behind")).toHaveClass(
       "group-data-[hide-git-counts]/ctx:hidden",

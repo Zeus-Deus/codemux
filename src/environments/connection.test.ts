@@ -4,9 +4,11 @@ import type { RegisteredDevice } from "@/remote/device-registry";
 import { DeviceRegistryError } from "@/remote/device-registry";
 import { encodeFrame, FrameDecoder, KIND_TEXT } from "@/remote/iroh-codec";
 import type { IrohByteStream, IrohDialer } from "@/remote/iroh-transport";
+import { remoteNeedsYouWorkspaceIds } from "@/lib/needs-you";
 import type { AppStateSnapshot, PaneStatus, RevisionedDelta, WorkspaceSnapshot } from "@/tauri/types";
 
 import { openEnvironmentConnection } from "./connection";
+import { remoteWorkspaces } from "./remote-workspaces";
 import { retryEnvironmentConnection, startEnvironmentRuntime } from "./runtime";
 import { useEnvironmentsStore, type EnvironmentView } from "./store";
 
@@ -179,8 +181,8 @@ describe("openEnvironmentConnection", () => {
     for (const event of ["app-state-changed", "app-state-delta", "app-state-revision"]) {
       expect(machine.frames).toContainEqual({ t: "listen", event });
     }
-    expect(patches).toContainEqual({ status: "connected", error: null });
-    expect(patches).toContainEqual({ appState: snapshot(1, ["auth-refactor"]) });
+    expect(patches).toContainEqual({ status: "connected", error: null, awaitingSnapshot: true });
+    expect(patches).toContainEqual({ appState: snapshot(1, ["auth-refactor"]), awaitingSnapshot: false });
 
     machine.send({ t: "event", event: "app-state-changed", payload: snapshot(2, ["auth-refactor", "new-chat"]) });
     await settle();
@@ -190,6 +192,75 @@ describe("openEnvironmentConnection", () => {
     await settle();
     expect(machine.closed).toBe(true);
   });
+
+  it.each(["removed", "unchanged"] as const)(
+    "keeps a cached blocker out of the queue until a same-revision reconnect snapshot shows it was %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const blockedState = (id: string): AppStateSnapshot => {
+        const appState = snapshot(1, [id]);
+        appState.workspaces[0].surfaces = [
+          {
+            surface_id: "surface",
+            title: "Terminal",
+            active_pane_id: "pane",
+            root: { kind: "terminal", pane_id: "pane", session_id: "session", title: "Terminal" },
+          },
+        ];
+        return { ...appState, pane_statuses: { pane: "permission" } };
+      };
+      const cached = blockedState("old-blocker");
+      const first = new FakeMachine((frame) => {
+        if (frame.t === "hello-account") return { t: "welcome", session_id: "s1" };
+        if (frame.t === "invoke" && frame.cmd === "get_app_state") {
+          return { t: "ok", id: frame.id, data: cached };
+        }
+        return null;
+      });
+      const reconnected = new FakeMachine((frame) =>
+        frame.t === "hello-account" ? { t: "welcome", session_id: "s2" } : null,
+      );
+      const { onUpdate } = collect();
+      const other = { ...device, id: "8", deviceId: "env-z", name: "workstation" };
+      useEnvironmentsStore.getState().setCatalog([device, other]);
+      useEnvironmentsStore.getState().update(other.deviceId, {
+        status: "connected",
+        appState: blockedState("live-blocker"),
+      });
+      const blockers = () => remoteNeedsYouWorkspaceIds(
+        remoteWorkspaces(Object.values(useEnvironmentsStore.getState().environments)),
+      );
+      const dial = vi.fn(async () => reconnected).mockResolvedValueOnce(first);
+      const connection = openEnvironmentConnection({
+        device, registry: { connectDevice: async () => grant }, dialer: { dial }, onUpdate,
+      });
+      try {
+        const both = [`${device.deviceId}/old-blocker`, `${other.deviceId}/live-blocker`];
+        await vi.advanceTimersByTimeAsync(0);
+        expect(blockers()).toEqual(both);
+
+        first.close();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(blockers()).toEqual(both.slice(1));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(useEnvironmentsStore.getState().environments[device.deviceId]).toMatchObject({
+          status: "connected", awaitingSnapshot: true, appState: cached,
+        });
+        expect(blockers()).toEqual(both.slice(1));
+
+        const request = reconnected.frames.find((frame) => frame.cmd === "get_app_state");
+        expect(request).toBeDefined();
+        reconnected.send({
+          t: "ok", id: request?.id, data: outcome === "removed" ? snapshot(1, []) : cached,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(useEnvironmentsStore.getState().environments[device.deviceId].awaitingSnapshot).toBe(false);
+        expect(blockers()).toEqual(outcome === "removed" ? both.slice(1) : both);
+      } finally {
+        connection.close();
+      }
+    },
+  );
 
   it.each<PaneStatus>(["working", "permission"])("applies a delta-only %s clear and rejects stale deliveries", async (status) => {
     const initial = { ...snapshot(10, ["chat"]), pane_statuses: { pane: status } };

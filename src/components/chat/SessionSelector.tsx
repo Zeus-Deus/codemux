@@ -87,13 +87,13 @@ export function SessionSelector({
           aria-label="Chat history"
           data-testid="session-selector-trigger"
         >
-          <span className="max-w-[200px] truncate">{triggerLabel}</span>
+          <span className="max-w-50 truncate">{triggerLabel}</span>
           <ChevronDown className="size-3" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="w-80 max-h-[400px] overflow-y-auto"
+        className="w-80 max-h-100 overflow-y-auto"
         data-testid="session-selector-content"
       >
         <SessionHistoryList

@@ -313,13 +313,13 @@ describe("WorkflowRunCard — terminal summary rows", () => {
     expect(useUIStore.getState().rightPanelTabs["ws-1"]).toBe("orchestration");
   });
 
-  it("renders a failed summary row with the attention tone", () => {
+  it("renders a failed summary row with the failure tone", () => {
     const item = workflowItem({ status: "failed", agentCount: 5, durationMs: 12000 });
     const { container } = render(
       <WorkflowRunCard item={item} approval={null} onDecide={vi.fn()} />,
     );
     expect(screen.getByText(/Workflow failed/)).toBeInTheDocument();
-    expect(container.querySelector(".text-status-attention")).not.toBeNull();
+    expect(container.querySelector(".text-bad")).not.toBeNull();
   });
 
   it("renders a stopped summary row with a muted tone", () => {
@@ -328,7 +328,7 @@ describe("WorkflowRunCard — terminal summary rows", () => {
       <WorkflowRunCard item={item} approval={null} onDecide={vi.fn()} />,
     );
     expect(screen.getByText(/Workflow stopped/)).toBeInTheDocument();
-    expect(container.querySelector(".text-status-attention")).toBeNull();
+    expect(container.querySelector(".text-bad")).toBeNull();
   });
 });
 

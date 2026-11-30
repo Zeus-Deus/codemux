@@ -1,7 +1,6 @@
 import { memo } from "react";
-import { CircleDotDashed } from "lucide-react";
-
-import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import type { ChatDraft } from "@/stores/chat-draft-store";
 import { useProjectAppearance } from "./use-project-appearance";
@@ -13,28 +12,18 @@ export function CardProgressSweep() {
   return (
     <span
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-2.5 bottom-0 h-px overflow-hidden"
+      className="pointer-events-none absolute inset-x-2 bottom-0 h-px overflow-hidden"
     >
-      <span className="cm-sweep absolute left-0 top-0 h-px w-[38%] bg-gradient-to-r from-transparent via-accent-ember to-transparent" />
+      <span className="cm-sweep absolute left-0 top-0 h-px w-[38%] bg-gradient-to-r from-transparent via-muted-foreground to-transparent" />
     </span>
   );
 }
 
-/** The project's own colour / image, so the stand-in already wears the
- *  avatar the real card will. */
-function ThemedProjectAvatar({ name, path }: { name: string; path: string }) {
+/** The project's own colour, so the stand-in already wears the tag the real
+ *  row will. */
+function ThemedProjectTag({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return (
-    <ProjectAvatar
-      name={name}
-      color={appearance.customColor}
-      imageUrl={appearance.imageUrl}
-      cacheBust={appearance.imageVersion}
-      size="sm"
-      shape="square"
-      className="shrink-0 font-bold"
-    />
-  );
+  return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
 /**
@@ -79,35 +68,24 @@ export const SidebarCreatingCard = memo(function SidebarCreatingCard({
       <div
         role="status"
         aria-label={`Creating workspace: ${title}`}
-        className="relative mb-1.5 select-none rounded-lg border border-border bg-surface-3 px-2.5 py-2"
+        className="relative flex select-none flex-col gap-0.75 rounded-control p-2"
       >
-        <div className="flex min-h-5 items-center gap-1.5">
+        <div className="flex h-5 min-w-0 items-center">
+          <span className="min-w-0 truncate text-body-sm font-semibold text-foreground">
+            {title}
+          </span>
+        </div>
+        <div className="flex h-4.5 min-w-0 items-center gap-1.5 text-label">
+          <span className="flex shrink-0 items-center gap-1.5 text-foreground">
+            <StatusSymbol status="working" labelled={false} />
+            <span className="shimmer font-medium">Creating</span>
+          </span>
           {projectPath ? (
-            <ThemedProjectAvatar name={projectName} path={projectPath} />
+            <ThemedProjectTag name={projectName} path={projectPath} />
           ) : (
-            <ProjectAvatar
-              name={projectName}
-              size="sm"
-              shape="square"
-              className="shrink-0 font-bold"
-            />
+            <ProjectTag name={projectName} />
           )}
-          <span className="min-w-0 truncate text-label font-medium tracking-[0.01em] text-subtle-foreground">
-            {projectName}
-          </span>
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-label font-semibold text-muted-foreground">
-            <CircleDotDashed
-              aria-hidden
-              className="size-3.5 motion-safe:animate-spin [animation-duration:2.4s]"
-            />
-            <span className="shimmer">Creating</span>
-          </span>
-        </div>
-        <div className="mt-0.5 truncate text-body font-medium leading-[1.35] text-foreground">
-          {title}
-        </div>
-        <div className="mt-1 truncate font-mono text-label leading-tight text-subtle-foreground">
-          {step}
+          <span className="min-w-0 truncate text-subtle-foreground">{step}</span>
         </div>
         <CardProgressSweep />
       </div>

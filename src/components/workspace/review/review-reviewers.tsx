@@ -3,15 +3,18 @@ import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { requestPrReview } from "@/tauri/commands";
 import type { PullRequestInfo } from "@/tauri/types";
-import { btnEmber, tzBody, tzEyebrow, tzMeta, tzMetaNum } from "./review-ui";
+import { Clock } from "lucide-react";
+import { Eyebrow } from "@/components/ui/eyebrow";
+import { StatusSymbol } from "@/components/ui/status-indicator";
+import { btnCard, btnEmber, tzBody, tzMeta, tzMetaNum } from "./review-ui";
 
 /** Verdict → label + tone. GitLab never produces CHANGES_REQUESTED. */
-const VERDICT: Record<string, { label: string; className: string }> = {
-  APPROVED: { label: "approved", className: "text-status-open" },
-  CHANGES_REQUESTED: { label: "changes", className: "text-status-working" },
-  COMMENTED: { label: "commented", className: "text-muted-foreground" },
-  DISMISSED: { label: "dismissed", className: "text-muted-foreground" },
-  PENDING: { label: "pending", className: "text-muted-foreground" },
+const VERDICT: Record<string, { label: string; className: string; kind?: "done" | "failed" }> = {
+  APPROVED: { label: "Approved", className: "text-ok", kind: "done" },
+  CHANGES_REQUESTED: { label: "Changes requested", className: "text-bad", kind: "failed" },
+  COMMENTED: { label: "Commented", className: "text-subtle-foreground" },
+  DISMISSED: { label: "Dismissed", className: "text-subtle-foreground" },
+  PENDING: { label: "Pending", className: "text-subtle-foreground" },
 };
 
 interface Props {
@@ -53,33 +56,31 @@ export function ReviewReviewers({ pr, cwd, canRequestReview, onRequested }: Prop
 
   if (hasAnyone) {
     return (
-      <div
-        className="flex flex-wrap items-center gap-x-2 gap-y-1"
-        data-testid="review-reviewers"
-      >
-        {reviewed.map((review) => {
-          const verdict = VERDICT[review.state] ?? VERDICT.COMMENTED;
-          return (
-            <span
-              key={review.author}
-              className="flex items-center gap-1.5 rounded-md bg-muted/50 py-1 pl-1 pr-2.5"
-            >
-              <Avatar name={review.author} />
-              <span className={cn("text-foreground/80", tzMetaNum)}>{review.author}</span>
-              <span className={cn(tzMeta, verdict.className)}>{verdict.label}</span>
+      <div className="flex flex-col gap-2" data-testid="review-reviewers">
+        <Eyebrow>Reviewers</Eyebrow>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
+          {reviewed.map((review) => {
+            const verdict = VERDICT[review.state] ?? VERDICT.COMMENTED;
+            return (
+              <span key={review.author} className="flex items-center gap-2">
+                <span className={cn("text-foreground", tzMetaNum)}>{review.author}</span>
+                <span className={cn("flex items-center gap-1", tzMeta, verdict.className)}>
+                  {verdict.kind && <StatusSymbol status={verdict.kind} size="sm" labelled={false} />}
+                  {verdict.label}
+                </span>
+              </span>
+            );
+          })}
+          {pending.map((login) => (
+            <span key={login} className="flex items-center gap-2">
+              <span className={cn("text-foreground", tzMetaNum)}>{login}</span>
+              <span className={cn("flex items-center gap-1 text-subtle-foreground", tzMeta)}>
+                <Clock className="size-3" aria-hidden />
+                Pending
+              </span>
             </span>
-          );
-        })}
-        {pending.map((login) => (
-          <span
-            key={login}
-            className="flex items-center gap-1.5 rounded-md bg-muted/50 py-1 pl-1 pr-2.5"
-          >
-            <Avatar name={login} />
-            <span className={cn("text-foreground/80", tzMetaNum)}>{login}</span>
-            <span className={cn("text-muted-foreground", tzMeta)}>pending</span>
-          </span>
-        ))}
+          ))}
+        </div>
       </div>
     );
   }
@@ -88,18 +89,18 @@ export function ReviewReviewers({ pr, cwd, canRequestReview, onRequested }: Prop
   // place a Request review button belongs.
   return (
     <div
-      className="flex flex-col gap-1.5 rounded-md bg-accent-ember/7 px-2 py-1.5"
+      className="flex flex-col gap-2"
       data-testid="review-reviewers"
     >
+      <Eyebrow>Reviewers</Eyebrow>
       <div className="flex items-center gap-2">
-        <span className="size-[18px] shrink-0 rounded-full bg-card" aria-hidden />
-        <span className={cn("flex-1 text-foreground/80", tzBody)}>
+        <span className={cn("flex-1 text-muted-foreground", tzBody)}>
           Nobody is reviewing this yet
         </span>
         {canRequestReview && !showInput && (
           <button
             type="button"
-            className={btnEmber}
+            className={btnCard}
             onClick={() => setShowInput(true)}
             data-testid="request-review"
           >
@@ -119,7 +120,7 @@ export function ReviewReviewers({ pr, cwd, canRequestReview, onRequested }: Prop
               if (e.key === "Escape") setShowInput(false);
             }}
             className={cn(
-              "h-[30px] min-w-0 flex-1 rounded-md border-0 bg-background px-2.5 text-foreground outline-none placeholder:text-subtle-foreground focus-visible:ring-2 focus-visible:ring-focus-ring",
+              "h-8 min-w-0 flex-1 rounded-md border border-line-strong bg-popover px-2.5 text-foreground outline-none placeholder:text-subtle-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
               tzBody,
             )}
             data-testid="request-review-input"
@@ -135,19 +136,5 @@ export function ReviewReviewers({ pr, cwd, canRequestReview, onRequested }: Prop
         </div>
       )}
     </div>
-  );
-}
-
-function Avatar({ name }: { name: string }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "flex size-[18px] shrink-0 items-center justify-center rounded-full bg-card font-semibold uppercase text-muted-foreground",
-        tzEyebrow,
-      )}
-    >
-      {name.slice(0, 1)}
-    </span>
   );
 }

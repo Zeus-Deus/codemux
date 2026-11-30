@@ -15,7 +15,7 @@ export function UsageSeverityBadge({ severity }: UsageSeverityBadgeProps) {
       aria-label={severity === "high" ? "High usage" : "Elevated usage"}
       className={cn(
         "size-1.5 shrink-0 rounded-full",
-        severity === "high" ? "bg-danger" : "bg-warning",
+        severity === "high" ? "bg-bad" : "bg-warning",
       )}
     />
   );

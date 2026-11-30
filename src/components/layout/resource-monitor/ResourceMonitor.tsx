@@ -108,10 +108,10 @@ export function ResourceMonitor({
   );
   const shareBarColorClass =
     hostShareSeverity === "high"
-      ? "bg-danger/80"
+      ? "bg-bad"
       : hostShareSeverity === "elevated"
-        ? "bg-warning/80"
-        : "bg-foreground/40";
+        ? "bg-warning"
+        : "bg-muted-foreground";
 
   const totalUsage = useMemo(
     () => ({
@@ -181,10 +181,10 @@ export function ResourceMonitor({
         </TooltipContent>
       </Tooltip>
 
-      <PopoverContent align="end" className="w-[28rem] p-0 overflow-hidden">
-        <div className="px-3.5 pt-3 pb-3 border-b border-border/60">
+      <PopoverContent align="end" className="w-[28rem] overflow-hidden p-0 pb-1.5">
+        <div className="px-3.5 pt-3 pb-2">
           <div className="flex items-center justify-between">
-            <h4 className="text-body font-medium tracking-tight text-foreground">
+            <h4 className="text-body font-semibold text-foreground">
               Resources
             </h4>
             <div className="flex items-center gap-0.5">
@@ -192,7 +192,7 @@ export function ResourceMonitor({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex items-center gap-1 h-6 px-1.5 rounded-sm text-label text-muted-foreground hover:text-foreground hover:bg-surface-2 transition-colors duration-150"
+                    className="flex items-center gap-1 h-6 px-1.5 rounded-sm text-label text-muted-foreground hover:text-foreground hover:bg-sel transition-colors duration-150"
                     aria-label="Sort workspaces"
                   >
                     <ArrowDownNarrowWide className="size-3.5" />
@@ -222,7 +222,7 @@ export function ResourceMonitor({
                 type="button"
                 onClick={() => refetch()}
                 aria-busy={isFetching}
-                className="size-6 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:text-foreground hover:bg-surface-2 transition-colors duration-150"
+                className="size-6 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:text-foreground hover:bg-sel transition-colors duration-150"
                 aria-label="Refresh metrics"
               >
                 <RefreshCw
@@ -234,7 +234,7 @@ export function ResourceMonitor({
 
           {snapshot && (
             <>
-              <div className="mt-3 grid grid-cols-3 divide-x divide-border/50">
+              <div className="mt-3 grid grid-cols-3 gap-4">
                 <MetricBadge
                   label="CPU"
                   value={formatCpu(snapshot.total_cpu)}
@@ -246,7 +246,7 @@ export function ResourceMonitor({
                   tooltip="Resident memory used by Codemux and monitored terminal process trees. If this keeps climbing, a workspace process may be retaining memory."
                 />
                 <MetricBadge
-                  label="RAM Share"
+                  label="RAM share"
                   value={formatPercent(trackedMemorySharePercent)}
                   tooltip="Percent of total system RAM used by monitored Codemux resources only (not all apps)."
                 />
@@ -254,7 +254,7 @@ export function ResourceMonitor({
               <Tooltip delayDuration={150}>
                 <TooltipTrigger asChild>
                   <div
-                    className="mt-3 h-1 w-full overflow-hidden rounded-full bg-muted/60"
+                    className="mt-3 h-1 w-full overflow-hidden rounded-full bg-line-strong"
                     role="progressbar"
                     aria-label="System RAM share"
                     aria-valuenow={Math.round(trackedMemorySharePercent)}

@@ -1,4 +1,6 @@
 import { Kbd } from "@/components/ui/kbd";
+import { StatusSymbol } from "@/components/ui/status-indicator";
+import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   DropdownMenu,
@@ -20,7 +22,6 @@ import {
   reviewBodyRequirement,
   spinnerRing,
   tzBody,
-  tzEyebrow,
   tzMetaNum,
 } from "./review-ui";
 import { MERGE_STRATEGIES } from "./merge-sheet";
@@ -57,6 +58,9 @@ export interface ActionBarProps {
   sentence: string;
   /** Blocked bars carry a conflict-specific extra action. */
   blockedByConflicts?: boolean;
+  /** The status symbol beside a blocked sentence: a failed check, one
+   *  still running, or a block the person has to clear. */
+  blockedKind?: "failed" | "working" | "needs-you" | "idle";
   merging: boolean;
   submitting: boolean;
   mergeStrategy: string;
@@ -103,7 +107,7 @@ export function ReviewActionBar(props: ActionBarProps) {
 
   return (
     <div
-      className="flex flex-col gap-2 border-t border-border/40 bg-muted/30 px-3 py-2.5"
+      className="mx-2.5 mb-2.5 flex flex-col gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 shadow-float"
       data-testid="review-action-bar"
       data-bar-state={state}
     >
@@ -139,10 +143,7 @@ export function ReviewActionBar(props: ActionBarProps) {
               tzMetaNum,
             )}
           >
-            <span
-              aria-hidden
-              className="size-2 shrink-0 rounded-full border-[1.5px] border-dashed border-muted-foreground"
-            />
+            <StatusSymbol status="idle" labelled={false} />
             Draft · reviewers aren't notified
           </span>
           {props.canChangeState && (
@@ -175,18 +176,19 @@ export function ReviewActionBar(props: ActionBarProps) {
         <div className="flex items-center gap-2">
           <span
             className={cn(
-              "flex min-w-0 flex-1 items-center gap-1.5 text-foreground/80",
+              "flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground",
               tzMetaNum,
             )}
           >
-            <span
-              aria-hidden
-              className={cn(
-                "size-2 shrink-0 rounded-full",
-                state === "author-green" ? "bg-status-open" : "bg-status-working",
-              )}
+            <StatusSymbol
+              status={state === "author-green" ? "done" : (props.blockedKind ?? "idle")}
+              labelled={false}
             />
-            <span id={sentenceId} className="truncate" data-testid="bar-sentence">
+            <span
+              id={sentenceId}
+              className={cn("truncate", state !== "author-green" && "font-medium text-foreground")}
+              data-testid="bar-sentence"
+            >
               {sentence}
             </span>
           </span>
@@ -267,7 +269,7 @@ function ConfirmCloseButton({
   return (
     <button
       type="button"
-      className={cn(btnCard, armed && !closing && "text-destructive")}
+      className={cn(btnCard, armed && !closing && "text-bad")}
       data-testid="review-close"
       data-armed={armed}
       disabled={disabled}
@@ -319,17 +321,11 @@ function ResolveWithAgentButton({ onResolve }: { onResolve: () => Promise<unknow
     >
       {starting ? (
         <>
-          <span
-            aria-hidden
-            className="size-1.5 animate-spin rounded-full border-[1.5px] border-current border-r-transparent"
-          />
+          <span aria-hidden className={spinnerRing} />
           Starting agent
         </>
       ) : (
-        <>
-          <span aria-hidden className="size-1.5 rounded-full bg-current" />
-          Resolve with agent
-        </>
+        "Resolve with agent"
       )}
     </button>
   );
@@ -349,13 +345,18 @@ function StrategyPicker({
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={disabled}>
         <button type="button" className={btnQuiet} data-testid="merge-strategy-picker">
-          {label} <span className={tzEyebrow}>▾</span>
+          {label} <ChevronDown className="size-3.5" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-28">
         {MERGE_STRATEGIES.map((strategy) => (
-          <DropdownMenuItem key={strategy.id} onSelect={() => onPick(strategy.id)}>
+          <DropdownMenuItem
+            key={strategy.id}
+            onSelect={() => onPick(strategy.id)}
+            className={cn(strategy.id === value && "font-semibold")}
+          >
             {strategy.label}
+            {strategy.id === value && <Check className="ml-auto size-3.5" aria-hidden />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -435,7 +436,7 @@ function ReviewerBar({
           onKeyDown={onKeyDown}
           data-testid="review-composer"
           className={cn(
-            "w-full resize-y rounded-md border-0 bg-background px-2.5 py-2 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-focus-ring",
+            "w-full resize-y rounded-md border border-line-strong bg-background px-2.5 py-2 leading-relaxed text-foreground outline-none placeholder:text-subtle-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
             tzBody,
           )}
         />
@@ -445,7 +446,7 @@ function ReviewerBar({
           onClick={() => setExpanded(true)}
           data-testid="review-composer-collapsed"
           className={cn(
-            "rounded-md bg-background px-2.5 py-2 text-left text-muted-foreground",
+            "rounded-md border border-line-strong bg-background px-2.5 py-2 text-left text-subtle-foreground",
             tzBody,
           )}
         >

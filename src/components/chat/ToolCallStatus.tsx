@@ -5,26 +5,26 @@ import { nativeToolCall, toolPresentation } from "@/lib/agent-chat/native-tool-c
 import type { ToolCallItem } from "@/lib/agent-chat/types";
 
 /**
- * One-line tool summary for the single tool card (design D6): `verb +
- * target + argument` in mono, args dimmed. Truncation is applied by the
+ * One-line tool summary for the single tool line: the verb in prose, a
+ * code-like target and the argument in mono, the argument dimmed. Truncation is applied by the
  * parent card wrapper.
  */
 export function ToolCallStatus({ item }: { item: ToolCallItem }) {
-  const { verb, target, argument } = describeToolCall(item);
+  const { verb, target, targetMono, argument } = describeToolCall(item);
 
   return (
-    <span className="block font-mono text-body-sm leading-5 text-muted-foreground break-words">
+    <span className="block break-words text-body-sm leading-5">
       <span>{verb}</span>
       {target && (
         <>
           {" "}
-          <span>{target}</span>
+          <span className={targetMono ? "font-mono text-label" : undefined}>{target}</span>
         </>
       )}
       {argument && (
         <>
           {" "}
-          <span className="text-subtle-foreground">{argument}</span>
+          <span className="font-mono text-label text-subtle-foreground">{argument}</span>
         </>
       )}
     </span>

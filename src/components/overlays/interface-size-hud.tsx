@@ -69,7 +69,7 @@ export function InterfaceSizeHud() {
       data-testid="interface-size-hud"
       data-visible={visible}
       className={cn(
-        "pointer-events-none fixed top-14 left-1/2 z-[60] flex h-7 min-w-[140px] -translate-x-1/2 items-center justify-center rounded-md border border-hairline-strong bg-popover px-3 font-mono text-label text-popover-foreground tabular-nums shadow-md transition-opacity duration-150 motion-reduce:transition-none",
+        "pointer-events-none fixed top-14 left-1/2 z-[60] flex h-8 min-w-[140px] -translate-x-1/2 items-center justify-center rounded-lg bg-popover px-3 text-body-sm font-medium text-popover-foreground tabular-nums shadow-float transition-opacity duration-150 motion-reduce:transition-none",
         visible ? "opacity-100" : "opacity-0",
       )}
     >

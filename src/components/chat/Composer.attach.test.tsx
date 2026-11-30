@@ -249,9 +249,8 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     expect(issueRow.getAttribute("data-disabled")).toBe("true");
     expect(prRow.getAttribute("data-disabled")).toBe("true");
     expect(imageRow.getAttribute("data-disabled")).toBe("true");
-    // Redesign: disabled rows dim to ~0.42 (design contract) rather
-    // than the legacy 0.5.
-    expect(issueRow.className).toContain("opacity-[0.42]");
+    // Disabled rows take the quiet ink, never an opacity fade.
+    expect(issueRow.className).toContain("text-subtle-foreground");
   });
 
   it("clicking a disabled entry is a no-op (popup stays on main)", async () => {
@@ -465,7 +464,7 @@ describe("Composer command menu — search + structure (redesign)", () => {
   it("surfaces the MCP entry under its own INTEGRATIONS group", () => {
     const { getByTestId, getByText } = renderControlled();
     fireEvent.click(getByTestId("composer-attach-button"));
-    expect(getByText("INTEGRATIONS")).toBeInTheDocument();
+    expect(getByText("Integrations")).toBeInTheDocument();
     expect(getByTestId("slash-item-attach:mcp")).toBeInTheDocument();
   });
 
@@ -505,7 +504,7 @@ describe("Composer command menu — search + structure (redesign)", () => {
 
   it("keeps disabled rows VISIBLE with their reason (not hidden) + dimmed", () => {
     // Contract: outside a GitHub repo the Issue / PR rows must NOT
-    // disappear — they render at reduced opacity, non-selectable, with
+    // disappear — they render in the quiet ink, non-selectable, with
     // the reason swapped into the description slot.
     const { getByTestId } = renderControlled({ repoSupported: false });
     fireEvent.click(getByTestId("composer-attach-button"));
@@ -513,7 +512,7 @@ describe("Composer command menu — search + structure (redesign)", () => {
     expect(issue).toBeInTheDocument();
     expect(issue.getAttribute("data-disabled")).toBe("true");
     expect(issue.textContent).toContain("Not a GitHub repo");
-    expect(issue.className).toContain("opacity-[0.42]");
+    expect(issue.className).toContain("text-subtle-foreground");
     expect(issue.className).toContain("cursor-not-allowed");
   });
 
@@ -707,7 +706,7 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders open issues with CircleDot + text-success and closed with CircleCheck + muted", async () => {
+  it("renders open issues with CircleDot + text-ok and closed with CircleCheck + muted", async () => {
     listGithubIssuesMock.mockResolvedValue([
       makeIssue({ number: 92, title: "Backend endpoints", state: "Open" }),
       makeIssue({ number: 70, title: "Dark mode toggle", state: "Closed" }),
@@ -727,7 +726,7 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     // class — so a future tweak that drops the success tint, or
     // confuses the open/closed icon shapes, fails this test.
     const openIcons = container.querySelectorAll(
-      "svg.lucide-circle-dot.text-success",
+      "svg.lucide-circle-dot.text-ok",
     );
     expect(openIcons.length).toBe(1);
     const closedIcons = container.querySelectorAll(

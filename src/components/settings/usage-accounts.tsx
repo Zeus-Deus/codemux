@@ -17,7 +17,7 @@ const format = (n: number, metric: UsageMetric) => (metric === "cost" ? formatMo
 
 /** Fill tone by quota left, matching Limits. */
 function leftTone(left: number): string {
-  if (left <= 15) return "text-status-attention";
+  if (left <= 15) return "font-semibold text-needs-you";
   return "text-muted-foreground";
 }
 
@@ -50,14 +50,14 @@ export function AccountsSection({
           Each account keeps its own history and plan limits. Move a chat to another account from the composer.
         </p>
       </div>
-      <div className="divide-y divide-border/50 rounded-lg border border-border/60">
+      <div className="flex flex-col gap-5">
         {providers.map((provider) => {
           const rows = accounts.filter((a) => a.provider === provider);
           const total = rows.reduce((n, a) => n + value(a, metric), 0);
           return (
-            <div key={provider} className="flex flex-col gap-1 px-4 py-3">
+            <div key={provider} className="flex flex-col gap-1">
               <div className="flex items-center gap-2 pb-1">
-                {isKnownProvider(provider) && <ProviderLogo provider={provider} className="h-[16px] w-[16px]" />}
+                {isKnownProvider(provider) && <ProviderLogo provider={provider} className="size-4" />}
                 <span className="text-body-sm font-medium">{seriesLabel(provider)}</span>
               </div>
               {rows.map((usage) => {
@@ -72,29 +72,29 @@ export function AccountsSection({
                     className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-1 py-1.5 @container sm:grid-cols-[minmax(9rem,14rem)_minmax(0,1fr)_auto_auto]"
                   >
                     <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-body">{name}</span>
+                      <span className="truncate text-body-sm text-foreground">{name}</span>
                       <span className="truncate text-label text-muted-foreground">
                         {account?.identity.email ?? (usage.account_id === "default" ? "CLI sign-in" : "")}
                       </span>
                     </span>
                     <span className="hidden items-center gap-2 sm:flex" aria-label={`${formatPercent(share)} of ${seriesLabel(provider)}`}>
-                      <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted-foreground/15">
-                        <span className="block h-full rounded-full bg-foreground/55" style={{ width: `${Math.round(share * 100)}%` }} />
+                      <span className="h-1 flex-1 overflow-hidden rounded-full bg-line-strong">
+                        <span className="block h-full rounded-full bg-muted-foreground" style={{ width: `${Math.round(share * 100)}%` }} />
                       </span>
-                      <span className="w-10 shrink-0 text-right font-mono text-label tabular-nums text-muted-foreground">
+                      <span className="w-10 shrink-0 text-right text-label tabular-nums text-muted-foreground">
                         {formatPercent(share)}
                       </span>
                     </span>
                     <button
                       type="button"
                       onClick={onOpenLimits}
-                      className="hidden min-w-[9rem] justify-end gap-3 rounded-sm text-label tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:flex"
+                      className="hidden min-w-36 justify-end gap-3 rounded-sm text-label tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:flex"
                       title="Open Limits"
                     >
                       {windows.length > 0 ? (
                         windows.map((w) => (
                           <span key={w.kind} className={cn("whitespace-nowrap", leftTone(remainingPercent(w)))}>
-                            {limitWindowLabel(w)} <span className="font-mono">{remainingPercent(w)}%</span> left
+                            {limitWindowLabel(w)} <span className="tabular-nums">{remainingPercent(w)}%</span> left
                           </span>
                         ))
                       ) : (
@@ -102,7 +102,7 @@ export function AccountsSection({
                       )}
                     </button>
                     <span className="flex flex-col items-end">
-                      <span className="font-mono text-body tabular-nums">{format(value(usage, metric), metric)}</span>
+                      <span className="text-body tabular-nums">{format(value(usage, metric), metric)}</span>
                       <span className="text-label text-muted-foreground">
                         {formatCount(usage.session_count)} {usage.session_count === 1 ? "session" : "sessions"}
                       </span>

@@ -105,12 +105,12 @@ export function SidebarSetupBanner() {
   // dismissed, so it must not take a slab of the rail from the workspaces.
   return (
     <div className="shrink-0 px-2 py-1">
-      <div className="group/setup flex h-8 items-center rounded-md transition-colors duration-150 hover:bg-surface-2">
+      <div className="group/setup flex h-8 items-center rounded-control transition-colors duration-150 hover:bg-sel">
         <button
           type="button"
           onClick={handleConfigure}
           title="Automate workspace setup with setup scripts and .codemuxinclude"
-          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2 text-left text-label text-muted-foreground transition-colors duration-150 group-hover/setup:text-foreground"
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-control pl-2 text-left text-label text-muted-foreground transition-colors duration-150 group-hover/setup:text-foreground"
         >
           <Wand2 aria-hidden className="size-3.5 shrink-0" />
           <span className="truncate">Add setup scripts for {projectName}</span>

@@ -6,39 +6,40 @@ import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
  * gear menu, the sidebar project menu and their submenus).
  *
  * These menus share the primitives' surface (`.cm-menu-surface` in
- * `globals.css`) and row metrics: 28px rows, 8px side padding, a radius
- * concentric with the surface's corner. What the constants add is the quiet
- * 14px leading icon, the section labels and the mono keycaps.
+ * `globals.css`: raised surface, 1px ring, one soft shadow) and row metrics:
+ * 30px rows, 8px side padding, a radius concentric with the surface's
+ * corner, a soft fill on the active row. What the constants add is the
+ * 14px leading icon in secondary ink, the sentence-case group labels and the
+ * mono keycaps.
  *
  * Every colour here is a design token or a token alpha mix.
  */
 
-/** One 28px menu row (the primitives' row height, fixed rather than a
- *  minimum so a row never grows), with a 14px muted icon in the leading
- *  slot. */
+/** One 30px menu row (the primitives' row height, fixed rather than a
+ *  minimum so a row never grows), with a 14px icon in secondary ink in the
+ *  leading slot. */
 export const MENU_ROW =
-  "h-7 gap-2 whitespace-nowrap rounded-sm px-2 text-body [&>svg:first-child]:size-3.5 [&>svg:first-child]:shrink-0 [&>svg:first-child]:text-subtle-foreground";
+  "h-7.5 gap-2.5 whitespace-nowrap rounded-sm px-2 text-body-sm [&>svg:first-child]:size-3.5 [&>svg:first-child]:shrink-0 [&>svg:first-child]:text-muted-foreground";
 
 /** A 36px row carrying a title plus a mono state line (the device list). */
 export const MENU_ROW_TWO_LINE_COMPACT =
-  "h-9 gap-2 whitespace-nowrap rounded-sm px-2 text-body [&>svg:first-child]:size-3.5 [&>svg:first-child]:shrink-0 [&>svg:first-child]:text-subtle-foreground";
+  "h-9 gap-2.5 whitespace-nowrap rounded-sm px-2 text-body-sm [&>svg:first-child]:size-3.5 [&>svg:first-child]:shrink-0 [&>svg:first-child]:text-muted-foreground";
 
 /**
  * The destructive tail row. Radix's highlight convention is a surface change,
  * so the red is carried by a red-tinted surface plus red ink rather than by an
  * inverted fill — an inverted destructive row reads as "already committed".
- * `!` because the menu container sets a neutral highlight fill on every
- * descendant item.
+ * `!` so the tint wins over a neutral highlight fill a caller layers on.
  */
 export const MENU_ROW_DESTRUCTIVE = cn(
   MENU_ROW,
-  "text-destructive [&>svg:first-child]:text-destructive! focus:text-destructive data-highlighted:text-destructive",
-  "focus:bg-destructive/15! data-highlighted:bg-destructive/15!",
+  "text-bad [&>svg:first-child]:text-bad! focus:text-bad data-highlighted:text-bad",
+  "focus:bg-bad-soft! data-highlighted:bg-bad-soft!",
 );
 
-/** The 1px rule that still separates the destructive tail (and the gear
- *  menu's groups) where a section label would be too loud. */
-export const MENU_SEPARATOR = "mx-2 my-1 h-px bg-border";
+/** The quiet 1px rule that still separates the destructive tail (and the
+ *  gear menu's groups) where a section label would be too loud. */
+export const MENU_SEPARATOR = "mx-2 my-1 h-px bg-line";
 
 /**
  * A group heading inside a menu. Replaces bare dividers within a menu body:
@@ -47,7 +48,7 @@ export const MENU_SEPARATOR = "mx-2 my-1 h-px bg-border";
  * navigation skips it.
  */
 export const MENU_SECTION_LABEL =
-  "flex h-6 items-center px-2 text-label font-medium text-subtle-foreground";
+  "flex items-center px-2 pt-1.5 pb-1 text-caption font-medium text-subtle-foreground";
 
 /** Trailing metadata on a row (a username, a device state, a hint). */
 export const MENU_ROW_META =
@@ -123,10 +124,9 @@ interface KeycapProps {
 }
 
 /**
- * The one keycap used across every restyled menu. Right-aligned, sans with
- * tabular figures (the same face as the `Kbd` chips in tooltips), and
- * quiet enough that a menu where only half the rows have a binding still reads
- * as a calm column rather than a ragged one.
+ * The one keycap used across every restyled menu. Right-aligned, mono at the
+ * caption size in quiet ink, and quiet enough that a menu where only half the
+ * rows have a binding still reads as a calm column rather than a ragged one.
  */
 export function MenuKeycap({ actionId, keys, className }: KeycapProps) {
   const { getKeysForAction } = useResolvedKeybinds();
@@ -138,7 +138,7 @@ export function MenuKeycap({ actionId, keys, className }: KeycapProps) {
       // the item is called, so it stays out of the row's accessible name.
       aria-hidden
       className={cn(
-        "ml-auto shrink-0 pl-4 font-sans text-caption font-normal tracking-normal tabular-nums text-subtle-foreground",
+        "ml-auto shrink-0 pl-4 font-mono text-caption font-normal tracking-normal tabular-nums text-subtle-foreground",
         className,
       )}
     >

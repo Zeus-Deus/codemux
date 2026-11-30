@@ -4,6 +4,7 @@ import type { MessageNotification } from "@/tauri/events";
 import { providerKindOf } from "@/lib/agent-chat/delegation";
 import { ProviderLogo } from "./provider-logo";
 import { cn } from "@/lib/utils";
+import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator";
 import { DurableTasksContext } from "./durable-task-context";
 import { RemoteTaskContext } from "./remote-task-context";
 import { openDelegatedChat } from "./delegation-actions";
@@ -14,6 +15,12 @@ const OUTCOME = {
   cancelled: "Stopped",
   updated: "Updated",
   unknown: "Needs attention",
+};
+const OUTCOME_STATUS: Partial<Record<keyof typeof OUTCOME, StatusKind>> = {
+  completed: "done",
+  failed: "failed",
+  cancelled: "idle",
+  unknown: "needs-you",
 };
 export const plainTaskDetail = (text: string) =>
   text
@@ -58,7 +65,7 @@ export function SubagentNotificationRow({
     : plainTaskDetail(task?.result?.text ?? "");
   const content = (
     <>
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted ring-2 ring-background">
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-sel">
         {ssh ? (
           <Server className="size-3.5" />
         ) : provider ? (
@@ -68,26 +75,30 @@ export function SubagentNotificationRow({
         )}
       </span>
       <span className="min-w-0 flex-1 text-left">
-        <span className="flex items-baseline gap-2">
-          <span className="truncate text-label font-medium">{title}</span>
+        <span className="flex items-center gap-2.5">
+          <span className="truncate text-body-sm font-medium">{title}</span>
           <span
             className={cn(
-              "text-micro text-muted-foreground",
-              notification.outcome === "failed" && "text-destructive",
+              "flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground",
+              notification.outcome === "failed" && "text-bad",
+              notification.outcome === "unknown" && "font-medium text-needs-you",
             )}
           >
+            {OUTCOME_STATUS[notification.outcome] ? (
+              <StatusSymbol status={OUTCOME_STATUS[notification.outcome]!} size="sm" labelled={false} />
+            ) : null}
             {OUTCOME[notification.outcome]}
           </span>
         </span>
         {detail && (
-          <span className="block truncate text-caption text-muted-foreground">
+          <span className="block truncate text-label text-subtle-foreground">
             {detail}
           </span>
         )}
       </span>
       {timestamp != null && (
         <time
-          className="shrink-0 text-caption text-muted-foreground"
+          className="shrink-0 text-caption tabular-nums text-subtle-foreground"
           dateTime={new Date(timestamp).toISOString()}
         >
           {new Date(timestamp).toLocaleTimeString([], {
@@ -102,20 +113,26 @@ export function SubagentNotificationRow({
     </>
   );
   const className =
-    "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring";
-  return open ? (
-    <button
-      type="button"
-      data-testid="subagent-notification-row"
-      aria-label={`Open ${ssh ? "remote task" : "subagent"} ${title}`}
-      className={className}
-      onClick={open}
-    >
-      {content}
-    </button>
-  ) : (
-    <div data-testid="subagent-notification-row" className={className}>
-      {content}
+    "flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 transition-colors duration-100 hover:bg-sel focus-visible:outline-2 focus-visible:outline-ring";
+  // The hover fill reaches past the column so the row's content lines up
+  // with the prose around it.
+  return (
+    <div className="-mx-2">
+      {open ? (
+        <button
+          type="button"
+          data-testid="subagent-notification-row"
+          aria-label={`Open ${ssh ? "remote task" : "subagent"} ${title}`}
+          className={className}
+          onClick={open}
+        >
+          {content}
+        </button>
+      ) : (
+        <div data-testid="subagent-notification-row" className={className}>
+          {content}
+        </div>
+      )}
     </div>
   );
 }

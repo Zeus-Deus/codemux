@@ -31,7 +31,9 @@ import {
   isMonospaceFont,
 } from "@/lib/font-discovery";
 import {
+  DEFAULT_CODE_FONT_NAME,
   DEFAULT_CODE_FONT_STACK,
+  DEFAULT_INTERFACE_FONT_NAME,
   DEFAULT_INTERFACE_FONT_STACK,
   TYPOGRAPHY_DEFAULTS,
   TYPOGRAPHY_RANGES,
@@ -41,6 +43,7 @@ import {
   type TypographyMode,
 } from "@/lib/typography";
 import { cn } from "@/lib/utils";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { useSyncedSettingsStore } from "@/stores/synced-settings-store";
 import type { AppearanceSettings } from "@/tauri/types";
 import { SectionHeader, SegmentedControl } from "./settings-primitives";
@@ -171,7 +174,7 @@ export function TypographySettings() {
       TYPOGRAPHY_DEFAULTS.terminalSize;
 
   return (
-    <section className="mt-10" data-testid="typography-settings">
+    <section data-testid="typography-settings">
       <SectionHeader
         title="Typography"
         description={
@@ -193,7 +196,7 @@ export function TypographySettings() {
         }
       />
 
-      <div className="space-y-3">
+      <div className="space-y-7">
         {typography.mode === "simple" ? (
           <>
             <TypographySurfaceCard
@@ -201,7 +204,7 @@ export function TypographySettings() {
               title="Interface & conversation"
               description="One typeface across the app; conversation text follows two pixels smaller for a calmer reading rhythm."
               family={typography.interfacePreference}
-              defaultFamily="Inter"
+              defaultFamily={DEFAULT_INTERFACE_FONT_NAME}
               defaultStack={DEFAULT_INTERFACE_FONT_STACK}
               size={typography.interfaceSize}
               sizeLabel="Interface font size"
@@ -223,7 +226,7 @@ export function TypographySettings() {
               title="Developer font"
               description="One monospace face and size shared by code, diffs, the editor, and terminal cells."
               family={typography.codePreference}
-              defaultFamily="JetBrains Mono"
+              defaultFamily={DEFAULT_CODE_FONT_NAME}
               defaultStack={DEFAULT_CODE_FONT_STACK}
               monospace
               size={typography.codeSize}
@@ -247,7 +250,7 @@ export function TypographySettings() {
             <TypographySurfaceCard
               {...SURFACE_COPY.interface}
               family={typography.interfacePreference}
-              defaultFamily="Inter"
+              defaultFamily={DEFAULT_INTERFACE_FONT_NAME}
               defaultStack={DEFAULT_INTERFACE_FONT_STACK}
               size={typography.interfaceSize}
               sizeLabel="Interface font size"
@@ -278,7 +281,7 @@ export function TypographySettings() {
             <TypographySurfaceCard
               {...SURFACE_COPY.code}
               family={typography.codePreference}
-              defaultFamily="JetBrains Mono"
+              defaultFamily={DEFAULT_CODE_FONT_NAME}
               defaultStack={DEFAULT_CODE_FONT_STACK}
               monospace
               size={typography.codeSize}
@@ -307,7 +310,7 @@ export function TypographySettings() {
         )}
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-4 px-1">
+      <div className="mt-4 flex items-start justify-between gap-4">
         <p className="max-w-xl text-label leading-relaxed text-subtle-foreground">
           Font names sync with your account. If a face is unavailable on another device, Codemux
           falls back safely without changing the saved choice.
@@ -316,7 +319,7 @@ export function TypographySettings() {
           <button
             type="button"
             onClick={restoreDefaults}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-label font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control px-2 text-body-sm font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
           >
             <RotateCcw className="size-3" aria-hidden />
             Restore defaults
@@ -359,19 +362,15 @@ function TypographySurfaceCard({
   linkedLabel?: string;
 }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-border/65 bg-card/35 shadow-[0_1px_0_color-mix(in_srgb,var(--foreground)_3%,transparent)]">
-      <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-        <div className="flex min-w-[220px] flex-1 items-start gap-3">
-          <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-background/80 text-muted-foreground">
-            <Icon className="size-3.5" aria-hidden />
-          </div>
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 pb-3">
+        <div className="flex min-w-55 flex-1 items-start gap-2.5">
+          <Icon className="mt-0.75 size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-body font-semibold text-foreground">{title}</p>
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <p className="text-body-sm font-medium text-foreground">{title}</p>
               {linkedLabel ? (
-                <span className="rounded-full border border-hairline bg-surface-1 px-2 py-0.5 text-caption text-subtle-foreground">
-                  {linkedLabel}
-                </span>
+                <span className="text-caption text-subtle-foreground">{linkedLabel}</span>
               ) : null}
             </div>
             <p className="mt-0.5 max-w-md text-label leading-relaxed text-subtle-foreground">
@@ -395,7 +394,7 @@ function TypographySurfaceCard({
           />
         </div>
       </div>
-      <div className="border-t border-border/50 bg-muted/[0.16] p-3">{preview}</div>
+      {preview}
     </div>
   );
 }
@@ -462,7 +461,7 @@ function FontFamilyPicker({
         <button
           type="button"
           aria-label={`Font family: ${display}`}
-          className="flex h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-input bg-background/75 px-2.5 text-left text-body-sm text-foreground transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-[190px] sm:flex-none"
+          className="flex h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-line-strong bg-popover px-2.5 text-left text-body-sm text-foreground transition-colors duration-100 hover:bg-sel focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none sm:w-47.5 sm:flex-none"
         >
           <span className="min-w-0 truncate" style={{ fontFamily: fontStack(value, defaultStack) }}>
             {display}
@@ -470,7 +469,7 @@ function FontFamilyPicker({
           <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[300px] p-0" onOpenAutoFocus={(event) => event.preventDefault()}>
+      <PopoverContent align="end" className="w-75 p-0" onOpenAutoFocus={(event) => event.preventDefault()}>
         <Command shouldFilter={false}>
           <CommandInput
             autoFocus
@@ -536,7 +535,7 @@ function FontSizePicker({
 }) {
   return (
     <Select value={String(value)} onValueChange={(next) => onChange(Number(next))}>
-      <SelectTrigger className="w-[76px] bg-background/75 text-body-sm" aria-label={label}>
+      <SelectTrigger className="w-19 text-body-sm" aria-label={label}>
         <SelectValue>{value}px</SelectValue>
       </SelectTrigger>
       <SelectContent align="end">
@@ -556,7 +555,7 @@ function PreviewFrame({ children, className }: { children: React.ReactNode; clas
   return (
     <div
       className={cn(
-        "overflow-hidden rounded-lg border border-border/55 bg-background/75 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--foreground)_2%,transparent)]",
+        "overflow-hidden rounded-md bg-popover",
         className,
       )}
     >
@@ -569,22 +568,17 @@ function InterfacePreview({ family, size }: { family: string; size: number }) {
   return (
     <PreviewFrame>
       <div style={{ fontFamily: family, fontSize: size }}>
-        <div className="flex items-center gap-2 border-b border-border/45 px-3 py-2">
-          <span className="size-2 rounded-sm bg-accent-ember" />
-          <span className="font-semibold tracking-[-0.01em]">Codemux</span>
-          <span className="ml-auto text-[0.72em] text-muted-foreground">main</span>
+        <div className="flex items-center gap-2 px-3.5 pt-3">
+          <span className="font-semibold">Codemux</span>
+          <span className="ml-auto font-mono text-[0.72em] text-subtle-foreground">main</span>
         </div>
-        <div className="flex items-center gap-2.5 px-3 py-2.5">
-          <span className="flex size-6 items-center justify-center rounded-md border border-hairline bg-surface-2 text-[0.68em] font-semibold">
-            A
-          </span>
-          <div className="min-w-0">
-            <p className="font-semibold leading-tight">Refine terminal typography</p>
-            <p className="mt-0.5 text-[0.76em] text-muted-foreground">Working · 4 files changed</p>
-          </div>
-          <span className="ml-auto rounded-md bg-surface-2 px-2 py-0.5 text-[0.68em] text-muted-foreground">
-            Review
-          </span>
+        <div className="px-3.5 pt-2.5 pb-3.5">
+          <p className="leading-tight font-semibold">Refine terminal typography</p>
+          <p className="mt-1 flex items-center gap-1.5 text-[0.76em]">
+            <StatusSymbol status="working" labelled={false} />
+            <span className="font-medium">Working</span>
+            <span className="text-subtle-foreground">4 files changed</span>
+          </p>
         </div>
       </div>
     </PreviewFrame>
@@ -595,10 +589,10 @@ function ConversationPreview({ family, size }: { family: string; size: number })
   return (
     <PreviewFrame>
       <div className="space-y-2.5 px-3 py-3" style={{ fontFamily: family, fontSize: size }}>
-        <div className="ml-auto max-w-[72%] rounded-[12px_12px_4px_12px] border border-border/55 bg-card px-3 py-2 leading-relaxed">
+        <div className="ml-auto max-w-[72%] rounded-lg bg-sel px-3 py-2 leading-relaxed">
           Make the terminal font update without restarting the pane.
         </div>
-        <div className="max-w-[88%] leading-relaxed text-foreground/90">
+        <div className="max-w-[88%] leading-relaxed text-foreground">
           I’ll update the existing renderer, refit its cell grid, and preserve the current scroll
           position.
         </div>
@@ -635,8 +629,8 @@ function PreviewCodeLine({
     <div
       className={cn(
         "flex min-w-max px-3",
-        tone === "add" && "bg-status-open/[0.08] text-status-open",
-        tone === "remove" && "bg-status-attention/[0.08] text-status-attention",
+        tone === "add" && "bg-ok-soft text-foreground [&>span:nth-child(2)]:text-ok",
+        tone === "remove" && "bg-bad-soft text-foreground [&>span:nth-child(2)]:text-bad",
         tone === "muted" && "text-muted-foreground",
       )}
     >
@@ -656,18 +650,18 @@ function TerminalPreview({ family, size }: { family: string; size: number }) {
   return (
     <PreviewFrame>
       <div
-        className="overflow-x-auto bg-[color-mix(in_srgb,var(--background)_96%,black)] px-3 py-2.5 dark:bg-[color-mix(in_srgb,var(--background)_84%,black)]"
+        className="overflow-x-auto px-3 py-2.5"
         style={{ fontFamily: family, fontSize: size, lineHeight: 1.5 }}
       >
         <p className="whitespace-pre">
-          <span className="text-status-open">→</span>{" "}
-          <span className="text-accent-ember">codemux</span>{" "}
-          <span className="text-status-remote">git:(</span>
-          <span className="text-status-attention">main</span>
-          <span className="text-status-remote">)</span>{" "}
-          <span className="text-warning">✗</span> npm check
+          <span className="text-ok">→</span>{" "}
+          <span className="font-semibold">codemux</span>{" "}
+          <span className="text-muted-foreground">git:(main)</span>{" "}
+          <span className="text-bad">✗</span> npm check
         </p>
-        <p className="whitespace-pre text-muted-foreground">✓ TypeScript · clean</p>
+        <p className="whitespace-pre text-muted-foreground">
+          <span className="text-ok">✓</span> TypeScript · clean
+        </p>
       </div>
     </PreviewFrame>
   );

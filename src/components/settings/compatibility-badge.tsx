@@ -16,18 +16,17 @@ interface BadgeConfig {
 const CONFIG: Record<Props["level"], BadgeConfig> = {
   "soft-warn": {
     icon: AlertTriangle,
-    // Amber → "may reference external tools" (run-of-the-mill bash
-    // blocks, CLI mentions). Distinct enough from foreground that it
-    // reads as a status without grabbing the whole row's attention.
-    className: "bg-status-working/15 text-status-working dark:text-status-working",
+    // "May reference external tools" (run-of-the-mill bash blocks, CLI
+    // mentions): a quiet note that does not grab the row's attention.
+    className: "text-muted-foreground",
     label: "Tool refs",
   },
   "hard-warn": {
     icon: AlertCircle,
-    // Destructive token → "may not work in current session" (allowed-
+    // The failure ink → "may not work in current session" (allowed-
     // tools frontmatter, mcp__ refs, foreign provider paths). Treats
     // it like a real warning the user should consider before invoking.
-    className: "bg-destructive/15 text-destructive",
+    className: "text-bad",
     label: "May not work",
   },
 };
@@ -46,11 +45,11 @@ export function CompatibilityBadge({ level }: Props) {
       data-testid="compatibility-badge"
       data-level={level}
       className={cn(
-        "inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-caption font-medium",
+        "inline-flex shrink-0 items-center gap-1 text-caption font-medium",
         config.className,
       )}
     >
-      <Icon className="size-2.5" aria-hidden />
+      <Icon className="size-3" aria-hidden />
       {config.label}
     </span>
   );

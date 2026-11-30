@@ -2,7 +2,6 @@ import { Image as ImageIcon } from "lucide-react";
 import {
   ContextMenuItem,
   ContextMenuLabel,
-  ContextMenuSeparator,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
@@ -10,7 +9,6 @@ import {
 import {
   MENU_ROW,
   MENU_SECTION_LABEL,
-  MENU_SEPARATOR,
 } from "@/components/ui/menu-chrome";
 import { cn } from "@/lib/utils";
 import { useProjectAppearance } from "./use-project-appearance";
@@ -99,8 +97,7 @@ export function ProjectAppearanceMenu({
           </span>
         </ContextMenuItem>
 
-        <ContextMenuSeparator className={MENU_SEPARATOR} />
-        <ContextMenuLabel className={MENU_SECTION_LABEL}>Color</ContextMenuLabel>
+        <ContextMenuLabel className={cn(MENU_SECTION_LABEL, "mt-1")}>Color</ContextMenuLabel>
         {/* A grid, not thirteen rows. The colours are the whole content of
             this choice, so showing them as a palette lets the eye pick one
             directly instead of reading a list of colour names — and it turns
@@ -123,7 +120,7 @@ export function ProjectAppearanceMenu({
             />
           ))}
         </div>
-        <div className="flex items-center gap-[7px] px-[9px] pt-0.5 pb-2">
+        <div className="flex items-center gap-2 px-2 pt-0.5 pb-1.5">
           <span
             aria-hidden
             className={cn(
@@ -138,7 +135,7 @@ export function ProjectAppearanceMenu({
           <span className="flex-1" />
           {/* Says out loud what the submenu title only implies: this is a
               project setting reached from one workspace's row. */}
-          <span className="font-mono text-caption text-subtle-foreground">
+          <span className="text-caption text-subtle-foreground">
             applies to all workspaces
           </span>
         </div>
@@ -168,7 +165,7 @@ function ColorSwatch({
       data-selected={selected ? "true" : undefined}
       onClick={onSelect}
       className={cn(
-        "h-[26px] justify-center rounded-md p-0",
+        "h-6.5 justify-center rounded-md p-0",
         // Selection is a ring held off the tile by a popover-coloured gap, so
         // it reads on a dark swatch and a light one alike — a check glyph
         // would have to fight whichever colour it lands on. The keyboard/hover

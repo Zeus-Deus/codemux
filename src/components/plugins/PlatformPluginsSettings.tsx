@@ -42,7 +42,8 @@ import {
   UsePreviousPlatformPluginDialog,
   usePluginEventBacklog,
 } from "./PlatformPluginDialogs";
-import { PlatformPluginEditor, TONE_DOT, type PluginDialog } from "./PlatformPluginEditor";
+import { PlatformPluginEditor, TONE_STATUS, type PluginDialog } from "./PlatformPluginEditor";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { COMPACT_SWITCH } from "./PlatformPluginSettingsForm";
 import {
   pluginStartPageInstallationId,
@@ -128,7 +129,8 @@ export function PlatformPluginsSection() {
     <section ref={sectionRef} className="mt-9" data-platform-plugins>
       <SubsectionHeader
         title="Isolated plugins"
-        className="mb-1.5 flex-wrap [&_h3]:whitespace-nowrap"
+        description="Each runs in its own background process and reaches Codemux only through the permissions you grant. It is still trusted code running as your user, with your access to files and the network."
+        className="mb-3 [&_h3]:whitespace-nowrap"
         action={
           <div className="flex items-center gap-1">
             <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void refreshPlatformCatalogue()}>
@@ -142,13 +144,9 @@ export function PlatformPluginsSection() {
           </div>
         }
       />
-      <p className="mb-4 max-w-prose text-body-sm leading-relaxed text-subtle-foreground">
-        Each runs in its own background process and reaches Codemux only through the permissions you grant. It is
-        still trusted code running as your user, with your access to files and the network.
-      </p>
       {unavailable ? (
         <p
-          className="mb-4 rounded-md border border-hairline bg-surface-1 px-4 py-3 text-body-sm text-muted-foreground"
+          className="mb-4 max-w-prose text-body-sm text-muted-foreground"
           role="status"
           data-platform-plugins-unavailable
         >
@@ -157,7 +155,7 @@ export function PlatformPluginsSection() {
       ) : null}
       {executionDisabled ? (
         <p
-          className="mb-4 rounded-md border border-hairline bg-surface-1 px-4 py-3 text-body-sm text-muted-foreground"
+          className="mb-4 max-w-prose text-body-sm text-muted-foreground"
           role="status"
           data-platform-plugins-paused
         >
@@ -171,7 +169,7 @@ export function PlatformPluginsSection() {
         </div>
       ) : installations.length === 0 ? (
         catalogue === null ? null : (
-          <p className="text-body-sm text-muted-foreground">
+          <p className="max-w-prose text-body-sm text-subtle-foreground">
             No isolated plugins yet. Add one from a folder on this computer. Git URL installs are temporarily paused.
           </p>
         )
@@ -380,19 +378,18 @@ function PluginBrowser({
     <div ref={containerRef} data-platform-plugin-browser={narrow ? "narrow" : "wide"}>
       <div
         className={cn(
-          "overflow-hidden rounded-lg border border-border bg-card/40",
-          !narrow && "grid h-[min(42rem,calc(100dvh-12rem))] min-h-[26rem] grid-cols-[15rem_minmax(0,1fr)]",
+          !narrow && "grid h-[min(42rem,calc(100dvh-12rem))] min-h-104 grid-cols-[15rem_minmax(0,1fr)] gap-x-8",
         )}
       >
         {showList ? (
-          <div className={cn("min-w-0", !narrow && "flex min-h-0 flex-col border-r border-border")}>
-            <div className="grid gap-2 border-b border-hairline p-2">
+          <div className={cn("-mx-2 min-w-0", !narrow && "flex min-h-0 flex-col")}>
+            <div className="grid gap-2 px-2 pb-2">
               <Input
                 ref={searchRef}
                 type="search"
                 aria-label="Search plugins"
                 placeholder="Search plugins"
-                className="h-8"
+                
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
@@ -419,7 +416,7 @@ function PluginBrowser({
             <ul
               ref={listRef}
               aria-label="Isolated plugins"
-              className={cn("grid min-w-0 grid-cols-1 content-start gap-px p-1.5", !narrow && "min-h-0 flex-1 overflow-y-auto")}
+              className={cn("grid min-w-0 grid-cols-1 content-start gap-px", !narrow && "min-h-0 flex-1 overflow-y-auto")}
               onKeyDown={moveFocus}
             >
               {visible.map(({ installation, status }) => (
@@ -506,7 +503,7 @@ function PluginListRow({
   id: string;
   installation: PluginInstallation;
   summary: string;
-  tone: keyof typeof TONE_DOT;
+  tone: keyof typeof TONE_STATUS;
   /** Tells a same-named plugin apart. */
   hint: string | null;
   selected: boolean;
@@ -522,8 +519,8 @@ function PluginListRow({
   return (
     <li
       className={cn(
-        "flex min-w-0 items-center gap-2 rounded-md pr-2.5 transition-colors duration-100",
-        selected ? "bg-surface-3" : "hover:bg-surface-2",
+        "flex min-w-0 items-center gap-2 rounded-sm pr-2 transition-colors duration-100",
+        selected ? "bg-sel" : "hover:bg-sel",
       )}
       data-platform-plugin-row={installation.installationId}
       data-platform-plugin-status={installation.status}
@@ -535,14 +532,14 @@ function PluginListRow({
         aria-current={selected ? "true" : undefined}
         aria-label={name}
         aria-describedby={`${id}-summary`}
-        className="flex min-w-0 flex-1 flex-col rounded-md py-2 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        className="flex min-w-0 flex-1 flex-col rounded-sm py-2 pl-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         onClick={() => onSelect(installation.installationId)}
       >
         <span className="flex min-w-0 items-baseline gap-1.5">
           <span
             className={cn(
-              "truncate text-body font-medium",
-              installation.enabled || selected ? "text-foreground" : "text-muted-foreground",
+              "truncate text-body-sm font-medium",
+              installation.enabled || selected ? "text-foreground" : "text-subtle-foreground",
             )}
           >
             {manifest.name}
@@ -558,7 +555,7 @@ function PluginListRow({
         ) : null}
         <span id={`${id}-summary`} className="mt-0.5 flex min-w-0 items-start gap-1.5 text-label text-muted-foreground">
           <span aria-hidden className="flex h-[1.4em] shrink-0 items-center">
-            <span className={cn("size-1.5 rounded-full", TONE_DOT[tone])} />
+            <StatusSymbol status={TONE_STATUS[tone]} size="sm" labelled={false} />
           </span>
           <span className="line-clamp-2 [overflow-wrap:anywhere]">{summary}</span>
         </span>

@@ -6,6 +6,7 @@
 //! each other.
 
 use crate::agent_control::{Access, CallerView, ClientName, ControlAccess, ControlCaller, ControlError, ErrorCode};
+use crate::owner_auth::OwnerGrant;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -122,7 +123,8 @@ pub(crate) fn client_access() -> Option<ControlAccess> {
 }
 
 impl ControlClient {
-    /// This process's identity, or `None` when it has nothing to say (the owner).
+    /// This process's claim, or `None` when it has nothing to say. The server
+    /// still decides whether the peer has owner authority.
     pub fn current() -> Option<Self> {
         Self::from_parts(|key| std::env::var_os(key), CLIENT_NAME.get().map(String::as_str), CLIENT_ACCESS.get().copied())
     }
@@ -178,33 +180,72 @@ fn inherited_identity_vars() -> impl Iterator<Item = &'static str> {
 /// Records a process Codemux just started for an agent (a provider runtime,
 /// OpenCode's server, an automation run, the conflict resolver). The socket
 /// then treats it and every descendant as an agent process, even when an MCP
-/// client cleared the env marker on the way. Linux only; elsewhere the env
-/// marker is the only signal.
+/// client cleared the env marker on the way.
 ///
 /// Any new code that starts a model with tools outside `JsonRpcChild` must
 /// call this and set [`AGENT_PROCESS_ENV`].
 pub(crate) fn register_agent_process(pid: u32) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ancestry::register(pid);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let _ = pid;
 }
 
+/// What a socket peer's live process ancestry says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PeerAncestry {
+    /// A registered agent process or one of its descendants.
+    Agent,
+    /// A live Git, gh or glab ancestor carries the agent marker (or hides its
+    /// environment): a repository hook or helper that may have cleared its
+    /// own marker. Never the owner; the marker cannot grant writes either.
+    SourceControlMarked,
+    /// The whole chain to this app, init or the system process was walked and
+    /// nothing marks it.
+    NotAgent,
+    /// The chain could not be walked completely: no or a foreign pid, an
+    /// exited or reused ancestor, or excessive depth.
+    Unattested,
+}
+
+impl PeerAncestry {
+    /// Whether owner proof may lift this peer to owner access. Identified
+    /// agent processes never get it, whatever they send.
+    fn may_prove(self) -> bool {
+        matches!(self, Self::NotAgent | Self::Unattested)
+    }
+}
+
 /// Whether `pid` is a registered agent process or descends from one.
+#[cfg(test)]
 pub(crate) fn is_agent_descendant(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        ancestry::is_descendant(pid)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        false
-    }
+    peer_ancestry(pid) == PeerAncestry::Agent
+}
+
+/// Classifies a socket peer by its live ancestry (blocking: reads the OS
+/// process table).
+pub(crate) fn peer_ancestry(pid: u32) -> PeerAncestry {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    { ancestry::status(pid) }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    { let _ = pid; PeerAncestry::Unattested }
+}
+
+/// Git, gh and glab can run repository-controlled hooks or helpers. Their
+/// launch helpers add the agent marker, but `Command::output()` hides their
+/// pid from registration. The marker on a live ancestor can rule out owner
+/// access; it is self-asserted and cannot grant agent write access.
+fn source_control_process(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "git" | "git.exe" | "gh" | "gh.exe" | "glab" | "glab.exe")
+}
+
+fn agent_env_entry(entry: &str) -> bool {
+    entry.split_once('=').is_some_and(|(key, _)| key.eq_ignore_ascii_case(AGENT_PROCESS_ENV))
 }
 
 #[cfg(target_os = "linux")]
 mod ancestry {
+    use super::PeerAncestry;
     use std::collections::BTreeMap;
     use std::sync::{Mutex, PoisonError};
 
@@ -243,27 +284,166 @@ mod ancestry {
         roots.insert(pid, start);
     }
 
-    pub(super) fn is_descendant(pid: u32) -> bool {
-        if ROOTS.lock().unwrap_or_else(PoisonError::into_inner).is_empty() {
-            return false;
-        }
+    pub(super) fn status(pid: u32) -> PeerAncestry {
+        if pid == 0 { return PeerAncestry::Unattested; }
         // Walk up to init or to this app (whose own children are not agents
-        // unless registered), reading /proc outside the lock.
+        // unless registered), reading /proc outside the lock. A broken walk
+        // still checks the part it read, so a marked Git ancestor or a
+        // registered root below the break is not missed.
         let own = std::process::id();
         let mut chain = Vec::new();
+        let mut complete = true;
         let mut pid = pid;
         while chain.len() < MAX_HOPS && pid > 1 && pid != own {
-            let Some((parent, start)) = stat(pid) else { break };
+            let Some((parent, start)) = stat(pid) else { complete = false; break };
             chain.push((pid, start));
+            if parent == 0 { complete = false; break; }
             pid = parent;
         }
+        if chain.len() == MAX_HOPS && pid > 1 && pid != own { complete = false; }
         let roots = ROOTS.lock().unwrap_or_else(PoisonError::into_inner);
-        chain.iter().any(|(pid, start)| roots.get(pid) == Some(start))
+        if chain.iter().any(|(pid, start)| roots.get(pid) == Some(start)) { return PeerAncestry::Agent; }
+        drop(roots);
+        for (pid, _) in chain {
+            match source_control_marker(pid) {
+                Some(true) => return PeerAncestry::SourceControlMarked,
+                Some(false) => {}
+                None => complete = false,
+            }
+        }
+        if complete { PeerAncestry::NotAgent } else { PeerAncestry::Unattested }
+    }
+
+    /// `Some(true)` for a Git, gh or glab process with the agent marker or an
+    /// unreadable environment; `None` when the process vanished.
+    fn source_control_marker(pid: u32) -> Option<bool> {
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        if !super::source_control_process(name.trim_end()) { return Some(false); }
+        let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else { return Some(true) };
+        if environ.is_empty() { return Some(true); }
+        Some(environ.split(|byte| *byte == 0).any(|entry| super::agent_env_entry(&String::from_utf8_lossy(entry))))
     }
 
     #[cfg(test)]
     pub(super) fn len() -> usize {
         ROOTS.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+mod ancestry {
+    use super::PeerAncestry;
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    #[cfg(windows)]
+    pub(super) fn process_start(_system: &System, pid: Pid) -> Option<u64> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::FILETIME,
+            System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        };
+
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.as_u32()) };
+        if handle.is_null() { return None; }
+        // SAFETY: OpenProcess returned this owned, non-null process handle.
+        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let mut created = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let mut exited = created;
+        let mut kernel = created;
+        let mut user = created;
+        if unsafe { GetProcessTimes(process.as_raw_handle(), &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        (ticks != 0).then_some(ticks)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn process_start(system: &System, pid: Pid) -> Option<u64> {
+        system.process(pid).map(|process| process.start_time()).filter(|start| *start != 0)
+    }
+
+    const PRUNE_AT: usize = 4096;
+    const MAX_HOPS: usize = 64;
+    // Start time prevents a reused pid from inheriting a previous agent's
+    // mark. Windows uses native 100 ns creation ticks; sysinfo supplies the
+    // parent relation on both platforms and macOS start time.
+    static ROOTS: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
+
+    fn snapshot() -> System {
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        system
+    }
+
+    pub(super) fn register(pid: u32) {
+        let system = snapshot();
+        let Some(start) = process_start(&system, Pid::from_u32(pid)) else { return };
+        let mut roots = ROOTS.lock().unwrap_or_else(PoisonError::into_inner);
+        if roots.len() >= PRUNE_AT {
+            roots.retain(|pid, start| {
+                process_start(&system, Pid::from_u32(*pid)) == Some(*start)
+            });
+        }
+        roots.insert(pid, start);
+    }
+
+    pub(super) fn status(pid: u32) -> PeerAncestry {
+        if pid == 0 { return PeerAncestry::Unattested; }
+        let mut system = snapshot();
+        let own = std::process::id();
+        let mut current = pid;
+        let mut child_start = None;
+        let mut marked_source_control = false;
+        // A walk that ends early keeps what it already found below the break.
+        let unattested = |marked: bool| if marked { PeerAncestry::SourceControlMarked } else { PeerAncestry::Unattested };
+        for _ in 0..MAX_HOPS {
+            // pid 1 is launchd on macOS; pid 4 is System on Windows.
+            if current == own || current == 1 || (cfg!(windows) && current == 4) {
+                return if marked_source_control { PeerAncestry::SourceControlMarked } else { PeerAncestry::NotAgent };
+            }
+            let pid = Pid::from_u32(current);
+            let Some(process) = system.process(pid) else { return unattested(marked_source_control) };
+            let Some(start) = process_start(&system, pid) else { return unattested(marked_source_control) };
+            let Some(parent) = process.parent().map(|parent| parent.as_u32()) else { return unattested(marked_source_control) };
+            let source_control = super::source_control_process(&process.name().to_string_lossy());
+            // A live process in a parent's reused PID slot cannot be the
+            // ancestor of a child that started before it.
+            if child_start.is_some_and(|child| start > child) {
+                return unattested(marked_source_control);
+            }
+            if ROOTS.lock().unwrap_or_else(PoisonError::into_inner).get(&current) == Some(&start) {
+                return if process_start(&system, pid) == Some(start) { PeerAncestry::Agent } else { unattested(marked_source_control) };
+            }
+            if source_control {
+                system.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&[pid]),
+                    false,
+                    ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+                );
+                let Some(process) = system.process(pid) else { return unattested(marked_source_control) };
+                if process_start(&system, pid) != Some(start) { return unattested(marked_source_control); }
+                marked_source_control |= process.environ().is_empty()
+                    || process.environ().iter().any(|entry| super::agent_env_entry(&entry.to_string_lossy()));
+            }
+            if process_start(&system, pid) != Some(start) { return unattested(marked_source_control); }
+            child_start = Some(start);
+            current = parent;
+        }
+        // Excessive depth or an incomplete process snapshot is unattested.
+        unattested(marked_source_control)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn test_start(pid: u32) -> Option<u64> {
+        process_start(&snapshot(), Pid::from_u32(pid))
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn test_insert(pid: u32, start: u64) {
+        ROOTS.lock().unwrap_or_else(PoisonError::into_inner).insert(pid, start);
     }
 }
 
@@ -297,7 +477,7 @@ socket_commands! {
         "monitor_status", "port_list", "get_project_memory", "generate_handoff", "index_status",
         "search_index", "list_github_issues", "get_github_issue", "automation_list", "automation_get",
         "automation_runs", "web_remote_status", "delegation_local_context", "delegation_host_info",
-        "delegation_grants", "delegation_list", "delegation_read",
+        "delegation_grants", "delegation_list", "delegation_read", "owner_lock_status",
         // Registry routes: the registry applies each tool's own access class.
         "tool_call", "tools_list",
     ],
@@ -318,12 +498,14 @@ socket_commands! {
     Admin => [
         "apply_preset", "write_terminal", "automation_create", "automation_update",
         "automation_set_enabled", "automation_delete", "web_remote_pair", "web_remote_enable",
-        "web_remote_set_relay", "web_remote_disable", "agent_connector_status",
+        "web_remote_set_relay", "web_remote_disable", "web_remote_connect", "web_remote_managed_shutdown", "agent_connector_status",
         "agent_connector_set_config", "agent_connector_approve", "agent_connector_deny",
         "agent_connector_revoke", "agent_connector_issue", "agent_connector_revoke_all",
         "delegation_authorize", "delegation_revoke", "delegation_respond",
         // Lets a repository's MCP server definitions run as the person.
         "mcp_project_approval",
+        // Decides whether separate processes need the owner passphrase.
+        "owner_lock_set", "owner_lock_clear",
     ],
 }
 
@@ -421,11 +603,20 @@ fn narrowed(command: &str, required: Access, access: ControlAccess) -> Result<()
 /// One socket request's caller, as far as the socket can establish it.
 #[derive(Debug, Clone)]
 pub(crate) enum SocketCaller {
-    /// The owner (principal `local`) or a named same-user client (`local:<slug>`).
+    /// The owner (principal `local`) or a named local client (`local:<slug>`):
+    /// this app process, a peer with owner proof, or — with the owner lock
+    /// off — a same-user peer not identified as an agent.
     Local(ControlCaller),
-    /// A process started by a Codemux agent (env marker or, on Linux, process
-    /// ancestry). Never `CallerKind::Agent`: the socket cannot know the chat's
-    /// ceiling, so it rank-compares the process's own `access`.
+    /// The owner lock is on and this external peer sent no owner proof. It
+    /// can read; anything more needs the passphrase.
+    OwnerLocked,
+    /// An external peer that proof cannot help: a hook or helper under a
+    /// marked Git, gh or glab, or a self-declared agent while the lock is on.
+    /// It can read through the socket but cannot assume an owner principal.
+    Unverified,
+    /// An agent process: registered ancestry or, with the lock off, the
+    /// agent marker. Never `CallerKind::Agent`: the socket cannot know the
+    /// chat's ceiling, so it rank-compares the process's own `access`.
     Agent { kind: String, access: ControlAccess },
 }
 
@@ -451,26 +642,106 @@ impl SocketCaller {
                      Agent processes cannot run it; ask the person to run it in their own terminal or in Settings."
                 ),
             )),
+            Self::OwnerLocked if required != Access::Read => Err(owner_proof_required(command)),
+            Self::Unverified if required == Access::Admin => Err(ControlError::new(
+                ErrorCode::AdminRefused,
+                format!("`{command}` needs the owner's access, which this process cannot have; use Settings in Codemux"),
+            )),
+            Self::Unverified if required != Access::Read => Err(ControlError::new(
+                ErrorCode::AccessDenied,
+                "This process runs under a marked Git, gh or glab command or claims to be an agent, so it can only read.",
+            )),
             // Machine-class legacy commands stay open to agents at their own
             // access: full-access chats reach them through codemux-self.
             Self::Agent { access, .. } => narrowed(command, required, *access),
+            Self::OwnerLocked | Self::Unverified => narrowed(command, required, ControlAccess::ReadOnly),
         }
     }
 }
 
-/// Resolves who sent a socket request. No client is the owner; a named client
-/// is `local:<slug>`, attributed as an outside assistant. An agent marker, or
-/// a peer that descends from a registered agent process, wins over any name:
-/// a name or access level can then only narrow.
-pub(crate) fn resolve_socket_caller(client: Option<ControlClient>, peer_pid: Option<u32>) -> SocketCaller {
+/// The refusal that tells the `codemux` CLI to ask for the passphrase.
+pub(crate) fn owner_proof_required(command: &str) -> ControlError {
+    ControlError::new(
+        ErrorCode::OwnerProofRequired,
+        format!(
+            "The owner lock is on: `{command}` needs the owner passphrase. Run it from an interactive \
+             terminal, where `codemux` asks for it; scripts and pipes cannot supply it."
+        ),
+    )
+}
+
+/// Whether the running server's owner lock is on, and what the request proved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnerCheck {
+    /// No passphrase is set: same-user peers not identified as agents are the owner.
+    Unlocked,
+    /// The lock is on and this request carried the correct passphrase.
+    Proven,
+    /// The lock is on and this request carried no usable proof.
+    Unproven,
+}
+
+/// Resolves who sent a socket request (blocking: reads the process table and
+/// may run argon2), with the [`OwnerGrant`] its owner access rests on. A
+/// proof is checked only for a peer it could help, so an identified agent
+/// cannot spend the owner's failed-attempt budget. A wrong or throttled
+/// proof refuses the request outright. The lock state is read once, under
+/// the same guard that checks the proof.
+pub(crate) fn resolve_socket_request(
+    client: Option<ControlClient>,
+    peer_pid: Option<u32>,
+    proof: Option<crate::owner_auth::OwnerProof>,
+) -> Result<(SocketCaller, OwnerGrant), ControlError> {
+    let ancestry = peer_pid.map_or(PeerAncestry::Unattested, peer_ancestry);
+    let marked = client.as_ref().is_some_and(|client| client.agent.is_some());
+    let may_prove = ancestry.may_prove() && !marked;
+    let authorized = crate::owner_auth::authorize(proof.as_ref().filter(|_| may_prove))?;
+    let owner = match authorized.grant {
+        OwnerGrant::Unlocked(_) => OwnerCheck::Unlocked,
+        OwnerGrant::Proven(_) => OwnerCheck::Proven,
+        OwnerGrant::App | OwnerGrant::None => OwnerCheck::Unproven,
+    };
+    let caller = classify(client, peer_pid, ancestry, owner);
+    let grant = match &caller {
+        SocketCaller::Local(_) if peer_pid == Some(std::process::id()) => OwnerGrant::App,
+        SocketCaller::Local(_) => authorized.grant,
+        _ => OwnerGrant::None,
+    };
+    Ok((caller, grant))
+}
+
+/// [`resolve_socket_request`] for a known lock state.
+#[cfg(test)]
+pub(crate) fn resolve_socket_caller(client: Option<ControlClient>, peer_pid: Option<u32>, owner: OwnerCheck) -> SocketCaller {
+    let ancestry = peer_pid.map_or(PeerAncestry::Unattested, peer_ancestry);
+    classify(client, peer_pid, ancestry, owner)
+}
+
+/// Registered agent ancestry wins over any claim, then a marked Git ancestor.
+/// This app process is the owner. Any other peer is the owner only with the
+/// lock off, or with the lock on and a valid proof; then an agent marker or
+/// a name can still only narrow it.
+fn classify(client: Option<ControlClient>, peer_pid: Option<u32>, ancestry: PeerAncestry, owner: OwnerCheck) -> SocketCaller {
     let client = client.unwrap_or_default();
     let access = client.access.unwrap_or(ControlAccess::FullAccess);
     // The kind is only logged; bound what an arbitrary client may send.
-    let agent = client
-        .agent
-        .map(|agent| AgentProcess::from_marker(&agent.kind).kind)
-        .or_else(|| peer_pid.filter(|pid| is_agent_descendant(*pid)).map(|_| "process-tree".to_owned()));
-    if let Some(kind) = agent {
+    let marker = client.agent.map(|agent| AgentProcess::from_marker(&agent.kind).kind);
+    match ancestry {
+        PeerAncestry::Agent => {
+            return SocketCaller::Agent { kind: marker.unwrap_or_else(|| "process-tree".to_owned()), access };
+        }
+        // A marked hook can outlive Git and lose its live ancestry; while the
+        // ancestor lives, it is never the owner and the marker cannot grant
+        // writes, with or without the lock.
+        PeerAncestry::SourceControlMarked => return SocketCaller::Unverified,
+        PeerAncestry::NotAgent | PeerAncestry::Unattested => {}
+    }
+    let from_app = peer_pid == Some(std::process::id());
+    if !from_app && owner == OwnerCheck::Unproven {
+        // A self-declared agent is not offered the passphrase prompt.
+        return if marker.is_some() { SocketCaller::Unverified } else { SocketCaller::OwnerLocked };
+    }
+    if let Some(kind) = marker {
         return SocketCaller::Agent { kind, access };
     }
     let name = client.name.as_deref().and_then(ClientName::parse);
@@ -714,14 +985,18 @@ mod tests {
         let agent = SocketCaller::Agent { kind: "1".into(), access: FullAccess };
         let supervised_agent = SocketCaller::Agent { kind: "1".into(), access: Supervised };
         let read_only_agent = SocketCaller::Agent { kind: "1".into(), access: ReadOnly };
+        let unverified = SocketCaller::Unverified;
+        let locked = SocketCaller::OwnerLocked;
         // (caller, the classes it may run: Read, Write, StartsThreads, Machine, Admin)
-        let table: [(&SocketCaller, [bool; 5]); 6] = [
+        let table: [(&SocketCaller, [bool; 5]); 8] = [
             (&owner, [true, true, true, true, true]),
             (&supervised, [true, true, true, false, false]),
             (&read_only, [true, false, false, false, false]),
             (&agent, [true, true, true, true, false]),
             (&supervised_agent, [true, true, true, false, false]),
             (&read_only_agent, [true, false, false, false, false]),
+            (&unverified, [true, false, false, false, false]),
+            (&locked, [true, false, false, false, false]),
         ];
         let classes = [Access::Read, Access::Write, Access::StartsThreads, Access::Machine, Access::Admin];
         for (caller, allowed) in table {
@@ -729,7 +1004,9 @@ mod tests {
                 let result = caller.permits("cmd", *class);
                 assert_eq!(result.is_ok(), allowed, "{caller:?} {class:?}");
                 if let Err(error) = result {
-                    let expected = if matches!(caller, SocketCaller::Agent { .. }) && *class == Access::Admin {
+                    let expected = if matches!(caller, SocketCaller::OwnerLocked) {
+                        ErrorCode::OwnerProofRequired
+                    } else if matches!(caller, SocketCaller::Agent { .. } | SocketCaller::Unverified) && *class == Access::Admin {
                         ErrorCode::AdminRefused
                     } else {
                         ErrorCode::AccessDenied
@@ -744,6 +1021,8 @@ mod tests {
         assert_eq!(refused.to_string(), "access_denied: This connection is supervised; `create_workspace` needs full access");
         let refused = agent.permits("agent_connector_approve", Access::Admin).unwrap_err();
         assert!(refused.to_string().starts_with("admin_refused: `agent_connector_approve` changes who can reach"), "{refused}");
+        let refused = locked.permits("web_remote_pair", Access::Admin).unwrap_err();
+        assert!(refused.message.contains("owner passphrase") && refused.message.contains("interactive"), "{refused}");
     }
 
     fn local_caller(caller: SocketCaller) -> ControlCaller {
@@ -757,29 +1036,101 @@ mod tests {
         Some(ControlClient { name: name.map(Into::into), access, agent: agent.map(|kind| AgentProcess { kind: kind.into() }) })
     }
 
+    use OwnerCheck::{Proven, Unlocked, Unproven};
+
     #[test]
     fn socket_clients_resolve_to_local_principals() {
-        let owner = local_caller(resolve_socket_caller(None, None));
-        assert_eq!(owner.principal, "local");
-        assert_eq!(owner.access, FullAccess);
-        let narrowed = local_caller(resolve_socket_caller(client(None, Some(ReadOnly), None), None));
-        assert_eq!((narrowed.principal.as_str(), narrowed.access), ("local", ReadOnly));
-        let named = local_caller(resolve_socket_caller(client(Some("Hermes Agent"), Some(Supervised), None), None));
-        assert_eq!(named.principal, "local:hermes-agent");
-        assert_eq!(named.label.as_deref(), Some("Hermes Agent"));
-        assert_eq!(named.access, Supervised);
-        let junk = local_caller(resolve_socket_caller(client(Some("---"), None, None), None));
-        assert_eq!(junk.principal, "local", "an unusable name is the owner");
-        let own_pid = local_caller(resolve_socket_caller(None, Some(std::process::id())));
-        assert_eq!(own_pid.principal, "local", "the app itself is not an agent");
+        // This app process is the owner whatever the lock says.
+        let own_pid = Some(std::process::id());
+        for lock in [Unlocked, Unproven] {
+            let owner = local_caller(resolve_socket_caller(None, own_pid, lock));
+            assert_eq!(owner.principal, "local");
+            assert_eq!(owner.access, FullAccess);
+            let narrowed = local_caller(resolve_socket_caller(client(None, Some(ReadOnly), None), own_pid, lock));
+            assert_eq!((narrowed.principal.as_str(), narrowed.access), ("local", ReadOnly));
+            let named = local_caller(resolve_socket_caller(client(Some("Hermes Agent"), Some(Supervised), None), own_pid, lock));
+            assert_eq!(named.principal, "local:hermes-agent");
+            assert_eq!(named.label.as_deref(), Some("Hermes Agent"));
+            assert_eq!(named.access, Supervised);
+            let junk = local_caller(resolve_socket_caller(client(Some("---"), None, None), own_pid, lock));
+            assert_eq!(junk.principal, "local", "an unusable name is the owner");
+        }
+        assert_eq!(peer_ancestry(std::process::id()), PeerAncestry::NotAgent, "the app itself is not an agent");
+    }
+
+    #[test]
+    fn unattested_peer_is_the_owner_only_while_unlocked_or_proven() {
+        for peer_pid in [None, Some(0), Some(u32::MAX)] {
+            // Lock off: as before the lock existed, an unidentified same-user
+            // peer is the owner.
+            let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), peer_pid, Unlocked);
+            assert!(caller.permits("notify", Access::Write).is_ok(), "{caller:?}");
+            assert!(caller.permits("web_remote_enable", Access::Admin).is_ok(), "{caller:?}");
+
+            let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), peer_pid, Unproven);
+            assert!(matches!(&caller, SocketCaller::OwnerLocked), "{caller:?}");
+            assert!(caller.permits("status", Access::Read).is_ok());
+            assert_eq!(caller.permits("notify", Access::Write).unwrap_err().code, ErrorCode::OwnerProofRequired);
+            assert_eq!(caller.permits("web_remote_enable", Access::Admin).unwrap_err().code, ErrorCode::OwnerProofRequired);
+
+            let caller = resolve_socket_caller(None, peer_pid, Proven);
+            assert!(caller.permits("web_remote_enable", Access::Admin).is_ok(), "{caller:?}");
+        }
+    }
+
+    #[test]
+    fn identified_agents_never_get_admin_whatever_the_lock() {
+        // A marked Git ancestor: read-only in every mode, proof or not.
+        for owner in [Unlocked, Unproven, Proven] {
+            let caller = classify(client(Some("owner"), Some(FullAccess), None), Some(u32::MAX), PeerAncestry::SourceControlMarked, owner);
+            assert!(matches!(&caller, SocketCaller::Unverified), "{owner:?}: {caller:?}");
+            assert_eq!(caller.permits("notify", Access::Write).unwrap_err().code, ErrorCode::AccessDenied);
+            assert_eq!(caller.permits("owner_lock_set", Access::Admin).unwrap_err().code, ErrorCode::AdminRefused);
+            // A registered agent tree keeps its own level but never Admin.
+            let caller = classify(None, Some(u32::MAX), PeerAncestry::Agent, owner);
+            assert!(matches!(&caller, SocketCaller::Agent { kind, .. } if kind == "process-tree"), "{caller:?}");
+            assert!(caller.permits("notify", Access::Write).is_ok());
+            for admin in ["owner_lock_set", "owner_lock_clear", "web_remote_pair", "agent_connector_set_config"] {
+                assert_eq!(caller.permits(admin, command_access(admin, &json!({}))).unwrap_err().code, ErrorCode::AdminRefused, "{admin}");
+            }
+        }
+    }
+
+    #[test]
+    fn owner_lock_commands_are_admin_and_status_is_a_read() {
+        assert_eq!(command_access("owner_lock_set", &json!({})), Access::Admin);
+        assert_eq!(command_access("owner_lock_clear", &json!({})), Access::Admin);
+        assert_eq!(command_access("owner_lock_status", &json!({})), Access::Read);
+    }
+
+    #[test]
+    fn source_control_marker_names_are_exact() {
+        for name in ["git", "git.exe", "gh", "GH.EXE", "glab", "glab.exe"] {
+            assert!(source_control_process(name), "{name}");
+        }
+        for name in ["git-upload-pack", "legit", "ssh", "git.exe.bak"] {
+            assert!(!source_control_process(name), "{name}");
+        }
+        assert!(agent_env_entry("CODEMUX_AGENT_PROCESS="));
+        assert!(agent_env_entry("codemux_agent_process=git-hook"));
+        assert!(!agent_env_entry("CODEMUX_AGENT_PROCESS_EXTRA=1"));
     }
 
     #[test]
     fn agent_markers_win_over_names() {
-        let marked = resolve_socket_caller(client(Some("hermes"), Some(Supervised), Some("opencode")), None);
-        assert!(matches!(&marked, SocketCaller::Agent { kind, access: Supervised } if kind == "opencode"), "{marked:?}");
-        let default_access = resolve_socket_caller(client(None, None, Some("1")), None);
-        assert!(matches!(default_access, SocketCaller::Agent { access: FullAccess, .. }));
+        let own_pid = Some(std::process::id());
+        for lock in [Unlocked, Unproven] {
+            let marked = resolve_socket_caller(client(Some("hermes"), Some(Supervised), Some("opencode")), own_pid, lock);
+            assert!(matches!(&marked, SocketCaller::Agent { kind, access: Supervised } if kind == "opencode"), "{marked:?}");
+            let default_access = resolve_socket_caller(client(None, None, Some("1")), own_pid, lock);
+            assert!(matches!(default_access, SocketCaller::Agent { access: FullAccess, .. }));
+        }
+        // An external marked peer: an agent with the lock off; with it on the
+        // self-declared marker cannot write and is not offered the prompt.
+        let external = resolve_socket_caller(client(None, Some(FullAccess), Some("1")), None, Unlocked);
+        assert!(matches!(external, SocketCaller::Agent { .. }), "{external:?}");
+        let external = resolve_socket_caller(client(None, Some(FullAccess), Some("1")), None, Unproven);
+        assert!(matches!(external, SocketCaller::Unverified), "{external:?}");
     }
 
     #[test]
@@ -812,6 +1163,48 @@ mod tests {
         }
 
         #[test]
+        fn external_unmarked_peer_needs_proof_only_with_the_lock_on() {
+            let peer = sleeper();
+            assert_eq!(peer_ancestry(peer.0.id()), PeerAncestry::NotAgent);
+            let claimed_owner = || super::client(Some("owner"), Some(ControlAccess::FullAccess), None);
+            let caller = resolve_socket_caller(claimed_owner(), Some(peer.0.id()), OwnerCheck::Unlocked);
+            assert!(caller.permits("web_remote_enable", Access::Admin).is_ok(), "lock off: {caller:?}");
+            let caller = resolve_socket_caller(claimed_owner(), Some(peer.0.id()), OwnerCheck::Unproven);
+            assert!(matches!(&caller, SocketCaller::OwnerLocked), "lock on: {caller:?}");
+            assert!(caller.permits("status", Access::Read).is_ok());
+            assert!(caller.permits("notify", Access::Write).is_err());
+            assert!(caller.permits("create_workspace", Access::Machine).is_err());
+            assert!(caller.permits("web_remote_enable", Access::Admin).is_err());
+            let caller = resolve_socket_caller(claimed_owner(), Some(peer.0.id()), OwnerCheck::Proven);
+            assert!(caller.permits("web_remote_enable", Access::Admin).is_ok(), "proven: {caller:?}");
+        }
+
+        #[test]
+        fn forged_git_marker_cannot_grant_socket_write_access() {
+            let dir = tempfile::tempdir().unwrap();
+            let git = dir.path().join("git");
+            std::os::unix::fs::symlink(which::which("bash").unwrap(), &git).unwrap();
+            let marked = Started(Command::new(&git)
+                .args(["-c", "while :; do sleep 1; done"])
+                .env(AGENT_PROCESS_ENV, "claimed-agent")
+                .spawn().unwrap());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::fs::read_to_string(format!("/proc/{}/comm", marked.0.id()))
+                .unwrap_or_default().trim_end() != "git"
+            {
+                assert!(std::time::Instant::now() < deadline, "marked Git fixture never started");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(peer_ancestry(marked.0.id()), PeerAncestry::SourceControlMarked);
+            for owner in [OwnerCheck::Unlocked, OwnerCheck::Unproven, OwnerCheck::Proven] {
+                let caller = resolve_socket_caller(None, Some(marked.0.id()), owner);
+                assert!(matches!(&caller, SocketCaller::Unverified), "forged Git marker granted socket authority: {caller:?}");
+                assert!(caller.permits("notify", Access::Write).is_err());
+                assert!(caller.permits("create_workspace", Access::Machine).is_err());
+            }
+        }
+
+        #[test]
         fn agent_descendant_is_detected_through_proc_ancestry() {
             let mut shell = Started(
                 Command::new("sh")
@@ -827,6 +1220,11 @@ mod tests {
             register_agent_process(shell.0.id());
             assert!(is_agent_descendant(shell.0.id()), "the registered process itself");
             assert!(is_agent_descendant(sleep_pid), "its child");
+            for owner in [OwnerCheck::Unlocked, OwnerCheck::Unproven, OwnerCheck::Proven] {
+                let unmarked = resolve_socket_caller(None, Some(sleep_pid), owner);
+                assert!(matches!(&unmarked, SocketCaller::Agent { kind, access: ControlAccess::FullAccess } if kind == "process-tree"));
+                assert_eq!(unmarked.permits("web_remote_pair", Access::Admin).unwrap_err().code, ErrorCode::AdminRefused);
+            }
             assert!(!is_agent_descendant(std::process::id()), "the app is never its own agent");
             assert!(!is_agent_descendant(1));
             // The grandchild was started by this test; stop it by pid.
@@ -878,6 +1276,154 @@ mod tests {
             }
             let (parent, _) = ancestry::stat(tricky.0.id()).unwrap();
             assert_eq!(parent, std::process::id());
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn registered_process_with_cleared_marker_remains_an_agent() {
+        use std::process::Command;
+        #[cfg(target_os = "macos")]
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 > NUL"])
+            .spawn()
+            .unwrap();
+        register_agent_process(child.id());
+        for owner in [Unlocked, Unproven, Proven] {
+            let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), Some(child.id()), owner);
+            assert!(matches!(caller, SocketCaller::Agent { kind, access: FullAccess } if kind == "process-tree"));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registered_parent_above_marked_git_remains_an_agent() {
+        use std::process::{Child, Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        struct Started { root: Child, peer: Option<(u32, u64)> }
+        impl Drop for Started {
+            fn drop(&mut self) {
+                if let Some((pid, start)) = self.peer {
+                    if ancestry::test_start(pid) == Some(start) {
+                        let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).output();
+                    }
+                }
+                let _ = self.root.kill();
+                let _ = self.root.wait();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join("git.exe");
+        let system = std::env::var_os("SystemRoot").expect("Windows system root");
+        std::fs::copy(std::path::PathBuf::from(system).join("System32/ping.exe"), &git).unwrap();
+        let pid_file = dir.path().join("git.pid");
+        let root = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "$child = Start-Process -FilePath $env:CODEMUX_TEST_GIT_EXE -ArgumentList '-n','30','127.0.0.1' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText($env:CODEMUX_TEST_PID_PATH, [string]$child.Id); Wait-Process -Id $child.Id"])
+            .env("CODEMUX_TEST_GIT_EXE", &git)
+            .env("CODEMUX_TEST_PID_PATH", &pid_file)
+            .env(AGENT_PROCESS_ENV, "registered-root")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn().unwrap();
+        let mut started = Started { root, peer: None };
+        register_agent_process(started.root.id());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let peer_pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = text.trim().parse::<u32>() { break pid; }
+            }
+            assert!(Instant::now() < deadline, "registered root never started its marked Git child");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        started.peer = Some((peer_pid, ancestry::test_start(peer_pid).expect("Git child remains alive")));
+        assert_eq!(peer_ancestry(peer_pid), PeerAncestry::Agent, "the registered root above Git wins");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn external_unregistered_process_needs_proof_only_with_the_lock_on() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), Some(child.id()), Unlocked);
+        assert!(caller.permits("notify", Access::Write).is_ok(), "lock off: {caller:?}");
+        let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), Some(child.id()), Unproven);
+        assert!(matches!(&caller, SocketCaller::OwnerLocked), "unregistered external peer claimed owner access: {caller:?}");
+        assert!(caller.permits("notify", Access::Write).is_err());
+        assert!(caller.permits("create_workspace", Access::Machine).is_err());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_same_second_pid_reuse_cannot_inherit_agent_access() {
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn().unwrap();
+        let start = ancestry::test_start(child.id()).expect("native Windows process start");
+        let forged = if start % 10_000_000 == 0 { start + 1 } else { start - 1 };
+        assert_eq!(start / 10_000_000, forged / 10_000_000);
+        ancestry::test_insert(child.id(), forged);
+        assert_ne!(peer_ancestry(child.id()), PeerAncestry::Agent, "a reused PID cannot inherit the mark");
+        let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), Some("agent")), Some(child.id()), Unproven);
+        assert!(matches!(caller, SocketCaller::Unverified));
+        register_agent_process(child.id());
+        assert_eq!(peer_ancestry(child.id()), PeerAncestry::Agent);
+        let caller = resolve_socket_caller(None, Some(child.id()), Proven);
+        assert!(caller.permits("notify", Access::Write).is_ok());
+        assert_eq!(caller.permits("web_remote_enable", Access::Admin).unwrap_err().code, ErrorCode::AdminRefused);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_peer_after_launcher_exit_is_the_owner_only_unlocked_or_proven() {
+        use std::process::{Command, Stdio};
+
+        struct Started { pid: u32, start: u64 }
+        impl Drop for Started {
+            fn drop(&mut self) {
+                if ancestry::test_start(self.pid) == Some(self.start) {
+                    let _ = Command::new("taskkill")
+                        .args(["/PID", &self.pid.to_string(), "/F"])
+                        .output();
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let pid_path = temp.path().join("peer-pid");
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "$child = Start-Process -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText($env:CODEMUX_TEST_PID_PATH, [string]$child.Id)"])
+            .env("CODEMUX_TEST_PID_PATH", &pid_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status().unwrap();
+        assert!(status.success(), "launcher failed");
+        let pid: u32 = std::fs::read_to_string(pid_path).unwrap().trim().parse().unwrap();
+        let peer = Started { pid, start: ancestry::test_start(pid).expect("launched peer remains alive") };
+        // The launcher is gone, so the ancestry cannot be walked to the top.
+        assert_ne!(peer_ancestry(peer.pid), PeerAncestry::Agent);
+        let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), Some(peer.pid), Unproven);
+        assert!(matches!(caller, SocketCaller::OwnerLocked));
+        assert!(caller.permits("status", Access::Read).is_ok());
+        assert_eq!(caller.permits("notify", Access::Write).unwrap_err().code, ErrorCode::OwnerProofRequired);
+        assert_eq!(caller.permits("web_remote_enable", Access::Admin).unwrap_err().code, ErrorCode::OwnerProofRequired);
+        for owner in [Unlocked, Proven] {
+            let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), Some(peer.pid), owner);
+            assert!(caller.permits("notify", Access::Write).is_ok(), "{owner:?}: {caller:?}");
+            assert!(caller.permits("web_remote_enable", Access::Admin).is_ok(), "{owner:?}: {caller:?}");
         }
     }
 }

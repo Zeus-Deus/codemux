@@ -1,5 +1,5 @@
 import { selectCapabilities } from "@/stores/provider-capabilities-store";
-import { Sparkles } from "lucide-react";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 
 import { MultiProviderModelPicker } from "@/components/chat/pickers/MultiProviderModelPicker";
 import { ProviderLogo } from "@/components/chat/provider-logo";
@@ -21,7 +21,6 @@ import {
 import { useProviderCapabilities } from "@/stores/provider-capabilities-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
-import { Eyebrow } from "@/components/ui/eyebrow";
 
 export function UtilityAgentSetting() {
   const settings = useSettingsStore((state) => state.settings);
@@ -67,7 +66,7 @@ export function UtilityAgentSetting() {
         value={mode}
         onValueChange={(value) => setMode(value as UtilityAgentMode)}
       >
-        <SelectTrigger className="w-[104px] bg-surface-1 text-label">
+        <SelectTrigger className="order-last w-26" aria-label="Utility agent mode">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -78,7 +77,7 @@ export function UtilityAgentSetting() {
 
       {mode === "auto" ? (
         <div
-          className="flex h-8 min-w-[220px] items-center gap-2 rounded-md border border-hairline-strong bg-surface-1 px-3"
+          className="flex h-8 min-w-0 items-center gap-2"
           data-testid="utility-agent-auto-resolution"
         >
           {auto ? (
@@ -87,20 +86,20 @@ export function UtilityAgentSetting() {
                 provider={auto.provider}
                 className="size-4 shrink-0"
               />
-              <div className="min-w-0 text-left leading-tight">
-                <div className="truncate text-label font-medium text-foreground">
+              <div className="flex min-w-0 items-baseline gap-2 text-left">
+                <span className="truncate text-body-sm font-medium text-foreground">
                   {auto.model}
-                </div>
-                <Eyebrow>
+                </span>
+                <span className="shrink-0 text-caption text-subtle-foreground">
                   {auto.effort
                     ? `${auto.effort} reasoning`
                     : "fast utility pass"}
-                </Eyebrow>
+                </span>
               </div>
-              <Sparkles className="ml-auto size-3.5 text-primary/70" />
             </>
           ) : (
-            <span className="text-label text-warning">
+            <span className="flex items-center gap-1.5 text-label text-needs-you">
+              <StatusSymbol status="needs-you" size="sm" labelled={false} />
               No inexpensive model found — choose Custom
             </span>
           )}
@@ -136,7 +135,7 @@ export function UtilityAgentSetting() {
             selectedContext={null}
             defaultContext={null}
             onContextChange={() => undefined}
-            triggerClassName="h-8 rounded-md bg-surface-1"
+            triggerClassName="h-8 rounded-md border border-line-strong bg-popover hover:bg-sel"
           />
         </>
       )}

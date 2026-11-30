@@ -27,14 +27,14 @@
 //! restores anyway. So the on-disk result is byte-for-byte the same record.
 //!
 //! Everything the raw password touches is confined to
-//! [`resolve_password`] and [`sign_in`], which immediately stretch it into
+//! [`resolve_password`] and [`verify_email_sign_in`], which immediately stretch it into
 //! an [`AuthSecret`](crate::auth::AuthSecret) and drop the original — the
 //! typed boundary in `auth/api.rs` makes it a compile error to send the
 //! raw value to the server.
 
 use std::io::{BufRead, IsTerminal, Write};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::auth::{
     api_base_url, api_client, derive_auth_secret, is_token_expired, load_auth_record,
@@ -125,15 +125,29 @@ pub(crate) fn classify_api_error(error: AuthApiError) -> LoginError {
 
 // ── Sign-in ──────────────────────────────────────────────────────
 
-/// Sign in against `db`, persisting the same record the GUI persists.
-///
-/// Takes the password by value and drops it as soon as the `AuthSecret`
-/// is derived, exactly like `commands::auth::signin_email`.
-pub(crate) async fn sign_in(
+/// An API-verified email session waiting for a local settings write. `connect`
+/// can hold this across its ownership check without keeping the layout lock
+/// across the network request. `revision` is the saved-session revision read
+/// before verification, so a sign-in that completes elsewhere in between is
+/// not overwritten. With an instance running, `connect` hands it to that
+/// instance inside its owner-gated request, which saves it only after the
+/// request is authorized. It holds a session token: never log it.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct VerifiedEmailSignIn {
+    revision: i64,
+    token: String,
+    expires_at: String,
+    user: AuthUser,
+}
+
+/// Validate credentials with the API without changing the local account.
+/// Takes the password by value and drops it as soon as the `AuthSecret` is
+/// derived, exactly like `commands::auth::signin_email`.
+async fn verify_email_sign_in(
     db: &DatabaseStore,
     email: &str,
     password: String,
-) -> Result<AuthUser, LoginError> {
+) -> Result<VerifiedEmailSignIn, LoginError> {
     let email = email.trim();
     if email.is_empty() || password.is_empty() {
         return Err(LoginError::Local(
@@ -157,25 +171,44 @@ pub(crate) async fn sign_in(
         .await
         .map_err(classify_api_error)?;
 
-    let user = AuthUser {
-        id: api_resp.user.id.clone(),
-        email: api_resp.user.email.clone(),
-        name: api_resp.user.name.clone(),
-        image: api_resp.user.image.clone(),
-    };
+    Ok(VerifiedEmailSignIn {
+        revision,
+        token: api_resp.token,
+        expires_at: api_resp.expires_at,
+        user: AuthUser {
+            id: api_resp.user.id,
+            email: api_resp.user.email,
+            name: api_resp.user.name,
+            image: api_resp.user.image,
+        },
+    })
+}
 
+/// Persist a verified session through the same path as desktop sign-in,
+/// refusing it if the saved session changed since verification began.
+fn persist_email_sign_in(db: &DatabaseStore, verified: VerifiedEmailSignIn) -> Result<AuthUser, LoginError> {
     save_auth_at_revision(
         db,
-        revision,
-        &api_resp.token,
-        &api_resp.expires_at,
-        Some(&user),
+        verified.revision,
+        &verified.token,
+        &verified.expires_at,
+        Some(&verified.user),
         "email",
     )
     .map_err(|e| LoginError::Local(format!("Could not persist the session: {e}")))?
     .ok_or_else(|| LoginError::Local(SIGN_IN_SESSION_CHANGED.into()))?;
 
-    Ok(user)
+    Ok(verified.user)
+}
+
+/// Sign in against `db`, persisting the same record the GUI persists.
+pub(crate) async fn sign_in(
+    db: &DatabaseStore,
+    email: &str,
+    password: String,
+) -> Result<AuthUser, LoginError> {
+    let verified = verify_email_sign_in(db, email, password).await?;
+    persist_email_sign_in(db, verified)
 }
 
 // ── Bearer-token sign-in ─────────────────────────────────────────
@@ -622,25 +655,49 @@ impl SignInOutcome {
     }
 }
 
-/// Step 1 of `codemux connect`: make sure this machine has a live session,
-/// prompting for credentials only when it doesn't.
+/// A `connect` sign-in prepared without changing the saved account.
+pub(crate) enum PreparedConnectSignIn {
+    AlreadySignedIn,
+    Verified(VerifiedEmailSignIn),
+}
+
+impl PreparedConnectSignIn {
+    /// The `session` field of a running instance's `web_remote_connect`
+    /// request: the verified session to save, or null when one already
+    /// existed.
+    pub(crate) fn into_request(self) -> Result<serde_json::Value, String> {
+        match self {
+            Self::AlreadySignedIn => Ok(serde_json::Value::Null),
+            Self::Verified(verified) => serde_json::to_value(verified).map_err(|error| error.to_string()),
+        }
+    }
+
+    /// The other end of [`Self::into_request`], in the running instance.
+    pub(crate) fn from_request(session: serde_json::Value) -> Result<Self, String> {
+        if session.is_null() {
+            return Ok(Self::AlreadySignedIn);
+        }
+        serde_json::from_value(session)
+            .map(Self::Verified)
+            .map_err(|error| format!("invalid_arguments: invalid connect session: {error}"))
+    }
+}
+
+/// Step 1 of `codemux connect`: collect and verify credentials only when no
+/// live session exists. Nothing is persisted before the caller reacquires
+/// layout ownership.
 ///
 /// Takes the caller's `DatabaseStore` rather than opening its own — `connect`
 /// already holds one for the config write, and two handles to the same SQLite
 /// file for one logical operation is a needless invitation to a lock. The
 /// prompting, the `CODEMUX_PASSWORD` affordance, and the non-enumerating error
 /// mapping are all the same code `codemux login` runs.
-pub(crate) async fn ensure_signed_in(
+pub(crate) async fn prepare_connect_sign_in(
     db: &DatabaseStore,
     email: Option<String>,
-) -> Result<SignInOutcome, String> {
-    if let AuthStatusReport::SignedIn { user, .. } = auth_status(db) {
-        // `save_token` (the OAuth callback's first write) stores no profile,
-        // so a rare-but-real record has a live session and no email to name.
-        let label = user
-            .map(|u| u.email)
-            .unwrap_or_else(|| "the account stored on this machine".to_string());
-        return Ok(SignInOutcome::AlreadySignedIn(label));
+) -> Result<PreparedConnectSignIn, String> {
+    if matches!(auth_status(db), AuthStatusReport::SignedIn { .. }) {
+        return Ok(PreparedConnectSignIn::AlreadySignedIn);
     }
 
     let email = match email {
@@ -655,10 +712,67 @@ pub(crate) async fn ensure_signed_in(
         })?,
     };
     let password = resolve_password()?;
-    let user = sign_in(db, &email, password)
+    let verified = verify_email_sign_in(db, &email, password)
         .await
         .map_err(|e| e.user_message())?;
+    Ok(PreparedConnectSignIn::Verified(verified))
+}
+
+/// Finish `connect` sign-in while the caller holds layout ownership (no
+/// backend running). Re-read the account in case another login completed
+/// while credentials were checked; the save is bound to the session revision
+/// read before verification. A running instance uses
+/// [`commit_connect_sign_in_with_setting`] instead.
+pub(crate) fn commit_connect_sign_in(
+    db: &DatabaseStore,
+    prepared: PreparedConnectSignIn,
+) -> Result<SignInOutcome, String> {
+    if let AuthStatusReport::SignedIn { user, .. } = auth_status(db) {
+        // `save_token` may store a live session without a cached profile.
+        let label = user
+            .map(|u| u.email)
+            .unwrap_or_else(|| "the account stored on this machine".to_string());
+        return Ok(SignInOutcome::AlreadySignedIn(label));
+    }
+    let PreparedConnectSignIn::Verified(verified) = prepared else {
+        return Err("The saved account changed during setup. Run `codemux connect` again.".into());
+    };
+    let user = persist_email_sign_in(db, verified).map_err(|e| e.user_message())?;
     Ok(SignInOutcome::SignedIn(user.email))
+}
+
+/// [`commit_connect_sign_in`] for a running instance: the verified session
+/// and the remote-access settings row (`setting`) are saved in one database
+/// transaction, at the session revision read before verification. With an
+/// account already saved, only the setting is written. On any error nothing
+/// is saved.
+pub(crate) fn commit_connect_sign_in_with_setting(
+    db: &DatabaseStore,
+    prepared: PreparedConnectSignIn,
+    setting: (&str, &str),
+) -> Result<SignInOutcome, String> {
+    if let AuthStatusReport::SignedIn { user, .. } = auth_status(db) {
+        db.set_setting(setting.0, setting.1)?;
+        let label = user
+            .map(|u| u.email)
+            .unwrap_or_else(|| "the account stored on this machine".to_string());
+        return Ok(SignInOutcome::AlreadySignedIn(label));
+    }
+    let PreparedConnectSignIn::Verified(verified) = prepared else {
+        return Err("The saved account changed during setup. Run `codemux connect` again.".into());
+    };
+    crate::auth::save_auth_and_setting_at_revision(
+        db,
+        verified.revision,
+        &verified.token,
+        &verified.expires_at,
+        Some(&verified.user),
+        "email",
+        setting,
+    )
+    .map_err(|e| format!("Could not save the session and settings: {e}"))?
+    .ok_or_else(|| SIGN_IN_SESSION_CHANGED.to_string())?;
+    Ok(SignInOutcome::SignedIn(verified.user.email))
 }
 
 /// `codemux logout`.
@@ -1228,7 +1342,7 @@ mod tests {
     // ── connect's step 1 ─────────────────────────────────────────
 
     #[tokio::test]
-    async fn ensure_signed_in_is_a_no_op_when_a_session_exists() {
+    async fn connect_sign_in_is_a_no_op_when_a_session_exists() {
         // `codemux connect` on an already-signed-in box must not prompt —
         // it has to be safe to re-run from a script.
         let db = test_db();
@@ -1240,9 +1354,10 @@ mod tests {
         };
         save_auth(&db, "tok", "2099-01-01T00:00:00Z", Some(&user)).unwrap();
 
-        let outcome = ensure_signed_in(&db, None)
+        let prepared = prepare_connect_sign_in(&db, None)
             .await
             .expect("an existing session short-circuits");
+        let outcome = commit_connect_sign_in(&db, prepared).unwrap();
         assert_eq!(
             outcome,
             SignInOutcome::AlreadySignedIn("connect@example.com".to_string())
@@ -1252,7 +1367,7 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial(mockserver)]
-    async fn ensure_signed_in_signs_in_when_the_session_expired() {
+    async fn connect_sign_in_waits_to_persist_an_expired_session_replacement() {
         // An expired record must be treated as signed out, not reused.
         let email = "reconnect@example.com";
         let mut server = mockito::Server::new_async().await;
@@ -1268,8 +1383,10 @@ mod tests {
 
         let db = test_db();
         save_auth(&db, "old", "2000-01-01T00:00:00Z", None).unwrap();
-        let outcome = ensure_signed_in(&db, Some(email.to_string())).await;
+        let prepared = prepare_connect_sign_in(&db, Some(email.to_string())).await;
         std::env::remove_var(PASSWORD_ENV);
+        assert_eq!(load_token(&db).unwrap().0, "old", "verification made no DB write");
+        let outcome = commit_connect_sign_in(&db, prepared.unwrap());
 
         assert_eq!(
             outcome.expect("signs in again"),
@@ -1458,5 +1575,32 @@ mod tests {
             read_token_from(std::io::Cursor::new(huge)).unwrap().len(),
             MAX_TOKEN_INPUT as usize
         );
+    }
+
+    #[test]
+    fn a_connect_session_handed_to_a_running_instance_keeps_its_revision() {
+        let db = crate::database::init_test_database();
+        let verified = |revision| VerifiedEmailSignIn {
+            revision,
+            token: "handed-over".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+            user: AuthUser { id: "u1".into(), email: "owner@example.com".into(), name: None, image: None },
+        };
+        // A sign-out lands between verification and the instance's save.
+        let stale = PreparedConnectSignIn::Verified(verified(db.auth_session_revision().unwrap())).into_request().unwrap();
+        clear_token(&db).unwrap();
+        let refused = commit_connect_sign_in(&db, PreparedConnectSignIn::from_request(stale).unwrap()).unwrap_err();
+        assert_eq!(refused, SIGN_IN_SESSION_CHANGED);
+        assert!(load_token(&db).is_none(), "a stale session is not saved");
+
+        let fresh = PreparedConnectSignIn::Verified(verified(db.auth_session_revision().unwrap())).into_request().unwrap();
+        let saved = commit_connect_sign_in(&db, PreparedConnectSignIn::from_request(fresh).unwrap()).unwrap();
+        assert_eq!(saved, SignInOutcome::SignedIn("owner@example.com".into()));
+        assert_eq!(load_token(&db).map(|(token, _)| token).as_deref(), Some("handed-over"));
+
+        let none = PreparedConnectSignIn::AlreadySignedIn.into_request().unwrap();
+        assert!(none.is_null());
+        assert!(matches!(PreparedConnectSignIn::from_request(none).unwrap(), PreparedConnectSignIn::AlreadySignedIn));
+        assert!(PreparedConnectSignIn::from_request(serde_json::json!({"token": 1})).is_err());
     }
 }

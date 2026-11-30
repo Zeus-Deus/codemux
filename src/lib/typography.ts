@@ -26,9 +26,12 @@ export const TYPOGRAPHY_RANGES = {
 } as const;
 
 export const DEFAULT_INTERFACE_FONT_STACK =
-  "'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif";
+  "'Geist Variable', 'Geist', ui-sans-serif, system-ui, sans-serif";
 export const DEFAULT_CODE_FONT_STACK =
-  "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+  "'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+/** What the typography settings call the default faces above. */
+export const DEFAULT_INTERFACE_FONT_NAME = "Geist";
+export const DEFAULT_CODE_FONT_NAME = "Geist Mono";
 
 const GENERIC_FAMILIES = new Set([
   "serif",

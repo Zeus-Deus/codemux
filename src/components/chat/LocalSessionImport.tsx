@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useFeatureFlags } from "@/stores/feature-flags";
+import { ProviderLogo } from "./provider-logo";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
@@ -148,7 +149,7 @@ function ImportDialog() {
             <p>The import itself does not upload or run an agent. Copies are read-only, not provider-native sessions you can resume.</p>
           </div>
         )}
-        {error && <p role="alert" className="text-body text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-body text-bad">{error}</p>}
         {busy && (
           <p role="status">
             {busy === "scan" ? "Finding recent chats…" : "Importing selected conversations…"}
@@ -181,7 +182,7 @@ function ImportDialog() {
         ) : sessions && (
           <div className="space-y-2">
             {available.length > 0 && (
-              <label className="flex items-center gap-3 px-3 py-2 text-body">
+              <label className="flex h-8 items-center gap-3 px-2 text-body-sm">
                 <Checkbox
                   disabled={busy !== null}
                   checked={selected.length === available.length}
@@ -191,20 +192,24 @@ function ImportDialog() {
               </label>
             )}
             {sessions.map((session) => (
-              <label key={session.source_id} className="flex items-start gap-3 rounded-lg border border-border p-3">
+              <label
+                key={session.source_id}
+                className="flex items-start gap-3 rounded-control p-2 transition-[background-color] duration-100 hover:bg-sel"
+              >
                 <Checkbox
                   className="mt-0.5"
                   disabled={busy !== null || session.already_imported}
                   checked={selected.includes(session.source_id)}
                   onCheckedChange={(checked) => setSelected((ids) => checked === true ? [...ids, session.source_id] : ids.filter((id) => id !== session.source_id))}
                 />
-                <span className="min-w-0 space-y-1">
-                  <span className="block text-body font-medium break-words">{session.title}</span>
-                  <span className="block text-label text-muted-foreground">
+                <span className="min-w-0 space-y-0.5">
+                  <span className="block text-body-sm font-medium text-foreground break-words">{session.title}</span>
+                  <span className="flex items-center gap-1.5 text-label text-muted-foreground">
+                    <ProviderLogo provider={session.provider === "claude" ? "claude" : "codex"} className="size-3" />
                     {session.provider === "claude" ? "Claude Code" : "Codex"} · {session.message_count} messages · {new Date(session.last_active_at).toLocaleDateString()}
                   </span>
-                  <span className="block text-label text-muted-foreground break-all">{session.cwd}</span>
-                  {session.already_imported && <span className="block text-label text-muted-foreground">Already imported</span>}
+                  <span className="block font-mono text-caption text-subtle-foreground break-all">{session.cwd}</span>
+                  {session.already_imported && <span className="block text-label text-subtle-foreground">Already imported</span>}
                 </span>
               </label>
             ))}
@@ -213,7 +218,7 @@ function ImportDialog() {
         <div className="flex justify-end gap-2">
           {result ? <Button disabled={opening} onClick={close}>Done</Button> : (
             <>
-              <Button variant="ghost" disabled={busy === "import"} onClick={close}>Not now</Button>
+              <Button variant="secondary" disabled={busy === "import"} onClick={close}>Not now</Button>
               {(sessions === null || sessions.length === 0) ? (
                 <Button disabled={busy !== null} onClick={() => void scan()}>
                   {busy === "scan" ? "Finding…" : error ? "Retry discovery" : sessions ? "Find again" : "Find recent chats"}

@@ -144,11 +144,14 @@ describe("SlashCommandPopup", () => {
         open
       />,
     );
-    expect(screen.getByText("MODES")).toBeInTheDocument();
-    expect(screen.getByText("SKILLS")).toBeInTheDocument();
-    expect(screen.getByText("Plan")).toBeInTheDocument();
-    expect(screen.getByText("Debug")).toBeInTheDocument();
-    expect(screen.getByText("Codemux UI")).toBeInTheDocument();
+    expect(screen.getByText("Modes")).toBeInTheDocument();
+    expect(screen.getByText("Skills")).toBeInTheDocument();
+    // A command row reads as what you type, then what it does; its name
+    // stays on the row as the tooltip.
+    expect(screen.getByText("/plan")).toBeInTheDocument();
+    expect(screen.getByText("Plan and design before coding")).toHaveAttribute("title", "Plan");
+    expect(screen.getByText("/debug")).toBeInTheDocument();
+    expect(screen.getByText("Visual + UI work")).toHaveAttribute("title", "Codemux UI");
   });
 
   it("shows a provider argument hint after the label without repeating it", () => {
@@ -320,7 +323,7 @@ describe("SlashCommandPopup", () => {
     const footer = screen.getByTestId("slash-popup-footer");
     expect(footer).toHaveAttribute("data-tone", "error");
     expect(footer).toHaveTextContent("Skills: scan failed");
-    expect(footer.className).toContain("text-destructive");
+    expect(footer.className).toContain("text-bad");
   });
 
   it("renders footerNote alongside the empty-state message when items are empty", () => {
@@ -371,6 +374,6 @@ describe("SlashCommandPopup", () => {
     const popup = screen.getByTestId("slash-command-popup");
     const headings = Array.from(popup.querySelectorAll("[cmdk-group-heading]"))
       .map((el) => el.textContent);
-    expect(headings).toEqual(["MODES", "SKILLS"]);
+    expect(headings).toEqual(["Modes", "Skills"]);
   });
 });

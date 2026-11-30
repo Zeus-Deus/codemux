@@ -4,7 +4,7 @@ import { CustomAcpModels } from "./CustomAcpModels";
 import { selectedAcpCatalog, useCustomAcp } from "@/stores/custom-acp-store";
 import { HermesProfileModels } from "./HermesProfileModels";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ChevronDown, Settings2, Star } from "lucide-react";
+import { Check, ChevronDown, Settings2, Star, Zap } from "lucide-react";
 
 import {
   Command,
@@ -59,7 +59,7 @@ import {
   leafModelName,
   type PickerPlacement,
 } from "./footer-trigger";
-import { Eyebrow } from "@/components/ui/eyebrow";
+import { Kbd } from "@/components/ui/kbd";
 import { useDisabledProviders } from "@/lib/agent-chat/provider-enablement";
 import { accountName, useProviderAccounts } from "@/stores/provider-accounts-store";
 import type { ProviderAccount } from "@/tauri/commands";
@@ -68,6 +68,13 @@ import { accountSummary, useThreadAccount, type ThreadAccountView } from "../use
 import { AccountBadge, AccountListHeader } from "./provider-account-parts";
 import { ScrollEdgeFade, useScrollEdges } from "@/components/ui/scroll-edge-fade";
 import { useUIStore } from "@/stores/ui-store";
+import {
+  ReasoningStrip,
+  reasoningDescription,
+  reasoningTriggerSuffix,
+  resolveReasoning,
+  type ReasoningControls,
+} from "./reasoning-strip";
 
 /**
  * Step 12 Stage 4 — unified provider + model picker.
@@ -236,6 +243,10 @@ interface Props {
   iconOnly?: boolean;
   /** Footer row (default) or the context row under the composer. */
   placement?: PickerPlacement;
+  /** The current model's effort, speed and context choices. When given,
+   *  the trigger names them beside the model and the popup sets them in a
+   *  strip under the list, so one picker does both jobs. */
+  reasoning?: ReasoningControls;
 }
 
 interface ResolvedRow {
@@ -295,6 +306,7 @@ export function MultiProviderModelPicker({
   leafLabel = false,
   iconOnly = false,
   placement = "footer",
+  reasoning,
 }: Props) {
   const inContextRow = placement === "context-row";
   const acpBinding = useCustomAcp(s => hermesThreadId ? s.bindings[hermesThreadId] : undefined);
@@ -654,6 +666,28 @@ export function MultiProviderModelPicker({
   };
   const revealing = showReveal && revealOn;
 
+  const resolvedReasoning = reasoning
+    ? resolveReasoning(
+        reasoning.model,
+        reasoning.effortValue,
+        reasoning.contextWindowValue,
+        reasoning.labelMap,
+        reasoning.serviceTier,
+      )
+    : null;
+  const reasoningSuffix =
+    reasoning && !reasoning.hideInTrigger ? reasoningTriggerSuffix(resolvedReasoning) : null;
+  const reasoningSummary = reasoningDescription(resolvedReasoning);
+  const accelerated = resolvedReasoning?.accelerated ?? false;
+  const modelText = leafLabel
+    ? leafModelName(triggerLabel, sessionProviderLabel(provider))
+    : triggerLabel;
+  const triggerAriaLabel = iconOnly
+    ? `Model: ${triggerLabel}${reasoningSummary ? `; ${reasoningSummary}` : ""}`
+    : reasoningSummary
+      ? `${triggerLabel}; ${reasoningSummary}`
+      : undefined;
+
   return (
     <Popover open={open} onOpenChange={(v) => !disabled && setOpen(v)}>
       <Tooltip open={!revealing && tooltipOpen && !open} onOpenChange={setTooltipOpen}>
@@ -667,27 +701,18 @@ export function MultiProviderModelPicker({
               type="button"
               disabled={disabled}
               data-testid="multi-provider-model-picker-trigger"
-              // Composer footer control: quiet ghost text (shared
-              // FOOTER_TRIGGER recipe), the leading ProviderLogo standing
-              // in for a tinted dot. Hairline pipes between footer
-              // controls — not per-pill borders — carry the separation.
               className={cn(
                 "group/model",
                 inContextRow
                   ? cn(CONTEXT_ROW_TRIGGER, "shrink")
                   : cn(
                       FOOTER_TRIGGER,
-                      iconOnly ? FOOTER_TRIGGER_ICON_ONLY : "min-w-[60px] shrink",
+                      iconOnly ? FOOTER_TRIGGER_ICON_ONLY : "min-w-15 shrink",
                     ),
                 showReveal && [
                   "relative z-10 transition-[color,background-color,margin] duration-150 ease-out motion-reduce:transition-none",
                   "only:hover:-mr-(--model-reveal-w) only:focus-visible:-mr-(--model-reveal-w) only:data-[state=open]:-mr-(--model-reveal-w)",
-                  // Opaque, so the open pill covers the free space it
-                  // overlaps (with the picker open too): the hover tint
-                  // over the surface the pill sits on.
-                  inContextRow
-                    ? "hover:bg-[color-mix(in_oklab,var(--foreground)_6%,color-mix(in_oklab,var(--muted)_20%,var(--background)))] focus-visible:bg-[color-mix(in_oklab,var(--foreground)_6%,color-mix(in_oklab,var(--muted)_20%,var(--background)))] data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_6%,color-mix(in_oklab,var(--muted)_20%,var(--background)))]"
-                    : "hover:bg-[color-mix(in_oklab,var(--foreground)_6%,color-mix(in_oklab,var(--muted)_40%,var(--background)))] focus-visible:bg-[color-mix(in_oklab,var(--foreground)_6%,color-mix(in_oklab,var(--muted)_40%,var(--background)))] data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_6%,color-mix(in_oklab,var(--muted)_40%,var(--background)))]",
+                  "focus-visible:bg-sel",
                 ],
               )}
               style={
@@ -695,7 +720,7 @@ export function MultiProviderModelPicker({
                   ? ({ "--model-reveal-w": `${revealWidth}px` } as CSSProperties)
                   : undefined
               }
-              aria-label={iconOnly ? `Model: ${triggerLabel}` : undefined}
+              aria-label={triggerAriaLabel}
               onPointerEnter={measureReveal}
               onFocus={measureReveal}
             >
@@ -715,28 +740,39 @@ export function MultiProviderModelPicker({
                         ref={revealRef}
                         data-testid="multi-provider-model-picker-reveal"
                         className={cn(
-                          "inline-flex w-0 shrink-0 overflow-hidden whitespace-nowrap opacity-0 transition-[width,opacity] duration-150 ease-out motion-reduce:transition-none",
+                          "inline-flex w-0 shrink-0 overflow-hidden whitespace-nowrap text-subtle-foreground opacity-0 transition-[width,opacity] duration-150 ease-out motion-reduce:transition-none",
                           revealOn && [
-                            "group-hover/model:w-(--model-reveal-w) group-hover/model:opacity-70",
-                            "group-focus-visible/model:w-(--model-reveal-w) group-focus-visible/model:opacity-70",
-                            "group-data-[state=open]/model:w-(--model-reveal-w) group-data-[state=open]/model:opacity-70",
+                            "group-hover/model:w-(--model-reveal-w) group-hover/model:opacity-100",
+                            "group-focus-visible/model:w-(--model-reveal-w) group-focus-visible/model:opacity-100",
+                            "group-data-[state=open]/model:w-(--model-reveal-w) group-data-[state=open]/model:opacity-100",
                           ],
                         )}
                       >
                         {triggerReveal}
-                        <span aria-hidden className="mx-1 opacity-60">
+                        <span aria-hidden className="mx-1">
                           ·
                         </span>
                       </span>
                     )}
-                    <span className="max-w-[180px] truncate">
-                      {leafLabel
-                        ? leafModelName(triggerLabel, sessionProviderLabel(provider))
-                        : triggerLabel}
+                    <span className="max-w-45 truncate">
+                      {modelText}
+                      {reasoningSuffix && (
+                        <span data-testid="model-picker-reasoning-label">
+                          {" · "}
+                          {reasoningSuffix}
+                        </span>
+                      )}
                     </span>
                   </span>
+                  {accelerated && (
+                    <Zap
+                      aria-hidden
+                      data-testid="fast-mode-indicator"
+                      className="size-3 fill-current"
+                    />
+                  )}
                   {!inContextRow && (
-                    <ChevronDown className="size-3 shrink-0 opacity-50" />
+                    <ChevronDown className="size-3 shrink-0 text-subtle-foreground" />
                   )}
                 </>
               )}
@@ -751,24 +787,26 @@ export function MultiProviderModelPicker({
         >
           <span>{triggerLabel}</span>
           {triggerDetails && <span className="text-subtle-foreground">{triggerDetails}</span>}
+          {reasoningSummary && <span className="text-subtle-foreground">{reasoningSummary}</span>}
         </TooltipContent>
       </Tooltip>
       <PopoverContent
-        // Fixed 400×360 (48px provider rail + fluid list) however many
-        // providers, accounts and models there are: the rail and the list
-        // scroll on their own instead of growing the popup.
-        className="w-[400px] max-w-[calc(100vw-2rem)] p-0"
+        // A provider rail and model list of a set height (they scroll on
+        // their own instead of growing the popup) over the strip that sets
+        // the current model's effort, speed and context. In a short window
+        // the lists give up height first, and past that the popup itself
+        // scrolls, so the strip is never cut off.
+        className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-145 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto rounded-xl p-0"
         aria-label="Choose model"
         {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}
         // Keep the popup inside the chat column's gutter on phones.
         collisionPadding={16}
         onOpenAutoFocus={focusCmdkOnOpen}
       >
-        {/* `minmax(0,1fr)` (not bare `1fr`): grid items default to
-            min-width auto, so a long unbreakable subtitle line would
-            otherwise force the list column past the popup width and
-            clip the rows against the rail. */}
-        <div className="grid h-[360px] grid-cols-[48px_minmax(0,1fr)] overflow-hidden">
+        {/* `minmax(0,…)` (not bare `fr`): grid items default to min-width
+            auto, so a long unbreakable label would otherwise force the
+            list column past the popup width. */}
+        <div className="grid h-80 min-h-40 shrink grid-cols-[minmax(0,2fr)_minmax(0,5fr)] grid-rows-[minmax(0,1fr)] gap-x-1.5 overflow-hidden">
           <ProviderRail
             providers={railProviders}
             acpEntries={acpRailEntries}
@@ -779,6 +817,8 @@ export function MultiProviderModelPicker({
               setQuery("");
             }}
             selected={railKey}
+            current={provider}
+            currentAcpAgentId={activeAcpAgentId}
             accountView={accountView}
             onChooseAccount={(kind, account) => {
               setRailKey(kind);
@@ -820,12 +860,11 @@ export function MultiProviderModelPicker({
             }}
           />
           <div className="flex min-h-0 min-w-0 flex-col">
-            {railKey === "acp" && acpAllowed ? <CustomAcpModels disabled={disabled} agentId={railAcpAgentId} threadId={hermesThreadId} projectPath={hermesProjectPath} active={provider === "acp" && activeAcpAgentId === railAcpAgentId} model={provider === "acp" ? model : null} onSelect={value => { onProviderModelChange("acp", value); }} /> : railKey === "hermes" ? <HermesProfileModels onProfileChange={() => onProviderModelChange("hermes", "profile_default")} threadId={hermesThreadId} projectPath={hermesProjectPath} model={provider === "hermes" ? model : null} onSelect={(model) => { onProviderModelChange("hermes", model); setOpen(false); }} /> : <Command label="Search models" shouldFilter={false} className="h-auto min-h-0 flex-1">
+            {railKey === "acp" && acpAllowed ? <CustomAcpModels disabled={disabled} agentId={railAcpAgentId} threadId={hermesThreadId} projectPath={hermesProjectPath} active={provider === "acp" && activeAcpAgentId === railAcpAgentId} model={provider === "acp" ? model : null} onSelect={value => { onProviderModelChange("acp", value); }} /> : railKey === "hermes" ? <HermesProfileModels onProfileChange={() => onProviderModelChange("hermes", "profile_default")} threadId={hermesThreadId} projectPath={hermesProjectPath} model={provider === "hermes" ? model : null} onSelect={(model) => { onProviderModelChange("hermes", model); setOpen(false); }} /> : <Command label="Search models" shouldFilter={false} className="h-auto min-h-0 flex-1 bg-transparent">
               <CommandInput
-                placeholder="Search models…"
+                placeholder="Search every provider's models…"
                 value={query}
                 onValueChange={setQuery}
-                className="h-9 text-label"
               />
               {(() => {
                 const view = accountView(railKey);
@@ -834,16 +873,13 @@ export function MultiProviderModelPicker({
                 ) : null;
               })()}
               <div className="relative flex min-h-0 flex-1 flex-col">
-                {/* Override cmdk's default `no-scrollbar max-h-72` so the
-                    list fills the popover and shows a real scrollbar
-                    when models overflow (Claude has 5, Codex 4, but
-                    OpenCode federates ~150 connected-upstream models on
-                    a fully-configured machine — without a scrollbar
-                    half the list is unreachable). */}
+                {/* Override cmdk's default `max-h-72` so the list fills the
+                    popover and scrolls: OpenCode federates ~150 models on
+                    a fully configured machine. */}
                 <CommandList
                   ref={setListNode}
                   data-testid="multi-provider-model-list"
-                  className="max-h-none flex-1 overflow-y-auto thin-scrollbar [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/30 hover:[&::-webkit-scrollbar-thumb]:bg-muted-foreground/50"
+                  className="max-h-none flex-1 overflow-y-auto px-0 pb-1.5 thin-scrollbar"
                 >
                   <CommandEmpty>
                     <ModelListEmptyState
@@ -891,6 +927,9 @@ export function MultiProviderModelPicker({
                           row={row}
                           isActive={isActive}
                           isFavorite={favoritesSet.has(key)}
+                          // Across providers (search, favorites) each row
+                          // says whose model it is.
+                          showProvider={query.trim() !== "" || railKey === "favorites"}
                           jumpLabel={
                             index < 9 ? `${JUMP_MOD_LABEL}${index + 1}` : null
                           }
@@ -914,31 +953,40 @@ export function MultiProviderModelPicker({
                 <ScrollEdgeFade edge="bottom" visible={listEdges.bottom} style={{ right: "0.5rem" }} data-testid="multi-provider-model-list-bottom-fade" />
               </div>
             </Command>}
-            {/* A switch to another provider says so under the list it
-                lands on, inside the popup's fixed height. */}
-            {switchHint && (
-              <div
-                data-testid="provider-switch-hint"
-                className="shrink-0 border-t px-3 py-1.5 text-label text-muted-foreground"
-              >
-                {switchHint}
-              </div>
-            )}
           </div>
         </div>
+        {reasoning ? (
+          <ReasoningStrip
+            controls={reasoning}
+            disabled={disabled}
+            note={
+              switchHint ? (
+                <span data-testid="provider-switch-hint">{switchHint}</span>
+              ) : null
+            }
+          />
+        ) : switchHint ? (
+          // A switch to another provider says so under the list it lands on.
+          <div
+            data-testid="provider-switch-hint"
+            className="shrink-0 border-t border-line bg-background px-3.5 py-2.5 text-label text-subtle-foreground"
+          >
+            {switchHint}
+          </div>
+        ) : null}
         {/* Defensive: keep the cmdk-required outer Command wrapper out of
-            the visible flow when no rows pass the filter — cmdk would
-            otherwise refuse to render `<CommandEmpty>` because we
-            disabled internal filtering with `shouldFilter={false}`.
-            The `selectedKey` data attr is a smoke surface for tests. */}
+            the visible flow when no rows pass the filter. The `selectedKey`
+            data attr is a smoke surface for tests. */}
         <span className="sr-only" data-active-key={selectedKey} />
       </PopoverContent>
     </Popover>
   );
 }
 
-/** The rail's `bg-surface-1` over the popover, so its fades melt into it. */
-const RAIL_SURFACE = "color-mix(in oklch, var(--foreground) 3%, var(--popover))";
+/** Shared look of one rail entry: logo and name on a 30px row, the soft
+ *  fill and weight 600 when selected. */
+const RAIL_ROW =
+  "flex h-7.5 w-full min-w-0 items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-foreground transition-[color,background-color] duration-100 hover:bg-sel data-[selected=true]:bg-sel data-[selected=true]:font-semibold";
 
 function ProviderRail({
   providers,
@@ -946,6 +994,8 @@ function ProviderRail({
   selectedAcpAgentId,
   onSelectAcp,
   selected,
+  current,
+  currentAcpAgentId = null,
   accountView = () => null,
   onChooseAccount = () => {},
   onManageAccounts,
@@ -959,6 +1009,10 @@ function ProviderRail({
   selectedAcpAgentId: string | null;
   onSelectAcp: (agentId: string) => void;
   selected: RailKey;
+  /** The provider the chat runs on, marked "in use" while another is
+   *  selected. */
+  current?: AgentChatProviderKind;
+  currentAcpAgentId?: string | null;
   /** Accounts of a provider signed in more than once, one entry each. */
   accountView?: (kind: RailKey) => ThreadAccountView | null;
   onChooseAccount?: (kind: AgentChatProviderKind, account: ProviderAccount) => void;
@@ -974,74 +1028,42 @@ function ProviderRail({
   const healthSlots = useProviderHealth((state) => state.slots);
   return (
     <TooltipProvider delayDuration={200}>
-      <div className="flex min-h-0 flex-col border-r bg-surface-1">
+      <div className="flex min-h-0 min-w-0 flex-col py-1.5 pl-1.5">
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             ref={railRef}
             // Accounts and custom agents add one entry each, so the rail
-            // scrolls (scrollbar hidden; the edge fades show there is more)
-            // once it outgrows the fixed-height popup.
-            className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden overscroll-contain p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            // scrolls (the edge fades show there is more) once it outgrows
+            // the fixed-height popup.
+            className="no-scrollbar flex min-h-0 flex-1 flex-col gap-px overflow-y-auto overflow-x-hidden overscroll-contain"
             data-testid="multi-provider-rail"
+            role="group"
+            aria-label="Providers"
           >
-            {/* Favorites pseudo-tab — sits above the driver entries with
-                a hairline separator. Click filters the right column to
-                every starred row across drivers. Hidden when the user has
-                zero favorites so we don't surface an empty tab on a
-                fresh install. */}
+            {/* Favorites — every starred row across providers. Hidden with
+                zero favorites so a fresh install shows no empty entry. */}
             {favoritesCount > 0 ? (
-              <>
-                <div className="relative shrink-0">
-                  {selected === "favorites" && (
-                    <span
-                      className="pointer-events-none absolute -right-1 top-1/2 z-10 h-5 w-0.5 -translate-y-1/2 rounded-l-full bg-primary"
-                      aria-hidden
-                    />
-                  )}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => onSelect("favorites")}
-                        data-testid="provider-rail-favorites"
-                        data-selected={selected === "favorites" || undefined}
-                        aria-label="Favorites"
-                        aria-pressed={selected === "favorites"}
-                        className={cn(
-                          "relative flex aspect-square w-full items-center justify-center rounded-sm transition-colors duration-150",
-                          "hover:bg-surface-2",
-                          selected === "favorites" &&
-                            "bg-background text-foreground shadow-sm",
-                        )}
-                      >
-                        <Star
-                          className="size-5 shrink-0 text-status-working"
-                          fill="currentColor"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="right" sideOffset={8}>
-                      Favorites
-                      <span className="ml-2 text-muted-foreground tabular-nums">
-                        {favoritesCount}
-                      </span>
-                    </TooltipContent>
-                  </Tooltip>
-                </div>
-                <div className="my-1 border-t border-border/60" aria-hidden />
-              </>
+              <button
+                type="button"
+                onClick={() => onSelect("favorites")}
+                data-testid="provider-rail-favorites"
+                data-selected={selected === "favorites" || undefined}
+                aria-label="Favorites"
+                aria-pressed={selected === "favorites"}
+                title={`Favorites · ${favoritesCount}`}
+                className={cn(RAIL_ROW, "text-muted-foreground data-[selected=true]:text-foreground")}
+              >
+                <Star className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate">Favorites</span>
+              </button>
             ) : null}
             {providers.map((p) => {
               const isSelected = selected === p.kind;
               const count = getCount(p.kind);
               const error = getError(p.kind);
-              // A driver is "unavailable" when its capabilities harvest
-              // failed. Both OpenCode (bare token) and Codex (prefixed
-              // string with hint) can hit this; Claude ships a static
-              // fallback bundle that never errors. The icon stays
-              // clickable so the empty state in the right column can
-              // render the install / sign-in hint; the dim opacity is
-              // just a rail-level heads-up.
+              // A provider whose capabilities harvest failed stays
+              // clickable, so the list can show the install / sign-in hint;
+              // its name goes quiet as a rail-level heads-up.
               const parsedError = parseProviderError(error);
               const isUnavailable = parsedError !== null;
               // How the CLI signs in ("Claude Max", "Custom endpoint · …").
@@ -1060,116 +1082,98 @@ function ProviderRail({
                   />
                 ));
               }
+              const inUse = current === p.kind && !isSelected;
               return (
-                <div key={p.kind} className="relative shrink-0">
-                  {isSelected && (
-                    <span
-                      className="pointer-events-none absolute -right-1 top-1/2 z-10 h-5 w-0.5 -translate-y-1/2 rounded-l-full bg-primary"
-                      aria-hidden
-                    />
-                  )}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => onSelect(p.kind)}
-                        data-testid={`provider-rail-${p.kind}`}
-                        data-selected={isSelected || undefined}
-                        data-unavailable={isUnavailable || undefined}
-                        aria-label={p.label}
-                        aria-pressed={isSelected}
-                        className={cn(
-                          "relative flex aspect-square w-full items-center justify-center rounded-sm transition-colors duration-150",
-                          "hover:bg-surface-2",
-                          isSelected && "bg-background text-foreground shadow-sm",
-                          isUnavailable &&
-                            !isSelected &&
-                            "opacity-40 hover:opacity-70",
-                        )}
-                      >
-                        <ProviderLogo
-                          provider={p.kind}
-                          className="size-5 shrink-0"
+                <Tooltip key={p.kind}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => onSelect(p.kind)}
+                      data-testid={`provider-rail-${p.kind}`}
+                      data-selected={isSelected || undefined}
+                      data-unavailable={isUnavailable || undefined}
+                      aria-label={p.label}
+                      aria-pressed={isSelected}
+                      className={cn(
+                        RAIL_ROW,
+                        isUnavailable && "text-subtle-foreground data-[selected=true]:text-foreground",
+                      )}
+                    >
+                      <ProviderLogo
+                        provider={p.kind}
+                        className={cn("size-3.5 shrink-0", isUnavailable && "opacity-50")}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{p.label}</span>
+                      {inUse && (
+                        <span
+                          role="img"
+                          aria-label="In use now"
+                          className="size-1.25 shrink-0 rounded-full bg-subtle-foreground"
                         />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="right" sideOffset={8}>
-                      <div className="flex items-center gap-2">
-                        <span>{p.label}</span>
-                        {!isUnavailable && count > 0 ? (
-                          <span className="text-muted-foreground tabular-nums">{count}</span>
-                        ) : null}
-                      </div>
-                      {parsedError ? (
-                        <div className="mt-0.5 text-muted-foreground">
-                          {providerErrorTooltipLabel(parsedError)}
-                        </div>
-                      ) : authLabel ? (
-                        <div className="mt-0.5 text-muted-foreground">{authLabel}</div>
+                      )}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right" sideOffset={8}>
+                    <div className="flex items-center gap-2">
+                      <span>{p.label}</span>
+                      {!isUnavailable && count > 0 ? (
+                        <span className="text-muted-foreground tabular-nums">{count}</span>
                       ) : null}
-                    </TooltipContent>
-                  </Tooltip>
-                </div>
+                    </div>
+                    {parsedError ? (
+                      <div className="mt-0.5 text-muted-foreground">
+                        {providerErrorTooltipLabel(parsedError)}
+                      </div>
+                    ) : authLabel ? (
+                      <div className="mt-0.5 text-muted-foreground">{authLabel}</div>
+                    ) : null}
+                  </TooltipContent>
+                </Tooltip>
               );
             })}
             {acpEntries.map((agent) => {
               const isSelected = selected === "acp" && selectedAcpAgentId === agent.id;
+              const inUse =
+                current === "acp" && currentAcpAgentId === agent.id && !isSelected;
               return (
-                <div key={`acp:${agent.id}`} className="relative shrink-0">
-                  {isSelected && (
+                <button
+                  key={`acp:${agent.id}`}
+                  type="button"
+                  onClick={() => onSelectAcp(agent.id)}
+                  data-testid={`provider-rail-acp-${agent.id}`}
+                  data-selected={isSelected || undefined}
+                  aria-label={agent.name}
+                  aria-pressed={isSelected}
+                  title={agent.name}
+                  className={RAIL_ROW}
+                >
+                  <ProviderLogo provider="acp" className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+                  {inUse && (
                     <span
-                      className="pointer-events-none absolute -right-1 top-1/2 z-10 h-5 w-0.5 -translate-y-1/2 rounded-l-full bg-primary"
-                      aria-hidden
+                      role="img"
+                      aria-label="In use now"
+                      className="size-1.25 shrink-0 rounded-full bg-subtle-foreground"
                     />
                   )}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => onSelectAcp(agent.id)}
-                        data-testid={`provider-rail-acp-${agent.id}`}
-                        data-selected={isSelected || undefined}
-                        aria-label={agent.name}
-                        aria-pressed={isSelected}
-                        className={cn(
-                          "relative flex aspect-square w-full items-center justify-center rounded-sm transition-colors duration-150",
-                          "hover:bg-surface-2",
-                          isSelected && "bg-background text-foreground shadow-sm",
-                        )}
-                      >
-                        <ProviderLogo provider="acp" className="size-5 shrink-0" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="right" sideOffset={8}>
-                      {agent.name}
-                    </TooltipContent>
-                  </Tooltip>
-                </div>
+                </button>
               );
             })}
           </div>
-          <ScrollEdgeFade edge="top" visible={railEdges.top} surface={RAIL_SURFACE} data-testid="multi-provider-rail-top-fade" />
-          <ScrollEdgeFade edge="bottom" visible={railEdges.bottom} surface={RAIL_SURFACE} data-testid="multi-provider-rail-bottom-fade" />
+          <ScrollEdgeFade edge="top" visible={railEdges.top} data-testid="multi-provider-rail-top-fade" />
+          <ScrollEdgeFade edge="bottom" visible={railEdges.bottom} data-testid="multi-provider-rail-bottom-fade" />
         </div>
         {onManageAccounts && (
-          <div className="shrink-0 border-t border-border/60 p-1">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={onManageAccounts}
-                  data-testid="provider-rail-manage-accounts"
-                  aria-label="Manage accounts"
-                  className="flex h-8 w-full items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:bg-surface-2 focus-visible:text-foreground focus-visible:outline-none"
-                >
-                  <Settings2 className="size-4" aria-hidden />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right" sideOffset={8}>
-                Manage accounts
-              </TooltipContent>
-            </Tooltip>
-          </div>
+          <button
+            type="button"
+            onClick={onManageAccounts}
+            data-testid="provider-rail-manage-accounts"
+            aria-label="Manage accounts"
+            className={cn(RAIL_ROW, "mt-1 shrink-0 text-muted-foreground hover:text-foreground")}
+          >
+            <Settings2 className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">Manage accounts</span>
+          </button>
         )}
       </div>
     </TooltipProvider>
@@ -1204,50 +1208,40 @@ function AccountRailEntry({
       (account.identity.signed_in === false || waitsForTurn || (view.bound && view.switching !== null)));
   const name = accountName(account);
   return (
-    <div className="relative shrink-0">
-      {selected && (
-        <span
-          className="pointer-events-none absolute -right-1 top-1/2 z-10 h-5 w-0.5 -translate-y-1/2 rounded-l-full bg-primary"
-          aria-hidden
-        />
-      )}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          {/* `aria-disabled`, not `disabled`: a disabled button gets no
-              pointer events, and its tooltip says why it can't be chosen. */}
-          <button
-            type="button"
-            onClick={blocked ? undefined : onChoose}
-            aria-disabled={blocked || undefined}
-            data-testid={`provider-rail-${kind}-${account.id}`}
-            data-selected={selected || undefined}
-            aria-label={`${label} · ${name}`}
-            aria-pressed={isCurrent}
-            className={cn(
-              "relative flex aspect-square w-full items-center justify-center rounded-sm transition-colors duration-150",
-              "hover:bg-surface-2 aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent",
-              selected && "bg-background text-foreground shadow-sm",
-            )}
-          >
-            <span className="relative inline-flex">
-              <ProviderLogo provider={kind} className="size-5 shrink-0" />
-              <AccountBadge account={account} current={isCurrent} size="md" />
-            </span>
-            {view.switching === account.id && (
-              <span className="absolute inset-0 flex items-center justify-center rounded-sm bg-background/70">
-                <Spinner className="size-3" aria-hidden />
-              </span>
-            )}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8} className="flex-col items-start gap-0.5">
-          <span>
-            {label} <span className="text-muted-foreground">·</span> {accountSummary(account)}
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {/* `aria-disabled`, not `disabled`: a disabled button gets no
+            pointer events, and its tooltip says why it can't be chosen. */}
+        <button
+          type="button"
+          onClick={blocked ? undefined : onChoose}
+          aria-disabled={blocked || undefined}
+          data-testid={`provider-rail-${kind}-${account.id}`}
+          data-selected={selected || undefined}
+          aria-label={`${label} · ${name}`}
+          aria-pressed={isCurrent}
+          className={cn(
+            RAIL_ROW,
+            "aria-disabled:cursor-default aria-disabled:text-subtle-foreground aria-disabled:hover:bg-transparent",
+          )}
+        >
+          <span className="relative inline-flex shrink-0">
+            <ProviderLogo provider={kind} className="size-3.5 shrink-0" />
+            <AccountBadge account={account} current={isCurrent} />
           </span>
-          {waitsForTurn && <span className="text-subtle-foreground">Accounts can be switched once this turn finishes.</span>}
-        </TooltipContent>
-      </Tooltip>
-    </div>
+          <span className="min-w-0 flex-1 truncate">
+            {label} <span className="font-normal text-subtle-foreground">· {name}</span>
+          </span>
+          {view.switching === account.id && <Spinner className="size-3" aria-hidden />}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right" sideOffset={8} className="flex-col items-start gap-0.5">
+        <span>
+          {label} <span className="text-muted-foreground">·</span> {accountSummary(account)}
+        </span>
+        {waitsForTurn && <span className="text-subtle-foreground">Accounts can be switched once this turn finishes.</span>}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -1296,6 +1290,7 @@ function ModelRow({
   row,
   isActive,
   isFavorite,
+  showProvider = false,
   jumpLabel,
   onSelect,
   onToggleFavorite,
@@ -1303,27 +1298,22 @@ function ModelRow({
   row: ResolvedRow;
   isActive: boolean;
   isFavorite: boolean;
-  /** "⌘N" / "Ctrl+N" chip for the first nine rows of the current
-   *  list, `null` beyond them. */
+  /** Lead with the provider's logo (lists that mix providers). */
+  showProvider?: boolean;
+  /** "⌘N" / "Ctrl+N" key for the first nine rows of the current list,
+   *  `null` beyond them. */
   jumpLabel?: string | null;
   onSelect: () => void;
   onToggleFavorite: () => void;
 }) {
   const { model, provider } = row;
   const driverLabel = providerDisplayLabel(provider);
-  // Base subtitle: driver label, plus the federated `sub_provider`
-  // hint for OpenCode rows. When the backend supplies a resolved
-  // `description` (e.g. Claude alias rows carry
-  // "Opus 4.8 with 1M context · Best for everyday, complex tasks"),
-  // append it after another dot so the row reads
-  // "Claude · Opus 4.8 with 1M context · Best…" — single line,
-  // truncated, with the full text in the `title` tooltip.
-  const subtitleBase = model.sub_provider
-    ? `${driverLabel} · ${model.sub_provider}`
-    : driverLabel;
-  const subtitle = model.description
-    ? `${subtitleBase} · ${model.description}`
-    : subtitleBase;
+  // The quiet text after the name: the upstream an OpenCode model routes
+  // through, then the backend's own blurb ("Opus 4.8 with 1M context ·
+  // Best for everyday, complex tasks"). The full line, with the provider,
+  // is the row's tooltip.
+  const detail = [model.sub_provider, model.description].filter(Boolean).join(" · ");
+  const title = [driverLabel, detail].filter(Boolean).join(" · ");
   return (
     <CommandItem
       value={`${provider}::${model.id}`}
@@ -1331,67 +1321,73 @@ function ModelRow({
       data-testid="multi-provider-model-row"
       data-active={isActive || undefined}
       data-favorite={isFavorite || undefined}
-      className={cn(
-        "group flex w-full cursor-pointer items-start gap-2 px-3 py-2",
-        "data-[active=true]:bg-surface-2",
-      )}
+      title={title}
+      className="group h-7.5 min-h-7.5 w-full cursor-pointer gap-2.5 py-0 data-[active=true]:bg-sel"
     >
-      <div className="min-w-0 flex-1 text-left">
-        <div className="text-label font-medium leading-snug">
-          <span className="truncate">{model.label}</span>
-        </div>
-        <div className="mt-0.5 flex items-center gap-1 text-label text-subtle-foreground">
-          <ProviderLogo provider={provider} className="size-2.5 shrink-0" />
-          <span className="truncate" title={subtitle}>
-            {subtitle}
-          </span>
-        </div>
-      </div>
+      {showProvider && (
+        <ProviderLogo provider={provider} className="size-3.5 shrink-0" />
+      )}
+      <span
+        className={cn(
+          "max-w-[60%] shrink-0 truncate text-foreground",
+          isActive && "font-semibold",
+        )}
+      >
+        {model.label}
+      </span>
+      <span
+        data-testid="multi-provider-model-row-detail"
+        className="min-w-0 flex-1 truncate text-label text-subtle-foreground"
+      >
+        {detail}
+      </span>
+      {model.is_free ? (
+        <span
+          className="shrink-0 rounded-sm bg-ok-soft px-1.5 text-caption font-medium text-ok"
+          data-testid="model-row-free-badge"
+          aria-label="Free model"
+        >
+          Free
+        </span>
+      ) : null}
+      {isActive && <Check className="size-3.5 shrink-0 text-foreground" aria-label="In use" />}
       {jumpLabel ? (
-        <kbd
+        <Kbd
           aria-hidden
           data-testid="model-row-jump-chip"
-          // A keyboard shortcut is noise on a touch screen.
-          className="pointer-events-none mt-0.5 inline-flex h-4 shrink-0 select-none items-center self-start rounded-sm bg-surface-3 px-1.5 font-sans text-caption font-medium text-muted-foreground pointer-coarse:hidden"
+          // A key is a reminder for the row the keyboard is on; a touch
+          // screen has no use for it.
+          className="hidden group-data-[selected=true]:inline-flex pointer-coarse:hidden!"
         >
           {jumpLabel}
-        </kbd>
-      ) : null}
-      {model.is_free ? (
-        <Eyebrow className="mt-0.5 shrink-0 self-start rounded-sm border border-status-open/35 bg-status-open/15 px-1 py-px leading-none text-status-open dark:border-status-open/30 dark:bg-status-open/12 dark:text-status-open" data-testid="model-row-free-badge" aria-label="Free model">
-          Free
-        </Eyebrow>
+        </Kbd>
       ) : null}
       <button
         type="button"
         onClick={(e) => {
-          // Don't let the click bubble into the row's `onSelect` —
-          // starring is meant to be orthogonal to model selection,
-          // and cmdk would otherwise close the popover on every star
-          // toggle. The pointer-down handler is also stopped so cmdk's
-          // synthetic-mouse-down → select pipeline doesn't fire.
+          // Starring is orthogonal to choosing a model: don't let the click
+          // reach the row's `onSelect`, which would close the popover. The
+          // pointer-down is stopped too so cmdk's mouse-down → select
+          // pipeline doesn't fire.
           e.stopPropagation();
           onToggleFavorite();
         }}
         onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
         data-testid="model-row-favorite-toggle"
-        // The base CommandItem appends an invisible trailing CheckIcon
-        // (16px + flex gap) to every row unless the row carries its own
-        // trailing UI, detected via this slot — without it every row
-        // drags a ~24px phantom gutter on its right edge.
+        // The base CommandItem appends an invisible trailing check unless
+        // the row carries its own trailing UI, detected via this slot.
         data-slot="command-shortcut"
         data-favorite={isFavorite || undefined}
         aria-pressed={isFavorite}
         aria-label={isFavorite ? "Remove from favorites" : "Add to favorites"}
         className={cn(
-          // Always visible (not hover-revealed): a dim outline star on
-          // every row keeps the favoriting affordance discoverable and
-          // the row layout stable.
-          "shrink-0 rounded-sm p-1 transition-colors duration-150 hover:bg-surface-3",
+          "-mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-sm transition-[color,opacity] duration-100 hover:text-foreground",
+          // A starred row keeps its star; the others show it on the row the
+          // pointer or keyboard is on, so the list stays quiet.
           isFavorite
-            ? "text-status-working"
-            : "text-subtle-foreground hover:text-foreground focus-visible:text-foreground",
+            ? "text-foreground"
+            : "text-subtle-foreground opacity-0 group-hover:opacity-100 group-data-[selected=true]:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
         )}
       >
         <Star
@@ -1443,7 +1439,7 @@ function ModelListEmptyState({
             OpenCode not detected on your system
           </p>
           <p className="mt-1">
-            Install the <code className="rounded-sm bg-muted px-1">opencode</code>{" "}
+            Install the <code className="rounded-sm bg-sel px-1 font-mono">opencode</code>{" "}
             CLI to access federated model providers.
           </p>
           <p className="mt-2">
@@ -1473,7 +1469,7 @@ function ModelListEmptyState({
           <p className="font-medium text-foreground">No connected providers</p>
           <p className="mt-1">
             Run{" "}
-            <code className="rounded-sm bg-muted px-1">opencode auth login</code>{" "}
+            <code className="rounded-sm bg-sel px-1 font-mono">opencode auth login</code>{" "}
             to configure upstream credentials.
           </p>
         </div>
@@ -1489,7 +1485,7 @@ function ModelListEmptyState({
             Codex not detected on your system
           </p>
           <p className="mt-1">
-            Install the <code className="rounded-sm bg-muted px-1">codex</code> CLI
+            Install the <code className="rounded-sm bg-sel px-1 font-mono">codex</code> CLI
             and ensure it is on your PATH.
           </p>
           <p className="mt-2">
@@ -1510,7 +1506,7 @@ function ModelListEmptyState({
         <div className="px-4 py-6 text-center text-label text-muted-foreground">
           <p className="font-medium text-foreground">Codex is not signed in</p>
           <div className="mt-3"><ChatGptConnection onboarding /></div>
-          <p className="mt-3">Or use your existing CLI account with <code className="rounded-sm bg-muted px-1">codex login</code>.</p>
+          <p className="mt-3">Or use your existing CLI account with <code className="rounded-sm bg-sel px-1 font-mono">codex login</code>.</p>
         </div>
       );
     }
@@ -1534,7 +1530,7 @@ function ModelListEmptyState({
             Grok not detected on your system
           </p>
           <p className="mt-1">
-            Install the <code className="rounded-sm bg-muted px-1">grok</code> CLI
+            Install the <code className="rounded-sm bg-sel px-1 font-mono">grok</code> CLI
             and ensure it is on your PATH.
           </p>
         </div>
@@ -1548,10 +1544,10 @@ function ModelListEmptyState({
             {parsed.detail ?? (
               <>
                 Run{" "}
-                <code className="rounded-sm bg-muted px-1">
+                <code className="rounded-sm bg-sel px-1 font-mono">
                   grok login --device-auth
                 </code>{" "}
-                or set <code className="rounded-sm bg-muted px-1">XAI_API_KEY</code>
+                or set <code className="rounded-sm bg-sel px-1 font-mono">XAI_API_KEY</code>
                 , then try again.
               </>
             )}
@@ -1580,7 +1576,7 @@ function ModelListEmptyState({
           </p>
           <p className="mt-1">
             Install the Antigravity CLI and ensure{" "}
-            <code className="rounded-sm bg-muted px-1">agy</code> is on your PATH.
+            <code className="rounded-sm bg-sel px-1 font-mono">agy</code> is on your PATH.
           </p>
         </div>
       );
@@ -1593,7 +1589,7 @@ function ModelListEmptyState({
           </p>
           <p className="mt-1">
             Run{" "}
-            <code className="rounded-sm bg-muted px-1">agy acp --login</code>{" "}
+            <code className="rounded-sm bg-sel px-1 font-mono">agy acp --login</code>{" "}
             to sign in with Google, then reopen this list.
           </p>
         </div>

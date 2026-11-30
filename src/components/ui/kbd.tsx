@@ -2,16 +2,15 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-/** shadcn/ui Kbd (radix-nova), on app tokens: one keycap style for every
- *  shortcut hint. A filled chip rather than an outline, sans figures. The
- *  fill is neutral ink (`surface-3`), not `muted`, which tinted themes
- *  shift toward their accent. */
+/** One keycap style for every shortcut hint: quiet mono text at the caption
+ *  size, no chip. A key is a reminder of a gesture, so it never competes
+ *  with the label it sits beside. */
 function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
       data-slot="kbd"
       className={cn(
-        "pointer-events-none inline-flex h-5 w-fit min-w-5 shrink-0 items-center justify-center gap-1 rounded-sm bg-surface-3 px-1 font-sans text-caption font-medium text-foreground/70 select-none [&_svg:not([class*='size-'])]:size-3",
+        "pointer-events-none inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 rounded-sm font-mono text-caption font-normal text-subtle-foreground select-none [&_svg:not([class*='size-'])]:size-3",
         className,
       )}
       {...props}
@@ -23,7 +22,7 @@ function KbdGroup({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd
       data-slot="kbd-group"
-      className={cn("inline-flex items-center gap-1", className)}
+      className={cn("inline-flex items-center", className)}
       {...props}
     />
   );
@@ -38,16 +37,15 @@ export function splitKeyCombo(keys: string): string[] {
   return plusKey ? [...parts, "+"] : parts;
 }
 
-/** Draws `Ctrl+Shift+P` as one cap per key. The `+` between caps stays in
- *  the text, visually hidden, so screen readers and copied text still read
- *  "Ctrl+Shift+P". */
+/** Draws `Ctrl+Shift+P` as one element per key joined by a quiet `+`, so
+ *  screen readers and copied text read "Ctrl+Shift+P". */
 function KbdKeys({ keys, className }: { keys: string; className?: string }) {
   const parts = splitKeyCombo(keys);
   return (
     <KbdGroup className={className}>
       {parts.map((part, index) => (
         <span key={index} className="contents">
-          {index > 0 ? <span className="sr-only">+</span> : null}
+          {index > 0 ? <span className="font-mono text-caption text-subtle-foreground">+</span> : null}
           <Kbd>{part}</Kbd>
         </span>
       ))}

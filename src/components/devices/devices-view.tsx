@@ -31,12 +31,6 @@ export function DevicesView() {
       title="Devices"
       backLabel="Close devices"
       onBack={() => setShowDevices(false)}
-      actions={
-        <span className="hidden truncate text-label text-subtle-foreground lg:inline">
-          Remote Control lets you <em>use</em> another device — this page
-          moves work <em>between</em> them.
-        </span>
-      }
     >
       <div className="min-h-0 flex-1 overflow-hidden">
         <DevicesSection />

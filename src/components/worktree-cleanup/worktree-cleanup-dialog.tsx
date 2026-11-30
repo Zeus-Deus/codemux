@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { Spinner } from "@/components/ui/spinner";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { errorMessage, toast } from "@/lib/toast";
 import {
   worktreeCleanupRemove,
@@ -46,8 +47,8 @@ function WorktreeRow({
     <label
       className={
         kept
-          ? "flex items-start gap-2.5 px-3 py-2"
-          : "flex cursor-pointer items-start gap-2.5 px-3 py-2 select-none hover:bg-surface-2/60"
+          ? "flex items-start gap-2.5 rounded-sm px-2 py-1.5"
+          : "flex cursor-pointer items-start gap-2.5 rounded-sm px-2 py-1.5 select-none transition-colors duration-100 hover:bg-sel"
       }
       title={worktree.path}
     >
@@ -59,13 +60,19 @@ function WorktreeRow({
           aria-label={`Remove ${worktree.title}`}
         />
       )}
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-body font-medium text-foreground">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <span
+            className={
+              kept
+                ? "truncate text-body-sm text-subtle-foreground"
+                : "truncate text-body-sm font-medium text-foreground"
+            }
+          >
             {worktree.title}
           </span>
           {worktree.branch && worktree.branch !== worktree.title && (
-            <span className="max-w-44 shrink-0 truncate rounded-sm bg-muted px-1.5 font-mono text-caption leading-[16px] text-muted-foreground">
+            <span className="max-w-44 shrink-0 truncate font-mono text-caption text-subtle-foreground">
               {worktree.branch}
             </span>
           )}
@@ -156,33 +163,36 @@ export function WorktreeCleanupDialog() {
     <Dialog open={open} onOpenChange={(next) => !next && !removing && closeWorktreeCleanup()}>
       <DialogContent className="sm:max-w-[460px]" showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle className="text-body-lg">Clean up stale worktrees</DialogTitle>
-          <DialogDescription className="text-body leading-relaxed">
+          <DialogTitle>Clean up stale worktrees</DialogTitle>
+          <DialogDescription className="leading-relaxed">
             Removes these checkouts from disk. Branches and their commits are
             kept, so archived workspaces can still be restored.
           </DialogDescription>
         </DialogHeader>
 
         {scan.state === "loading" && (
-          <div className="flex items-center gap-2 py-6 text-body text-muted-foreground">
-            <Spinner className="size-3.5" />
+          <div className="flex items-center gap-2 py-6 text-body-sm text-muted-foreground">
+            <StatusSymbol status="working" size="sm" labelled={false} />
             Checking worktrees…
           </div>
         )}
         {scan.state === "failed" && (
-          <p className="py-4 text-body text-destructive">{scan.message}</p>
+          <p role="alert" className="flex items-start gap-2 py-4 text-body-sm text-bad">
+            <StatusSymbol status="failed" size="sm" labelled={false} className="mt-1" />
+            <span className="min-w-0">{scan.message}</span>
+          </p>
         )}
         {scan.state === "ready" && removable.length === 0 && kept.length === 0 && (
-          <p className="py-4 text-body leading-relaxed text-muted-foreground">
+          <p className="py-4 text-body-sm leading-relaxed text-muted-foreground">
             No stale worktrees. A worktree shows up here once its branch or
             pull request merges, or 30 days after its workspace was archived
             or closed.
           </p>
         )}
         {scan.state === "ready" && (removable.length > 0 || kept.length > 0) && (
-          <div className="-mx-1 max-h-[340px] space-y-4 overflow-y-auto px-1">
+          <div className="thin-scrollbar -mx-2 flex max-h-[340px] flex-col gap-4 overflow-y-auto">
             {removable.length > 0 && (
-              <div className="divide-y divide-border/50 overflow-hidden rounded-lg border border-border/60 bg-muted/30">
+              <div className="flex flex-col">
                 {removable.map((w) => (
                   <WorktreeRow
                     key={w.path}
@@ -195,8 +205,8 @@ export function WorktreeCleanupDialog() {
             )}
             {kept.length > 0 && (
               <section>
-                <Eyebrow className="mb-2">Kept · holds work</Eyebrow>
-                <div className="divide-y divide-border/40 overflow-hidden rounded-lg border border-border/40 opacity-80">
+                <Eyebrow className="mb-1 px-2">Kept · holds work</Eyebrow>
+                <div className="flex flex-col">
                   {kept.map((w) => (
                     <WorktreeRow key={w.path} worktree={w} />
                   ))}
@@ -209,8 +219,7 @@ export function WorktreeCleanupDialog() {
         <DialogFooter className="gap-2 sm:gap-2">
           <Button
             type="button"
-            variant="ghost"
-            size="sm"
+            variant="secondary"
             disabled={removing}
             onClick={closeWorktreeCleanup}
           >
@@ -220,7 +229,6 @@ export function WorktreeCleanupDialog() {
             <Button
               type="button"
               variant="destructive"
-              size="sm"
               disabled={selected.length === 0 || removing}
               onClick={() => void handleRemove()}
             >

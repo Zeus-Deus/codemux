@@ -1,6 +1,6 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 
@@ -32,7 +32,28 @@ vi.mock("@/components/workspace/file-tree-panel", () => ({
   },
 }));
 vi.mock("@/components/workspace/changes-panel", () => ({
-  ChangesPanel: () => <div data-testid="changes-panel" />,
+  ChangesPanel: (props: {
+    headerActions?: React.ReactNode;
+    selectedFile?: { path: string; staged: boolean } | null;
+    onOpenDiff?: (path: string, staged: boolean) => void;
+    renderInlineDiff?: (onBack: () => void) => React.ReactNode;
+  }) => (
+    <div data-testid="changes-panel">
+      <div data-testid="changes-summary">{props.headerActions}</div>
+      <button type="button" onClick={() => props.onOpenDiff?.("src/a.ts", false)}>
+        pick src/a.ts
+      </button>
+      {props.selectedFile && (
+        <div
+          data-testid="changes-selected"
+          data-path={props.selectedFile.path}
+          data-staged={String(props.selectedFile.staged)}
+        >
+          {props.renderInlineDiff?.(() => {})}
+        </div>
+      )}
+    </div>
+  ),
 }));
 vi.mock("@/components/workspace/review-panel", () => ({
   ReviewPanel: () => <div data-testid="review-panel" />,
@@ -41,7 +62,9 @@ vi.mock("@/components/workflow/orchestration-panel", () => ({
   OrchestrationPanel: () => <div data-testid="orchestration-panel-stub" />,
 }));
 vi.mock("@/components/diff/DiffPane", () => ({
-  DiffPane: () => <div data-testid="diff-pane-stub" />,
+  DiffPane: (props: { headerActions?: React.ReactNode }) => (
+    <div data-testid="diff-pane-stub">{props.headerActions}</div>
+  ),
 }));
 // The browser pane's body is a WebSocket screencast onto a canvas — not
 // jsdom-testable. Stub it to a sentinel so the deck wiring (which session
@@ -272,37 +295,32 @@ describe("RightPanel titlebar band", () => {
   // the sidebar / workspace / panel all reach the physical top edge. A
   // `bg-card` fill here drew a lighter grey slab across the panel's half of
   // the band, with a visible seam where the workspace's half ended.
-  it("paints no surface of its own, so the band reads as one window edge", () => {
+  it("paints no surface and draws no rule, so the band reads as one window edge", () => {
     renderDeck();
     const header = screen.getByTestId("right-panel-tabs-header");
     expect(header).toHaveClass("bg-transparent");
     expect(header).not.toHaveClass("bg-card");
-    // One hairline under the row, and nothing above or behind the tabs.
-    expect(header).toHaveClass("border-b");
+    // Space and type separate the row from the pane, not a hairline.
+    expect(header).not.toHaveClass("border-b");
   });
 
-  it("keeps the card fill under the legacy in-flow bar", () => {
+  it("paints no fill under the legacy in-flow bar either", () => {
     mocks.titlebarOverlay = false;
     renderDeck();
-    expect(screen.getByTestId("right-panel-tabs-header")).toHaveClass("bg-card");
+    const header = screen.getByTestId("right-panel-tabs-header");
+    expect(header).toHaveClass("bg-transparent");
+    expect(header).not.toHaveClass("bg-card");
   });
 
-  // The other end of the same surface. The foot stays — it carries the pane's
-  // status line — but a filled one was the last slab breaking the panel into
-  // stripes. Unconditional, because unlike the tab row it never abuts window
-  // chrome that it would need to match.
-  it("gives the status foot a hairline and no fill, in either chrome mode", () => {
+  // The panel is one surface from the tab row down: there is no status
+  // strip at the bottom in either chrome mode.
+  it("draws no status strip at the bottom, in either chrome mode", () => {
     renderDeck();
-    const foot = screen.getByTestId("right-panel-status-foot");
-    expect(foot).toHaveClass("bg-transparent", "border-t");
-    expect(foot).not.toHaveClass("bg-card");
-
+    expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
     cleanup();
     mocks.titlebarOverlay = false;
     renderDeck();
-    expect(screen.getByTestId("right-panel-status-foot")).toHaveClass(
-      "bg-transparent",
-    );
+    expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
   });
 
   // The web client renders no window controls, so the reserve shrinks to the
@@ -350,26 +368,27 @@ describe("RightPanel titlebar band", () => {
 });
 
 describe("RightPanel deck", () => {
-  it("opens with the default deck and one row of chrome plus a status foot", () => {
+  it("opens with the default deck: one tab row and no status strip", () => {
     renderDeck();
     expect(screen.getByTestId("changes-tab")).toBeInTheDocument();
     expect(screen.getByTestId("review-tab")).toBeInTheDocument();
-    // One band of chrome for the whole deck, not one per pane, and no
-    // second breadcrumb row under it.
+    // One tab row for the whole deck, not one per pane, and no breadcrumb.
     expect(screen.getAllByTestId("right-panel-tabs-header")).toHaveLength(1);
-    expect(screen.queryByTestId("right-panel-pane-bar")).toBeNull();
     expect(screen.queryByTestId("right-panel-crumb")).toBeNull();
-    expect(screen.getAllByTestId("right-panel-status-foot")).toHaveLength(1);
+    expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
   });
 
-  // The point of the merge: the panel used to stack the window tab bar, its
-  // own tab strip and a "<workspace> › <pane>" breadcrumb before the first
-  // line of content. The tabs and the pane's controls share one row.
-  it("renders the active pane's actions inside the tab row, not a second band", () => {
+  // The tab row holds tabs; the active pane's controls sit in that pane's
+  // own bar under it, so they never have to fold away to fit beside tabs.
+  it("renders the active pane's actions in its bar under the tab row", () => {
     renderDeck({ activeTab: "files" });
     const row = screen.getByTestId("right-panel-tabs-header");
-    expect(row.contains(screen.getByTestId("files-refresh"))).toBe(true);
-    expect(row.contains(screen.getByTestId("files-hidden-toggle"))).toBe(true);
+    const bar = screen.getByTestId("right-panel-pane-bar");
+    expect(bar.contains(screen.getByTestId("files-refresh"))).toBe(true);
+    expect(bar.contains(screen.getByTestId("files-hidden-toggle"))).toBe(true);
+    expect(row.contains(screen.getByTestId("files-refresh"))).toBe(false);
+    // Files leads its bar with the file search, which opens the dialog.
+    expect(bar).toContainElement(screen.getByTestId("files-search"));
     // The panel-level controls are *not* here in GUI chrome — they belong to
     // the titlebar's fixed cluster, which is what stops them sliding across
     // the window every time the panel opens.
@@ -393,18 +412,31 @@ describe("RightPanel deck", () => {
       </TooltipProvider>,
     );
 
-    const row = screen.getByTestId("right-panel-tabs-header");
     expect(screen.queryByTestId("files-refresh")).toBeNull();
-    expect(row.contains(screen.getByTestId("changes-filter"))).toBe(true);
-    // The +N/−N totals ride in the same slot.
-    expect(screen.getByTestId("right-panel-pane-actions")).toHaveTextContent(
-      "+130",
-    );
-    expect(screen.getByTestId("right-panel-pane-actions")).toHaveTextContent(
-      "−12",
-    );
-    // ...and give way first when the band is narrow: the footer repeats them.
-    expect(screen.getByText("+130")).toHaveClass("@max-2xs/pane-band:hidden");
+    // Changes draws its own summary bar, which carries the deck's controls
+    // beside the +N/−N totals.
+    const summary = screen.getByTestId("changes-summary");
+    expect(summary.contains(screen.getByTestId("changes-filter"))).toBe(true);
+    expect(summary.contains(screen.getByTestId("changes-refresh"))).toBe(true);
+    expect(screen.queryByTestId("right-panel-pane-bar")).toBeNull();
+  });
+
+  // Picking a file in Changes shows its diff inline under the list and
+  // keeps the person on the Changes pane; the diff can still be handed to
+  // a main-area tab.
+  it("shows the picked file's diff inline in Changes and can open it as a tab", async () => {
+    const user = userEvent.setup();
+    renderDeck({ activeTab: "changes" });
+    await user.click(screen.getByRole("button", { name: "pick src/a.ts" }));
+    const selected = screen.getByTestId("changes-selected");
+    expect(selected).toHaveAttribute("data-path", "src/a.ts");
+    expect(selected).toHaveAttribute("data-staged", "false");
+    expect(within(selected).getByTestId("diff-pane-stub")).toBeInTheDocument();
+    expect(useUIStore.getState().rightPanelTabs["ws-1"] ?? "changes").toBe("changes");
+    expect(screen.queryByTestId("diff-tab")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Open in a tab" }));
+    expect(mocks.createTab).toHaveBeenCalledWith("ws-1", "diff");
   });
 
   it("keeps video previews free of text-editor actions", () => {
@@ -430,7 +462,7 @@ describe("RightPanel deck", () => {
     renderDeck({ activeTab: "files" });
     const changes = screen.getByTestId("changes-tab");
     expect(changes).toHaveAttribute("data-state", "inactive");
-    expect(changes).toHaveClass("h-[26px]", "text-muted-foreground", "font-medium");
+    expect(changes).toHaveClass("h-7", "text-muted-foreground", "font-medium");
     expect(changes.className).not.toMatch(/(^|\s)border/);
 
     const review = screen.getByTestId("review-tab");
@@ -552,9 +584,8 @@ describe("RightPanel deck", () => {
 
     const picker = screen.getByTestId("right-panel-picker");
     expect(picker).toHaveTextContent("Open a surface");
-    // Each row's one-line description from the registry is its tooltip.
-    expect(screen.getByTestId("right-panel-picker-files")).toHaveAttribute(
-      "title",
+    // Each row carries its one-line description from the registry.
+    expect(screen.getByTestId("right-panel-picker-files")).toHaveTextContent(
       "Browse and read the workspace tree.",
     );
 
@@ -670,23 +701,25 @@ describe("RightPanel Tasks pane", () => {
   // The strip's live affordance is the badge, not a blinking dot: the
   // count is tinted with the theme accent while the pane is the one
   // you're looking at. Nothing in the strip animates any more.
-  it("tints the tasks badge with the accent only while its pane is active", () => {
+  // The accent means "needs you" and nothing else, so a progress count
+  // stays in quiet ink whether or not its pane is in front.
+  it("draws the tasks badge in quiet ink, active or not", () => {
     mocks.tasks = {
       tasks: [{ task_id: "1", title: "Working", status: "in_progress", blocked_by: [] }],
     };
     const { rerender } = renderDeck({ activeTab: "tasks" });
-    expect(
-      screen.getByTestId("tasks-tab").querySelector(".text-accent-ember"),
-    ).not.toBeNull();
+    const badge = () =>
+      screen.getByTestId("tasks-tab").querySelector("[data-tab-badge]");
+    expect(badge()).toHaveTextContent("0/1");
+    expect(badge()).toHaveClass("text-subtle-foreground");
+    expect(screen.getByTestId("tasks-tab").querySelector(".text-accent-ember")).toBeNull();
 
     rerender(
       <TooltipProvider>
         <RightPanel workspace={makeWorkspace()} activeTab="files" />
       </TooltipProvider>,
     );
-    expect(
-      screen.getByTestId("tasks-tab").querySelector(".text-accent-ember"),
-    ).toBeNull();
+    expect(badge()).toHaveClass("text-subtle-foreground");
   });
 
   it("carries no blinking dots anywhere in the strip", () => {
@@ -699,21 +732,18 @@ describe("RightPanel Tasks pane", () => {
     ).toBeNull();
   });
 
-  // The tasks pane's Copy button used to be a footer inside the panel; it
-  // is a pane action in the deck's one row now. The "updates live" caption
-  // that travelled with it is gone — the status foot below reports the
-  // live figure it was promising.
-  it("puts the tasks pane's Copy action in the tab row, without the caption", () => {
+  // The tasks pane's Copy button sits in the task list's own status row,
+  // without the old "updates live" caption, so the pane needs no bar.
+  it("puts the tasks pane's Copy action in its status row, without the caption", () => {
     mocks.tasks = {
       tasks: [{ task_id: "1", title: "Working", status: "in_progress", blocked_by: [] }],
     };
     renderDeck({ activeTab: "tasks" });
-    const row = screen.getByTestId("right-panel-tabs-header");
-    expect(row.contains(screen.getByTestId("tasks-copy"))).toBe(true);
-    expect(row).not.toHaveTextContent("updates live");
-    expect(screen.getByTestId("right-panel-status-foot")).toHaveTextContent(
-      "0 of 1 done · 1 working",
-    );
+    const panel = screen.getByTestId("tasks-panel");
+    expect(panel.contains(screen.getByTestId("tasks-copy"))).toBe(true);
+    expect(screen.queryByTestId("right-panel-pane-bar")).toBeNull();
+    expect(panel).not.toHaveTextContent("updates live");
+    expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
   });
 });
 
@@ -783,15 +813,16 @@ describe("RightPanel browser pane", () => {
     const stub = screen.getByTestId("browser-pane-stub");
     expect(stub).toHaveAttribute("data-browser-id", "ws-demo-abc123");
     expect(stub).toHaveAttribute("data-workspace-id", "ws-1");
-    // Nav controls sit in the tab row's action slot; the address is too
-    // long to share that row honestly, so it lives in the status foot
-    // (scheme stripped) instead of a second band.
+    // The pane's bar carries the address (scheme stripped) and the
+    // back/forward/reload controls; the tab row carries neither.
     const row = screen.getByTestId("right-panel-tabs-header");
-    expect(row.contains(screen.getByTestId("browser-pane-reload"))).toBe(true);
-    expect(row).not.toHaveTextContent("example.com/docs");
-    expect(screen.getByTestId("right-panel-status-foot")).toHaveTextContent(
+    const bar = screen.getByTestId("right-panel-pane-bar");
+    expect(bar.contains(screen.getByTestId("browser-pane-reload"))).toBe(true);
+    expect(row.contains(screen.getByTestId("browser-pane-reload"))).toBe(false);
+    expect(screen.getByTestId("browser-pane-url")).toHaveTextContent(
       "example.com/docs",
     );
+    expect(row).not.toHaveTextContent("example.com/docs");
   });
 
   it("waits for the backend rather than guessing a session name", () => {
@@ -981,31 +1012,9 @@ describe("RightPanel while the chat streams", () => {
     useAgentChatStore.setState({ threads: {} });
   });
 
-  it("shows only a reported lifetime total for Antigravity", () => {
-    mocks.tasksProvider = "antigravity";
-    const { ensureThread, applyEvent } = useAgentChatStore.getState();
-    ensureThread("thread-1");
-    applyEvent("thread-1", {
-      type: "context_usage_updated",
-      thread_id: "thread-1",
-      usage: { provider: "antigravity", used_tokens: 40_000, max_tokens: 1_048_576 },
-    });
-    renderDeck();
-    expect(screen.queryByTestId("right-panel-token-total")).not.toBeInTheDocument();
-
-    act(() => applyEvent("thread-1", {
-      type: "context_usage_updated",
-      thread_id: "thread-1",
-      usage: {
-        provider: "antigravity",
-        used_tokens: 3_000,
-        max_tokens: 1_048_576,
-        total_processed_tokens: 40_000,
-      },
-    }));
-    expect(screen.getByTestId("right-panel-token-total")).toHaveTextContent("Σ 40k tok");
-  });
-
+  // The token total moved to the workspace details card; the deck keeps no
+  // copy of it, and a provider switch still drops the old provider's total
+  // from the thread it reads.
   it.each(["live", "replay"])("drops the old provider's lifetime total on a %s switch to Antigravity", (mode) => {
     const id = "thread-1";
     const events: ProviderRuntimeEvent[] = [
@@ -1022,14 +1031,12 @@ describe("RightPanel while the chat streams", () => {
     if (mode === "live") {
       store.applyEvent(id, events[0]);
       const view = renderDeck();
-      expect(screen.getByTestId("right-panel-token-total")).toHaveTextContent("Σ 40k tok");
       mocks.tasksProvider = "antigravity";
       view.rerender(
         <TooltipProvider>
           <RightPanel workspace={makeWorkspace()} activeTab="files" />
         </TooltipProvider>,
       );
-      expect(screen.queryByTestId("right-panel-token-total")).not.toBeInTheDocument();
       act(() => store.applyEvents(id, events.slice(1)));
     } else {
       mocks.tasksProvider = "antigravity";
@@ -1037,6 +1044,7 @@ describe("RightPanel while the chat streams", () => {
       renderDeck();
     }
     expect(screen.queryByTestId("right-panel-token-total")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("right-panel-status-foot")).not.toBeInTheDocument();
     expect(useAgentChatStore.getState().threads[id]?.contextUsage).toMatchObject({
       provider: "antigravity", used_tokens: 9_000, total_processed_tokens: null,
     });

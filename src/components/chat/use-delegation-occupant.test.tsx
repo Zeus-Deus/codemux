@@ -75,6 +75,9 @@ describe("delegation occupant", () => {
     expect(row).toHaveTextContent("2m 14s");
     expect(within(row).getByRole("button", {name: "Open subagent Add slugify helper"})).toHaveTextContent("Add slugify helper");
     expect(within(row).getByTestId("composer-strip-delegation-stop")).toHaveTextContent("Stop");
+    // The subagent is at work; nothing waits on the person.
+    expect(row.querySelector('[data-status-kind="working"]')).not.toBeNull();
+    expect(row.querySelector('[data-status-kind="needs-you"]')).toBeNull();
   });
 
   it("is calm: no sweep, and never the subagent bar", () => {

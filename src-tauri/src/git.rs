@@ -127,7 +127,10 @@ pub(crate) const GIT_PROCESS_KIND: &str = "git-hook";
 /// and everything it starts inherits it: a `codemux` that a hook runs reaches
 /// the control socket as an agent, refused admin commands, never as the owner.
 /// Unlike setup scripts, git is not registered for ancestry (most callers wait
-/// on `output()`, which gives no pid), so the inherited marker is the signal.
+/// on `output()`, which gives no pid). The socket also checks this marker on a
+/// live git/gh/glab ancestor, so a hook that clears its own environment stays
+/// read-only while Git runs. A hook that outlives Git escapes that check; the
+/// owner lock (`codemux owner passphrase set`) covers that case.
 ///
 /// Git also runs with `GIT_OPTIONAL_LOCKS=0`. Codemux reads status and
 /// diffs in the background while agents commit in the same checkout; an

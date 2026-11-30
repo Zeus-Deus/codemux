@@ -66,8 +66,8 @@ export class ContribBoundary extends Component<BoundaryProps, BoundaryState> {
         data-plugin-error={this.props.id}
         className={
           this.props.variant === "block"
-            ? "flex items-center gap-2 px-3 py-2 text-caption text-destructive"
-            : "inline-flex items-center gap-1 rounded-md px-1.5 text-caption text-destructive"
+            ? "flex items-center gap-2 px-3 py-2 text-caption text-bad"
+            : "inline-flex items-center gap-1 rounded-md px-1.5 text-caption text-bad"
         }
       >
         <AlertTriangle className="size-3 shrink-0" aria-hidden />

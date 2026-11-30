@@ -251,3 +251,55 @@ describe("SmartCommitButton", () => {
     expect(await screen.findByText("Amend with all changes")).toBeInTheDocument();
   });
 });
+
+describe("ChangesPanel inline diff", () => {
+  function renderWithDiff(
+    selectedFile: { path: string; staged: boolean },
+    sectionFilter: "all" | "staged" | "unstaged" | "conflicts" = "all",
+  ) {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <ChangesPanel
+            workspace={WORKSPACE}
+            onOpenDiff={vi.fn()}
+            sectionFilter={sectionFilter}
+            selectedFile={selectedFile}
+            renderInlineDiff={() => <div data-testid="inline-diff-body" />}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows the diff while the selected row is in the list", async () => {
+    renderWithDiff({ path: "src/one.ts", staged: false });
+    expect(await screen.findByTestId("changes-inline-diff")).toBeInTheDocument();
+  });
+
+  it("closes the diff once the selected file has moved to the other section", async () => {
+    // `src/staged.ts` now only has a staged row; the unstaged one it was
+    // opened from is gone.
+    renderWithDiff({ path: "src/staged.ts", staged: false });
+    await screen.findByText("one.ts");
+    expect(screen.queryByTestId("changes-inline-diff")).toBeNull();
+  });
+
+  it("closes the diff when the section filter hides the selected row", async () => {
+    renderWithDiff({ path: "src/one.ts", staged: false }, "staged");
+    await screen.findByText("staged.ts");
+    expect(screen.queryByTestId("changes-inline-diff")).toBeNull();
+  });
+
+  it("gives the file list the whole height when no diff is open", async () => {
+    renderPanel();
+    await screen.findByText("one.ts");
+    const list = document.querySelector("[data-changes-list]")!.parentElement!;
+    expect(list.className).toMatch(/(^|\s)flex-1(\s|$)/);
+    const competing = Array.from(list.parentElement!.children).filter(
+      (el) => el !== list && /(^|\s)flex-1(\s|$)/.test(el.className),
+    );
+    expect(competing).toHaveLength(0);
+  });
+});

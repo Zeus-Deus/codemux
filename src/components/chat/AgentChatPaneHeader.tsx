@@ -113,7 +113,7 @@ export function AgentChatPaneHeader({ pane, isActive, onPointerDown }: Props) {
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-muted-foreground hover:bg-destructive/80 hover:text-destructive-foreground"
+            className="text-muted-foreground hover:bg-bad-soft hover:text-bad"
             onClick={handleClose}
             aria-label="Close pane"
           >

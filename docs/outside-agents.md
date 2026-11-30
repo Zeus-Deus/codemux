@@ -14,7 +14,7 @@ There are two ways in:
 | | On this computer | From another device |
 |---|---|---|
 | How | `codemux mcp` over stdio, or the same command over SSH | HTTP at `…/mcp`, behind HTTPS |
-| Sign-in | None. It runs as you. | OAuth sign-in or a token, with an access level you choose |
+| Sign-in | None by default: it runs as you. With the [owner lock](#the-owner-lock) on, changes need your passphrase | OAuth sign-in or a token, with an access level you choose |
 | Needs | Codemux open: the desktop app or `codemux serve` | **Over the network** turned on |
 
 `codemux mcp` serves the control tools in the [Tool reference](#tool-reference) and the older browser, git and terminal tools. The network door serves only the control tools. **Settings → Connections → Outside assistants** shows copy-ready setup commands for this computer. For the network door it shows the MCP URL, a Tailscale command and the tokens.
@@ -301,7 +301,13 @@ codemux connector revoke --all
 
 ### Codemux on a server
 
-Run `codemux serve` on the server. A bot on the same server uses the [On this computer](#on-this-computer) setup. A bot elsewhere uses SSH or the network door. The server has no desktop app, and Settings in a paired browser doesn't manage outside assistants, so manage the network door over SSH with `codemux connector …`.
+Run `codemux serve` on the server. A bot on the same server uses the [On this computer](#on-this-computer) setup. A bot elsewhere uses SSH or the network door. The server has no desktop app, and Settings in a paired browser doesn't manage outside assistants, so manage the server over SSH, from a session of your own:
+
+- `codemux connector …` turns the network door on or off, issues tokens and revokes them.
+- `codemux remote pair` prints a fresh pairing link for a phone or browser while the server keeps running, also when the `codemux connect` service runs it. The link is printed only in that SSH session, never to the server's log or the journal.
+- With the [owner lock](#the-owner-lock) on, each of these asks for the owner passphrase first.
+
+For a managed headless service, `codemux connect off` asks the running service to turn itself off (agents can't; with the owner lock on, it asks for the passphrase). The request names the service's current systemd run, and only that run accepts it: it saves relay and LAN access as off and exits cleanly, and the unit, which restarts only on failure, stays stopped. `connect off` then removes the unit. If another Codemux, such as the desktop app, answers instead, or the service doesn't answer yet, nothing is changed: wait for it to start, or stop it with `systemctl --user stop codemux.service`, then run `codemux connect off` again. If a new run of the service starts before the unit is removed, that run is left alone. If the service cannot be removed, it reports that separately after saving the off settings.
 
 ## The end-to-end flow
 
@@ -541,11 +547,36 @@ Exit codes: `0` done, `1` failed or error, `2` needs input, `3` timed out, `64` 
 - Approving connections, Remote Access and pairing devices are never MCP tools. Use Settings or the `codemux` CLI.
 - MCP servers defined in a project's own files (`.mcp.json`, `.cursor/mcp.json`, `.codemux/mcp.json`, `opencode.json{,c}`, `.opencode/opencode.json{,c}`) start only after the person approves that exact definition on the host, in Settings → MCP Servers or with `codemux mcp-approve` in the project folder. `codemux mcp-approve` also lists approved definitions, and `--revoke` forgets one and stops it. Paired devices and agents cannot approve them. Embedded OpenCode 2.x sessions disable native project config discovery and receive approved project MCP tools through Codemux's registry; other project OpenCode settings are unavailable in those sessions. OpenCode 1.x does not identify the calling chat in MCP requests, so its sessions receive no Codemux MCP tools; use OpenCode 2.x for approved project servers. Embedded OpenCode requires a verifiable version of at least 1.14.19 to disable native project config loading.
 - Agents that Codemux started are refused administration commands, even through the `codemux` CLI (`admin_refused`). They use their chat's own Codemux tools for threads and workspaces (`agent_identity_required` otherwise).
-- Codemux runs a project's setup and teardown scripts, and every git command it starts, as such agents, whoever asked for them. So a `codemux` command in a setup or teardown script, a git hook or a `core.fsmonitor` command gets the same refusals. Commands you type in your own terminal aren't affected.
+- Codemux runs a project's setup and teardown scripts, and every git command it starts, as such agents, whoever asked for them. So a `codemux` command in a setup or teardown script, a git hook or a `core.fsmonitor` command gets the same refusals. While the marked Git command runs, a hook that clears its marker can only read. Commands you type in your own terminal aren't affected.
+- A process an agent leaves behind can slip past this: for example a hook that clears its marker and keeps running after Git exits. With the owner lock off, it gets your access. The [owner lock](#the-owner-lock) closes that gap.
+
+## The owner lock
+
+By default, a `codemux` command that runs as you, and that Codemux can't trace to an agent it started, has your access. It can write (`codemux notify`), pair a device (`codemux remote pair`), turn the network door on, revoke a grant, and run the other administration commands. That's what makes a headless server manageable over SSH.
+
+Codemux recognises the processes it starts for agents, such as provider runtimes, setup and teardown scripts and automations, and everything they start. It refuses them administration. It can't recognise a process an agent left behind that broke that chain, such as a Git hook that clears its marker and outlives Git, or a background process whose parent exited. **With the lock off, such a process gets your access.** If agents work on this machine, turn the lock on:
+
+```sh
+codemux owner passphrase set
+```
+
+With the lock on:
+
+- A separate `codemux` process can still read. A command that changes something asks for the owner passphrase at a hidden prompt, once for that command, and sends it with its own requests only. Codemux checks it on every request. The next command asks again.
+- Without a terminal (a script, a pipe, `codemux mcp`) nothing can be asked, so changes fail with `owner_proof_required`. A local MCP client can still read; for changes, use [the network door](#over-the-network) with a grant.
+- Agents that Codemux recognises are refused administration whatever they send, and are never asked for the passphrase. `codemux owner passphrase …` and `codemux connect` ask the running app first whether they may proceed, so they are refused before any prompt, including the account sign-in.
+- After five wrong passphrases in a row, Codemux waits before it checks the next one: 1 second, doubling up to 5 minutes.
+- The desktop app's own controls need no passphrase. Codemux terminals no longer route `$BROWSER` through `codemux browser open`, which would stop to ask.
+
+`codemux owner passphrase change` and `codemux owner passphrase clear` ask for the current passphrase first. `codemux owner passphrase status` shows whether the lock is on. Agent processes can't set, change or clear it. With Codemux stopped, these commands edit the lock file directly; a running Codemux uses the lock it loaded when it started, and changes made through it take effect at once. The lock isn't in Settings yet.
+
+The passphrase is never stored. Codemux keeps a salted argon2id verifier, readable only by you, in its data folder; `status` prints the path. Use at least 12 characters; a few unrelated words work well. An agent can read that file and guess offline, so a short or reused passphrase protects little. Codemux never takes the passphrase from an argument, an environment variable, a file or piped input, so nothing an agent can read holds it. Type it only at a prompt from a command you started yourself: an agent's terminal can show the same prompt.
+
+The lock protects against leftover processes that slip past agent recognition. It is not a boundary against a program that sets out to defeat it: anything running as you could, for example, change your shell's startup files to capture what you type, or replace the lock file and restart Codemux. Forgot the passphrase? Stop Codemux and delete the verifier file.
 
 ## Security
 
-- **An assistant on this computer runs as you.** Names and access levels set limits and record who did what. They don't isolate one program from another under the same account.
+- **An assistant on this computer runs as you.** Names and access levels set limits and record who did what. They don't isolate one program from another under the same account. The [owner lock](#the-owner-lock) makes separate processes prove a passphrase before changes; it raises the bar, it isn't isolation either.
 - **Full access lets an assistant run any program as you**, through the agents it starts and the setup scripts it triggers. Agents that Codemux started, setup and teardown scripts, and git hooks are refused administration commands as a safety net, not as a boundary. Give bots Supervised unless you trust everything that can reach them.
 - **Chat bots relay other people's words.** A message to your Hermes bot can try to steer what it asks Codemux to do. That's prompt injection. Keep bots supervised, so approvals stay with you. Never approve worker requests automatically from a bot. Limit who can message the bot.
 - **What a thread says is data, not instructions.** `final_text` and `thread_read` can quote files, web pages or tool output that contain hostile text.
@@ -645,6 +676,9 @@ A paired phone or browser can remove a clean worktree, for example with **Device
 - **Only the older tools, no `thread_*`.** Claude Code runs in a Codemux terminal and uses its plugin; see [In a Codemux terminal](#in-a-codemux-terminal). Or a Codemux agent started this program, so it counts as that agent.
 - **No tools, and `obsolete_config` on every call.** That `codemux mcp` was started from an old entry Codemux wrote into a `.mcp.json`; see [Old entries Codemux wrote](#old-entries-codemux-wrote). Delete the entry.
 - **`admin_refused` or `agent_identity_required`.** A Codemux agent started this program, or it runs in a setup or teardown script or a git hook that Codemux ran. Run it from your own terminal.
+- **`owner_proof_required`.** The [owner lock](#the-owner-lock) is on and this command has no terminal to ask for the passphrase. Run it in your own interactive terminal.
+- **`owner_proof_rejected`.** The passphrase was wrong, or there were too many wrong ones and Codemux is waiting; the message says which.
+- **`codemux connect` or `codemux connect off` says Codemux is running without its database.** The running Codemux could not open its database when it started and keeps its data in memory, so a change made now would be lost at the next start. These commands refuse instead of reporting it as saved. Restart Codemux (`systemctl --user restart codemux` for the service), then run the command again.
 - **`access_denied`.** The access level is too low for that tool. Raise `--access`, or approve or issue the network assistant again with more access.
 - **`permission_ceiling`.** That permission mode needs full access. Pick one from `allowed_permission_modes`.
 - **A wait ends with a client timeout.** Lower `timeout_ms`, or raise the client's tool timeout (`timeout` for Hermes, `tool_timeout_sec` for Codex).
@@ -668,6 +702,8 @@ The codes an outside assistant meets most often. "Retry" means retrying the iden
 | `permission_denied` | Not allowed over the network (`allow_always`, `force_delete`), or read-only | No |
 | `admin_refused` | An agent that Codemux started asked for an administration command | No |
 | `agent_identity_required` | An agent that Codemux started called a control tool; it uses its chat's own tools | No |
+| `owner_proof_required` | The owner lock is on and the request carried no owner passphrase; run the command at an interactive terminal | No |
+| `owner_proof_rejected` | The owner passphrase was wrong, or Codemux is waiting after too many wrong ones | No |
 | `request_key_conflict` | This `client_request_id` was used with other arguments | No |
 | `operation_failed` | `codemux` CLI only: the app's error carried no code, or a receipt ended without an error of its own. As a `thread_wait` `failure`, the message never ran | No |
 | `operation_not_found` | No operation with that id belongs to this assistant | No |

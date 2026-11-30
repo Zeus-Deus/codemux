@@ -171,7 +171,7 @@ export function buildSettingsPages(agentChatEnabled: boolean): SettingsPage[] {
         // Only the servers in-app agents use, so it needs the GUI. Inbound
         // control (Outside assistants) lives on Connections in either mode.
         ...chatOnly([
-          { id: "mcp", label: "MCP Servers", icon: Plug },
+          { id: "mcp", label: "MCP servers", icon: Plug },
           { id: "skills", label: "Skills", icon: BookOpen },
         ]),
       ],
@@ -184,7 +184,7 @@ export function buildSettingsPages(agentChatEnabled: boolean): SettingsPage[] {
       sections: [
         { id: "projects", label: "Projects", icon: FolderCog },
         { id: "presets", label: "Presets", icon: Zap },
-        { id: "session_restore", label: "Session Restore", icon: RotateCcw },
+        { id: "session_restore", label: "Session restore", icon: RotateCcw },
         // The restore/delete surface for everything archived from the
         // sidebar.
         { id: "archive", label: "Archive", icon: Archive },
@@ -210,7 +210,7 @@ export function buildSettingsPages(agentChatEnabled: boolean): SettingsPage[] {
         { id: "git", label: "Git", icon: GitBranch },
         // Which hosting product each checkout talks to, and whether its CLI
         // is installed and signed in: the hosting half of Git.
-        { id: "source_control", label: "Source Control", icon: GitPullRequest },
+        { id: "source_control", label: "Source control", icon: GitPullRequest },
       ],
     },
     {
@@ -223,7 +223,7 @@ export function buildSettingsPages(agentChatEnabled: boolean): SettingsPage[] {
       // their own toggles.
       sections: [
         { id: "hosts", label: "Devices", icon: Laptop },
-        { id: "remote_access", label: "Remote Access", icon: MonitorSmartphone },
+        { id: "remote_access", label: "Remote access", icon: MonitorSmartphone },
         { id: "outside_assistants", label: "Outside assistants", icon: Cable },
       ],
     },

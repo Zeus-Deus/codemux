@@ -34,10 +34,10 @@ export function MobileComposerChips({ workspaceId }: { workspaceId: string }) {
           <FileDiff className="size-3.5" aria-hidden />
           {summary.files} {summary.files === 1 ? "file" : "files"}
           {summary.additions > 0 && (
-            <span className="text-status-open">+{summary.additions}</span>
+            <span className="text-ok">+{summary.additions}</span>
           )}
           {summary.deletions > 0 && (
-            <span className="text-status-attention">−{summary.deletions}</span>
+            <span className="text-bad">−{summary.deletions}</span>
           )}
         </button>
       )}

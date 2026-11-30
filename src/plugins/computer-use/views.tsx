@@ -19,7 +19,7 @@ function Notice({ children }: { children: ReactNode }) {
 function DiagnosticIcon({ status }: { status: DoctorProbe["status"] }) {
   if (status === "ok") return <icons.CheckCircle2 className="size-4 shrink-0 text-status-open" aria-label="Passed" />;
   if (status === "warn") return <icons.TriangleAlert className="size-4 shrink-0 text-warning" aria-label="Warning" />;
-  return <icons.CircleAlert className="size-4 shrink-0 text-destructive" aria-label="Error" />;
+  return <icons.CircleAlert className="size-4 shrink-0 text-bad" aria-label="Error" />;
 }
 
 export function DoctorDiagnostics({ report }: { report: DoctorReport }) {

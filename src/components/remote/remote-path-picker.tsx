@@ -194,7 +194,7 @@ export function RemotePathPicker() {
             >
               <ArrowUp className="size-3.5" />
             </Button>
-            <div className="flex min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap rounded-md border border-border bg-background/40 px-2 py-1 text-label text-muted-foreground">
+            <div className="flex min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap rounded-md border border-line-strong bg-popover px-2 py-1 text-label text-muted-foreground">
               {crumbs.map((crumb, i) => (
                 <span key={crumb.path} className="flex items-center">
                   {i > 0 && (
@@ -251,11 +251,11 @@ export function RemotePathPicker() {
           </div>
 
           {/* Listing */}
-          <div className="rounded-md border border-border bg-background/40">
+          <div className="rounded-md border border-line-strong bg-popover">
             <ScrollArea className="h-64">
               <div className="p-1">
                 {error ? (
-                  <div className="p-3 text-label text-destructive">{error}</div>
+                  <div className="p-3 text-label text-bad">{error}</div>
                 ) : entries.length === 0 && !loading ? (
                   <div className="p-3 text-label text-muted-foreground">
                     This folder is empty.
@@ -279,7 +279,7 @@ export function RemotePathPicker() {
                         )}
                       >
                         {entry.is_dir ? (
-                          <Folder className="size-3.5 shrink-0 text-status-remote" />
+                          <Folder className="size-3.5 shrink-0 text-muted-foreground" />
                         ) : (
                           <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         )}

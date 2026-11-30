@@ -63,6 +63,7 @@ pub mod memory;
 pub mod notifications;
 pub mod observability;
 pub mod os_input;
+pub mod owner_auth;
 pub mod plugins;
 pub mod ports;
 pub mod presets;
@@ -707,7 +708,9 @@ fn build_core_app<R: tauri::Runtime>(
     headless_layout: Option<state::AppStateSnapshot>,
 ) -> tauri::Builder<R> {
     let builder = if mode == AppMode::ServeHeadless {
-        builder.manage(web_remote::serve::ShutdownAdmission::default())
+        builder
+            .manage(web_remote::serve::ShutdownAdmission::default())
+            .manage(web_remote::serve::ServeShutdown::default())
     } else {
         builder
     };

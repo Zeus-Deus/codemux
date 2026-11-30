@@ -61,6 +61,8 @@ export function openEnvironmentConnection(
   let buffer = new Map<number, AppStateDelta>();
   let gapTimer: ReturnType<typeof setTimeout> | undefined;
   let connected = false;
+  let awaitingSnapshot = false;
+  let receivedSnapshot = false;
   let fetching = false;
   let fetchEpoch = 0;
   let requiredRevision = 0;
@@ -88,7 +90,13 @@ export function openEnvironmentConnection(
       appState = drained.appState.snapshot_revision === revision
         ? drained.appState
         : { ...drained.appState, snapshot_revision: revision };
-      update({ appState });
+      if (awaitingSnapshot && receivedSnapshot && buffer.size === 0 && revision >= requiredRevision) {
+        awaitingSnapshot = false;
+        // Make the state and its confirmation visible in the same update.
+        update({ appState, awaitingSnapshot: false });
+      } else {
+        update({ appState });
+      }
     }
     followGap();
   };
@@ -96,6 +104,7 @@ export function openEnvironmentConnection(
     if (!next) return;
     if (instance && instance !== next) {
       appState = null;
+      receivedSnapshot = false;
       revision = 0;
       requiredRevision = 0;
       buffer = new Map();
@@ -106,10 +115,15 @@ export function openEnvironmentConnection(
     }
     instance = next;
   };
-  const acceptSnapshot = (snapshot: AppStateSnapshot) => {
+  const acceptSnapshot = (snapshot: AppStateSnapshot, fetched = false) => {
     observeInstance(snapshot.snapshot_instance);
     const incoming = snapshot.snapshot_revision ?? 0;
-    if (appState && incoming > 0 && incoming <= revision) return;
+    // A fetch can include changes that have not yet been emitted and given
+    // a new revision. A repeated event at the same revision is a duplicate.
+    if (appState && incoming > 0 && (incoming < revision || (!fetched && incoming === revision))) {
+      return;
+    }
+    receivedSnapshot = true;
     appState = snapshot;
     revision = incoming > 0 ? incoming : revision;
     drain();
@@ -124,7 +138,7 @@ export function openEnvironmentConnection(
       .invoke("get_app_state")
       .then((snapshot) => {
         if (closed || epoch !== fetchEpoch) return;
-        acceptSnapshot(snapshot as AppStateSnapshot);
+        acceptSnapshot(snapshot as AppStateSnapshot, true);
         update({ error: null });
         succeeded = true;
       })
@@ -153,7 +167,7 @@ export function openEnvironmentConnection(
   const acceptHeartbeat = (payload: RevisionHeartbeat) => {
     observeInstance(payload.instance);
     requiredRevision = Math.max(requiredRevision, payload.revision);
-    if (!appState || requiredRevision > revision) resync();
+    if (!appState || (awaitingSnapshot && !receivedSnapshot) || requiredRevision > revision) resync();
   };
 
   const deps = createIrohConnection({
@@ -192,8 +206,10 @@ export function openEnvironmentConnection(
         }
       },
       onStatusChange: (status) => {
-        update({ status, ...(status === "connected" ? { error: null } : {}) });
         connected = status === "connected";
+        awaitingSnapshot = connected;
+        receivedSnapshot = false;
+        update({ status, ...(connected ? { error: null, awaitingSnapshot: true } : {}) });
         fetchEpoch += 1;
         fetching = false;
         clearGap();

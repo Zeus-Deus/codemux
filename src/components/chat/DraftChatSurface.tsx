@@ -110,7 +110,7 @@ import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { CHAT_COLUMN } from "./chat-column";
 import { randomUUID } from "@/lib/uuid";
 import { PanelHeader } from "@/components/ui/panel-header";
-import { Spinner } from "@/components/ui/spinner";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 
 /** Grace period between `markPromoted` and `clearDraft`. Gives any
  *  in-flight selector a chance to observe the promotion before the
@@ -1472,10 +1472,9 @@ function DraftChatSurfaceInner({
       sessionReady={true}
       workflowsAvailable={draftWorkflowsAvailable}
       // No live session yet — drives the draft-variant placeholder copy and
-      // keeps the prompt card open. Once the first prompt is sent, the
-      // docked composer behaves like the live pane's: it folds to the pill,
-      // so the hand-off to AgentChatPane (which mounts it collapsed too)
-      // shows no resize at all.
+      // the taller prompt box. Once the first prompt is sent, the docked
+      // composer rests like the live pane's, so the hand-off to
+      // AgentChatPane shows no resize at all.
       isDraft={!pending}
       focusOnMount={focusOnMount || focusComposerAfterSubmit}
       showProviderPicker={true}
@@ -1509,8 +1508,7 @@ function DraftChatSurfaceInner({
         )
       }
       // Sent, the scope row leaves the way the live pane's context row
-      // does once a chat has a message: with it the card would stay open
-      // here, then fold to the pill on the hand-off.
+      // does once a chat has a message.
       belowComposerSlot={pending ? undefined : belowComposerSlot}
       mode={normalizedMode}
       stagedAttachments={stagedAttachments}
@@ -1703,14 +1701,12 @@ function DraftPendingConversation({
         <div className={cn(CHAT_COLUMN, "row-in flex flex-col gap-4 py-6")}>
           <UserMessage item={item} />
           <div
-            className="flex items-center gap-[13px] pt-0.5"
+            className="flex min-h-6.5 items-center gap-2.5 text-label"
             role="status"
             aria-label="Starting the agent"
           >
-            <span className="flex w-[29px] shrink-0 justify-center">
-              <Spinner className="text-accent-ember" aria-hidden />
-            </span>
-            <span className="shimmer text-body font-semibold">
+            <StatusSymbol status="working" labelled={false} />
+            <span className="font-medium text-foreground">
               {pending.phase === "creating-on-host" && pending.deviceName
                 ? `Setting up on ${pending.deviceName}…`
                 : PHASE_LABEL[pending.phase]}
@@ -1720,8 +1716,8 @@ function DraftPendingConversation({
       </div>
       {/* The composer owns its own column rails (see chat-column.ts) and
           its bottom gap, and AgentChatPane docks it flush the same way. Sent,
-          it rests as the pane's does (the pill over its chin, no scope row),
-          so the pill sits at the same height before and after the hand-off. */}
+          it rests as the pane's does (no scope row), so the box sits at the
+          same height before and after the hand-off. */}
       {composer}
     </div>
   );

@@ -27,17 +27,19 @@ describe("PanelHeader", () => {
     );
   });
 
-  it("rules off the in-flow variant and leaves the floating one clean", () => {
+  it("draws no rule under either variant unless the caller asks for one", () => {
     render(
       <>
         <PanelHeader variant="floating" data-testid="floating" />
         <PanelHeader variant="inline" data-testid="inline" />
+        <PanelHeader className="border-b border-line" data-testid="ruled" />
       </>,
     );
-    // The floating band reaches the window edge; a rule there would draw a
-    // slab across the titlebar. A call site that wants the seam asks.
+    // Space and type separate a header from its content. A call site that
+    // genuinely needs the seam asks for it.
     expect(screen.getByTestId("floating").className).not.toMatch(/border-b/);
-    expect(screen.getByTestId("inline")).toHaveClass("border-b");
+    expect(screen.getByTestId("inline").className).not.toMatch(/border-b/);
+    expect(screen.getByTestId("ruled")).toHaveClass("border-b", "border-line");
   });
 
   it("gives every adopting header the same padding, gap and slot", () => {

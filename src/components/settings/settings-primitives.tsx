@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Select, SelectTrigger } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator";
 import {
   Tooltip,
   TooltipContent,
@@ -33,16 +34,31 @@ import {
  *  several sections stacked under a page title. */
 const SectionHeadingLevel = createContext<"page" | "section">("page");
 
+/** The page title the Settings header bar already shows. A section header
+ *  repeating it renders only its description and action. */
+const SettingsPageTitle = createContext<string | null>(null);
+
+/** Provides the title shown in the Settings header bar. */
+export function SettingsPageTitleProvider({
+  title,
+  children,
+}: {
+  title: string | null;
+  children: React.ReactNode;
+}) {
+  return <SettingsPageTitle.Provider value={title}>{children}</SettingsPageTitle.Provider>;
+}
+
 /** Renders a page's stacked sections with section-sized headings. */
 export function StackedSections({ children }: { children: React.ReactNode }) {
   return <SectionHeadingLevel.Provider value="section">{children}</SectionHeadingLevel.Provider>;
 }
 
 /** The title of a settings section. Every section renders this one
- *  heading: alone on its page it is the page title, and stacked under a
- *  page title (inside `StackedSections`) it steps down a level. `action`
- *  holds section-level buttons or a master toggle; `icon` sits before the
- *  title. */
+ *  heading: stacked under a page (inside `StackedSections`) it titles its
+ *  section; alone on its page the header bar already carries the title, so
+ *  only the description and `action` show. `action` holds section-level
+ *  buttons or a master toggle; `icon` sits before the title. */
 export function SectionHeader({
   title,
   description,
@@ -57,29 +73,26 @@ export function SectionHeader({
   className?: string;
 }) {
   const stacked = useContext(SectionHeadingLevel) === "section";
-  const Heading = stacked ? "h3" : "h2";
+  const pageTitle = useContext(SettingsPageTitle);
+  const titleInBar = !stacked && pageTitle !== null && pageTitle === title;
+  if (titleInBar && !description && !action) return null;
   // In a narrow container (a phone, a slim pane) the action drops under the
   // full-width copy instead of squeezing it.
   return (
-    <div className={cn("@container", stacked ? "mb-5" : "mb-7", className)}>
-      <div className="flex items-start justify-between gap-4 @max-[30rem]:flex-col @max-[30rem]:gap-3">
+    <div className={cn("@container", titleInBar ? "mb-6" : "mb-4", className)}>
+      <div className="flex items-start justify-between gap-6 @max-[30rem]:flex-col @max-[30rem]:gap-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            {icon}
-            <Heading
-              className={cn(
-                "tracking-tight text-foreground",
-                stacked ? "text-[1.0625rem] leading-snug font-semibold" : "text-title font-bold",
-              )}
-            >
-              {title}
-            </Heading>
-          </div>
+          {!titleInBar && (
+            <div className="flex items-center gap-2">
+              {icon}
+              <h2 className="text-body leading-normal font-semibold text-foreground">{title}</h2>
+            </div>
+          )}
           {description && (
             <p
               className={cn(
-                "max-w-prose leading-relaxed text-subtle-foreground",
-                stacked ? "mt-1 text-body" : "mt-1.5 text-body-lg",
+                "max-w-prose text-pretty text-subtle-foreground",
+                titleInBar ? "text-body-sm leading-normal" : "mt-0.5 text-label leading-relaxed",
               )}
             >
               {description}
@@ -147,6 +160,17 @@ function DeviceOnlyMark({ id }: { id: string }) {
   );
 }
 
+/** The key to the device-only mark, shown once under a page's description
+ *  on pages that use it. */
+export function DeviceOnlyLegend() {
+  return (
+    <span className="mt-1 flex items-center gap-1.5 text-label text-subtle-foreground">
+      <Monitor className="size-3" aria-hidden />
+      Only on this device. Everything else syncs to your account.
+    </span>
+  );
+}
+
 /** One setting: label and description on the left, its control on the
  *  right. The label names the control for assistive tech, and
  *  `scope="device"` marks a setting that does not sync. Settings search
@@ -182,27 +206,27 @@ export function SettingRow({
       role={control.labelled ? undefined : "group"}
       aria-labelledby={control.labelled ? undefined : labelId}
       aria-describedby={control.labelled ? undefined : describedBy}
-      className="@container py-4"
+      className="@container -mx-2 rounded-sm px-2 py-2"
     >
       <div
         className={cn(
-          "flex items-center justify-between gap-8",
+          "flex items-center justify-between gap-6",
           !compact && "@max-[30rem]:flex-col @max-[30rem]:items-start @max-[30rem]:gap-3",
         )}
       >
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-1.5">
             <label
               id={labelId}
               htmlFor={control.labelled ? controlId : undefined}
-              className="text-body-lg leading-tight font-semibold text-foreground"
+              className="text-body-sm leading-normal font-medium text-foreground"
             >
               {label}
             </label>
             {scopeId && <DeviceOnlyMark id={scopeId} />}
           </div>
           {description && (
-            <p id={descriptionId} className="text-body-sm leading-relaxed text-subtle-foreground">
+            <p id={descriptionId} className="max-w-lg text-label leading-relaxed text-pretty text-subtle-foreground">
               {description}
             </p>
           )}
@@ -213,10 +237,9 @@ export function SettingRow({
   );
 }
 
-/** In-section heading for grouped content (e.g. "AI Tools",
- *  "Detected editors"). Distinct from SectionHeader (which titles
- *  the whole panel) — lower visual weight, no max width, sits
- *  immediately above a stack of rows or a card. */
+/** In-section group label for grouped content (e.g. "New chats",
+ *  "Detected editors"): the quiet sentence-case label that heads a stack
+ *  of rows, with an optional description and action. */
 export function SubsectionHeader({
   title,
   description,
@@ -229,17 +252,14 @@ export function SubsectionHeader({
   className?: string;
 }) {
   return (
-    <div data-settings-row className={cn("@container mb-3", className)}>
-      <div className="flex items-end justify-between gap-4 @max-[30rem]:flex-col @max-[30rem]:items-start @max-[30rem]:gap-3">
+    <div data-settings-row className={cn("@container mb-2", className)}>
+      <div className="flex items-center justify-between gap-4 @max-[30rem]:flex-col @max-[30rem]:items-start @max-[30rem]:gap-3">
         <div className="min-w-0">
-          {/* A step up from an eyebrow: it heads a described block, so it has
-              to hold its own above the muted description. It sits under a
-              section's h3, so it is the next level down. */}
-          <h4 className="text-body-sm font-medium text-foreground/85">
+          <h3 className="text-caption leading-normal font-medium text-subtle-foreground">
             {title}
-          </h4>
+          </h3>
           {description && (
-            <p className="text-body-sm text-subtle-foreground mt-1.5 leading-relaxed max-w-prose">
+            <p className="mt-0.5 max-w-prose text-label leading-relaxed text-pretty text-subtle-foreground">
               {description}
             </p>
           )}
@@ -250,9 +270,9 @@ export function SubsectionHeader({
   );
 }
 
-/** Calm grouped surface for things like environment-variable lists,
- *  test-connection panels, info banners. Subtle border, very soft
- *  bg — should never compete with content inside it. */
+/** Soft block for things like environment-variable lists,
+ *  test-connection panels and info notes: the raised fill with no border,
+ *  so it never competes with the content inside it. */
 export function SettingsCard({
   children,
   className,
@@ -266,7 +286,7 @@ export function SettingsCard({
     <div
       role={role}
       className={cn(
-        "rounded-md border border-hairline bg-card/40 p-4",
+        "rounded-md bg-popover p-4",
         className,
       )}
     >
@@ -275,10 +295,9 @@ export function SettingsCard({
   );
 }
 
-/** Segmented control — a bordered pill of mutually-exclusive options
- *  whose active segment is the raised surface every other selection in
- *  the app uses (`ui/toggle.tsx`), not a solid fill that reads as a
- *  primary button.
+/** Segmented control — a row of plain text options; the chosen one takes
+ *  the soft selected fill and weight, as every other selection in the app
+ *  (`ui/toggle.tsx`), not a solid fill that reads as a primary button.
  *
  *  Lifted out of `settings-view.tsx` when the Usage section needed the
  *  same control for its period and metric pickers. Importing it back
@@ -340,10 +359,7 @@ export function SegmentedControl<T extends string>({
       role="radiogroup"
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
-      className={cn(
-        "inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/30 p-0.5",
-        disabled && "opacity-50",
-      )}
+      className="inline-flex flex-wrap items-center gap-0.5"
     >
       {options.map((opt, index) => {
         const active = opt.value === value;
@@ -362,20 +378,42 @@ export function SegmentedControl<T extends string>({
             disabled={disabled}
             onClick={() => onChange(opt.value)}
             className={cn(
-              "rounded-md font-medium transition-[color,background-color,box-shadow] duration-150",
-              size === "sm"
-                ? "px-2.5 py-0.5 text-label"
-                : "px-3 py-1 text-body-sm",
+              "inline-flex items-center rounded-control whitespace-nowrap transition-[color,background-color] duration-100",
+              size === "sm" ? "h-6 px-2 text-label" : "h-6.5 px-2.5 text-body-sm",
               active
-                ? "bg-surface-3 text-foreground shadow-[inset_0_0_0_1px_var(--border)]"
-                : "text-muted-foreground enabled:hover:text-foreground",
-              disabled && "cursor-not-allowed",
+                ? "bg-sel font-semibold text-foreground"
+                : "text-muted-foreground enabled:hover:bg-sel enabled:hover:text-foreground",
+              disabled && "cursor-not-allowed text-subtle-foreground",
             )}
           >
             {opt.label}
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** A one-line outcome under a control ("Cookies cleared", "Couldn't
+ *  connect"): the status symbol in its tone beside plain text, no box. */
+export function SettingsNotice({
+  status,
+  role,
+  className,
+  children,
+}: {
+  status: StatusKind;
+  role?: React.AriaRole;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      role={role}
+      className={cn("flex items-start gap-2 text-body-sm leading-relaxed text-muted-foreground", className)}
+    >
+      <StatusSymbol status={status} labelled={false} className="mt-1" />
+      <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
 }

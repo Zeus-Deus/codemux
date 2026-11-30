@@ -151,21 +151,23 @@ describe("WorkspaceHoverCardBody — header", () => {
     expect(screen.getByText(/Fix the flaky sidebar test/)).toBeInTheDocument();
   });
 
-  it("labels each agent status with its own tone, and idle when there is none", () => {
+  it("labels each agent status with its symbol, word and tone, and idle when there is none", () => {
+    const toneOf = (word: string) => screen.getByText(word).closest("[data-status-kind]");
     const { unmount } = renderBody(makeWorkspace(), "working");
-    expect(screen.getByText("Working")).toHaveClass("text-status-working");
+    expect(toneOf("Working")).toHaveClass("text-foreground");
+    expect(toneOf("Working")?.querySelector('[data-slot="status-symbol"]')).not.toBeNull();
     unmount();
 
     const needs = renderBody(makeWorkspace(), "permission");
-    expect(screen.getByText("Needs you")).toHaveClass("text-status-attention");
+    expect(toneOf("Needs you")).toHaveClass("text-needs-you");
     needs.unmount();
 
     const review = renderBody(makeWorkspace(), "review");
-    expect(screen.getByText("Done · review")).toHaveClass("text-status-open");
+    expect(toneOf("Done")).toHaveClass("text-ok");
     review.unmount();
 
     renderBody(makeWorkspace(), null);
-    expect(screen.getByText("Idle")).toBeInTheDocument();
+    expect(toneOf("Idle")).toHaveClass("text-subtle-foreground");
   });
 
   it("ticks the elapsed label on the coarse clock while the card stays open", () => {
@@ -348,7 +350,7 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
         linked_issue: { number: 7, title: "t", state: "Open", labels: [] },
       }),
     );
-    expect(screen.getByText("#7 · Open")).toHaveClass("text-success");
+    expect(screen.getByText("#7 · Open")).toHaveClass("text-ok");
     unmount();
 
     renderBody(

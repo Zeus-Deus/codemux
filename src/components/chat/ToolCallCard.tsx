@@ -3,13 +3,8 @@ import { openDelegatedChat } from "./delegation-actions";
 import { isWorkspaceLaunchCall, workspaceLaunchFailed } from "@/lib/agent-chat/workspace-launch";
 import { Kbd } from "@/components/ui/kbd";
 import { HermesPermissionOptions, isExactOptionPermission, hermesPermissionAllowed } from "./HermesPermissionOptions";
-import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
-import {
-  Check,
-  ChevronDown,
-  Clock,
-  X,
-} from "lucide-react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 
 import { Collapse } from "@/components/ui/collapse";
 import { Button } from "@/components/ui/button";
@@ -44,10 +39,11 @@ import type { ApprovalDecision } from "@/tauri/events";
 import { formatActivityDuration, stepDurationMs } from "./activity-steps";
 import { useChatProvider } from "./chat-provider-context";
 import { StepElapsed } from "./StepElapsed";
+import { AskActions, AskResolvedLine, AskSection, AskTitle, DenyReasonField } from "./ask";
 import { ToolCallBlock } from "./ToolCallBlock";
 import { ToolCallBody } from "./ToolCallBodies";
 import { ToolCallStatus } from "./ToolCallStatus";
-import { categoryTint, toolCategory, toolIcon } from "./tool-visuals";
+import { toolIcon } from "./tool-visuals";
 
 interface Props {
   item: ToolCallItem;
@@ -157,14 +153,6 @@ export const ToolCallCard = memo(function ToolCallCard({
 
   const visualName = isWorkspaceLaunch ? "workspace_launch" : presentedName;
   const Icon = toolIcon(visualName);
-  const glyph = glyphForState({
-    isPendingApproval,
-    isResponding,
-    isDenied,
-    isExecuting,
-    isSuccess,
-    isError,
-  });
 
   const launchTool = toolPresentation(displayItem);
   const launchedThread = codemuxToolName(launchTool.name) === "thread_launch" && item.status === "done"
@@ -189,67 +177,87 @@ export const ToolCallCard = memo(function ToolCallCard({
     item.approved_at != null ? { ...item, started_at: item.approved_at } : item;
   const duration = stepDurationMs(timed);
 
-  // Tinted icon chip · mono command · elapsed · status glyph · chevron.
-  // `min-w-0 truncate` on the label lets long commands ellipsize rather than
-  // push the trailing glyphs off-screen.
+  // Pending: the call is a question to the person, drawn like every other
+  // ask. Keyed on the request id so a fresh approval remounts the footer and
+  // clears the deny textarea / dropdown state.
+  if (isPendingApproval && approval) {
+    if (isExactOptionPermission(approval.payload)) {
+      return (
+        <div data-approval-pending="true">
+          <HermesPermissionOptions
+            key={approval.request_id}
+            payload={approval.payload}
+            onDecide={onDecide}
+            summary={<ToolCallStatus item={displayItem} />}
+            fallbackInput={inputText}
+          />
+        </div>
+      );
+    }
+    return (
+      <AskSection
+        data-approval-pending="true"
+        aria-label="Approval request from the agent"
+      >
+        <AskTitle>Approval requested: {presentedName}</AskTitle>
+        <ApprovalFooter
+          key={approval.request_id}
+          requestId={approval.request_id}
+          inputText={inputText}
+          onDecide={onDecide}
+          toolName={displayItem.tool_name}
+          toolInput={displayItem.input}
+        />
+      </AskSection>
+    );
+  }
+
+  // One activity line: the tool's icon (a spinner while it runs, a cross
+  // when it failed), the plain verb and its target, how long it took.
+  const leading = isExecuting || isResponding ? (
+    <Spinner className="size-3 text-foreground" immediate label="Running" />
+  ) : isError ? (
+    <X className="size-3.5 text-bad" aria-hidden />
+  ) : (
+    <Icon className="size-3.5" aria-hidden />
+  );
   const headerContent = (
     <>
+      <span className="flex size-4 shrink-0 items-center justify-center">{leading}</span>
       <span
         className={cn(
-          "flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md",
-          categoryTint(toolCategory(visualName)),
-          isDenied && "opacity-50",
-        )}
-      >
-        <Icon className="size-3" aria-hidden />
-      </span>
-      <span
-        className={cn(
-          "block min-w-0 flex-1 truncate",
+          "block min-w-0 truncate",
           isDenied && "line-through text-subtle-foreground",
+          isExecuting && "font-medium text-foreground",
         )}
       >
         <ToolCallStatus item={displayItem} />
-        {item.status === "unconfirmed" && <span className="ml-2 text-label text-muted-foreground">Outcome unconfirmed · no completion was reported</span>}
+        {item.status === "unconfirmed" && <span className="ml-2 text-label text-subtle-foreground">Outcome unconfirmed · no completion was reported</span>}
       </span>
       {isExecuting && turnLive ? (
         <StepElapsed step={timed} className={ELAPSED_CLASS} />
       ) : duration != null && (isSuccess || isError) ? (
         <span className={ELAPSED_CLASS}>{formatActivityDuration(duration)}</span>
       ) : null}
-      {glyph && (
-        <glyph.Icon
-          className={cn("size-3.5 shrink-0", glyph.className)}
-          aria-hidden
-        />
-      )}
+      {isError ? <span className="shrink-0 text-label text-bad">Failed</span> : null}
       {toggleable && (
-        <ChevronDown
+        <ChevronRight
           className={cn(
             "size-3 shrink-0 text-subtle-foreground transition-transform duration-150 motion-reduce:transition-none",
-            expanded && "rotate-180",
+            expanded && "rotate-90",
           )}
           aria-hidden
         />
       )}
     </>
   );
-  const headerClass = "flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5";
+  const headerClass =
+    "flex w-fit max-w-full min-w-0 items-center gap-2.5 rounded-sm text-body-sm leading-5 text-muted-foreground";
 
   return (
-    <div
-      data-approval-pending={isPendingApproval || undefined}
-      className={cn(
-        "overflow-hidden rounded-lg border bg-muted/40",
-        // A card waiting on the user must not look like a finished one.
-        isPendingApproval
-          ? "border-status-working/40 ring-1 ring-status-working/40"
-          : "border-border/60",
-      )}
-    >
-      {/* The whole header is the disclosure target, like a work-log row.
-          It stays a plain row while an approval decides what the card
-          shows. The inset ring keeps focus visible inside the clipped card. */}
+    <div data-tool-call-line className="min-w-0">
+      {/* The whole line is the disclosure target, like a work-log row. It
+          stays plain text while an approval decides what it shows. */}
       {toggleable ? (
         <button
           type="button"
@@ -259,63 +267,38 @@ export const ToolCallCard = memo(function ToolCallCard({
           onClick={() => setExpanded((v) => !v)}
           className={cn(
             headerClass,
-            "text-left transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring",
+            "min-h-6 text-left transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
           )}
         >
           {headerContent}
         </button>
       ) : (
-        <div className={headerClass}>{headerContent}</div>
+        <div className={cn(headerClass, "min-h-6")}>{headerContent}</div>
       )}
 
-      {launchedThread && <div className="flex items-center justify-between gap-3 border-t border-border/60 p-3 text-body-sm"><span>Started chat{launchTitle ? ` · ${launchTitle}` : ""}</span><Button variant="outline" size="xs" onClick={() => void openDelegatedChat(launchedThread)}>Open chat</Button></div>}
-      {/* Approval footer (pending). Keyed on the approval request id so
-          a fresh approval (different request_id) remounts the footer
-          and clears the deny textarea / dropdown state — otherwise
-          stale text from a prior denial leaks into the next prompt. */}
-      {isPendingApproval &&
-        approval &&
-        (isExactOptionPermission(approval.payload) ? (
-          <HermesPermissionOptions
-            key={approval.request_id}
-            payload={approval.payload}
-            onDecide={onDecide}
-          />
-        ) : (
-          <ApprovalFooter
-            key={approval.request_id}
-            requestId={approval.request_id}
-            inputText={inputText}
-            onDecide={onDecide}
-            toolName={displayItem.tool_name}
-            toolInput={displayItem.input}
-          />
-        ))}
+      {launchedThread && <div className="flex items-center gap-3 pl-6.5 pt-1 text-body-sm text-muted-foreground"><span className="min-w-0 truncate">Started chat{launchTitle ? ` · ${launchTitle}` : ""}</span><Button variant="outline" size="xs" onClick={() => void openDelegatedChat(launchedThread)}>Open chat</Button></div>}
 
-      {/* In-flight decision marker */}
       {isResponding && (
-        <div className="border-t border-border/60 px-3 py-2 text-label text-subtle-foreground">
-          Submitting decision…
-        </div>
+        <AskResolvedLine outcome="pending" className="pl-6.5">Submitting decision…</AskResolvedLine>
       )}
 
       {isRequestFailed && resolution?.state === "failed" && (
-        <div className="select-text border-t border-border/60 px-3 py-2 text-label text-muted-foreground">
-          {resolution.message}
-        </div>
+        <AskResolvedLine outcome="info" className="pl-6.5">{resolution.message}</AskResolvedLine>
       )}
 
-      {/* Denied terminal state */}
       {isDenied && resolution?.state === "resolved" && (
-        <div className="border-t border-border/60 px-3 py-2 text-label text-muted-foreground">
+        <AskResolvedLine
+          outcome={resolution.decision.decision === "cancel" ? "cancelled" : "denied"}
+          className="pl-6.5"
+        >
           {denialLabel(resolution.decision)}
-        </div>
+        </AskResolvedLine>
       )}
 
       {/* Result body when expanded — known tools get a polished
           renderer, unknown tools fall back to the raw JSON dump. */}
       <Collapse open={showBody} id={bodyId} keepMounted>
-        <div className="border-t border-border/60 px-3 py-2.5">
+        <div className="pb-1 pl-6.5 pt-2">
           <ToolCallBody item={item} />
         </div>
       </Collapse>
@@ -324,7 +307,7 @@ export const ToolCallCard = memo(function ToolCallCard({
 });
 
 const ELAPSED_CLASS =
-  "shrink-0 whitespace-nowrap font-mono text-caption text-subtle-foreground";
+  "shrink-0 whitespace-nowrap text-caption tabular-nums text-subtle-foreground";
 
 // ---------------------------------------------------------------------------
 // Approval footer
@@ -481,7 +464,7 @@ function ApprovalFooter({
 
   return (
     <div
-      className="group/approval border-t border-border/60 p-3 space-y-2"
+      className="group/approval flex min-w-0 flex-col gap-3"
       onKeyDown={handleKeyDown}
     >
       {inputText !== null && (
@@ -500,12 +483,11 @@ function ApprovalFooter({
         //                     the user actively wants to refuse).
         // No accent colour anywhere — the chat-ui skill keeps the
         // conversation neutral.
-        <div className="flex flex-wrap items-center gap-2">
+        <AskActions>
           <Button
             ref={allowRef}
             type="button"
             size="sm"
-            variant="inverse"
             onClick={() => handleAllow("once")}
           >
             Allow
@@ -557,59 +539,42 @@ function ApprovalFooter({
           )}
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="sm"
-            className="text-muted-foreground hover:text-foreground"
             onClick={() => setDenying(true)}
           >
             Deny
           </Button>
           <span
             data-testid="approval-key-hints"
-            className="ml-auto hidden text-caption text-subtle-foreground group-focus-within/approval:inline"
+            className="ml-auto hidden items-baseline gap-3.5 text-caption text-subtle-foreground group-focus-within/approval:flex"
           >
-            <Kbd>↵</Kbd> allow{offersAllowAlways && <> · <Kbd>A</Kbd> always</>} · <Kbd>D</Kbd> deny
+            <span><Kbd>↵</Kbd> allow</span>{offersAllowAlways && <span><Kbd>A</Kbd> always</span>}<span><Kbd>D</Kbd> deny</span>
           </span>
-        </div>
+        </AskActions>
       ) : (
-        <div className="space-y-2">
-          <textarea
-            autoFocus
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                cancelDeny();
-              }
-            }}
-            placeholder="Reason (optional)"
-            className="w-full resize-none rounded-md bg-background px-2 py-1.5 text-label text-foreground outline-none ring-1 ring-border focus:ring-muted-foreground/60"
-            rows={2}
-          />
-          {/* Destructive intent — the sole sanctioned use of --danger
-              in the conversation (chat-ui skill). Cancel drops to
-              ghost so Confirm-deny reads as the active choice. */}
-          <div className="flex items-center gap-2">
+        <>
+          <DenyReasonField autoFocus value={reason} onChange={setReason} onEscape={cancelDeny} />
+          <AskActions>
             <Button
               type="button"
               variant="destructive"
               size="sm"
+              className="border-line-strong"
               onClick={confirmDeny}
             >
               Confirm deny
             </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="sm"
-              className="text-muted-foreground hover:text-foreground"
               onClick={cancelDeny}
             >
               Cancel
             </Button>
-          </div>
-        </div>
+          </AskActions>
+        </>
       )}
     </div>
   );
@@ -665,33 +630,6 @@ function RuleScopeGroup({
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-interface StatusGlyph {
-  Icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
-  className: string;
-}
-
-/** Trailing status glyph + its tint. Green check on success, red ✗ on
- *  error, ember spinner while executing — neutral for the transient
- *  approval states. */
-function glyphForState(states: {
-  isPendingApproval: boolean;
-  isResponding: boolean;
-  isDenied: boolean;
-  isExecuting: boolean;
-  isSuccess: boolean;
-  isError: boolean;
-}): StatusGlyph | null {
-  if (states.isPendingApproval) return { Icon: Clock, className: "text-status-working" };
-  if (states.isResponding)
-    return { Icon: Spinner, className: "text-muted-foreground" };
-  if (states.isExecuting)
-    return { Icon: Spinner, className: "text-accent-ember" };
-  if (states.isSuccess) return { Icon: Check, className: "text-status-open" };
-  if (states.isError) return { Icon: X, className: "text-status-attention" };
-  if (states.isDenied) return { Icon: X, className: "text-muted-foreground" };
-  return null;
-}
 
 function denialLabel(decision: ApprovalDecision): string {
   switch (decision.decision) {

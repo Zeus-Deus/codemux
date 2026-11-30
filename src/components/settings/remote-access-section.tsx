@@ -35,6 +35,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { StatusIndicator, StatusSymbol } from "@/components/ui/status-indicator";
 import { COPY_FAILED_MESSAGE, copyToClipboard } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
@@ -126,7 +127,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
       }}
     >
       {copied ? (
-        <Check className="size-3.5 text-status-open" />
+        <Check className="size-3.5 text-ok" />
       ) : (
         <Copy className="size-3.5" />
       )}
@@ -164,21 +165,16 @@ function EndpointRow({ endpoint }: { endpoint: WebRemoteEndpoint }) {
     <div className="flex items-start gap-3 py-2.5">
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <code className="truncate font-mono text-body text-foreground">
+          <code className="truncate font-mono text-label text-foreground">
             {endpoint.url}
           </code>
           {endpoint.recommended && (
-            <Badge
-              variant="outline"
-              className="border-accent-ember/30 bg-accent-ember/10 text-caption font-medium text-accent-ember"
-            >
-              Recommended
-            </Badge>
+            <span className="shrink-0 text-caption text-subtle-foreground">Recommended</span>
           )}
           {hint.secure ? (
             <Badge
               variant="outline"
-              className="gap-1 border-status-open/30 bg-status-open/10 text-caption text-status-open"
+              className="gap-1 border-transparent px-0 text-caption text-ok"
             >
               <ShieldCheck className="size-3" />
               {hint.badge}
@@ -186,14 +182,14 @@ function EndpointRow({ endpoint }: { endpoint: WebRemoteEndpoint }) {
           ) : (
             <Badge
               variant="outline"
-              className="gap-1 border-status-working/30 bg-status-working/10 text-caption text-status-working"
+              className="gap-1 border-transparent px-0 text-caption text-muted-foreground"
             >
               <ShieldAlert className="size-3" />
               {hint.badge}
             </Badge>
           )}
         </div>
-        <p className="text-body-sm leading-relaxed text-subtle-foreground">
+        <p className="text-label leading-relaxed text-subtle-foreground">
           {hint.detail}
         </p>
       </div>
@@ -212,7 +208,7 @@ function EndpointRow({ endpoint }: { endpoint: WebRemoteEndpoint }) {
 
 function EndpointGroupRows({ endpoints }: { endpoints: WebRemoteEndpoint[] }) {
   return (
-    <div className="divide-y divide-border/50">
+    <div>
       {endpoints.map((e) => (
         <EndpointRow key={`${e.kind}:${e.host}`} endpoint={e} />
       ))}
@@ -223,8 +219,8 @@ function EndpointGroupRows({ endpoints }: { endpoints: WebRemoteEndpoint[] }) {
 function EndpointGroupBlock({ group }: { group: EndpointGroupView }) {
   if (group.collapsible) {
     return (
-      <details className="group rounded-md border border-border/50 bg-muted/20 px-3 py-2">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-body font-semibold text-foreground marker:content-none">
+      <details className="group">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-body-sm font-medium text-foreground marker:content-none">
           <span className="text-subtle-foreground transition-transform duration-150 group-open:rotate-90">
             ›
           </span>
@@ -234,7 +230,7 @@ function EndpointGroupBlock({ group }: { group: EndpointGroupView }) {
           </span>
         </summary>
         <div className="mt-1.5 space-y-1">
-          <p className="text-body-sm leading-relaxed text-subtle-foreground">
+          <p className="text-label leading-relaxed text-subtle-foreground">
             {group.explanation}
           </p>
           <EndpointGroupRows endpoints={group.endpoints} />
@@ -244,10 +240,10 @@ function EndpointGroupBlock({ group }: { group: EndpointGroupView }) {
   }
   return (
     <div className="space-y-1">
-      <p className="text-body font-semibold text-foreground">
+      <p className="text-body-sm font-medium text-foreground">
         {group.title}
       </p>
-      <p className="text-body-sm leading-relaxed text-subtle-foreground">
+      <p className="text-label leading-relaxed text-subtle-foreground">
         {group.explanation}
       </p>
       <EndpointGroupRows endpoints={group.endpoints} />
@@ -339,10 +335,10 @@ function PairingPanel({
       type="button"
       onClick={() => setSelectedHost(e.host)}
       className={cn(
-        "rounded-full border px-2.5 py-1 text-label font-medium transition-colors duration-150",
+        "h-6.5 rounded-control px-2.5 text-label transition-colors duration-100",
         e.host === selectedHost
-          ? "border-accent-ember/40 bg-accent-ember/10 text-accent-ember"
-          : "border-border/60 text-muted-foreground hover:text-foreground",
+          ? "bg-sel font-semibold text-foreground"
+          : "text-muted-foreground hover:bg-sel hover:text-foreground",
       )}
     >
       {e.kind === "loopback" ? "This device" : e.host}
@@ -350,14 +346,14 @@ function PairingPanel({
   );
 
   return (
-    <div className="rounded-lg border border-border/60 bg-muted/30 p-4">
+    <div className="rounded-lg bg-popover p-4">
       <div className="flex flex-col gap-4 sm:flex-row">
         {/* A loopback QR cannot be opened by another device. */}
         {!localOnly && (
           <div className="shrink-0 self-center sm:self-start">
             <div
               className={cn(
-                "flex h-[168px] w-[168px] items-center justify-center rounded-lg bg-white p-2.5 shadow-sm ring-1 ring-black/5",
+                "flex size-42 items-center justify-center rounded-lg bg-white p-2.5 shadow-sm ring-1 ring-black/5",
                 expired && "opacity-30",
               )}
             >
@@ -379,19 +375,19 @@ function PairingPanel({
         <div className="min-w-0 flex-1 space-y-3">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <p className="text-body font-semibold text-foreground">
+              <p className="text-body-sm font-medium text-foreground">
                 {localOnly ? "Open this link here" : "Scan or share this link"}
               </p>
               <span
                 className={cn(
                   "font-mono text-body-sm tabular-nums",
-                  expired ? "text-status-attention" : "text-muted-foreground",
+                  expired ? "text-bad" : "text-muted-foreground",
                 )}
               >
                 {expired ? "Expired" : `Expires in ${formatCountdown(remainingMs)}`}
               </span>
             </div>
-            <p className="mt-1 text-body-sm leading-relaxed text-subtle-foreground">
+            <p className="mt-1 text-label leading-relaxed text-subtle-foreground">
               {localOnly
                 ? "This address works only on this device or through a local tunnel. Open the link here; another device cannot scan it directly."
                 : "One-time link — it pairs a single device, then can't be reused. Open it on your phone or laptop to connect."}
@@ -431,7 +427,7 @@ function PairingPanel({
           )}
 
           {fullUrl && (
-            <div className="flex items-center gap-2 rounded-md border border-border/60 bg-background/60 px-2.5 py-1.5">
+            <div className="flex items-center gap-2 rounded-md border border-line-strong bg-background px-2.5 py-1.5">
               <Link2 className="size-3.5 shrink-0 text-muted-foreground" />
               <code className="min-w-0 flex-1 truncate font-mono text-body-sm text-foreground">
                 {fullUrl}
@@ -476,23 +472,23 @@ function PendingRow({
 }) {
   const d = describeDevice(session.name, session.user_agent);
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-status-working/30 bg-status-working/[0.07] px-3.5 py-3">
-      <DeviceIcon kind={d.kind} className="size-4 shrink-0 text-status-working" />
+    <div className="flex items-center gap-3 rounded-lg bg-needs-you-soft px-3.5 py-3">
+      <DeviceIcon kind={d.kind} className="size-4 shrink-0 text-needs-you" />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <p className="truncate text-body font-semibold text-foreground">
+          <p className="truncate text-body-sm font-medium text-foreground">
             {d.title}
           </p>
           {session.source === "account" && (
             <Badge
               variant="outline"
-              className="border-border/60 text-caption text-subtle-foreground"
+              className="border-transparent px-0 text-caption text-subtle-foreground"
             >
               Account
             </Badge>
           )}
         </div>
-        <p className="truncate text-body-sm text-subtle-foreground">
+        <p className="truncate text-label text-subtle-foreground">
           {d.platform || "Unknown platform"} ·{" "}
           {session.source === "account"
             ? "signed in and awaiting approval"
@@ -504,7 +500,7 @@ function PendingRow({
         <Button
           type="button"
           size="sm"
-          className="bg-status-open/90 text-status-open-foreground hover:bg-status-open"
+          className=""
           disabled={busy}
           onClick={onApprove}
         >
@@ -515,7 +511,7 @@ function PendingRow({
           type="button"
           size="sm"
           variant="ghost"
-          className="text-muted-foreground hover:text-status-attention"
+          className="text-muted-foreground hover:bg-bad-soft hover:text-bad"
           disabled={busy}
           onClick={onReject}
         >
@@ -546,28 +542,21 @@ function DeviceRow({
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <p className="truncate text-body font-semibold text-foreground">
+          <p className="truncate text-body-sm font-medium text-foreground">
             {d.title}
           </p>
-          <Badge
-            variant="outline"
-            className="border-border/60 text-caption text-subtle-foreground"
-          >
+          <span className="shrink-0 text-caption text-subtle-foreground">
             {isAccount ? "Account" : "Paired"}
-          </Badge>
-          {session.connected ? (
-            <span className="flex items-center gap-1 text-label font-medium text-status-open">
-              <span className="inline-block size-1.5 rounded-full bg-status-open" />
-              Connected
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-label text-subtle-foreground">
-              <span className="inline-block size-1.5 rounded-full bg-muted-foreground/40" />
-              Offline
-            </span>
-          )}
+          </span>
+          <StatusIndicator
+            showLabel
+            size="sm"
+            className="text-label"
+            status={session.connected ? "done" : "idle"}
+            label={session.connected ? "Connected" : "Offline"}
+          />
         </div>
-        <p className="truncate text-body-sm text-subtle-foreground">
+        <p className="truncate text-label text-subtle-foreground">
           {d.platform || "Unknown platform"} ·{" "}
           {isAccount ? "signed in" : "paired"} {relativeTime(session.created_at)}{" "}
           · last seen {relativeTime(session.last_seen_at)}
@@ -577,7 +566,7 @@ function DeviceRow({
         type="button"
         size="sm"
         variant="ghost"
-        className="shrink-0 text-muted-foreground hover:text-status-attention"
+        className="shrink-0 text-muted-foreground hover:bg-bad-soft hover:text-bad"
         disabled={busy}
         onClick={onRevoke}
       >
@@ -619,8 +608,7 @@ function WayCard({
     <section
       aria-label={title}
       className={cn(
-        "rounded-lg border p-4 transition-colors duration-150",
-        checked ? "border-border bg-muted/20" : "border-border/60",
+        "py-1",
       )}
     >
       <div className="flex items-start justify-between gap-4">
@@ -628,15 +616,15 @@ function WayCard({
           <Icon
             className={cn(
               "mt-0.5 size-4 shrink-0",
-              checked ? "text-accent-ember" : "text-muted-foreground",
+              checked ? "text-foreground" : "text-muted-foreground",
             )}
           />
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-body font-semibold text-foreground">{title}</h3>
+              <h3 className="text-body-sm font-medium text-foreground">{title}</h3>
               {badge}
             </div>
-            <p className="text-body-sm leading-relaxed text-subtle-foreground">
+            <p className="text-label leading-relaxed text-subtle-foreground">
               {description}
             </p>
           </div>
@@ -649,7 +637,7 @@ function WayCard({
         />
       </div>
       {checked && children ? (
-        <div className="mt-4 space-y-4 border-t border-border/60 pt-4 sm:ml-7">
+        <div className="mt-4 space-y-5 sm:ml-7">
           {children}
         </div>
       ) : null}
@@ -659,28 +647,23 @@ function WayCard({
 
 type LiveTone = "ok" | "pending" | "error";
 
-/** A dot + label reporting what a transport is actually doing right now. */
+/** A status symbol + label reporting what a transport is actually doing right now. */
 function LiveState({ tone, children }: { tone: LiveTone; children: React.ReactNode }) {
   return (
     <span
       role="status"
       className={cn(
         "inline-flex items-center gap-1.5 text-label font-medium",
-        tone === "ok" && "text-status-open",
-        tone === "pending" && "text-status-working",
-        tone === "error" && "text-status-attention",
+        tone === "ok" && "text-ok",
+        tone === "pending" && "text-foreground",
+        tone === "error" && "text-bad",
       )}
     >
-      {tone === "pending" ? (
-        <Spinner className="size-3" />
-      ) : (
-        <span
-          className={cn(
-            "inline-block size-1.5 rounded-full",
-            tone === "ok" ? "bg-status-open" : "bg-status-attention",
-          )}
-        />
-      )}
+      <StatusSymbol
+        status={tone === "ok" ? "done" : tone === "pending" ? "working" : "failed"}
+        size="sm"
+        labelled={false}
+      />
       {children}
     </span>
   );
@@ -706,16 +689,16 @@ function FailureCallout({
   return (
     <div
       role="alert"
-      className="flex items-start gap-2.5 rounded-lg border border-status-attention/40 bg-status-attention/[0.08] px-3.5 py-3"
+      className="flex items-start gap-2.5 rounded-lg bg-bad-soft px-3.5 py-3"
     >
-      <ShieldAlert className="mt-0.5 size-4 shrink-0 text-status-attention" />
+      <ShieldAlert className="mt-0.5 size-4 shrink-0 text-bad" />
       <div className="min-w-0 flex-1 space-y-1">
-        <p className="text-body font-medium text-status-attention">{title}</p>
-        <p className="break-words font-mono text-body-sm text-foreground/90">
+        <p className="text-body-sm font-medium text-bad">{title}</p>
+        <p className="break-words font-mono text-body-sm text-foreground">
           {reason}
         </p>
         {hint && (
-          <p className="text-body-sm leading-relaxed text-muted-foreground">
+          <p className="text-label leading-relaxed text-subtle-foreground">
             {hint}
           </p>
         )}
@@ -741,7 +724,7 @@ function AttentionNote({ children }: { children: React.ReactNode }) {
   return (
     <div
       role="status"
-      className="flex items-start gap-2.5 rounded-lg border border-status-attention/40 bg-status-attention/[0.08] px-3.5 py-3 text-body leading-relaxed text-status-attention"
+      className="flex items-start gap-2.5 rounded-lg bg-bad-soft px-3.5 py-3 text-body-sm leading-relaxed text-bad"
     >
       <ShieldAlert className="mt-0.5 size-4 shrink-0" />
       <span>{children}</span>
@@ -768,8 +751,8 @@ function SettingRow({
   return (
     <div className="flex items-center justify-between gap-8">
       <div className="min-w-0 space-y-1">
-        <p className="text-body font-medium leading-tight text-foreground">{title}</p>
-        <p className="text-body-sm leading-relaxed text-subtle-foreground">{detail}</p>
+        <p className="text-body-sm font-medium text-foreground">{title}</p>
+        <p className="text-label leading-relaxed text-subtle-foreground">{detail}</p>
       </div>
       <Switch
         checked={checked}
@@ -1567,7 +1550,7 @@ export function RemoteAccessSection() {
       </div>
       {relayLastError ? (
         <div className="flex items-start justify-between gap-3">
-          <p className="min-w-0 break-words text-body-sm leading-relaxed text-status-attention">
+          <p className="min-w-0 break-words text-body-sm leading-relaxed text-bad">
             Last attempt failed: {relayLastError}
           </p>
           <Button
@@ -1585,7 +1568,7 @@ export function RemoteAccessSection() {
           </Button>
         </div>
       ) : (
-        <p className="text-body-sm leading-relaxed text-subtle-foreground">
+        <p className="text-label leading-relaxed text-subtle-foreground">
           {relayRegistered
             ? "Listed with your account. Open app.codemux.org in any browser signed into it, then pick this device."
             : "Listing this device with your account. This takes a moment."}
@@ -1628,8 +1611,7 @@ export function RemoteAccessSection() {
       {/* Header + kill switch */}
       <div className="space-y-4">
         <SectionHeader
-          title="Remote Access"
-          icon={<MonitorSmartphone className="size-4 text-accent-ember" />}
+          title="Remote access"
           action={
             <Switch
               checked={enabled}
@@ -1660,8 +1642,8 @@ export function RemoteAccessSection() {
         />
 
         {/* Exposure — what this configuration actually opens. */}
-        <div className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3.5 py-3">
-          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+        <div className="flex items-start gap-2.5 rounded-lg bg-popover px-3.5 py-3">
+          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <div className="space-y-1 text-label leading-relaxed text-muted-foreground">
             <p className="font-medium text-foreground">{exposure}</p>
             <p>
@@ -1684,7 +1666,7 @@ export function RemoteAccessSection() {
             rebindPhase.status === "cutoff" ? (
               <div
                 role="status"
-                className="flex items-start gap-2.5 rounded-lg border border-status-attention/40 bg-status-attention/[0.08] px-3.5 py-3 text-body leading-relaxed text-status-attention"
+                className="flex items-start gap-2.5 rounded-lg bg-bad-soft px-3.5 py-3 text-body-sm leading-relaxed text-bad"
               >
                 <WifiOff className="mt-0.5 size-4 shrink-0" />
                 <span>{rebindPhase.message}</span>
@@ -1692,7 +1674,7 @@ export function RemoteAccessSection() {
             ) : (
               <div
                 role="status"
-                className="flex items-center gap-2.5 rounded-lg border border-status-working/40 bg-status-working/[0.08] px-3.5 py-3 text-body text-status-working"
+                className="flex items-center gap-2.5 py-1 text-body-sm text-foreground"
               >
                 <Spinner className="size-4 shrink-0" />
                 <span>Applying change — reconnecting to this device…</span>
@@ -1709,12 +1691,7 @@ export function RemoteAccessSection() {
               icon={Globe}
               title="From anywhere"
               badge={
-                <Badge
-                  variant="outline"
-                  className="border-accent-ember/30 bg-accent-ember/10 text-caption font-medium text-accent-ember"
-                >
-                  Recommended
-                </Badge>
+                <span className="shrink-0 text-caption text-subtle-foreground">Recommended</span>
               }
               description={
                 <>
@@ -1733,7 +1710,7 @@ export function RemoteAccessSection() {
               switchLabel="Toggle from-anywhere access"
             >
               {relayCardBody}
-              <div className="border-t border-border/60 pt-4">{accountApprovalRow}</div>
+              <div className="pt-2">{accountApprovalRow}</div>
             </WayCard>
 
             {/* On my network — the direct LAN / tailnet listener. Every
@@ -1782,13 +1759,13 @@ export function RemoteAccessSection() {
               {/* Visible on — which interfaces the listener binds. Changing
                   it rebinds immediately (same path as a port change). */}
               <div className="space-y-2">
-                <p className="text-body font-medium leading-none text-foreground">
+                <p className="text-body-sm font-medium text-foreground">
                   Visible on
                 </p>
                 <div
                   role="radiogroup"
                   aria-label="Visible on"
-                  className="inline-flex flex-wrap rounded-lg border border-border/60 bg-muted/30 p-0.5"
+                  className="inline-flex flex-wrap gap-0.5"
                 >
                   {BIND_SCOPE_OPTIONS.map((opt) => {
                     const active = opt.value === bindScope;
@@ -1801,10 +1778,10 @@ export function RemoteAccessSection() {
                         disabled={scopePending || rebindBusy}
                         onClick={() => handleSetScope(opt.value)}
                         className={cn(
-                          "rounded-md px-3 py-1.5 text-body font-medium transition-colors duration-150 disabled:opacity-60",
+                          "h-6.5 rounded-control px-2.5 text-body-sm transition-colors duration-100 disabled:text-subtle-foreground",
                           active
-                            ? "bg-accent-ember/15 text-accent-ember shadow-sm"
-                            : "text-muted-foreground hover:text-foreground",
+                            ? "bg-sel font-semibold text-foreground"
+                            : "text-muted-foreground hover:bg-sel hover:text-foreground",
                         )}
                       >
                         {opt.label}
@@ -1812,14 +1789,14 @@ export function RemoteAccessSection() {
                     );
                   })}
                 </div>
-                <p className="text-body-sm leading-relaxed text-muted-foreground">
+                <p className="text-label leading-relaxed text-subtle-foreground">
                   {BIND_SCOPE_OPTIONS.find((o) => o.value === bindScope)?.detail}
                 </p>
               </div>
 
               {/* Pair a device */}
               <div className="space-y-2">
-                <p className="text-body font-medium leading-none text-foreground">
+                <p className="text-body-sm font-medium text-foreground">
                   Pair a device
                 </p>
                 {pairing ? (
@@ -1831,7 +1808,7 @@ export function RemoteAccessSection() {
                   />
                 ) : (
                   <div className="flex items-center justify-between gap-4">
-                    <p className="text-body-sm leading-relaxed text-muted-foreground">
+                    <p className="text-label leading-relaxed text-subtle-foreground">
                       {primaryEndpoint?.kind === "loopback"
                         ? "Create a one-time link to open on this device or through a local tunnel."
                         : "Create a one-time link, then scan its QR code or open it on the other device."}
@@ -1864,20 +1841,20 @@ export function RemoteAccessSection() {
                 </details>
               )}
 
-              <div className="flex items-end justify-between gap-4 border-t border-border/60 pt-4">
+              <div className="flex items-end justify-between gap-4 pt-2">
                 <div className="min-w-0 flex-1 space-y-1">
                   <label
                     htmlFor="web-remote-port"
-                    className="block text-body font-medium leading-none text-foreground"
+                    className="block text-body-sm font-medium text-foreground"
                   >
                     Port
                   </label>
-                  <p className="text-body-sm leading-relaxed text-muted-foreground">
+                  <p className="text-label leading-relaxed text-subtle-foreground">
                     Changing it restarts the server immediately and invalidates
                     any open pairing link.
                   </p>
                   {portDraft !== "" && !portValidation.valid && (
-                    <p className="text-body-sm text-status-attention">
+                    <p className="text-body-sm text-bad">
                       {portValidation.error}
                     </p>
                   )}
@@ -1911,7 +1888,7 @@ export function RemoteAccessSection() {
                 </div>
               </div>
 
-              <div className="border-t border-border/60 pt-4">
+              <div className="pt-2">
                 <SettingRow
                   title="Approve browsers that use a pairing link"
                   detail="A browser that opens a valid pairing link waits under Paired browsers until you approve it. When off, the link connects right away."
@@ -1922,7 +1899,7 @@ export function RemoteAccessSection() {
                 />
               </div>
 
-              <div className="space-y-4 border-t border-border/60 pt-4">
+              <div className="space-y-4 pt-2">
                 <SettingRow
                   title="Allow account sign-in instead of a pairing link"
                   detail={
@@ -1958,7 +1935,7 @@ export function RemoteAccessSection() {
               <div className="flex items-center gap-2">
                 <SubHeading>Paired browsers</SubHeading>
                 {connectedCount > 0 && (
-                  <span className="text-label font-medium text-status-open tabular-nums">
+                  <span className="text-label font-medium text-ok tabular-nums">
                     {connectedCount} connected
                   </span>
                 )}
@@ -1968,7 +1945,7 @@ export function RemoteAccessSection() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="text-muted-foreground hover:text-status-attention"
+                  className="text-muted-foreground hover:bg-bad-soft hover:text-bad"
                   disabled={revokingAll}
                   onClick={() => setConfirmRevokeAll(true)}
                 >
@@ -1981,12 +1958,13 @@ export function RemoteAccessSection() {
             {pending.length > 0 && (
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <p className="text-body-sm font-medium text-status-working">
+                  <p className="flex items-center gap-1.5 text-body-sm font-medium text-needs-you">
+                    <StatusSymbol status="needs-you" size="sm" labelled={false} />
                     Waiting for approval
                   </p>
                   <Badge
                     variant="outline"
-                    className="border-status-working/30 bg-status-working/10 text-caption text-status-working"
+                    className="border-transparent px-0 text-caption font-medium text-needs-you"
                   >
                     {pending.length}
                   </Badge>
@@ -2005,14 +1983,14 @@ export function RemoteAccessSection() {
 
             {approved.length === 0 ? (
               pending.length === 0 && (
-                <div className="flex items-center gap-2.5 rounded-lg border border-dashed border-border/60 px-3.5 py-4 text-body text-subtle-foreground">
+                <div className="flex items-center gap-2.5 py-2 text-body-sm text-subtle-foreground">
                   <Server className="size-4" />
                   No browsers yet. Connect one from app.codemux.org or with a
                   pairing link.
                 </div>
               )
             ) : (
-              <div className="divide-y divide-border/50">
+              <div>
                 {approved.map((s) => (
                   <DeviceRow
                     key={s.id}
@@ -2027,9 +2005,9 @@ export function RemoteAccessSection() {
               <div className="space-y-2 pt-2">
                 <p className="text-body-sm font-medium text-muted-foreground">Blocked relay browsers</p>
                 {blockedRelayBrowsers.map((browser) => (
-                  <div className="flex items-center gap-3 rounded-lg border border-border/60 px-3.5 py-2.5" key={browser.id}>
+                  <div className="flex min-h-11 items-center gap-3 py-1" key={browser.id}>
                     <Laptop className="size-4 shrink-0 text-muted-foreground" />
-                    <p className="min-w-0 flex-1 break-words text-body font-semibold text-foreground">
+                    <p className="min-w-0 flex-1 break-words text-body-sm font-medium text-foreground">
                       {browser.name ?? "Relay browser"}
                     </p>
                     <Button

@@ -25,7 +25,7 @@ function NativeSelect({
   return (
     <div
       className={cn(
-        "group/native-select relative w-full has-[select:disabled]:opacity-50",
+        "group/native-select relative w-full",
         className,
       )}
       data-slot="native-select-wrapper"
@@ -35,13 +35,13 @@ function NativeSelect({
         data-slot="native-select"
         data-size={size}
         className={cn(
-          "h-9 w-full min-w-0 appearance-none rounded-lg border border-input bg-transparent py-1 pr-8 pl-3 text-body text-foreground transition-colors duration-150 outline-none select-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:cursor-not-allowed aria-invalid:border-destructive data-[size=sm]:h-8 data-[size=sm]:pl-2.5 data-[size=sm]:text-body-sm dark:bg-input/30 dark:hover:bg-input/50",
+          "h-8 w-full min-w-0 appearance-none rounded-md border border-line-strong bg-popover py-1 pr-8 pl-2.5 text-body-sm text-foreground transition-colors duration-100 outline-none select-none hover:bg-sel focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-transparent disabled:text-subtle-foreground aria-invalid:border-bad data-[size=sm]:h-7 data-[size=sm]:pl-2 data-[size=sm]:text-label",
           selectClassName,
         )}
         {...props}
       />
       <ChevronDownIcon
-        className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground select-none"
+        className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground select-none"
         aria-hidden="true"
         data-slot="native-select-icon"
       />

@@ -80,34 +80,34 @@ export function ConfirmPushDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="sm:max-w-[420px] bg-popover p-0 gap-0 overflow-hidden"
+        className="gap-4 p-5 sm:max-w-[420px]"
       >
-        <DialogHeader className="px-5 pt-4 pb-2">
-          <DialogTitle className="text-body-lg font-semibold">
+        <DialogHeader className="gap-1">
+          <DialogTitle className="text-body font-semibold">
             Push to {host.name}?
           </DialogTitle>
-          <DialogDescription className="text-body-sm text-subtle-foreground">
+          <DialogDescription className="text-body-sm text-muted-foreground">
             Send{" "}
             <span className="font-medium text-foreground">{workspaceTitle}</span>{" "}
             to {host.name}.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="px-5 pb-4 space-y-3">
-          <ul className="rounded-md border border-hairline bg-surface-1 px-3 py-2 text-body-sm text-muted-foreground leading-relaxed space-y-1">
+        <div className="flex flex-col gap-4">
+          <ul className="flex list-disc flex-col gap-1 pl-4 text-body-sm leading-relaxed text-muted-foreground marker:text-subtle-foreground">
             <li>
-              • Copies the workspace files to{" "}
-              <span className="font-medium text-foreground/90">
+              Copies the workspace files to{" "}
+              <span className="font-medium text-foreground">
                 {host.name}
               </span>{" "}
               via rsync.
             </li>
             <li>
-              • The live editing location moves to {host.name}. Your
+              The live editing location moves to {host.name}. Your
               local copy stays in place but goes idle.
             </li>
             <li>
-              • You can pull it back anytime from the workspace menu
+              You can pull it back anytime from the workspace menu
               (or with Undo, for 10 seconds).
             </li>
           </ul>
@@ -122,20 +122,15 @@ export function ConfirmPushDialog({
             </span>
           </label>
 
-          <div className="flex justify-end gap-2 pt-1 border-t border-border/40">
+          <div className="flex justify-end gap-2">
             <Button
-              variant="ghost"
-              size="sm"
+              variant="secondary"
               onClick={() => onOpenChange(false)}
             >
               Cancel
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={handleConfirm}
-            >
-              <ArrowUpRight className="size-3" />
+            <Button onClick={handleConfirm}>
+              <ArrowUpRight />
               Push
             </Button>
           </div>

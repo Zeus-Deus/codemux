@@ -742,7 +742,7 @@ describe("Codex native items", () => {
         />,
         { wrapper: TooltipProvider },
       );
-      const rows = container.querySelectorAll(kind === "add" ? ".text-status-open.flex" : ".text-status-attention.flex");
+      const rows = container.querySelectorAll(kind === "add" ? ".bg-ok-soft.flex" : ".bg-bad-soft.flex");
       const header = container.querySelector(".font-mono.text-label")?.textContent ?? "";
       return { rows: rows.length, header };
     };

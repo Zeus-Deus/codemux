@@ -213,14 +213,14 @@ describe("ArchiveSection — grouping and entry rendering", () => {
       }),
     ]);
     render(<ArchiveSection />);
-    expect(screen.getByText("repo root")).toBeInTheDocument();
-    expect(screen.getByText("stale")).toBeInTheDocument();
+    expect(screen.getByText("Repo root")).toBeInTheDocument();
+    expect(screen.getByText("Stale")).toBeInTheDocument();
   });
 
   it("does not show the stale hint for recent entries", () => {
     setArchived([makeEntry({ archived_at: now - 2 * DAY })]);
     render(<ArchiveSection />);
-    expect(screen.queryByText("stale")).not.toBeInTheDocument();
+    expect(screen.queryByText("Stale")).not.toBeInTheDocument();
   });
 });
 

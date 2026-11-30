@@ -10,7 +10,6 @@ import {
   spinnerRing,
   tzBody,
   tzMetaNum,
-  tzRowTitle,
 } from "./review-ui";
 import type { ProviderPresentation } from "@/lib/source-control";
 
@@ -36,12 +35,12 @@ interface EmptyStateProps {
  *  in a narrow column, on the review type tokens. */
 function EmptyState({ title, body, actions, testId }: EmptyStateProps) {
   return (
-    <Empty align="start" className="gap-2.5 px-3.5 py-4" data-testid={testId}>
-      <EmptyTitle className={cn("font-semibold", tzRowTitle)}>{title}</EmptyTitle>
-      <EmptyDescription className={cn("max-w-none text-foreground/75", tzBody)}>
+    <Empty align="start" className="gap-2 py-5 pr-4 pl-4.5" data-testid={testId}>
+      <EmptyTitle className="text-body-lg font-semibold text-foreground">{title}</EmptyTitle>
+      <EmptyDescription className={cn("max-w-none leading-relaxed text-muted-foreground", tzBody)}>
         {body}
       </EmptyDescription>
-      <EmptyActions className="mt-0 gap-1.5">{actions}</EmptyActions>
+      <EmptyActions className="mt-1.5 gap-2">{actions}</EmptyActions>
     </Empty>
   );
 }

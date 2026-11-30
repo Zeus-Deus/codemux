@@ -10,6 +10,8 @@ import {
 } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { useEnvironmentsStore } from "@/environments/store";
+import { jumpToNextNeedsYou } from "@/lib/needs-you";
 import type {
   AppStateSnapshot,
   PaneStatus,
@@ -39,6 +41,9 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("./sidebar-pr-button", () => ({ SidebarPullRequestsButton: () => null }));
+vi.mock("./sidebar-footer-bar", () => ({ SidebarFooterBar: () => null }));
+
 let persistedSettled: string | null = null;
 vi.mock("@/tauri/commands", () => ({
   activateWorkspace: vi.fn().mockResolvedValue(undefined),
@@ -54,6 +59,7 @@ vi.mock("@/tauri/commands", () => ({
   createEmptyWorkspace: vi.fn().mockResolvedValue("ws-new"),
   agentChatCreatePane: vi.fn().mockResolvedValue("pane-new"),
   hostsList: vi.fn().mockResolvedValue([]),
+  listLaunchGeminiModels: vi.fn().mockResolvedValue([]),
   workspacePushToHost: vi.fn(),
   workspacePullBack: vi.fn(),
 }));
@@ -96,6 +102,7 @@ vi.mock("@/stores/app-store", () => {
   );
   return {
     useAppStore,
+    useActiveWorkspaceId: () => activeWorkspaceId || null,
     selectActiveWorkspaceId: (s: { appState: AppStateSnapshot | null }) =>
       s.appState?.active_workspace_id ?? null,
     useHomeDir: () => "/home/u",
@@ -117,6 +124,7 @@ vi.mock("@/stores/app-store", () => {
 });
 
 import { SidebarProjectsView } from "./sidebar-projects-view";
+import { AppSidebar } from "./app-sidebar";
 import { SidebarViewSwitch } from "./sidebar-action-row";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import {
@@ -236,6 +244,73 @@ afterEach(async () => {
     await Promise.resolve();
   });
   cleanup();
+  useEnvironmentsStore.setState({ environments: {} });
+});
+
+describe("Sidebar Needs You navigation", () => {
+  it.each(["collapsed rail", "Projects", "filtered Activity"])(
+    "reveals and scrolls to the only blocker, on another device, from %s",
+    async (from) => {
+      workspaces = [makeWorkspace()];
+      const remote = makeWorkspace({
+        workspace_id: 'remote["work"]',
+        title: "Remote blocker",
+        project_root: "/remote/lib",
+        surfaces: withPane("remote-pane"),
+      });
+      useEnvironmentsStore.setState({
+        environments: {
+          laptop: {
+            device: { id: "laptop", deviceId: "laptop", nodeId: "n1", name: "Laptop", platform: "linux", lastSeenAt: null },
+            status: "connected",
+            pendingBrowserLabel: null,
+            appState: {
+              ...appStoreState().appState,
+              workspaces: [remote],
+              pane_statuses: { "remote-pane": "permission" },
+            },
+            error: null,
+          },
+        },
+      });
+      if (from === "filtered Activity") {
+        useSidebarViewStore.getState().setView("activity");
+        useSidebarInboxStore.getState().setFilter(APP);
+      }
+      const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+      const scrollIntoView = vi.fn();
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+      try {
+        const { container } = render(
+          <SidebarProvider defaultOpen={from !== "collapsed rail"}>
+            <TooltipProvider>
+              <AppSidebar />
+            </TooltipProvider>
+          </SidebarProvider>,
+        );
+        await flush();
+        expect(screen.queryByText(remote.title)).toBeNull();
+
+        if (from === "collapsed rail") {
+          const button = screen.getByRole("button", { name: /1 workspace needs you/ });
+          button.focus();
+          fireEvent.click(button, { detail: 0 });
+        } else {
+          act(() => expect(jumpToNextNeedsYou()).toBe(true));
+        }
+
+        const row = (await screen.findByText(remote.title)).closest("[data-inbox-card]");
+        expect(row).toHaveAttribute("data-inbox-card", `laptop/${remote.workspace_id}`);
+        expect(row).toHaveFocus();
+        expect(scrollIntoView.mock.contexts).toContain(row);
+        expect(container.querySelector("[data-rail-needs-you]")).toBeNull();
+        expect(activateWorkspace).not.toHaveBeenCalled();
+      } finally {
+        if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
+        else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    },
+  );
 });
 
 describe("SidebarProjectsView", () => {
@@ -271,7 +346,7 @@ describe("SidebarProjectsView", () => {
     const row = (id: string) =>
       container.querySelector(`[data-projects-row="${id}"]`) as HTMLElement;
     expect(row("ws-1")).toHaveTextContent("Needs you");
-    expect(row("ws-2")).toHaveTextContent("Done · review");
+    expect(row("ws-2")).toHaveTextContent("Done");
   });
 
   it("nests a follow-up child under its parent with a guide line", async () => {
@@ -508,15 +583,17 @@ describe("SidebarProjectsView", () => {
 });
 
 describe("SidebarViewSwitch", () => {
-  it("uses one Projects toggle that defaults off and persists both views", () => {
+  it("offers Activity and Projects, defaults to Activity and persists both views", () => {
     __resetSidebarViewStoreForTests();
     render(
       <TooltipProvider>
         <SidebarViewSwitch />
       </TooltipProvider>,
     );
+    const activity = screen.getByRole("button", { name: "Activity view" });
     const projects = screen.getByRole("button", { name: "Projects view" });
-    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(activity).toHaveAttribute("aria-pressed", "true");
     expect(projects).toHaveAttribute("aria-pressed", "false");
     expect(projects).toHaveAttribute("data-state", "off");
 
@@ -531,6 +608,15 @@ describe("SidebarViewSwitch", () => {
     expect(projects).toHaveAttribute("aria-pressed", "false");
     expect(projects).toHaveAttribute("data-state", "off");
     expect(dbSetUiState).toHaveBeenCalledWith("sidebar.view", "activity");
+
+    // Activity is reached directly too, and pressing it again keeps it.
+    fireEvent.click(projects);
+    expect(activity).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(activity);
+    expect(useSidebarViewStore.getState().view).toBe("activity");
+    expect(activity).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(activity);
+    expect(useSidebarViewStore.getState().view).toBe("activity");
   });
 
   it("reflects view changes made outside the button, including the keyboard shortcut", () => {

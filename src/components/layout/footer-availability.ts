@@ -29,3 +29,8 @@ export function useFooterAvailability() {
   }, [init]);
   return { agentChatEnabled, hasDevices };
 }
+
+/** The corner count on a footer icon: a small ink-filled badge, cut out of
+ *  the icon by a ring in the sidebar's colour. Layered over `CountBadge`. */
+export const FOOTER_COUNT_BADGE =
+  "right-0 top-px h-3.5 min-w-3.5 px-1 leading-3.5 bg-foreground text-background ring-sidebar";

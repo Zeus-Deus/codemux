@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
-import { btnCard, btnEmberSolid, tzBody, tzEyebrow } from "./review-ui";
+import { btnCard, btnEmberSolid, tzBody } from "./review-ui";
 import { draftCounts, type LineDraft } from "./pr-drafts";
 
 interface Props {
@@ -25,9 +25,8 @@ export function ReviewDraftFooter({ drafts, onDiscard, onSubmit }: Props) {
   return (
     <div
       data-testid="draft-footer"
-      className="flex items-center gap-2 border-t border-border/40 bg-card px-3 py-2"
+      className="mx-2.5 mb-2 flex items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5"
     >
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent-ember" />
       <span className={cn("min-w-0 flex-1", tzBody)}>
         <span className="font-semibold text-foreground" data-testid="draft-count">
           {notes === 1 ? "1 pending" : `${notes} pending`}
@@ -73,7 +72,7 @@ export function ReviewDraftFooter({ drafts, onDiscard, onSubmit }: Props) {
         data-testid="open-submit-sheet"
         onClick={onSubmit}
       >
-        Submit review <span className={cn("opacity-70", tzEyebrow)}>▾</span>
+        Submit review
       </button>
     </div>
   );

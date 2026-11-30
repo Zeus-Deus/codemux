@@ -141,7 +141,7 @@ function RecentProjectRow({
       onClick={onOpen}
       disabled={disabled}
       title={project.path}
-      className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-body-sm transition-colors duration-150 hover:bg-surface-2 disabled:opacity-60"
+      className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-sm px-2 text-left text-body-sm transition-colors duration-150 hover:bg-sel disabled:text-subtle-foreground"
     >
       <ProjectAvatar
         name={project.name}
@@ -154,7 +154,7 @@ function RecentProjectRow({
       <span className="max-w-[60%] truncate font-medium text-foreground">
         {project.name}
       </span>
-      <span className="ml-auto min-w-0 truncate font-mono text-caption text-muted-foreground">
+      <span className="ml-auto min-w-0 truncate font-mono text-caption text-subtle-foreground">
         {shortenPath(project.path, homeDir)}
       </span>
     </button>

@@ -250,17 +250,17 @@ export function ContentSearchDialog() {
           )}
         >
           {!searching && (
-            <p className="text-label text-muted-foreground text-center py-8">
+            <p className="text-body-sm text-subtle-foreground text-center py-8">
               Type to search across files
             </p>
           )}
           {searching && !loading && error && (
-            <p role="alert" className="px-4 py-8 text-center text-label text-destructive">
+            <p role="alert" className="px-4 py-8 text-center text-label text-bad">
               {useRegex ? "Invalid regular expression" : "Search failed"}: {error}
             </p>
           )}
           {searching && !loading && !error && results.length === 0 && (
-            <p className="text-label text-muted-foreground text-center py-8">
+            <p className="text-body-sm text-subtle-foreground text-center py-8">
               No results found
             </p>
           )}
@@ -273,7 +273,7 @@ export function ContentSearchDialog() {
                   data-match-index={idx}
                   className={cn(
                     "flex w-full items-baseline gap-2 rounded-sm px-2 py-0.5 text-left font-mono text-body-sm",
-                    idx === selectedIndex ? "bg-accent" : "hover:bg-accent/50",
+                    idx === selectedIndex ? "bg-sel" : "hover:bg-sel",
                   )}
                   onClick={() => openMatch(match)}
                   onMouseEnter={() => setSelectedIndex(idx)}
@@ -285,7 +285,7 @@ export function ContentSearchDialog() {
                     <MatchHighlight
                       text={match.line_content}
                       range={[match.match_start, match.match_end]}
-                      className="bg-accent-ember/30 text-inherit rounded-sm px-px"
+                      className="rounded-sm bg-sel px-px font-semibold text-foreground"
                     />
                   </span>
                 </button>
@@ -345,7 +345,7 @@ function SearchToggle({
       aria-keyshortcuts={shortcut}
       aria-pressed={pressed}
       onClick={onToggle}
-      className={pressed ? "bg-primary/20 text-primary" : ""}
+      className={pressed ? "bg-sel text-foreground" : ""}
     >
       {children}
     </Button>

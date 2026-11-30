@@ -28,6 +28,8 @@
 
 #![cfg(unix)]
 
+use std::os::unix::fs::PermissionsExt;
+
 use codemux_lib::web_remote;
 use codemux_lib::web_remote::serve::{serve_startup, ServeOptions};
 
@@ -46,6 +48,10 @@ fn isolate_env(tmp: &std::path::Path) {
             tmp.join(sub)
         };
         std::fs::create_dir_all(&dir).expect("create isolated state dir");
+        if key == "XDG_RUNTIME_DIR" {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .expect("make isolated runtime dir private");
+        }
         std::env::set_var(key, &dir);
     }
     std::env::set_var("CODEMUX_DISABLE_PTY_DAEMON", "1");
@@ -162,6 +168,14 @@ fn bare_serve_keeps_a_relay_only_setup_off_the_network() {
     assert!(result.status.lan_enabled && result.status.running);
     assert!(result.status.relay_running, "the relay is unaffected");
     assert!(persisted().lan_enabled);
+
+    // ── 6. The socket's relay-off (live `connect off`) returns with the
+    // relay transport stopped and the switch saved off. ──
+    let off = tauri::async_runtime::block_on(web_remote::control_set_relay(&handle, false))
+        .expect("relay off");
+    assert!(!off.relay_mode_enabled && !off.relay_running, "{off:?}");
+    assert!(off.running, "the LAN listener is unaffected");
+    assert!(!persisted().relay_mode_enabled);
 
     web_remote::control_disable(&handle).expect("disable");
     drop(app);

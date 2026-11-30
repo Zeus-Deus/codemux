@@ -41,7 +41,7 @@ describe("PrStatusIcon", () => {
       "group-focus-within/settled:text-status-open",
     );
     expect(prStatusSettledHoverClass("closed")).toContain(
-      "group-hover/settled:text-destructive",
+      "group-hover/settled:text-bad",
     );
     expect(prStatusSettledHoverClass("draft")).toContain(
       "group-hover/settled:text-muted-foreground",
@@ -58,7 +58,7 @@ describe("PrStatusIcon", () => {
       "group-focus-within/card:text-status-open",
     );
     expect(prStatusRecededCardHoverClass("closed")).toContain(
-      "group-hover/card:text-destructive",
+      "group-hover/card:text-bad",
     );
     expect(prStatusRecededCardHoverClass("draft")).toContain(
       "group-hover/card:text-muted-foreground",

@@ -1,5 +1,4 @@
 import { cn } from "@/lib/utils";
-import { tzBodyLg, tzEyebrow } from "./review-ui";
 
 export interface ReviewTab {
   id: string;
@@ -58,7 +57,7 @@ export function ReviewTabStrip({ tabs, activeId, onSelect, trailing }: Props) {
   return (
     <div
       role="tablist"
-      className="flex items-center gap-4 border-b border-border/40 px-4"
+      className="flex items-center gap-0.5 px-2.5 pb-1"
       data-testid="review-tab-strip"
     >
       {tabs.map((tab) => {
@@ -74,16 +73,15 @@ export function ReviewTabStrip({ tabs, activeId, onSelect, trailing }: Props) {
             onClick={() => onSelect(tab.id)}
             onKeyDown={onKeyDown}
             className={cn(
-              "-mb-px border-b-[1.5px] py-2.5 transition-colors duration-150",
-              tzBodyLg,
+              "flex h-7 items-center rounded-sm px-2 text-body-sm transition-colors duration-100",
               active
-                ? "border-accent-ember font-semibold text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground",
+                ? "bg-sel font-semibold text-foreground"
+                : "font-medium text-muted-foreground hover:bg-sel hover:text-foreground",
             )}
           >
             {tab.label}
             {tab.count != null && (
-              <span className={cn("ml-1.5 font-mono", tzEyebrow)}>{tab.count}</span>
+              <span className="ml-1.5 text-label font-normal tabular-nums text-subtle-foreground">{tab.count}</span>
             )}
           </button>
         );

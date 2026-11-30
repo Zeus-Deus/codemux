@@ -99,7 +99,7 @@ export function ChatMarkdownLink({
       className={cn(
         "wrap-anywhere font-medium text-primary underline",
         externalHref ? "cursor-pointer" : "cursor-default",
-        incomplete && "pointer-events-none opacity-50",
+        incomplete && "pointer-events-none text-subtle-foreground",
         className,
       )}
       onClick={(event) => {
@@ -162,7 +162,7 @@ export function ChatMarkdownLink({
             role="region"
             aria-label="Full link URL"
             tabIndex={0}
-            className="thin-scrollbar max-h-48 overflow-y-auto select-text break-all rounded-lg bg-muted px-3 py-2 font-mono text-label text-muted-foreground"
+            className="thin-scrollbar max-h-48 overflow-y-auto select-text break-all rounded-md bg-soft px-3 py-2 font-mono text-label text-muted-foreground"
           >
             {externalHref}
           </div>
