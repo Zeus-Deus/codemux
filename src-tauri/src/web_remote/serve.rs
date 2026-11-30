@@ -53,6 +53,11 @@ impl ServeShutdown {
             requested.notify_one();
         });
     }
+
+    #[cfg(test)]
+    pub(crate) fn was_requested(&self) -> bool {
+        self.accepted.load(Ordering::Acquire)
+    }
 }
 
 /// Tracks admitted headless requests until they finish changing state.

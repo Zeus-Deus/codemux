@@ -678,6 +678,7 @@ A paired phone or browser can remove a clean worktree, for example with **Device
 - **`admin_refused` or `agent_identity_required`.** A Codemux agent started this program, or it runs in a setup or teardown script or a git hook that Codemux ran. Run it from your own terminal.
 - **`owner_proof_required`.** The [owner lock](#the-owner-lock) is on and this command has no terminal to ask for the passphrase. Run it in your own interactive terminal.
 - **`owner_proof_rejected`.** The passphrase was wrong, or there were too many wrong ones and Codemux is waiting; the message says which.
+- **`codemux connect` or `codemux connect off` says Codemux is running without its database.** The running Codemux could not open its database when it started and keeps its data in memory, so a change made now would be lost at the next start. These commands refuse instead of reporting it as saved. Restart Codemux (`systemctl --user restart codemux` for the service), then run the command again.
 - **`access_denied`.** The access level is too low for that tool. Raise `--access`, or approve or issue the network assistant again with more access.
 - **`permission_ceiling`.** That permission mode needs full access. Pick one from `allowed_permission_modes`.
 - **A wait ends with a client timeout.** Lower `timeout_ms`, or raise the client's tool timeout (`timeout` for Hermes, `tool_timeout_sec` for Codex).

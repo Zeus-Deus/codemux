@@ -755,7 +755,11 @@ pub(crate) async fn control_connect_with_account<R: Runtime, A>(
     let was_bound = shared.runtime.lock().unwrap().is_some();
     let db = app.state::<crate::database::DatabaseStore>();
     let write = |cfg: &WebRemoteConfig| save_config_to_db(&db, cfg);
+    // The CLI reports `connect` as saved, so a backend on the startup
+    // in-memory fallback refuses it before changing anything. (The rollback
+    // `write` runs only after this first save succeeded.)
     let first = |cfg: &WebRemoteConfig| {
+        db.require_persistent_storage()?;
         let value = serde_json::to_string(cfg).map_err(|e| format!("serialize config: {e}"))?;
         save(CONFIG_KEY, &value)
     };
@@ -815,12 +819,33 @@ async fn live_connect_with<D: TransportDriver, A>(
         },
         first,
     )?;
+    // From here on the change is saved: a transport error is reported, but
+    // the saved sign-in and settings stay.
     let rebind = was_bound && previous != requested;
+    reconcile_after_connect(shared, driver, &write, rebind, previous, requested)
+        .await
+        .map_err(|error| format!("{error} {CONNECT_SAVED_NOTE}"))?;
+    Ok(account)
+}
+
+/// Ends every error a live `connect` reports after its save committed.
+pub(crate) const CONNECT_SAVED_NOTE: &str = "The sign-in and remote-access settings this `connect` saved stay in place; run `codemux connect status` to check, or `codemux connect off` to turn remote access off.";
+
+/// Bring the transports to a committed `connect`, and roll a failed move
+/// of a working listener back (see [`live_connect_with`]).
+async fn reconcile_after_connect<D: TransportDriver>(
+    shared: &Shared,
+    driver: &D,
+    write: &impl Fn(&WebRemoteConfig) -> Result<(), String>,
+    rebind: bool,
+    previous: ListenAddress,
+    requested: ListenAddress,
+) -> Result<(), String> {
     if rebind {
         driver.stop_lan();
     }
     let Err(error) = reconcile_transports_with(shared, driver).await else {
-        return Ok(account);
+        return Ok(());
     };
     if !rebind {
         return Err(format!(
@@ -832,7 +857,7 @@ async fn live_connect_with<D: TransportDriver, A>(
     // rollback is saved whenever the address is still this request's, and
     // the listener is restarted only if it is still wanted (Settings may
     // have turned it off while the bind failed).
-    let rollback = commit_checked(shared, &write, |cfg| {
+    let rollback = commit_checked(shared, write, |cfg| {
         let restored = ListenAddress::of(cfg) == requested;
         if restored {
             previous.apply(cfg);
@@ -3040,7 +3065,8 @@ mod tests {
 
         // A new sign-in saved with the settings row in one transaction: the
         // row write fails, and the session and its revision roll back too.
-        let db = crate::database::init_test_database();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
         db.set_setting(CONFIG_KEY, "{}").unwrap();
         db.execute_batch_for_test(
             "CREATE TEMP TRIGGER fail_remote_settings BEFORE UPDATE ON settings
@@ -3419,6 +3445,7 @@ mod tests {
         let driver = TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) };
         let error = live_connect_with(&shared, &driver, saved_ok, saved_ok, false, None, None).await.unwrap_err();
         assert!(error.contains("Relay is on") && error.contains("4399"), "{error}");
+        assert!(error.ends_with(CONNECT_SAVED_NOTE), "a post-commit error says what stays saved: {error}");
         assert!(shared.config.lock().unwrap().relay_mode_enabled);
     }
 

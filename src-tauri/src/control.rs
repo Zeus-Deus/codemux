@@ -2612,7 +2612,10 @@ async fn dispatch_socket_request<R: Runtime>(
                 Err(error) => Err(error.to_string()),
                 Ok(args) => match app.try_state::<crate::web_remote::serve::ServeShutdown>() {
                     None => Err(format!("invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}")),
-                    Some(shutdown) => accept_managed_shutdown(
+                    // On the startup in-memory fallback the off save would
+                    // not outlive the stop: the next run would read the old
+                    // settings from disk. Refuse, and keep running.
+                    Some(shutdown) => app.state::<crate::database::DatabaseStore>().require_persistent_storage().and_then(|()| accept_managed_shutdown(
                         std::env::var("INVOCATION_ID").ok().as_deref(),
                         &args.invocation_id,
                         // The off save also makes the settings final, in the
@@ -2627,7 +2630,7 @@ async fn dispatch_socket_request<R: Runtime>(
                             crate::web_remote::serve::ShutdownAdmission::close_now(app);
                             shutdown.request();
                         },
-                    ),
+                    )),
                 },
             }
         }
@@ -2644,14 +2647,24 @@ async fn dispatch_socket_request<R: Runtime>(
             }
             match serde_json::from_value::<Args>(request.params.clone()) {
                 Err(error) => Err(error.to_string()),
-                Ok(args) if args.check => Ok(serde_json::json!({ "ready": true })),
+                // A backend on the in-memory fallback could save neither the
+                // account nor the settings, so it says so before the CLI
+                // asks for a sign-in.
+                Ok(args) if args.check => app
+                    .state::<crate::database::DatabaseStore>()
+                    .require_persistent_storage()
+                    .map(|()| serde_json::json!({ "ready": true })),
                 Ok(args) => async {
                     let prepared = crate::auth::cli_login::PreparedConnectSignIn::from_request(args.session)?;
                     // The account (at the revision read before verification)
                     // and the remote settings row are saved in one database
-                    // transaction, after the stop check: a `connect` that
-                    // fails anywhere, or is refused because the service is
-                    // stopping, saves neither.
+                    // transaction, after the stop check and only to the
+                    // database file. A refusal (owner, stopping, no database
+                    // file) or a failed transaction saves neither. Once that
+                    // transaction commits, both stay saved: a later transport
+                    // error, such as the LAN listener failing to bind, is
+                    // reported but leaves the session and relay settings in
+                    // place.
                     let db = app.state::<crate::database::DatabaseStore>().inner();
                     let (account, enabled) = crate::web_remote::control_connect_with_account(app, args.scope, args.port, |key, value| {
                         crate::auth::cli_login::commit_connect_sign_in_with_setting(db, prepared, (key, value))
@@ -2756,12 +2769,17 @@ async fn dispatch_socket_request<R: Runtime>(
         // write the setting row in that case — the running instance owns the
         // in-memory config and re-persists it — so relay mode has to be flipped
         // through the live `set_config_core` path, exactly like the Settings
-        // pane's switch. Returns the resulting status.
+        // pane's switch. Returns the resulting status. The CLI reports the
+        // change as saved, so a backend on the in-memory fallback refuses it
+        // (Settings itself still works there).
         "web_remote_set_relay" => match request.params.get("enabled").and_then(Value::as_bool) {
             None => Err("web_remote_set_relay requires a boolean `enabled`".to_string()),
-            Some(enabled) => crate::web_remote::control_set_relay(app, enabled)
-                .await
-                .and_then(|res| serde_json::to_value(res).map_err(|error| error.to_string())),
+            Some(enabled) => match app.state::<crate::database::DatabaseStore>().require_persistent_storage() {
+                Err(error) => Err(error),
+                Ok(()) => crate::web_remote::control_set_relay(app, enabled)
+                    .await
+                    .and_then(|res| serde_json::to_value(res).map_err(|error| error.to_string())),
+            },
         },
         // Reload the desktop window's page from the app process
         // (`codemux reload-ui`): recovery for a blank or frozen window that
@@ -3365,11 +3383,71 @@ mod tests {
     }
 
     fn operation_app() -> tauri::App<tauri::test::MockRuntime> {
+        // A database file, as a backend that opened its database has. The
+        // directory outlives the test process's use of it.
+        let dir = tempfile::tempdir().unwrap().keep();
+        operation_app_with(crate::database::init_test_file_database(&dir.join("codemux.db")))
+    }
+
+    fn operation_app_with(db: crate::database::DatabaseStore) -> tauri::App<tauri::test::MockRuntime> {
         let app = tauri::test::mock_app();
         app.manage(AppStateStore::default());
-        app.manage(crate::database::DatabaseStore::new_in_memory());
+        app.manage(db);
         app.manage(crate::agent_control::NativeControlState::default());
         app
+    }
+
+    /// The backend fell back to an in-memory database at startup while the
+    /// database file stays readable to the CLI. Nothing the CLI reports as
+    /// saved is acknowledged: `connect` (its check, a new sign-in and the
+    /// settings-only save of an already signed-in machine), the managed
+    /// `connect off` stop and the live relay-off all refuse, and change
+    /// nothing in the file or in the running instance.
+    #[tokio::test]
+    async fn a_backend_without_its_database_file_acknowledges_no_saved_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
+        let app = operation_app_with(crate::database::DatabaseStore::new_in_memory());
+        app.manage(crate::web_remote::WebRemoteState::default());
+        app.manage(crate::web_remote::serve::ServeShutdown::default());
+        let not_durable = Some(crate::database::NOT_DURABLE);
+        let session = |revision: i64| serde_json::json!({
+            "revision": revision,
+            "token": "not-saved",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "user": {"id": "u1", "email": "owner@example.com", "name": null, "image": null},
+        });
+        let db = app.state::<crate::database::DatabaseStore>();
+
+        let check = dispatch_request(app.handle(), request("web_remote_connect", serde_json::json!({"check": true}))).await;
+        assert_eq!(check.error.as_deref(), not_durable, "{:?}", check.data);
+        let sign_in = request("web_remote_connect", serde_json::json!({"session": session(db.auth_session_revision().unwrap())}));
+        let connected = dispatch_request(app.handle(), sign_in).await;
+        assert_eq!(connected.error.as_deref(), not_durable, "{:?}", connected.data);
+        assert!(crate::auth::load_token(&db).is_none(), "no session, even in memory");
+
+        // Already signed in: only the settings row would be written.
+        crate::auth::save_token(&db, "in-memory", "2099-01-01T00:00:00Z").unwrap();
+        assert!(matches!(crate::auth::cli_login::auth_status(&db), crate::auth::cli_login::AuthStatusReport::SignedIn { .. }));
+        let settings_only = request("web_remote_connect", serde_json::json!({"session": session(db.auth_session_revision().unwrap())}));
+        let connected = dispatch_request(app.handle(), settings_only).await;
+        assert_eq!(connected.error.as_deref(), not_durable, "{:?}", connected.data);
+
+        let shutdown = request("web_remote_managed_shutdown", serde_json::json!({"invocation_id": "any-run"}));
+        let stop = dispatch_request(app.handle(), shutdown).await;
+        assert_eq!(stop.error.as_deref(), not_durable, "{:?}", stop.data);
+        assert!(!app.state::<crate::web_remote::serve::ServeShutdown>().was_requested(), "the service keeps running");
+        let relay_off = dispatch_request(app.handle(), request("web_remote_set_relay", serde_json::json!({"enabled": false}))).await;
+        assert_eq!(relay_off.error.as_deref(), not_durable, "{:?}", relay_off.data);
+
+        let live = crate::web_remote::config_snapshot(app.handle());
+        assert!(!live.relay_mode_enabled && !live.enabled, "the running instance changed nothing: {live:?}");
+        assert!(db.get_setting("web_remote.config").is_none(), "nothing saved, even in memory");
+        assert!(file.get_setting("web_remote.config").is_none(), "the file was not written");
+        assert!(crate::auth::load_token(&file).is_none(), "no session in the file");
+        // The Settings path under the socket arm still accepts the fallback.
+        let settings = crate::web_remote::control_set_relay(app.handle(), false).await;
+        assert!(settings.is_ok(), "{settings:?}");
     }
 
     #[tokio::test]
