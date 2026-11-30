@@ -195,8 +195,8 @@ fn offline(command: PassphraseCommand) -> Result<(), String> {
     };
     let _layout_lock = crate::state::acquire_layout_lock()
         .map_err(|error| format!("Cannot safely change the owner lock: {error}"))?;
-    if crate::control::control_server_reachable() {
-        return Err("Codemux started while this command ran; nothing was changed. Run it again.".into());
+    if crate::control::control_server_reachable() || crate::web_remote::connect::managed_service_running()? {
+        return Err("Codemux started while this command ran, or its service is starting; nothing was changed. Run it again once it answers.".into());
     }
     owner_auth::offline_replace(&checked, next.as_deref())?;
     println!("{done}");

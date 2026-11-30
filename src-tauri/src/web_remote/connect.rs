@@ -1197,14 +1197,25 @@ fn config_from_enable_status(status: &Value) -> WebRemoteConfig {
 
 /// The layout lock covers backends that have not opened a control socket yet.
 /// Check the socket while holding it for older backends using another layout.
+/// A managed unit that is starting but not yet answering also owns the
+/// configuration: the offline path never writes under it.
 fn require_stopped_connect_owner() -> Result<std::fs::File, String> {
     let lock = crate::state::acquire_layout_lock().map_err(|error| {
         format!("Cannot safely configure From-anywhere access: {error} {CONNECT_RUNNING_BACKEND_GUIDANCE}")
     })?;
-    if crate::control::control_server_reachable() {
+    if crate::control::control_server_reachable() || managed_service_running()? {
         return Err(CONNECT_RUNNING_BACKEND_GUIDANCE.into());
     }
     Ok(lock)
+}
+
+/// Whether this machine's managed `codemux.service` is anything but stopped.
+/// Offline changes call it under the layout lock and refuse when it is, so a
+/// service that started without answering yet is never changed behind its
+/// back.
+pub(crate) fn managed_service_running() -> Result<bool, String> {
+    let host = default_host();
+    managed_unit_active(host.as_ref().map(|host| host as &dyn ServiceHost))
 }
 
 /// `codemux connect status`.
@@ -1359,9 +1370,9 @@ where
         DisconnectRoute::ManagedUnreachable => Err(MANAGED_UNREACHABLE.into()),
         DisconnectRoute::Managed => {
             authorize().await?;
-            disconnect_with_host(db, host, backend_reachable, acquire_layout_lock)
+            managed_disconnect(db, host, backend_reachable, acquire_layout_lock)
         }
-        DisconnectRoute::Offline => disconnect_with_host(db, host, backend_reachable, acquire_layout_lock),
+        DisconnectRoute::Offline => offline_disconnect(db, host, backend_reachable, acquire_layout_lock),
     }
 }
 
@@ -1390,8 +1401,39 @@ fn managed_unit_active(host: Option<&dyn ServiceHost>) -> Result<bool, String> {
     let Some(host) = host.filter(|host| unsupported_reason(Some(*host)).is_none() && host.unit_exists()) else {
         return Ok(false);
     };
+    unit_running(host)
+}
+
+/// Anything but stopped counts as running (`active`, `activating`,
+/// `deactivating`, `reloading`, …), so an unknown state never lets a path
+/// that must not stop the unit go ahead.
+fn unit_running(host: &dyn ServiceHost) -> Result<bool, String> {
     let state = host.run("systemctl", &["--user", "is-active", UNIT_NAME])?;
-    Ok(matches!(state.stdout.trim(), "active" | "activating" | "deactivating"))
+    Ok(!matches!(state.stdout.trim(), "inactive" | "failed"))
+}
+
+/// Unlink and delete the unit without stopping it: `disable` without
+/// `--now`. For paths that may not stop a unit; they check it is not running
+/// first.
+fn remove_service_unit(host: &dyn ServiceHost) -> Result<bool, String> {
+    if !host.unit_exists() {
+        return Ok(false);
+    }
+    // systemd needs the unit file to still exist to unlink it.
+    let disable = host.run("systemctl", &["--user", "disable", UNIT_NAME])?;
+    host.remove_unit()?;
+    let reload = host.run("systemctl", &["--user", "daemon-reload"]);
+    // The file is gone either way; report the detail without failing, so
+    // `codemux connect off` is idempotent on a half-broken install.
+    if !disable.success {
+        eprintln!("[codemux connect] `systemctl --user disable {UNIT_NAME}` reported: {}", disable.message());
+    }
+    match reload {
+        Ok(reload) if reload.success => {}
+        Ok(reload) => eprintln!("[codemux connect] `systemctl --user daemon-reload` reported: {}", reload.message()),
+        Err(error) => eprintln!("[codemux connect] `systemctl --user daemon-reload` failed: {error}"),
+    }
+    Ok(true)
 }
 
 /// `connect off` against a running desktop or manually started instance:
@@ -1413,8 +1455,13 @@ async fn disconnect_live(
             .unwrap_or_else(|| "the running Codemux instance refused to disable relay mode".into()));
     }
     let service_supported = unsupported_reason(host).is_none();
+    // The unit was idle when routed here. Never stop one that started since:
+    // that needs its own authorized `connect off`.
     let service_removed = match (service_supported, host) {
-        (true, Some(host)) => uninstall_service(host)?,
+        (true, Some(host)) if unit_running(host)? => {
+            return Err(format!("From-anywhere access is off, but {UNIT_NAME} started meanwhile and was left as it is. {MANAGED_RERUN}"));
+        }
+        (true, Some(host)) => remove_service_unit(host)?,
         _ => false,
     };
     Ok(DisconnectReport {
@@ -1428,24 +1475,38 @@ async fn disconnect_live(
 
 const RUNNING_BACKEND_GUIDANCE: &str = "A Codemux instance still owns this configuration (it may still be starting or stopping). Run `codemux connect off` again once it answers, and it will turn relay off through that instance.";
 
-/// Hold the same layout lock as `serve` and the desktop through the local
-/// config write and unit removal. A socket liveness probe also catches a
-/// backend using a different layout path. No socket request is sent.
-fn disconnect_with_host<G>(
+/// The authorized managed route: stop the service (the caller's owner
+/// access was checked by that running service), then the offline cleanup.
+/// The only `connect off` path that stops a unit.
+fn managed_disconnect<G>(
+    db: &crate::database::DatabaseStore,
+    host: Option<&dyn ServiceHost>,
+    backend_reachable: impl Fn() -> bool,
+    acquire_layout_lock: impl FnOnce() -> Result<G, String>,
+) -> Result<DisconnectReport, String> {
+    if let Some(host) = host.filter(|host| unsupported_reason(Some(*host)).is_none() && host.unit_exists()) {
+        if unit_running(host)? {
+            stop_managed_service(host)?;
+        }
+    }
+    offline_disconnect(db, host, backend_reachable, acquire_layout_lock)
+}
+
+const MANAGED_RERUN: &str = "Wait until it has started and run `codemux connect off` again, or stop it yourself with `systemctl --user stop codemux.service` and then run `codemux connect off`.";
+
+/// Turn remote access off with nothing running. It never stops a unit: it
+/// takes the same layout lock as `serve` and the desktop, then, under it,
+/// refuses if a backend answers or the managed unit is anything but stopped
+/// (one may have started since the route was chosen), and holds the lock
+/// through the config write and the unit's removal. No socket request is
+/// sent.
+fn offline_disconnect<G>(
     db: &crate::database::DatabaseStore,
     host: Option<&dyn ServiceHost>,
     backend_reachable: impl Fn() -> bool,
     acquire_layout_lock: impl FnOnce() -> Result<G, String>,
 ) -> Result<DisconnectReport, String> {
     let service_supported = unsupported_reason(host).is_none();
-    let unit_installed = host.is_some_and(|host| host.unit_exists());
-    if let Some(host) = host.filter(|_| service_supported && unit_installed) {
-        let state = host.run("systemctl", &["--user", "is-active", UNIT_NAME])?;
-        if matches!(state.stdout.trim(), "active" | "activating" | "deactivating") {
-            stop_managed_service(host)?;
-        }
-    }
-
     if backend_reachable() {
         return Err(RUNNING_BACKEND_GUIDANCE.into());
     }
@@ -1454,6 +1515,12 @@ fn disconnect_with_host<G>(
     })?;
     if backend_reachable() {
         return Err(RUNNING_BACKEND_GUIDANCE.into());
+    }
+    let unit_installed = host.is_some_and(|host| host.unit_exists());
+    if let Some(host) = host.filter(|_| service_supported && unit_installed) {
+        if unit_running(host)? {
+            return Err(format!("{UNIT_NAME} started while `codemux connect off` ran. Nothing was changed. {MANAGED_RERUN}"));
+        }
     }
 
     let relay_turned_off = super::load_config_from_db(db).relay_mode_enabled;
@@ -1466,7 +1533,7 @@ fn disconnect_with_host<G>(
         Ok(())
     })?;
     let service_removed = match (service_supported, host, unit_installed) {
-        (true, Some(host), _) => uninstall_service(host).map_err(|error| {
+        (true, Some(host), _) => remove_service_unit(host).map_err(|error| {
             format!("From-anywhere access is off, but {UNIT_NAME} could not be removed: {error}")
         })?,
         (false, Some(_), true) => {
@@ -2153,7 +2220,7 @@ mod tests {
             .with_unit_installed()
             .active_after(&["active", "deactivating", "inactive"]);
 
-        let report = disconnect_with_host(
+        let report = managed_disconnect(
             &db,
             Some(&host),
             || !host.ran("systemctl --user stop codemux.service"),
@@ -2174,8 +2241,9 @@ mod tests {
         assert!(!host.unit_exists());
         let calls = host.calls();
         let position = |needle: &str| calls.iter().position(|call| call.contains(needle)).unwrap();
-        assert!(position("stop codemux.service") < position("disable --now codemux.service"));
-        assert!(position("disable --now codemux.service") < position("remove_unit"));
+        assert!(position("stop codemux.service") < position("--user disable codemux.service"));
+        assert!(position("--user disable codemux.service") < position("remove_unit"));
+        assert!(!host.ran("disable --now"), "removal never stops a unit itself");
     }
 
     #[test]
@@ -2185,7 +2253,7 @@ mod tests {
         config.relay_mode_enabled = true;
         super::super::save_config_to_db(&db, &config).unwrap();
         let host = FakeHost::new().with_unit_installed().active_after(&["inactive"]);
-        let error = disconnect_with_host(&db, Some(&host), || true, || -> Result<(), String> {
+        let error = offline_disconnect(&db, Some(&host), || true, || -> Result<(), String> {
             panic!("a reachable backend must be rejected before the layout lock")
         })
         .unwrap_err();
@@ -2205,7 +2273,7 @@ mod tests {
             .with_unit_installed()
             .active_after(&["active", "inactive"]);
 
-        let error = disconnect_with_host(&db, Some(&host), || false, || -> Result<(), String> {
+        let error = managed_disconnect(&db, Some(&host), || false, || -> Result<(), String> {
             Err("layout still locked".into())
         })
         .unwrap_err();
@@ -2228,7 +2296,7 @@ mod tests {
             .script("show-environment", fail("Failed to connect to bus"));
         let layout_checked = Cell::new(false);
 
-        let error = disconnect_with_host(&db, Some(&host), || false, || {
+        let error = offline_disconnect(&db, Some(&host), || false, || {
             assert!(host.unit_exists());
             assert!(super::super::load_config_from_db(&db).relay_mode_enabled);
             layout_checked.set(true);
@@ -2262,7 +2330,7 @@ mod tests {
             .active_after(&["active", "deactivating", "inactive"]);
         host.remove_fails = true;
 
-        let error = disconnect_with_host(&db, Some(&host), || false, || {
+        let error = managed_disconnect(&db, Some(&host), || false, || {
             let before = super::super::load_config_from_db(&db);
             assert!(before.relay_mode_enabled && before.lan_enabled);
             assert!(host.unit_exists(), "the unit remains while ownership is checked");
@@ -2285,6 +2353,50 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn the_offline_route_never_stops_a_unit_that_started_after_routing() {
+        let db = crate::database::init_test_database();
+        relay_and_lan_on(&db);
+        // The route's probe sees the unit stopped; by the time the layout lock
+        // is held, it is starting.
+        let host = FakeHost::new().with_unit_installed().active_after(&["inactive", "activating"]);
+        let managed_active = managed_unit_active(Some(&host)).unwrap();
+        assert!(!managed_active);
+        let locked = Cell::new(false);
+        let error = connect_off_with(
+            &db,
+            Some(&host),
+            managed_active,
+            || false,
+            || async { panic!("the offline route asks no backend") },
+            || async { panic!("no backend to drive") },
+            || {
+                locked.set(true);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(locked.get(), "the unit is re-checked under the layout lock");
+        assert!(error.contains("started while") && error.contains("Nothing was changed"), "{error}");
+        assert!(!host.ran("stop codemux.service") && !host.ran("disable"), "the unit was left alone");
+        assert!(host.unit_exists());
+        let config = super::super::load_config_from_db(&db);
+        assert!(config.relay_mode_enabled && config.lan_enabled, "the settings stay");
+    }
+
+    #[test]
+    fn unit_states_other_than_stopped_count_as_running() {
+        for state in ["active", "activating", "deactivating", "reloading", "maintenance", "refreshing"] {
+            let host = FakeHost::new().with_unit_installed().active_after(&[state]);
+            assert!(unit_running(&host).unwrap(), "{state}");
+        }
+        for state in ["inactive", "failed"] {
+            let host = FakeHost::new().with_unit_installed().active_after(&[state]);
+            assert!(!unit_running(&host).unwrap(), "{state}");
+        }
+    }
+
     #[test]
     fn connect_off_without_a_managed_unit_preserves_lan() {
         let db = crate::database::init_test_database();
@@ -2295,7 +2407,7 @@ mod tests {
         super::super::save_config_to_db(&db, &config).unwrap();
         let host = FakeHost::new();
 
-        disconnect_with_host(&db, Some(&host), || false, || Ok(())).unwrap();
+        offline_disconnect(&db, Some(&host), || false, || Ok(())).unwrap();
         let persisted = super::super::load_config_from_db(&db);
         assert!(!persisted.relay_mode_enabled);
         assert!(persisted.lan_enabled);

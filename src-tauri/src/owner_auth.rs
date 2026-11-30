@@ -190,9 +190,12 @@ pub(crate) fn read_stored_in(dir: &Path) -> Stored {
         if meta.uid() != unsafe { libc::geteuid() } {
             return Stored::Damaged(format!("{} is owned by another user", path.display()));
         }
-        // Tighten a file whose mode was widened since it was written.
+        // Tighten a file whose mode was widened since it was written. One
+        // that cannot be made owner-only again is not trusted.
         if meta.mode() & 0o077 != 0 {
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+                return Stored::Damaged(format!("{} is readable by others and cannot be made owner-only: {error}", path.display()));
+            }
         }
     }
     match std::fs::read_to_string(&path) {

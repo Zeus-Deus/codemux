@@ -293,35 +293,35 @@ pub async fn serve_startup<R: tauri::Runtime>(
 ) -> Result<web_remote::ControlEnableResult, String> {
     // `restore_on_boot` may already have bound the server (GUI mode); under
     // serve it only hydrates, and `control_enable` handles both (`already_running`).
-    let persisted = web_remote::config_snapshot(handle);
-    // Decide whether LAN stays off from the persisted switches BEFORE `--relay`
-    // below turns relay mode on (which would make a fresh config look
-    // relay-only). The choice survives the kill switch and a later relay-off.
-    // The first-run `loopback` default below exists to open a listener.
-    let keep_lan_disabled = web_remote::keeps_lan_disabled(
-        persisted.relay_mode_enabled,
-        persisted.lan_enabled,
-        persisted.lan_explicitly_disabled,
-        opts.scope.is_some() || opts.port.is_some(),
-    );
-    let scope = if keep_lan_disabled {
-        None
-    } else {
-        resolve_scope(opts.scope.clone(), persisted.enabled)
-    };
-
-    // `--relay` first: flip relay mode on through the same config path the
-    // Settings pane uses, BEFORE binding. Relay mode does not need the LAN
-    // listener, so with it on, the enable below keeps running (relay-only)
-    // even if the listener can't bind — ordering it after the enable would let
-    // a taken port abort serve before relay mode was ever recorded. The flag is
-    // NOT passed as `Some(false)` when absent, so an omitted `--relay` can
-    // never turn a persisted relay off.
-    if opts.relay {
-        if let Err(e) = web_remote::control_set_relay(handle, true).await {
-            eprintln!("[codemux serve] relay transport could not be enabled: {e}");
+    // Decide whether LAN stays off from the persisted switches, and turn relay
+    // mode on for `--relay`, in one critical section, so no change saved
+    // meanwhile is answered with a stale decision. The LAN decision is taken
+    // BEFORE `--relay` turns relay mode on (which would make a fresh config
+    // look relay-only); the choice survives the kill switch and a later
+    // relay-off. The first-run `loopback` default exists to open a listener.
+    // Relay mode does not need the LAN listener, so the enable below keeps
+    // running relay-only even if the listener can't bind, and the transport
+    // itself starts there. An omitted `--relay` never turns a persisted relay
+    // off.
+    let has_lan_flags = opts.scope.is_some() || opts.port.is_some();
+    let (scope, keep_lan_disabled) = web_remote::update_live_config(handle, |cfg| {
+        let keep_lan_disabled = web_remote::keeps_lan_disabled(
+            cfg.relay_mode_enabled,
+            cfg.lan_enabled,
+            cfg.lan_explicitly_disabled,
+            has_lan_flags,
+        );
+        let scope = if keep_lan_disabled {
+            None
+        } else {
+            resolve_scope(opts.scope.clone(), cfg.enabled)
+        };
+        let turn_relay_on = opts.relay && !cfg.relay_mode_enabled;
+        if turn_relay_on {
+            cfg.relay_mode_enabled = true;
         }
-    }
+        ((scope, keep_lan_disabled), turn_relay_on)
+    });
 
     // A saved LAN-off choice must not come back listening on the network after
     // a restart, even if relay mode was turned off. Explicit `--scope` /
