@@ -1,0 +1,907 @@
+diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
+new file mode 100644
+index 0000000..6eaa79c
+--- /dev/null
++++ b/cli/src/codemux_auth.rs
+@@ -0,0 +1,225 @@
++//! Codemux's private sidecar protocol. A token is supplied only through the
++//! parent process environment and never persisted in a session URL or file.
++
++use std::sync::OnceLock;
++
++pub const HEADER: &str = "x-codemux-browser-token";
++pub const FIELD: &str = "codemuxToken";
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
++
++pub fn expected_token() -> Option<&'static str> {
++    static TOKEN: OnceLock<Option<String>> = OnceLock::new();
++    TOKEN
++        .get_or_init(|| {
++            let token = std::env::var("CODEMUX_BROWSER_SECRET").ok()?;
++            (token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
++                .then_some(token)
++        })
++        .as_deref()
++}
++
++pub fn token_matches(candidate: Option<&str>) -> bool {
++    let (Some(expected), Some(candidate)) = (expected_token(), candidate) else {
++        return false;
++    };
++    if expected.len() != candidate.len() {
++        return false;
++    }
++    expected
++        .bytes()
++        .zip(candidate.bytes())
++        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
++        == 0
++}
++
++/// Codemux names the only daemon a managed CLI invocation may send bytes to:
++/// `<pid>:<native start>` for a daemon it already verified, or `spawn` for a
++/// daemon this invocation starts itself. Without the variable the CLI keeps
++/// upstream behavior.
++pub const DAEMON_PEER_ENV: &str = "CODEMUX_BROWSER_DAEMON_PEER";
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ExpectedDaemon {
++    Existing { pid: u32, start: u64 },
++    Spawn,
++}
++
++pub fn parse_expected_daemon(value: &str) -> Option<ExpectedDaemon> {
++    match value {
++        "spawn" => Some(ExpectedDaemon::Spawn),
++        _ => {
++            let (pid, start) = value.split_once(':')?;
++            let pid = pid.parse::<u32>().ok().filter(|pid| *pid > 0)?;
++            let start = start.parse::<u64>().ok().filter(|start| *start > 0)?;
++            Some(ExpectedDaemon::Existing { pid, start })
++        }
++    }
++}
++
++/// `Ok(None)` means Codemux did not request peer verification. A malformed
++/// value is an error, so a managed caller can never fall back to upstream
++/// behavior by accident.
++pub fn expected_daemon() -> Result<Option<ExpectedDaemon>, String> {
++    match std::env::var(DAEMON_PEER_ENV) {
++        Ok(value) => parse_expected_daemon(&value)
++            .map(Some)
++            .ok_or_else(|| "Codemux browser daemon identity is malformed".to_string()),
++        Err(std::env::VarError::NotPresent) => Ok(None),
++        Err(_) => Err("Codemux browser daemon identity is malformed".to_string()),
++    }
++}
++
++/// The daemon process this invocation spawned, by PID and native start
++/// time. While it is an unreaped child its PID cannot be reused; once this
++/// process reaps it the identity is cleared, and the start time still rejects
++/// a recycled PID if a reap path is ever missed.
++static SPAWNED_DAEMON: std::sync::Mutex<Option<(u32, Option<u64>)>> = std::sync::Mutex::new(None);
++
++pub fn note_spawned_daemon(pid: u32) {
++    #[cfg(unix)]
++    let start = process_start_time(pid);
++    #[cfg(not(unix))]
++    let start = None;
++    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner()) = Some((pid, start));
++}
++
++/// Call whenever the spawned child is reaped or abandoned.
++pub fn clear_spawned_daemon() {
++    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
++}
++
++#[cfg(test)]
++pub fn note_spawned_daemon_identity(pid: u32, start: Option<u64>) {
++    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner()) = Some((pid, start));
++}
++
++fn spawned_daemon() -> Option<(u32, Option<u64>)> {
++    *SPAWNED_DAEMON.lock().unwrap_or_else(|poison| poison.into_inner())
++}
++
++/// Whether this invocation runs for Codemux in `spawn` mode, where it may
++/// use only the daemon it starts itself.
++pub fn managed_spawn() -> bool {
++    matches!(expected_daemon(), Ok(Some(ExpectedDaemon::Spawn)))
++}
++
++/// Check the connected peer before any request byte is written. The PID comes
++/// from the kernel for this very connection, and the native start time ties
++/// that PID to the process Codemux verified, so neither a replaced socket path
++/// nor a recycled PID can receive the command.
++#[cfg(unix)]
++pub fn verify_daemon_peer(stream: &std::os::unix::net::UnixStream) -> Result<(), String> {
++    let Some(expected) = expected_daemon()? else {
++        return Ok(());
++    };
++    let peer = unix_peer_pid(stream)
++        .map_err(|e| format!("Browser daemon peer verification failed: {e}"))?;
++    let verified = match expected {
++        ExpectedDaemon::Existing { pid, start } => {
++            peer == pid && process_start_time(pid) == Some(start)
++        }
++        ExpectedDaemon::Spawn => matches!(
++            spawned_daemon(),
++            Some((pid, Some(start))) if pid == peer && process_start_time(peer) == Some(start)
++        ),
++    };
++    if verified {
++        Ok(())
++    } else {
++        Err("Browser daemon peer verification failed: the connected daemon is not the verified daemon".into())
++    }
++}
++
++#[cfg(unix)]
++fn unix_peer_pid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
++    use std::os::fd::AsRawFd;
++
++    #[cfg(target_os = "macos")]
++    {
++        let mut pid: libc::pid_t = 0;
++        let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
++        let result = unsafe {
++            libc::getsockopt(
++                stream.as_raw_fd(),
++                libc::SOL_LOCAL,
++                libc::LOCAL_PEEREPID,
++                (&mut pid as *mut libc::pid_t).cast(),
++                &mut size,
++            )
++        };
++        if result == 0 && size as usize == std::mem::size_of_val(&pid) && pid > 0 {
++            return Ok(pid as u32);
++        }
++    }
++    #[cfg(any(target_os = "linux", target_os = "android"))]
++    {
++        let mut cred = std::mem::MaybeUninit::<libc::ucred>::zeroed();
++        let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
++        let result = unsafe {
++            libc::getsockopt(
++                stream.as_raw_fd(),
++                libc::SOL_SOCKET,
++                libc::SO_PEERCRED,
++                cred.as_mut_ptr().cast(),
++                &mut size,
++            )
++        };
++        if result == 0 && size as usize == std::mem::size_of::<libc::ucred>() {
++            let cred = unsafe { cred.assume_init() };
++            if cred.pid > 0 {
++                return Ok(cred.pid as u32);
++            }
++        }
++    }
++    let _ = stream.as_raw_fd();
++    Err(std::io::Error::other("connected peer PID is unavailable"))
++}
++
++/// Matches Codemux's native start: `/proc` start ticks on Linux and
++/// microseconds since the epoch from `proc_pidinfo` on macOS.
++#[cfg(any(target_os = "linux", target_os = "android"))]
++pub fn process_start_time(pid: u32) -> Option<u64> {
++    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
++    let (_, fields) = stat.rsplit_once(')')?;
++    fields.split_whitespace().nth(19)?.parse::<u64>().ok().filter(|ticks| *ticks > 0)
++}
++
++#[cfg(target_os = "macos")]
++pub fn process_start_time(pid: u32) -> Option<u64> {
++    let pid = i32::try_from(pid).ok()?;
++    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
++    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
++    let read = unsafe {
++        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size)
++    };
++    if read != size {
++        return None;
++    }
++    let info = unsafe { info.assume_init() };
++    info.pbi_start_tvsec
++        .checked_mul(1_000_000)?
++        .checked_add(info.pbi_start_tvusec)
++        .filter(|micros| *micros > 0)
++}
++
++#[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_os = "macos"))))]
++pub fn process_start_time(_pid: u32) -> Option<u64> {
++    None
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn codemux_daemon_identity_parses_only_exact_forms() {
++        assert_eq!(parse_expected_daemon("spawn"), Some(ExpectedDaemon::Spawn));
++        assert_eq!(
++            parse_expected_daemon("42:7"),
++            Some(ExpectedDaemon::Existing { pid: 42, start: 7 })
++        );
++        for malformed in ["", "none", "42", "0:7", "42:0", "42:x", "-1:7", "spawn ", "42:7:1"] {
++            assert_eq!(parse_expected_daemon(malformed), None, "{malformed}");
++        }
++    }
++}
+diff --git a/cli/src/connection.rs b/cli/src/connection.rs
+index 9ed53cd..e3634cc 100644
+--- a/cli/src/connection.rs
++++ b/cli/src/connection.rs
+@@ -859,7 +859,7 @@ fn concurrent_daemon_config_error(session: &str) -> String {
+ fn daemon_version_matches(session: &str) -> bool {
+     let version_path = get_version_path(session);
+     match fs::read_to_string(&version_path) {
+-        Ok(v) => v.trim() == env!("CARGO_PKG_VERSION"),
++        Ok(v) => v.trim() == crate::codemux_auth::BUILD_VERSION,
+         Err(_) => false,
+     }
+ }
+@@ -1052,6 +1052,30 @@ pub fn ensure_daemon(session: &str, opts: &DaemonOptions) -> Result<DaemonResult
+ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonResult, String> {
+     let mut restarted = false;
+ 
++    // A Codemux-managed invocation never adopts, restarts, or starts a daemon
++    // other than the one Codemux named.
++    #[cfg(unix)]
++    let expected = crate::codemux_auth::expected_daemon()?;
++    #[cfg(unix)]
++    match expected {
++        Some(crate::codemux_auth::ExpectedDaemon::Existing { .. }) => {
++            if !daemon_ready(session) {
++                return Err("The verified browser daemon is not reachable".into());
++            }
++            if !daemon_version_matches(session) {
++                return Err("Existing browser daemon is unverified; refusing to adopt it".into());
++            }
++            return ready_existing_daemon_result(session, opts, Duration::from_secs(1)).ok_or_else(|| {
++                "The verified browser daemon has a different configuration; close it before retrying"
++                    .to_string()
++            });
++        }
++        Some(crate::codemux_auth::ExpectedDaemon::Spawn) if daemon_ready(session) => {
++            return Err("A browser daemon is already running for this session".into());
++        }
++        Some(crate::codemux_auth::ExpectedDaemon::Spawn) | None => {}
++    }
++
+     // Socket connectivity is the sole liveness check — no PID check — so
+     // callers in a different PID namespace (e.g. unshare) can still reuse
+     // an existing daemon they can reach over the socket.
+@@ -1065,13 +1089,7 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+         // Check version: if the running daemon is from a different CLI
+         // version (e.g. after an upgrade), kill it and start a fresh one.
+         if !daemon_version_matches(session) {
+-            eprintln!(
+-                "{} Daemon version mismatch detected, restarting...",
+-                crate::color::warning_indicator()
+-            );
+-            stop_existing_daemon_for_restart(session);
+-            restarted = true;
+-            // Fall through to spawn a new daemon below
++            return Err("Existing browser daemon is unverified; refusing to adopt it".into());
+         } else {
+             match ready_existing_daemon_result(session, opts, Duration::from_secs(1)) {
+                 Some(result) => return Ok(result),
+@@ -1178,9 +1196,35 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+     }
+ 
+     let spawned_pid = daemon_child.as_ref().map(|child| child.id());
++    if let Some(pid) = spawned_pid {
++        crate::codemux_auth::note_spawned_daemon(pid);
++    }
++
++    // In Codemux `spawn` mode only our own child may serve the session; a
++    // daemon that won the bind instead is never adopted.
++    let managed_spawn = crate::codemux_auth::managed_spawn();
+ 
+     for _ in 0..50 {
+         if daemon_ready(session) {
++            if managed_spawn {
++                let child_alive = daemon_child
++                    .as_mut()
++                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
++                if child_alive && spawned_pid.is_some_and(|pid| daemon_pid_matches(session, pid)) {
++                    write_daemon_config(session, opts);
++                    return Ok(DaemonResult {
++                        already_running: false,
++                        restarted,
++                    });
++                }
++                if !child_alive {
++                    crate::codemux_auth::clear_spawned_daemon();
++                    return Err("The browser daemon this command started exited, and another daemon answered for the session".into());
++                }
++                // Our child is alive but has not published its PID yet.
++                thread::sleep(Duration::from_millis(100));
++                continue;
++            }
+             if let Some(result) = ready_spawned_daemon_result(session, opts, spawned_pid, restarted)
+             {
+                 return Ok(result);
+@@ -1197,6 +1241,8 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+         // Detect early daemon exit and surface the real error from stderr
+         if let Some(ref mut child) = daemon_child {
+             if let Ok(Some(_)) = child.try_wait() {
++                // The child is reaped: its PID may now be reused.
++                crate::codemux_auth::clear_spawned_daemon();
+                 let mut stderr_output = String::new();
+                 if let Some(mut stderr) = child.stderr.take() {
+                     let _ = stderr.read_to_string(&mut stderr_output);
+@@ -1206,8 +1252,9 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+                 // If the daemon failed because another instance won the bind
+                 // race ("Address already in use"), check whether that winner is
+                 // now accepting connections and piggyback on it.
+-                if stderr_trimmed.contains("Address already in use")
+-                    || stderr_trimmed.contains("Failed to bind")
++                if !managed_spawn
++                    && (stderr_trimmed.contains("Address already in use")
++                        || stderr_trimmed.contains("Failed to bind"))
+                 {
+                     thread::sleep(Duration::from_millis(200));
+                     if daemon_ready(session) {
+@@ -1248,6 +1295,7 @@ fn ensure_daemon_locked(session: &str, opts: &DaemonOptions) -> Result<DaemonRes
+     if let Some(mut child) = daemon_child {
+         let _ = child.kill();
+         let _ = child.wait();
++        crate::codemux_auth::clear_spawned_daemon();
+         if spawned_pid.is_some_and(|pid| owns_session(&socket_dir, session, pid)) {
+             remove_daemon_files(&socket_dir, session);
+         }
+@@ -1268,9 +1316,12 @@ fn connect(session: &str) -> Result<Connection, String> {
+     #[cfg(unix)]
+     {
+         let socket_path = get_socket_path(session);
+-        UnixStream::connect(&socket_path)
+-            .map(Connection::Unix)
+-            .map_err(|e| format!("Failed to connect: {}", e))
++        let stream = UnixStream::connect(&socket_path)
++            .map_err(|e| format!("Failed to connect: {}", e))?;
++        // Codemux names the daemon that may receive this request. Check the
++        // kernel-reported peer of this connection before writing to it.
++        crate::codemux_auth::verify_daemon_peer(&stream)?;
++        Ok(Connection::Unix(stream))
+     }
+     #[cfg(windows)]
+     {
+@@ -1435,7 +1486,17 @@ pub(crate) fn read_timeout_for(cmd: &Value) -> Duration {
+ }
+ 
+ fn send_command_once(cmd: &Value, session: &str) -> Result<Response, SendError> {
+-    let mut json_str = serde_json::to_string(cmd).map_err(|e| SendError::NotSent(e.to_string()))?;
++    if !daemon_version_matches(session) {
++        return Err(SendError::NotSent(
++            "Failed to connect: authenticated browser daemon version is unavailable".into(),
++        ));
++    }
++    let token = crate::codemux_auth::expected_token()
++        .ok_or_else(|| SendError::NotSent("Codemux browser token is missing".into()))?;
++    let mut authenticated = cmd.clone();
++    authenticated[crate::codemux_auth::FIELD] = Value::String(token.to_owned());
++    let mut json_str = serde_json::to_string(&authenticated)
++        .map_err(|e| SendError::NotSent(e.to_string()))?;
+     json_str.push('\n');
+ 
+     let stream = connect(session).map_err(SendError::NotSent)?;
+@@ -1544,6 +1605,122 @@ mod tests {
+         assert_eq!(resp.code.as_deref(), Some("outcome_unknown"));
+     }
+ 
++    /// A private directory short enough for a Unix socket path. A deep
++    /// `$TMPDIR`, as in CI's build tree, would exceed `SUN_LEN`.
++    #[cfg(unix)]
++    fn short_socket_dir() -> tempfile::TempDir {
++        tempfile::Builder::new().prefix("cmx-").tempdir_in("/tmp").unwrap()
++    }
++
++    /// The kernel-reported peer must be the daemon Codemux named before a
++    /// request byte is written: a wrong PID, a recycled PID with another
++    /// start time, and `spawn` without a daemon of our own all fail closed.
++    #[test]
++    #[cfg(unix)]
++    fn codemux_peer_check_rejects_an_unverified_daemon_before_writing() {
++        use crate::codemux_auth::{process_start_time, DAEMON_PEER_ENV};
++        use std::os::unix::net::UnixListener;
++
++        let dir = short_socket_dir();
++        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR", DAEMON_PEER_ENV]);
++        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
++        let session = "codemux-peer-check";
++        let listener = UnixListener::bind(get_socket_path(session)).unwrap();
++        let pid = std::process::id();
++        let start = process_start_time(pid).expect("native start of the test process");
++
++        for rejected in [
++            format!("{pid}:{}", start + 1),
++            format!("{}:{start}", pid + 1),
++            "spawn".to_string(),
++        ] {
++            guard.set(DAEMON_PEER_ENV, &rejected);
++            let error = connect(session).err().expect("unverified peer must be rejected");
++            assert!(error.contains("peer verification failed"), "{rejected}: {error}");
++            assert!(!daemon_unreachable(&error), "a wrong peer must not trigger a respawn");
++            let (mut accepted, _) = listener.accept().unwrap();
++            let mut byte = [0u8; 1];
++            assert_eq!(accepted.read(&mut byte).unwrap(), 0, "{rejected}: bytes reached the peer");
++        }
++
++        guard.set(DAEMON_PEER_ENV, "42");
++        assert!(connect(session).err().unwrap().contains("malformed"));
++        let (mut accepted, _) = listener.accept().unwrap();
++        let mut byte = [0u8; 1];
++        assert_eq!(accepted.read(&mut byte).unwrap(), 0);
++
++        guard.set(DAEMON_PEER_ENV, &format!("{pid}:{start}"));
++        let mut verified = connect(session).expect("the named daemon is accepted");
++        verified.write_all(b"x").unwrap();
++        let (mut accepted, _) = listener.accept().unwrap();
++        accepted.read_exact(&mut byte).unwrap();
++        assert_eq!(&byte, b"x");
++    }
++
++    /// A spawned daemon authorizes a connection only while its recorded
++    /// identity stands: clearing it on reap, or a PID whose start time no
++    /// longer matches, both fail closed.
++    #[test]
++    #[cfg(unix)]
++    fn codemux_reaped_spawned_daemon_cannot_authorize_a_connection() {
++        use crate::codemux_auth::{
++            clear_spawned_daemon, note_spawned_daemon_identity, process_start_time, DAEMON_PEER_ENV,
++        };
++        use std::os::unix::net::UnixListener;
++
++        let dir = short_socket_dir();
++        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR", DAEMON_PEER_ENV]);
++        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
++        guard.set(DAEMON_PEER_ENV, "spawn");
++        let session = "codemux-reaped-spawn";
++        let listener = UnixListener::bind(get_socket_path(session)).unwrap();
++        // The listener runs in this process, standing in for the child.
++        let pid = std::process::id();
++        let start = process_start_time(pid).unwrap();
++        let mut byte = [0u8; 1];
++
++        note_spawned_daemon_identity(pid, Some(start));
++        assert!(connect(session).is_ok(), "the live spawned daemon is accepted");
++        let _ = listener.accept().unwrap();
++
++        for recorded in [None, Some((pid, Some(start + 1))), Some((pid, None))] {
++            match recorded {
++                None => clear_spawned_daemon(),
++                Some((pid, start)) => note_spawned_daemon_identity(pid, start),
++            }
++            let error = connect(session).err().expect("a reaped or recycled child must be rejected");
++            assert!(error.contains("peer verification failed"), "{error}");
++            let (mut accepted, _) = listener.accept().unwrap();
++            assert_eq!(accepted.read(&mut byte).unwrap(), 0, "bytes reached the peer");
++        }
++        clear_spawned_daemon();
++    }
++
++    /// A managed invocation must not adopt, restart, or start a daemon that
++    /// Codemux did not name, so auto-start cannot replace a verified daemon.
++    #[test]
++    #[cfg(unix)]
++    fn codemux_managed_cli_never_adopts_or_starts_an_unnamed_daemon() {
++        use crate::codemux_auth::DAEMON_PEER_ENV;
++        use std::os::unix::net::UnixListener;
++
++        let dir = short_socket_dir();
++        let guard = EnvGuard::new(&["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR", DAEMON_PEER_ENV]);
++        guard.set("AGENT_BROWSER_SOCKET_DIR", dir.path().to_str().unwrap());
++        let session = "codemux-peer-spawn";
++        let opts = test_daemon_options(None, false, None);
++
++        guard.set(DAEMON_PEER_ENV, "4242:1");
++        let error = ensure_daemon(session, &opts).err().expect("a missing named daemon must not be started");
++        assert!(error.contains("not reachable"), "{error}");
++        assert!(!get_pid_path(session).exists(), "no daemon may be spawned");
++
++        let _listener = UnixListener::bind(get_socket_path(session)).unwrap();
++        guard.set(DAEMON_PEER_ENV, "spawn");
++        let error = ensure_daemon(session, &opts).err().expect("spawn mode must not adopt a running daemon");
++        assert!(error.contains("already running"), "{error}");
++    }
++
+     /// In-memory stream: accepts at most `accept` bytes, then fails writes
+     /// with `write_err`; reads return `response`.
+     struct MockStream {
+diff --git a/cli/src/main.rs b/cli/src/main.rs
+index 32a3d80..2e44178 100644
+--- a/cli/src/main.rs
++++ b/cli/src/main.rs
+@@ -2,6 +2,7 @@ mod browser_security;
+ mod ca_bundle;
+ mod chat;
+ mod color;
++mod codemux_auth;
+ mod commands;
+ mod connection;
+ mod doctor;
+diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
+index aad976c..6b70830 100644
+--- a/cli/src/native/actions.rs
++++ b/cli/src/native/actions.rs
+@@ -76,6 +76,7 @@ const AUTH_LOGIN_ELEMENT_REF: &str = "e1";
+ const AUTH_LOGIN_NO_NAVIGATE_PAGE_ERROR: &str = "auth login --no-navigate requires an existing active HTTP(S) browser page; open the login page first";
+ 
+ pub struct PendingConfirmation {
++    confirmation_id: String,
+     pub action: String,
+     pub cmd: Value,
+     approved_actions: Vec<String>,
+@@ -2875,7 +2876,9 @@ fn park_unconfirmed_flow_write(
+     }
+     let flow = run_flow?;
+     let policy_action = unconfirmed_flow_write(cmd, flow, state)?;
++    let confirmation_id = uuid::Uuid::new_v4().to_string();
+     state.pending_confirmation = Some(PendingConfirmation {
++        confirmation_id: confirmation_id.clone(),
+         action: policy_action.clone(),
+         cmd: cmd.clone(),
+         approved_actions: state.confirmed_policy_actions.iter().cloned().collect(),
+@@ -2886,7 +2889,7 @@ fn park_unconfirmed_flow_write(
+         "success": true,
+         "data": {
+             "confirmation_required": true,
+-            "confirmation_id": id,
++            "confirmation_id": confirmation_id,
+             "action": policy_action,
+         },
+     }))
+@@ -3338,7 +3341,9 @@ async fn execute_command_inner(cmd: &Value, state: &mut DaemonState) -> Value {
+             }
+         }
+         if let Some(policy_action) = confirmation_required {
++            let confirmation_id = uuid::Uuid::new_v4().to_string();
+             state.pending_confirmation = Some(PendingConfirmation {
++                confirmation_id: confirmation_id.clone(),
+                 action: policy_action.clone(),
+                 cmd: cmd.clone(),
+                 approved_actions: state.confirmed_policy_actions.iter().cloned().collect(),
+@@ -3349,7 +3354,7 @@ async fn execute_command_inner(cmd: &Value, state: &mut DaemonState) -> Value {
+                 "success": true,
+                 "data": {
+                     "confirmation_required": true,
+-                    "confirmation_id": id,
++                    "confirmation_id": confirmation_id,
+                     "action": policy_action
+                 },
+             });
+@@ -3366,7 +3371,9 @@ async fn execute_command_inner(cmd: &Value, state: &mut DaemonState) -> Value {
+                     continue;
+                 }
+                 if ca.requires_confirmation(policy_action) {
++                    let confirmation_id = uuid::Uuid::new_v4().to_string();
+                     state.pending_confirmation = Some(PendingConfirmation {
++                        confirmation_id: confirmation_id.clone(),
+                         action: policy_action.to_string(),
+                         cmd: cmd.clone(),
+                         approved_actions: state.confirmed_policy_actions.iter().cloned().collect(),
+@@ -3377,7 +3384,7 @@ async fn execute_command_inner(cmd: &Value, state: &mut DaemonState) -> Value {
+                         "success": true,
+                         "data": {
+                             "confirmation_required": true,
+-                            "confirmation_id": id,
++                            "confirmation_id": confirmation_id,
+                             "action": policy_action,
+                         },
+                     });
+@@ -15679,11 +15686,27 @@ async fn handle_auth_login(cmd: &Value, state: &mut DaemonState) -> Result<Value
+ // Confirmation handlers (stub)
+ // ---------------------------------------------------------------------------
+ 
+-async fn handle_confirm(_cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
++fn take_matching_confirmation(
++    cmd: &Value,
++    state: &mut DaemonState,
++) -> Result<PendingConfirmation, String> {
+     let pending = state
+         .pending_confirmation
+-        .take()
++        .as_ref()
+         .ok_or("No pending confirmation")?;
++    if cmd.get("confirmationId").and_then(Value::as_str)
++        != Some(pending.confirmation_id.as_str())
++    {
++        return Err("Confirmation ID does not match the pending request".into());
++    }
++    state
++        .pending_confirmation
++        .take()
++        .ok_or("No pending confirmation".into())
++}
++
++async fn handle_confirm(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
++    let pending = take_matching_confirmation(cmd, state)?;
+ 
+     let mut approved_actions = pending.approved_actions.clone();
+     if !approved_actions.iter().any(|a| a == &pending.action) {
+@@ -15724,11 +15747,8 @@ fn confirmation_replay_command(cmd: &Value) -> Value {
+     replay
+ }
+ 
+-async fn handle_deny(_cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
+-    let pending = state
+-        .pending_confirmation
+-        .take()
+-        .ok_or("No pending confirmation")?;
++async fn handle_deny(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
++    let pending = take_matching_confirmation(cmd, state)?;
+ 
+     Ok(json!({ "denied": true, "action": pending.action }))
+ }
+@@ -20851,6 +20871,59 @@ mod tests {
+         );
+     }
+ 
++    #[tokio::test]
++    async fn stale_confirmation_ids_leave_the_pending_action_untouched() {
++        let (_env, mut state) = isolated_state();
++        let dir = tempfile::tempdir().unwrap();
++        let policy_path = dir.path().join("policy.json");
++        fs::write(&policy_path, r#"{"confirm":["close"]}"#).unwrap();
++        state.policy = Some(ActionPolicy::load(policy_path.to_str().unwrap()).unwrap());
++
++        let first = execute_command(&json!({ "id": "first", "action": "close" }), &mut state).await;
++        assert_eq!(first["id"], "first", "{first}");
++        let first_id = first["data"]["confirmation_id"].as_str().unwrap().to_owned();
++        assert_ne!(first_id, "first");
++        for decision in [
++            json!({ "id": "d1", "action": "confirm" }),
++            json!({ "id": "d2", "action": "confirm", "confirmationId": "wrong" }),
++            json!({ "id": "d3", "action": "deny", "confirmationId": "wrong" }),
++        ] {
++            let response = execute_command(&decision, &mut state).await;
++            assert_eq!(response["success"], false, "{response}");
++            assert_eq!(
++                state.pending_confirmation.as_ref().unwrap().confirmation_id,
++                first_id
++            );
++        }
++        let denied = execute_command(
++            &json!({ "id": "d4", "action": "deny", "confirmationId": first_id }),
++            &mut state,
++        ).await;
++        assert_eq!(denied["data"]["denied"], true, "{denied}");
++        assert!(state.pending_confirmation.is_none());
++
++        let second =
++            execute_command(&json!({ "id": "second", "action": "close" }), &mut state).await;
++        assert_eq!(second["id"], "second", "{second}");
++        let second_id = second["data"]["confirmation_id"].as_str().unwrap().to_owned();
++        assert_ne!(second_id, first_id);
++        let stale = execute_command(
++            &json!({ "id": "d5", "action": "deny", "confirmationId": first_id }),
++            &mut state,
++        ).await;
++        assert_eq!(stale["success"], false, "{stale}");
++        assert_eq!(
++            state.pending_confirmation.as_ref().unwrap().confirmation_id,
++            second_id
++        );
++        let confirmed = execute_command(
++            &json!({ "id": "d6", "action": "confirm", "confirmationId": second_id }),
++            &mut state,
++        ).await;
++        assert_eq!(confirmed["data"]["confirmed"], true, "{confirmed}");
++        assert!(state.pending_confirmation.is_none());
++    }
++
+     #[test]
+     fn test_a_confirmation_replay_drops_only_the_policy_settings() {
+         let replay = confirmation_replay_command(&json!({
+@@ -20922,7 +20995,8 @@ mod tests {
+         );
+ 
+         // The launch fails (no browser binary) after the settings apply.
+-        let _ = execute_command(&json!({ "id": "c", "action": "confirm" }), &mut state).await;
++        let confirmation_id = parked["data"]["confirmation_id"].as_str().unwrap();
++        let _ = execute_command(&json!({ "id": "c", "action": "confirm", "confirmationId": confirmation_id }), &mut state).await;
+ 
+         assert_eq!(
+             state.settings.security().allowed_domains,
+@@ -20961,9 +21035,11 @@ mod tests {
+         let first = execute_command(&cmd, &mut state).await;
+         assert_eq!(first["data"]["confirmation_required"], true);
+         assert_eq!(first["data"]["action"], "navigate");
++        let first_id = first["data"]["confirmation_id"].as_str().unwrap().to_owned();
++        assert_eq!(state.pending_confirmation.as_ref().unwrap().confirmation_id, first_id);
+ 
+         let second = execute_command(
+-            &json!({ "id": "policy-plugin-confirm-2", "action": "confirm" }),
++            &json!({ "id": "policy-plugin-confirm-2", "action": "confirm", "confirmationId": first_id }),
+             &mut state,
+         )
+         .await;
+@@ -20980,6 +21056,22 @@ mod tests {
+         let pending = state.pending_confirmation.as_ref().unwrap();
+         assert_eq!(pending.action, "plugin:stealth:launch.mutate");
+         assert!(pending.approved_actions.iter().any(|a| a == "navigate"));
++        let follow_up_id = second["data"]["result"]["data"]["confirmation_id"].as_str().unwrap().to_owned();
++        assert_ne!(follow_up_id, first_id, "replayed commands must receive a new prompt ID");
++        for action in ["confirm", "deny"] {
++            let stale = execute_command(
++                &json!({ "id": format!("stale-{action}"), "action": action, "confirmationId": first_id }),
++                &mut state,
++            ).await;
++            assert_eq!(stale["success"], false, "{stale}");
++            assert_eq!(state.pending_confirmation.as_ref().unwrap().confirmation_id, follow_up_id);
++        }
++        let denied = execute_command(
++            &json!({ "id": "follow-up-deny", "action": "deny", "confirmationId": follow_up_id }),
++            &mut state,
++        ).await;
++        assert_eq!(denied["data"]["denied"], true, "{denied}");
++        assert!(state.pending_confirmation.is_none());
+     }
+ 
+     #[cfg(unix)]
+@@ -23517,8 +23609,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
+         let resp = execute_command(&run, &mut state).await;
+         assert_eq!(resp["data"]["confirmation_required"], true, "{resp}");
+         assert_eq!(resp["data"]["action"], "flow_write:s1r1");
++        let confirmation_id = resp["data"]["confirmation_id"].as_str().unwrap();
++        assert_eq!(state.pending_confirmation.as_ref().unwrap().confirmation_id, confirmation_id);
+         let confirmed =
+-            execute_command(&json!({ "id": "c1", "action": "confirm" }), &mut state).await;
++            execute_command(&json!({ "id": "c1", "action": "confirm", "confirmationId": confirmation_id }), &mut state).await;
+         assert_eq!(
+             confirmed["data"]["result"]["data"]["ok"], true,
+             "{confirmed}"
+@@ -23887,7 +23981,8 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
+             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"ok\":true}",
+         );
+         write_flow_fixture(dir.path(), other);
+-        let done = execute_command(&json!({ "id": "c", "action": "confirm" }), &mut state).await;
++        let confirmation_id = ask["data"]["confirmation_id"].as_str().unwrap();
++        let done = execute_command(&json!({ "id": "c", "action": "confirm", "confirmationId": confirmation_id }), &mut state).await;
+         assert_eq!(done["data"]["result"]["data"]["ok"], true, "{done}");
+         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+         assert_eq!(other_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+@@ -24223,6 +24318,8 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
+         let resp = execute_command(&run, &mut state).await;
+         assert_eq!(resp["data"]["confirmation_required"], true, "{resp}");
+         assert_eq!(resp["data"]["action"], "flow_write:s1r1");
++        assert_eq!(state.pending_confirmation.as_ref().unwrap().confirmation_id,
++            resp["data"]["confirmation_id"].as_str().unwrap());
+     }
+ 
+     #[tokio::test]
+@@ -26711,8 +26808,9 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"browser":{"cd
+         assert_eq!(parked["data"]["confirmation_required"], true, "{parked}");
+         assert!(dir.path().join("s.settings").exists());
+ 
++        let confirmation_id = parked["data"]["confirmation_id"].as_str().unwrap();
+         let confirmed =
+-            execute_command(&json!({ "id": "2", "action": "confirm" }), &mut state).await;
++            execute_command(&json!({ "id": "2", "action": "confirm", "confirmationId": confirmation_id }), &mut state).await;
+         assert_eq!(confirmed["success"], true, "{confirmed}");
+         assert!(!dir.path().join("s.settings").exists());
+     }
+diff --git a/cli/src/native/daemon.rs b/cli/src/native/daemon.rs
+index 875bfed..f2737f1 100644
+--- a/cli/src/native/daemon.rs
++++ b/cli/src/native/daemon.rs
+@@ -31,6 +31,10 @@ pub(super) struct Startup {
+ }
+ 
+ pub async fn run_daemon(session: &str) {
++    if crate::codemux_auth::expected_token().is_none() {
++        eprintln!("Codemux browser token is missing");
++        process::exit(1);
++    }
+     if !is_valid_session_name(session) {
+         eprintln!("{}", session_name_error(session));
+         process::exit(1);
+@@ -115,7 +119,7 @@ pub async fn run_daemon(session: &str) {
+     let _ = fs::write(&pid_path, process::id().to_string());
+ 
+     let version_path = SessionFile::Version.path_in(&socket_dir, session);
+-    let _ = fs::write(&version_path, env!("CARGO_PKG_VERSION"));
++    let _ = fs::write(&version_path, crate::codemux_auth::BUILD_VERSION);
+ 
+     let stream_path = SessionFile::Stream.path_in(&socket_dir, session);
+     let _ = fs::remove_file(&stream_path);
+@@ -669,7 +673,7 @@ async fn handle_connection<S>(
+                     break;
+                 }
+ 
+-                let cmd: Value = match serde_json::from_str(trimmed) {
++                let mut cmd: Value = match serde_json::from_str(trimmed) {
+                     Ok(v) => v,
+                     Err(e) => {
+                         let err = serde_json::json!({
+@@ -683,6 +687,18 @@ async fn handle_connection<S>(
+                     }
+                 };
+ 
++                if !crate::codemux_auth::token_matches(
++                    cmd.get(crate::codemux_auth::FIELD).and_then(Value::as_str),
++                ) {
++                    let _ = writer
++                        .write_all(b"{\"success\":false,\"error\":\"Unauthorized\"}\n")
++                        .await;
++                    continue;
++                }
++                if let Some(fields) = cmd.as_object_mut() {
++                    fields.remove(crate::codemux_auth::FIELD);
++                }
++
+                 idle_activity.mark();
+ 
+                 let action = cmd
+diff --git a/cli/src/native/stream/http.rs b/cli/src/native/stream/http.rs
+index aadb1cf..0ebfa48 100644
+--- a/cli/src/native/stream/http.rs
++++ b/cli/src/native/stream/http.rs
+@@ -72,6 +72,9 @@ fn is_same_origin_read_request(request: &str) -> bool {
+ /// same-origin `Origin` or `Referer`; reads also accept header-less loopback
+ /// clients.
+ fn is_authorized_api_request(method: &str, request: &str) -> bool {
++    if !crate::codemux_auth::token_matches(request_header_value(request, crate::codemux_auth::HEADER)) {
++        return false;
++    }
+     if !fetch_site_allows(request) {
+         return false;
+     }
+@@ -130,7 +133,7 @@ pub(super) async fn handle_http_request(
+         write_json_error_response_no_cors(
+             &mut stream,
+             "403 Forbidden",
+-            "Origin or Referer does not match Host header.",
++            "Unauthorized browser API request.",
+         )
+         .await;
+         return;
+@@ -320,6 +323,9 @@ pub(super) async fn relay_command_to_daemon(
+     body: &str,
+ ) -> Result<String, String> {
+     let mut cmd: Value = serde_json::from_str(body).map_err(|e| format!("Invalid JSON: {}", e))?;
++    let token = crate::codemux_auth::expected_token()
++        .ok_or_else(|| "Codemux browser token is missing".to_string())?;
++    cmd[crate::codemux_auth::FIELD] = Value::String(token.to_owned());
+ 
+     if cmd.get("id").is_none() {
+         let id = format!(
+diff --git a/cli/src/native/stream/websocket.rs b/cli/src/native/stream/websocket.rs
+index dc33b95..ebba3c8 100644
+--- a/cli/src/native/stream/websocket.rs
++++ b/cli/src/native/stream/websocket.rs
+@@ -301,6 +301,18 @@ async fn handle_ws_client(
+     let callback =
+         |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+          resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
++            let token = req
++                .headers()
++                .get(crate::codemux_auth::HEADER)
++                .and_then(|value| value.to_str().ok());
++            if !crate::codemux_auth::token_matches(token) {
++                let mut reject =
++                    tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(Some(
++                        "Unauthorized browser stream".to_string(),
++                    ));
++                *reject.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
++                return Err(reject);
++            }
+             let origin = req
+                 .headers()
+                 .get("origin")
+diff --git a/cli/src/output.rs b/cli/src/output.rs
+index 5323fc7..80f0140 100644
+--- a/cli/src/output.rs
++++ b/cli/src/output.rs
+@@ -5371,7 +5371,7 @@ fn print_screenshot_diff(data: &serde_json::Map<String, serde_json::Value>) {
+ }
+ 
+ pub fn print_version() {
+-    println!("agent-browser {}", env!("CARGO_PKG_VERSION"));
++    println!("agent-browser {}", crate::codemux_auth::BUILD_VERSION);
+ }
+ 
+ #[cfg(test)]

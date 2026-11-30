@@ -2070,6 +2070,29 @@ async fn dispatch_socket_request<R: Runtime>(
 
             let params = request.params.get("action").cloned().unwrap_or(Value::Null);
 
+            // A read-only status query must use an existing session. The
+            // shared command path below allocates one and may create a pane.
+            if action_kind == "viewport_status" {
+                let cli_session_name = if !workspace_id.is_empty() {
+                    state.snapshot().agent_browser_sessions.iter()
+                        .find(|session| session.workspace_id.0 == workspace_id)
+                        .map(|session| session.cli_session_name.clone())
+                        .ok_or_else(|| format!("Browser session for workspace {workspace_id} is not streaming"))
+                } else {
+                    Ok(resolve_browser_id(&app, "default"))
+                };
+                let result = match cli_session_name {
+                    Ok(session) => match agent_browser.verified_stream_identity(&session).await {
+                        Ok(identity) => crate::stream_input::get_viewport(identity)
+                            .await
+                            .map(|(width, height)| serde_json::json!({ "viewport_width": width, "viewport_height": height })),
+                        Err(error) => Err(error),
+                    },
+                    Err(error) => Err(error),
+                };
+                return control_response(result);
+            }
+
             // Resolve the CLI session name to use for agent-browser commands.
             let cli_session_name = if !workspace_id.is_empty() {
                 // Allocate the stream port keyed by `cli_session_name`
@@ -2252,22 +2275,11 @@ async fn dispatch_socket_request<R: Runtime>(
                 resolve_browser_id(&app, "default")
             };
 
-            // Get the port for this session (already allocated above or in start_stream).
-            // The manager no longer registers a `workspace_id` alias, so
-            // `cli_session_name` is the only key the manager knows.
-            let vision_port = agent_browser.get_port(&cli_session_name).await
-                .unwrap_or(crate::agent_browser::DEFAULT_STREAM_PORT);
-
             let result = match action_kind.as_str() {
-                // Tier 2: coordinate-based CDP tools via stream WebSocket
-                "click_at" | "type_at" | "scroll_at" | "key_press" | "drag" => {
-                    crate::stream_input::handle_vision_action(vision_port, &action_kind, params, &cli_session_name)
-                        .await
-                        .and_then(|result| serde_json::to_value(result).map_err(|error| error.to_string()))
-                }
-                // Tier 3: OS-level kernel input via ydotool
-                "click_os" | "type_os" => {
-                    crate::os_input::handle_os_action(&action_kind, params, &cli_session_name)
+                // Direct stream and OS input share the browser confirmation
+                // lifecycle gate before resolving a port or sending input.
+                "click_at" | "type_at" | "scroll_at" | "key_press" | "drag" | "click_os" | "type_os" => {
+                    agent_browser.run_direct_input_action(&cli_session_name, &action_kind, params)
                         .await
                         .and_then(|result| serde_json::to_value(result).map_err(|error| error.to_string()))
                 }
@@ -3926,6 +3938,33 @@ mod tests {
         let unnamed = local(None, crate::agent_control::ControlAccess::ReadOnly);
         let refused = dispatch_request_as(app.handle(), &unnamed, request("web_remote_disable", serde_json::json!({}))).await;
         assert!(refused.error.as_deref().unwrap().starts_with("access_denied: "), "narrowing applies to the owner too");
+    }
+
+    #[tokio::test]
+    async fn read_only_viewport_status_does_not_create_a_browser_session_or_pane() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let state = AppStateStore::default();
+        let root = tempfile::tempdir().unwrap();
+        let workspace_id = state.create_empty_workspace_at_path(root.path().to_path_buf()).0;
+        app.manage(state);
+        app.manage(crate::agent_browser::AgentBrowserManager::default());
+        app.manage(crate::observability::ObservabilityStore::default());
+        let read_only = local(Some("reader"), crate::agent_control::ControlAccess::ReadOnly);
+        let before = app.state::<AppStateStore>().snapshot();
+        for params in [
+            serde_json::json!({ "workspace_id": workspace_id, "action": { "kind": "viewport_status" } }),
+            serde_json::json!({ "action": { "kind": "viewport_status" } }),
+        ] {
+            let response = dispatch_request_as(app.handle(), &read_only, request("browser_automation", params)).await;
+            assert!(!response.ok, "an unstarted browser has no viewport");
+            let after = app.state::<AppStateStore>().snapshot();
+            assert!(after.agent_browser_sessions.is_empty());
+            assert!(after.browser_sessions.is_empty());
+            assert_eq!(serde_json::to_value(&after.workspaces).unwrap(),
+                serde_json::to_value(&before.workspaces).unwrap(), "viewport query changed the pane tree");
+        }
     }
 
     #[tokio::test]

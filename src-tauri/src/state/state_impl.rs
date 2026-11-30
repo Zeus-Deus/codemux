@@ -5474,13 +5474,6 @@ impl AppStateStore {
         stream_port: u16,
     ) -> AgentBrowserSession {
         let mut snapshot = self.inner.lock().unwrap();
-        if let Some(session) = snapshot
-            .agent_browser_sessions
-            .iter()
-            .find(|s| s.workspace_id.0 == workspace_id)
-        {
-            return session.clone();
-        }
         // Derive a stable session name from the workspace cwd so the
         // agent-browser Chromium storage state (cookies, localStorage)
         // persists across app restarts. Workspace IDs are regenerated
@@ -5490,6 +5483,21 @@ impl AppStateStore {
             .iter()
             .find(|w| w.workspace_id.0 == workspace_id)
             .map(|w| w.cwd.clone());
+        if let Some(session) = snapshot
+            .agent_browser_sessions
+            .iter_mut()
+            .find(|s| s.workspace_id.0 == workspace_id)
+        {
+            // v0.44 accepts only letters, numbers, '-' and '_'. Existing
+            // sessions created from a directory with punctuation must be
+            // renamed before the CLI can reuse them.
+            if !valid_browser_session_name(&session.cli_session_name) {
+                if let Some(cwd) = &workspace_cwd {
+                    session.cli_session_name = stable_browser_session_name(cwd);
+                }
+            }
+            return session.clone();
+        }
         let workspace_exists = workspace_cwd.is_some();
         let cli_session_name = workspace_cwd
             .map(|cwd| stable_browser_session_name(&cwd))
@@ -9373,7 +9381,7 @@ pub(crate) fn stable_browser_session_name(cwd: &str) -> String {
     // choose, and the session name ends up in agent-browser argv and file
     // names. Keep only `[A-Za-z0-9_-]`; the hash over the full cwd still
     // keeps names that map to the same text apart.
-    let short_name: String = dir_name
+    let mut short_name: String = dir_name
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
@@ -9384,7 +9392,16 @@ pub(crate) fn stable_browser_session_name(cwd: &str) -> String {
         })
         .take(MAX_DIR_NAME)
         .collect();
+    if short_name.is_empty() {
+        short_name.push_str("default");
+    }
     format!("ws-{}-{:06x}", short_name, hash & 0xFFFFFF)
+}
+
+fn valid_browser_session_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
 }
 
 fn next_id(prefix: &str) -> String {
@@ -11358,6 +11375,28 @@ mod tests {
     }
 
     #[test]
+    fn browser_session_names_sanitize_paths_and_migrate_legacy_records() {
+        let cwd = PathBuf::from("/tmp/My Project.v2 🔒");
+        let name = stable_browser_session_name(cwd.to_str().unwrap());
+        assert!(valid_browser_session_name(&name));
+        assert!(name.len() <= 42);
+
+        let store = AppStateStore::default();
+        let workspace = store.create_workspace_at_path(cwd);
+        let first = store.resolve_agent_browser_session(&workspace.0, 9223);
+        assert_eq!(first.cli_session_name, name);
+        {
+            let mut snapshot = store.inner.lock().unwrap();
+            let session = snapshot.agent_browser_sessions.iter_mut()
+                .find(|session| session.workspace_id == workspace)
+                .unwrap();
+            session.cli_session_name = "ws-My Project.v2-abcdef".into();
+        }
+        let migrated = store.resolve_agent_browser_session(&workspace.0, 9223);
+        assert_eq!(migrated.cli_session_name, name);
+    }
+
+    #[test]
     fn stable_browser_session_name_keeps_only_safe_characters() {
         // A fork PR's head branch becomes the worktree folder name.
         let name = stable_browser_session_name(
@@ -11371,6 +11410,9 @@ mod tests {
         );
         // Plain branch names keep their existing session (and cookies).
         assert!(stable_browser_session_name("/w/repo/main").starts_with("ws-main-"));
+        let dotted = stable_browser_session_name("/workspaces/app.v2");
+        assert!(dotted.starts_with("ws-app-v2-"), "{dotted}");
+        assert!(valid_browser_session_name(&dotted));
     }
 
     #[test]

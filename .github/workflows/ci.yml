@@ -344,7 +344,8 @@ jobs:
           $name = "ripgrep-$env:RG_VERSION-x86_64-pc-windows-msvc"
           $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
           $url = "https://github.com/BurntSushi/ripgrep/releases/download/$env:RG_VERSION/$name.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 5 -RetryIntervalSec 5
+          curl.exe --fail --location --retry 5 --retry-all-errors --retry-delay 5 --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download the pinned ripgrep archive" }
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
           if ($hash -ne $env:RG_SHA256) {
             throw "ripgrep checksum mismatch: expected $env:RG_SHA256, got $hash"
@@ -358,6 +359,11 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Select native Perl for MSVC dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows-native-perl.ps1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -411,33 +417,14 @@ jobs:
       - name: Stage agent-browser sidecar binary
         shell: bash
         run: |
-          # tauri-build validates `externalBin` at compile time, so even
-          # `cargo check` fails if src-tauri/binaries/agent-browser-<target>
-          # does not exist. Our existing copy-agent-browser.sh maps the host
-          # target triple to the upstream npm package's pre-built binary.
-          #
-          # Git Bash is preinstalled on windows-latest, so `shell: bash`
-          # works on both platforms without needing a second .ps1 script.
-          bash scripts/copy-agent-browser.sh || true
-
-          # Fallback: if the copy script couldn't find the upstream binary
-          # (e.g. agent-browser's postinstall was skipped on a particular
-          # platform — see upstream issue #549), drop a zero-byte placeholder
-          # at the expected path so tauri-build's externalBin check passes.
-          # CI's job is to verify type-correctness and run unit tests, not
-          # to produce a distributable installer — an empty placeholder is
-          # sufficient for `cargo check` / `cargo test`.
+          bash scripts/copy-agent-browser.sh
           TARGET="${CARGO_BUILD_TARGET:-$(rustc -vV | grep host | cut -d' ' -f2)}"
-          mkdir -p src-tauri/binaries
           case "$TARGET" in
             *windows*) DEST="src-tauri/binaries/agent-browser-$TARGET.exe" ;;
             *)         DEST="src-tauri/binaries/agent-browser-$TARGET" ;;
           esac
-          if [ ! -f "$DEST" ]; then
-            echo "[ci] Real agent-browser binary not found at $DEST — creating placeholder"
-            touch "$DEST"
-            chmod +x "$DEST" 2>/dev/null || true
-          fi
+          node scripts/test-agent-browser-listeners.mjs "$DEST"
+          node scripts/test-agent-browser-pipe.mjs "$DEST"
 
       - name: Stage codemux-remote binary (placeholder for cargo test)
         shell: bash
@@ -448,7 +435,7 @@ jobs:
           # binary (it ships in the .deb/.rpm/AppImage). In ci.yml we
           # only need cargo check / cargo test to succeed — a zero-byte
           # placeholder satisfies the glob without spending the time to
-          # cross-compile. Same pattern as the agent-browser stage above.
+          # cross-compile.
           TARGET="${CARGO_BUILD_TARGET:-$(rustc -vV | grep host | cut -d' ' -f2)}"
           mkdir -p src-tauri/binaries
           case "$TARGET" in
@@ -616,15 +603,82 @@ jobs:
           path: windows-claude-evidence/
           if-no-files-found: warn
 
-  # ---------------------------------------------------------------------------
+  # Keep patched-source lifecycle tests off the desktop Rust job's critical
+  # path. The Windows runner also exercises real DACLs and named streams.
+  browser-sidecar-pipe-tests:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.claude_install_only)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            filter: pipe_ codemux_ stale_confirmation_ids
+          - os: windows-latest
+            filter: codemux_windows_
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Prepare Windows short filename fixtures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $volume = [IO.Path]::GetPathRoot($env:RUNNER_TEMP).TrimEnd('\')
+          fsutil 8dot3name set 2
+          if ($LASTEXITCODE -ne 0) { throw 'Could not select per-volume 8.3 settings' }
+          fsutil 8dot3name set $volume 0
+          if ($LASTEXITCODE -ne 0) { throw "Could not enable 8.3 names on $volume" }
+          $fixtures = Join-Path $env:RUNNER_TEMP 'browser-sidecar-fixtures'
+          New-Item -ItemType Directory -Path $fixtures -Force | Out-Null
+          "TEMP=$fixtures", "TMP=$fixtures", 'CODEMUX_REQUIRE_SHORT_NAME_TESTS=1' |
+            Add-Content -Path $env:GITHUB_ENV
+      - name: Test patched browser sidecar
+        shell: bash
+        env:
+          CODEMUX_BROWSER_RUN_PIPE_TESTS: '1'
+          CODEMUX_BROWSER_TEST_FILTER: ${{ matrix.filter }}
+        run: bash scripts/copy-agent-browser.sh
+
+  browser-sidecar-macos:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Setup Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: Build and test authenticated browser sidecar
+        shell: bash
+        run: |
+          # The default macOS volume is case-insensitive: run the saved-state
+          # tests for keys and paths that differ only in case on it.
+          CODEMUX_BROWSER_RUN_PIPE_TESTS=1 CODEMUX_BROWSER_TEST_FILTER=codemux_case_ \
+            bash scripts/copy-agent-browser.sh
+          TARGET="$(rustc -vV | awk '/^host:/ {print $2}')"
+          node scripts/test-agent-browser-listeners.mjs "src-tauri/binaries/agent-browser-$TARGET"
+          node scripts/test-agent-browser-pipe.mjs "src-tauri/binaries/agent-browser-$TARGET"
+          cargo test -j 2 --locked --manifest-path scripts/browser-benchmark/Cargo.toml --bin browser-benchmark failed_mac_open_closes_its_late_published_daemon -- --test-threads=1
+          cargo test -j 2 --locked --manifest-path scripts/browser-benchmark/Cargo.toml --bin browser-benchmark verified_legacy_daemon_without_a_secret_is_classified_for_migration_close -- --test-threads=1
+          cargo test -j 2 --locked --manifest-path scripts/browser-benchmark/Cargo.toml --bin browser-benchmark macos_reclaims_verified_legacy_daemon_without_a_secret -- --test-threads=1
+          CODEMUX_TEST_BROWSER_SIDECAR_BIN="$PWD/src-tauri/binaries/agent-browser-$TARGET" \
+            cargo test -j 2 --locked --manifest-path scripts/browser-benchmark/Cargo.toml --bin browser-benchmark real_sidecar_prior_launch_token_recovery_and_close -- --ignored --test-threads=1
+
   # Single always-reporting status for branch protection. Path-skipped jobs
-  # conclude as "skipped" (and a skipped matrix job never expands its matrix
-  # names), so require this check rather than the individual jobs.
-  # ---------------------------------------------------------------------------
+  # conclude as "skipped", so require this check rather than individual jobs.
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [changes, web-checks, iroh-wasm, rust]
+    needs: [changes, web-checks, iroh-wasm, rust, browser-sidecar-pipe-tests, browser-sidecar-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
