@@ -1142,7 +1142,7 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
 /// What a live `connect` says when its reply shows the relay transport not
 /// running yet: the settings are saved, but the device can't be reached
 /// from anywhere until it starts.
-fn relay_start_note(status: &Value) -> Option<String> {
+pub(crate) fn relay_start_note(status: &Value) -> Option<String> {
     if status["relay_running"].as_bool() != Some(false) {
         return None;
     }
@@ -1436,8 +1436,14 @@ fn managed_shutdown_refusal(error: String) -> String {
     }
 }
 
-/// Polls while the managed service stops itself: up to 30 s.
-const SHUTDOWN_POLL_ATTEMPTS: usize = 60;
+/// Polls while the managed service stops itself: up to 120 s. The server's
+/// bounded teardown is at most about 76 s: the reply delay (0.25 s), the
+/// request drain (20 s), the relay (5 s, never queued behind a relay
+/// change), plugin transport (3 s), OpenCode (40 s lock + 5 s), and SSH
+/// tunnels (3 s). Joining delegation owners has no time bound; if the run
+/// outlasts this wait, `connect off` says it is still stopping, with relay
+/// and LAN already saved off.
+const SHUTDOWN_POLL_ATTEMPTS: usize = 240;
 
 const MANAGED_REPLACED: &str = "codemux.service turned remote access off and stopped, but a new run of it started before the unit was removed. That run was left installed and running. Run `codemux connect off` again to turn it off.";
 

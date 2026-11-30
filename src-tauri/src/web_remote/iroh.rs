@@ -2671,9 +2671,8 @@ struct RunningIroh {
 enum Slot {
     Running(RunningIroh),
     /// Being torn down by a spawned task; `done` turns true once it is. Its
-    /// accept loop is already signalled and aborted, so it takes nothing
-    /// new. `overdue` once a transition gave up waiting for it.
-    Stopping { id: u64, done: watch::Receiver<bool>, overdue: bool },
+    /// accept loop is already signalled and aborted, so it takes nothing new.
+    Stopping { id: u64, done: watch::Receiver<bool> },
 }
 
 /// Owns the (optional) running iroh endpoint. Lives inside [`Shared`] so the
@@ -2685,10 +2684,16 @@ pub struct IrohManager {
     /// reconcile ([`start`], [`stop_locked`], `web_remote::sync_relay`) holds
     /// it for its whole duration, from reading the saved switch to the
     /// endpoint being up or gone, so transitions run one at a time and each
-    /// acts on the config as it is when its turn comes. Lock order: taken
-    /// first, never while holding the web-remote save lock or config lock
-    /// (std mutexes held only briefly, never across an await).
+    /// acts on the config as it is when its turn comes. Each transition has
+    /// one deadline, [`TRANSITION_DEADLINE`], covering the wait for this lock
+    /// and its work. Lock order: taken first, never while holding the
+    /// web-remote save lock or config lock (std mutexes held only briefly,
+    /// never across an await). Process shutdown ([`shutdown`]) does not take
+    /// it.
     transition: tokio::sync::Mutex<()>,
+    /// Set by [`shutdown`]: transitions that get the lock afterwards do
+    /// nothing, and no endpoint is installed any more.
+    shutting_down: std::sync::atomic::AtomicBool,
     stops: std::sync::atomic::AtomicU64,
     /// `node_id` of the running endpoint (cached so the command can answer
     /// without touching the endpoint).
@@ -2707,33 +2712,65 @@ pub(crate) struct TestHooks {
     /// When set, every teardown waits here, before it joins the accept loop,
     /// for a permit.
     pub(crate) teardown_gate: Mutex<Option<Arc<Semaphore>>>,
+    /// Use [`TEST_STOP_WAIT`] and [`TEST_TRANSITION_DEADLINE`].
+    pub(crate) short_deadlines: std::sync::atomic::AtomicBool,
 }
+
+#[cfg(test)]
+pub(crate) const TEST_STOP_WAIT: Duration = Duration::from_millis(300);
+#[cfg(test)]
+pub(crate) const TEST_TRANSITION_DEADLINE: Duration = Duration::from_millis(1000);
 
 /// Proof that the caller holds the relay transition lock.
 pub(crate) type RelayTransition<'a> = tokio::sync::MutexGuard<'a, ()>;
 
-/// How long a transition waits for a stop to finish before it reports one.
-const STOP_WAIT: Duration = Duration::from_secs(5);
+/// How long anything waits for one endpoint's teardown to finish: a stop
+/// confirming itself, a start waiting to replace it, and process shutdown.
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// One relay transition's deadline, from asking for the transition lock to
+/// the end of its work (at most one [`STOP_WAIT`] inside).
+pub(crate) const TRANSITION_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(crate) const RELAY_STILL_STOPPING: &str = "the relay transport has not finished stopping yet";
+pub(crate) const PREVIOUS_RELAY_STILL_STOPPING: &str = "the previous relay endpoint is still shutting down";
+pub(crate) const RELAY_BUSY: &str = "the relay transport is busy with another change; try again in a moment";
+pub(crate) const RELAY_SHUTTING_DOWN: &str = "Codemux is shutting down";
 
 impl IrohManager {
-    /// Whether the relay endpoint is up: running, or stopping for longer
-    /// than a transition would wait (a stuck stop stays visible). A stop
-    /// still within that bound accepts nothing and reads as down;
-    /// transitions wait for it either way.
-    pub fn is_running(&self) -> bool {
-        matches!(*self.inner.lock().unwrap(), Some(Slot::Running(_)) | Some(Slot::Stopping { overdue: true, .. }))
+    /// Whether an endpoint is installed and not stopping, so its accept loop
+    /// runs: what readiness, the status's `relay_running` and registration
+    /// go by. An endpoint being torn down is never accepting.
+    pub fn accepting(&self) -> bool {
+        matches!(*self.inner.lock().unwrap(), Some(Slot::Running(_)))
     }
 
-    /// Whether any endpoint is installed, running or stopping.
-    fn is_installed(&self) -> bool {
-        self.inner.lock().unwrap().is_some()
+    /// Whether no endpoint is installed: every teardown has joined its
+    /// accept loop and closed its endpoint. What a confirmed stop requires.
+    pub fn fully_stopped(&self) -> bool {
+        self.inner.lock().unwrap().is_none()
     }
 
-    /// Take the relay transition lock.
-    pub(crate) async fn transition(&self) -> RelayTransition<'_> {
-        self.transition.lock().await
+    /// Take the relay transition lock, unless shutdown has begun. Callers
+    /// bound the wait with their [`transition_deadline`].
+    pub(crate) async fn transition(&self) -> Result<RelayTransition<'_>, String> {
+        let transition = self.transition.lock().await;
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(RELAY_SHUTTING_DOWN.into());
+        }
+        Ok(transition)
+    }
+
+    /// Install a started endpoint, unless shutdown has begun (checked under
+    /// the slot lock, which [`shutdown`] takes after setting its flag).
+    fn try_install(&self, running: RunningIroh, node_id: String) -> Result<(), RunningIroh> {
+        let mut slot = self.inner.lock().unwrap();
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(running);
+        }
+        *self.node_id.lock().unwrap() = Some(node_id);
+        *slot = Some(Slot::Running(running));
+        Ok(())
     }
 
     /// The device's iroh `node_id`: the running endpoint's if up, else the
@@ -2745,6 +2782,7 @@ impl IrohManager {
         persisted_node_id()
     }
 
+    #[cfg(test)]
     fn install(&self, running: RunningIroh, node_id: String) {
         *self.node_id.lock().unwrap() = Some(node_id);
         *self.inner.lock().unwrap() = Some(Slot::Running(running));
@@ -2761,12 +2799,38 @@ impl IrohManager {
     }
 }
 
+/// The wait for one endpoint's teardown.
+pub(crate) fn stop_wait(shared: &Shared) -> Duration {
+    #[cfg(test)]
+    if shared.iroh.test.short_deadlines.load(std::sync::atomic::Ordering::Acquire) {
+        return TEST_STOP_WAIT;
+    }
+    #[cfg(not(test))]
+    let _ = shared;
+    STOP_WAIT
+}
+
+/// One transition's end-to-end deadline.
+pub(crate) fn transition_deadline(shared: &Shared) -> Duration {
+    #[cfg(test)]
+    if shared.iroh.test.short_deadlines.load(std::sync::atomic::Ordering::Acquire) {
+        return TEST_TRANSITION_DEADLINE;
+    }
+    #[cfg(not(test))]
+    let _ = shared;
+    TRANSITION_DEADLINE
+}
+
 /// Bind the desktop iroh endpoint and start accepting connections, as one
-/// relay transition. Idempotent. Runs on the app's existing tokio runtime —
-/// no second runtime is spawned.
+/// relay transition within its deadline. Idempotent. Runs on the app's
+/// existing tokio runtime — no second runtime is spawned.
 pub(crate) async fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<(), String> {
-    let transition = shared.iroh.transition().await;
-    start_locked(app, shared, &transition).await
+    timeout(transition_deadline(shared), async {
+        let transition = shared.iroh.transition().await?;
+        start_locked(app, shared, &transition).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(RELAY_BUSY.into()))
 }
 
 /// [`start`] for a caller that holds the transition lock.
@@ -2775,10 +2839,15 @@ pub(crate) async fn start_locked<R: Runtime>(
     shared: &Arc<Shared>,
     _transition: &RelayTransition<'_>,
 ) -> Result<(), String> {
-    // A stop begun outside a transition (the kill switch) finishes first: a
-    // new endpoint never stands in for one that is still closing.
-    wait_stopped(shared).await?;
-    if shared.iroh.is_installed() {
+    // A stop begun outside a transition (the kill switch) finishes first. A
+    // replacement is not bound while the old endpoint is still closing: both
+    // would use this device's one key and node id, so the relay could route
+    // a browser to the one going away. The caller reports the error and the
+    // registration supervisor retries, so the device is not advertised.
+    if wait_stopped(shared).await.is_err() {
+        return Err(PREVIOUS_RELAY_STILL_STOPPING.into());
+    }
+    if shared.iroh.accepting() {
         return Ok(());
     }
     // Relay mode could have been switched off while this waited for its
@@ -2810,9 +2879,17 @@ pub(crate) async fn start_locked<R: Runtime>(
                 accept,
                 shutdown,
             };
-            shared.iroh.install(running, node_id.clone());
+            match shared.iroh.try_install(running, node_id.clone()) {
+                Ok(()) => true,
+                Err(refused) => {
+                    refused.shutdown.send_replace(true);
+                    refused.accept.abort();
+                    false
+                }
+            }
+        } else {
+            false
         }
-        wanted
     };
     if !installed {
         endpoint.close().await;
@@ -2875,15 +2952,15 @@ fn begin_stop(shared: &Arc<Shared>) -> Option<watch::Receiver<bool>> {
     let mut slot = shared.iroh.inner.lock().unwrap();
     match slot.take() {
         None => None,
-        Some(Slot::Stopping { id, done, overdue }) => {
+        Some(Slot::Stopping { id, done }) => {
             let waiting = done.clone();
-            *slot = Some(Slot::Stopping { id, done, overdue });
+            *slot = Some(Slot::Stopping { id, done });
             Some(waiting)
         }
         Some(Slot::Running(running)) => {
             let id = shared.iroh.stops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (finished, done) = watch::channel(false);
-            *slot = Some(Slot::Stopping { id, done: done.clone(), overdue: false });
+            *slot = Some(Slot::Stopping { id, done: done.clone() });
             running.shutdown.send_replace(true);
             running.accept.abort();
             let shared = shared.clone();
@@ -2910,16 +2987,13 @@ fn begin_stop(shared: &Arc<Shared>) -> Option<watch::Receiver<bool>> {
     }
 }
 
-/// Wait, at most [`STOP_WAIT`], for a stop to finish. On timeout the stop
-/// is marked overdue, so the relay reads as running until it finishes.
+/// Wait, at most [`stop_wait`], for a stop to finish. On timeout the slot
+/// stays `Stopping`: not accepting, and not fully stopped.
 async fn wait_done(shared: &Arc<Shared>, mut done: watch::Receiver<bool>) -> Result<(), String> {
-    if let Ok(Ok(_)) = timeout(STOP_WAIT, done.wait_for(|finished| *finished)).await {
-        return Ok(());
+    match timeout(stop_wait(shared), done.wait_for(|finished| *finished)).await {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(RELAY_STILL_STOPPING.into()),
     }
-    if let Some(Slot::Stopping { overdue, .. }) = &mut *shared.iroh.inner.lock().unwrap() {
-        *overdue = true;
-    }
-    Err(RELAY_STILL_STOPPING.into())
 }
 
 /// Wait for a stop already under way, if any.
@@ -2943,9 +3017,21 @@ pub(crate) fn stop(shared: &Arc<Shared>) {
     drop(begin_stop(shared));
 }
 
-/// Stop the endpoint as part of a transition, returning once it has stopped
-/// (including a stop someone else began), or an error after [`STOP_WAIT`].
+/// Stop the endpoint as part of a transition, returning once it is fully
+/// stopped (including a stop someone else began), or an error after
+/// [`stop_wait`].
 pub(crate) async fn stop_locked(shared: &Arc<Shared>, _transition: &RelayTransition<'_>) -> Result<(), String> {
+    match begin_stop(shared) {
+        None => Ok(()),
+        Some(done) => wait_done(shared, done).await,
+    }
+}
+
+/// Process shutdown, without queueing behind the transition lock: refuse
+/// every later transition and install, begin stopping the current endpoint
+/// now, and wait once, at most [`stop_wait`], for its teardown.
+pub(crate) async fn shutdown(shared: &Arc<Shared>) -> Result<(), String> {
+    shared.iroh.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
     match begin_stop(shared) {
         None => Ok(()),
         Some(done) => wait_done(shared, done).await,

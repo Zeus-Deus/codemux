@@ -1002,7 +1002,7 @@ async fn enable_request<R: Runtime>(
     let (status, already_running) = if lan_disabled {
         // Keep the listener off as configured. The relay starts if its own
         // switch is still on; after disconnect, neither transport starts.
-        let relay_was_up = shared.iroh.is_running();
+        let relay_was_up = shared.iroh.accepting();
         (enable_core(app, &shared).await?, relay_was_up)
     } else if already_enabled {
         if scope.is_some() || port.is_some() {
@@ -1120,23 +1120,30 @@ pub async fn control_set_relay<R: Runtime>(
 /// Bring the relay transport to the saved switch as it is now, as one relay
 /// transition (see `IrohManager::transition`): transitions run one at a
 /// time, so an earlier stop is always finished before this one reads the
-/// slot, and an older "off" can never act after a newer "on". Turning off
-/// returns once registration and the endpoint's accept loop have ended and
-/// the endpoint has closed; a stop that does not finish in time is an error,
-/// and the relay keeps reading as running. Starting reports a bind failure
-/// as the registration error, retried by the supervisor, not as an error.
+/// slot, and an older "off" can never act after a newer "on". The whole
+/// transition, waiting for its turn included, has one deadline
+/// (`iroh::TRANSITION_DEADLINE`, 10 s); past it, it fails as busy. Turning
+/// off returns once the endpoint is fully stopped: registration and the
+/// accept loop have ended and the endpoint has closed; one that does not
+/// finish within `iroh::STOP_WAIT` (5 s) is an error. Starting reports a
+/// bind failure as the registration error, retried by the supervisor, not
+/// as an error.
 pub(crate) async fn sync_relay<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<(), String> {
-    let transition = shared.iroh.transition().await;
-    let wanted = relay_wanted(&shared.config.lock().unwrap()) && !shared.stopping.load(Ordering::Acquire);
-    if !wanted {
-        return stop_relay_locked(shared, &transition).await;
-    }
-    if let Err(e) = iroh::start_locked(app, shared, &transition).await {
-        log::warn!("[codemux::web_remote] relay transport start failed: {e}");
-        shared.registration.note_transport_error(&e);
-    }
-    registration::start(app, shared);
-    Ok(())
+    tokio::time::timeout(iroh::transition_deadline(shared), async {
+        let transition = shared.iroh.transition().await?;
+        let wanted = relay_wanted(&shared.config.lock().unwrap()) && !shared.stopping.load(Ordering::Acquire);
+        if !wanted {
+            return stop_relay_locked(shared, &transition).await;
+        }
+        if let Err(e) = iroh::start_locked(app, shared, &transition).await {
+            log::warn!("[codemux::web_remote] relay transport start failed: {e}");
+            shared.registration.note_transport_error(&e);
+        }
+        registration::start(app, shared);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|_| Err(iroh::RELAY_BUSY.into()))
 }
 
 /// Stop the relay, whatever the saved switch says, under the transition
@@ -1151,10 +1158,14 @@ async fn stop_relay_locked(shared: &Arc<Shared>, transition: &iroh::RelayTransit
     iroh::stop_locked(shared, transition).await
 }
 
-/// Stop the relay for process shutdown, as a relay transition.
+/// Stop the relay for process shutdown without waiting for a transition:
+/// transitions still queued then do nothing, the current endpoint is told
+/// to stop now, and its teardown is waited for once, at most
+/// `iroh::STOP_WAIT` (5 s).
 pub(crate) async fn shutdown_relay(shared: &Arc<Shared>) -> Result<(), String> {
-    let transition = shared.iroh.transition().await;
-    stop_relay_locked(shared, &transition).await
+    shared.connections.close_transport(server::Transport::Relay);
+    registration::stop(shared);
+    iroh::shutdown(shared).await
 }
 
 /// Disable web remote access from the same-machine control socket (the
@@ -1221,7 +1232,7 @@ fn build_status<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> WebRemo
         } else {
             None
         },
-        relay_running: shared.iroh.is_running(),
+        relay_running: shared.iroh.accepting(),
         registration_error: if registration.registered || !relay_wanted(&cfg) {
             None
         } else {
@@ -3689,7 +3700,7 @@ mod tests {
         shared.iroh.test_hooks().local_bind.store(true, Ordering::Release);
         ensure_config_hydrated(app.handle(), &shared);
         sync_relay(app.handle(), &shared).await.unwrap();
-        assert!(shared.iroh.is_running(), "the relay starts");
+        assert!(shared.iroh.accepting(), "the relay starts");
         (app, shared, dir)
     }
 
@@ -3744,7 +3755,7 @@ mod tests {
         gate.add_permits(1);
         let status = socket.await.unwrap().expect("relay off once the stop finished");
         assert!(!status.relay_running && !status.relay_mode_enabled, "{status:?}");
-        assert!(!shared.iroh.is_running() && !shared.iroh.is_stopping(), "stopped, not just stopping");
+        assert!(shared.iroh.fully_stopped(), "stopped, not just stopping");
         settings.await.unwrap().unwrap();
     }
 
@@ -3769,7 +3780,7 @@ mod tests {
         let _ = off.await.unwrap();
         let status = on.await.unwrap().expect("relay on");
         assert!(status.relay_mode_enabled && status.relay_running, "{status:?}");
-        assert!(shared.iroh.is_running() && !shared.iroh.is_stopping(), "a new endpoint runs");
+        assert!(shared.iroh.accepting(), "a new endpoint runs");
         let db = app.state::<crate::database::DatabaseStore>();
         assert!(load_config_from_db(&db).relay_mode_enabled, "saved on");
     }
@@ -3795,8 +3806,79 @@ mod tests {
             }
             let saved = load_config_from_db(&app.state::<crate::database::DatabaseStore>()).relay_mode_enabled;
             assert_eq!(saved, shared.config.lock().unwrap().relay_mode_enabled, "round {round}");
-            assert_eq!(shared.iroh.is_running(), saved, "round {round}: the relay follows the final saved switch");
-            assert!(!shared.iroh.is_stopping(), "round {round}");
+            assert_eq!(shared.iroh.accepting(), saved, "round {round}: the relay follows the final saved switch");
+            assert_eq!(shared.iroh.fully_stopped(), !saved, "round {round}: nothing is left stopping");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_past_its_deadline_is_not_accepting_and_is_neither_replaced_nor_advertised() {
+        let (app, shared, _dir) = relay_app().await;
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        let gate = pause_teardowns(&shared);
+        // `connect off` whose teardown overruns its wait: not confirmed.
+        let off = control_set_relay(app.handle(), false).await.unwrap_err();
+        assert!(off.contains(iroh::RELAY_STILL_STOPPING), "{off}");
+        assert!(!shared.iroh.accepting() && !shared.iroh.fully_stopped(), "stopping: neither up nor gone");
+        assert!(!build_status(app.handle(), &shared).relay_running);
+
+        // A newer enable while that teardown is still pending: saved, but
+        // not reported ready, and no replacement shares the closing
+        // endpoint's key.
+        let on = control_set_relay(app.handle(), true).await.expect("relay on is saved");
+        assert!(on.relay_mode_enabled && !on.relay_running, "{on:?}");
+        let note = connect::relay_start_note(&serde_json::to_value(&on).unwrap()).expect("the connect reply says so");
+        assert!(note.contains(iroh::PREVIOUS_RELAY_STILL_STOPPING), "{note}");
+        assert!(!shared.iroh.accepting());
+        // The supervisor tries too, and does not reach registration.
+        let registration = shared.registration.status();
+        assert!(!registration.registered, "{registration:?}");
+        assert!(registration.last_error.as_deref().is_some_and(|error| error.contains(iroh::PREVIOUS_RELAY_STILL_STOPPING)), "{registration:?}");
+
+        // Once the old endpoint has closed, a replacement comes up.
+        gate.add_permits(1);
+        until("the old endpoint has closed", || !shared.iroh.is_stopping()).await;
+        sync_relay(app.handle(), &shared).await.unwrap();
+        assert!(shared.iroh.accepting() && build_status(app.handle(), &shared).relay_running);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn relay_shutdown_does_not_queue_behind_a_stalled_stop() {
+        let (app, shared, _dir) = relay_app().await;
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        let gate = pause_teardowns(&shared);
+        // A stalled stop holds the transition lock, and more changes queue
+        // behind it.
+        let stalled = tokio::spawn({
+            let app = app.handle().clone();
+            async move { control_set_relay(&app, false).await }
+        });
+        until("the stop has stalled", || shared.iroh.is_stopping()).await;
+        let mut queued: Vec<_> = (0..4)
+            .map(|change| {
+                let app = app.handle().clone();
+                tokio::spawn(async move { control_set_relay(&app, change % 2 == 0).await })
+            })
+            .collect();
+        queued.push(stalled);
+
+        let started = std::time::Instant::now();
+        let stopped = shutdown_relay(&shared).await;
+        let took = started.elapsed();
+        assert_eq!(stopped.unwrap_err(), iroh::RELAY_STILL_STOPPING, "its one wait ran out");
+        assert!(took < iroh::TEST_TRANSITION_DEADLINE, "shutdown waited {took:?}, more than its one stop wait");
+        // Every queued change ends within its own deadline, and none
+        // installs an endpoint after shutdown began.
+        let all = tokio::time::timeout(2 * iroh::TEST_TRANSITION_DEADLINE, async {
+            for change in queued {
+                let _ = change.await.unwrap();
+            }
+        })
+        .await;
+        assert!(all.is_ok(), "a queued change outlived its deadline");
+        assert!(!shared.iroh.accepting());
+        assert_eq!(sync_relay(app.handle(), &shared).await.unwrap_err(), iroh::RELAY_SHUTTING_DOWN);
+        gate.add_permits(1);
+        until("the stalled teardown ends", || shared.iroh.fully_stopped()).await;
     }
 }

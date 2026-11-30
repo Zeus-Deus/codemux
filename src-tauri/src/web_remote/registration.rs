@@ -303,7 +303,7 @@ async fn register_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> 
 /// rather than waiting for an app restart — then register. Returns whether
 /// the cycle ended registered.
 async fn supervise_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> bool {
-    if !shared.iroh.is_running() {
+    if !shared.iroh.accepting() {
         match super::iroh::start(app, shared).await {
             Ok(()) => super::emit_state_changed(app),
             Err(e) => {
@@ -312,6 +312,13 @@ async fn supervise_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) ->
                 super::emit_state_changed(app);
                 return false;
             }
+        }
+        // Never advertise an endpoint that is not accepting connections
+        // (relay switched off meanwhile, or the old one still closing).
+        if !shared.iroh.accepting() {
+            shared.registration.record_error(None, "relay transport is not running");
+            super::emit_state_changed(app);
+            return false;
         }
     }
     register_once(app, shared).await
@@ -446,7 +453,7 @@ mod tests {
         .await
         .expect("the supervisor must end once relay is not wanted");
         assert!(!shared.registration.is_running(), "the ended loop clears its handle");
-        assert!(!shared.iroh.is_running(), "no endpoint was bound");
+        assert!(shared.iroh.fully_stopped(), "no endpoint was bound");
 
         start(app.handle(), &shared);
         assert_eq!(
