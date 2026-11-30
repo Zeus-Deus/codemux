@@ -256,8 +256,16 @@ pub(crate) struct Shared {
     /// Held while a save takes its snapshot of `config` and writes it, so
     /// saves reach the settings row in the order their snapshots were taken
     /// and an older snapshot can never land over a newer one. It also holds
-    /// whether the settings are final (see [`SaveGate`]).
-    save_lock: Mutex<SaveGate>,
+    /// it's taken with the config lock by the save that makes them final.
+    save_lock: Mutex<()>,
+    /// The settings are final: a managed service saved remote access off for
+    /// an accepted `connect off`. Set while holding both the save lock and the
+    /// config lock, in the same critical section as that save. Every change
+    /// that could turn something on checks it while holding the config lock
+    /// ([`live_config`]), every save checks it under the save lock, and no
+    /// transport starts once it is set, so nothing done after the stop lands
+    /// or runs.
+    stopping: AtomicBool,
     pub runtime: Mutex<Option<RunningServer>>,
     /// Serialises LAN-listener binds so the boot restore, the bind-retry loop,
     /// and a user-initiated enable/retry can never race two listeners onto
@@ -295,7 +303,8 @@ impl Default for Shared {
         Self {
             config: Mutex::new(WebRemoteConfig::default()),
             config_hydrated: AtomicBool::new(false),
-            save_lock: Mutex::new(SaveGate::default()),
+            save_lock: Mutex::new(()),
+            stopping: AtomicBool::new(false),
             runtime: Mutex::new(None),
             bind_lock: tokio::sync::Mutex::new(()),
             bind_error: Mutex::new(None),
@@ -722,17 +731,30 @@ pub async fn control_connect<R: Runtime>(
     scope: Option<String>,
     port: Option<u16>,
 ) -> Result<ControlEnableResult, String> {
+    control_connect_with_account(app, scope, port, || Ok(())).await.map(|((), result)| result)
+}
+
+/// [`control_connect`] that also saves the account `connect` verified, as
+/// one unit with the remote change: `save_account` runs under the same locks,
+/// after the stop check and before the settings write, so either the whole
+/// `connect` lands before a `connect off` stop or none of it does.
+pub(crate) async fn control_connect_with_account<R: Runtime, A>(
+    app: &AppHandle<R>,
+    scope: Option<String>,
+    port: Option<u16>,
+    save_account: impl FnOnce() -> Result<A, String>,
+) -> Result<(A, ControlEnableResult), String> {
     let shared = app.state::<WebRemoteState>().shared();
     ensure_config_hydrated(app, &shared);
     let driver = AppTransports { app, shared: &shared };
     let was_bound = shared.runtime.lock().unwrap().is_some();
     let db = app.state::<crate::database::DatabaseStore>();
     let write = |cfg: &WebRemoteConfig| save_config_to_db(&db, cfg);
-    let connected = live_connect_with(&shared, &driver, write, was_bound, scope, port).await;
+    let connected = live_connect_with(&shared, &driver, write, save_account, was_bound, scope, port).await;
     emit_state_changed(app);
-    connected?;
+    let account = connected?;
     let status = build_status(app, &shared);
-    Ok(enable_result(status, false))
+    Ok((account, enable_result(status, false)))
 }
 
 /// The listener address fields a live `connect` may change.
@@ -764,25 +786,30 @@ impl ListenAddress {
 /// listener that was working, the previous address is restored and rebound,
 /// but only if the saved address is still the one this request set, so a
 /// later change in Settings is never overwritten.
-async fn live_connect_with<D: TransportDriver>(
+async fn live_connect_with<D: TransportDriver, A>(
     shared: &Shared,
     driver: &D,
     write: impl Fn(&WebRemoteConfig) -> Result<(), String>,
+    before_change: impl FnOnce() -> Result<A, String>,
     was_bound: bool,
     scope: Option<String>,
     port: Option<u16>,
-) -> Result<(), String> {
-    let (previous, requested) = commit_checked(shared, &write, |cfg| {
-        let before = ListenAddress::of(cfg);
-        connect::apply_connect_request(cfg, scope, port)?;
-        Ok(((before, ListenAddress::of(cfg)), true))
+) -> Result<A, String> {
+    let (account, previous, requested) = commit_checked(shared, &write, |cfg| {
+        // Validate first, so a bad scope saves no account either.
+        let mut next = cfg.clone();
+        let before = ListenAddress::of(&next);
+        connect::apply_connect_request(&mut next, scope, port)?;
+        let account = before_change()?;
+        *cfg = next;
+        Ok(((account, before, ListenAddress::of(cfg)), true))
     })?;
     let rebind = was_bound && previous != requested;
     if rebind {
         driver.stop_lan();
     }
     let Err(error) = reconcile_transports_with(shared, driver).await else {
-        return Ok(());
+        return Ok(account);
     };
     if !rebind {
         return Err(format!(
@@ -834,24 +861,24 @@ async fn live_connect_with<D: TransportDriver>(
     }
 }
 
-/// Whether the saved settings may still change. Set once a managed service
-/// has durably saved remote access off for an accepted `connect off`, in the
-/// same critical section as that save; from then on no live save reaches the
-/// settings row, whenever its change was made, so the stop's off state is the
-/// one that stays on disk.
-#[derive(Default)]
-struct SaveGate {
-    stopping: bool,
-}
-
 pub(crate) const STOPPING: &str = "Codemux is stopping for `codemux connect off`; remote access is saved as off and can't be changed now.";
 
 /// Refuse a remote-access change once the settings are final.
 fn ensure_not_stopping(shared: &Shared) -> Result<(), String> {
-    if shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stopping {
+    if shared.stopping.load(Ordering::Acquire) {
         return Err(STOPPING.into());
     }
     Ok(())
+}
+
+/// The live config for a change that could turn something on: locked, and
+/// refused once the settings are final. The stop sets `stopping` while
+/// holding this lock, so a change either happens before the stop's off save
+/// (which then overrides it) or is refused.
+fn live_config(shared: &Shared) -> Result<std::sync::MutexGuard<'_, WebRemoteConfig>, String> {
+    let cfg = shared.config.lock().unwrap();
+    ensure_not_stopping(shared)?;
+    Ok(cfg)
 }
 
 /// Decide, save and switch in one step: `decide` works on a copy of the live
@@ -875,11 +902,8 @@ fn commit_checked_then<T>(
     decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
     finalize: bool,
 ) -> Result<T, String> {
-    let mut gate = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if gate.stopping {
-        return Err(STOPPING.into());
-    }
-    let mut live = shared.config.lock().unwrap();
+    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut live = live_config(shared)?;
     let mut next = live.clone();
     let (result, changed) = decide(&mut next)?;
     if changed || finalize {
@@ -887,7 +911,7 @@ fn commit_checked_then<T>(
         *live = next;
     }
     if finalize {
-        gate.stopping = true;
+        shared.stopping.store(true, Ordering::Release);
     }
     Ok(result)
 }
@@ -973,11 +997,12 @@ async fn enable_request<R: Runtime>(
         // Was off. Capture the last-good config so a failed bind (e.g.
         // `--scope tailscale` with no tailnet) restores it rather than
         // leaving a bad scope persisted with the server off.
-        let previous = shared.config.lock().unwrap().clone();
-        {
-            let mut cfg = shared.config.lock().unwrap();
+        let previous = {
+            let mut cfg = live_config(&shared)?;
+            let previous = cfg.clone();
             apply_enable_request(&mut cfg, scope, port)?;
-        }
+            previous
+        };
         match enable_core(app, &shared).await {
             Ok(status) => (status, false),
             Err(e) => {
@@ -985,8 +1010,8 @@ async fn enable_request<R: Runtime>(
                 // the previous switches and scope/port too and persist the
                 // last-good config. (Relay mode is off on this path, so nothing
                 // else is running.)
-                {
-                    let mut cfg = shared.config.lock().unwrap();
+                // After a stop the settings are final; leave them.
+                if let Ok(mut cfg) = live_config(&shared) {
                     cfg.enabled = previous.enabled;
                     cfg.lan_enabled = previous.lan_enabled;
                     cfg.lan_explicitly_disabled = previous.lan_explicitly_disabled;
@@ -1134,8 +1159,8 @@ fn persist_config<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
 /// Once the settings are final, nothing is written: a change made in memory
 /// before or after that point never reaches the settings row.
 fn save_snapshot(shared: &Shared, write: impl FnOnce(&WebRemoteConfig)) {
-    let gate = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if gate.stopping {
+    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if shared.stopping.load(Ordering::Acquire) {
         eprintln!("[web-remote] {STOPPING} A change was not saved.");
         return;
     }
@@ -1314,6 +1339,8 @@ async fn start_server<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> R
     // One bind at a time: the boot restore, the retry loop, and a user
     // enable/retry can all reach here concurrently.
     let _bind = shared.bind_lock.lock().await;
+    // Nothing listens once the settings are final for a stop.
+    ensure_not_stopping(shared)?;
     // Idempotent: already bound → nothing to do.
     if shared.runtime.lock().unwrap().is_some() {
         return Ok(());
@@ -1523,7 +1550,7 @@ pub(crate) fn relay_wanted(cfg: &WebRemoteConfig) -> bool {
 /// start the registration supervisor, which also re-tries the endpoint on its
 /// own schedule. A no-op when relay is not wanted; idempotent otherwise.
 async fn start_relay<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
-    if !relay_wanted(&shared.config.lock().unwrap()) {
+    if !relay_wanted(&shared.config.lock().unwrap()) || shared.stopping.load(Ordering::Acquire) {
         return;
     }
     if let Err(e) = iroh::start(app, shared).await {
@@ -1699,8 +1726,7 @@ pub fn e2e_autostart<R: Runtime>(app: &AppHandle<R>) {
         // Same rule as every other mutate-then-persist path: load the persisted
         // row before overriding the three fields the harness owns.
         ensure_config_hydrated(&app, &shared);
-        {
-            let mut cfg = shared.config.lock().unwrap();
+        if let Ok(mut cfg) = live_config(&shared) {
             cfg.enabled = true;
             cfg.lan_enabled = true;
             cfg.lan_explicitly_disabled = false;
@@ -1789,7 +1815,7 @@ async fn enable_core<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Re
     // `persist_config` below from writing the in-memory default over every
     // other persisted field (notably `relay_mode_enabled`).
     ensure_config_hydrated(app, shared);
-    shared.config.lock().unwrap().enabled = true;
+    live_config(shared)?.enabled = true;
     persist_config(app, shared);
     if let Err(e) = reconcile_transports(app, shared).await {
         if !shared.config.lock().unwrap().relay_mode_enabled {
@@ -1943,7 +1969,7 @@ async fn set_config_core<R: Runtime>(
     }
 
     let (old_port, old_scope, old_all_opt_in, address_changed, switches_changed) = {
-        let mut cfg = shared.config.lock().unwrap();
+        let mut cfg = live_config(shared)?;
         let (old_port, old_scope, old_all_opt_in) = (cfg.port, cfg.bind_scope.clone(), cfg.allow_insecure_all_interfaces);
         let (old_lan, old_relay) = (cfg.lan_enabled, cfg.relay_mode_enabled);
         let address_changed = apply_config_change(&mut cfg, change);
@@ -1966,14 +1992,16 @@ async fn set_config_core<R: Runtime>(
             // tailnet address). Restore the previous address and rebind to it
             // so the listener keeps running on its last-good address instead of
             // being left off, then report why the change was rejected.
-            {
-                let mut cfg = shared.config.lock().unwrap();
+            // After a stop the settings are final and nothing is rebound.
+            if let Ok(mut cfg) = live_config(shared) {
                 cfg.port = old_port;
                 cfg.bind_scope = old_scope;
                 cfg.allow_insecure_all_interfaces = old_all_opt_in;
             }
             persist_config(app, shared);
-            let _ = start_listener(app, shared).await;
+            if let Err(rebind) = start_listener(app, shared).await {
+                eprintln!("[web-remote] could not rebind the previous address: {rebind}");
+            }
             emit_state_changed(app);
             return Err(e);
         }
@@ -2962,6 +2990,10 @@ mod tests {
         Ok(())
     }
 
+    fn no_account() -> Result<(), String> {
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_change_whose_save_fails_is_not_made() {
         let off = WebRemoteConfig {
@@ -2974,7 +3006,7 @@ mod tests {
         let shared = shared_with(off.clone());
         let driver = ScriptedDriver::default();
         let disk_full = |_: &WebRemoteConfig| -> Result<(), String> { Err("disk full".into()) };
-        let error = live_connect_with(&shared, &driver, disk_full, false, None, None).await.unwrap_err();
+        let error = live_connect_with(&shared, &driver, disk_full, no_account, false, None, None).await.unwrap_err();
         assert!(error.contains("disk full"), "{error}");
         let cfg = shared.config.lock().unwrap().clone();
         assert!(!cfg.relay_mode_enabled, "relay was not switched on in memory");
@@ -3037,7 +3069,7 @@ mod tests {
             driver.stop_lan();
             driver.release_relay.notify_one();
         };
-        let (connected, ()) = tokio::join!(live_connect_with(&shared, &driver, saved_ok, false, None, None), settings);
+        let (connected, ()) = tokio::join!(live_connect_with(&shared, &driver, saved_ok, no_account, false, None, None), settings);
         connected.unwrap();
 
         let cfg = shared.config.lock().unwrap().clone();
@@ -3060,7 +3092,7 @@ mod tests {
         let shared = off();
         let driver = ScriptedDriver::default();
         let saved = std::cell::Cell::new(false);
-        live_connect_with(&shared, &driver, |_: &WebRemoteConfig| { saved.set(true); Ok(()) }, false, None, None).await.unwrap();
+        live_connect_with(&shared, &driver, |_: &WebRemoteConfig| { saved.set(true); Ok(()) }, no_account, false, None, None).await.unwrap();
         assert!(saved.get(), "the decision is persisted before the transports follow");
         let cfg = shared.config.lock().unwrap().clone();
         assert!(cfg.relay_mode_enabled && !cfg.lan_enabled && cfg.lan_explicitly_disabled, "{cfg:?}");
@@ -3068,13 +3100,13 @@ mod tests {
         // An explicit port asks for the listener.
         let shared = off();
         let driver = ScriptedDriver::default();
-        live_connect_with(&shared, &driver, saved_ok, false, None, Some(4399)).await.unwrap();
+        live_connect_with(&shared, &driver, saved_ok, no_account, false, None, Some(4399)).await.unwrap();
         let cfg = shared.config.lock().unwrap().clone();
         assert!(cfg.lan_enabled && !cfg.lan_explicitly_disabled && cfg.port == 4399, "{cfg:?}");
         assert_eq!(driver.calls(), vec!["start_lan", "start_relay"]);
         // An unknown scope changes nothing.
         let shared = off();
-        let error = live_connect_with(&shared, &ScriptedDriver::default(), |_: &WebRemoteConfig| -> Result<(), String> { panic!("nothing is saved") }, false, Some("moon".into()), None).await;
+        let error = live_connect_with(&shared, &ScriptedDriver::default(), |_: &WebRemoteConfig| -> Result<(), String> { panic!("nothing is saved") }, no_account, false, Some("moon".into()), None).await;
         assert!(error.is_err());
         assert!(!shared.config.lock().unwrap().relay_mode_enabled);
     }
@@ -3115,7 +3147,7 @@ mod tests {
         let shared = running();
         let driver = TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) };
         let saves = std::cell::Cell::new(0);
-        let error = live_connect_with(&shared, &driver, |_: &WebRemoteConfig| { saves.set(saves.get() + 1); Ok(()) }, true, None, Some(4399))
+        let error = live_connect_with(&shared, &driver, |_: &WebRemoteConfig| { saves.set(saves.get() + 1); Ok(()) }, no_account, true, None, Some(4399))
             .await
             .unwrap_err();
         assert!(error.contains("4399") && error.contains("stays on port 4377"), "{error}");
@@ -3139,7 +3171,7 @@ mod tests {
             fn stop_relay(&self) { self.0.stop_relay() }
         }
         let driver = MovedMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
-        let error = live_connect_with(&shared, &driver, saved_ok, true, None, Some(4399)).await.unwrap_err();
+        let error = live_connect_with(&shared, &driver, saved_ok, no_account, true, None, Some(4399)).await.unwrap_err();
         assert!(error.contains("changed again meanwhile"), "{error}");
         assert_eq!(shared.config.lock().unwrap().port, 4500);
     }
@@ -3170,7 +3202,7 @@ mod tests {
         }
         let driver = OffMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
         let saved = Mutex::new(Vec::new());
-        let error = live_connect_with(&shared, &driver, |cfg: &WebRemoteConfig| { saved.lock().unwrap().push(cfg.clone()); Ok(()) }, true, None, Some(4399))
+        let error = live_connect_with(&shared, &driver, |cfg: &WebRemoteConfig| { saved.lock().unwrap().push(cfg.clone()); Ok(()) }, no_account, true, None, Some(4399))
             .await
             .unwrap_err();
         assert!(error.contains("Port 4377 is kept") && error.contains("stays off"), "{error}");
@@ -3236,6 +3268,26 @@ mod tests {
         let disk = disk.lock().unwrap();
         assert_eq!(disk.len(), 1, "only the stop's off state was written: {disk:?}");
         assert!(!disk[0].relay_mode_enabled && !disk[0].lan_enabled && disk[0].lan_explicitly_disabled);
+    }
+
+    #[tokio::test]
+    async fn a_connect_reaching_its_change_after_the_stop_does_nothing() {
+        let shared = shared_with(WebRemoteConfig { enabled: true, ..WebRemoteConfig::default() });
+        commit_checked_then(&shared, saved_ok, |cfg| {
+            connect::apply_managed_disconnect_request(cfg);
+            Ok(((), true))
+        }, true)
+        .unwrap();
+        let driver = ScriptedDriver::default();
+        let error = live_connect_with(&shared, &driver, saved_ok, || -> Result<(), String> {
+            panic!("no account is saved after the stop")
+        }, false, None, None)
+        .await
+        .unwrap_err();
+        assert_eq!(error, STOPPING);
+        assert!(!shared.config.lock().unwrap().relay_mode_enabled);
+        assert!(driver.calls().is_empty(), "nothing was started");
+        assert!(live_config(&shared).is_err());
     }
 
     #[test]
@@ -3309,7 +3361,7 @@ mod tests {
             ..WebRemoteConfig::default()
         });
         let driver = TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) };
-        let error = live_connect_with(&shared, &driver, saved_ok, false, None, None).await.unwrap_err();
+        let error = live_connect_with(&shared, &driver, saved_ok, no_account, false, None, None).await.unwrap_err();
         assert!(error.contains("Relay is on") && error.contains("4399"), "{error}");
         assert!(shared.config.lock().unwrap().relay_mode_enabled);
     }

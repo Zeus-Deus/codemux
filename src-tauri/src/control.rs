@@ -2647,11 +2647,15 @@ async fn dispatch_socket_request<R: Runtime>(
                 Ok(args) if args.check => Ok(serde_json::json!({ "ready": true })),
                 Ok(args) => async {
                     let prepared = crate::auth::cli_login::PreparedConnectSignIn::from_request(args.session)?;
-                    let account = {
-                        let db: State<'_, crate::database::DatabaseStore> = app.state();
-                        crate::auth::cli_login::commit_connect_sign_in(&db, prepared)?.identity().to_string()
-                    };
-                    let enabled = crate::web_remote::control_connect(app, args.scope, args.port).await?;
+                    // The account is saved (at the revision read before
+                    // verification) together with the remote change, after
+                    // the stop check: a `connect` refused because the service
+                    // is stopping saves neither.
+                    let db = app.state::<crate::database::DatabaseStore>().inner();
+                    let (account, enabled) = crate::web_remote::control_connect_with_account(app, args.scope, args.port, || {
+                        crate::auth::cli_login::commit_connect_sign_in(db, prepared).map(|outcome| outcome.identity().to_string())
+                    })
+                    .await?;
                     Ok::<_, String>(serde_json::json!({
                         "account": account,
                         "enable": serde_json::to_value(enabled).map_err(|error| error.to_string())?,
@@ -3083,6 +3087,48 @@ mod tests {
         let accepted = accept_managed_shutdown(Some("run-a"), "run-a", || Ok(true), || stopped.set(true)).unwrap();
         assert_eq!(accepted, serde_json::json!({"stopping": true, "relay_was_on": true}));
         assert!(stopped.get());
+    }
+
+    /// An app whose remote-access settings were made final by an accepted
+    /// `connect off`.
+    fn stopped_app() -> tauri::App<tauri::test::MockRuntime> {
+        let app = operation_app();
+        app.manage(crate::web_remote::WebRemoteState::default());
+        crate::web_remote::commit_final_live_config(app.handle(), |cfg| {
+            crate::web_remote::connect::apply_managed_disconnect_request(cfg);
+            Ok(((), true))
+        })
+        .unwrap();
+        app
+    }
+
+    #[tokio::test]
+    async fn a_relay_change_that_reaches_its_mutation_after_the_stop_is_refused() {
+        // Admitted before the stop; its change arrives after the off save.
+        let app = stopped_app();
+        let relay = crate::web_remote::control_set_relay(app.handle(), true).await;
+        assert_eq!(relay.unwrap_err(), crate::web_remote::STOPPING);
+        let enable = crate::web_remote::control_enable_as_configured(app.handle(), None, None, false).await;
+        assert_eq!(enable.unwrap_err(), crate::web_remote::STOPPING);
+        let status = crate::web_remote::web_remote_status(app.handle().clone());
+        assert!(!status.relay_mode_enabled && !status.relay_running && !status.running, "nothing started");
+    }
+
+    #[tokio::test]
+    async fn a_connect_refused_because_the_service_is_stopping_saves_neither_account_nor_settings() {
+        let app = stopped_app();
+        let db = app.state::<crate::database::DatabaseStore>();
+        let session = serde_json::json!({
+            "revision": db.auth_session_revision().unwrap(),
+            "token": "after-the-stop",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "user": {"id": "u1", "email": "late@example.com", "name": null, "image": null},
+        });
+        let reply = dispatch_request(app.handle(), request("web_remote_connect", serde_json::json!({"session": session}))).await;
+        assert_eq!(reply.error.as_deref(), Some(crate::web_remote::STOPPING), "{:?}", reply.data);
+        assert!(crate::auth::load_token(&db).is_none(), "the account was not saved");
+        let saved = crate::web_remote::load_config_from_db(&db);
+        assert!(!saved.relay_mode_enabled && !saved.lan_enabled, "the remote settings stay off");
     }
 
     #[test]

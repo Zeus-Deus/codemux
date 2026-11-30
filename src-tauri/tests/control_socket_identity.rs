@@ -1228,13 +1228,29 @@ fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
     // Says when it runs (the request then holds its shutdown lease), and
     // stays blocked past the server's 20 s drain until the server has exited.
     let (started, release) = (serve.root.path().join("setup-started"), serve.root.path().join("setup-release"));
+    // Its own deadline (2 min) bounds it even if this test never releases it.
     let script = format!(
-        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+        "touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done",
         started.display(),
         release.display()
     );
     serve.save_project_scripts(&repo, json!({ "setup": [script] }));
-    let mut setup = {
+    /// Releases the setup script and stops the CLI this test started, by its
+    /// own handle, on any exit from the test, a failed assertion included.
+    struct Setup {
+        cli: Child,
+        release: std::path::PathBuf,
+    }
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.release, "");
+            let _ = self.cli.kill();
+            let _ = self.cli.wait();
+        }
+    }
+    let _setup = Setup {
+        release: release.clone(),
+        cli: {
         let mut cmd = Command::new(CODEMUX);
         isolate(&mut cmd, serve.root.path());
         cmd.args(["json", "rerun_setup", &json!({ "workspace_id": id }).to_string()])
@@ -1243,6 +1259,7 @@ fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap()
+        },
     };
     let deadline = Instant::now() + Duration::from_secs(60);
     while !started.exists() {
@@ -1260,10 +1277,6 @@ fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
         assert!(Instant::now() < deadline, "the server did not stop itself:\n{}", serve.log());
         std::thread::sleep(Duration::from_millis(200));
     };
-    // Let the script finish, and stop the CLI this test started by its handle.
-    std::fs::write(&release, "").unwrap();
-    let _ = setup.kill();
-    let _ = setup.wait();
     assert!(status.success(), "an accepted stop exits 0 even when teardown fails ({status}):\n{}", serve.log());
     assert!(
         serve.log().contains("stopped for `codemux connect off`; teardown reported:"),
