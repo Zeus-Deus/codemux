@@ -1097,8 +1097,11 @@ async fn enable_request<R: Runtime>(
 /// Then the relay alone is brought to the saved switch, whether or not this
 /// call changed it: a Settings change that saved the same switch may still be
 /// reconciling. The relay switch never changes whether the LAN listener is
-/// wanted, so nothing here waits on LAN work. Turning relay off returns only
-/// once the relay is confirmed stopped, and fails otherwise.
+/// wanted, so nothing here waits on LAN work. Turning relay off succeeds
+/// only with a stop confirmed under the transition lock
+/// ([`RelaySync::Stopped`]); the socket reply carries that as
+/// `relay_stop_confirmed`. If its turn found relay on again (a newer change
+/// saved it meanwhile), it fails as superseded.
 /// Deliberately the only way the CLI flips relay mode on a live instance:
 /// writing the setting row directly would be silently overwritten the next
 /// time the instance persists its in-memory config.
@@ -1113,8 +1116,24 @@ pub async fn control_set_relay<R: Runtime>(
     let shared = app.state::<WebRemoteState>().shared();
     let synced = sync_relay(app, &shared).await;
     emit_state_changed(app);
-    synced.map_err(|error| format!("Relay mode is saved as {}, but {error}. Run the command again.", if enabled { "on" } else { "off" }))?;
+    let synced = synced.map_err(|error| format!("Relay mode is saved as {}, but {error}. Run the command again.", if enabled { "on" } else { "off" }))?;
+    if !enabled && synced != RelaySync::Stopped {
+        return Err(RELAY_OFF_SUPERSEDED.into());
+    }
     Ok(build_status(app, &shared))
+}
+
+pub(crate) const RELAY_OFF_SUPERSEDED: &str = "A newer change (another `codemux connect`, or Settings) turned relay back on before this `connect off` took effect, so relay stays on. Run `codemux connect off` again to turn it off.";
+
+/// What one relay transition did, decided under the transition lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelaySync {
+    /// The saved switch was off, and the relay is fully stopped: every
+    /// teardown joined, no endpoint installed.
+    Stopped,
+    /// The saved switch was on. The endpoint is up, or its start failed in
+    /// a way the registration supervisor retries.
+    Started,
 }
 
 /// Bring the relay transport to the saved switch as it is now, as one relay
@@ -1128,22 +1147,56 @@ pub async fn control_set_relay<R: Runtime>(
 /// finish within `iroh::STOP_WAIT` (5 s) is an error. Starting reports a
 /// bind failure as the registration error, retried by the supervisor, not
 /// as an error.
-pub(crate) async fn sync_relay<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<(), String> {
-    tokio::time::timeout(iroh::transition_deadline(shared), async {
+///
+/// Invariant: while relay is wanted (and shutdown has not begun), the
+/// registration supervisor runs. It is started first, outside the deadline,
+/// so a start that times out waiting for its turn, or fails, is still
+/// retried by the supervisor without another command.
+pub(crate) async fn sync_relay<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<RelaySync, String> {
+    ensure_relay_supervised(app, shared);
+    let synced = tokio::time::timeout(iroh::transition_deadline(shared), async {
         let transition = shared.iroh.transition().await?;
-        let wanted = relay_wanted(&shared.config.lock().unwrap()) && !shared.stopping.load(Ordering::Acquire);
-        if !wanted {
-            return stop_relay_locked(shared, &transition).await;
+        if !relay_wanted_now(shared) {
+            stop_relay_locked(shared, &transition).await?;
+            // Confirmed under the lock: no transition can install between
+            // this check and the reply's success.
+            return if shared.iroh.fully_stopped() {
+                Ok(RelaySync::Stopped)
+            } else {
+                Err(iroh::RELAY_STILL_STOPPING.to_string())
+            };
         }
         if let Err(e) = iroh::start_locked(app, shared, &transition).await {
             log::warn!("[codemux::web_remote] relay transport start failed: {e}");
             shared.registration.note_transport_error(&e);
         }
-        registration::start(app, shared);
-        Ok(())
+        Ok(RelaySync::Started)
     })
     .await
-    .unwrap_or_else(|_| Err(iroh::RELAY_BUSY.into()))
+    .unwrap_or_else(|_| Err(iroh::RELAY_BUSY.into()));
+    if let Err(error) = &synced {
+        if relay_wanted_now(shared) {
+            shared.registration.note_transport_error(error);
+        }
+    }
+    // The transition may have stopped a supervisor that was started just
+    // before it, on a switch saved on again since.
+    ensure_relay_supervised(app, shared);
+    synced
+}
+
+/// Relay wanted by the saved switch, and the settings not final.
+fn relay_wanted_now(shared: &Shared) -> bool {
+    relay_wanted(&shared.config.lock().unwrap()) && !shared.stopping.load(Ordering::Acquire)
+}
+
+/// Keep the registration supervisor running while relay is wanted, unless
+/// shutdown has begun. Idempotent; it brings the endpoint up on its own
+/// schedule when a transition could not.
+fn ensure_relay_supervised<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
+    if relay_wanted_now(shared) && !shared.iroh.shutting_down() {
+        registration::start(app, shared);
+    }
 }
 
 /// Stop the relay, whatever the saved switch says, under the transition
@@ -3684,6 +3737,14 @@ mod tests {
     /// relay binds direct-only endpoints (no network). The database file
     /// lives in the returned directory.
     async fn relay_app() -> (tauri::App<tauri::test::MockRuntime>, Arc<Shared>, tempfile::TempDir) {
+        let (app, shared, dir) = relay_app_not_started();
+        sync_relay(app.handle(), &shared).await.unwrap();
+        assert!(shared.iroh.accepting(), "the relay starts");
+        (app, shared, dir)
+    }
+
+    /// [`relay_app`] before anything started the relay.
+    fn relay_app_not_started() -> (tauri::App<tauri::test::MockRuntime>, Arc<Shared>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
         update_config_headless(&db, |cfg| {
@@ -3699,8 +3760,6 @@ mod tests {
         let shared = app.state::<WebRemoteState>().shared();
         shared.iroh.test_hooks().local_bind.store(true, Ordering::Release);
         ensure_config_hydrated(app.handle(), &shared);
-        sync_relay(app.handle(), &shared).await.unwrap();
-        assert!(shared.iroh.accepting(), "the relay starts");
         (app, shared, dir)
     }
 
@@ -3802,7 +3861,12 @@ mod tests {
                 }));
             }
             for change in changes {
-                change.await.unwrap().unwrap();
+                // A socket relay-off overtaken by a newer "on" is reported
+                // as superseded, never as a stop.
+                match change.await.unwrap() {
+                    Ok(()) => {}
+                    Err(error) => assert_eq!(error, RELAY_OFF_SUPERSEDED, "round {round}"),
+                }
             }
             let saved = load_config_from_db(&app.state::<crate::database::DatabaseStore>()).relay_mode_enabled;
             assert_eq!(saved, shared.config.lock().unwrap().relay_mode_enabled, "round {round}");
@@ -3880,5 +3944,62 @@ mod tests {
         assert_eq!(sync_relay(app.handle(), &shared).await.unwrap_err(), iroh::RELAY_SHUTTING_DOWN);
         gate.add_permits(1);
         until("the stalled teardown ends", || shared.iroh.fully_stopped()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_off_is_confirmed_only_by_its_own_finished_stop() {
+        let (app, shared, _dir) = relay_app().await;
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        let gate = pause_teardowns(&shared);
+        // An older teardown is still under way.
+        stop_relay(&shared);
+        assert!(shared.iroh.is_stopping());
+
+        // Off, queued; another caller saves relay on before its turn.
+        let held = shared.iroh.transition().await.unwrap();
+        let off = tokio::spawn({
+            let app = app.handle().clone();
+            async move { control_set_relay(&app, false).await }
+        });
+        until("the off is saved", || !shared.config.lock().unwrap().relay_mode_enabled).await;
+        commit_live_config(app.handle(), |cfg| {
+            apply_config_change(cfg, relay_settings(true));
+            Ok(((), true))
+        })
+        .unwrap();
+        drop(held);
+        // Its turn found relay on: superseded, not a success.
+        assert_eq!(off.await.unwrap().unwrap_err(), RELAY_OFF_SUPERSEDED);
+
+        // A newer off while the old teardown is still held: not confirmed.
+        // (Under load its turn can also run out behind the supervisor's
+        // retry, which is not a confirmation either.)
+        let pending = control_set_relay(app.handle(), false).await.unwrap_err();
+        assert!(pending.contains(iroh::RELAY_STILL_STOPPING) || pending.contains(iroh::RELAY_BUSY), "{pending}");
+        assert!(!shared.iroh.fully_stopped());
+
+        // Once that teardown ends, an off is confirmed, fully stopped.
+        gate.add_permits(1);
+        until("the old endpoint has closed", || !shared.iroh.is_stopping()).await;
+        let stopped = control_set_relay(app.handle(), false).await.expect("confirmed");
+        assert!(!stopped.relay_running && shared.iroh.fully_stopped(), "{stopped:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_relay_start_that_times_out_is_retried_without_another_command() {
+        let (app, shared, _dir) = relay_app_not_started();
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        // Relay is saved on and nothing runs yet, not even the supervisor;
+        // the first start cannot get its turn before its deadline.
+        let held = shared.iroh.transition().await.unwrap();
+        assert_eq!(sync_relay(app.handle(), &shared).await.unwrap_err(), iroh::RELAY_BUSY);
+        assert!(!shared.iroh.accepting());
+        let registration = shared.registration.status();
+        assert!(registration.last_error.as_deref().is_some_and(|error| error.contains(iroh::RELAY_BUSY)), "{registration:?}");
+
+        // The stall clears; the supervisor brings the relay up by itself.
+        drop(held);
+        until("the supervisor started the relay", || shared.iroh.accepting()).await;
+        assert!(build_status(app.handle(), &shared).relay_running);
     }
 }

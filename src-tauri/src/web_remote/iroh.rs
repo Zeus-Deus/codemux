@@ -2751,6 +2751,11 @@ impl IrohManager {
         self.inner.lock().unwrap().is_none()
     }
 
+    /// Whether process shutdown has begun.
+    pub(crate) fn shutting_down(&self) -> bool {
+        self.shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Take the relay transition lock, unless shutdown has begun. Callers
     /// bound the wait with their [`transition_deadline`].
     pub(crate) async fn transition(&self) -> Result<RelayTransition<'_>, String> {

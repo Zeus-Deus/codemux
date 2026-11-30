@@ -48,6 +48,16 @@ const RETRY_BASE: Duration = Duration::from_secs(10);
 
 /// How long to wait after `consecutive_failures` failed cycles in a row
 /// (`>= 1`): 10s, 20s, 40s, 80s, 160s, then capped at [`REFRESH_INTERVAL`].
+fn retry_delay_for(shared: &Shared, consecutive_failures: u32) -> Duration {
+    #[cfg(test)]
+    if shared.iroh.test_hooks().short_deadlines.load(std::sync::atomic::Ordering::Acquire) {
+        return Duration::from_millis(100);
+    }
+    #[cfg(not(test))]
+    let _ = shared;
+    retry_delay(consecutive_failures)
+}
+
 fn retry_delay(consecutive_failures: u32) -> Duration {
     let doublings = consecutive_failures.saturating_sub(1).min(8);
     (RETRY_BASE * 2u32.pow(doublings)).min(REFRESH_INTERVAL)
@@ -336,7 +346,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, generatio
             tokio::time::sleep(REFRESH_INTERVAL).await;
         } else {
             failures = failures.saturating_add(1);
-            tokio::time::sleep(retry_delay(failures)).await;
+            tokio::time::sleep(retry_delay_for(&shared, failures)).await;
         }
     }
     {

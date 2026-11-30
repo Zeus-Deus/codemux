@@ -1564,10 +1564,12 @@ async fn disconnect_live(
     })
 }
 
-/// Success for a live relay-off is the instance's reply showing the relay
-/// switch off and the relay transport down, not just an accepted request.
+/// Success for a live relay-off is the instance confirming the stop, which
+/// it does only once the relay is fully stopped under its transition lock,
+/// not readiness inferred from the status. An older instance sends no
+/// confirmation, so it is never taken as one.
 pub(crate) fn relay_off_confirmed(status: &Value) -> Result<(), String> {
-    if status["relay_mode_enabled"].as_bool() == Some(false) && status["relay_running"].as_bool() == Some(false) {
+    if status["relay_stop_confirmed"].as_bool() == Some(true) && status["relay_mode_enabled"].as_bool() == Some(false) {
         Ok(())
     } else {
         Err(RELAY_NOT_CONFIRMED_OFF.into())
@@ -1647,11 +1649,13 @@ mod tests {
 
     #[test]
     fn live_relay_off_needs_the_instance_to_confirm_the_relay_stopped() {
-        assert!(relay_off_confirmed(&json!({"relay_mode_enabled": false, "relay_running": false})).is_ok());
+        assert!(relay_off_confirmed(&json!({"relay_mode_enabled": false, "relay_running": false, "relay_stop_confirmed": true})).is_ok());
         for reply in [
-            json!({"relay_mode_enabled": false, "relay_running": true}),
-            json!({"relay_mode_enabled": true, "relay_running": false}),
-            json!({"relay_mode_enabled": false}),
+            // An older instance, or a closing endpoint: not running is not
+            // a confirmed stop.
+            json!({"relay_mode_enabled": false, "relay_running": false}),
+            json!({"relay_mode_enabled": false, "relay_running": false, "relay_stop_confirmed": false}),
+            json!({"relay_mode_enabled": true, "relay_running": false, "relay_stop_confirmed": true}),
             Value::Null,
         ] {
             assert_eq!(relay_off_confirmed(&reply).unwrap_err(), RELAY_NOT_CONFIRMED_OFF, "{reply}");

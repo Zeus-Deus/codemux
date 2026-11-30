@@ -2776,9 +2776,15 @@ async fn dispatch_socket_request<R: Runtime>(
             None => Err("web_remote_set_relay requires a boolean `enabled`".to_string()),
             Some(enabled) => match app.state::<crate::database::DatabaseStore>().require_persistent_storage() {
                 Err(error) => Err(error),
-                Ok(()) => crate::web_remote::control_set_relay(app, enabled)
-                    .await
-                    .and_then(|res| serde_json::to_value(res).map_err(|error| error.to_string())),
+                // A relay-off succeeds only with its stop confirmed under
+                // the relay transition lock; the CLI requires this field.
+                Ok(()) => crate::web_remote::control_set_relay(app, enabled).await.and_then(|res| {
+                    let mut reply = serde_json::to_value(res).map_err(|error| error.to_string())?;
+                    if !enabled {
+                        reply["relay_stop_confirmed"] = Value::Bool(true);
+                    }
+                    Ok(reply)
+                }),
             },
         },
         // Reload the desktop window's page from the app process
