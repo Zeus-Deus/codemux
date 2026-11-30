@@ -498,7 +498,7 @@ socket_commands! {
     Admin => [
         "apply_preset", "write_terminal", "automation_create", "automation_update",
         "automation_set_enabled", "automation_delete", "web_remote_pair", "web_remote_enable",
-        "web_remote_set_relay", "web_remote_disable", "web_remote_connect", "agent_connector_status",
+        "web_remote_set_relay", "web_remote_disable", "web_remote_connect", "web_remote_admin_check", "agent_connector_status",
         "agent_connector_set_config", "agent_connector_approve", "agent_connector_deny",
         "agent_connector_revoke", "agent_connector_issue", "agent_connector_revoke_all",
         "delegation_authorize", "delegation_revoke", "delegation_respond",

@@ -2577,6 +2577,10 @@ async fn dispatch_socket_request<R: Runtime>(
         // revision it read first) and turns relay and remote access on. It
         // runs only after the request was authorized, so a refused `connect`
         // changes neither the saved session nor the remote settings.
+        // Changes nothing: answers whether this caller may administer remote
+        // access here (the Admin gate ran before this arm). `connect off`
+        // asks it before it stops the managed service or saves anything.
+        "web_remote_admin_check" => Ok(serde_json::json!({ "ready": true })),
         "web_remote_connect" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args {

@@ -703,26 +703,74 @@ pub async fn control_enable_as_configured<R: Runtime>(
     enable_request(app, scope, port, keep_lan_disabled).await
 }
 
-/// `codemux connect` against this running instance: relay mode on, then
-/// remote access up as configured. Whether the LAN listener stays off is
-/// decided here, on this instance's own saved switches (including an explicit
-/// LAN-off choice) as they were before relay mode is turned on, exactly as
-/// the offline `connect` does with [`connect::apply_connect_request`].
-/// Explicit `scope` / `port` still open the listener.
+/// `codemux connect` against this running instance. The relay, LAN and
+/// master switches are decided and changed together, under the config lock,
+/// from this instance's own saved switches (including an explicit LAN-off
+/// choice), with the same [`connect::apply_connect_request`] the offline
+/// `connect` uses; only then are the transports brought to that state. A
+/// change saved meanwhile (Settings turning LAN off while the relay starts)
+/// is never overwritten by a decision taken before it. Explicit `scope` /
+/// `port` still open the listener.
 pub async fn control_connect<R: Runtime>(
     app: &AppHandle<R>,
     scope: Option<String>,
     port: Option<u16>,
 ) -> Result<ControlEnableResult, String> {
-    let before = config_snapshot(app);
-    let keep_lan_disabled = keeps_lan_disabled(
-        before.relay_mode_enabled,
-        before.lan_enabled,
-        before.lan_explicitly_disabled,
-        scope.is_some() || port.is_some(),
-    );
-    control_set_relay(app, true).await?;
-    control_enable_as_configured(app, scope, port, keep_lan_disabled).await
+    let shared = app.state::<WebRemoteState>().shared();
+    ensure_config_hydrated(app, &shared);
+    let driver = AppTransports { app, shared: &shared };
+    live_connect_with(&shared, &driver, || persist_config(app, &shared), scope, port).await?;
+    emit_state_changed(app);
+    let status = build_status(app, &shared);
+    Ok(enable_result(status, false))
+}
+
+/// [`control_connect`] over a transport seam: decide and switch under the
+/// config lock, save, then reconcile. Nothing is awaited between the decision
+/// and the switch change.
+async fn live_connect_with<D: TransportDriver>(
+    shared: &Shared,
+    driver: &D,
+    persist: impl FnOnce(),
+    scope: Option<String>,
+    port: Option<u16>,
+) -> Result<(), String> {
+    let was_bound = shared.runtime.lock().unwrap().is_some();
+    let rebind = decide_live_connect(shared, scope, port)?;
+    persist();
+    reconcile_live_connect(shared, driver, rebind && was_bound).await;
+    Ok(())
+}
+
+/// The switch change of a live `connect`, in one critical section. Returns
+/// whether the listener address changed.
+fn decide_live_connect(shared: &Shared, scope: Option<String>, port: Option<u16>) -> Result<bool, String> {
+    let mut cfg = shared.config.lock().unwrap();
+    let before = (cfg.port, cfg.bind_scope.clone());
+    connect::apply_connect_request(&mut cfg, scope, port)?;
+    Ok((cfg.port, cfg.bind_scope.clone()) != before)
+}
+
+/// Bring the transports to the config as it is now. With relay mode on, a
+/// LAN bind failure is not fatal: it is recorded as the status's
+/// `bind_error` and retried, as for `enable_core`.
+async fn reconcile_live_connect<D: TransportDriver>(shared: &Shared, driver: &D, rebind: bool) {
+    if rebind {
+        driver.stop_lan();
+    }
+    let _ = reconcile_transports_with(shared, driver).await;
+}
+
+fn enable_result(status: WebRemoteStatus, already_running: bool) -> ControlEnableResult {
+    let ep = recommended_endpoint(status.port, &status.bind_scope);
+    ControlEnableResult {
+        endpoint_url: ep.as_ref().map(|e| e.url.clone()),
+        endpoint_host: ep.as_ref().map(|e| e.host.clone()),
+        endpoint_kind: ep.as_ref().map(|e| e.kind.clone()),
+        endpoint_secure: ep.as_ref().map(|e| e.secure).unwrap_or(false),
+        status,
+        already_running,
+    }
 }
 
 async fn enable_request<R: Runtime>(
@@ -823,15 +871,7 @@ async fn enable_request<R: Runtime>(
         }
     };
 
-    let ep = recommended_endpoint(status.port, &status.bind_scope);
-    Ok(ControlEnableResult {
-        endpoint_url: ep.as_ref().map(|e| e.url.clone()),
-        endpoint_host: ep.as_ref().map(|e| e.host.clone()),
-        endpoint_kind: ep.as_ref().map(|e| e.kind.clone()),
-        endpoint_secure: ep.as_ref().map(|e| e.secure).unwrap_or(false),
-        status,
-        already_running,
-    })
+    Ok(enable_result(status, already_running))
 }
 
 /// Turn the from-anywhere relay transport on or off in a RUNNING instance,
@@ -2730,6 +2770,98 @@ mod tests {
         let shared = Shared::default();
         *shared.config.lock().unwrap() = cfg;
         shared
+    }
+
+    /// Records calls like [`ScriptedDriver`], and holds relay startup until
+    /// released, so a test can change settings while `connect` is under way.
+    struct PausingDriver {
+        calls: Mutex<Vec<&'static str>>,
+        relay_started: tokio::sync::Notify,
+        release_relay: tokio::sync::Notify,
+    }
+
+    impl TransportDriver for PausingDriver {
+        async fn start_lan(&self) -> Result<(), String> {
+            self.calls.lock().unwrap().push("start_lan");
+            Ok(())
+        }
+        fn stop_lan(&self) {
+            self.calls.lock().unwrap().push("stop_lan");
+        }
+        async fn start_relay(&self) {
+            self.calls.lock().unwrap().push("start_relay");
+            self.relay_started.notify_one();
+            self.release_relay.notified().await;
+        }
+        fn stop_relay(&self) {
+            self.calls.lock().unwrap().push("stop_relay");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_connect_does_not_undo_a_lan_off_change_made_while_the_relay_starts() {
+        // LAN on, relay off: a flagless `connect` keeps the listener and adds
+        // the relay. While the relay starts, Settings turns LAN off.
+        let shared = shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: true,
+            relay_mode_enabled: false,
+            ..WebRemoteConfig::default()
+        });
+        let driver = PausingDriver {
+            calls: Mutex::new(Vec::new()),
+            relay_started: tokio::sync::Notify::new(),
+            release_relay: tokio::sync::Notify::new(),
+        };
+        let settings = async {
+            driver.relay_started.notified().await;
+            apply_config_change(&mut shared.config.lock().unwrap(), ConfigChange {
+                lan_enabled: Some(false),
+                ..ConfigChange::default()
+            });
+            driver.stop_lan();
+            driver.release_relay.notify_one();
+        };
+        let (connected, ()) = tokio::join!(live_connect_with(&shared, &driver, || {}, None, None), settings);
+        connected.unwrap();
+
+        let cfg = shared.config.lock().unwrap().clone();
+        assert!(cfg.relay_mode_enabled, "connect turned the relay on");
+        assert!(!cfg.lan_enabled && cfg.lan_explicitly_disabled, "the later LAN-off choice stands: {cfg:?}");
+        let calls = driver.calls.lock().unwrap().clone();
+        assert_eq!(calls, vec!["start_lan", "start_relay", "stop_lan"], "nothing reopened the listener");
+    }
+
+    #[tokio::test]
+    async fn live_connect_decides_lan_on_the_saved_switches() {
+        // Both transports off with LAN explicitly off: only the relay.
+        let off = || shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: false,
+            lan_explicitly_disabled: true,
+            relay_mode_enabled: false,
+            ..WebRemoteConfig::default()
+        });
+        let shared = off();
+        let driver = ScriptedDriver::default();
+        let mut saved = false;
+        live_connect_with(&shared, &driver, || saved = true, None, None).await.unwrap();
+        assert!(saved, "the decision is persisted before the transports follow");
+        let cfg = shared.config.lock().unwrap().clone();
+        assert!(cfg.relay_mode_enabled && !cfg.lan_enabled && cfg.lan_explicitly_disabled, "{cfg:?}");
+        assert_eq!(driver.calls(), vec!["stop_lan", "start_relay"]);
+        // An explicit port asks for the listener.
+        let shared = off();
+        let driver = ScriptedDriver::default();
+        live_connect_with(&shared, &driver, || {}, None, Some(4399)).await.unwrap();
+        let cfg = shared.config.lock().unwrap().clone();
+        assert!(cfg.lan_enabled && !cfg.lan_explicitly_disabled && cfg.port == 4399, "{cfg:?}");
+        assert_eq!(driver.calls(), vec!["start_lan", "start_relay"]);
+        // An unknown scope changes nothing.
+        let shared = off();
+        let error = live_connect_with(&shared, &ScriptedDriver::default(), || panic!("nothing is saved"), Some("moon".into()), None).await;
+        assert!(error.is_err());
+        assert!(!shared.config.lock().unwrap().relay_mode_enabled);
     }
 
     #[tokio::test]
