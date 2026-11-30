@@ -546,11 +546,20 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
             }),
         )
         .await;
+
+        // The command's OUTPUT must be what ends the read loop, and it must
+        // clear the floor on its own. Waiting for an `echo` marker is not
+        // enough: the tty echoes the typed line back (42 bytes framed), and
+        // when the PTY reader flushes that echo alone, the marker shows up
+        // before any frame above the floor has arrived. `printf` expands to
+        // a 211-byte line the echo cannot contain, written in one `write()`,
+        // so it lands in at least one frame well above the 64-byte floor.
+        let burst = format!("cmux-burst-{:0200}", 215);
         send_invoke(
             &mut zipped,
             4,
             "write_to_pty",
-            json!({ "data": "echo cmux-marker-215-zipped\n", "sessionId": zipped_session }),
+            json!({ "data": "printf 'cmux-burst-%0200d\\n' 215\n", "sessionId": zipped_session }),
         )
         .await;
 
@@ -573,7 +582,7 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
                     zipped_last_idx = Some(idx);
                     zipped_frames += 1;
                     zipped_pty.extend_from_slice(&payload);
-                    if String::from_utf8_lossy(&zipped_pty).contains("cmux-marker-215-zipped") {
+                    if String::from_utf8_lossy(&zipped_pty).contains(&burst) {
                         break;
                     }
                 }
@@ -596,7 +605,7 @@ fn web_remote_compresses_ws_frames_binary_frames_pty_and_gzips_http() {
         );
         assert!(
             WRAPPED_CHANNEL_FRAMES.load(std::sync::atomic::Ordering::Relaxed) > 0,
-            "an echoed command's PTY burst clears the 64-byte floor, so at least one \
+            "the command's 211-byte output clears the 64-byte floor, so at least one \
              channel frame must have arrived as a 0x03 wrapper"
         );
     });
