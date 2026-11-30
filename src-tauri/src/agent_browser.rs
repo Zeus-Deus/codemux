@@ -122,7 +122,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interactive DOM actions (click, fill, screenshot, snapshot, eval, …).
 /// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
-const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.22";
+const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.23";
 /// Patched builds whose daemon owns a managed Chrome cleanup lease and may
 /// still be reaping Chrome after its control socket is gone. `.1` carried
 /// only listener authentication; the lease arrived with the CDP pipe patch in
@@ -149,6 +149,7 @@ const MANAGED_CLEANUP_BROWSER_VERSIONS: &[&str] = &[
     "0.44.0+codemux.19",
     "0.44.0+codemux.20",
     "0.44.0+codemux.21",
+    "0.44.0+codemux.22",
     PATCHED_BROWSER_VERSION,
 ];
 
@@ -9911,7 +9912,7 @@ mod tests {
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         std::fs::write(&version_file, "0.44.0").unwrap();
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
-        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4", "0.44.0+codemux.5", "0.44.0+codemux.6", "0.44.0+codemux.7", "0.44.0+codemux.8", "0.44.0+codemux.9", "0.44.0+codemux.10", "0.44.0+codemux.11", "0.44.0+codemux.12", "0.44.0+codemux.13", "0.44.0+codemux.14", "0.44.0+codemux.15", "0.44.0+codemux.16", "0.44.0+codemux.17", "0.44.0+codemux.18", "0.44.0+codemux.19", "0.44.0+codemux.20"] {
+        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4", "0.44.0+codemux.5", "0.44.0+codemux.6", "0.44.0+codemux.7", "0.44.0+codemux.8", "0.44.0+codemux.9", "0.44.0+codemux.10", "0.44.0+codemux.11", "0.44.0+codemux.12", "0.44.0+codemux.13", "0.44.0+codemux.14", "0.44.0+codemux.15", "0.44.0+codemux.16", "0.44.0+codemux.17", "0.44.0+codemux.18", "0.44.0+codemux.19", "0.44.0+codemux.20", "0.44.0+codemux.21", "0.44.0+codemux.22"] {
             std::fs::write(&version_file, unverifying).unwrap();
             assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         }
@@ -11155,7 +11156,7 @@ mod tests {
         let app_dir = temp.path().join("app");
         std::fs::create_dir(&app_dir).unwrap();
         let binary = app_dir.join("agent-browser");
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.22'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.23'\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(bundled_browser_binary_name(), "agent-browser");
         let candidates = native_binary_candidates(
@@ -11202,13 +11203,15 @@ mod tests {
         // `.17` can recreate a snapshot under an alias or broaden its mode;
         // `.18` can truncate a live Windows export or replace its ACL;
         // `.19` misses unnamed-stream aliases and crash backups at startup;
-        // `.20` can discard a recovery backup during migration or rename.
+        // `.20` can discard a recovery backup during migration or rename;
+        // `.21` can mistake a busy backup for missing state; `.22` can block
+        // a healthy restore behind an unrelated save.
         for older in ["0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4", "0.44.0+codemux.5", "0.44.0+codemux.6", "0.44.0+codemux.7", "0.44.0+codemux.8", "0.44.0+codemux.9", "0.44.0+codemux.10", "0.44.0+codemux.11", "0.44.0+codemux.12", "0.44.0+codemux.13", "0.44.0+codemux.14", "0.44.0+codemux.15", "0.44.0+codemux.16", "0.44.0+codemux.17", "0.44.0+codemux.18", "0.44.0+codemux.19", "0.44.0+codemux.20"] {
             std::fs::write(&binary, format!("#!/bin/sh\necho 'agent-browser {older}'\n")).unwrap();
             assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
         }
 
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.22'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.23'\n").unwrap();
         assert_eq!(resolve_verified_candidate(&[binary.clone()]).unwrap(), binary.to_string_lossy());
     }
 
