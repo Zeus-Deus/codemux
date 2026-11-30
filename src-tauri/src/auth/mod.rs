@@ -669,6 +669,24 @@ pub(crate) fn save_auth_at_revision(
     Ok(saved.then_some(record))
 }
 
+/// [`save_auth_at_revision`] that also writes one settings row in the same
+/// database transaction, so the session and that setting land together or
+/// not at all.
+pub(crate) fn save_auth_and_setting_at_revision(
+    db: &DatabaseStore,
+    expected_revision: i64,
+    token: &str,
+    expires_at: &str,
+    user: Option<&AuthUser>,
+    method: &str,
+    setting: (&str, &str),
+) -> Result<Option<AuthRecord>, String> {
+    let record = AuthRecord::new(token, expires_at, user, Some(method))?;
+    let account_id = user.map(|user| user.id.as_str());
+    let saved = db.save_auth_token_and_setting_if_revision(&record.encrypted, account_id, expected_revision, setting)?;
+    Ok(saved.then_some(record))
+}
+
 fn encode_record(stored: &StoredAuth) -> Result<Vec<u8>, String> {
     let json = serde_json::to_vec(stored).map_err(|e| format!("serialize: {e}"))?;
     encrypt_data(&json)

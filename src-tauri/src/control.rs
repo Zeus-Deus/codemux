@@ -2647,13 +2647,15 @@ async fn dispatch_socket_request<R: Runtime>(
                 Ok(args) if args.check => Ok(serde_json::json!({ "ready": true })),
                 Ok(args) => async {
                     let prepared = crate::auth::cli_login::PreparedConnectSignIn::from_request(args.session)?;
-                    // The account is saved (at the revision read before
-                    // verification) together with the remote change, after
-                    // the stop check: a `connect` refused because the service
-                    // is stopping saves neither.
+                    // The account (at the revision read before verification)
+                    // and the remote settings row are saved in one database
+                    // transaction, after the stop check: a `connect` that
+                    // fails anywhere, or is refused because the service is
+                    // stopping, saves neither.
                     let db = app.state::<crate::database::DatabaseStore>().inner();
-                    let (account, enabled) = crate::web_remote::control_connect_with_account(app, args.scope, args.port, || {
-                        crate::auth::cli_login::commit_connect_sign_in(db, prepared).map(|outcome| outcome.identity().to_string())
+                    let (account, enabled) = crate::web_remote::control_connect_with_account(app, args.scope, args.port, |key, value| {
+                        crate::auth::cli_login::commit_connect_sign_in_with_setting(db, prepared, (key, value))
+                            .map(|outcome| outcome.identity().to_string())
                     })
                     .await?;
                     Ok::<_, String>(serde_json::json!({

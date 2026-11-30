@@ -6532,6 +6532,42 @@ impl DatabaseStore {
         Ok(saved)
     }
 
+    /// [`Self::save_auth_token_if_revision`] and a settings-row write in one
+    /// `IMMEDIATE` transaction: the revision check, the account-session
+    /// revocation, the auth record and the setting all commit together or not
+    /// at all. `Ok(false)` (nothing written) when the revision moved on.
+    pub(crate) fn save_auth_token_and_setting_if_revision(
+        &self,
+        encrypted_data: &[u8],
+        account_id: Option<&str>,
+        expected_revision: i64,
+        setting: (&str, &str),
+    ) -> Result<bool, String> {
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let transaction = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|error| error.to_string())?;
+            if !Self::advance_auth_revision(&transaction, Some(expected_revision))? {
+                return Ok(false);
+            }
+            Self::revoke_account_sessions(&transaction, None)?;
+            Self::write_auth_token(&transaction, encrypted_data)?;
+            Self::write_setting(&transaction, setting.0, setting.1)?;
+            transaction.commit().map_err(|error| error.to_string())?;
+        }
+        if account_id.is_some() {
+            self.mark_account_auth_verified_if_current(encrypted_data);
+        }
+        Ok(true)
+    }
+
+    /// Run SQL directly, for tests that need to inject a failure.
+    #[cfg(test)]
+    pub(crate) fn execute_batch_for_test(&self, sql: &str) {
+        self.conn.lock().unwrap().execute_batch(sql).unwrap();
+    }
+
     fn replace_auth_token(
         &self,
         encrypted_data: &[u8],
@@ -7201,6 +7237,33 @@ mod tests {
         assert!(db.load_auth_token().is_none());
         assert!(db.web_remote_get_session("account").unwrap().revoked);
         assert!(!db.web_remote_get_session("pair").unwrap().revoked);
+    }
+
+    #[test]
+    fn a_failed_setting_write_rolls_back_the_auth_save_with_it() {
+        let db = init_test_database();
+        db.set_setting("web_remote.config", "before").unwrap();
+        let revision = db.auth_session_revision().unwrap();
+        db.execute_batch_for_test(
+            "CREATE TEMP TRIGGER fail_remote_settings BEFORE UPDATE ON settings
+             WHEN NEW.key = 'web_remote.config' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let error = db
+            .save_auth_token_and_setting_if_revision(b"new-session", Some("u1"), revision, ("web_remote.config", "after"))
+            .unwrap_err();
+        assert!(error.contains("injected"), "{error}");
+        assert_eq!(db.load_auth_token(), None, "the auth record rolled back");
+        assert_eq!(db.auth_session_revision().unwrap(), revision, "and so did the revision");
+        assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("before"));
+
+        db.execute_batch_for_test("DROP TRIGGER fail_remote_settings;");
+        assert!(db.save_auth_token_and_setting_if_revision(b"new-session", Some("u1"), revision, ("web_remote.config", "after")).unwrap());
+        assert_eq!(db.load_auth_token().as_deref(), Some(&b"new-session"[..]));
+        assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("after"));
+        assert_eq!(db.auth_session_revision().unwrap(), revision + 1);
+        // A stale revision writes nothing, the setting included.
+        assert!(!db.save_auth_token_and_setting_if_revision(b"stale", None, revision, ("web_remote.config", "stale")).unwrap());
+        assert_eq!(db.get_setting("web_remote.config").as_deref(), Some("after"));
     }
 
     #[test]

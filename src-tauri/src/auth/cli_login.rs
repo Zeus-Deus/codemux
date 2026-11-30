@@ -718,10 +718,11 @@ pub(crate) async fn prepare_connect_sign_in(
     Ok(PreparedConnectSignIn::Verified(verified))
 }
 
-/// Finish `connect` sign-in while the caller holds layout ownership, or in a
-/// running instance after it authorized the request. Re-read the account in
-/// case another login completed while credentials were checked; the save is
-/// bound to the session revision read before verification.
+/// Finish `connect` sign-in while the caller holds layout ownership (no
+/// backend running). Re-read the account in case another login completed
+/// while credentials were checked; the save is bound to the session revision
+/// read before verification. A running instance uses
+/// [`commit_connect_sign_in_with_setting`] instead.
 pub(crate) fn commit_connect_sign_in(
     db: &DatabaseStore,
     prepared: PreparedConnectSignIn,
@@ -738,6 +739,40 @@ pub(crate) fn commit_connect_sign_in(
     };
     let user = persist_email_sign_in(db, verified).map_err(|e| e.user_message())?;
     Ok(SignInOutcome::SignedIn(user.email))
+}
+
+/// [`commit_connect_sign_in`] for a running instance: the verified session
+/// and the remote-access settings row (`setting`) are saved in one database
+/// transaction, at the session revision read before verification. With an
+/// account already saved, only the setting is written. On any error nothing
+/// is saved.
+pub(crate) fn commit_connect_sign_in_with_setting(
+    db: &DatabaseStore,
+    prepared: PreparedConnectSignIn,
+    setting: (&str, &str),
+) -> Result<SignInOutcome, String> {
+    if let AuthStatusReport::SignedIn { user, .. } = auth_status(db) {
+        db.set_setting(setting.0, setting.1)?;
+        let label = user
+            .map(|u| u.email)
+            .unwrap_or_else(|| "the account stored on this machine".to_string());
+        return Ok(SignInOutcome::AlreadySignedIn(label));
+    }
+    let PreparedConnectSignIn::Verified(verified) = prepared else {
+        return Err("The saved account changed during setup. Run `codemux connect` again.".into());
+    };
+    crate::auth::save_auth_and_setting_at_revision(
+        db,
+        verified.revision,
+        &verified.token,
+        &verified.expires_at,
+        Some(&verified.user),
+        "email",
+        setting,
+    )
+    .map_err(|e| format!("Could not save the session and settings: {e}"))?
+    .ok_or_else(|| SIGN_IN_SESSION_CHANGED.to_string())?;
+    Ok(SignInOutcome::SignedIn(verified.user.email))
 }
 
 /// `codemux logout`.
