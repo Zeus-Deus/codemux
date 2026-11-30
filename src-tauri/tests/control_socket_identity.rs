@@ -1162,3 +1162,53 @@ fn concurrent_first_passphrases_let_exactly_one_win() {
     assert_eq!(serve.json("owner_lock_status", "{}", &[])["data"]["enabled"], true);
 }
 
+/// The remote-access settings row as saved.
+fn saved_remote_config(root: &Path) -> Value {
+    let db_path = root.join("config").join(codemux_lib::APP_DIR_NAME).join("codemux.db");
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let text: String = db
+        .query_row("SELECT value FROM settings WHERE key = 'web_remote.config'", [], |row| row.get(0))
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// `codemux connect off` asks the managed service to stop itself, naming its
+/// systemd run. Only that run, and only for its owner, saves remote access
+/// off and exits cleanly (status 0, so `Restart=on-failure` leaves it
+/// stopped); every other request leaves it running.
+#[test]
+fn only_the_named_run_shuts_itself_down_for_the_owner() {
+    let mut serve = Serve::start(&[("INVOCATION_ID", "run-a")]);
+    let marker = [(AGENT_PROCESS, "1")];
+    // Another run, an agent, and (below) the owner lock without the
+    // passphrase are refused, and the server keeps serving.
+    let other = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-b"}), None, None);
+    assert!(other["error"].as_str().unwrap().contains("not that run"), "{other}");
+    let agent = serve.json("web_remote_managed_shutdown", &json!({"invocation_id": "run-a"}).to_string(), &marker);
+    assert_eq!(error_code(&agent), "admin_refused", "{agent}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(serve.child.try_wait().unwrap().is_none(), "a refused request stopped the server");
+    assert_eq!(serve.json("status", "{}", &[])["ok"], true);
+
+    let accepted = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-a"}), None, None);
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = serve.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server did not stop itself:\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success(), "a requested stop exits 0 ({status}):\n{}", serve.log());
+    let saved = saved_remote_config(serve.root.path());
+    assert_eq!(saved["relay_mode_enabled"], false, "{saved}");
+    assert_eq!(saved["lan_enabled"], false, "{saved}");
+    assert_eq!(saved["lan_explicitly_disabled"], true, "{saved}");
+
+    let locked = Serve::start_locked(PASSPHRASE);
+    let unproven = locked.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-a"}), None, None);
+    assert_eq!(error_code(&unproven), "owner_proof_required", "{unproven}");
+}
+

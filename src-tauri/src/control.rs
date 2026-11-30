@@ -1272,6 +1272,10 @@ fn registry_caller(caller: &SocketCaller) -> Result<crate::agent_control::Contro
     }
 }
 
+/// The refusal of `web_remote_managed_shutdown` by a server that is not the
+/// named run of the managed service. `codemux connect off` recognises it.
+pub(crate) const MANAGED_SHUTDOWN_OTHER_RUN: &str = "This Codemux is not that run of codemux.service";
+
 /// Whether `caller` may change the owner lock: `owner` now, with the
 /// passphrase (`needs_passphrase`), or never (`refused`: agent processes).
 fn owner_lock_standing(caller: &SocketCaller) -> &'static str {
@@ -2577,15 +2581,37 @@ async fn dispatch_socket_request<R: Runtime>(
         // revision it read first) and turns relay and remote access on. It
         // runs only after the request was authorized, so a refused `connect`
         // changes neither the saved session nor the remote settings.
-        // Changes nothing: answers whether this caller may administer remote
-        // access here (the Admin gate ran before this arm). `connect off`
-        // asks it before it stops the managed service or saves anything, and
-        // trusts the answer only from that service's own run: systemd sets
-        // `INVOCATION_ID` in every process of a service invocation.
-        "web_remote_admin_check" => Ok(serde_json::json!({
-            "ready": true,
-            "invocation_id": std::env::var("INVOCATION_ID").ok().filter(|id| !id.is_empty()),
-        })),
+        // `codemux connect off` for the managed service: this server, if it is
+        // the very systemd run the caller named, saves relay and LAN off under
+        // its own config lock, replies, and then stops itself through the
+        // same graceful teardown as SIGTERM, exiting 0 (the unit's
+        // `Restart=on-failure` does not restart it). Nothing stops it by unit
+        // name, so a replacement run is never stopped on this approval.
+        "web_remote_managed_shutdown" => {
+            #[derive(Deserialize)] #[serde(deny_unknown_fields)]
+            struct Args { invocation_id: String }
+            match serde_json::from_value::<Args>(request.params.clone()) {
+                Err(error) => Err(error.to_string()),
+                Ok(args) => {
+                    let own_run = std::env::var("INVOCATION_ID").ok().filter(|id| !id.is_empty());
+                    match app.try_state::<crate::web_remote::serve::ServeShutdown>() {
+                        _ if own_run.as_deref() != Some(args.invocation_id.as_str()) => Err(format!(
+                            "invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}"
+                        )),
+                        None => Err(format!("invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}")),
+                        Some(shutdown) => {
+                            let relay_was_on = crate::web_remote::update_live_config(app, |cfg| {
+                                let relay_was_on = cfg.relay_mode_enabled;
+                                crate::web_remote::connect::apply_managed_disconnect_request(cfg);
+                                (relay_was_on, true)
+                            });
+                            shutdown.request();
+                            Ok(serde_json::json!({ "stopping": true, "relay_was_on": relay_was_on }))
+                        }
+                    }
+                }
+            }
+        }
         "web_remote_connect" => {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)]
             struct Args {

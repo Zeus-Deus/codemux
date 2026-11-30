@@ -26,6 +26,25 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
+/// Lets the headless server be asked to stop itself, through the same
+/// graceful teardown as SIGTERM. Only `codemux serve` manages it, so only a
+/// headless server can be shut down this way.
+#[derive(Default)]
+pub struct ServeShutdown {
+    requested: Arc<tokio::sync::Notify>,
+}
+
+impl ServeShutdown {
+    /// Stop shortly after the current reply has been written.
+    pub(crate) fn request(&self) {
+        let requested = Arc::clone(&self.requested);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            requested.notify_one();
+        });
+    }
+}
+
 /// Tracks admitted headless requests until they finish changing state.
 #[derive(Default)]
 pub(crate) struct ShutdownAdmission {
@@ -129,6 +148,7 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         Err(e) => return Err(format!("failed to boot the headless backend: {e}")),
     };
     let handle = app.handle().clone();
+    let stop_requested = Arc::clone(&app.state::<ServeShutdown>().requested);
 
     // Run startup and the signal wait inside the async runtime. Keep `app`
     // alive through teardown.
@@ -199,7 +219,11 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
         //    system to drive, and this process's "event loop" is the signal
         //    wait below. (`build_headless_app` runs the one thing `run()` would
         //    otherwise have been needed for: the `setup` hook.)
-        shutdown_signal.await;
+        // `codemux connect off` can also ask a managed server to stop itself.
+        tokio::select! {
+            _ = shutdown_signal => {}
+            _ = stop_requested.notified() => {}
+        }
         eprintln!("\n[codemux serve] shutting down…");
         Ok::<(), String>(())
     });

@@ -253,6 +253,10 @@ pub(crate) struct Shared {
     /// mutates the config therefore calls [`ensure_config_hydrated`] first,
     /// which flips this once.
     config_hydrated: AtomicBool,
+    /// Held while a save takes its snapshot of `config` and writes it, so
+    /// saves reach the settings row in the order their snapshots were taken
+    /// and an older snapshot can never land over a newer one.
+    save_lock: Mutex<()>,
     pub runtime: Mutex<Option<RunningServer>>,
     /// Serialises LAN-listener binds so the boot restore, the bind-retry loop,
     /// and a user-initiated enable/retry can never race two listeners onto
@@ -290,6 +294,7 @@ impl Default for Shared {
         Self {
             config: Mutex::new(WebRemoteConfig::default()),
             config_hydrated: AtomicBool::new(false),
+            save_lock: Mutex::new(()),
             runtime: Mutex::new(None),
             bind_lock: tokio::sync::Mutex::new(()),
             bind_error: Mutex::new(None),
@@ -1054,8 +1059,19 @@ fn persist_config<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
         shared.config_hydrated.load(Ordering::SeqCst),
         "persist_config before ensure_config_hydrated would clobber persisted fields"
     );
+    let db = app.state::<crate::database::DatabaseStore>();
+    save_snapshot(shared, |cfg| {
+        if let Err(error) = save_config_to_db(&db, cfg) {
+            eprintln!("[web-remote] could not save the remote-access settings: {error}");
+        }
+    });
+}
+
+/// Take a snapshot of the live config and write it, both under the save lock.
+fn save_snapshot(shared: &Shared, write: impl FnOnce(&WebRemoteConfig)) {
+    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cfg = shared.config.lock().unwrap().clone();
-    let _ = save_config_to_db(&app.state::<crate::database::DatabaseStore>(), &cfg);
+    write(&cfg);
 }
 
 /// Read the persisted config into `shared.config` exactly once, before anything
@@ -3048,6 +3064,52 @@ mod tests {
         assert_eq!(saved.len(), 2);
         assert!(!lan_wanted(&shared.config.lock().unwrap()));
         assert_eq!(*driver.0.calls.lock().unwrap(), ["stop_lan", "start_lan 4399", "start_relay"], "the listener was not restarted");
+    }
+
+    #[test]
+    fn a_stale_save_cannot_land_over_a_newer_one() {
+        // A Settings save has taken its snapshot (LAN off, the failed port
+        // 4399) and is paused before its write. Meanwhile the rebind rollback
+        // restores port 4377 and saves. Whatever the order, the settings row
+        // must end with the newer state.
+        let shared = std::sync::Arc::new(shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: false,
+            lan_explicitly_disabled: true,
+            port: 4399,
+            ..WebRemoteConfig::default()
+        }));
+        let disk = std::sync::Arc::new(Mutex::new(Vec::<WebRemoteConfig>::new()));
+        let (snapshot_taken, resume) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let settings = {
+            let (shared, disk) = (shared.clone(), disk.clone());
+            let (taken, resume) = (snapshot_taken.0, resume.1);
+            std::thread::spawn(move || {
+                save_snapshot(&shared, |cfg| {
+                    taken.send(()).unwrap();
+                    resume.recv().unwrap();
+                    disk.lock().unwrap().push(cfg.clone());
+                });
+            })
+        };
+        snapshot_taken.1.recv().unwrap();
+        let rollback = {
+            let (shared, disk) = (shared.clone(), disk.clone());
+            std::thread::spawn(move || {
+                shared.config.lock().unwrap().port = 4377;
+                save_snapshot(&shared, |cfg| disk.lock().unwrap().push(cfg.clone()));
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(disk.lock().unwrap().is_empty(), "the rollback waits for the save already under way");
+        resume.0.send(()).unwrap();
+        settings.join().unwrap();
+        rollback.join().unwrap();
+        let disk = disk.lock().unwrap();
+        let last = disk.last().unwrap();
+        assert_eq!(disk.len(), 2);
+        assert_eq!(last.port, 4377, "the restored address is what stays saved");
+        assert!(!last.lan_enabled && last.lan_explicitly_disabled, "and so does LAN-off");
     }
 
     #[tokio::test]

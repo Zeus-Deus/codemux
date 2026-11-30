@@ -79,8 +79,6 @@ pub const UNIT_NAME: &str = "codemux.service";
 const ACTIVE_POLL_ATTEMPTS: usize = 10;
 /// Delay between `is-active` polls.
 const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(500);
-/// Give a managed `serve` time to release its config after `systemctl stop`.
-const STOP_POLL_ATTEMPTS: usize = 10;
 
 // ── Unit file ────────────────────────────────────────────────────────
 
@@ -568,26 +566,6 @@ pub fn uninstall_service(host: &dyn ServiceHost) -> Result<bool, String> {
         );
     }
     Ok(true)
-}
-
-/// Stop the managed backend before editing its persisted configuration. The
-/// unit stays installed until the config write succeeds, so a failed local
-/// shutdown or ownership check does not silently remove the service.
-fn stop_managed_service(host: &dyn ServiceHost) -> Result<(), String> {
-    let stop = host.run("systemctl", &["--user", "stop", UNIT_NAME])?;
-    if !stop.success {
-        return Err(format!("could not stop {UNIT_NAME}: {}", stop.message()));
-    }
-    for attempt in 0..STOP_POLL_ATTEMPTS {
-        let state = host.run("systemctl", &["--user", "is-active", UNIT_NAME])?;
-        if !matches!(state.stdout.trim(), "active" | "activating" | "deactivating") {
-            return Ok(());
-        }
-        if attempt + 1 < STOP_POLL_ATTEMPTS {
-            host.sleep(ACTIVE_POLL_INTERVAL);
-        }
-    }
-    Err(format!("{UNIT_NAME} is still active after `systemctl --user stop`"))
 }
 
 /// The unit name without its `.service` suffix — what `systemctl`/`journalctl`
@@ -1295,7 +1273,7 @@ pub async fn run_connect_off() -> Result<(), String> {
         host_ref,
         managed_active,
         crate::control::control_server_reachable,
-        authorize_managed_disconnect,
+        request_managed_shutdown,
         || disconnect_live(&db, host_ref),
         crate::state::acquire_layout_lock,
     )
@@ -1325,9 +1303,9 @@ pub async fn run_connect_off() -> Result<(), String> {
 enum DisconnectRoute {
     /// A desktop or manually started instance: it turns relay off itself.
     Live,
-    /// The managed unit runs: it must authorize the caller first; then the
-    /// unit is stopped and its config written offline, so a unit left
-    /// installed cannot come back with relay on.
+    /// The managed unit runs: its own run, named by systemd's invocation
+    /// id, is asked to save remote access off and stop itself; the request
+    /// is owner-gated there. Then the unit is removed offline.
     Managed,
     /// The managed unit is active but its backend does not answer, so the
     /// caller cannot be authorized: change nothing.
@@ -1349,20 +1327,21 @@ const MANAGED_UNREACHABLE: &str = "codemux.service is running, but its control e
 
 const MANAGED_DISCONNECT_UNSUPPORTED: &str = "The running codemux.service is older than this `codemux` command and cannot check who may turn it off. Nothing was changed. Stop it with `systemctl --user stop codemux.service`, then run `codemux connect off` again.";
 
-/// Route `connect off`, then carry it out. For the managed unit, `authorize`
-/// runs against the live backend before anything is stopped or saved; a
-/// refusal changes nothing.
-async fn connect_off_with<G, A, L>(
+/// Route `connect off`, then carry it out. For the managed unit,
+/// `shutdown` asks that unit's current run, by invocation id, to save remote
+/// access off and stop itself; a refusal changes nothing. It returns whether
+/// relay was on.
+async fn connect_off_with<G, S, L>(
     db: &crate::database::DatabaseStore,
     host: Option<&dyn ServiceHost>,
     managed_active: bool,
     backend_reachable: impl Fn() -> bool,
-    authorize: impl FnOnce() -> A,
+    shutdown: impl FnOnce(String) -> S,
     live: impl FnOnce() -> L,
     acquire_layout_lock: impl FnOnce() -> Result<G, String>,
 ) -> Result<DisconnectReport, String>
 where
-    A: std::future::Future<Output = Result<Option<String>, String>>,
+    S: std::future::Future<Output = Result<bool, String>>,
     L: std::future::Future<Output = Result<DisconnectReport, String>>,
 {
     match disconnect_route(backend_reachable(), managed_active) {
@@ -1370,18 +1349,18 @@ where
         DisconnectRoute::ManagedUnreachable => Err(MANAGED_UNREACHABLE.into()),
         DisconnectRoute::Managed => {
             let Some(host) = host else { return Err(MANAGED_UNREACHABLE.into()) };
-            // The approval counts only from the run of the unit that is about
-            // to be stopped. Another backend (the desktop app, a manual
-            // `serve`) may answer while the unit starts; it cannot approve
-            // stopping a service it is not.
-            let Some(invocation) = unit_invocation(host)? else {
+            // The request names the run to stop, and only that run acts on
+            // it, on itself: another backend answering the socket (the desktop
+            // app, a manual `serve`) refuses, and nothing stops a replacement
+            // run by the unit's name.
+            let Some(run) = unit_invocation(host)? else {
                 return Err(MANAGED_STARTING.into());
             };
-            let answered = authorize().await?;
-            if answered.as_deref() != Some(invocation.as_str()) {
-                return Err(OTHER_BACKEND_ANSWERED.into());
-            }
-            managed_disconnect(db, Some(host), &invocation, backend_reachable, acquire_layout_lock)
+            let relay_turned_off = shutdown(run.clone()).await?;
+            wait_for_run_to_end(host, &run)?;
+            let mut report = offline_disconnect(db, Some(host), backend_reachable, acquire_layout_lock)?;
+            report.relay_turned_off = relay_turned_off;
+            Ok(report)
         }
         DisconnectRoute::Offline => offline_disconnect(db, host, backend_reachable, acquire_layout_lock),
     }
@@ -1402,25 +1381,55 @@ fn unit_invocation(host: &dyn ServiceHost) -> Result<Option<String>, String> {
     Ok((!id.is_empty()).then(|| id.to_string()))
 }
 
-/// Ask the running backend, changing nothing, whether this caller may
-/// administer remote access there, and which systemd run it belongs to. With
-/// the owner lock on, this is where the passphrase is asked for.
-async fn authorize_managed_disconnect() -> Result<Option<String>, String> {
+/// Ask the managed service's run `run` to save relay and LAN off and stop
+/// itself. Owner-gated there: agents are refused, and with the owner lock on
+/// this is where the passphrase is asked for. Returns whether relay was on.
+async fn request_managed_shutdown(run: String) -> Result<bool, String> {
     let response = send_control_request(ControlRequest {
-        command: "web_remote_admin_check".into(),
-        params: json!({}),
+        command: "web_remote_managed_shutdown".into(),
+        params: json!({ "invocation_id": run }),
     })
     .await?;
     if response.ok {
         let data = response.data.unwrap_or(Value::Null);
-        return Ok(data["invocation_id"].as_str().map(str::to_owned));
+        return Ok(data["relay_was_on"].as_bool().unwrap_or(true));
     }
     let error = response.error.unwrap_or_else(|| "the running Codemux instance refused `connect off`".into());
-    if error.starts_with("Unknown control command") {
-        Err(MANAGED_DISCONNECT_UNSUPPORTED.into())
+    Err(managed_shutdown_refusal(error))
+}
+
+fn managed_shutdown_refusal(error: String) -> String {
+    if error.contains(crate::control::MANAGED_SHUTDOWN_OTHER_RUN) {
+        OTHER_BACKEND_ANSWERED.to_string()
+    } else if error.starts_with("Unknown control command") {
+        MANAGED_DISCONNECT_UNSUPPORTED.to_string()
     } else {
-        Err(error)
+        error
     }
+}
+
+/// Polls while the managed service stops itself: up to 30 s.
+const SHUTDOWN_POLL_ATTEMPTS: usize = 60;
+
+const MANAGED_REPLACED: &str = "codemux.service turned remote access off and stopped, but a new run of it started before the unit was removed. That run was left installed and running. Run `codemux connect off` again to turn it off.";
+
+const MANAGED_STILL_STOPPING: &str = "codemux.service saved remote access as off and is stopping, but has not stopped yet. Nothing else was changed. Run `codemux connect off` again once it has stopped to remove the unit.";
+
+/// Wait until the run that agreed to stop has ended. A different run
+/// meanwhile is a replacement: refuse, and leave it alone.
+fn wait_for_run_to_end(host: &dyn ServiceHost, run: &str) -> Result<(), String> {
+    for attempt in 0..SHUTDOWN_POLL_ATTEMPTS {
+        if !unit_running(host)? {
+            return Ok(());
+        }
+        if unit_invocation(host)?.as_deref() != Some(run) {
+            return Err(MANAGED_REPLACED.into());
+        }
+        if attempt + 1 < SHUTDOWN_POLL_ATTEMPTS {
+            host.sleep(ACTIVE_POLL_INTERVAL);
+        }
+    }
+    Err(MANAGED_STILL_STOPPING.into())
 }
 
 /// Whether the managed `codemux.service` is the backend that is running.
@@ -1501,28 +1510,6 @@ async fn disconnect_live(
 }
 
 const RUNNING_BACKEND_GUIDANCE: &str = "A Codemux instance still owns this configuration (it may still be starting or stopping). Run `codemux connect off` again once it answers, and it will turn relay off through that instance.";
-
-/// The authorized managed route: stop the service, then the offline
-/// cleanup. `invocation` is the run of the unit whose own backend checked the
-/// caller's owner access; the unit is stopped only if that same run is still
-/// the current one. The only `connect off` path that stops a unit.
-fn managed_disconnect<G>(
-    db: &crate::database::DatabaseStore,
-    host: Option<&dyn ServiceHost>,
-    invocation: &str,
-    backend_reachable: impl Fn() -> bool,
-    acquire_layout_lock: impl FnOnce() -> Result<G, String>,
-) -> Result<DisconnectReport, String> {
-    if let Some(host) = host.filter(|host| unsupported_reason(Some(*host)).is_none() && host.unit_exists()) {
-        if unit_running(host)? {
-            if unit_invocation(host)?.as_deref() != Some(invocation) {
-                return Err(format!("{UNIT_NAME} restarted while `codemux connect off` ran. Nothing was changed. Run it again."));
-            }
-            stop_managed_service(host)?;
-        }
-    }
-    offline_disconnect(db, host, backend_reachable, acquire_layout_lock)
-}
 
 const MANAGED_RERUN: &str = "Wait until it has started and run `codemux connect off` again, or stop it yourself with `systemctl --user stop codemux.service` and then run `codemux connect off`.";
 
@@ -2175,11 +2162,34 @@ mod tests {
         super::super::save_config_to_db(db, &config).unwrap();
     }
 
+    /// The control endpoint answers while `connect off` is routed, and has
+    /// gone once the service stopped itself.
+    fn reachable_only_at_first() -> impl Fn() -> bool {
+        let calls = Cell::new(0);
+        move || {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        }
+    }
+
+    /// What the managed service does when it accepts the request: save
+    /// remote access off itself, as `web_remote_managed_shutdown` does.
+    fn service_saves_off(db: &crate::database::DatabaseStore) -> bool {
+        let before = super::super::load_config_from_db(db).relay_mode_enabled;
+        super::super::update_config_headless(db, |cfg| {
+            apply_managed_disconnect_request(cfg);
+            Ok(())
+        })
+        .unwrap();
+        before
+    }
+
     #[tokio::test]
-    async fn a_managed_disconnect_the_backend_refuses_changes_nothing() {
+    async fn a_managed_shutdown_the_service_refuses_changes_nothing() {
         for refusal in [
             "admin_refused: Agent processes cannot run it",
             "owner_proof_required: The owner lock is on",
+            OTHER_BACKEND_ANSWERED,
         ] {
             let db = crate::database::init_test_database();
             relay_and_lan_on(&db);
@@ -2189,44 +2199,26 @@ mod tests {
                 Some(&host),
                 true,
                 || true,
-                || async { Err(refusal.to_string()) },
+                |_| async { Err(refusal.to_string()) },
                 || async { panic!("a managed backend is not driven like a desktop") },
-                || -> Result<(), String> { panic!("nothing is locked before authorization") },
+                || -> Result<(), String> { panic!("nothing is locked before the service agrees") },
             )
             .await
             .unwrap_err();
             assert_eq!(error, refusal);
-            assert!(!host.ran("stop codemux.service"), "the service kept running");
+            assert!(!host.ran(" stop ") && !host.ran("disable"), "nothing was stopped or removed");
             assert!(host.unit_exists(), "the unit stays");
             let config = super::super::load_config_from_db(&db);
             assert!(config.relay_mode_enabled && config.lan_enabled, "the settings stay");
         }
     }
 
-    #[tokio::test]
-    async fn only_the_managed_service_itself_can_approve_stopping_it() {
-        // The unit runs (or starts) while another backend answers the socket:
-        // a desktop app (no systemd run) or a process from some other unit.
-        for answered in [None, Some("run-of-another-unit")] {
-            let db = crate::database::init_test_database();
-            relay_and_lan_on(&db);
-            let host = FakeHost::new().with_unit_installed().active_after(&["activating"]).runs(&["run-1"]);
-            let error = connect_off_with(
-                &db,
-                Some(&host),
-                true,
-                || true,
-                || async { Ok(answered.map(str::to_owned)) },
-                || async { panic!("a managed unit is not driven like a desktop") },
-                || -> Result<(), String> { panic!("nothing is locked") },
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(error, OTHER_BACKEND_ANSWERED, "{answered:?}");
-            assert!(!host.ran("stop codemux.service") && host.unit_exists(), "{answered:?}");
-            let config = super::super::load_config_from_db(&db);
-            assert!(config.relay_mode_enabled && config.lan_enabled, "the settings stay");
-        }
+    #[test]
+    fn another_backend_answering_is_reported_as_such() {
+        let refusal = format!("invalid_target: {}", crate::control::MANAGED_SHUTDOWN_OTHER_RUN);
+        assert_eq!(managed_shutdown_refusal(refusal), OTHER_BACKEND_ANSWERED);
+        assert_eq!(managed_shutdown_refusal("Unknown control command: web_remote_managed_shutdown".into()), MANAGED_DISCONNECT_UNSUPPORTED);
+        assert_eq!(managed_shutdown_refusal("admin_refused: no".into()), "admin_refused: no");
     }
 
     #[tokio::test]
@@ -2239,38 +2231,93 @@ mod tests {
             Some(&host),
             true,
             || true,
-            || async { panic!("no run to ask") },
+            |_| async { panic!("no run to ask") },
             || async { panic!("no backend to drive") },
             || -> Result<(), String> { panic!("nothing is locked") },
         )
         .await
         .unwrap_err();
         assert_eq!(error, MANAGED_STARTING);
-        assert!(!host.ran("stop codemux.service") && host.unit_exists());
+        assert!(!host.ran(" stop ") && host.unit_exists());
         assert!(super::super::load_config_from_db(&db).relay_mode_enabled);
     }
 
     #[tokio::test]
-    async fn a_unit_that_restarted_after_approving_is_not_stopped() {
+    async fn an_approved_managed_disconnect_never_stops_the_unit_by_name() {
         let db = crate::database::init_test_database();
         relay_and_lan_on(&db);
-        // The run that approved is replaced before the stop.
+        // The service agrees, stops itself, and the unit goes inactive.
+        let host = FakeHost::new()
+            .with_unit_installed()
+            .active_after(&["active", "deactivating", "inactive"])
+            .runs(&["run-1"]);
+        let asked = std::cell::RefCell::new(None);
+        let report = connect_off_with(
+            &db,
+            Some(&host),
+            true,
+            reachable_only_at_first(),
+            |run| {
+                *asked.borrow_mut() = Some(run);
+                async { Ok(service_saves_off(&db)) }
+            },
+            || async { panic!("a managed backend is not driven like a desktop") },
+            || Ok(()),
+        )
+        .await
+        .expect("an approved disconnect succeeds");
+        assert_eq!(asked.borrow().as_deref(), Some("run-1"), "the request names the current run");
+        assert!(report.service_removed && report.relay_turned_off);
+        assert!(!host.ran("systemctl --user stop"), "only the service stops itself");
+        assert!(host.ran("systemctl --user disable codemux.service") && !host.ran("disable --now"));
+        assert!(!host.unit_exists());
+        let config = super::super::load_config_from_db(&db);
+        assert!(!config.relay_mode_enabled && !config.lan_enabled && config.lan_explicitly_disabled);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_replaces_the_stopping_one_is_left_alone() {
+        let db = crate::database::init_test_database();
+        relay_and_lan_on(&db);
+        // Run 1 agrees and stops; before it is seen inactive, run 2 is up.
         let host = FakeHost::new().with_unit_installed().active_after(&["active"]).runs(&["run-1", "run-2"]);
         let error = connect_off_with(
             &db,
             Some(&host),
             true,
             || true,
-            || async { Ok(Some("run-1".to_string())) },
-            || async { panic!("a managed unit is not driven like a desktop") },
+            |_| async { Ok(service_saves_off(&db)) },
+            || async { panic!("a managed backend is not driven like a desktop") },
+            || -> Result<(), String> { panic!("nothing is locked for a replaced run") },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, MANAGED_REPLACED);
+        assert!(!host.ran(" stop ") && !host.ran("disable"), "run 2 keeps running and stays installed");
+        assert!(host.unit_exists());
+        // On disk, what run 1 saved before it stopped; the CLI wrote nothing.
+        let config = super::super::load_config_from_db(&db);
+        assert!(!config.relay_mode_enabled && !config.lan_enabled && config.lan_explicitly_disabled);
+    }
+
+    #[tokio::test]
+    async fn a_service_that_does_not_stop_in_time_is_not_removed() {
+        let db = crate::database::init_test_database();
+        relay_and_lan_on(&db);
+        let host = FakeHost::new().with_unit_installed().active_after(&["active"]).runs(&["run-1"]);
+        let error = connect_off_with(
+            &db,
+            Some(&host),
+            true,
+            || true,
+            |_| async { Ok(true) },
+            || async { panic!("a managed backend is not driven like a desktop") },
             || -> Result<(), String> { panic!("nothing is locked") },
         )
         .await
         .unwrap_err();
-        assert!(error.contains("restarted while"), "{error}");
-        assert!(!host.ran("stop codemux.service") && host.unit_exists());
-        let config = super::super::load_config_from_db(&db);
-        assert!(config.relay_mode_enabled && config.lan_enabled);
+        assert_eq!(error, MANAGED_STILL_STOPPING);
+        assert!(!host.ran(" stop ") && !host.ran("disable") && host.unit_exists());
     }
 
     #[tokio::test]
@@ -2283,83 +2330,15 @@ mod tests {
             Some(&host),
             true,
             || false,
-            || async { panic!("no backend to ask") },
+            |_| async { panic!("no backend to ask") },
             || async { panic!("no backend to drive") },
             || -> Result<(), String> { panic!("nothing is locked") },
         )
         .await
         .unwrap_err();
         assert_eq!(error, MANAGED_UNREACHABLE);
-        assert!(!host.ran("stop codemux.service") && host.unit_exists());
+        assert!(!host.ran(" stop ") && host.unit_exists());
         assert!(super::super::load_config_from_db(&db).relay_mode_enabled);
-    }
-
-    #[tokio::test]
-    async fn an_authorized_managed_disconnect_stops_then_saves_offline() {
-        let db = crate::database::init_test_database();
-        relay_and_lan_on(&db);
-        let host = FakeHost::new()
-            .with_unit_installed()
-            .active_after(&["active", "deactivating", "inactive"]);
-        let authorized = std::cell::Cell::new(false);
-        let report = connect_off_with(
-            &db,
-            Some(&host),
-            true,
-            || !host.ran("systemctl --user stop codemux.service"),
-            || async {
-                assert!(!host.ran("stop codemux.service"), "authorization comes first");
-                authorized.set(true);
-                Ok(Some("run-1".to_string()))
-            },
-            || async { panic!("a managed backend is not driven like a desktop") },
-            || Ok(()),
-        )
-        .await
-        .expect("an authorized disconnect succeeds");
-        assert!(authorized.get());
-        assert!(report.service_removed && report.relay_turned_off);
-        let config = super::super::load_config_from_db(&db);
-        assert!(!config.relay_mode_enabled && !config.lan_enabled && config.lan_explicitly_disabled);
-        assert!(!host.unit_exists());
-    }
-
-    #[test]
-    fn connect_off_stops_an_active_managed_service_before_disabling_relay() {
-        let db = crate::database::init_test_database();
-        let mut config = WebRemoteConfig::default();
-        config.enabled = true;
-        config.relay_mode_enabled = true;
-        super::super::save_config_to_db(&db, &config).unwrap();
-        let host = FakeHost::new()
-            .with_unit_installed()
-            .active_after(&["active", "deactivating", "inactive"]);
-
-        let report = managed_disconnect(
-            &db,
-            Some(&host),
-            "run-1",
-            || !host.ran("systemctl --user stop codemux.service"),
-            || {
-                assert!(host.unit_exists(), "the unit is retained until the config is safe to edit");
-                assert!(
-                    super::super::load_config_from_db(&db).relay_mode_enabled,
-                    "the relay is still on while ownership is checked"
-                );
-                Ok(())
-            },
-        )
-        .expect("disconnect succeeds after the managed backend stops");
-
-        assert!(report.service_removed);
-        assert!(report.relay_turned_off);
-        assert!(!super::super::load_config_from_db(&db).relay_mode_enabled);
-        assert!(!host.unit_exists());
-        let calls = host.calls();
-        let position = |needle: &str| calls.iter().position(|call| call.contains(needle)).unwrap();
-        assert!(position("stop codemux.service") < position("--user disable codemux.service"));
-        assert!(position("--user disable codemux.service") < position("remove_unit"));
-        assert!(!host.ran("disable --now"), "removal never stops a unit itself");
     }
 
     #[test]
@@ -2379,24 +2358,28 @@ mod tests {
         assert!(!host.ran(" stop codemux.service"), "an inactive service was not stopped");
     }
 
-    #[test]
-    fn connect_off_keeps_relay_on_if_the_layout_is_still_owned_after_stop() {
+    #[tokio::test]
+    async fn connect_off_keeps_the_unit_if_the_layout_is_still_owned_after_the_service_stopped() {
         let db = crate::database::init_test_database();
-        let mut config = WebRemoteConfig::default();
-        config.relay_mode_enabled = true;
-        super::super::save_config_to_db(&db, &config).unwrap();
+        relay_and_lan_on(&db);
         let host = FakeHost::new()
             .with_unit_installed()
-            .active_after(&["active", "inactive"]);
-
-        let error = managed_disconnect(&db, Some(&host), "run-1", || false, || -> Result<(), String> {
-            Err("layout still locked".into())
-        })
+            .active_after(&["active", "inactive"])
+            .runs(&["run-1"]);
+        let error = connect_off_with(
+            &db,
+            Some(&host),
+            true,
+            reachable_only_at_first(),
+            |_| async { Ok(true) },
+            || async { panic!("a managed backend is not driven like a desktop") },
+            || -> Result<(), String> { Err("layout still locked".into()) },
+        )
+        .await
         .unwrap_err();
         assert!(error.contains("layout still locked"), "{error}");
-        assert!(host.ran("stop codemux.service"));
         assert!(host.unit_exists(), "a failed ownership check retains the unit");
-        assert!(super::super::load_config_from_db(&db).relay_mode_enabled);
+        assert!(!host.ran(" stop "));
     }
 
     #[test]
@@ -2443,10 +2426,11 @@ mod tests {
         super::super::save_config_to_db(&db, &config).unwrap();
         let mut host = FakeHost::new()
             .with_unit_installed()
-            .active_after(&["active", "deactivating", "inactive"]);
+            .active_after(&["inactive"]);
         host.remove_fails = true;
 
-        let error = managed_disconnect(&db, Some(&host), "run-1", || false, || {
+        // The service already stopped; the offline cleanup keeps LAN off.
+        let error = offline_disconnect(&db, Some(&host), || false, || {
             let before = super::super::load_config_from_db(&db);
             assert!(before.relay_mode_enabled && before.lan_enabled);
             assert!(host.unit_exists(), "the unit remains while ownership is checked");
@@ -2456,7 +2440,7 @@ mod tests {
 
         assert!(error.contains("From-anywhere access is off") && error.contains("could not be removed"), "{error}");
         assert!(host.unit_exists(), "failed removal retains the unit");
-        assert!(host.ran("stop codemux.service"));
+        assert!(!host.ran(" stop "));
         assert!(host.ran("remove_unit"));
         let persisted = super::super::load_config_from_db(&db);
         assert!(!persisted.relay_mode_enabled && !persisted.lan_enabled);
@@ -2484,7 +2468,7 @@ mod tests {
             Some(&host),
             managed_active,
             || false,
-            || async { panic!("the offline route asks no backend") },
+            |_| async { panic!("the offline route asks no backend") },
             || async { panic!("no backend to drive") },
             || {
                 locked.set(true);
