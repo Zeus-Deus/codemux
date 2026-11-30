@@ -10,7 +10,7 @@ import { getUsageSeverity } from "./utils/resource-severity";
 import { UsageSeverityBadge } from "./UsageSeverityBadge";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
-const METRIC_COLS = "flex items-center shrink-0 tabular-nums tracking-tight";
+const METRIC_COLS = "flex items-center shrink-0 tabular-nums";
 const CPU_COL = "w-12 text-right";
 const MEM_COL = "w-16 text-right";
 
@@ -131,12 +131,12 @@ export function WorkspaceResourceSection({
     return (
       <div
         key={project.projectId}
-        className={cn("py-1", projectIndex > 0 && "border-t border-border/40")}
+        className={cn("py-1", projectIndex > 0 && "pt-2")}
       >
         <button
           type="button"
           onClick={() => toggleProject(project.projectId)}
-          className="group w-full flex items-center justify-between px-2 py-1.5 hover:bg-surface-2 transition-colors duration-150"
+          className="group w-full flex items-center justify-between px-2 py-1.5 hover:bg-sel transition-colors duration-150"
           aria-label={isProjectCollapsed ? "Expand project" : "Collapse project"}
         >
           <div className="flex items-center gap-1 min-w-0 mr-2">
@@ -152,7 +152,7 @@ export function WorkspaceResourceSection({
             </Eyebrow>
             <UsageSeverityBadge severity={projectSeverity} />
           </div>
-          <div className={cn(METRIC_COLS, "text-body-sm text-foreground/90")}>
+          <div className={cn(METRIC_COLS, "text-body-sm text-foreground")}>
             <span className={CPU_COL}>{formatCpu(project.cpu)}</span>
             <span className={MEM_COL}>{formatMemory(project.memory)}</span>
           </div>
@@ -166,7 +166,7 @@ export function WorkspaceResourceSection({
 
             return (
               <div key={workspace.workspace_id}>
-                <div className="group flex items-center hover:bg-surface-2 transition-colors duration-150">
+                <div className="group flex items-center hover:bg-sel transition-colors duration-150">
                   {hasSessions ? (
                     <button
                       type="button"
@@ -197,7 +197,7 @@ export function WorkspaceResourceSection({
                       <UsageSeverityBadge severity={workspaceSeverity} />
                     </div>
                     <div
-                      className={cn(METRIC_COLS, "text-body-sm text-foreground/85")}
+                      className={cn(METRIC_COLS, "text-body-sm text-foreground")}
                     >
                       <span className={CPU_COL}>{formatCpu(workspace.cpu)}</span>
                       <span className={MEM_COL}>
@@ -216,7 +216,7 @@ export function WorkspaceResourceSection({
                         type="button"
                         key={session.session_id}
                         onClick={() => navigateToSession(session.session_id)}
-                        className="w-full flex items-center justify-between pl-12 pr-3.5 py-1 hover:bg-surface-2 transition-colors duration-150 text-left"
+                        className="w-full flex items-center justify-between pl-12 pr-3.5 py-1 hover:bg-sel transition-colors duration-150 text-left"
                       >
                         <div className="flex items-center gap-1.5 min-w-0 mr-2">
                           <span className="size-1 shrink-0 rounded-full bg-muted-foreground/40" />

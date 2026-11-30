@@ -102,12 +102,12 @@ describe("narrow settings rows", () => {
 
   it("titles a subsection one level under its section", () => {
     render(<SubsectionHeader title="Skills sync" />);
-    expect(screen.getByRole("heading", { level: 4, name: "Skills sync" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "Skills sync" })).toBeInTheDocument();
   });
 });
 
 describe("SectionHeader", () => {
-  it("renders the page title on the shared title token with an action slot", () => {
+  it("titles a section on the emphasised-row token with an action slot", () => {
     render(
       <SectionHeader
         title="Keyboard Shortcuts"
@@ -116,7 +116,7 @@ describe("SectionHeader", () => {
       />,
     );
     const title = screen.getByRole("heading", { level: 2, name: "Keyboard Shortcuts" });
-    expect(title).toHaveClass("text-title");
+    expect(title).toHaveClass("text-body", "font-semibold");
     expect(screen.getByRole("button", { name: "Reset all" })).toBeInTheDocument();
   });
 });

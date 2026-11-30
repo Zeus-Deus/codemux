@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, RotateCw } from "lucide-react";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { Button, InlineButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -216,10 +217,10 @@ function NativeOutsideAssistantsSection() {
       <SectionHeader
         title="Outside assistants"
         description={<>{DESCRIPTION}{" "}<InlineButton tone="muted" onClick={() => void openUrl(OUTSIDE_AGENTS_GUIDE_URL).catch(console.error)}>Setup guide<ExternalLink className="size-3" aria-hidden /></InlineButton></>}
-        action={<Button variant="ghost" size="sm" disabled={busy} aria-label="Refresh outside assistants" onClick={() => { setError(null); void reload(); }}>Refresh</Button>}
+        action={<Button variant="outline" size="sm" disabled={busy} aria-busy={busy || undefined} aria-label="Refresh outside assistants" onClick={() => { setError(null); void reload(); }}><RotateCw aria-hidden />Refresh</Button>}
       />
-      {error && <p role="alert" className="mb-3 text-label text-destructive">{error}</p>}
-      {subscriptionError && <p role="alert" className="mb-3 text-label text-destructive">{subscriptionError}</p>}
+      {error && <p role="alert" className="mb-3 text-label text-bad">{error}</p>}
+      {subscriptionError && <p role="alert" className="mb-3 text-label text-bad">{subscriptionError}</p>}
       {!status ? (
         !error && <p className="flex items-center gap-2 text-body-sm text-muted-foreground"><Spinner className="size-3.5" aria-hidden />Loading connections…</p>
       ) : (
@@ -247,7 +248,7 @@ function NativeOutsideAssistantsSection() {
             ) : status.bindError ? (
               <SettingsCard className="space-y-3">
                 <div>
-                  <p className="text-body-sm font-medium text-destructive">Couldn’t listen on port {status.port}</p>
+                  <p className="text-body-sm font-medium text-bad">Couldn’t listen on port {status.port}</p>
                   <p className="break-all text-label text-muted-foreground">{status.bindError}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -268,7 +269,7 @@ function NativeOutsideAssistantsSection() {
             ) : (
               <SettingsCard className="space-y-3">
                 <p className="flex items-center gap-2 text-body-sm text-foreground">
-                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-status-open" />
+                  <StatusSymbol status="done" size="sm" labelled={false} />
                   Listening on this computer, port {status.port}
                 </p>
                 {status.publicOrigin && status.mcpUrl ? (
@@ -276,7 +277,7 @@ function NativeOutsideAssistantsSection() {
                     {verified && <CopySetup key={status.mcpUrl} value={status.mcpUrl} label="Copy MCP URL" />}
                     <p className="text-label leading-relaxed text-muted-foreground">
                       Other devices use this address. Point your HTTPS proxy at{" "}
-                      <code className="break-all font-mono text-foreground/90">{status.localUrl}</code>; Codemux doesn’t check the proxy.
+                      <code className="break-all font-mono text-foreground">{status.localUrl}</code>; Codemux doesn’t check the proxy.
                     </p>
                   </div>
                 ) : (
@@ -312,7 +313,7 @@ function NativeOutsideAssistantsSection() {
                 {status.pending.length === 0 && status.clients.length === 0 ? (
                   <p className="px-4 py-3 text-body-sm text-subtle-foreground">No assistants have network access yet.</p>
                 ) : (
-                  <ul className="divide-y divide-border/40">
+                  <ul className="py-1">
                     {status.pending.map((request) => (
                       <PendingConnection key={request.id} request={request} publicOrigin={status.publicOrigin} locked={locked} canApprove={status.enabled && status.listenerRunning}
                         onApprove={(access) => void mutate(() => agentConnectorApprove(request.id, access), "Unable to approve this request. Refresh and retry.")}

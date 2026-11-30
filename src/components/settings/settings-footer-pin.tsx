@@ -1,5 +1,11 @@
 import { Pin, PinOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useFooterPinsStore } from "@/stores/footer-pins-store";
 import type { Section } from "@/lib/settings-sections";
 
@@ -10,15 +16,23 @@ export function SettingsFooterPin({ section }: { section: Section }) {
   );
   const togglePin = useFooterPinsStore((state) => state.togglePin);
   const Icon = pinned ? PinOff : Pin;
+  const label = pinned ? "Unpin from footer" : "Pin to footer";
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      className="ml-auto text-muted-foreground"
-      onClick={() => togglePin(id)}
-    >
-      <Icon className="size-3.5" />
-      {pinned ? "Unpin from footer" : "Pin to footer"}
-    </Button>
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={label}
+            className="text-muted-foreground"
+            onClick={() => togglePin(id)}
+          >
+            <Icon className="size-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }

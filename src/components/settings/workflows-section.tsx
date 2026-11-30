@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { Workflow as WorkflowIcon } from "lucide-react";
+import { StatusIndicator } from "@/components/ui/status-indicator";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { modelsForProvider } from "@/lib/agent-chat/capability-defaults";
 import { cn } from "@/lib/utils";
@@ -51,17 +50,20 @@ function ProviderRow({ provider, capability }: { provider: WorkflowProviderKind;
   const catalog = modelsForProvider(provider).filter((model) => model.id !== "default");
   const label = WORKFLOW_PROVIDER_LABELS[provider];
   const unavailable = status.tone === "off" && !!capability;
-  return <div data-settings-row data-testid={`workflow-provider-${provider}`} className={cn("grid grid-cols-[auto_minmax(0,1fr)_minmax(0,13rem)] items-center gap-x-4 gap-y-1 py-3", unavailable && "opacity-60")}>
+  return <div data-settings-row data-testid={`workflow-provider-${provider}`} className="grid min-h-11 grid-cols-[auto_minmax(0,1fr)_minmax(0,13rem)] items-center gap-x-4 gap-y-1 py-1.5">
     <Switch aria-label={`Allow ${label} in workflows`} checked={preference.enabled && !unavailable} disabled={unavailable} onCheckedChange={(enabled) => setWorkflowProviderPreference(provider, { enabled })} />
     <div className="min-w-0">
-      <div className="flex items-center gap-2">
-        <span className="text-body-lg font-semibold text-foreground">{label}</span>
-        <span className={cn("inline-flex items-center gap-1.5 text-label", status.tone === "ready" ? "text-status-open" : status.tone === "attention" ? "text-status-working" : "text-muted-foreground")}>
-          <span aria-hidden className={cn("size-1.5 rounded-full", status.tone === "ready" ? "bg-status-open" : status.tone === "attention" ? "bg-status-working" : "bg-muted-foreground/60")} />
-          {status.label}
-        </span>
+      <div className="flex items-center gap-2.5">
+        <span className={cn("text-body-sm font-medium", unavailable ? "text-subtle-foreground" : "text-foreground")}>{label}</span>
+        <StatusIndicator
+          showLabel
+          size="sm"
+          className="text-label"
+          status={status.tone === "ready" ? "done" : status.tone === "attention" ? "needs-you" : capability ? "idle" : "working"}
+          label={status.label}
+        />
       </div>
-      {status.detail && <p className="mt-0.5 truncate text-body-sm text-subtle-foreground" title={status.detail}>{status.detail}</p>}
+      {status.detail && <p className="mt-0.5 truncate text-label text-subtle-foreground" title={status.detail}>{status.detail}</p>}
     </div>
     {unavailable ? <span /> : catalog.length > 0 && !capability?.requires_model ? (
       <Select value={preference.model || DEFAULT_MODEL} onValueChange={(value) => setWorkflowProviderPreference(provider, { model: value === DEFAULT_MODEL ? "" : value })}>
@@ -105,35 +107,34 @@ export function WorkflowsSection() {
   return <div data-testid="workflows-settings">
     <SectionHeader
       title="Workflows"
-      icon={<WorkflowIcon className="size-5 text-muted-foreground" aria-hidden />}
-      description={<>Split big tasks across agents working in parallel. Type <code className="rounded-sm bg-surface-2 px-1 py-px font-mono text-body-sm text-foreground">/workflow</code> and a goal in any chat: a planner splits the work, agents run it, and the report comes back to the chat. Everything here is optional.</>}
+      description={<>Split big tasks across agents working in parallel. Type <code className="font-mono text-foreground">/workflow</code> and a goal in any chat: a planner splits the work, agents run it, and the report comes back to the chat. Everything here is optional.</>}
     />
 
-    <section className="mt-2">
+    <section>
       <SubsectionHeader title="Which agents can be used" />
-      <div role="radiogroup" aria-label="Which agents can be used" className="overflow-hidden rounded-md border border-hairline bg-surface-1">
-        {POLICIES.map((policy, index) => {
+      <div role="radiogroup" aria-label="Which agents can be used" className="-mx-2 space-y-px">
+        {POLICIES.map((policy) => {
           const checked = settings.agents === policy.value;
-          return <label key={policy.value} data-settings-row className={cn("flex cursor-pointer items-start gap-3 px-4 py-3.5 hover:bg-surface-1", index > 0 && "border-t border-hairline")}>
-            <input type="radio" name="workflow-agents" value={policy.value} checked={checked} onChange={() => set("workflows.agents", policy.value)} className="mt-1 size-4 shrink-0 accent-[var(--primary)]" />
+          return <label key={policy.value} data-settings-row className={cn("flex cursor-pointer items-start gap-3 rounded-control px-2 py-2.5 transition-colors duration-100 hover:bg-sel", checked && "bg-sel")}>
+            <input type="radio" name="workflow-agents" value={policy.value} checked={checked} onChange={() => set("workflows.agents", policy.value)} className="mt-0.5 size-3.5 shrink-0 accent-[var(--foreground)]" />
             <span className="min-w-0">
-              <span className="flex items-center gap-2 text-body-lg font-semibold text-foreground">{policy.title}{policy.value === "same_provider" && <span className="rounded-full border border-hairline-strong px-1.5 text-caption font-normal text-muted-foreground">Default</span>}</span>
-              <span className="mt-1 block text-body-sm leading-relaxed text-subtle-foreground">{policy.description}</span>
+              <span className="flex items-baseline gap-2 text-body-sm font-medium text-foreground">{policy.title}{policy.value === "same_provider" && <span className="text-caption font-normal text-subtle-foreground">Default</span>}</span>
+              <span className="mt-0.5 block max-w-lg text-label leading-relaxed text-subtle-foreground">{policy.description}</span>
             </span>
           </label>;
         })}
       </div>
     </section>
 
-    <section className="mt-10">
+    <section className="mt-8">
       <SubsectionHeader title="Providers" description={settings.agents === "mixed" ? "Providers the planner may use besides the chat's own. The model is a default; the planner can still pick lighter models of the chat's provider." : "Used when mixing providers and for custom scripts. Same-provider runs use the chat's provider and need no setup."} />
-      <div className="divide-y divide-hairline">
+      <div>
         {WORKFLOW_PROVIDERS.map((provider) => <ProviderRow key={provider} provider={provider} capability={capabilities.data?.find((item) => item.provider === provider)} />)}
       </div>
-      {capabilities.error != null && <p role="alert" className="mt-2 text-body-sm text-status-attention">Couldn't check which providers can run workflows. Reopen Settings to try again.</p>}
+      {capabilities.error != null && <p role="alert" className="mt-2 text-body-sm text-bad">Couldn't check which providers can run workflows. Reopen Settings to try again.</p>}
     </section>
 
-    <section className="mt-10">
+    <section className="mt-8">
       <SubsectionHeader title="Defaults" />
       <SettingRow label="File changes" description="When edits are allowed, each agent works on its own copy. Nothing touches your checkout until you review and apply it." scope="device">
         <Select value={settings.allowWrites ? "allow" : "read_only"} onValueChange={(value) => set("workflows.file_changes", value)}>
@@ -144,7 +145,6 @@ export function WorkflowsSection() {
           </SelectContent>
         </Select>
       </SettingRow>
-      <Separator />
       <SettingRow label="Run size" description={`Up to ${size.workers} agents, ${size.concurrency} at a time, for at most ${size.minutes} minutes.`} scope="device">
         <SegmentedControl<WorkflowSize>
           ariaLabel="Run size"
@@ -153,11 +153,9 @@ export function WorkflowsSection() {
           options={(Object.keys(WORKFLOW_SIZES) as WorkflowSize[]).map((value) => ({ value, label: WORKFLOW_SIZES[value].label }))}
         />
       </SettingRow>
-      <Separator />
       <SettingRow label="Token budget" description="Stop admitting new agents once a run has used this many tokens. Leave empty for no cap." scope="device">
         <Input type="number" min={1} inputMode="numeric" placeholder="No cap" className="w-40" value={settings.tokenBudget ?? ""} onChange={(event) => set("workflows.token_budget", event.target.value.trim())} />
       </SettingRow>
-      <Separator />
       <SettingRow label="Workflow button in the composer" description="Show a shortcut to the Workflows panel next to the message box. /workflow and the + menu work either way." scope="device">
         <Switch checked={settings.composerButton} onCheckedChange={(checked) => set("workflows.composer_button", checked ? "true" : "false")} />
       </SettingRow>

@@ -4,9 +4,13 @@ import { useFeatureFlags } from "@/stores/feature-flags";
 import { useUIStore } from "@/stores/ui-store";
 import { useAppStore } from "@/stores/app-store";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { CHAT_COLUMN } from "./chat-column";
 
 const INLINE_LINK =
-  "rounded-sm text-foreground/80 underline-offset-4 transition-colors duration-100 hover:text-foreground hover:underline";
+  "h-6 rounded-sm font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-[text-decoration-color] duration-100 hover:decoration-foreground";
+const QUIET_LINK =
+  "h-6 rounded-sm text-muted-foreground transition-colors duration-100 hover:text-foreground";
 
 /** Importing reads chat history from this computer, so it needs agent chat,
  *  the desktop app itself (not a web remote client) and the desktop layout. */
@@ -26,17 +30,17 @@ export function LocalSessionImportEntry({ firstRun = false }: { firstRun?: boole
   // First run: one quiet line under the project actions, which are the
   // primary way in. Import is an aside for people arriving with history.
   if (firstRun) {
-    return <p className="px-4 text-center text-body-sm text-muted-foreground">
-      Already working with Claude Code or Codex?{" "}
+    return <p className={cn(CHAT_COLUMN, "flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label text-subtle-foreground")}>
+      <span>Already working with Claude Code or Codex?</span>
       <button type="button" className={INLINE_LINK} onClick={() => setOpen(true)}>Import recent chats</button>
-      <span aria-hidden className="mx-1.5 text-subtle-foreground">·</span>
-      <button type="button" className={INLINE_LINK} onClick={dismiss}>Not now</button>
+      <span aria-hidden>·</span>
+      <button type="button" className={QUIET_LINK} onClick={dismiss}>Not now</button>
     </p>;
   }
   return <div className="space-y-2 text-body text-muted-foreground">
     <p>Copy recent Claude Code and Codex chats from this computer into read-only conversations.</p>
     <div className="flex items-center gap-2">
-      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>Import recent chats</Button>
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>Import recent chats</Button>
     </div>
   </div>;
 }

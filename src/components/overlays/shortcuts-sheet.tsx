@@ -1,4 +1,5 @@
 import { KbdKeys } from "@/components/ui/kbd";
+import { KeyHint } from "@/components/ui/key-hint";
 import { useMemo, useRef, useState } from "react";
 import { Keyboard, Search, X } from "lucide-react";
 
@@ -149,13 +150,13 @@ export function ShortcutsSheet() {
         // does, and keep mobile.css's dialog padding off its edge-to-edge chrome.
         className={cn(
           DIALOG_CRISP_POSITION,
-          "flex max-h-[calc(100vh-12rem)] w-[640px] max-w-[calc(100vw-32px)] flex-col gap-0 overflow-hidden border border-border p-0 ring-0 sm:max-w-[640px] in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]! in-[[data-mobile]]:p-0!",
+          "flex max-h-[calc(100vh-12rem)] w-[712px] max-w-[calc(100vw-32px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[712px] in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]! in-[[data-mobile]]:p-0!",
         )}
       >
-        <div className="flex items-center gap-2.5 border-b border-hairline py-3 pr-3 pl-4">
-          <Keyboard className="size-4 shrink-0 text-muted-foreground" />
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <DialogTitle className="text-body-lg leading-tight font-semibold">
+        <div className="flex h-12 shrink-0 items-center gap-2.5 pr-2.5 pl-4">
+          <Keyboard className="size-4 shrink-0 text-subtle-foreground" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <DialogTitle className="text-body leading-tight font-semibold">
               Keyboard shortcuts
             </DialogTitle>
             <DialogDescription className="sr-only">
@@ -169,8 +170,8 @@ export function ShortcutsSheet() {
           </DialogClose>
         </div>
 
-        <label className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-4 transition-colors duration-100 focus-within:bg-surface-1">
-          <Search className="size-3.5 shrink-0 text-muted-foreground" />
+        <label className="flex h-9 shrink-0 items-center gap-2.5 px-4">
+          <Search className="size-3.5 shrink-0 text-subtle-foreground" />
           <input
             ref={inputRef}
             value={query}
@@ -179,11 +180,11 @@ export function ShortcutsSheet() {
             aria-label="Filter shortcuts"
             autoComplete="off"
             spellCheck={false}
-            className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-body text-foreground outline-none placeholder:text-subtle-foreground"
+            className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-body-lg text-foreground outline-none placeholder:text-subtle-foreground"
           />
         </label>
 
-        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pt-1 pb-3">
           {groups.length === 0 ? (
             <p className="py-8 text-center text-body-sm text-muted-foreground">
               No shortcuts match “{query.trim()}”
@@ -191,24 +192,26 @@ export function ShortcutsSheet() {
           ) : (
             // A lone group (say, after filtering) takes the full width, so its
             // keycaps sit at the dialog's edge, not beside an empty column.
-            <div className={cn("gap-x-8", groups.length > 1 && "sm:columns-2")}>
+            <div className={cn("gap-x-6", groups.length > 1 && "sm:columns-2")}>
               {groups.map((group) => (
                 <section
                   key={group.category}
                   aria-label={group.label}
-                  className="mb-4 break-inside-avoid"
+                  className="break-inside-avoid pb-2"
                 >
-                  <Eyebrow className="mb-1">{group.label}</Eyebrow>
+                  <Eyebrow asChild>
+                    <h3 className="pt-2 pb-1">{group.label}</h3>
+                  </Eyebrow>
                   <ul>
                     {group.rows.map((row) => (
                       <li
                         key={row.id}
-                        className="flex min-h-7 items-center justify-between gap-3 py-1 text-body-sm"
+                        className="flex min-h-7 items-center justify-between gap-3 py-0.5 text-body-sm"
                       >
                         {/* Wraps instead of truncating: half of the 640px
                             sheet is too narrow for labels such as "New
                             workspace in current project". */}
-                        <span className="min-w-0 leading-snug text-foreground/85">
+                        <span className="min-w-0 leading-snug text-foreground">
                           {row.label}
                         </span>
                         <KbdKeys keys={row.keys} className="shrink-0" />
@@ -221,11 +224,11 @@ export function ShortcutsSheet() {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 border-t border-hairline bg-surface-1 px-4 py-2">
-          <span className="flex-1 font-mono text-caption text-subtle-foreground">
-            {closeKeys && `${closeKeys.toLowerCase()} to close`}
+        <div className="flex h-11 shrink-0 items-center gap-3 border-t border-line bg-background pr-2.5 pl-4">
+          <span className="flex-1">
+            {closeKeys && <KeyHint keys={closeKeys} label="to close" />}
           </span>
-          <Button variant="ghost" size="sm" onClick={customize}>
+          <Button variant="secondary" size="sm" onClick={customize}>
             Customize…
           </Button>
         </div>

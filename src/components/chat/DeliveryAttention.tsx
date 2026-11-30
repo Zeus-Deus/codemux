@@ -34,7 +34,7 @@ export function DeliveryAttention({threadId}: {threadId: string}) {
     } catch (cause) { setError(String(cause)); }
   };
   if (rows.length === 0 && !error) return null;
-  return <section aria-label="Message delivery attention" style={{marginTop:topInset}} className="max-h-[35%] shrink-0 overflow-y-auto border-b border-hairline bg-surface-1 px-4 py-2 text-label">
+  return <section aria-label="Message delivery attention" style={{marginTop:topInset}} className="max-h-[35%] shrink-0 overflow-y-auto border-b border-line bg-background px-6 py-2 text-label">
     {rows.map(row => <div key={row.id} className="flex items-start gap-3 py-1">
       <div className="min-w-0 flex-1">
         <p className="font-medium">{row.can_retry ? "Message was not sent" : "Message delivery needs attention"}</p>

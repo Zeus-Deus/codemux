@@ -13,7 +13,7 @@
  *
  *   - `RemoteConnectionBanner` — the degraded `reconnecting` / `offline`
  *     states. A loud, centered banner overlay so a dropped/severed session
- *     stays impossible to miss (amber while backing off, red once revoked;
+ *     stays impossible to miss (a working symbol while backing off, the failed tone once revoked;
  *     the bootstrap reloads to the pairing screen shortly after offline).
  *
  * Desktop never runs the bootstrap, so the store stays `null` and both
@@ -27,6 +27,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
 import { isRemoteClient } from "./is-remote-client";
 
@@ -106,19 +107,11 @@ export function RemoteConnectionBanner() {
       role="status"
       aria-live="polite"
       className={cn(
-        "pointer-events-none fixed left-1/2 top-12 z-[2147483000] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 text-label font-semibold shadow-lg backdrop-blur",
-        offline
-          ? "border-status-attention/40 bg-status-attention/15 text-status-attention"
-          : "border-status-working/45 bg-status-working/15 text-status-working",
+        "pointer-events-none fixed left-1/2 top-12 z-[2147483000] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-popover px-3.5 py-2 text-body-sm font-medium shadow-float",
+        offline ? "text-bad" : "text-foreground",
       )}
     >
-      <span
-        className={cn(
-          "cm-blink size-2 shrink-0 rounded-full",
-          offline ? "bg-status-attention" : "bg-status-working",
-        )}
-        aria-hidden
-      />
+      <StatusSymbol status={offline ? "failed" : "working"} labelled={false} />
       <span className="truncate">{text}</span>
     </div>
   );

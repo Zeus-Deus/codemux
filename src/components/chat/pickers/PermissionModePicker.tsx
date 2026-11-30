@@ -114,15 +114,17 @@ export function PermissionModePicker({
             aria-label={iconOnly || inContextRow ? `Access: ${label}` : undefined}
             title={iconOnly || inContextRow ? `Access: ${label}` : undefined}
           >
-            <Lock className="size-3.5" />
+            {/* The label names the access on its own; the lock stands in
+                for it once the toolbar is too narrow for words. */}
+            {(iconOnly || inContextRow) && <Lock className="size-3.5" />}
             {inContextRow ? (
-              <span className={cn("max-w-[140px] truncate", CONTEXT_ROW_HIDE_SECONDARY)}>
+              <span className={cn("max-w-35 truncate", CONTEXT_ROW_HIDE_SECONDARY)}>
                 {label}
               </span>
             ) : !iconOnly && (
               <>
-                <span className="max-w-[140px] truncate">{label}</span>
-                <ChevronDown className="size-3 opacity-50" />
+                <span className="max-w-35 truncate">{label}</span>
+                <ChevronDown className="size-3 text-subtle-foreground" />
               </>
             )}
           </button>

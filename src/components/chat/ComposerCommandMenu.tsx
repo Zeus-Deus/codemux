@@ -17,6 +17,7 @@ import {
   COMMAND_MENU_ICON,
   COMMAND_MENU_ROW,
   COMMAND_MENU_SURFACE,
+  commandGroupLabel,
 } from "./command-menu-styles";
 import { useRoomAbove } from "./command-menu-room";
 import type { SlashCommandFooterNote } from "./SlashCommandPopup";
@@ -60,9 +61,9 @@ interface Props {
 
 /**
  * Composer command menu (the `+` button's popup). Anchored bottom-left
- * to the trigger, content-width (380px), on the composer's own surface:
- * a search header, one-line rows with plain icons, and a keyboard-hint
- * footer. Only the highlighted row uses the accent colour.
+ * to the trigger on the floating-panel surface: a search header, then the
+ * groups in two columns (one once a search or submode narrows the list),
+ * one-line rows with plain icons, and a keyboard-hint footer.
  *
  * Unlike {@link SlashCommandPopup} (slash / mention surfaces, which
  * keep the textarea focused and are driven from the parent), this menu
@@ -103,6 +104,9 @@ export function ComposerCommandMenu({
   if (!open) return null;
 
   const groups = groupSlashItems(items);
+  // The resting menu lays its groups out in two columns so it stays short;
+  // a search or a submode is one list read top to bottom.
+  const twoColumn = submode === "main" && query.trim() === "" && groups.length > 1;
 
   return (
     <div
@@ -115,7 +119,8 @@ export function ComposerCommandMenu({
         // Anchored bottom-left to the `+` trigger, 8px above the
         // composer card, content-width — never stretched across it, nor
         // past its far edge on a narrow card.
-        "absolute bottom-full left-2 z-[60] mb-2 flex w-[380px] max-w-[calc(100%-1rem)] flex-col overflow-hidden",
+        "absolute bottom-full left-0 z-[60] mb-2 flex max-w-full flex-col overflow-hidden",
+        twoColumn ? "w-115" : "w-95",
         COMMAND_MENU_SURFACE,
         "rise-in",
       )}
@@ -137,9 +142,9 @@ export function ComposerCommandMenu({
         label="Search commands"
         className="flex min-h-0 flex-col"
       >
-        <div className="flex shrink-0 items-center gap-2.5 px-3.5 pt-3 pb-2">
+        <div className="flex h-10 shrink-0 items-center gap-2.5 px-3.5">
           <Search
-            className="size-3.5 shrink-0 text-muted-foreground"
+            className="size-3.5 shrink-0 text-subtle-foreground"
             aria-hidden
           />
           <CommandPrimitive.Input
@@ -149,7 +154,7 @@ export function ComposerCommandMenu({
             placeholder={placeholder}
             data-testid="composer-command-search"
             className={cn(
-              "flex-1 bg-transparent text-body text-foreground caret-accent-ember",
+              "flex-1 bg-transparent text-body-sm text-foreground",
               "outline-none placeholder:text-subtle-foreground",
             )}
           />
@@ -163,13 +168,21 @@ export function ComposerCommandMenu({
             onKeyDown={(e) => {
               if (e.key !== "Escape" || e.defaultPrevented) e.stopPropagation();
             }}
-            className="flex shrink-0 items-center gap-0.5 border-y border-hairline px-1.5 py-1"
+            className="flex shrink-0 items-center gap-0.5 px-1.5 pb-1"
           >
             {headerSlot}
           </div>
         )}
         <div className="relative flex min-h-0 flex-col">
-          <CommandPrimitive.List ref={listRef} className="thin-scrollbar max-h-[340px] min-h-0 scroll-py-5 overflow-x-hidden overflow-y-auto px-1.5 pb-1.5 outline-none">
+          <CommandPrimitive.List
+            ref={listRef}
+            className={cn(
+              "thin-scrollbar max-h-85 min-h-0 scroll-py-5 overflow-x-hidden overflow-y-auto px-1.5 pb-1.5 outline-none",
+              // Groups flow into balanced columns; none splits across two.
+              twoColumn &&
+                "**:[[cmdk-list-sizer]]:columns-2 **:[[cmdk-list-sizer]]:gap-x-1.5 **:[[cmdk-group]]:break-inside-avoid",
+            )}
+          >
             {items.length === 0 ? (
               <div className="px-3 py-6 text-center text-label text-muted-foreground">
                 No matches
@@ -181,13 +194,13 @@ export function ComposerCommandMenu({
                   heading={
                     groupShortcuts?.[group] ? (
                       <span className="flex items-center justify-between gap-2">
-                        {group}
-                        <span className="normal-case tracking-normal pointer-coarse:hidden">
+                        {commandGroupLabel(group)}
+                        <span className="pointer-coarse:hidden">
                           <KbdKeys keys={formatKeyCombo(groupShortcuts[group])} />
                         </span>
                       </span>
                     ) : (
-                      group
+                      commandGroupLabel(group)
                     )
                   }
                   className={COMMAND_MENU_GROUP_HEADING}
@@ -215,10 +228,10 @@ export function ComposerCommandMenu({
                         title={item.description}
                         className={cn(
                           COMMAND_MENU_ROW,
-                          "min-h-8 py-1.5",
-                          // Disabled rows stay VISIBLE (dimmed) with their
-                          // reason in the description slot.
-                          disabled && "cursor-not-allowed opacity-[0.42]",
+                          item.stacked ? "min-h-8 py-1.5" : "h-7.5",
+                          // Disabled rows stay visible, in the quiet ink,
+                          // with their reason in the description slot.
+                          disabled && "cursor-not-allowed text-subtle-foreground",
                         )}
                       >
                         {Icon && (
@@ -237,7 +250,7 @@ export function ComposerCommandMenu({
                           // preview on separate lines so each truncates
                           // on its own.
                           <span className="flex min-w-0 flex-1 flex-col gap-px">
-                            <span className="truncate text-body font-medium leading-tight text-foreground">
+                            <span className={cn("truncate leading-tight", disabled ? "text-subtle-foreground" : "text-foreground")}>
                               {item.label}
                             </span>
                             {item.description && (
@@ -250,24 +263,26 @@ export function ComposerCommandMenu({
                           <span className="flex min-w-0 flex-1 items-baseline gap-2">
                             <span
                               className={cn(
-                                "truncate text-body font-medium text-foreground",
-                                item.description
+                                "truncate",
+                                disabled ? "text-subtle-foreground" : "text-foreground",
+                                item.description && (!twoColumn || disabled)
                                   ? "max-w-[55%] shrink-0"
                                   : "min-w-0 flex-1",
                               )}
                             >
                               {item.label}
                             </span>
+                            {/* In two columns a description has no room:
+                                it stays for assistive tech and in the title
+                                tooltip, and a disabled row keeps its reason
+                                visible. */}
                             {item.description && (
                               <span
+                                // A row never grows to show its whole
+                                // description; the title tooltip has it.
                                 className={cn(
                                   "min-w-0 flex-1 truncate text-label text-subtle-foreground",
-                                  // Highlighting only recolours: a row that
-                                  // grew to show its whole description
-                                  // would shove every row below it as the
-                                  // pointer passes. The title tooltip has
-                                  // the full text.
-                                  "group-data-[selected=true]/row:text-muted-foreground",
+                                  twoColumn && !disabled && "sr-only",
                                 )}
                               >
                                 {item.description}
@@ -295,7 +310,7 @@ export function ComposerCommandMenu({
                             {item.rightAdornment}
                           </span>
                         ) : item.command ? (
-                          <span className="ml-auto shrink-0 font-mono text-label text-subtle-foreground group-data-[selected=true]/row:text-foreground">
+                          <span className="ml-auto shrink-0 font-mono text-caption text-subtle-foreground">
                             {item.command}
                           </span>
                         ) : null}
@@ -310,9 +325,9 @@ export function ComposerCommandMenu({
                 data-testid="slash-popup-footer"
                 data-tone={footerNote.tone}
                 className={cn(
-                  "border-t border-hairline px-3 py-2 text-label",
+                  "break-inside-avoid px-2 pt-2 pb-1 text-label",
                   footerNote.tone === "error"
-                    ? "text-destructive"
+                    ? "text-bad"
                     : "text-subtle-foreground",
                 )}
               >
@@ -320,13 +335,13 @@ export function ComposerCommandMenu({
               </div>
             )}
           </CommandPrimitive.List>
-          <ScrollEdgeFade edge="top" visible={edges.top} surface="color-mix(in oklab, var(--muted) 40%, var(--background))" />
-          <ScrollEdgeFade edge="bottom" visible={edges.bottom} surface="color-mix(in oklab, var(--muted) 40%, var(--background))" />
+          <ScrollEdgeFade edge="top" visible={edges.top} />
+          <ScrollEdgeFade edge="bottom" visible={edges.bottom} />
         </div>
         {/* Keyboard hints are noise on a touch screen. */}
         <div
           aria-hidden
-          className="flex shrink-0 items-center gap-4 border-t border-hairline px-3.5 py-2 pointer-coarse:hidden"
+          className="flex shrink-0 items-center gap-4 px-3.5 pt-1 pb-2.5 pointer-coarse:hidden"
         >
           <KeyHint keys="↑↓" label="move" />
           <KeyHint keys="↵" label="select" />

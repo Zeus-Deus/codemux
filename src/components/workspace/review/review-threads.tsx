@@ -35,13 +35,15 @@ import {
   tzMetaNum,
   tzRowTitle,
   underRowInset,
+  spinnerRing,
 } from "./review-ui";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 
 function ReviewStateIcon({ state }: { state: string }) {
   if (state === "APPROVED")
-    return <ShieldCheck className="size-3 text-success shrink-0" />;
+    return <ShieldCheck className="size-3 text-ok shrink-0" />;
   if (state === "CHANGES_REQUESTED")
-    return <ShieldAlert className="size-3 text-warning shrink-0" />;
+    return <ShieldAlert className="size-3 text-bad shrink-0" />;
   if (state === "PENDING")
     return <Clock className="size-3 text-muted-foreground shrink-0" />;
   return <MessageSquare className="size-3 text-muted-foreground shrink-0" />;
@@ -89,7 +91,7 @@ function CopyButton({ text }: { text: string }) {
       title="Copy comment"
     >
       {copied ? (
-        <span className={cn("text-success", tzEyebrow)}>ok</span>
+        <span className={cn("text-ok", tzEyebrow)}>ok</span>
       ) : (
         <Copy className="size-3" />
       )}
@@ -114,7 +116,7 @@ export function threadSide(thread: PrReviewThread): AnchorSide {
   return thread.side === "LEFT" ? "LEFT" : "RIGHT";
 }
 
-const ANCHOR_PILL = "font-mono bg-muted px-1.5 py-px rounded-sm text-muted-foreground truncate";
+const ANCHOR_PILL = "font-mono px-0 text-subtle-foreground truncate";
 
 /**
  * `src/a.ts:84` — the mono pill a thread is anchored by.
@@ -154,7 +156,7 @@ function AnchorPill({
         // Ember on hover: the muted-on-muted accent fill this had was
         // close to invisible in dark mode, and the pill gave no sign of
         // being clickable.
-        "min-w-0 outline-none transition-colors duration-100 hover:bg-accent-ember/15 hover:text-accent-ember focus-visible:ring-2 focus-visible:ring-focus-ring",
+        "min-w-0 rounded-sm outline-none transition-colors duration-100 hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60",
         tzMeta,
       )}
     >
@@ -183,7 +185,7 @@ function SendToAgentButton({ onSend }: { onSend: () => Promise<unknown> }) {
         <>
           <span
             aria-hidden
-            className="size-1.5 animate-spin rounded-full border-[1.5px] border-current border-r-transparent"
+            className={spinnerRing}
           />
           Sending
         </>
@@ -267,7 +269,7 @@ function ThreadReplyBox({
         data-testid={`thread-reply-input-${threadId}`}
         aria-label="Reply to this thread"
         className={cn(
-          "w-full resize-none overflow-y-auto rounded-md border-0 bg-muted/40 px-2 py-1.5 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-focus-ring",
+          "w-full resize-none overflow-y-auto rounded-md border border-line-strong bg-popover px-2 py-1.5 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
           tzBody,
         )}
       />
@@ -290,10 +292,10 @@ function ThreadReplyBox({
         <div
           role="status"
           data-testid={`thread-reply-error-${threadId}`}
-          className="flex flex-wrap items-center gap-2 rounded-md bg-muted/30 px-2 py-1.5"
+          className="flex flex-wrap items-center gap-2 rounded-md bg-popover px-2.5 py-1.5"
         >
-          <span aria-hidden className="size-2 shrink-0 rounded-full bg-destructive" />
-          <span className={cn("min-w-[8rem] flex-1 leading-snug text-foreground/80", tzMeta)}>
+          <StatusSymbol status="failed" size="sm" labelled={false} />
+          <span className={cn("min-w-[8rem] flex-1 leading-snug text-muted-foreground", tzMeta)}>
             Reply didn't send — {error} · your words are still here
           </span>
           <button
@@ -525,7 +527,7 @@ function ResolvedThread(props: ThreadProps) {
           type="button"
           data-testid={`thread-resolved-header-${thread.id}`}
           aria-expanded={open}
-          className="flex shrink-0 items-center gap-1.5 rounded-sm px-0.5 py-1 text-left transition-colors duration-150 hover:bg-accent/30"
+          className="flex shrink-0 items-center gap-1.5 rounded-sm px-0.5 py-1 text-left transition-colors duration-150 hover:bg-sel"
           onClick={() => setOpen((v) => !v)}
         >
           <ChevronRight
@@ -583,7 +585,7 @@ export function CodeThread(props: ThreadProps) {
           aria-expanded={false}
           onClick={() => setOpen(true)}
           className={cn(
-            "inline-flex h-5 max-w-full items-center gap-1 rounded-sm bg-surface-1 px-1.5 text-muted-foreground transition-colors duration-100 hover:bg-surface-2 hover:text-foreground",
+            "inline-flex h-5 max-w-full items-center gap-1 rounded-sm bg-surface-1 px-1.5 text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground",
             tzMeta,
           )}
         >
@@ -848,14 +850,14 @@ export function ReviewThreads({
         threads.length > 0 ? (
           <span
             data-testid="unresolved-count"
-            className={cn("tabular-nums text-muted-foreground", tzMetaNum)}
+            className={cn("tabular-nums text-subtle-foreground", tzMetaNum)}
           >
             {unresolvedThreads.length} unresolved
           </span>
         ) : undefined
       }
     >
-      <div className="px-1.5 space-y-2">
+      <div className="space-y-3">
         {totalCount === 0 ? (
           isLoading ? (
             <>
@@ -936,7 +938,7 @@ export function ReviewThreads({
               // that's still unique relative to keyed reviews.
               <div
                 key={`${g.review.id}-${ic.id}`}
-                className="group/comment ml-7 mr-1 border-l-2 border-border/50 pl-2 space-y-1"
+                className="group/comment ml-7 mr-1 border-l-2 border-line pl-2 space-y-1"
               >
                 <div className="flex min-w-0 items-center gap-1.5">
                   {/* LEFT only for a comment left on a deletion; RIGHT

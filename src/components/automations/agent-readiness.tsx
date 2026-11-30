@@ -1,4 +1,5 @@
 import { Spinner } from "@/components/ui/spinner";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 
 import { cn } from "@/lib/utils";
 import {
@@ -77,7 +78,7 @@ export function AgentReadinessRow({
       <p
         data-testid="automation-agent-readiness"
         data-readiness="unknown"
-        className="text-body-sm leading-relaxed text-subtle-foreground"
+        className="text-label leading-4.5 text-subtle-foreground"
       >
         {label} sign-in on a remote host is checked when the automation runs.
       </p>
@@ -90,7 +91,7 @@ export function AgentReadinessRow({
       <div
         data-testid="automation-agent-readiness"
         data-readiness="checking"
-        className="flex items-center gap-2 text-body-sm leading-relaxed text-subtle-foreground"
+        className="flex items-center gap-1.5 text-label leading-4.5 text-subtle-foreground"
       >
         <Spinner className="size-3" aria-hidden />
         Checking {label} on this machine…
@@ -110,19 +111,18 @@ export function AgentReadinessRow({
     <div
       data-testid="automation-agent-readiness"
       data-readiness={readiness}
-      className="flex items-start gap-2 text-body-sm leading-relaxed"
+      className="flex items-start gap-1.5 text-label leading-4.5"
     >
-      <span
-        aria-hidden
-        className={cn(
-          "mt-1.5 size-1.5 shrink-0 rounded-full",
-          readiness === "ready" ? "bg-success" : "bg-warning",
-        )}
+      <StatusSymbol
+        status={readiness === "ready" ? "done" : blocked ? "needs-you" : "idle"}
+        size="sm"
+        labelled={false}
+        className="mt-0.75"
       />
       <span
         className={cn(
           "min-w-0 select-text",
-          blocked ? "text-warning" : "text-subtle-foreground",
+          blocked ? "font-medium text-needs-you" : "text-subtle-foreground",
         )}
       >
         {message}

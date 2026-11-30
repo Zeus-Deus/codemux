@@ -1,6 +1,6 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import userEvent from "@testing-library/user-event";
@@ -39,6 +39,7 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 
 import { MultiProviderModelPicker } from "./MultiProviderModelPicker";
+import type { ReasoningControls } from "./reasoning-strip";
 
 // The app mounts one TooltipProvider at the root; tests supply it the same way.
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
@@ -211,7 +212,7 @@ function renderPicker(overrides: Partial<Props> = {}) {
 async function openPicker(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId("multi-provider-model-picker-trigger"));
   // Wait for the popover content to mount.
-  await screen.findByPlaceholderText("Search models…");
+  await screen.findByPlaceholderText("Search every provider's models…");
 }
 
 /** Focus opens the trigger's tooltip at once (hover waits out a delay);
@@ -328,7 +329,12 @@ describe("MultiProviderModelPicker — trigger", () => {
     const user = userEvent.setup();
     renderPicker();
     await openPicker(user);
-    expect(screen.getByRole("dialog", { name: "Choose model" })).toBeInTheDocument();
+    const popup = screen.getByRole("dialog", { name: "Choose model" });
+    expect(popup).toBeInTheDocument();
+    // A short window caps the popup and lets it scroll, so the effort and
+    // speed strip under the lists is never cut off.
+    expect(popup.className).toContain("max-h-(--radix-popover-content-available-height)");
+    expect(popup.className).toContain("overflow-y-auto");
     expect(screen.getByRole("combobox", { name: "Search models" })).toBeInTheDocument();
   });
 
@@ -373,8 +379,106 @@ describe("MultiProviderModelPicker — trigger", () => {
     renderPicker({ disabled: true });
     await user.click(screen.getByTestId("multi-provider-model-picker-trigger"));
     expect(
-      screen.queryByPlaceholderText("Search models…"),
+      screen.queryByPlaceholderText("Search every provider's models…"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("MultiProviderModelPicker — effort, speed and context", () => {
+  const REASONING_MODEL: ChatModelInfo = {
+    id: "claude-opus-4-7",
+    label: "Claude Opus 4.7",
+    description: null,
+    effort_levels: ["low", "medium", "high"],
+    default_effort: "medium",
+    prompt_injected_effort_levels: [],
+    context_window_options: [
+      { value: "200k", label: "200k", is_default: false },
+      { value: "1m", label: "1M", is_default: true },
+    ],
+    supports_adaptive_thinking: true,
+    supports_thinking_toggle: false,
+    supports_fast_mode: true,
+    supports_images: true,
+    sub_provider: null,
+    is_free: false,
+  };
+
+  function reasoning(overrides: Partial<ReasoningControls> = {}): ReasoningControls {
+    return {
+      model: REASONING_MODEL,
+      effortValue: "high",
+      contextWindowValue: null,
+      labelMap: { low: "Low", medium: "Medium", high: "High" },
+      ultrathinkInBodyText: false,
+      serviceTier: "default",
+      onEffortChange: vi.fn(),
+      onContextWindowChange: vi.fn(),
+      onServiceTierChange: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  it("names the effort and context beside the model on the trigger", () => {
+    renderPicker({ reasoning: reasoning() });
+    expect(screen.getByTestId("model-picker-reasoning-label")).toHaveTextContent("High · 1M");
+    expect(screen.getByTestId("multi-provider-model-picker-trigger")).toHaveAccessibleName(
+      /effort High, context 1M, speed Standard/,
+    );
+  });
+
+  it("drops the effort from the trigger on the narrow ladder step", () => {
+    renderPicker({ reasoning: reasoning({ hideInTrigger: true }) });
+    expect(screen.queryByTestId("model-picker-reasoning-label")).toBeNull();
+  });
+
+  it("sets effort, speed and context from one strip without closing", async () => {
+    const user = userEvent.setup();
+    const controls = reasoning();
+    renderPicker({ reasoning: controls });
+    await openPicker(user);
+    const strip = screen.getByTestId("reasoning-strip");
+    const effort = within(strip).getByRole("group", { name: "Effort" });
+    expect(within(effort).getByRole("radio", { name: "High" })).toHaveAttribute("aria-checked", "true");
+    await user.click(within(effort).getByRole("radio", { name: "Low" }));
+    expect(controls.onEffortChange).toHaveBeenCalledWith("low");
+    await user.click(
+      within(within(strip).getByRole("group", { name: "Speed" })).getByRole("radio", { name: /Fast/ }),
+    );
+    expect(controls.onServiceTierChange).toHaveBeenCalledWith("fast");
+    await user.click(
+      within(within(strip).getByRole("group", { name: "Context window" })).getByRole("radio", { name: "200k" }),
+    );
+    expect(controls.onContextWindowChange).toHaveBeenCalledWith("200k");
+    // Still open: the three are set together.
+    expect(screen.getByTestId("reasoning-strip")).toBeInTheDocument();
+  });
+
+  it("locks effort while the prompt says ultrathink, and says why", async () => {
+    const user = userEvent.setup();
+    renderPicker({ reasoning: reasoning({ ultrathinkInBodyText: true }) });
+    await openPicker(user);
+    const effort = screen.getByRole("group", { name: "Effort" });
+    for (const radio of within(effort).getAllByRole("radio")) expect(radio).toBeDisabled();
+    expect(screen.getByText(/Remove it to change effort/)).toBeInTheDocument();
+  });
+
+  it("shows no strip for a model with nothing to choose", async () => {
+    const user = userEvent.setup();
+    renderPicker({
+      reasoning: reasoning({
+        model: {
+          ...REASONING_MODEL,
+          effort_levels: [],
+          default_effort: null,
+          context_window_options: [],
+          supports_fast_mode: false,
+        },
+      }),
+    });
+    await openPicker(user);
+    expect(screen.queryByTestId("reasoning-strip")).toBeNull();
+    expect(screen.queryByTestId("model-picker-reasoning-label")).toBeNull();
   });
 });
 
@@ -389,16 +493,12 @@ describe("MultiProviderModelPicker — model descriptions", () => {
       r.textContent?.includes("Claude Opus 4.7"),
     );
     expect(opusRow).toBeDefined();
-    // Subtitle reads "Claude · <description>" on a single line, with
-    // the full text mirrored into the title tooltip.
-    const subtitle = opusRow!.querySelector(
-      "span[title]",
-    ) as HTMLElement | null;
-    expect(subtitle).not.toBeNull();
-    expect(subtitle!.textContent).toBe(
-      "Claude · Opus 4.8 with 1M context · Best for everyday, complex tasks",
-    );
-    expect(subtitle!).toHaveAttribute(
+    // The row's quiet detail is the description on the same line; the
+    // full line, led by the driver label, is the row's tooltip.
+    expect(
+      within(opusRow!).getByTestId("multi-provider-model-row-detail"),
+    ).toHaveTextContent("Opus 4.8 with 1M context · Best for everyday, complex tasks");
+    expect(opusRow!).toHaveAttribute(
       "title",
       "Claude · Opus 4.8 with 1M context · Best for everyday, complex tasks",
     );
@@ -414,12 +514,10 @@ describe("MultiProviderModelPicker — model descriptions", () => {
       r.textContent?.includes("Claude Haiku 4.5"),
     );
     expect(haikuRow).toBeDefined();
-    const subtitle = haikuRow!.querySelector(
-      "span[title]",
-    ) as HTMLElement | null;
-    expect(subtitle).not.toBeNull();
-    expect(subtitle!.textContent).toBe("Claude");
-    expect(subtitle!).toHaveAttribute("title", "Claude");
+    expect(
+      within(haikuRow!).getByTestId("multi-provider-model-row-detail"),
+    ).toHaveTextContent("");
+    expect(haikuRow!).toHaveAttribute("title", "Claude");
   });
 
   it("surfaces the active model's description in the icon-only tooltip", () => {
@@ -433,7 +531,7 @@ describe("MultiProviderModelPicker — model descriptions", () => {
     const user = userEvent.setup();
     renderPicker({ provider: "opencode", model: "openai/gpt-5" });
     await openPicker(user);
-    expect(screen.getByPlaceholderText("Search models…")).toHaveFocus();
+    expect(screen.getByPlaceholderText("Search every provider's models…")).toHaveFocus();
     // The reveal and open styling key on the popover's `data-state`; the
     // tooltip around the same button must not overwrite it.
     expect(screen.getByTestId("multi-provider-model-picker-trigger"))
@@ -676,10 +774,21 @@ describe("MultiProviderModelPicker — provider rail", () => {
     await openPicker(user);
     await user.click(screen.getByTestId("provider-rail-opencode"));
 
-    // Each OpenCode row's secondary line should read "OpenCode · {sub_provider}".
-    expect(await screen.findByText("OpenCode · openai")).toBeInTheDocument();
-    expect(screen.getByText("OpenCode · anthropic")).toBeInTheDocument();
-    expect(screen.getByText("OpenCode · openrouter")).toBeInTheDocument();
+    // Each OpenCode row names its upstream in its detail, and its tooltip
+    // reads "OpenCode · {sub_provider}".
+    await waitFor(() => {
+      const titles = screen
+        .getAllByTestId("multi-provider-model-row")
+        .map((row) => row.getAttribute("title") ?? "");
+      for (const sub of ["openai", "anthropic", "openrouter"]) {
+        expect(titles.some((title) => title.startsWith(`OpenCode · ${sub}`))).toBe(true);
+      }
+    });
+    expect(
+      screen
+        .getAllByTestId("multi-provider-model-row-detail")
+        .some((detail) => detail.textContent?.startsWith("openrouter")),
+    ).toBe(true);
   });
 });
 
@@ -692,7 +801,7 @@ describe("MultiProviderModelPicker — search", () => {
     // The provider rail's buttons precede the input in the DOM, so a
     // default first-tabbable autofocus would land on the rail — the
     // open-autofocus handler must aim at the input itself.
-    const input = screen.getByPlaceholderText("Search models…");
+    const input = screen.getByPlaceholderText("Search every provider's models…");
     expect(input).toHaveFocus();
 
     // Deliberately NO click — keystrokes go wherever focus already is.
@@ -715,7 +824,7 @@ describe("MultiProviderModelPicker — search", () => {
     await openPicker(user);
 
     await user.type(
-      screen.getByPlaceholderText("Search models…"),
+      screen.getByPlaceholderText("Search every provider's models…"),
       "gpt",
     );
 
@@ -744,13 +853,13 @@ describe("MultiProviderModelPicker — search", () => {
     // Match by sub_provider name only — "openrouter" lives in
     // sub_provider, not in the label or id.
     await user.type(
-      screen.getByPlaceholderText("Search models…"),
+      screen.getByPlaceholderText("Search every provider's models…"),
       "openrouter",
     );
     await waitFor(() => {
       const rows = screen.getAllByTestId("multi-provider-model-row");
       expect(
-        rows.some((r) => r.textContent?.includes("OpenCode · openrouter")),
+        rows.some((r) => r.getAttribute("title")?.startsWith("OpenCode · openrouter")),
       ).toBe(true);
       expect(
         rows.some((r) => r.textContent?.includes("Claude Opus 4.7")),
@@ -764,7 +873,7 @@ describe("MultiProviderModelPicker — search", () => {
     await openPicker(user);
 
     await user.type(
-      screen.getByPlaceholderText("Search models…"),
+      screen.getByPlaceholderText("Search every provider's models…"),
       "nonexistent-zzz",
     );
 
@@ -1067,7 +1176,7 @@ describe("MultiProviderModelPicker — selection", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByPlaceholderText("Search models…"),
+        screen.queryByPlaceholderText("Search every provider's models…"),
       ).not.toBeInTheDocument();
     });
   });
@@ -1179,7 +1288,7 @@ describe("MultiProviderModelPicker — favorites", () => {
     expect(onProviderModelChange).not.toHaveBeenCalled();
     // Picker must still be open (selection would have closed it).
     expect(
-      screen.getByPlaceholderText("Search models…"),
+      screen.getByPlaceholderText("Search every provider's models…"),
     ).toBeInTheDocument();
   });
 
@@ -1209,7 +1318,7 @@ describe("MultiProviderModelPicker — favorites", () => {
     renderPicker();
     await openPicker(user);
 
-    await user.type(screen.getByPlaceholderText("Search models…"), "5");
+    await user.type(screen.getByPlaceholderText("Search every provider's models…"), "5");
 
     await waitFor(() => {
       const rows = screen.getAllByTestId("multi-provider-model-row");
@@ -1410,7 +1519,7 @@ describe("MultiProviderModelPicker — favorites", () => {
     renderPicker();
     await openPicker(user);
     expect(
-      screen.getByPlaceholderText("Search models…"),
+      screen.getByPlaceholderText("Search every provider's models…"),
     ).toBeInTheDocument();
     const rows = screen.getAllByTestId("multi-provider-model-row");
     expect(rows.length).toBeGreaterThan(0);
@@ -1430,7 +1539,7 @@ describe("MultiProviderModelPicker — openSignal", () => {
     );
 
   const isOpen = () =>
-    screen.queryByPlaceholderText("Search models…") !== null;
+    screen.queryByPlaceholderText("Search every provider's models…") !== null;
 
   it("consumes the signal once — re-enabling after a consumed signal does not reopen", async () => {
     // Signal arrives while the picker is disabled → stays closed.
@@ -1461,7 +1570,7 @@ describe("MultiProviderModelPicker — openSignal", () => {
         disabled={false}
       />,
     );
-    await screen.findByPlaceholderText("Search models…");
+    await screen.findByPlaceholderText("Search every provider's models…");
     expect(isOpen()).toBe(true);
   });
 });

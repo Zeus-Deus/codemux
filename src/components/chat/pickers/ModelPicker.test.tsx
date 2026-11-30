@@ -216,7 +216,7 @@ describe("ModelPicker — interaction", () => {
     });
   });
 
-  it("opening the popover lists every model for the provider and each row has the provider logo", async () => {
+  it("opening the popover lists every model under the provider's name", async () => {
     const user = userEvent.setup();
     const { container } = render(
       <TooltipProvider>
@@ -227,12 +227,11 @@ describe("ModelPicker — interaction", () => {
     await user.click(trigger);
     const options = await screen.findAllByRole("option");
     expect(options.length).toBeGreaterThan(0);
-    // Every row should carry a provider logo image.
-    for (const opt of options) {
-      const img = opt.querySelector("img") as HTMLImageElement | null;
-      expect(img).not.toBeNull();
-      expect(img!.getAttribute("data-provider")).toBe("claude");
-    }
+    // The list is one provider's, so its name heads the group once rather
+    // than repeating a logo on every row.
+    const group = options[0].closest("[cmdk-group]") as HTMLElement;
+    expect(group.querySelector("[cmdk-group-heading]")).toHaveTextContent("Claude");
+    for (const opt of options) expect(group).toContainElement(opt);
   });
 
   it("renders the model description as a row subtitle when present", async () => {

@@ -1,5 +1,6 @@
 import {
-  MessageCircleQuestion,
+  Ban,
+  Check,
   X,
   ChevronLeft,
   ChevronRight,
@@ -15,6 +16,7 @@ import { QuestionForm, questionAnswerText, type Question, type QuestionAnswer } 
 import { CHAT_COLUMN_INNER, CHAT_COLUMN_OUTER } from "./chat-column";
 import { COMPOSER_OVERLAY_CARD } from "./composer-overlay";
 import { cn } from "@/lib/utils";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { randomUUID } from "@/lib/uuid";
 
 const draftKey = (threadId: string, id: string) =>
@@ -71,9 +73,9 @@ export function AsyncQuestionPanel({
       <div className={CHAT_COLUMN_OUTER}>
         <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
           {selected && (
-            <div className="flex items-center justify-between gap-3 px-3 pb-2 text-label">
+            <div className="flex items-center justify-between gap-3 pb-2 text-label">
               <div className="flex min-w-0 items-center gap-2">
-                <MessageCircleQuestion className="size-3.5 shrink-0 text-primary" />
+                <StatusSymbol status="needs-you" size="sm" labelled={false} />
                 <span className="font-medium">
                   {pending.length > 1
                     ? `${pending.length} questions pending`
@@ -90,7 +92,7 @@ export function AsyncQuestionPanel({
                       type="button"
                       aria-label="Previous question set"
                       disabled={index === 0}
-                      className="rounded-sm p-1 hover:bg-muted disabled:opacity-30"
+                      className="rounded-sm p-1 text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:text-subtle-foreground disabled:hover:bg-transparent"
                       onClick={() =>
                         setSelectedId(pending[index - 1].question.id)
                       }
@@ -104,7 +106,7 @@ export function AsyncQuestionPanel({
                       type="button"
                       aria-label="Next question set"
                       disabled={index === pending.length - 1}
-                      className="rounded-sm p-1 hover:bg-muted disabled:opacity-30"
+                      className="rounded-sm p-1 text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:text-subtle-foreground disabled:hover:bg-transparent"
                       onClick={() =>
                         setSelectedId(pending[index + 1].question.id)
                       }
@@ -118,7 +120,7 @@ export function AsyncQuestionPanel({
                   <button
                     type="button"
                     aria-label="Dismiss question"
-                    className="rounded-sm p-1 text-muted-foreground hover:bg-muted"
+                    className="rounded-sm p-1 text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
                     onClick={() =>
                       void act(selected.question.id, {
                         action: "dismiss",
@@ -132,7 +134,7 @@ export function AsyncQuestionPanel({
             </div>
           )}
           {error && (
-            <p role="alert" className="px-3 pb-2 text-label text-destructive">
+            <p role="alert" className="pb-2 text-label text-bad">
               {error}
             </p>
           )}
@@ -243,6 +245,13 @@ export function AsyncQuestionRecord({ item }: { item: AsyncQuestionItem }) {
           <p key={index}>{question.title}</p>
         ))}
       <p className="flex items-center gap-2 text-label text-muted-foreground">
+        {status === "answered" ? (
+          <Check className="size-3 shrink-0 text-ok" aria-hidden />
+        ) : status === "dismissed" ? (
+          <Ban className="size-3 shrink-0 text-subtle-foreground" aria-hidden />
+        ) : (
+          <StatusSymbol status="needs-you" size="sm" labelled={false} />
+        )}
         {status === "answered"
           ? "Answered"
           : status === "dismissed"
@@ -253,7 +262,7 @@ export function AsyncQuestionRecord({ item }: { item: AsyncQuestionItem }) {
             type="button"
             disabled={reopening}
             onClick={reopen}
-            className="rounded-sm px-1 font-medium text-foreground/80 underline-offset-4 transition-colors duration-100 hover:text-foreground hover:underline disabled:opacity-50"
+            className="rounded-sm px-1 font-medium text-muted-foreground underline-offset-4 transition-colors duration-100 hover:text-foreground hover:underline disabled:text-subtle-foreground"
           >
             {reopening ? "Reopening…" : "Reopen"}
           </button>
@@ -307,7 +316,7 @@ function QuestionCard({
     return (
       <div className={CHAT_COLUMN_OUTER}>
         <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
-          <div className="rounded-lg border border-border bg-muted/30 px-4 py-3 text-label">
+          <div className="rounded-lg bg-background py-3 text-label">
             <p role="status">
               {resolution.status === "submitting"
                 ? "Submitting answer…"

@@ -29,7 +29,7 @@ export function displayDate(value: string): string {
 export function CopySetup({ value, label }: { value: string; label: string }) {
   return (
     <div className="flex items-center gap-2">
-      <code className="min-w-0 flex-1 select-text break-all rounded-md bg-muted/40 px-2 py-1.5 font-mono text-label">{value}</code>
+      <code className="min-w-0 flex-1 select-text break-all rounded-md bg-popover px-2 py-1.5 font-mono text-label">{value}</code>
       <CopyButton text={value} label={label} />
     </div>
   );
@@ -39,12 +39,12 @@ export function CopySetup({ value, label }: { value: string; label: string }) {
 export function LocalSetupList({ rows }: { rows: LocalSetupRow[] }) {
   return (
     <SettingsCard className="p-0">
-      <ul className="divide-y divide-border/40">
+      <ul className="py-1">
         {rows.map((row) => (
           // Narrow screens put the name above the command so the command keeps the width.
-          <li key={row.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-4 py-2.5 sm:grid-cols-[6rem_minmax(0,1fr)_auto]">
+          <li key={row.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-4 py-2 sm:grid-cols-[6rem_minmax(0,1fr)_auto]">
             <span className="col-span-2 text-body-sm font-medium text-foreground sm:col-span-1">{row.label}</span>
-            <code className="select-text font-mono text-label wrap-anywhere text-foreground/90">{row.command}</code>
+            <code className="select-text font-mono text-label wrap-anywhere text-foreground">{row.command}</code>
             {/* Keyed by the command so a changed command never shows the old copy's check mark. */}
             <CopyButton key={row.command} text={row.command} label={row.copyLabel} />
           </li>
@@ -67,7 +67,7 @@ export function PendingConnection({ request, publicOrigin, locked, canApprove, o
   return (
     <li className="space-y-2 px-4 py-3" role="group" aria-label={`Connection request from ${request.clientName}`}>
       <div>
-        <p className="break-all text-body font-medium text-foreground">
+        <p className="break-all text-body-sm font-medium text-foreground">
           {request.clientName}
           {request.reconnecting && <span className="ms-2 text-label font-normal text-muted-foreground">Reconnecting · approved before</span>}
         </p>
@@ -80,7 +80,7 @@ export function PendingConnection({ request, publicOrigin, locked, canApprove, o
       </p>}
       <p className="text-label text-muted-foreground">Applies to all Codemux workspaces and visible conversations, not just this project.</p>
       <p className="text-label text-muted-foreground">Conversation reads include visible user and top-level assistant messages, not reasoning or tool payloads.</p>
-      {request.phase !== "denied" && <p className={access === "full_access" ? "text-label text-destructive" : "text-label text-muted-foreground"}>
+      {request.phase !== "denied" && <p className={access === "full_access" ? "text-label text-bad" : "text-label text-muted-foreground"}>
         {access === "read_only" ? "Can read workspace state and visible conversations; cannot launch workers, send messages or change state." : access === "supervised"
           ? "Can start workers and send messages in supervised modes; some modes allow file edits. You handle approval requests in Codemux; the assistant cannot approve its own requests."
           : "Warning: Full access can run commands and change files with your account’s permissions, not a project-confined sandbox. Approve only an assistant you trust."}
@@ -114,7 +114,7 @@ export function GrantedConnection({ client, locked, onRevoke }: {
     <li role="group" aria-label={`${token ? "Token" : "Signed-in assistant"} ${client.clientName}`} className="space-y-2 px-4 py-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="break-all text-body font-medium text-foreground">{client.clientName}</p>
+          <p className="break-all text-body-sm font-medium text-foreground">{client.clientName}</p>
           <p className="break-all text-label text-muted-foreground">
             {token ? "Token" : client.callbackOrigin ?? "Signed in"} · {ACCESS_LABELS[client.access]}
           </p>

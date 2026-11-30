@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import {
   Dialog,
   DialogContent,
@@ -199,15 +200,15 @@ export function SweepDialog({ open, onOpenChange, candidates, knownBytes }: Prop
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle className="text-body-lg">
+              <DialogTitle>
                 Sweep {count} settled {count === 1 ? "workspace" : "workspaces"}
                 {knownBytes !== null && knownBytes > 0 && (
-                  <span className="ml-1.5 font-mono text-label font-normal text-muted-foreground tabular-nums">
+                  <span className="ml-1.5 text-label font-normal text-subtle-foreground tabular-nums">
                     ~{formatBytes(knownBytes)}
                   </span>
                 )}
               </DialogTitle>
-              <DialogDescription className="text-body leading-relaxed">
+              <DialogDescription className="leading-relaxed">
                 Removes their worktrees from disk; branches are kept. Worktrees
                 with uncommitted or unpushed work are skipped.
               </DialogDescription>
@@ -215,16 +216,13 @@ export function SweepDialog({ open, onOpenChange, candidates, knownBytes }: Prop
             <DialogFooter className="gap-2 sm:gap-2">
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
+                variant="secondary"
                 onClick={() => onOpenChange(false)}
               >
                 Cancel
               </Button>
               <Button
                 type="button"
-                size="sm"
-                className="bg-status-working/[0.14] text-status-working hover:bg-status-working/[0.22]"
                 disabled={count === 0}
                 onClick={() => void handleConfirm()}
               >
@@ -276,11 +274,11 @@ function SweepProgressSurface({
   return (
     <>
       <div className="px-4 pt-3.5">
-        <div className="flex h-[18px] items-center gap-2.5">
+        <div className="flex h-4.5 items-center gap-2.5">
           <DialogTitle
             className={cn(
-              "truncate text-body leading-[18px] tracking-[-0.005em]",
-              settled && !stopped ? "text-status-open" : "text-foreground",
+              "truncate text-body leading-4.5",
+              settled && !stopped ? "text-ok" : "text-foreground",
             )}
           >
             {!settled
@@ -290,7 +288,7 @@ function SweepProgressSurface({
                 : "Sweep complete"}
           </DialogTitle>
           {!settled && outcome.skipped > 0 && (
-            <span className="ml-auto shrink-0 whitespace-nowrap rounded-sm bg-status-working/[0.14] px-1.5 py-0.5 font-mono text-caption leading-[13px] text-status-working">
+            <span className="ml-auto shrink-0 whitespace-nowrap text-caption tabular-nums text-subtle-foreground">
               {outcome.skipped} skipped
             </span>
           )}
@@ -302,19 +300,19 @@ function SweepProgressSurface({
       </div>
 
       <div className="flex items-end gap-6 px-4 pt-2.5 pb-4">
-        <div className="flex flex-col gap-[3px]">
-          <span className="font-mono text-[2rem] leading-none font-medium tracking-[-0.02em] text-foreground tabular-nums">
+        <div className="flex flex-col gap-0.75">
+          <span className="text-title leading-none font-semibold text-foreground tabular-nums">
             {total - index}
           </span>
-          <span className="text-label leading-[14px] text-muted-foreground">
+          <span className="text-label leading-3.5 text-muted-foreground">
             of {total} left
           </span>
         </div>
-        <div className="flex flex-col gap-[3px] pb-0.5">
-          <span className="font-mono text-[1.25rem] leading-[21px] text-status-working tabular-nums">
+        <div className="flex flex-col gap-0.75 pb-0.5">
+          <span className="text-body-lg leading-[21px] font-medium text-foreground tabular-nums">
             {formatBytes(outcome.freedBytes)}
           </span>
-          <span className="text-label leading-[14px] text-muted-foreground">
+          <span className="text-label leading-3.5 text-muted-foreground">
             {settled ? "freed" : "freed so far"}
           </span>
         </div>
@@ -326,53 +324,46 @@ function SweepProgressSurface({
         aria-valuemin={0}
         aria-valuemax={total}
         aria-valuenow={index}
-        className="relative flex h-0.5 bg-surface-2"
+        className="relative mx-4 flex h-1 overflow-hidden rounded-full bg-line-strong"
       >
         {!settled ? (
           <div
-            className="absolute inset-y-0 left-0 bg-status-working shadow-[0_0_10px_color-mix(in_oklch,var(--status-working)_55%,transparent)] transition-[width] duration-300 ease-out"
+            className="absolute inset-y-0 left-0 rounded-full bg-muted-foreground transition-[width] duration-250 ease-out"
             style={{ width: `${total > 0 ? (index / total) * 100 : 0}%` }}
           />
         ) : partial ? (
           <>
-            <div className="bg-status-open" style={{ flex: outcome.closed }} />
+            <div className="bg-ok" style={{ flex: outcome.closed }} />
             <div
-              className="bg-status-working"
+              className="bg-subtle-foreground"
               style={{ flex: outcome.skipped + outcome.failed }}
             />
             <div style={{ flex: total - index }} />
           </>
         ) : (
-          <div className="flex-1 bg-status-open" />
+          <div className="flex-1 bg-ok" />
         )}
       </div>
 
       <div className="flex h-[39px] items-center gap-2 px-4">
-        <span
-          aria-hidden
-          className={cn(
-            "size-[5px] shrink-0 rounded-full",
-            settled ? "bg-status-open" : "cm-breathe bg-status-working",
-          )}
-        />
-        <span className="min-w-0 truncate font-mono text-label text-muted-foreground">
+        <StatusSymbol status={settled ? "done" : "working"} size="sm" labelled={false} />
+        <span className="min-w-0 truncate text-label text-muted-foreground">
           {nowLine}
         </span>
       </div>
 
-      <DialogFooter className="mx-0 mb-0 flex-row items-center gap-3 py-2.5 pr-3 pl-4 sm:justify-between">
-        <span className="min-w-0 truncate text-label text-muted-foreground">
+      <DialogFooter className="mx-0 mb-0 flex-row items-center gap-3 pt-1 pb-4 pr-4 pl-4 sm:justify-between">
+        <span className="min-w-0 truncate text-label text-subtle-foreground">
           Branches kept · uncommitted work skipped
         </span>
         {settled ? (
-          <Button type="button" variant="secondary" size="sm" onClick={onDone}>
+          <Button type="button" onClick={onDone}>
             Done
           </Button>
         ) : (
           <Button
             type="button"
-            variant="ghost"
-            size="sm"
+            variant="outline"
             disabled={stopping}
             onClick={onStop}
           >

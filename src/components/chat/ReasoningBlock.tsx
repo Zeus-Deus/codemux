@@ -43,7 +43,7 @@ export const ReasoningBlock = memo(function ReasoningBlock({
             </TraceLine>
           </TraceCollapsibleTrigger>
           {item.text.length > 0 && (
-            <TraceCollapsibleContent>
+            <TraceCollapsibleContent className="ml-0 border-l-0 pl-6">
               <p className="whitespace-pre-wrap break-words text-body italic leading-[1.6] text-muted-foreground">
                 {item.text}
               </p>

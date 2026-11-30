@@ -85,7 +85,7 @@ it("names a group's shortcut as a key chip in its heading", () => {
     groupShortcuts={{ MODES: "Shift+Tab" }}
   />);
   const headings = [...container.querySelectorAll("[cmdk-group-heading]")];
-  expect(headings[0]).toHaveTextContent(/^MODESShift\+Tab$/);
+  expect(headings[0]).toHaveTextContent(/^ModesShift\+Tab$/);
   expect(headings[0].querySelectorAll('[data-slot="kbd"]')).toHaveLength(2);
-  expect(headings[1]).toHaveTextContent(/^ATTACH$/);
+  expect(headings[1]).toHaveTextContent(/^Attach$/);
 });

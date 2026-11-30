@@ -35,11 +35,11 @@ function ProviderCommandsBody({ onOpenChange, providerLabel, items, onSelect, lo
       </DialogHeader>
       <input type="search" aria-label="Search commands and skills" placeholder="Search commands and skills…" value={query} onChange={(event) => setQuery(event.target.value)} className="w-full rounded-md border bg-transparent px-3 py-2 outline-none focus:ring-1 focus:ring-ring" />
       {loading && <p role="status" className="text-muted-foreground">Discovering commands and skills…</p>}
-      {error && <p role="alert" className="break-words text-destructive">{error}</p>}
+      {error && <p role="alert" className="break-words text-bad">{error}</p>}
       <div className="min-h-0 space-y-4 overflow-y-auto">
         {groups.map((group) => <section key={group.group}>
           <h3 className="mb-1 text-label font-medium text-muted-foreground">{group.group}</h3>
-          {group.items.map((item) => <button key={item.id} type="button" disabled={item.disabled} onClick={() => { onOpenChange(false); onSelect(item); }} className="flex w-full items-start gap-3 rounded-md px-3 py-2 text-left hover:bg-accent disabled:opacity-50">
+          {group.items.map((item) => <button key={item.id} type="button" disabled={item.disabled} onClick={() => { onOpenChange(false); onSelect(item); }} className="flex w-full items-start gap-3 rounded-md px-3 py-2 text-left hover:bg-sel disabled:text-subtle-foreground">
             {item.identity && <CommandSourceIcon identity={item.identity} />}
             <span className="min-w-0 flex-1"><span className="block font-medium">{item.label}</span>{item.identity && <span className="mt-1 block text-label text-muted-foreground">{item.identity.label}</span>}<span className="mt-1 block text-label text-muted-foreground">{item.description}{item.argumentHint ? ` · ${item.argumentHint}` : ""}</span></span>
             <code className="max-w-[40%] shrink-0 truncate text-label text-muted-foreground" title={item.command}>{item.command}</code>

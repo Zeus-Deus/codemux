@@ -36,11 +36,6 @@ vi.mock("@/hooks/use-editor-launcher", () => ({
     unavailable: !mocks.editorsAvailable,
   }),
 }));
-vi.mock("../run-button", () => ({
-  RunButton: ({ variant }: { variant?: string }) => (
-    <div data-testid="run-row" data-variant={variant} />
-  ),
-}));
 vi.mock("@/tauri/commands", () => ({
   getGitBranchInfo: vi.fn(async () => ({
     branch: "feat/x",
@@ -62,6 +57,7 @@ vi.mock("@/lib/toast", () => ({
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppStore } from "@/stores/app-store";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useBrowserPeekStore } from "@/stores/browser-peek-store";
 import { useUIStore } from "@/stores/ui-store";
 import { registry } from "@/contrib/registry";
@@ -272,8 +268,8 @@ describe("primaryGitAction", () => {
 describe("resolveDetailsCardPlacement", () => {
   const base = { edgeGap: 4, viewportHeight: 900, remPx: 16, soleChat: true };
 
-  it("pins while the card fits beside the centered chat column", () => {
-    // 760px chat centered in 1400px ends at 1080; the card starts at 1116.
+  it("pins while a readable chat lane is left beside the card", () => {
+    // 1400 − 4 gap − 280 card leaves a 1116px lane.
     expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1400 })).toEqual({
       top: 44,
       width: 280,
@@ -286,7 +282,8 @@ describe("resolveDetailsCardPlacement", () => {
     expect(
       resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1900 }),
     ).toEqual({ top: 60.5, width: 385, maxHeight: 900 - 60.5 - 16.5 });
-    expect(resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1400 })).toBeNull();
+    // 1150 − 4 − 385 = 761px, short of the 39rem (858px) lane.
+    expect(resolveDetailsCardPlacement({ ...base, remPx: 22, columnWidth: 1150 })).toBeNull();
   });
 
   it("never pins over a surface that is not a single chat pane", () => {
@@ -295,8 +292,14 @@ describe("resolveDetailsCardPlacement", () => {
     ).toBeNull();
   });
 
+  it("pins beside the chat in a 1440px window with the sidebar open", () => {
+    // 1440 − 288 sidebar: the chat lane gives up the card's width.
+    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1152 })).not.toBeNull();
+  });
+
   it("falls back to the popover when the card would crowd the chat", () => {
-    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1300 })).toBeNull();
+    // 900 − 4 − 280 = 616px, short of the 39rem (624px) lane.
+    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 900 })).toBeNull();
   });
 
   it("falls back to the popover in a window too short for the card", () => {
@@ -338,16 +341,18 @@ describe("WorkspaceDetailsToggle — pinned", () => {
     expect(screen.getByTestId("workspace-details-card")).toBeInTheDocument();
   });
 
-  it("lists where it runs, the editor, run, branch, PR, git action and changes", async () => {
+  it("lists the project, where it runs, the editor, branch, PR, git action and changes", async () => {
     renderToggle();
     await flush();
     const card = screen.getByTestId("workspace-details-card");
+    expect(within(card).getByText("Project")).toBeInTheDocument();
     expect(card).toHaveTextContent("ai-node");
     expect(card).toHaveTextContent("Worktree");
     expect(screen.getByText("Open in Cursor")).toBeInTheDocument();
-    expect(screen.getByTestId("run-row")).toHaveAttribute("data-variant", "panel");
+    // Run lives in the title bar now, not in the card.
+    expect(within(card).queryByRole("button", { name: /^Run$|Set run command/ })).toBeNull();
     expect(screen.getByText("feat/x")).toBeInTheDocument();
-    expect(screen.getByText("Pull request #172")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pull request #172, Open" })).toBeInTheDocument();
     expect(screen.getByText("Commit")).toBeInTheDocument();
     expect(screen.getByLabelText("12 lines added, 3 removed")).toBeInTheDocument();
   });
@@ -669,7 +674,7 @@ describe("WorkspaceDetailsToggle — issue and live rows", () => {
     });
     renderToggle();
     const row = screen.getByTestId("workspace-details-issue");
-    expect(row).toHaveTextContent("Issue #412");
+    expect(row).toHaveTextContent("#412");
     expect(row).toHaveTextContent("Open");
     await userEvent.click(row);
     expect(await screen.findByTestId("issue-detail-content")).toBeInTheDocument();
@@ -691,7 +696,7 @@ describe("WorkspaceDetailsToggle — issue and live rows", () => {
     withBrowser(browserSession);
     renderToggle();
     const row = screen.getByTestId("workspace-details-browser");
-    expect(screen.getByTestId("workspace-details-live")).toHaveTextContent("Live");
+    expect(screen.getByTestId("workspace-details-live")).toHaveTextContent("Browser");
     expect(row).toHaveTextContent("localhost:1420");
     await userEvent.click(row);
     expect(useBrowserPeekStore.getState().openWorkspaceId).toBe("ws-1");
@@ -724,5 +729,67 @@ describe("WorkspaceDetailsToggle — issue and live rows", () => {
     expect(screen.queryByTestId("workspace-details-activity-dot")).toBeNull();
     await userEvent.click(screen.getByTestId("workspace-details-toggle"));
     expect(screen.getByTestId("workspace-details-activity-dot")).toHaveClass("bg-status-monitoring");
+  });
+});
+
+describe("WorkspaceDetailsCard — agent and context", () => {
+  const CLAUDE_SURFACE: WorkspaceSnapshot["surfaces"][number] = {
+    ...CHAT_SURFACE,
+    root: {
+      kind: "agent_chat",
+      pane_id: "pane-1",
+      title: "Agent Chat",
+      thread_id: "thread-ctx",
+      provider: "claude",
+      cwd: "/p",
+    },
+  };
+
+  afterEach(() => {
+    useAgentChatStore.setState((s) => {
+      const threads = { ...s.threads };
+      delete threads["thread-ctx"];
+      return { threads };
+    });
+  });
+
+  function seedThread(usage: Record<string, unknown> | null) {
+    useAgentChatStore.setState((s) => ({
+      threads: {
+        ...s.threads,
+        "thread-ctx": {
+          ...(s.threads["thread-ctx"] ?? {}),
+          messages: [],
+          inputDraft: "",
+          contextUsage: usage,
+        } as unknown as (typeof s.threads)[string],
+      },
+    }));
+  }
+
+  it("names the active chat's agent and shows context as a meter with its percentage", () => {
+    mocks.workspace = makeWorkspace({ surfaces: [CLAUDE_SURFACE] });
+    seedThread({ provider: "claude", used_tokens: 82_000, max_tokens: 200_000 });
+    renderToggle();
+    const card = screen.getByTestId("workspace-details-card");
+    expect(within(card).getByText("Agent")).toBeInTheDocument();
+    expect(within(card).getByText("Claude")).toBeInTheDocument();
+    const meter = within(card).getByRole("meter", { name: "Context window used" });
+    expect(meter).toHaveAttribute("aria-valuetext", "41%");
+    expect(screen.getByTestId("workspace-details-context")).toHaveTextContent("41% · 82k");
+  });
+
+  it("shows no context row before the agent reports usage", () => {
+    mocks.workspace = makeWorkspace({ surfaces: [CLAUDE_SURFACE] });
+    seedThread(null);
+    renderToggle();
+    expect(screen.queryByTestId("workspace-details-context")).toBeNull();
+    expect(screen.getByText("Agent")).toBeInTheDocument();
+  });
+
+  it("has no agent rows when no chat is focused", () => {
+    mocks.workspace = makeWorkspace({ surfaces: [TERMINAL_SURFACE] });
+    renderToggle({ columnWidth: 900 });
+    expect(screen.queryByText("Agent")).toBeNull();
   });
 });

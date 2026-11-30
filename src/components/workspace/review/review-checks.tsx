@@ -3,6 +3,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { ChevronDown } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
+import { StatusSymbol } from "@/components/ui/status-indicator";
+import { Eyebrow } from "@/components/ui/eyebrow";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import { getCheckLogExcerpt } from "@/tauri/commands";
@@ -11,8 +13,8 @@ import {
   btnCard,
   btnEmber,
   checkState,
+  spinnerRing,
   tzBody,
-  tzBodyLg,
   tzLog,
   tzMeta,
   tzMetaNum,
@@ -20,41 +22,30 @@ import {
 } from "./review-ui";
 
 /**
- * The spinner is its own memoized component on purpose: the checks query
+ * The symbol is its own memoized component on purpose: the checks query
  * refetches every 2.5s and hands this section a fresh array each tick.
- * Re-rendering the ring restarts its CSS animation, and a spinner that
+ * Re-rendering the Working arc restarts its animation, and a spinner that
  * visibly stutters every couple of seconds reads as the app struggling.
  * A primitive-string prop lets React skip the re-render entirely.
  */
+const CHECK_STATUS = {
+  pass: { kind: "done", word: "Passed" },
+  fail: { kind: "failed", word: "Failed" },
+  running: { kind: "working", word: "Running" },
+  neutral: { kind: "idle", word: "Skipped" },
+} as const;
+
 const StateDot = memo(function StateDot({ state }: { state: CheckState }) {
-  if (state === "running") {
-    return (
-      <span
-        aria-hidden
-        className="size-2.5 shrink-0 animate-spin rounded-full border-[1.6px] border-status-working border-r-transparent"
-      />
-    );
-  }
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "size-2.5 shrink-0 rounded-full",
-        state === "pass" && "bg-status-open",
-        state === "fail" && "bg-destructive",
-        state === "neutral" && "bg-muted-foreground/50",
-      )}
-    />
-  );
+  return <StatusSymbol status={CHECK_STATUS[state].kind} labelled={false} />;
 });
 
 const SEGMENT_TONE: Record<CheckState, string> = {
-  pass: "bg-status-open",
-  fail: "bg-destructive",
-  // A running check is a segment part-filled in amber — progress you can
-  // read at a glance without a number.
-  running: "bg-[linear-gradient(90deg,var(--color-status-working)_55%,var(--color-border)_55%)]",
-  neutral: "bg-border",
+  pass: "bg-ok",
+  fail: "bg-bad",
+  // A running check is a segment part-filled — progress you can read at a
+  // glance without a number.
+  running: "bg-[linear-gradient(90deg,var(--color-muted-foreground)_55%,var(--color-line-strong)_55%)]",
+  neutral: "bg-line-strong",
 };
 
 interface Props {
@@ -104,7 +95,7 @@ export function ReviewChecks({
       );
     }
     return (
-      <p className={cn("text-muted-foreground", tzBody)} data-testid="review-checks">
+      <p className={cn("text-subtle-foreground", tzBody)} data-testid="review-checks">
         No checks reported.
       </p>
     );
@@ -116,25 +107,25 @@ export function ReviewChecks({
           stretched across the whole column read as "something is 100%
           done"; capping each segment keeps a two-check repo looking like
           a two-check repo, while a busy one still fills the width. */}
-      <div className="flex items-center gap-2">
-        {/* Capped as a whole as well as per segment, so the count stays
-            beside the rail it counts instead of being flung to the far
-            edge of a full-width detail column. */}
-        <span className="flex max-w-[320px] flex-1 gap-0.5" data-testid="checks-rail">
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <Eyebrow>Checks</Eyebrow>
+          <span className={cn("tabular-nums text-subtle-foreground", tzMetaNum)}>
+            {passed} of {checks.length} passed
+          </span>
+        </div>
+        <span className="flex gap-0.5" data-testid="checks-rail">
           {states.map((state, i) => (
             <span
               key={checks[i].name}
               title={checks[i].name}
               data-testid="checks-rail-segment"
               className={cn(
-                "h-[3px] max-w-[64px] flex-1 rounded-sm",
+                "h-1 max-w-[64px] flex-1 rounded-full",
                 SEGMENT_TONE[state],
               )}
             />
           ))}
-        </span>
-        <span className={cn("shrink-0 font-mono text-foreground/70", tzMetaNum)}>
-          {passed} passed
         </span>
       </div>
 
@@ -208,24 +199,31 @@ function CheckRow({
 
   return (
     <div
-      className={cn(
-        "flex flex-col gap-1.5 rounded-md px-2.5 py-2",
-        failing ? "bg-destructive/8" : "bg-muted/40",
-      )}
+      className="flex flex-col gap-2"
       data-testid={`check-row-${check.name}`}
     >
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="flex items-center gap-1.5 text-left"
+        className="-mx-2 flex h-8 items-center gap-2 rounded-sm px-2 text-left transition-colors duration-100 hover:bg-sel"
       >
         <StateDot state={state} />
-        <span className={cn("min-w-0 flex-1 truncate text-foreground", tzBodyLg)}>
+        <span
+          className={cn(
+            "min-w-0 truncate text-foreground",
+            failing ? "font-semibold" : "font-medium",
+            tzBody,
+          )}
+        >
           {check.name}
         </span>
+        <span className={cn("shrink-0", failing ? "text-bad" : "text-muted-foreground", tzMeta)}>
+          {CHECK_STATUS[state].word}
+        </span>
+        <span className="flex-1" />
         {check.elapsed_time && (
-          <span className={cn("shrink-0 font-mono text-muted-foreground", tzMeta)}>
+          <span className={cn("shrink-0 font-mono tabular-nums text-subtle-foreground", tzMeta)}>
             {check.elapsed_time}
           </span>
         )}
@@ -242,7 +240,7 @@ function CheckRow({
           {excerpt && (
             <pre
               className={cn(
-                "overflow-hidden whitespace-pre-wrap break-all rounded-sm bg-background/60 px-2.5 py-2 font-mono leading-[1.7] text-destructive",
+                "overflow-hidden whitespace-pre-wrap break-all rounded-md bg-popover px-3 py-2.5 font-mono leading-[1.7] text-muted-foreground",
                 tzLog,
               )}
             >
@@ -266,20 +264,11 @@ function CheckRow({
                 >
                   {handingOff ? (
                     <>
-                      <span
-                        aria-hidden
-                        className="size-1.5 animate-spin rounded-full border-[1.5px] border-current border-r-transparent"
-                      />
+                      <span aria-hidden className={spinnerRing} />
                       Starting agent
                     </>
                   ) : (
-                    <>
-                      <span
-                        aria-hidden
-                        className="size-1.5 rounded-full bg-current"
-                      />
-                      Fix with agent
-                    </>
+                    "Fix with agent"
                   )}
                 </button>
               )}
@@ -289,7 +278,7 @@ function CheckRow({
                 </button>
               )}
               {onFixWithAgent && handoffCaption && (
-                <span className={cn("ml-auto truncate text-muted-foreground", tzMeta)}>
+                <span className={cn("min-w-0 flex-1 pl-1 text-subtle-foreground", tzMeta)}>
                   {handoffCaption}
                 </span>
               )}

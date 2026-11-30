@@ -30,7 +30,7 @@ export function ChatLink({ threadId, children, className, onClick, onAuxClick, .
     <a {...props} href={undefined} data-chat-link={threadId} data-streamdown="link"
       title={shell === null ? "Chat no longer available" : (projectPath ? basename(projectPath) : "Open chat")}
       role="link" tabIndex={shell === null ? -1 : 0} aria-disabled={shell === null || undefined}
-      className={cn("inline-flex max-w-full items-baseline gap-1 font-medium [&]:text-primary [&]:no-underline hover:decoration-dotted hover:[&]:underline focus-visible:[&]:underline", shell === null ? "cursor-default opacity-60" : "cursor-pointer", className)}
+      className={cn("inline-flex max-w-full items-baseline gap-1 font-medium [&]:text-primary [&]:no-underline hover:decoration-dotted hover:[&]:underline focus-visible:[&]:underline", shell === null ? "cursor-default [&]:text-subtle-foreground" : "cursor-pointer", className)}
       onClick={(event) => { onClick?.(event); const handled = event.defaultPrevented; event.preventDefault(); if (!handled) activate(); }}
       onAuxClick={(event) => { onAuxClick?.(event); const handled = event.defaultPrevented; event.preventDefault(); if (!handled && event.button === 1) activate(); }}
       onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); activate(); } }}

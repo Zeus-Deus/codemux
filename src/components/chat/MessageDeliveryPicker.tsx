@@ -9,6 +9,15 @@ import {
 } from "@/lib/agent-chat/message-delivery";
 import { cn } from "@/lib/utils";
 import { focusCmdkOnOpen } from "./pickers/focus-cmdk-root";
+import {
+  FOOTER_TRIGGER,
+  FOOTER_TRIGGER_ICON_ONLY,
+  PICKER_GROUP,
+  PICKER_ROW,
+  PICKER_ROW_CHECK,
+  PICKER_ROW_DESCRIPTION,
+  PICKER_ROW_TITLE,
+} from "./pickers/footer-trigger";
 
 const deliveryIcons = { queue: ListEnd, steer: CornerDownRight, interrupt: Square };
 
@@ -38,16 +47,14 @@ export function MessageDeliveryPicker({
           disabled={disabled}
           aria-label={`Message delivery: ${selected.label}`}
           title={selected.description}
-          className={cn(
-            "inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-md px-2 text-label text-muted-foreground hover:bg-muted/60 hover:text-foreground disabled:opacity-40",
-            iconOnly && "w-[30px] justify-center px-0",
-          )}
+          className={cn(FOOTER_TRIGGER, iconOnly && FOOTER_TRIGGER_ICON_ONLY)}
         >
-          <Icon className="size-3.5" aria-hidden />
-          {!iconOnly && (
+          {iconOnly ? (
+            <Icon className="size-3.5" aria-hidden />
+          ) : (
             <>
               <span>{value === "interrupt" ? "Interrupt" : selected.label}</span>
-              <ChevronDown className="size-3" aria-hidden />
+              <ChevronDown className="size-3 text-subtle-foreground" aria-hidden />
             </>
           )}
         </button>
@@ -55,13 +62,13 @@ export function MessageDeliveryPicker({
       <PopoverContent
         align="end"
         side="top"
-        className="w-[320px] max-w-[calc(100vw-24px)] p-0"
+        className="w-80 max-w-[calc(100vw-24px)] p-0"
         aria-label="Message delivery"
         onOpenAutoFocus={focusCmdkOnOpen}
       >
         <Command label="Message delivery">
           <CommandList>
-            <CommandGroup heading="Send while the agent is working">
+            <CommandGroup heading="Send while the agent is working" className={PICKER_GROUP}>
               {MESSAGE_DELIVERY_OPTIONS.map((option) => {
                 const unavailable = option.value === "steer" && !supportsSteering;
                 const OptionIcon = deliveryIcons[option.value];
@@ -74,21 +81,23 @@ export function MessageDeliveryPicker({
                       onChange(option.value);
                       setOpen(false);
                     }}
-                    className="items-start gap-2 py-2"
+                    className={PICKER_ROW}
+                    showCheckmark={false}
                   >
-                    <OptionIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center justify-between text-label">
-                        <span>{option.label}</span>
-                        <span className="text-muted-foreground">/{option.value}</span>
+                    <OptionIcon className="mt-0.75 size-3.5 shrink-0" aria-hidden />
+                    <span className="flex min-w-0 flex-1 flex-col gap-px">
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span className={cn(PICKER_ROW_TITLE, value === option.value && "font-semibold")}>{option.label}</span>
+                        <span className="font-mono text-caption text-subtle-foreground">/{option.value}</span>
                       </span>
-                      <span className="mt-1 block text-label leading-relaxed text-muted-foreground">
+                      <span className={PICKER_ROW_DESCRIPTION}>
                         {unavailable ? STEERING_UNAVAILABLE : option.description}
                       </span>
                     </span>
-                    {value === option.value && (
-                      <Check className="mt-0.5 size-3 shrink-0" aria-hidden />
-                    )}
+                    <Check
+                      className={cn(PICKER_ROW_CHECK, value === option.value ? "opacity-100" : "opacity-0")}
+                      aria-hidden
+                    />
                   </CommandItem>
                 );
               })}

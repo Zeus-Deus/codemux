@@ -267,9 +267,9 @@ describe("command palette — theme picker", () => {
     await user.type(screen.getByRole("combobox"), "theme");
 
     // Exactly one row is the real choice — the preview never moves the tag.
-    await waitFor(() => expect(screen.getAllByText("current")).toHaveLength(1));
+    await waitFor(() => expect(screen.getAllByText("Current")).toHaveLength(1));
     const graphiteRow = screen.getByText(GRAPHITE.label).closest("[cmdk-item]");
-    expect(graphiteRow).toHaveTextContent("current");
+    expect(graphiteRow).toHaveTextContent("Current");
   });
 
   it("swaps the footer to the preview hints while a theme is highlighted", async () => {
@@ -420,15 +420,15 @@ describe("command palette — stable async sections", () => {
     await waitFor(() => expect(document.querySelector('[cmdk-item][aria-selected="true"]')).toHaveAttribute("data-value", "ws:ws-2"));
   });
 
-  it("pairs the selected row's highlight fill with the theme's highlight text", async () => {
-    // A theme may pair a light highlight with dark text, so the fill alone
-    // would leave the row's foreground labels unreadable on it.
+  it("marks the selected row with the soft selection fill and a heavier title", async () => {
+    // The selection fill is solved per theme to read on the raised surface
+    // with the theme's own inks, so the row keeps its text colours.
     renderPalette();
     await waitFor(() => expect(document.querySelector('[cmdk-item][aria-selected="true"]')).not.toBeNull());
     const row = document.querySelector('[cmdk-item][aria-selected="true"]')!;
-    expect(row.className).toContain("data-selected:bg-accent");
-    expect(row.className).toContain("data-selected:[--foreground:var(--accent-foreground)]");
-    expect(row.className).toContain("data-selected:[--muted-foreground:");
+    expect(row.className).toContain("data-selected:bg-sel");
+    expect(row.className).not.toContain("--foreground:");
+    expect(row.querySelector(".group-data-selected\\/pal-row\\:font-semibold")).not.toBeNull();
   });
 
   it.each(["keyboard", "pointer"])("preserves a deliberate %s selection when inbox shelves arrive", async (inputKind) => {
@@ -601,7 +601,7 @@ describe("command palette — conversation search", () => {
   it("reserves the result viewport even for a single match", async () => {
     mocks.ui.takeCommandPaletteQuery.mockReturnValue(">reload interface");
     renderPalette();
-    expect(document.querySelector("[cmdk-list]")).toHaveClass("h-[352px]");
+    expect(document.querySelector("[cmdk-list]")).toHaveClass("h-104");
   });
 
   it("never paints no-matches before an eligible first search has finished", async () => {
@@ -821,8 +821,8 @@ describe("command palette — switching away from the current workspace", () => 
     renderPalette();
     expect(optionValues("ws:")).toEqual(["ws:ws-there", "ws:ws-here"]);
     await waitFor(() => expect(selectedValue()).toBe("ws:ws-there"));
-    expect(screen.getByRole("option", { name: /Here/ })).toHaveTextContent("current");
-    expect(screen.getByRole("option", { name: /There/ })).not.toHaveTextContent("current");
+    expect(screen.getByRole("option", { name: /Here/ })).toHaveTextContent("Current");
+    expect(screen.getByRole("option", { name: /There/ })).not.toHaveTextContent("Current");
   });
 
   it("still ranks the current workspace by match once you search", async () => {
@@ -1047,7 +1047,7 @@ describe("command palette — settings pages", () => {
     await user.type(screen.getByRole("combobox"), "scrollback");
 
     expect(screen.getByText("Settings pages")).toBeInTheDocument();
-    await user.click(screen.getByText("Settings · Session Restore"));
+    await user.click(screen.getByText("Settings · Session restore"));
     expect(mocks.ui.setShowSettings).toHaveBeenCalledWith(true, "session_restore");
   });
 

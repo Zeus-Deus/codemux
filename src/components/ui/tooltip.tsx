@@ -105,7 +105,7 @@ function TooltipContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "z-50 inline-flex w-fit max-w-xs items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-label text-popover-foreground shadow-md/5 inset-shadow-bevel has-data-[slot=kbd]:pr-1 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm",
+          "z-50 inline-flex w-fit max-w-xs items-center gap-2 rounded-md bg-popover px-2 py-1 text-label text-popover-foreground shadow-float **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50",
           // Only a tooltip that waited out its delay fades in. One that opens
           // instantly mid-sweep (`instant-open`) hard-cuts, so dragging the
           // pointer along a toolbar never stacks fades on top of each other.
@@ -117,7 +117,7 @@ function TooltipContent({
         {hint ? (
           <span className="flex flex-col gap-0.5">
             <span>{children}</span>
-            <span className="text-caption text-muted-foreground">{hint}</span>
+            <span className="text-caption text-subtle-foreground">{hint}</span>
           </span>
         ) : (
           children

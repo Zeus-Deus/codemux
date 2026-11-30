@@ -1,5 +1,3 @@
-import { Eye } from "lucide-react";
-
 import { Spinner } from "@/components/ui/spinner";
 import { useDelayedPending } from "@/hooks/use-delayed-pending";
 import { useActiveChatTasks } from "@/hooks/use-active-chat-tasks";
@@ -14,10 +12,10 @@ import {
 import { cn } from "@/lib/utils";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
-import { DETAILS_ICON, DETAILS_LABEL, DETAILS_ROW, DETAILS_TRAILING } from "./styles";
+import { DETAILS_KEY, DETAILS_ROW, DETAILS_TRAILING, DETAILS_VALUE } from "./styles";
 
 /**
- * "Watch CI & reviews" under the pull request row: the workspace's chat is
+ * "Watch · CI & reviews" under the pull request row: the workspace's chat is
  * woken when a check fails, someone else comments or reviews, or the branch
  * conflicts. Acts for the focused chat, else the workspace's first chat.
  *
@@ -70,12 +68,12 @@ function TargetWatchRow({
       title={title}
       aria-pressed={loaded ? view.active : undefined}
     >
-      <Eye className={DETAILS_ICON} />
-      <span className={DETAILS_LABEL}>Watch CI &amp; reviews</span>
+      <span className={DETAILS_KEY}>Watch</span>
+      <span className={DETAILS_VALUE}>CI &amp; reviews</span>
       <span
         className={cn(
           DETAILS_TRAILING,
-          load === "failed" ? "text-danger" : PR_WATCH_TONE_CLASS[view.tone],
+          load === "failed" ? "text-bad" : PR_WATCH_TONE_CLASS[view.tone],
         )}
       >
         {showBusy ? (
@@ -112,8 +110,8 @@ function OtherChatWatchRow({ threadId }: { threadId: string }) {
       title={`Another chat in this workspace is watching #${watch.pr_number}. Click to stop.`}
       aria-pressed
     >
-      <Eye className={DETAILS_ICON} />
-      <span className={DETAILS_LABEL}>Watch #{watch.pr_number} · other chat</span>
+      <span className={DETAILS_KEY}>Watch</span>
+      <span className={DETAILS_VALUE}>#{watch.pr_number} · other chat</span>
       <span className={cn(DETAILS_TRAILING, PR_WATCH_TONE_CLASS[view.tone])}>
         {showBusy ? <Spinner immediate className="size-3" /> : view.label}
       </span>

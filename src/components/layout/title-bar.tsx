@@ -5,14 +5,14 @@ import {
   ChevronDown,
   ExternalLink,
   Maximize2,
-  MessageSquare,
   Minimize2,
 } from "lucide-react";
 import { WindowControls } from "./window-chrome";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { RemoteConnectionChip } from "@/components/remote/remote-connection-indicator";
 import { ResourceMonitor } from "./resource-monitor";
-import { TitleBarTabs } from "./title-bar-tabs";
+import { TitleBarHeading, TitleBarTabs } from "./title-bar-tabs";
+import { RunButton } from "./run-button";
 import { AgentLauncher, DraftAgentLauncher } from "./agent-launcher";
 import {
   WorkspaceDetailsHost,
@@ -32,7 +32,7 @@ import {
 } from "@/lib/titlebar-geometry";
 import { PaneActionButton } from "./right-panel/pane-actions";
 import {
-  BAND_ACTIVE_FILL,
+  BAND_CONTROL_HOVER,
   BAND_CONTROL_RADIUS,
 } from "./titlebar-control-style";
 import {
@@ -41,15 +41,19 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import {
+  projectDisplayName,
+  resolveProjectRoot,
   useActiveWorkspace,
   useActiveWorkspaceId,
+  useAppStore,
+  useHomeDir,
 } from "@/stores/app-store";
 import { useDraftGuiChrome, useGuiChrome } from "@/hooks/use-gui-chrome";
 import {
   selectActiveDraft,
   useChatDraftStore,
+  type ChatDraft,
 } from "@/stores/chat-draft-store";
 import { usePresetStore } from "@/hooks/use-preset-store";
 import { useSidebarGapWidth } from "@/hooks/use-sidebar-gap-width";
@@ -90,10 +94,9 @@ function IdeLauncher() {
             onClick={() => defaultEditor && open(defaultEditor.id)}
             disabled={isLoading || !defaultEditor}
             className={cn(
-              "flex h-6 items-center gap-1 rounded-l-md border border-r-0 border-border/60 bg-secondary/50 px-2",
-              "text-label font-medium transition-colors duration-150",
-              "hover:bg-secondary hover:border-border",
-              isLoading && "opacity-50 pointer-events-none",
+              "flex h-7 items-center gap-1.5 rounded-l-sm px-2 text-label font-medium text-muted-foreground",
+              BAND_CONTROL_HOVER,
+              isLoading && "pointer-events-none text-subtle-foreground",
             )}
           >
             {defaultEditor ? (
@@ -117,10 +120,9 @@ function IdeLauncher() {
             disabled={isLoading}
             aria-label="Choose editor"
             className={cn(
-              "flex h-6 w-5 items-center justify-center rounded-r-md border border-border/60 bg-secondary/50",
-              "text-muted-foreground transition-colors duration-150",
-              "hover:bg-secondary hover:border-border hover:text-foreground",
-              isLoading && "opacity-50 pointer-events-none",
+              "flex h-7 w-5 items-center justify-center rounded-r-sm text-subtle-foreground",
+              BAND_CONTROL_HOVER,
+              isLoading && "pointer-events-none",
             )}
           >
             <ChevronDown className="size-3" />
@@ -245,16 +247,14 @@ function RightPanelChromeCluster({
 
 // ── Pinned preset tiles (GUI chrome) ──
 //
-// One 27px icon tile per preset the user has opted into via the title-bar
+// One 28px icon tile per preset the user has opted into via the title-bar
 // pin toggle in the `+` launcher (`useTitlebarPinsStore` —
 // src/stores/titlebar-pins-store.ts), NOT `preset.pinned` (that flag means
 // "show in the legacy PresetBar" and is unrelated — nearly every built-in
-// preset ships `pinned: true` for that bar, which is what used to flood
-// this row with tiles by default). Default is an empty store: no tiles,
-// no divider. chat_agent presets get the ember-tinted tile, cli presets
-// get the neutral tile. Click launches exactly like the launcher row for
-// that preset kind; Shift-click still splits for CLI presets. `+` remains
-// the only way to reach everything else (and the only way to pin/unpin).
+// preset ships `pinned: true` for that bar). Default is an empty store: no
+// tiles. Click launches exactly like the launcher row for that preset kind;
+// Shift-click still splits for CLI presets. `+` remains the only way to
+// reach everything else (and the only way to pin/unpin).
 
 function errorMessage(err: unknown): string {
   return typeof err === "string"
@@ -266,12 +266,10 @@ function errorMessage(err: unknown): string {
 
 function PinnedPresetTile({
   preset,
-  variant,
   onClick,
   testId,
 }: {
   preset: TerminalPreset;
-  variant: "ember" | "neutral";
   onClick: (e: React.MouseEvent) => void;
   testId: string;
 }) {
@@ -284,15 +282,9 @@ function PinnedPresetTile({
           data-testid={testId}
           aria-label={preset.name}
           className={cn(
-            // 28px on the band's shared radius like every other control.
-            // The tinted treatments stay: these tiles are shortcuts to
-            // *launch* something, so unlike Run and the editor launcher
-            // they keep a fill that says which agent family they belong to.
-            "flex size-7 shrink-0 items-center justify-center transition-colors duration-150",
+            "flex size-7 shrink-0 items-center justify-center text-muted-foreground",
             BAND_CONTROL_RADIUS,
-            variant === "ember"
-              ? "border border-accent-ember/40 bg-accent-ember/14 text-accent-ember hover:bg-accent-ember/20"
-              : "border border-border bg-secondary/50 text-muted-foreground hover:bg-secondary hover:text-foreground",
+            BAND_CONTROL_HOVER,
           )}
         >
           <PresetIcon icon={preset.icon} className="size-3.5" />
@@ -346,12 +338,10 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
 
   return (
     <>
-      <div className="h-4 w-px shrink-0 bg-border/70" aria-hidden />
       {chatPresets.map((preset) => (
         <PinnedPresetTile
           key={preset.id}
           preset={preset}
-          variant="ember"
           onClick={launchChat(preset)}
           testId={`titlebar-favorite-${preset.id}`}
         />
@@ -360,7 +350,6 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
         <PinnedPresetTile
           key={preset.id}
           preset={preset}
-          variant="neutral"
           onClick={launchCli(preset)}
           testId={`titlebar-pin-${preset.id}`}
         />
@@ -372,56 +361,94 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
 // ── Workspace slots (GUI chrome) ──
 //
 // Self-subscribes to the active workspace so its per-tick re-render
-// (fresh snapshot ref every backend emit) stays isolated to the tab
-// strip + launcher + pinned tiles, never churning the window controls /
-// resource monitor sitting in the sibling right cluster.
+// (fresh snapshot ref every backend emit) stays isolated to the heading,
+// tab strip, launcher and pinned tiles, never churning the window controls
+// or resource monitor sitting in the sibling right cluster.
+//
+// The heading names the project and the workspace. Tabs appear only once
+// there is more than one: a lone tab has nothing to switch to, and the
+// heading carries its label, menu and chat history.
 function TitleBarWorkspaceSlots() {
   const workspace = useActiveWorkspace();
+  const homeDir = useHomeDir();
   if (!workspace) return null;
+  const projectName = projectDisplayName(resolveProjectRoot(workspace), homeDir);
+  const soleTabId = workspace.tabs.length === 1 ? workspace.tabs[0].tab_id : null;
   return (
     <div
-      className="flex min-w-0 items-center gap-[2px]"
+      className="flex min-w-0 items-center gap-1.5 pl-4.5"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <TitleBarTabs workspace={workspace} />
-      <AgentLauncher workspace={workspace} />
-      <PinnedPresetTiles workspace={workspace} />
+      <TitleBarHeading
+        key={`${workspace.workspace_id}/${soleTabId ?? ""}`}
+        workspace={workspace}
+        projectName={projectName}
+      />
+      <div className="flex min-w-0 items-center gap-0.5 pl-1">
+        {workspace.tabs.length > 1 && <TitleBarTabs workspace={workspace} />}
+        <AgentLauncher workspace={workspace} />
+        <PinnedPresetTiles workspace={workspace} />
+      </div>
     </div>
   );
+}
+
+/** The project a draft will open in, as the sidebar's draft block names it. */
+function useDraftProjectName(draft: ChatDraft | null): string | null {
+  const homeDir = useHomeDir();
+  const workspaceRoot = useAppStore((s) => {
+    if (draft?.target.kind !== "existing_workspace") return null;
+    const id = draft.target.workspaceId;
+    const ws = s.appState?.workspaces.find((w) => w.workspace_id === id);
+    return ws ? resolveProjectRoot(ws) : null;
+  });
+  if (!draft) return null;
+  switch (draft.target.kind) {
+    case "home":
+      return "Home";
+    case "project":
+      return projectDisplayName(draft.target.projectPath, homeDir);
+    case "existing_workspace":
+      return workspaceRoot ? projectDisplayName(workspaceRoot, homeDir) : null;
+  }
 }
 
 // ── Draft slots (GUI chrome, lazy-creation draft) ──
 //
 // The draft counterpart of `TitleBarWorkspaceSlots`: while a chat draft
-// is the active surface there is no workspace (so no backend tabs to
-// pill-ify), just the one draft being composed. Render a single static
-// "Agent Chat" pill in the active-tab style plus the draft `+` launcher
-// (materialise-with-preset — the GUI replacement for the legacy draft
-// PresetBar row). Keeps the titlebar silhouette identical to the
-// post-materialise workspace chrome, so sending the first prompt no
-// longer swaps the whole top bar.
+// is the active surface there is no workspace (so no backend tabs), just
+// the one chat being composed. The heading names where it will open, and
+// the draft `+` launcher materialises it with a preset. Keeps the titlebar
+// silhouette identical to the post-materialise workspace chrome, so sending
+// the first prompt no longer swaps the whole top bar.
 function TitleBarDraftSlots() {
   const draft = useChatDraftStore(selectActiveDraft);
+  const projectName = useDraftProjectName(draft);
   if (!draft) return null;
   return (
     <div
-      className="flex min-w-0 items-center gap-[2px]"
+      className="flex min-w-0 items-center gap-1.5 pl-4.5"
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div
         data-testid="titlebar-draft-tab"
-        // The draft's stand-in for the active tab, so it wears exactly the
-        // active pill: same radius token, same selected fill.
-        className={cn(
-          "flex h-7 shrink-0 items-center gap-1.5 pl-2.5 pr-2.5 text-label font-semibold text-foreground",
-          BAND_CONTROL_RADIUS,
-          BAND_ACTIVE_FILL,
-        )}
+        className="flex min-w-0 items-center gap-2.5 text-body-sm"
       >
-        <MessageSquare className="size-3" />
-        <span>Agent Chat</span>
+        {projectName && (
+          <>
+            <span className="max-w-48 shrink-0 truncate text-subtle-foreground">
+              {projectName}
+            </span>
+            <span aria-hidden className="shrink-0 text-line-strong">
+              /
+            </span>
+          </>
+        )}
+        <span className="truncate text-body font-semibold text-foreground">New chat</span>
       </div>
-      <DraftAgentLauncher draft={draft} />
+      <div className="flex items-center pl-1">
+        <DraftAgentLauncher draft={draft} />
+      </div>
     </div>
   );
 }
@@ -522,7 +549,7 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
     return (
       <div
         data-tauri-drag-region
-        className="relative flex h-9 w-full shrink-0 items-center justify-between border-b border-border bg-card"
+        className="relative flex h-9 w-full shrink-0 items-center justify-between border-b border-line bg-sidebar"
       >
         {/* Left */}
         <div className="flex items-center gap-1 pl-2">
@@ -542,13 +569,6 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
               when disabled. */}
           <ResourceMonitor />
           <IdeLauncher />
-          {/* The separator only divides the content cluster from the native
-              window controls — on the web remote client those controls render
-              nothing, so the separator would dangle at the right edge. Hide it
-              there. */}
-          {!isRemoteClient() && (
-            <Separator orientation="vertical" className="!h-4 !self-auto bg-border/50" />
-          )}
           <WindowControls />
           {/* Web remote client only: the connection chip takes the slot the
               hidden window controls free up. Quiet while connected; the loud
@@ -670,13 +690,17 @@ export function TitleBar({ sidebarOpen, onToggleSidebar }: TitleBarProps) {
           className={cn(
             "pointer-events-auto flex h-8 shrink-0 items-center",
             // GUI chrome: the same rhythm as the corner cluster it leads into.
-            guiChrome ? "gap-1" : "gap-[2px]",
+            guiChrome ? "gap-1" : "gap-0.5",
           )}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {/* GUI chrome: Run and "Open in editor" moved into the Workspace
-              details card, and the resource monitor into the fixed corner
-              cluster, so only plugin actions are left here. */}
+          {/* GUI chrome: Run sits here as an icon; "Open in editor" lives in
+              the Workspace details card and the resource monitor in the fixed
+              corner cluster. Keyed: an open run form and its draft belong
+              to one workspace. */}
+          {guiChrome && activeWorkspaceId && (
+            <RunButton key={activeWorkspaceId} workspaceId={activeWorkspaceId} variant="titlebar" />
+          )}
           {!guiChrome && <ResourceMonitor />}
           {remoteClient && <RemoteConnectionChip compact />}
         </div>

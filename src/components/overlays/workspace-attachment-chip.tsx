@@ -53,7 +53,7 @@ export function WorkspaceAttachmentChip({ path, onRemove }: Props) {
 
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 py-0.5 pl-1 pr-1 text-label text-foreground"
+      className="inline-flex h-6.5 items-center gap-1.5 rounded-sm border border-line-strong pr-px pl-1 text-label text-muted-foreground"
       title={path}
     >
       {showThumb ? (
@@ -61,23 +61,23 @@ export function WorkspaceAttachmentChip({ path, onRemove }: Props) {
           src={convertFileSrc(path)}
           alt=""
           aria-hidden
-          className="size-5 shrink-0 rounded-sm object-cover"
+          className="size-4.5 shrink-0 rounded-[calc(var(--radius-sm)-2px)] object-cover"
           onError={() => setThumbErrored(true)}
         />
       ) : (
-        <span className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-surface-3 text-muted-foreground">
+        <span className="flex size-4.5 shrink-0 items-center justify-center text-subtle-foreground">
           {isImage ? (
-            <ImageIcon className="size-3" />
+            <ImageIcon className="size-3.5" />
           ) : (
-            <FileText className="size-3" />
+            <FileText className="size-3.5" />
           )}
         </span>
       )}
-      <span className="max-w-[160px] truncate">{label}</span>
+      <span className="max-w-[160px] truncate font-mono text-caption text-foreground">{label}</span>
       <button
         type="button"
         aria-label={`Remove ${label}`}
-        className="ml-0.5 rounded-full p-0.5 text-subtle-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
+        className="flex size-6 items-center justify-center rounded-[calc(var(--radius-sm)-1px)] text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
         onClick={onRemove}
       >
         <X className="size-3" />

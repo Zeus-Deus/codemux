@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,7 +39,7 @@ import {
  */
 
 /** Dot colours, one per meaning rather than one per event. */
-type DotTone = "neutral" | "warn" | "green" | "ember" | "violet";
+type DotTone = "neutral" | "strong" | "warn" | "bad" | "green" | "ember" | "violet";
 
 function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
   if (spinning) {
@@ -46,7 +47,7 @@ function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
       <span
         aria-hidden
         data-testid="timeline-dot-spinner"
-        className="size-[10px] flex-none animate-spin rounded-full border-[1.6px] border-status-working border-r-transparent"
+        className="size-2.5 flex-none rounded-full border-[1.6px] border-foreground border-r-transparent motion-safe:animate-spin"
       />
     );
   }
@@ -55,11 +56,13 @@ function Dot({ tone, spinning }: { tone: DotTone; spinning?: boolean }) {
       aria-hidden
       data-tone={tone}
       className={cn(
-        "size-[10px] flex-none rounded-full",
-        tone === "neutral" && "border-[1.5px] border-border bg-card",
-        tone === "warn" && "bg-status-working",
-        tone === "green" && "bg-status-open",
-        tone === "ember" && "bg-accent-ember",
+        "size-2.5 flex-none rounded-full",
+        tone === "neutral" && "border-[1.5px] border-line-strong bg-background",
+        tone === "strong" && "bg-muted-foreground",
+        tone === "warn" && "bg-needs-you",
+        tone === "bad" && "bg-bad",
+        tone === "green" && "bg-ok",
+        tone === "ember" && "bg-foreground",
         tone === "violet" && "bg-accent-violet",
       )}
     />
@@ -85,7 +88,7 @@ function Row({
 }) {
   return (
     <div className="flex gap-2.5" data-testid={testId}>
-      <div className="flex w-[18px] flex-none flex-col items-center">
+      <div className="flex w-4.5 flex-none flex-col items-center">
         <Dot tone={tone} spinning={spinning} />
         {/* The rail is what makes these one history rather than a stack
             of unrelated cards, so it is drawn at the border's own weight
@@ -99,7 +102,7 @@ function Row({
             data-rail-tone={emberRail ? "ember" : "neutral"}
             className={cn(
               "mt-1 w-[1.5px] flex-1 rounded-full",
-              emberRail ? "bg-accent-ember/60" : "bg-border",
+              emberRail ? "bg-muted-foreground" : "bg-line",
             )}
           />
         )}
@@ -116,7 +119,7 @@ const Actor = ({ name }: { name: string | null }) => (
 );
 
 const Line = ({ children }: { children: React.ReactNode }) => (
-  <span className={cn("text-foreground/80", tzBodyLg)}>{children}</span>
+  <span className={cn("text-muted-foreground", tzBodyLg)}>{children}</span>
 );
 
 const Meta = ({ children }: { children: React.ReactNode }) => (
@@ -129,12 +132,12 @@ function QuotedCard({ anchor, body }: { anchor?: string | null; body: string }) 
   return (
     // Capped: on the full-width page a quote stretched to 1,400px, and
     // a line of prose that long stops being readable as a quote.
-    <div className="flex max-w-[760px] flex-col gap-1 rounded-md bg-muted/40 px-3 py-2">
+    <div className="flex max-w-[760px] flex-col gap-1 rounded-md bg-popover px-3 py-2">
       {anchor && (
         <span className={cn("font-mono text-muted-foreground", tzEyebrow)}>{anchor}</span>
       )}
       {body && (
-        <span className={cn("whitespace-pre-wrap leading-relaxed text-foreground/80", tzBody)}>
+        <span className={cn("whitespace-pre-wrap leading-relaxed text-muted-foreground", tzBody)}>
           {body}
         </span>
       )}
@@ -232,7 +235,7 @@ function HostEntry({
 
     case "head_ref_force_pushed":
       return (
-        <Row tone="warn" last={last} testId={testId}>
+        <Row tone="strong" last={last} testId={testId}>
           <Line>
             <Actor name={event.actor} /> force-pushed
             {event.sha && (
@@ -261,7 +264,7 @@ function HostEntry({
     case "closed":
     case "reopened":
       return (
-        <Row tone={event.kind === "closed" ? "warn" : "neutral"} last={last} testId={testId}>
+        <Row tone={event.kind === "closed" ? "bad" : "neutral"} last={last} testId={testId}>
           <Line>
             <Actor name={event.actor} />{" "}
             {event.kind === "closed" ? "closed this" : "reopened this"}
@@ -332,11 +335,11 @@ function AgentEntry({
   return (
     <Row tone="ember" emberRail last={last} testId="timeline-entry-agent">
       <Line>
-        <span className="font-semibold text-accent-ember">{run.promptNotSent ? "Launch command sent" : "Agent run"}</span> ·{" "}
+        <span className="font-semibold text-foreground">{run.promptNotSent ? "Launch command sent" : "Agent run"}</span> ·{" "}
         {run.promptNotSent ? "task not sent" : runVerb(run.kind)}
       </Line>
-      <div className="flex max-w-[760px] flex-col gap-1.5 rounded-md bg-accent-ember/[0.07] px-3 py-2">
-        <span className={cn("leading-relaxed text-foreground/80", tzBody)}>
+      <div className="flex max-w-[760px] flex-col gap-1.5 rounded-md bg-popover px-3 py-2">
+        <span className={cn("leading-relaxed text-muted-foreground", tzBody)}>
           {run.summary}
         </span>
         {run.promptNotSent && (
@@ -355,7 +358,7 @@ function AgentEntry({
             data-testid={`timeline-open-${openTarget}`}
             onClick={() => onOpenThread(run)}
             className={cn(
-              "rounded-sm border-0 bg-card px-2 py-1 text-foreground/90 outline-none transition-colors duration-150 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-focus-ring",
+              "rounded-sm border-0 bg-transparent px-2 py-1 text-foreground outline-none transition-colors duration-150 hover:bg-sel focus-visible:ring-2 focus-visible:ring-ring/60",
               tzMeta,
             )}
           >
@@ -375,7 +378,7 @@ function AgentEntry({
 function ChecksEntry({ checks }: { checks: ChecksSummary }) {
   return (
     <Row
-      tone={checks.failed > 0 ? "warn" : "green"}
+      tone={checks.failed > 0 ? "bad" : "green"}
       spinning={checks.spinning}
       last
       testId="timeline-entry-checks"
@@ -407,12 +410,12 @@ export function TimelineFilterPicker({
           type="button"
           data-testid="timeline-filter"
           className={cn(
-            "border-0 bg-transparent py-2 text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring",
+            "flex items-center gap-1 border-0 bg-transparent py-1 text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
             tzMetaNum,
           )}
         >
-          {value === "host" ? "Host only" : "Everything"}{" "}
-          <span className={tzEyebrow}>▾</span>
+          {value === "host" ? "Host only" : "Everything"}
+          <ChevronDown className="size-3" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-32">

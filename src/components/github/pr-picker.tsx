@@ -60,7 +60,7 @@ function PrRow({
       data-draft={pr.is_draft || undefined}
       className={cn(
         "group/row flex items-center gap-2 px-2 py-1.5 cursor-pointer rounded-sm transition-colors duration-150",
-        isFocused ? "bg-accent" : "hover:bg-accent/50",
+        isFocused ? "bg-sel" : "hover:bg-sel",
       )}
       onClick={onSelect}
       onMouseEnter={onMouseEnter}
@@ -252,7 +252,7 @@ export function PrPickerPanel({
       </div>
 
       <div className="px-2 pb-1.5">
-        <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2 h-7">
+        <div className="flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-popover px-2.5">
           <Search className="size-3 text-muted-foreground shrink-0" />
           <input
             ref={inputRef}

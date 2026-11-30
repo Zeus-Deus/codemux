@@ -651,7 +651,7 @@ export function ReviewCodeTab({
     // scrollbar inside it turns "keep reading" into "find the right
     // scrollbar first".
     <div ref={rootRef} className="@container flex flex-1 flex-col">
-      <div className="relative flex items-center gap-1.5 border-b border-border/40 px-3 py-1.5">
+      <div className="relative flex items-center gap-1.5 px-3 py-1.5">
         {/* Review progress, drawn over the header's bottom edge so it
             appears without moving the files below. */}
         {viewedCount > 0 && (
@@ -665,7 +665,7 @@ export function ReviewCodeTab({
             className="pointer-events-none absolute inset-x-0 -bottom-px h-0.5"
           >
             <div
-              className="h-full bg-status-open/70 transition-[width] duration-150 motion-reduce:transition-none"
+              className="h-full bg-ok transition-[width] duration-150 motion-reduce:transition-none"
               style={{ width: `${(viewedCount / files.length) * 100}%` }}
             />
           </div>
@@ -678,7 +678,7 @@ export function ReviewCodeTab({
             </span>
           )}
         </span>
-        <div className="flex gap-px rounded-md bg-muted/60 p-0.5" role="radiogroup" aria-label="Diff layout">
+        <div className="flex gap-0.5" role="radiogroup" aria-label="Diff layout">
           {(["split", "unified"] as const).map((id) => (
             <button
               key={id}
@@ -708,7 +708,7 @@ export function ReviewCodeTab({
             "rounded-sm border-0 px-2.5 py-1 transition-colors duration-150",
             tzMetaNum,
             hideWhitespace
-              ? "bg-accent-ember/15 font-semibold text-accent-ember"
+              ? "bg-sel font-semibold text-foreground"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -719,9 +719,9 @@ export function ReviewCodeTab({
       {showingOld && (
         <div
           data-testid="old-diff-banner"
-          className="flex items-center gap-2 border-b border-border/40 bg-muted/40 px-3 py-1.5"
+          className="flex items-center gap-2 bg-popover px-3 py-1.5"
         >
-          <span className={cn("flex-1 text-foreground/80", tzBody)}>
+          <span className={cn("flex-1 text-muted-foreground", tzBody)}>
             The diff as it was when you wrote these notes — the branch has moved since.
           </span>
           <button type="button" className={btnCard} onClick={() => setOldDiffOid(null)}>
@@ -733,9 +733,9 @@ export function ReviewCodeTab({
       {repinId && (
         <div
           data-testid="repin-banner"
-          className="flex items-center gap-2 border-b border-border/40 bg-accent-ember/10 px-3 py-1.5"
+          className="flex items-center gap-2 bg-needs-you-soft px-3 py-1.5"
         >
-          <span className={cn("flex-1 text-foreground/80", tzBody)}>
+          <span className={cn("flex-1 text-muted-foreground", tzBody)}>
             Click the line this note belongs to now.
             {unanchored.length > 1 && ` ${unanchored.length - 1} more after this one.`}
           </span>
@@ -752,9 +752,9 @@ export function ReviewCodeTab({
       {unanchored.length > 0 && !showingOld && (
         <div
           data-testid="unanchored-notes"
-          className="border-b border-border/40 bg-muted/20 px-3 py-2"
+          className="px-3 py-2"
         >
-          <p className={cn("mb-1.5 font-semibold text-status-working", tzMetaNum)}>
+          <p className={cn("mb-1.5 font-semibold text-needs-you", tzMetaNum)}>
             {unanchored.length === 1
               ? "1 note no longer matches a line"
               : `${unanchored.length} notes no longer match a line`}
@@ -764,7 +764,7 @@ export function ReviewCodeTab({
               <span className={cn("shrink-0 font-mono text-muted-foreground", tzMeta)}>
                 {note.path}:{note.line}
               </span>
-              <span className={cn("min-w-0 flex-1 leading-snug text-foreground/80", tzBody)}>
+              <span className={cn("min-w-0 flex-1 leading-snug text-muted-foreground", tzBody)}>
                 {note.body}
               </span>
               <button
@@ -775,7 +775,7 @@ export function ReviewCodeTab({
                   scrollToFile(note.path);
                 }}
                 className={cn(
-                  "shrink-0 font-semibold text-accent-ember hover:underline",
+                  "shrink-0 font-semibold text-foreground hover:underline",
                   tzMeta,
                 )}
               >
@@ -855,17 +855,17 @@ function PendingNote({
     <div
       data-testid="pending-note"
       data-note-status={note.status}
-      className={cn("my-1 rounded-lg bg-accent-ember/10 px-3 py-2", underRowInset)}
+      className={cn("my-1 rounded-lg bg-popover px-3 py-2", underRowInset)}
     >
       <div className="flex items-center gap-2">
-        <span className={cn("font-mono text-accent-ember", tzMeta)}>
+        <span className={cn("font-mono text-muted-foreground", tzMeta)}>
           {rangeLabel(note.startLine, note.line)}
         </span>
         {note.status === "moved" && note.movedFrom != null && (
           <span
             data-testid="note-moved-badge"
             className={cn(
-              "rounded-sm bg-muted/60 px-1.5 py-0.5 font-mono text-muted-foreground",
+              "rounded-sm bg-sel px-1.5 py-0.5 font-mono text-muted-foreground",
               tzEyebrow,
             )}
           >
@@ -876,7 +876,7 @@ function PendingNote({
           <span
             data-testid="note-unanchored-label"
             className={cn(
-              "rounded-sm bg-status-working/15 px-1.5 py-0.5 font-semibold text-status-working",
+              "rounded-sm bg-needs-you-soft px-1.5 py-0.5 font-semibold text-needs-you",
               tzEyebrow,
             )}
           >

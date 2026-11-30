@@ -109,9 +109,10 @@ describe("DevicesSection", () => {
     render(<DevicesSection />);
 
     expect(screen.getByText("zeus")).toBeInTheDocument();
-    expect(screen.getByText("online")).toBeInTheDocument();
+    expect(screen.getByText("Online")).toBeInTheDocument();
     expect(screen.getByText("Remote Control serving")).toBeInTheDocument();
-    expect(screen.getByText("deus@zeus · 2 workspaces · 1 project · 4.10 GB")).toBeInTheDocument();
+    expect(screen.getByText("deus@zeus")).toBeInTheDocument();
+    expect(screen.getByText(/2 workspaces · 1 project · 4\.10 GB/)).toBeInTheDocument();
     // Online cards start expanded: rows and the kind pill are visible.
     expect(screen.getByText("passpage-ui-polish")).toBeInTheDocument();
     expect(screen.getByText("repo root")).toBeInTheDocument();
@@ -126,7 +127,7 @@ describe("DevicesSection", () => {
     h.rows = [row({ id: 5, host_server_id: "srv-pandora", title: "partpilot" })];
     render(<DevicesSection />);
 
-    expect(screen.getByText("unreachable · last seen 2d ago")).toBeInTheDocument();
+    expect(screen.getByText("Unreachable · last seen 2d ago")).toBeInTheDocument();
     expect(screen.queryByText("partpilot")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
 
@@ -142,7 +143,7 @@ describe("DevicesSection", () => {
     h.rows = [row({ id: 7, host_server_id: "srv-nas", title: "media" })];
     render(<DevicesSection />);
 
-    expect(screen.getByText("needs attention")).toBeInTheDocument();
+    expect(screen.getByText("Needs attention")).toBeInTheDocument();
     expect(screen.getByText("codemux-remote is not installed on this host")).toBeInTheDocument();
     // Still reachable, so it starts expanded like an online card.
     expect(screen.getByText("media")).toBeInTheDocument();
@@ -156,7 +157,7 @@ describe("DevicesSection", () => {
       row({ id: 2, workspace_id: "local-1", host_server_id: null, git_branch: "feat", git_head_sha: "bbb" }),
     ];
     render(<DevicesSection />);
-    const chip = screen.getByText("diverged");
+    const chip = screen.getByText("Diverged");
     expect(chip).toHaveAttribute("title", "Same branch has different commits on this device");
   });
 
@@ -164,8 +165,9 @@ describe("DevicesSection", () => {
     h.hosts = [host(9, "fresh", null)];
     render(<DevicesSection />);
     expect(screen.getByText("fresh")).toBeInTheDocument();
-    expect(screen.getByText("deus@fresh · not synced yet")).toBeInTheDocument();
-    expect(screen.getByText("checking…")).toBeInTheDocument();
+    expect(screen.getByText("deus@fresh")).toBeInTheDocument();
+    expect(screen.getByText(/not synced yet/)).toBeInTheDocument();
+    expect(screen.getByText("Checking…")).toBeInTheDocument();
   });
 
   it("routes Add device to the hosts settings section", () => {

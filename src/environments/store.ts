@@ -33,6 +33,8 @@ export interface EnvironmentView {
   device: RegisteredDevice;
   status: EnvironmentStatus;
   pendingBrowserLabel: string | null;
+  /** The transport is up, but its cached state is awaiting confirmation. */
+  awaitingSnapshot?: boolean;
   /** Last app state received from the machine; kept while it is offline. */
   appState: AppStateSnapshot | null;
   error: string | null;

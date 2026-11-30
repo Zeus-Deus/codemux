@@ -68,10 +68,10 @@ function renderRunButton(workspaceId = "ws-1") {
   );
 }
 
-function renderPanelRunButton(workspaceId = "ws-1") {
+function renderTitlebarRunButton(workspaceId = "ws-1") {
   return render(
     <TooltipProvider>
-      <RunButton workspaceId={workspaceId} variant="panel" />
+      <RunButton workspaceId={workspaceId} variant="titlebar" />
     </TooltipProvider>,
   );
 }
@@ -202,14 +202,14 @@ describe("RunButton", () => {
   });
 });
 
-// Workspace details card row (`variant="panel"`).
+// Title bar icon (`variant="titlebar"`).
 // The legacy default above stays byte-identical for the flag-off PresetBar.
-describe("RunButton — panel variant", () => {
+describe("RunButton — titlebar variant", () => {
   it("offers desktop configuration instead of unsupported saves on a remote client", async () => {
     (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     expect(await screen.findByText("Configure this project's run command in the desktop app.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Run command")).toBeNull();
     expect(mockDetectRunCandidates).not.toHaveBeenCalled();
@@ -220,17 +220,17 @@ describe("RunButton — panel variant", () => {
   it("runs an already configured command on a remote client", async () => {
     (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
     mockGetProjectScripts.mockResolvedValue({ setup: [], teardown: [], run: "npm run dev" });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Run"));
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
     expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
     expect(mockSetProjectRunScript).not.toHaveBeenCalled();
   });
 
   it('main segment shows "Set run command" and opens the popover with detected commands', async () => {
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     expect(await screen.findByText("pnpm run dev")).toBeInTheDocument();
     expect(screen.getByText("Cargo.toml")).toBeInTheDocument();
     expect(mockDetectRunCandidates).toHaveBeenCalledWith("/home/user/myapp");
@@ -245,9 +245,9 @@ describe("RunButton — panel variant", () => {
       teardown: [],
       run: "npm run dev",
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Run"));
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
     expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
   });
 
@@ -257,7 +257,7 @@ describe("RunButton — panel variant", () => {
       teardown: [],
       run: "npm run dev",
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
     await userEvent.click(
       screen.getByRole("button", { name: "Configure run command" }),
@@ -276,20 +276,20 @@ describe("RunButton — panel variant", () => {
       run: null,
       worktree_includes: [".env"],
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     await userEvent.click(await screen.findByRole("button", { name: /pnpm run dev/ }));
     expect(mockSetProjectRunScript).toHaveBeenCalledWith("/home/user/myapp", "pnpm run dev");
     expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
-    await waitFor(() => expect(screen.getByText("Run")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument());
     expect(screen.queryByLabelText("Run command")).toBeNull();
   });
 
   it("a typed command is saved and run on Enter", async () => {
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     await userEvent.type(await screen.findByLabelText("Run command"), "just serve{Enter}");
     expect(mockSetProjectRunScript).toHaveBeenCalledWith("/home/user/myapp", "just serve");
     expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
@@ -297,9 +297,9 @@ describe("RunButton — panel variant", () => {
 
   it("keeps the popover open and shows the error when saving fails", async () => {
     mockSetProjectRunScript.mockRejectedValue("database is locked");
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     await userEvent.click(await screen.findByRole("button", { name: /cargo run/ }));
     expect(await screen.findByText("database is locked")).toBeInTheDocument();
     expect(mockRunProjectDevCommand).not.toHaveBeenCalled();
@@ -308,9 +308,9 @@ describe("RunButton — panel variant", () => {
   it("does not run when the saved scripts need local review", async () => {
     const message = "Review saved project scripts in Settings before changing the Run command.";
     mockSetProjectRunScript.mockRejectedValue(message);
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     await userEvent.click(await screen.findByRole("button", { name: /cargo run/ }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(mockRunProjectDevCommand).not.toHaveBeenCalled();
@@ -323,7 +323,7 @@ describe("RunButton — panel variant", () => {
       run: "cargo run",
       worktree_includes: [],
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
     await userEvent.click(
       screen.getByRole("button", { name: "Configure run command" }),
@@ -342,7 +342,7 @@ describe("RunButton — panel variant", () => {
       run: "npm run dev",
       worktree_includes: [],
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
     await userEvent.click(
       screen.getByRole("button", { name: "Configure run command" }),
@@ -355,11 +355,11 @@ describe("RunButton — panel variant", () => {
   });
 
   it("does not return focus to the caret after a pointer pick", async () => {
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     await userEvent.click(await screen.findByRole("button", { name: /pnpm run dev/ }));
-    await waitFor(() => expect(screen.getByText("Run")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument());
     // Focusing the caret would pop its tooltip right after the pick.
     expect(
       screen.getByRole("button", { name: "Configure run command" }),
@@ -367,7 +367,7 @@ describe("RunButton — panel variant", () => {
   });
 
   it("returns focus to the caret after a keyboard pick", async () => {
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
     const caret = screen.getByRole("button", { name: "Configure run command" });
     await userEvent.click(caret);
@@ -377,15 +377,15 @@ describe("RunButton — panel variant", () => {
     await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
     expect(screen.getByRole("button", { name: /cargo run/ })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(screen.getByText("Run")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument());
     expect(mockSetProjectRunScript).toHaveBeenCalledWith("/home/user/myapp", "cargo run");
     await waitFor(() => expect(caret).toHaveFocus());
   });
 
   it("More settings opens Settings → Workspaces → Projects", async () => {
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     await userEvent.click(await screen.findByText("More settings…"));
     expect(mockSetShowSettings).toHaveBeenCalledWith(true, "projects");
   });
@@ -403,10 +403,10 @@ describe("RunButton — panel variant", () => {
       run: "db-cmd",
       worktree_includes: [],
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
     // The backend ignores DB scripts once a config file exists.
-    await userEvent.click(screen.getByText("Set run command"));
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
     expect(await screen.findByText(".codemux/config.json")).toBeInTheDocument();
     // The file has no `run`, so the text asks for one instead of claiming
     // it is set.
@@ -422,7 +422,7 @@ describe("RunButton — panel variant", () => {
       run: "yarn dev",
       worktree_includes: [],
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
     await userEvent.click(
       screen.getByRole("button", { name: "Configure run command" }),
@@ -438,21 +438,21 @@ describe("RunButton — panel variant", () => {
       run: path === "/home/user/myapp" ? "npm run dev" : null,
       worktree_includes: [],
     }));
-    const { rerender } = renderPanelRunButton();
+    const { rerender } = renderTitlebarRunButton();
     await flushPromises();
-    expect(screen.getByText("Run")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument();
     mockActiveWorkspace = { workspace_id: "ws-2", project_root: "/home/user/other" };
     rerender(
       <TooltipProvider>
-        <RunButton workspaceId="ws-2" variant="panel" />
+        <RunButton workspaceId="ws-2" variant="titlebar" />
       </TooltipProvider>,
     );
     await flushPromises();
-    expect(screen.getByText("Set run command")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Set run command" })).toBeInTheDocument();
   });
 
   it("has no inline keyboard-shortcut badge in the DOM", async () => {
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
     // The badge moved into the main segment's tooltip (mock-faithful
     // restyle) — it must not render as static DOM text any more.
@@ -460,9 +460,9 @@ describe("RunButton — panel variant", () => {
   });
 
   it("shows the shortcut in the main segment's tooltip when unconfigured", async () => {
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.hover(screen.getByText("Set run command"));
+    await userEvent.hover(screen.getByRole("button", { name: "Set run command" }));
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip).toHaveTextContent("Set a run command");
     expect(within(tooltip).getByText("Ctrl+Shift+G")).toBeInTheDocument();
@@ -471,9 +471,9 @@ describe("RunButton — panel variant", () => {
   it("follows a rebound run shortcut in the tooltip", async () => {
     const original = useSyncedSettingsStore.getState().settings;
     try {
-      renderPanelRunButton();
+      renderTitlebarRunButton();
       await flushPromises();
-      await userEvent.hover(screen.getByText("Set run command"));
+      await userEvent.hover(screen.getByRole("button", { name: "Set run command" }));
       const tooltip = await screen.findByRole("tooltip");
       expect(within(tooltip).getByText("Ctrl+Shift+G")).toBeInTheDocument();
       // Rebind while the tooltip is already open: the keycap must re-render.
@@ -500,25 +500,25 @@ describe("RunButton — panel variant", () => {
       teardown: [],
       run: "npm run dev",
     });
-    renderPanelRunButton();
+    renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.hover(screen.getByText("Run"));
+    await userEvent.hover(screen.getByRole("button", { name: "Run" }));
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip).toHaveTextContent("npm run dev");
     expect(within(tooltip).getByText("Ctrl+Shift+G")).toBeInTheDocument();
   });
 
-  it("renders one split row: a run segment and a 32px chevron", async () => {
-    const { container } = renderPanelRunButton();
+  it("renders a 28px play icon and a narrow chevron, with no chip border", async () => {
+    const { container } = renderTitlebarRunButton();
     await flushPromises();
-    const group = screen.getByRole("group");
+    const group = screen.getByRole("group", { name: "Run" });
     expect(container.firstElementChild).toBe(group);
-    // One shared hover surface, no chip border.
     expect(group.className).not.toContain("border");
     const buttons = group.querySelectorAll("button");
     expect(buttons).toHaveLength(2);
+    expect(screen.getByTestId("titlebar-run").className).toContain("size-7");
     const caret = screen.getByRole("button", { name: "Configure run command" });
-    expect(caret.className).toContain("w-8");
-    expect(caret.className).toContain("h-8");
+    expect(caret.className).toContain("w-4");
+    expect(caret.className).toContain("h-7");
   });
 });

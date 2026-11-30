@@ -602,10 +602,10 @@ export function EditorPane({
 
   if (!filePath) {
     return (
-      <div className="flex h-full w-full items-center justify-center text-muted-foreground">
-        <div className="flex flex-col items-center gap-2">
-          <FileCode className="size-8 opacity-40" />
-          <span className="text-label">Open a file from the file tree</span>
+      <div className="flex h-full w-full items-center justify-center">
+        <div className="flex flex-col items-center gap-2 text-subtle-foreground">
+          <FileCode className="size-5" aria-hidden />
+          <span className="text-body-sm">Open a file from the file tree</span>
         </div>
       </div>
     );
@@ -614,13 +614,13 @@ export function EditorPane({
   if (errorMsg) {
     return (
       <div className="flex h-full w-full flex-col">
-        <PanelHeader className={cn(embedded && "hidden", "gap-1 bg-card px-2")}>
+        <PanelHeader className={cn(embedded && "hidden", "gap-1.5 px-3")}>
           <span className="text-label font-mono text-muted-foreground truncate">
             {filePath}
           </span>
         </PanelHeader>
-        <div className="flex flex-1 items-center justify-center text-muted-foreground">
-          <span className="text-label">{errorMsg}</span>
+        <div className="flex flex-1 items-center justify-center px-6 text-center">
+          <span className="text-body-sm text-muted-foreground">{errorMsg}</span>
         </div>
       </div>
     );
@@ -638,7 +638,7 @@ export function EditorPane({
         "flex shrink-0 items-center gap-1 text-caption text-muted-foreground",
         "transition-opacity duration-150 motion-reduce:transition-none",
         embedded
-          ? "pointer-events-none absolute right-3 top-1.5 z-10 rounded-sm border border-hairline bg-popover px-1.5 py-0.5 shadow-sm"
+          ? "pointer-events-none absolute right-3 top-1.5 z-10 rounded-sm bg-popover px-1.5 py-0.5 shadow-float"
           : "ml-1",
         noticeFading && "opacity-0",
       )}
@@ -653,12 +653,12 @@ export function EditorPane({
       {embedded && noticeChip}
       {/* Toolbar — suppressed in the deck, whose shared pane bar owns
           the path crumb and the source/wrap/copy controls. */}
-      <PanelHeader className={cn(embedded && "hidden", "gap-1 bg-card px-2")}>
+      <PanelHeader className={cn(embedded && "hidden", "gap-1.5 px-3")}>
         <span className="text-label font-mono text-muted-foreground truncate min-w-0">
           {filePath}
         </span>
         {isDirty && viewMode === "raw" && (
-          <span className="size-1.5 rounded-full bg-foreground/50 shrink-0 ml-1" title="Unsaved changes" />
+          <span className="size-1.5 rounded-full bg-muted-foreground shrink-0 ml-1" title="Unsaved changes" />
         )}
         {!embedded && noticeChip}
         <div className="flex-1" />
@@ -668,7 +668,7 @@ export function EditorPane({
           <div
             role="group"
             aria-label="Markdown view"
-            className="flex items-center rounded-sm border border-border/50 overflow-hidden mr-1"
+            className="mr-1 flex items-center gap-0.5"
           >
             {(["rendered", "raw"] as const).map((mode) => (
               <button
@@ -676,10 +676,10 @@ export function EditorPane({
                 type="button"
                 aria-pressed={viewMode === mode}
                 className={cn(
-                  "px-1.5 py-0.5 text-caption transition-colors duration-100",
+                  "h-6.5 rounded-control px-2 text-label transition-colors duration-100",
                   viewMode === mode
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                    ? "bg-sel font-semibold text-foreground"
+                    : "text-muted-foreground hover:bg-sel hover:text-foreground",
                 )}
                 onClick={() => setViewMode(mode)}
               >
@@ -690,7 +690,7 @@ export function EditorPane({
         )}
 
         {isDirty && viewMode === "raw" && (
-          <span className="text-caption text-muted-foreground">
+          <span className="font-mono text-caption text-subtle-foreground">
             Ctrl+S to save
           </span>
         )}
@@ -699,11 +699,11 @@ export function EditorPane({
       {diskConflict != null && (
         <div
           role="alert"
-          className="flex shrink-0 items-center gap-2 border-b border-hairline bg-surface-1 px-2 py-1"
+          className="mx-2.5 mb-1.5 flex shrink-0 items-center gap-2 rounded-md bg-needs-you-soft py-1.5 pr-1.5 pl-3"
         >
           {/* Wraps rather than truncates: a narrow deck must still say why
               the buttons are there. */}
-          <span className="min-w-0 flex-1 text-label text-foreground">
+          <span className="min-w-0 flex-1 text-body-sm font-medium text-foreground">
             Changed on disk. Your edits are unsaved.
           </span>
           <Button size="xs" variant="outline" className="shrink-0" disabled={isClosing} onClick={reloadFromDisk}>

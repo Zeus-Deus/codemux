@@ -122,15 +122,16 @@ import { HooksManager } from "./HooksManager";
 import { ProviderCommandsDialog } from "./ProviderCommandsDialog";
 import { useUIStore } from "@/stores/ui-store";
 import { ComposerCommandMenu } from "./ComposerCommandMenu";
-import { ComposerChin, ComposerFooter } from "./ComposerFooter";
+import { ComposerFooter } from "./ComposerFooter";
+import { contextReadoutText } from "./ContextUsageMeter";
 import { ModeTab, type ActivePillMode } from "./pickers/ModeTab";
 import { PermissionModePicker } from "./pickers/PermissionModePicker";
-import { ReasoningPicker } from "./pickers/ReasoningPicker";
 import { StoreSlashCommandPopup } from "./SlashCommandPopup";
 import { usePopupHighlightSelector, usePopupHighlightStore } from "./popup-highlight-store";
 import { CHAT_COLUMN_INNER, CHAT_COLUMN_OUTER } from "./chat-column";
 import { COMPOSER_OVERLAY_CARD } from "./composer-overlay";
 import { interruptUnlessClaimed, isInterruptKey } from "./composer-interrupt";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { matchesKeyCombo } from "@/lib/keybind-utils";
 import { sideChatSupported, sideChatUnavailableMessage } from "@/lib/agent-chat/side-chat";
@@ -266,11 +267,9 @@ interface Props {
    *  (the default) renders nothing — existing non-draft call sites are
    *  unaffected. */
   belowComposerSlot?: React.ReactNode;
-  /** Shared strip docked ABOVE the composer pill (`ComposerStrip`):
-   *  subagents, monitoring, queued messages, session errors. Detached from
-   *  the card in every state; its bottom seam tucks under the pill, which
-   *  is why the pill paints an opaque surface. `undefined`/`null` renders
-   *  nothing. */
+  /** Shared strip docked ABOVE the composer box (`ComposerStrip`):
+   *  subagents, monitoring, queued messages, session errors.
+   *  `undefined`/`null` renders nothing. */
   stripSlot?: React.ReactNode;
   /** Composer shortcuts for the follow-up queue (`steerNextQueued`,
    *  `editLastQueued`). Each returns whether it acted, so an unused key
@@ -287,12 +286,12 @@ interface Props {
    *  {@link MIN_TEXTAREA_PX} when `isDraft` (a spacious prompt card) and
    *  to a single line otherwise. */
   minTextareaPx?: number;
-  /** A file drag is over the owning pane (not necessarily this card). A
-   *  collapsed pill grows into a 74px drop target. */
+  /** A file drag is over the owning pane (not necessarily this card): the
+   *  box names itself as the drop target. */
   paneDragActive?: boolean;
-  /** Latest context-window occupancy for the thread, forwarded to the
-   *  footer's meter. Optional (defaults to `null`): the draft surface
-   *  has no session yet, so it omits this and the meter stays hidden. */
+  /** Latest context-window occupancy for the thread. The toolbar only
+   *  shows it as a warning once the window is nearly full. Optional
+   *  (defaults to `null`): the draft surface has no session yet. */
   contextUsage?: ContextUsageSnapshot | null;
   /** Capability-registry window size seeding the meter's first paint. */
   contextUsageSeedMaxTokens?: number | null;
@@ -395,48 +394,40 @@ interface Props {
   onModeRemove: () => void;
 }
 
-const MAX_ROWS_APPROX_PX = 20 + 10 * 20; // ~10 rows (200px of text + py-2.5)
+const MAX_ROWS_APPROX_PX = 20 + 10 * 20; // ~10 rows of text plus padding
 
 /** Draft-surface resting height of the (empty) textarea box, padding
- *  included. Reserves ~4 lines so a new thread reads as a spacious prompt
- *  card. A live thread's composer rests as a 44px pill and opens to
- *  `OPEN_TEXTAREA_PX`. The auto-grow effect only ever grows past the
- *  floor, never below it. */
-export const MIN_TEXTAREA_PX = 94;
+ *  included: a new chat's prompt box leaves room to write a paragraph. The
+ *  auto-grow effect only ever grows past the floor, never below it. */
+export const MIN_TEXTAREA_PX = 72;
 
-/** A live thread's open card reserves two lines (2 × 22.75px + py-2.5),
- *  so it reads as a place to write rather than the pill with a second
- *  row. A phone-width composer never collapses and keeps no floor. */
-export const OPEN_TEXTAREA_PX = 66;
+/** A live thread's box rests on one line of text above the toolbar. A
+ *  phone-width composer keeps no floor. */
+export const OPEN_TEXTAREA_PX = 46;
 
-/** The pill never collapses within this window after a send, so the card
- *  doesn't snap shut under the message that was just sent. */
-const SEND_HOLD_MS = 400;
+/** Below this box width the composer counts as narrow: the textarea keeps
+ *  no floor and the toolbar keeps its labels until the gap is nearly gone. */
+const NARROW_BELOW_PX = 400;
 
-/** Below this pill width the composer never collapses. */
-const COLLAPSE_DISABLED_BELOW_PX = 400;
-
-export function collapseDisabledFor(pillWidth: number): boolean {
-  return pillWidth < COLLAPSE_DISABLED_BELOW_PX;
+export function isNarrowComposer(boxWidth: number): boolean {
+  return boxWidth < NARROW_BELOW_PX;
 }
 
-/** The controls row compacts until the gap beside the placeholder is at
- *  least this wide, so the placeholder stays readable. */
-export const FOOTER_MIN_GAP_PX = 96;
+/** The toolbar compacts until the gap between its leading controls and
+ *  send is at least this wide, so the row never reads as one crowded bar. */
+export const FOOTER_MIN_GAP_PX = 48;
 
-/** Below `COLLAPSE_DISABLED_BELOW_PX` the card never folds to the pill, so
- *  the gap never shows the placeholder — only short, truncating hints. The
- *  controls keep their labels until the gap is this narrow instead, which
- *  is what lets a phone show "Opus 5.5" rather than a lone provider mark. */
+/** A narrow composer keeps its labels until the gap is this narrow instead,
+ *  which is what lets a phone show "Opus 5.5" rather than a lone provider
+ *  mark. */
 export const FOOTER_MIN_GAP_EXPANDED_PX = 8;
 
-/** The gap the controls row must leave before it stops compacting.
- *  `gapFloorPx` is the narrowest the gap can get (its CSS min-width — room
- *  for the context ring on desktop — or its padding): an overflowing row
- *  measures exactly that floor, so the target stays above it or the row
- *  would overflow without ever stepping down. */
-export function footerMinGapFor(pillWidth: number, gapFloorPx = 0): number {
-  if (!collapseDisabledFor(pillWidth)) return FOOTER_MIN_GAP_PX;
+/** The gap the toolbar must leave before it stops compacting.
+ *  `gapFloorPx` is the narrowest the gap can get (its CSS min-width or its
+ *  padding): an overflowing row measures exactly that floor, so the target
+ *  stays above it or the row would overflow without ever stepping down. */
+export function footerMinGapFor(boxWidth: number, gapFloorPx = 0): number {
+  if (!isNarrowComposer(boxWidth)) return FOOTER_MIN_GAP_PX;
   return Math.max(FOOTER_MIN_GAP_EXPANDED_PX, gapFloorPx + 4);
 }
 
@@ -447,13 +438,13 @@ export function footerMinGapFor(pillWidth: number, gapFloorPx = 0): number {
 export interface ComposerFooterLadder {
   /** Step 1: the model label shortens to its leaf name. */
   leafModelLabel: boolean;
-  /** Step 2: access, tasks and delivery drop their text labels. */
+  /** Step 2: access and delivery drop their text labels. */
   accessIconOnly: boolean;
-  /** Step 3: effort drops its text label too. */
+  /** Step 3: the model button drops the effort beside the model name. */
   effortIconOnly: boolean;
   /** Step 4: the model keeps only its provider mark. */
   modelIconOnly: boolean;
-  /** Step 5: effort + access move into the `+` menu. */
+  /** Step 5: access moves into the `+` menu. */
   configInMenu: boolean;
 }
 
@@ -626,25 +617,14 @@ export function Composer({
   // Kept hidden so the visible affordance stays the popup row.
   const imageInputRef = useRef<HTMLInputElement | null>(null);
 
-  /** Focus is inside the card but should not hold it open — set by a send
-   *  (or focus carried across one), cleared the moment the user focuses,
-   *  presses, or leaves the card. See `expanded`. */
-  const [restingFocus, setRestingFocus] = useState(false);
-
   // The first send moves the composer between distinct layout branches
   // (empty-state -> transcript, and draft -> live pane), which replaces the
   // textarea DOM node. Restore the caret on the replacement without allowing
   // the browser to scroll the newly bottom-docked composer out of position.
   // This is deliberately opt-in: a normal pane mount must not steal focus.
-  //
-  // Every caller sets this only to carry focus across a send, so the carried
-  // focus is a resting one: the caret is live for the next message, but the
-  // card stays a pill until the user actually reaches for it. Focus first,
-  // then rest: the focus event itself clears `restingFocus`.
   useEffect(() => {
     if (!focusOnMount) return;
     textareaRef.current?.focus({ preventScroll: true });
-    setRestingFocus(true);
   }, [focusOnMount]);
 
   // Auto-grow textarea from the resting min up to ~10 rows.
@@ -1656,19 +1636,6 @@ export function Composer({
           const when = Number.isFinite(timestamp)
             ? relativeTime(new Date(timestamp))
             : "Earlier";
-          const sourceProvider = session.provider.toLowerCase();
-          const providerTint =
-            sourceProvider === "claude"
-              ? "text-warning"
-              : sourceProvider === "codex"
-                ? "text-success"
-                : sourceProvider === "cursor"
-                  ? "text-accent-violet"
-                  : sourceProvider === "grok"
-                    ? "text-foreground/70"
-                  : sourceProvider === "opencode"
-                    ? "text-chart-4"
-                    : "text-muted-foreground";
           return {
             id: `${idPrefix}:${session.thread_id}`,
             label: sessionMentionTitle(session),
@@ -1677,17 +1644,16 @@ export function Composer({
               `${session.message_count} visible messages`,
             command: `@session:${sessionMentionToken(session)}`,
             icon: MessagesSquare,
-            iconClassName: providerTint,
             group:
               group ??
               (cwd && session.cwd === cwd ? "CURRENT CHECKOUT" : "WORKSPACE"),
             stacked: true,
             rightAdornment: (
               <span className="flex h-full min-w-20 flex-col items-end justify-center leading-none">
-                <span className="text-caption font-medium text-foreground/70">
+                <span className="text-caption font-medium text-muted-foreground">
                   {sessionProviderLabel(session.provider)}
                 </span>
-                <span className="mt-1 whitespace-nowrap font-mono text-micro text-subtle-foreground">
+                <span className="mt-1 whitespace-nowrap text-caption tabular-nums text-subtle-foreground">
                   {when}
                 </span>
               </span>
@@ -1715,7 +1681,7 @@ export function Composer({
     if (parsedMention.category === "issue") {
       // Match the IssuePickerPanel's visual language so users see
       // the same chrome whether they got here via `+` or `@`:
-      //   open  → CircleDot (filled circle), tinted `text-success`
+      //   open  → CircleDot (filled circle), tinted `text-ok`
       //   closed → CircleCheck (circle with tick), muted
       // The right-aligned `command` slot keeps the textual
       // open/closed badge as a fallback for users with degraded
@@ -1728,7 +1694,7 @@ export function Composer({
           description: issue.title,
           command: isOpen ? "open" : "closed",
           icon: isOpen ? CircleDot : CircleCheck,
-          iconClassName: isOpen ? "text-success" : "text-muted-foreground",
+          iconClassName: isOpen ? "text-ok" : "text-muted-foreground",
           group: "ISSUES",
           onSelect: () => {},
         };
@@ -1741,7 +1707,7 @@ export function Composer({
       return mentionPrMatches.map((pr) => {
         const upper = pr.state.toUpperCase();
         let Icon = GitPullRequest;
-        let iconClassName = "text-success";
+        let iconClassName = "text-ok";
         let badge = "open";
         if (upper === "MERGED") {
           Icon = GitMerge;
@@ -1749,7 +1715,7 @@ export function Composer({
           badge = "merged";
         } else if (upper === "CLOSED") {
           Icon = GitPullRequestClosed;
-          iconClassName = "text-destructive";
+          iconClassName = "text-bad";
           badge = "closed";
         } else if (pr.is_draft) {
           Icon = GitPullRequestDraft;
@@ -2090,7 +2056,7 @@ export function Composer({
         },
         {
           id: "attach:mcp",
-          label: "MCP Servers…",
+          label: "MCP servers…",
           description: "Toggle integrations the agent can call",
           command: "",
           icon: Server,
@@ -2814,12 +2780,12 @@ export function Composer({
   const [dragDepth, setDragDepth] = useState(0);
   const isDragging = dragDepth > 0;
 
-  // ─── Pill collapse + footer fit ──────────────────────────────────
-  // Both key on the pill's own measured size, so a split pane and a
-  // narrow window degrade the same way.
+  // ─── Footer fit ──────────────────────────────────────────────────
+  // Keys on the box's own measured size, so a split pane and a narrow
+  // window degrade the same way.
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const footerGapRef = useRef<HTMLDivElement | null>(null);
-  const [collapseDisabled, setCollapseDisabled] = useState(false);
+  const [narrow, setNarrow] = useState(false);
   const [footerFit, setFooterFit] = useState<FooterFit>({
     key: "",
     level: 0,
@@ -2829,18 +2795,18 @@ export function Composer({
   // fit, so an update queued against an older one is dropped — the
   // layout effect re-measures after the newer fit commits.
   const committedFitRef = useRef(footerFit);
-  // Measures the pill and the controls row's gap, then takes one fit step.
+  // Measures the box and the controls row's gap, then takes one fit step.
   // Resize callbacks omit `key` and keep the current content signature.
   const fitFooter = useCallback((key?: string) => {
     const pill = wrapperRef.current?.getBoundingClientRect().width ?? 0;
     const gapEl = footerGapRef.current;
-    // Content that can't shrink (the context ring) may spill out of a gap
+    // Content that can't shrink (the context warning) may spill out of a gap
     // with no min-width — on a phone, over the model control.
     const spill = gapEl ? Math.max(0, gapEl.scrollWidth - gapEl.clientWidth) : 0;
     const gap = gapEl?.getBoundingClientRect().width ?? 0;
     // No layout yet (or jsdom): stay at full width.
     if (pill <= 0) return;
-    setCollapseDisabled(collapseDisabledFor(pill));
+    setNarrow(isNarrowComposer(pill));
     // An overflowing row squeezes the gap to its min-width or, without
     // one, to its own padding — never to zero.
     const gapStyle = gapEl ? getComputedStyle(gapEl) : null;
@@ -2862,7 +2828,7 @@ export function Composer({
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
     // The gap is observed too: a label that resolves late ("Loading…" →
-    // the model name) narrows it without resizing the pill.
+    // the model name) narrows it without resizing the box.
     const observer = new ResizeObserver(() => fitFooter());
     if (wrapperRef.current) observer.observe(wrapperRef.current);
     if (footerGapRef.current) observer.observe(footerGapRef.current);
@@ -2871,40 +2837,11 @@ export function Composer({
   const footerLadder = composerFooterLadder(footerFit.level);
   configInMenuRef.current = footerLadder.configInMenu;
 
-  const [focusWithin, setFocusWithin] = useState(false);
   const markPluginComposerFocused = pluginComposer.markFocused;
   const handleWrapperFocus = useCallback(() => {
-    setFocusWithin(true);
-    setRestingFocus(false);
     markPluginComposerFocused();
   }, [markPluginComposerFocused]);
-  const handleWrapperBlur = useCallback(
-    (e: React.FocusEvent<HTMLDivElement>) => {
-      const next = e.relatedTarget as Node | null;
-      if (next && e.currentTarget.contains(next)) return;
-      setFocusWithin(false);
-      setRestingFocus(false);
-    },
-    [],
-  );
-  // A press anywhere on the card is the user reaching for it. The textarea
-  // usually still holds focus after a send, so no focus event would fire to
-  // clear the resting state on its own.
-  const handleWrapperPointerDown = useCallback(
-    () => setRestingFocus(false),
-    [],
-  );
 
-  const [sendHold, setSendHold] = useState(false);
-  const sendHoldTimerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (sendHoldTimerRef.current !== null) {
-        window.clearTimeout(sendHoldTimerRef.current);
-      }
-    },
-    [],
-  );
   const submit = useCallback((background = false) => {
     // Read admission synchronously: a picker click may precede React's
     // subscribed busy-state commit in the same event batch.
@@ -2919,19 +2856,6 @@ export function Composer({
       action.onSelect();
       return;
     }
-    // Enter keeps the caret in the textarea, so focus alone would hold the
-    // card open under the message that was just sent until the user clicked
-    // elsewhere. Rest it instead: once the hold lapses the card folds back to
-    // the pill while typing still lands (and re-expands it).
-    setRestingFocus(true);
-    setSendHold(true);
-    if (sendHoldTimerRef.current !== null) {
-      window.clearTimeout(sendHoldTimerRef.current);
-    }
-    sendHoldTimerRef.current = window.setTimeout(() => {
-      sendHoldTimerRef.current = null;
-      setSendHold(false);
-    }, SEND_HOLD_MS);
     if (background && onBackgroundSubmit) onBackgroundSubmit();
     else onSubmit();
   }, [onSubmit, onBackgroundSubmit, remoteDisconnected, draft, onDraftChange, allSlashItems, provider, threadId, acp.ready, acp.busy, customAgentsAllowed, unsupportedAcpImages]);
@@ -2950,30 +2874,9 @@ export function Composer({
   // interrupt, shown only while a turn streams and there's text to send.
   const showQueueHint = streaming && draft.trim().length > 0;
 
-  const continueChipVisible =
-    interrupted && !streaming && !sending && !!onContinueRun;
-  // Expansion commits in the same render that opens an autocomplete popup
-  // or the `+` menu, so a popup anchored to the card never measures the
-  // collapsed pill and then jumps.
-  const expanded =
-    isDraft ||
-    collapseDisabled ||
-    draft.length > 0 ||
-    (focusWithin && !restingFocus) ||
-    stagedAttachments.length > 0 ||
-    mode !== "default" ||
-    slashOpen ||
-    mentionOpen ||
-    attachOpen ||
-    sendHold ||
-    !!errorMessage ||
-    !!noticeMessage ||
-    continueChipVisible ||
-    // A strip under the card (a new chat's project · branch row) takes
-    // the chin's place, so the card stays open with its settings inside.
-    !!belowComposerSlot;
   // Anything that changes the controls' natural widths. A change re-fits
   // from step 0, so a shorter label can win its text back.
+  const mobileLayout = useMobileLayout();
   const footerKey = [
     provider,
     model,
@@ -2984,11 +2887,9 @@ export function Composer({
     busy,
     delivery.delivery,
     streaming && draft.trim().length > 0,
-    // The ring appearing adds width inside the gap without resizing it,
-    // so no observer would notice.
-    contextUsage ? "ring" : "",
-    // The settings join the row only while the card is open.
-    expanded,
+    // The context readout appearing or changing adds width inside the gap
+    // without resizing it, so no observer would notice.
+    contextReadoutText(contextUsage, contextUsageSeedMaxTokens, mobileLayout) ?? "",
   ].join("|");
   // Layout effect: each fit step re-renders and re-measures before paint,
   // so the row never flashes an overflowing intermediate state.
@@ -2996,10 +2897,10 @@ export function Composer({
     committedFitRef.current = footerFit;
     fitFooter(footerKey);
   }, [fitFooter, footerKey, footerFit]);
-  const dropTarget = !expanded && (paneDragActive || isDragging);
+  const dropTarget = paneDragActive || isDragging;
   const textareaMinPx =
     minTextareaPx ??
-    (isDraft ? MIN_TEXTAREA_PX : collapseDisabled ? 0 : OPEN_TEXTAREA_PX);
+    (isDraft ? MIN_TEXTAREA_PX : narrow ? 0 : OPEN_TEXTAREA_PX);
   const placeholderText =
     sessionReady || sessionAwaitingIntent
       ? (placeholderOverride ?? placeholderForMode(mode, isDraft))
@@ -3012,15 +2913,6 @@ export function Composer({
     textareaRef.current?.focus({ preventScroll: true });
     onModeRemove();
   }, [onModeRemove]);
-  const handleGapPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      textareaRef.current?.focus({ preventScroll: true });
-    },
-    [],
-  );
-
   const arrowNavigation = usePopupArrowNavigation(slashOpen || mentionOpen, (direction) => {
     const items = slashOpen ? filteredItems : mentionItems;
     const highlight = slashOpen ? slashHighlight : mentionHighlight;
@@ -3238,7 +3130,6 @@ export function Composer({
     if (mentionAnchor !== null) closeMention();
   };
 
-  // Shared by the controls row and the chin, which show the same pickers.
   const sessionSettings = {
     hermesThreadId: threadId,
     hermesProjectPath: cwd,
@@ -3265,7 +3156,7 @@ export function Composer({
     modelPickerOpenSignal,
     permissionPickerOpenSignal,
   };
-  const chinExtras = {
+  const footerExtras = {
     contextUsage,
     contextUsageSeedMaxTokens,
     contextUsageProviderLabel,
@@ -3277,47 +3168,39 @@ export function Composer({
   };
 
   return (
-    <div className={cn(CHAT_COLUMN_OUTER, "pb-3")}>
+    <div className={cn(CHAT_COLUMN_OUTER, "pb-4")}>
       {/* `data-composer-dock`: the floating browser peek keeps clear of it. */}
       <div data-composer-dock className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
         {zone1Override !== null && zone1Override !== undefined ? (
           <div className="pb-1">{zone1Override}</div>
         ) : zone1Override === undefined && cwd ? (
-          <div className="px-3 pb-1 text-label text-subtle-foreground truncate font-mono">
+          <div className="truncate px-1 pb-1.5 font-mono text-caption text-subtle-foreground">
             {cwd}
           </div>
         ) : null}
-        {/* The active mode's tab rides the top edge of whatever is
-            docked above the card, so the stack reads tab → strip → card. */}
+        {stripSlot ?? null}
+        {/* The active mode's tab rides the box's top edge, so the stack
+            reads strip → tab → box. */}
         <ModeTab
           mode={mode === "default" ? null : (mode as ActivePillMode)}
           onRemove={handleModeTabLeave}
         />
-        {stripSlot ?? null}
         <div
           ref={wrapperRef}
           data-testid="composer-wrapper"
-          data-expanded={expanded || undefined}
           data-drop-target={dropTarget || undefined}
           data-dragging={isDragging || undefined}
           onFocus={handleWrapperFocus}
-          onBlur={handleWrapperBlur}
-          onPointerDownCapture={handleWrapperPointerDown}
           onDragOver={handleDragOver}
           onDragEnter={handleDragEnter}
           onDragLeave={handleDragLeave}
           onDrop={readOnly ? undefined : handleDrop}
           className={cn(
-            // Stacks above the strip, whose 18px seam tucks under the pill.
             "relative z-[1] flex flex-col",
-            // The shared composer surface (pill / card, see composer-surface).
             COMPOSER_CARD,
-            // Drag-over uses a neutral foreground-tinted ring instead
-            // of the primary accent: the chat-ui skill reserves accent
-            // for the app shell, and the brightness shift alone is
-            // enough to confirm the drop target.
-            isDragging &&
-              "border-foreground/40 bg-[color-mix(in_oklab,var(--foreground)_4%,var(--background))] ring-1 ring-foreground/40",
+            // A file held over the box: the line turns to ink, which is
+            // enough to confirm the drop target without a colour.
+            isDragging && "border-foreground focus-within:border-foreground",
           )}
         >
           {/* Step 8 Stage 6 — hidden image picker. The `+ → Image…`
@@ -3387,7 +3270,7 @@ export function Composer({
           {attachOpen && attachSubmode === "issue" ? (
             <div
               data-testid="composer-issue-picker"
-              className="absolute bottom-full left-0 right-0 mb-2 z-50 rounded-lg border border-border/60 bg-popover shadow-md overflow-hidden"
+              className="absolute bottom-full left-0 right-0 z-50 mb-2 overflow-hidden rounded-lg bg-popover shadow-float"
               onMouseDown={(e) => e.preventDefault()}
             >
               <IssuePickerPanel
@@ -3405,7 +3288,7 @@ export function Composer({
           ) : attachOpen && attachSubmode === "pr" ? (
             <div
               data-testid="composer-pr-picker"
-              className="absolute bottom-full left-0 right-0 mb-2 z-50 rounded-lg border border-border/60 bg-popover shadow-md overflow-hidden"
+              className="absolute bottom-full left-0 right-0 z-50 mb-2 overflow-hidden rounded-lg bg-popover shadow-float"
               onMouseDown={(e) => e.preventDefault()}
             >
               <PrPickerPanel
@@ -3439,28 +3322,13 @@ export function Composer({
               }
               headerSlot={
                 footerLadder.configInMenu && provider !== "acp" && attachSubmode === "main" ? (
-                  <>
-                    <ReasoningPicker
-                      model={activeModel}
-                      effortValue={effort}
-                      contextWindowValue={contextWindow}
-                      labelMap={effortLabelMap}
-                      ultrathinkInBodyText={ultrathinkInBodyText}
-                      serviceTier={serviceTier}
-                      onEffortChange={onEffortChange}
-                      onContextWindowChange={onContextWindowChange}
-                      onServiceTierChange={onServiceTierChange}
-                      disabled={!configurationEnabled}
-                    />
-                    <PermissionModePicker
-                      openSignal={permissionPickerOpenSignal}
-                      modes={permissionModes}
-                      value={permissionMode}
-                      onChange={onPermissionModeChange}
-                      disabled={!configurationEnabled || mode !== "default"}
-                      withSeparator
-                    />
-                  </>
+                  <PermissionModePicker
+                    openSignal={permissionPickerOpenSignal}
+                    modes={permissionModes}
+                    value={permissionMode}
+                    onChange={onPermissionModeChange}
+                    disabled={!configurationEnabled || mode !== "default"}
+                  />
                 ) : null
               }
               placeholder={
@@ -3476,30 +3344,11 @@ export function Composer({
               }
             />
           )}
-          {/* Everything above the controls row collapses with the pill.
-              The textarea stays mounted — and focusable — inside a
-              zero-height box, so Tab or a click on the gap expands the
-              card in place without swapping DOM nodes.
-              The fold animates (a 1fr → 0fr grid row, so no height has to
-              be measured); the unfold is instant, because the transition
-              class only exists in the collapsed state. Expansion therefore
-              still commits in one frame, and a popup anchored to the card
-              never measures a half-open box. */}
-          <div
-            data-testid="composer-body"
-            data-collapsed={!expanded || undefined}
-            className={cn(
-              "grid",
-              expanded
-                ? "grid-rows-[1fr]"
-                : "grid-rows-[0fr] opacity-0 transition-[grid-template-rows,opacity] duration-250 ease-out motion-reduce:transition-none",
-            )}
-          >
-            <div className={cn("min-h-0", !expanded && "overflow-hidden")}>
+          <div data-testid="composer-body">
               {errorMessage && (
                 <div
                   role="alert"
-                  className="px-5 pt-2 text-label text-destructive leading-tight"
+                  className="px-3.5 pt-3 text-label leading-tight text-bad"
                 >
                   <span>Send failed: {errorMessage}. </span>
                   <span className="text-subtle-foreground">
@@ -3508,18 +3357,18 @@ export function Composer({
                 </div>
               )}
               {noticeMessage && (
-                <div role="status" className="px-5 pt-2 text-label text-muted-foreground leading-tight">
+                <div role="status" className="px-3.5 pt-3 text-label leading-tight text-muted-foreground">
                   {noticeMessage}
                   {noticeAction && (
-                    <button type="button" onClick={noticeAction.onClick} className="ml-2 font-medium text-foreground underline underline-offset-2 hover:text-primary">
+                    <button type="button" onClick={noticeAction.onClick} className="ml-2 font-medium text-foreground underline underline-offset-2 hover:text-foreground">
                       {noticeAction.label}
                     </button>
                   )}
                 </div>
               )}
-              {unsupportedAcpImages && <p role="alert" className="px-5 pt-2 text-body-sm text-muted-foreground">This custom agent does not advertise image support. Remove image attachments to send a text prompt.</p>}
-              {provider === "acp" && !customAgentsAllowed && <p role="alert" className="px-5 pt-2 text-body-sm text-muted-foreground">Custom agents are local-workspace only. Create a local chat to use this harness.</p>}
-              {provider === "acp" && (acp.error || acp.loading || acp.warning) && <p role={acp.error ? "alert" : "status"} className="px-5 pt-2 text-body-sm text-muted-foreground">{acp.error ?? acp.warning ?? "Restoring custom agent identity…"}</p>}
+              {unsupportedAcpImages && <p role="alert" className="px-3.5 pt-3 text-body-sm text-muted-foreground">This custom agent does not advertise image support. Remove image attachments to send a text prompt.</p>}
+              {provider === "acp" && !customAgentsAllowed && <p role="alert" className="px-3.5 pt-3 text-body-sm text-muted-foreground">Custom agents are local-workspace only. Create a local chat to use this harness.</p>}
+              {provider === "acp" && (acp.error || acp.loading || acp.warning) && <p role={acp.error ? "alert" : "status"} className="px-3.5 pt-3 text-body-sm text-muted-foreground">{acp.error ?? acp.warning ?? "Restoring custom agent identity…"}</p>}
               {/* Strip above the textarea hosts image / PR / session
                   attachment chips. File / folder chips render INSIDE the
                   textarea via the mirror overlay below; images can't live
@@ -3535,7 +3384,7 @@ export function Composer({
                 (interrupted && !streaming && !sending && !!onContinueRun)) && (
                 <div
                   data-testid="composer-attachment-strip"
-                  className="flex flex-wrap gap-1.5 px-5 pt-2"
+                  className="flex flex-wrap gap-1.5 px-3 pt-3"
                 >
                   {/* A leading `/name` the runtime will execute. The
                       inline token in the mirror below can only carry
@@ -3549,44 +3398,44 @@ export function Composer({
                       data-testid="composer-command-chip"
                       data-command-kind={pendingCommand.kind}
                       role="status"
-                      className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-accent-ember/15 px-2.5 py-1 text-label text-accent-ember"
+                      className="inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm bg-sel px-2 text-label text-foreground"
                     >
                       {/* Same icon the popup row carried, so the chip is
                           recognisably the thing the user just picked. */}
                       {pendingCommand.kind === "skill" ? (
-                        <BookOpen className="size-3 shrink-0" aria-hidden />
+                        <BookOpen className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                       ) : (
-                        <SquareSlash className="size-3 shrink-0" aria-hidden />
+                        <SquareSlash className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                       )}
                       <span className="shrink-0 font-medium">
-                        Runs {pendingCommand.token}
+                        Runs <span className="font-mono">{pendingCommand.token}</span>
                       </span>
                       {/* The argument placeholder only shows while the
                           command is still bare, so a filled-in command
                           doesn't keep nagging with a hint it satisfied. */}
                       {!pendingCommand.args && pendingCommand.argumentHint && (
-                        <span className="shrink-0 text-muted-foreground">
+                        <span className="shrink-0 text-subtle-foreground">
                           {pendingCommand.argumentHint}
                         </span>
                       )}
                       {pendingCommand.description && (
-                        <span className="truncate text-muted-foreground">
+                        <span className="truncate text-subtle-foreground">
                           · {pendingCommand.description}
                         </span>
                       )}
                     </span>
                   )}
                   {/* Dead-run recovery (issue #154): a one-click chip that
-                      resumes the interrupted run. Amber-tinted, in the
-                      attachment chips' shape. */}
+                      resumes the interrupted run, in the attachment chips'
+                      shape. */}
                   {interrupted && !streaming && !sending && onContinueRun && (
                     <button
                       type="button"
                       data-testid="composer-continue-run-chip"
                       onClick={onContinueRun}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-warning/15 px-2.5 py-1 text-label text-warning hover:bg-warning/25"
+                      className="inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-label font-medium text-foreground ring-1 ring-inset ring-line-strong transition-colors duration-100 hover:bg-sel"
                     >
-                      <RotateCw className="size-3" aria-hidden />
+                      <RotateCw className="size-3 text-muted-foreground" aria-hidden />
                       <span>Continue run</span>
                     </button>
                   )}
@@ -3632,7 +3481,7 @@ export function Composer({
               {showImageSizeWarning && (
                 <div
                   data-testid="composer-image-size-warning"
-                  className="px-5 pt-1 text-caption text-warning"
+                  className="px-3.5 pt-1.5 text-caption text-muted-foreground"
                 >
                   Total image size: {(totalImageBytes / 1024 / 1024).toFixed(1)} MB
                   — consider reducing for faster requests
@@ -3644,7 +3493,7 @@ export function Composer({
               {showCountSoftWarning && (
                 <div
                   data-testid="composer-attachment-count-warning"
-                  className="px-5 pt-1 text-caption text-warning"
+                  className="px-3.5 pt-1.5 text-caption text-muted-foreground"
                 >
                   {stagedCount} attachments — consider trimming for cleaner prompts
                 </div>
@@ -3652,7 +3501,7 @@ export function Composer({
               {showCountHardWarning && (
                 <div
                   data-testid="composer-attachment-count-hardcap"
-                  className="px-5 pt-1 text-caption text-destructive"
+                  className="px-3.5 pt-1.5 text-caption text-bad"
                 >
                   {stagedCount} attachments — limit reached. Remove some to add
                   more.
@@ -3698,7 +3547,7 @@ export function Composer({
                           key={i}
                           data-testid={`composer-command-token-${seg.name}`}
                           data-command-kind={seg.commandKind}
-                          className="rounded-sm bg-accent-ember/15 text-accent-ember"
+                          className="rounded-sm bg-sel text-foreground"
                         >
                           {seg.text}
                         </span>
@@ -3713,7 +3562,7 @@ export function Composer({
                         <span
                           key={i}
                           data-testid={`composer-skill-token-${seg.name}`}
-                          className="rounded-sm bg-accent-ember/15 text-accent-ember"
+                          className="rounded-sm bg-sel text-foreground"
                         >
                           {seg.text}
                         </span>
@@ -3733,10 +3582,9 @@ export function Composer({
                           data-error={seg.hasError || undefined}
                           data-tint={seg.hasError ? "destructive" : "neutral"}
                           className={cn(
-                            "rounded-sm bg-surface-3 text-foreground",
-                            seg.isLoading && "opacity-60",
-                            seg.hasError &&
-                              "bg-destructive/15 text-destructive",
+                            "rounded-sm bg-sel text-muted-foreground",
+                            seg.isLoading && "text-subtle-foreground",
+                            seg.hasError && "bg-bad-soft text-bad",
                           )}
                         >
                           {seg.text}
@@ -3752,10 +3600,9 @@ export function Composer({
                           data-loading={seg.isLoading || undefined}
                           data-error={seg.hasError || undefined}
                           className={cn(
-                            "rounded-sm bg-primary/10 text-primary",
-                            seg.isLoading && "opacity-60",
-                            seg.hasError &&
-                              "bg-destructive/15 text-destructive",
+                            "rounded-sm bg-sel text-muted-foreground",
+                            seg.isLoading && "text-subtle-foreground",
+                            seg.hasError && "bg-bad-soft text-bad",
                           )}
                         >
                           {seg.text}
@@ -3763,11 +3610,9 @@ export function Composer({
                       );
                     }
                     if (seg.kind === "issue-attachment") {
-                      // Stage 4 — state-coloured pill. Open issues use the
-                      // warning token (amber) to match the chip strip
-                      // directly above; closed issues use a muted neutral
-                      // so the eye isn't drawn to them. Error / loading
-                      // states override the same way file tokens do.
+                      // Open issues read as live (the done/open tone);
+                      // closed ones stay neutral so the eye isn't drawn to
+                      // them. Error / loading override as file tokens do.
                       return (
                         <span
                           key={i}
@@ -3778,11 +3623,10 @@ export function Composer({
                           className={cn(
                             "rounded-sm",
                             seg.state === "open"
-                              ? "bg-warning/15 text-warning"
-                              : "bg-surface-3 text-muted-foreground",
-                            seg.isLoading && "opacity-60",
-                            seg.hasError &&
-                              "bg-destructive/15 text-destructive",
+                              ? "bg-ok-soft text-ok"
+                              : "bg-sel text-muted-foreground",
+                            seg.isLoading && "text-subtle-foreground",
+                            seg.hasError && "bg-bad-soft text-bad",
                           )}
                         >
                           {seg.text}
@@ -3790,19 +3634,17 @@ export function Composer({
                       );
                     }
                     if (seg.kind === "pr-attachment") {
-                      // Stage 5 — PR pill. Four state branches, matching
-                      // the chip strip's colours so the inline token and
-                      // the staged chip read as the same thing.
-                      //   open    → primary blue   (active, mergeable)
-                      //   merged  → purple/chart-4 (canonical "merged" hue)
-                      //   closed  → muted          (unmerged, dropped)
-                      //   draft   → muted          (in-progress)
+                      // PR token, matching the staged chip's tones so the two
+                      // read as the same thing:
+                      //   open    → the open tone
+                      //   merged  → the merged hue (chart-4)
+                      //   closed / draft → neutral
                       const stateClass =
                         seg.state === "open"
-                          ? "bg-primary/15 text-primary"
+                          ? "bg-ok-soft text-ok"
                           : seg.state === "merged"
-                            ? "bg-chart-4/15 text-chart-4"
-                            : "bg-surface-3 text-muted-foreground";
+                            ? "bg-sel text-chart-4"
+                            : "bg-sel text-muted-foreground";
                       return (
                         <span
                           key={i}
@@ -3813,9 +3655,8 @@ export function Composer({
                           className={cn(
                             "rounded-sm",
                             stateClass,
-                            seg.isLoading && "opacity-60",
-                            seg.hasError &&
-                              "bg-destructive/15 text-destructive",
+                            seg.isLoading && "text-subtle-foreground",
+                            seg.hasError && "bg-bad-soft text-bad",
                           )}
                         >
                           {seg.text}
@@ -3903,13 +3744,11 @@ export function Composer({
                   }}
                 />
               </div>
-            </div>
           </div>
           {dropTarget ? (
-            // 30px band + 42px row + 2px border = the 74px drop target.
             <div
               data-testid="composer-drop-target"
-              className="flex h-[30px] shrink-0 items-end justify-center text-label text-muted-foreground"
+              className="flex h-7 shrink-0 items-center justify-center text-label text-muted-foreground"
             >
               Drop images to attach
             </div>
@@ -3917,12 +3756,12 @@ export function Composer({
           <Slot area={COMPOSER_ACCESSORY_AREA} props={{ workspaceId, threadId }} variant="block" />
           <ComposerFooter
             {...sessionSettings}
-            {...chinExtras}
+            {...footerExtras}
             streaming={busy}
             delivery={delivery.delivery}
             supportsSteering={supportsSteering}
             // Queue / steer / interrupt only matters once there is
-            // something to send, so the resting pill stays quiet.
+            // something to send, so the resting toolbar stays quiet.
             onDeliveryChange={streaming && draft.trim().length > 0 ? (value) => {
               onDraftChange(withMessageDelivery(draft, value));
               requestAnimationFrame(() => textareaRef.current?.focus());
@@ -3939,14 +3778,7 @@ export function Composer({
             attachDisabled={!sessionReady && !(workspaceId && workflowsAvailable)}
             attachOpen={attachOpen}
             gap={
-              !expanded ? (
-                <span
-                  aria-hidden
-                  className="conversation-text truncate leading-5 text-subtle-foreground"
-                >
-                  {placeholderText}
-                </span>
-              ) : submitHint ? (
+              submitHint ? (
                 <span className="truncate text-label leading-none text-subtle-foreground">
                   {submitHint}
                 </span>
@@ -3956,8 +3788,6 @@ export function Composer({
                 </span>
               ) : null
             }
-            onGapPointerDown={handleGapPointerDown}
-            collapsed={!expanded}
             gapRef={footerGapRef}
             modelLeafLabel={footerLadder.leafModelLabel}
             modelIconOnly={footerLadder.modelIconOnly}
@@ -3966,13 +3796,8 @@ export function Composer({
             configInMenu={footerLadder.configInMenu}
           />
         </div>
-        {/* The resting pill's settings drawer. Its seam tucks under the
-            card, so it reads as a layer sliding out from beneath it. */}
-        {!expanded && <ComposerChin {...sessionSettings} {...chinExtras} />}
-        {/* No gap here — the scope strip / context strip attaches
-            flush to the card's bottom edge so it reads as a layer
-            sliding out from beneath the card. Slot content owns any
-            spacing it needs below itself. */}
+        {/* The scope row / context row under the box. Slot content owns
+            any spacing it needs below itself. */}
         {belowComposerSlot ?? null}
         <Slot area={COMPOSER_FOOTER_AREA} props={{ workspaceId, threadId }} variant="block" />
       </div>
@@ -4027,7 +3852,7 @@ function formatMcpRowStatus(
 /** Box and type metrics shared by the textarea and the mirror painted
  *  behind it. One constant so the two layers can't drift apart and
  *  desync the caret from the painted text (or the argument ghost). */
-const COMPOSER_TEXT_LAYOUT = "px-5 py-2.5 conversation-text leading-relaxed";
+const COMPOSER_TEXT_LAYOUT = "px-3.5 pt-3 pb-2 conversation-text leading-relaxed";
 
 /** Muted colour of the textarea's native placeholder, reused for the
  *  argument ghost so both hints read the same. Keep in step with the

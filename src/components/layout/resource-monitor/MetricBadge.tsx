@@ -14,11 +14,11 @@ interface MetricBadgeProps {
 /** One of the three header readouts (CPU / Memory / RAM Share). */
 export function MetricBadge({ label, value, tooltip }: MetricBadgeProps) {
   const content = (
-    <div className="min-w-0 px-3 first:pl-0 last:pr-0">
+    <div className="min-w-0">
       <Eyebrow>
         {label}
       </Eyebrow>
-      <div className="mt-1.5 text-body-lg leading-none font-medium tabular-nums tracking-tight text-foreground whitespace-nowrap">
+      <div className="mt-1.5 text-body-lg leading-none font-medium tabular-nums text-foreground whitespace-nowrap">
         {value}
       </div>
     </div>

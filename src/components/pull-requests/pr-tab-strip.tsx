@@ -2,14 +2,12 @@ import { useState } from "react";
 import { ExternalLink, Plus, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator";
 import { providerRef, resolveProvider } from "@/lib/source-control";
 import { matchesPrSearch, parsePrSearch, rowKey, type PrRow } from "@/lib/pr-overview";
-import {
-  tzBody,
-  tzMeta,
-  tzMetaNum,
-} from "@/components/workspace/review/review-ui";
 
 /**
  * Arrow keys walk the open tabs (focus only; Enter or Space switches, so
@@ -38,12 +36,22 @@ function onTabKeyDown(
   }
 }
 
-const DOT_TONE: Record<string, string> = {
-  failing: "bg-destructive",
-  pending: "bg-status-working",
-  passing: "bg-status-open",
-  none: "bg-border",
+const CHECKS_STATUS: Record<string, { kind: StatusKind; word: string }> = {
+  failing: { kind: "failed", word: "Checks failing" },
+  pending: { kind: "working", word: "Checks running" },
+  passing: { kind: "done", word: "Checks passing" },
 };
+
+/** The checks verdict as a symbol; nothing when the host has none to give. */
+function ChecksSymbol({ checks }: { checks: string | null }) {
+  const status = checks ? CHECKS_STATUS[checks] : undefined;
+  if (!status) return null;
+  return (
+    <span title={status.word} className="flex shrink-0">
+      <StatusSymbol status={status.kind} size="sm" labelled={false} />
+    </span>
+  );
+}
 
 export interface PrTabStripProps {
   tabs: PrRow[];
@@ -60,7 +68,7 @@ export interface PrTabStripProps {
 /**
  * The open pull requests, as tabs.
  *
- * Each tab carries its own status dot, so two open pull requests tell
+ * Each tab carries its own checks symbol, so two open pull requests tell
  * you their state without being switched to — which is the whole reason
  * to keep more than one open at a time.
  *
@@ -87,7 +95,7 @@ export function PrTabStrip({
 
   return (
     <div
-      className="flex h-10 shrink-0 items-center gap-0.5 border-b border-border/40 px-2"
+      className="flex h-12 shrink-0 items-center gap-0.5 pl-3 pr-2.5"
       data-testid="pr-tab-strip"
     >
       <div role="tablist" aria-label="Open pull requests" className="contents">
@@ -115,23 +123,16 @@ export function PrTabStrip({
               }
             }}
             className={cn(
-              "group flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-md px-2.5",
-              active ? "bg-accent" : "hover:bg-accent/50",
+              "group flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-sm pl-2.5 pr-1.5 transition-colors duration-100",
+              active ? "bg-sel" : "hover:bg-sel",
             )}
             onClick={() => onSelect(row)}
           >
-            <span
-              aria-hidden
-              className={cn(
-                "size-[7px] shrink-0 rounded-full",
-                DOT_TONE[row.checks ?? "none"] ?? DOT_TONE.none,
-              )}
-            />
+            <ChecksSymbol checks={row.checks} />
             <span
               className={cn(
-                "font-mono",
-                tzMetaNum,
-                active ? "text-foreground" : "text-muted-foreground",
+                "font-mono text-caption tabular-nums",
+                active ? "font-semibold text-foreground" : "text-muted-foreground",
               )}
             >
               {ref}
@@ -145,7 +146,10 @@ export function PrTabStrip({
                 event.stopPropagation();
                 onClose(key);
               }}
-              className="hidden size-3 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground group-hover:flex group-focus-visible:flex"
+              className={cn(
+                "flex size-4.5 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-100 hover:text-foreground",
+                active ? "visible" : "invisible group-hover:visible group-focus-visible:visible",
+              )}
             >
               <X className="size-3" />
             </button>
@@ -156,30 +160,30 @@ export function PrTabStrip({
 
       <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
         <PopoverTrigger asChild>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             aria-label="Open another pull request"
             data-testid="pr-tab-add"
-            className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-accent/50 hover:text-foreground"
+            className="text-subtle-foreground"
           >
-            <Plus className="size-3" />
-          </button>
+            <Plus className="size-3.5" />
+          </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-72 p-0">
+        <PopoverContent align="start" className="w-72 p-1.5">
           <input
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Open a pull request…"
+            aria-label="Find a pull request"
             data-testid="pr-tab-picker-search"
-            className={cn(
-              "w-full border-b border-border/40 bg-transparent px-2.5 py-2.5 outline-none placeholder:text-muted-foreground",
-              tzBody,
-            )}
+            className="h-8 w-full bg-transparent px-2 text-body-sm text-foreground outline-none placeholder:text-subtle-foreground"
           />
-          <div className="max-h-64 overflow-y-auto py-1">
+          <div className="thin-scrollbar max-h-64 overflow-y-auto">
             {picks.length === 0 ? (
-              <p className={cn("px-2.5 py-2 text-muted-foreground", tzBody)}>
+              <p className="px-2 py-2 text-body-sm text-subtle-foreground">
                 Everything loaded is already open here.
               </p>
             ) : (
@@ -192,19 +196,13 @@ export function PrTabStrip({
                     setPickerOpen(false);
                     setQuery("");
                   }}
-                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-accent/50"
+                  className="flex h-7.5 w-full items-center gap-2 rounded-sm px-2 text-left transition-colors duration-100 hover:bg-sel"
                 >
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-[7px] shrink-0 rounded-full",
-                      DOT_TONE[row.checks ?? "none"] ?? DOT_TONE.none,
-                    )}
-                  />
-                  <span className={cn("shrink-0 font-mono text-muted-foreground", tzMeta)}>
+                  <ChecksSymbol checks={row.checks} />
+                  <span className="shrink-0 font-mono text-caption text-subtle-foreground">
                     {providerRef(resolveProvider(row.providerKind), row.number)}
                   </span>
-                  <span className={cn("min-w-0 flex-1 truncate text-foreground", tzBody)}>
+                  <span className="min-w-0 flex-1 truncate text-body-sm text-foreground">
                     {row.title}
                   </span>
                 </button>
@@ -216,25 +214,31 @@ export function PrTabStrip({
 
       <span className="flex-1" />
 
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="icon-sm"
         aria-label="Open in browser"
+        title="Open in browser"
         data-testid="pr-tab-open-browser"
+        className="text-muted-foreground"
         onClick={onOpenInBrowser}
-        className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-accent/50 hover:text-foreground"
       >
-        <ExternalLink className="size-3" />
-      </button>
-      <button
+        <ExternalLink className="size-3.5" />
+      </Button>
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         aria-label="Close panel"
         title="Close (Esc)"
         data-testid="pr-panel-close"
+        className="text-muted-foreground"
         onClick={onClosePanel}
-        className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-accent/50 hover:text-foreground"
       >
         <X className="size-3.5" />
-      </button>
+        <Kbd>Esc</Kbd>
+      </Button>
     </div>
   );
 }

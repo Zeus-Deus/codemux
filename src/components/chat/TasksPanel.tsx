@@ -1,9 +1,10 @@
 import { Check, CircleCheck, Copy } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicator";
 import type { TaskSnapshotItem, TasksSnapshot } from "@/tauri/events";
 import { withTimeFormat } from "@/lib/time-format";
 
@@ -28,23 +29,17 @@ const RUN_STATE_LABEL: Record<RunState, string> = {
   complete: "Complete",
 };
 
-const BADGE_TONE: Record<RunState, string> = {
-  queued: "bg-muted text-muted-foreground",
-  working: "bg-status-working/14 text-status-working",
-  complete: "bg-status-open/14 text-status-open",
-};
-
-const BAR_TONE: Record<RunState, string> = {
-  queued: "bg-muted-foreground/60",
-  working: "bg-status-working",
-  complete: "bg-status-open",
+const RUN_STATE_STATUS: Record<RunState, StatusKind> = {
+  queued: "idle",
+  working: "working",
+  complete: "done",
 };
 
 function StatusGlyph({ task }: { task: TaskSnapshotItem }) {
   if (task.status === "completed") {
     return (
       <CircleCheck
-        className="size-4 text-status-open"
+        className="size-4 text-ok"
         aria-hidden
       />
     );
@@ -52,7 +47,7 @@ function StatusGlyph({ task }: { task: TaskSnapshotItem }) {
   if (task.status === "in_progress") {
     return (
       <Spinner
-        className="size-[15px] text-status-working"
+        className="size-3.5 text-foreground"
         role="presentation"
         aria-hidden
       />
@@ -60,7 +55,7 @@ function StatusGlyph({ task }: { task: TaskSnapshotItem }) {
   }
   return (
     <span
-      className="size-[9px] rounded-full border-[1.6px] border-foreground/25"
+      className="size-2.5 rounded-full border-[1.5px] border-line-strong"
       aria-hidden
     />
   );
@@ -79,10 +74,13 @@ export function tasksToMarkdown(snapshot: TasksSnapshot): string {
 export function TasksPanel({
   snapshot,
   updatedAt = null,
+  actions,
 }: {
   snapshot: TasksSnapshot;
   /** Clock time (ms) the snapshot was last applied; null hides the caption. */
   updatedAt?: number | null;
+  /** Pane actions (Copy), at the end of the status row. */
+  actions?: ReactNode;
 }) {
   const total = snapshot.tasks.length;
   const completed = snapshot.tasks.filter(
@@ -102,22 +100,21 @@ export function TasksPanel({
       {/* Header earns its space: run state + counts + freshness on one
           line over a 3px tone-colored bar. The tab already says "Tasks",
           so the header doesn't restate it. */}
-      <div className="shrink-0 border-b border-border/60 px-3.5 pb-3 pt-3">
-        <div className="mb-2 flex items-center gap-2">
-          <span
-            data-testid="tasks-status-badge"
-            className={cn(
-              "inline-flex items-center rounded-sm px-1.5 py-px text-label font-semibold",
-              BADGE_TONE[runState],
-            )}
-          >
-            {RUN_STATE_LABEL[runState]}
+      <div className="shrink-0 px-3.5 pb-2 pt-3">
+        <div className="mb-2 flex items-center gap-2.5">
+          <span data-testid="tasks-status-badge" className="inline-flex">
+            <StatusIndicator
+              showLabel
+              status={RUN_STATE_STATUS[runState]}
+              label={RUN_STATE_LABEL[runState]}
+              className="text-label"
+            />
           </span>
-          <span className="min-w-0 flex-1 text-label tabular-nums text-muted-foreground">
+          <span className="min-w-0 flex-1 text-label tabular-nums text-subtle-foreground">
             {completed}/{total} done
           </span>
           {updatedAt != null && (
-            <span className="shrink-0 text-label tabular-nums text-muted-foreground">
+            <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
               {new Date(updatedAt).toLocaleTimeString(
                 [],
                 withTimeFormat({
@@ -128,9 +125,10 @@ export function TasksPanel({
               )}
             </span>
           )}
+          {actions}
         </div>
         <div
-          className="h-[3px] overflow-hidden rounded-full bg-surface-3"
+          className="h-1 overflow-hidden rounded-full bg-line-strong"
           role="progressbar"
           aria-label="Task progress"
           aria-valuemin={0}
@@ -139,8 +137,7 @@ export function TasksPanel({
         >
           <div
             className={cn(
-              "h-full rounded-full transition-[width] duration-300",
-              BAR_TONE[runState],
+              "h-full rounded-full bg-muted-foreground transition-[width] duration-250",
             )}
             style={{ width: `${progress}%` }}
           />
@@ -165,13 +162,10 @@ export function TasksPanel({
                 <li
                   key={task.task_id}
                   className={cn(
-                    "flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors duration-150",
-                    task.status === "in_progress" && "bg-status-working/8",
-                    task.status === "completed" && "bg-status-open/8",
-                    task.status === "pending" && "hover:bg-surface-2",
+                    "flex items-start gap-2 rounded-sm px-2 py-1.5 transition-colors duration-150 hover:bg-sel",
                   )}
                 >
-                  <span className="mt-[3px] flex size-4 shrink-0 items-center justify-center">
+                  <span className="mt-0.75 flex size-4 shrink-0 items-center justify-center">
                     <StatusGlyph task={task} />
                   </span>
                   <span className="mt-0.5 w-4 shrink-0 text-right text-caption tabular-nums leading-4 text-subtle-foreground">
@@ -182,9 +176,9 @@ export function TasksPanel({
                       className={cn(
                         "text-body leading-5",
                         task.status === "completed" &&
-                          "text-muted-foreground line-through decoration-border",
-                        task.status === "in_progress" && "text-foreground",
-                        task.status === "pending" && "text-foreground/75",
+                          "text-subtle-foreground line-through decoration-line-strong",
+                        task.status === "in_progress" && "font-medium text-foreground",
+                        task.status === "pending" && "text-muted-foreground",
                       )}
                     >
                       {task.title}
@@ -195,7 +189,7 @@ export function TasksPanel({
                       </p>
                     )}
                     {blockers.length > 0 && (
-                      <p className="mt-1 text-label leading-relaxed text-status-working">
+                      <p className="mt-1 text-label leading-relaxed text-muted-foreground">
                         Blocked by {blockers.join(", ")}
                       </p>
                     )}
@@ -212,13 +206,8 @@ export function TasksPanel({
 }
 
 /**
- * The tasks pane's actions, rendered into the deck tab row's pane-action
- * slot: Copy-as-markdown, which used to sit in this panel's own footer.
- *
- * The "updates live" caption that travelled with it is gone. It shared the
- * row with the tabs after the deck collapsed to a single band, and the
- * status foot below already reports the live figure it was promising
- * ("3 of 4 done · 1 working").
+ * The tasks pane's actions: Copy-as-markdown, at the end of the panel's own
+ * status row (pass it as `TasksPanel`'s `actions`).
  */
 export function TasksPaneActions({ snapshot }: { snapshot: TasksSnapshot }) {
   const [copied, setCopied] = useState(false);
@@ -248,7 +237,7 @@ export function TasksPaneActions({ snapshot }: { snapshot: TasksSnapshot }) {
         type="button"
         onClick={handleCopy}
         data-testid="tasks-copy"
-        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-label font-semibold text-subtle-foreground transition-colors duration-100 hover:bg-surface-2 hover:text-foreground"
+        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-label font-semibold text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
       >
         {copied ? (
           <Check className="size-3" aria-hidden />

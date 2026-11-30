@@ -325,7 +325,7 @@ export function PullRequestsView() {
               aria-label="Resize the pull request panel"
               data-testid="pr-list-resizer"
               onPointerDown={startResize}
-              className="w-1 shrink-0 cursor-col-resize border-l border-border/60 transition-colors duration-150 hover:bg-foreground/20"
+              className="w-1 shrink-0 cursor-col-resize border-l border-line transition-colors duration-150 hover:bg-line-strong"
             />
             <div
               ref={detailRef}

@@ -15,42 +15,28 @@ export type ActivePillMode = "plan" | "ask" | "debug";
 
 interface ModeConfig {
   label: string;
-  /** Tailwind bg class at 15% opacity per the locked Research 2
-   *  decision. */
+  /** The tab's fill: the composer box's own raised surface, so the tab
+   *  reads as part of the box. */
   bg: string;
-  /** Foreground text color — the same token the bg derives from,
-   *  full opacity. Keeps the tab readable on light + dark themes. */
+  /** Ink for the label. */
   text: string;
-  /** The tab's hairline, from the same token. */
+  /** The tab's line: the box's own border. */
   border: string;
   icon: LucideIcon;
 }
 
-/** Color mapping locked by Research 2: Plan = --primary,
- *  Debug = --danger, Ask = --success. Only the tab is tinted; the
- *  composer card keeps its neutral border. */
+/** One neutral look for every mode: the tab names the mode in words and
+ *  with its icon, so no mode needs a colour of its own. */
+const MODE_TAB_LOOK = {
+  bg: "bg-popover",
+  text: "text-foreground",
+  border: "border-line-strong",
+} as const;
+
 export const MODE_CONFIG: Record<ActivePillMode, ModeConfig> = {
-  plan: {
-    label: "Plan",
-    bg: "bg-primary/15",
-    text: "text-primary",
-    border: "border-primary/30",
-    icon: ListTodo,
-  },
-  ask: {
-    label: "Ask",
-    bg: "bg-success/15",
-    text: "text-success",
-    border: "border-success/30",
-    icon: MessageCircleQuestion,
-  },
-  debug: {
-    label: "Debug",
-    bg: "bg-danger/15",
-    text: "text-danger",
-    border: "border-danger/30",
-    icon: Bug,
-  },
+  plan: { label: "Plan", ...MODE_TAB_LOOK, icon: ListTodo },
+  ask: { label: "Ask", ...MODE_TAB_LOOK, icon: MessageCircleQuestion },
+  debug: { label: "Debug", ...MODE_TAB_LOOK, icon: Bug },
 };
 
 /** Past the 150ms slide, so the backstop only ever catches a lost
@@ -104,8 +90,10 @@ export function ModeTab({
       aria-hidden={leaving || undefined}
       inert={leaving}
       className={cn(
-        "flex items-end overflow-hidden pl-[34px] transition-[height] duration-150 ease-out motion-reduce:transition-none",
-        leaving ? "h-0" : "h-6 starting:h-0",
+        // The tab overlaps the box's top line by 1px so the two read as one
+        // piece; the slot keeps that pixel so nothing shifts as it opens.
+        "relative z-[2] -mb-px flex items-end overflow-hidden pl-2.5 transition-[height] duration-150 ease-out motion-reduce:transition-none",
+        leaving ? "h-0" : "h-6.5 starting:h-0",
       )}
     >
       <div
@@ -117,7 +105,7 @@ export function ModeTab({
         className={cn(
           // Fixed height on the slot's bottom edge, so the closing slot
           // clips the tab instead of squeezing it.
-          "group/tab inline-flex h-6 shrink-0 items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 text-label duration-150 ease-out",
+          "group/tab inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-t-md border border-b-0 px-2.5 text-label font-medium duration-150 ease-out",
           leaving
             ? "animate-out slide-out-to-bottom fill-mode-forwards"
             : "animate-in slide-in-from-bottom",
@@ -145,7 +133,7 @@ export function ModeTab({
           <Icon
             aria-hidden
             className={cn(
-              "col-start-1 row-start-1 size-3 transition-opacity duration-100",
+              "col-start-1 row-start-1 size-3 text-muted-foreground transition-opacity duration-100",
               "group-hover/tab:opacity-0 group-focus-visible/leave:opacity-0",
               "pointer-coarse:opacity-0 [@media(hover:none)]:opacity-0",
             )}

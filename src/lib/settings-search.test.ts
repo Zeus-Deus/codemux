@@ -32,7 +32,7 @@ describe("searchSettings", () => {
   });
 
   it("finds a row by a word in its label, on the page that holds it", () => {
-    expect(labels("scrollback")).toContain("Session Restore › Scrollback lines");
+    expect(labels("scrollback")).toContain("Session restore › Scrollback lines");
   });
 
   it("finds a row by a synonym its label does not contain", () => {
@@ -84,8 +84,8 @@ describe("searchSettings", () => {
   });
 
   it("hides MCP Servers when Agent Chat is off", () => {
-    expect(labels("mcp servers", true)).toContain("MCP Servers › MCP Servers");
-    expect(labels("mcp servers", false)).not.toContain("MCP Servers › MCP Servers");
+    expect(labels("mcp servers", true)).toContain("MCP servers › MCP servers");
+    expect(labels("mcp servers", false)).not.toContain("MCP servers › MCP servers");
     expect(settingsPagesForQuery("settings mcp servers", false, true)).not.toContain("mcp");
   });
 

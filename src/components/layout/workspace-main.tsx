@@ -22,6 +22,7 @@ import { dbGetUiState, dbSetUiState } from "@/tauri/commands";
 import { TabBar } from "./tab-bar";
 import { PresetBar } from "./preset-bar";
 import { PaneContainer } from "./pane-container";
+import { DETAILS_CARD_RESERVE_REM } from "./workspace-details/workspace-details-panel";
 import { WorkspaceTranscriptCache } from "@/components/chat/workspace-transcript-cache";
 import { TranscriptTopInsetContext } from "@/components/chat/transcript-top-inset";
 import { TITLEBAR_BAND_HEIGHT } from "@/lib/titlebar-geometry";
@@ -161,7 +162,7 @@ function RightPanelResizer({
     <div
       ref={handleRef}
       data-testid="right-panel-resizer"
-      className="group relative z-10 w-px shrink-0 bg-border outline-none"
+      className="group relative z-10 w-px shrink-0 bg-line outline-none"
       onPointerDown={startResize}
       onKeyDown={handleKeyDown}
       onDoubleClick={() => {
@@ -181,11 +182,11 @@ function RightPanelResizer({
       <div
         aria-hidden
         data-testid="right-panel-resizer-hit"
-        className="absolute inset-y-0 -left-[2px] w-[8px] cursor-col-resize"
+        className="absolute inset-y-0 -left-0.5 w-2 cursor-col-resize"
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-[3px] -translate-x-1/2 bg-transparent transition-colors duration-100 group-hover:bg-foreground/25 group-focus-visible:bg-ring/60 group-data-[dragging=true]:bg-foreground/40"
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-0.75 -translate-x-1/2 bg-transparent transition-colors duration-100 group-hover:bg-line-strong group-focus-visible:bg-ring group-data-[dragging=true]:bg-muted-foreground"
       />
     </div>
   );
@@ -226,6 +227,12 @@ export function WorkspaceMain({ mobile = false }: { mobile?: boolean } = {}) {
   const [contentRowWidth, contentRowRef] = useContentRowWidth();
   const storedRightPanelWidth = useUIStore((s) => s.rightPanelWidth);
   const rightPanelMaximized = useUIStore((s) => s.rightPanelMaximized);
+  const detailsCardPinned = useUIStore(
+    (s) =>
+      s.workspaceDetailsHosted &&
+      s.workspaceDetailsMode === "pinned" &&
+      s.workspaceDetailsOpen,
+  );
   // Publish the measurement, not a conclusion drawn from it: the title bar
   // needs the panel's rendered edge and the expand toggle needs its maximum,
   // and both fall out of this one number.
@@ -384,6 +391,10 @@ export function WorkspaceMain({ mobile = false }: { mobile?: boolean } = {}) {
   );
   const isSoleRootChat = activeSurface?.root.kind === "agent_chat";
   const underTitlebar = enableAgentChat && !mobile && isSoleRootChat;
+  // A pinned details card takes the column's top-right corner; the chat
+  // lane gives up that width so the conversation centres beside the card
+  // instead of running under it.
+  const laneForCard = underTitlebar && !maximized && detailsCardPinned;
 
   return (
     <div
@@ -420,6 +431,9 @@ export function WorkspaceMain({ mobile = false }: { mobile?: boolean } = {}) {
             "flex-1 min-h-0 overflow-hidden",
             enableAgentChat && !mobile && !isSoleRootChat && "pt-10",
           )}
+          style={
+            laneForCard ? { paddingRight: `${DETAILS_CARD_RESERVE_REM}rem` } : undefined
+          }
         >
           {/* Must wrap the cache: retained transcripts are portalled from
               its provider, so that is where they read context from. */}

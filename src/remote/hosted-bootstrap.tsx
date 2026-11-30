@@ -204,9 +204,9 @@ export async function connectOverIroh(args: ConnectArgs): Promise<void> {
     // Live reconnects retain the transport's normal indefinite retry policy.
     function timeout(): void {
       finish(new Error(waitingApproval
-        ? `Approval on ${args.device.name} timed out. Approve this browser in Remote Access, then try again.`
+        ? `Approval on ${args.device.name} timed out. Approve this browser in Remote access, then try again.`
         : `Connection to ${args.device.name} timed out. Check that Codemux is running ` +
-          "with Remote Access enabled on that desktop, then try again." +
+          "with Remote access enabled on that desktop, then try again." +
           (lastError ? ` (${lastError})` : "")));
     }
     let timer = window.setTimeout(timeout, 30_000);
@@ -269,7 +269,7 @@ export async function connectOverIroh(args: ConnectArgs): Promise<void> {
           },
           onBrowserRejected: (reason) => {
             finish(new Error(reason === "session_revoked"
-              ? `Remote Access on ${args.device.name} revoked this browser.`
+              ? `Remote access on ${args.device.name} revoked this browser.`
               : "Refresh this tab to update Codemux, then try again."));
           },
           onMintError: (err: DeviceRegistryError) => {
@@ -602,7 +602,7 @@ function NoDevices(props: {
       <div style={titleStyle}>No devices yet</div>
       <div style={subtitleStyle}>
         None of your desktops are set up for remote access. On a desktop running
-        Codemux, open <strong>Settings → Connections → Remote Access</strong> and turn on
+        Codemux, open <strong>Settings → Connections → Remote access</strong> and turn on
         relay mode, then refresh this page.
       </div>
       {props.error && (

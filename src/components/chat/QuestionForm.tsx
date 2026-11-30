@@ -1,4 +1,5 @@
 import { Kbd } from "@/components/ui/kbd";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { ChevronLeft, Pencil } from "lucide-react";
 import {
   type FormEvent,
@@ -318,7 +319,7 @@ export function QuestionForm({
     return (
       <div className={cn(CHAT_COLUMN_OUTER, "pb-2")}>
         <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
-          <div className="rounded-lg border border-border bg-muted/40 shadow-sm px-4 py-3 text-label text-muted-foreground">
+          <div className="rounded-lg bg-background px-4 py-3 text-label text-muted-foreground">
             AskUserQuestion with no questions.
           </div>
         </div>
@@ -343,8 +344,9 @@ export function QuestionForm({
   return (
     <div className={cn(CHAT_COLUMN_OUTER, "pb-2")}>
       <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
-        <div
-          className="rounded-lg border border-border bg-muted/40 shadow-sm px-4 py-3"
+        <section
+          aria-label="Question from the agent"
+          className="rounded-lg bg-background py-3"
           onKeyDown={handleSkipKey}
         >
           <Questionnaire
@@ -356,15 +358,15 @@ export function QuestionForm({
             shortcuts="numbers"
             className="gap-3"
           >
-            {/* Header row: optional uppercase header on the left,
-                compact pagination on the right. Rendered once, from the
-                active question — every Item is mounted at all times, so
-                a per-item eyebrow would duplicate it. */}
-            <div className="flex items-center gap-2">
-              <Eyebrow>
+            {/* Header row: the optional header on the left, compact
+                pagination on the right. Rendered once, from the active
+                question — every Item is mounted at all times, so a
+                per-item eyebrow would duplicate it. */}
+            <div className="-mb-2 flex items-baseline gap-2">
+              <Eyebrow className="min-w-0 truncate">
                 {active.header || "Input requested"}
               </Eyebrow>
-              <QuestionnaireProgress className="ml-auto min-w-0 font-mono text-caption text-subtle-foreground">
+              <QuestionnaireProgress className="ml-auto min-w-0 text-right text-caption font-normal text-subtle-foreground">
                 {qi + 1} of {questions.length}
               </QuestionnaireProgress>
             </div>
@@ -377,8 +379,9 @@ export function QuestionForm({
                 required
                 className="gap-2"
               >
-                <QuestionnaireTitle className="text-body [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">
-                  {q.question}
+                <QuestionnaireTitle className="flex gap-2.25 font-sans text-lead font-semibold text-foreground [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">
+                  <StatusSymbol status="needs-you" labelled={false} className="mt-1 size-3.75" />
+                  <span className="min-w-0">{q.question}</span>
                 </QuestionnaireTitle>
                 {q.multiSelect && (
                   <QuestionnaireDescription className="text-label text-subtle-foreground">
@@ -386,7 +389,7 @@ export function QuestionForm({
                   </QuestionnaireDescription>
                 )}
 
-                <QuestionnaireChoices className="gap-1.5">
+                <QuestionnaireChoices className="gap-1.5 pt-1">
                   {q.options.map((opt, oi) => (
                     <OptionChoice
                       key={`${i}-${oi}`}
@@ -423,7 +426,7 @@ export function QuestionForm({
               </QuestionnaireItem>
             ))}
 
-            <QuestionnaireActions className="min-h-0 gap-2 sm:min-h-0">
+            <QuestionnaireActions className="min-h-0 gap-2 pt-1 sm:min-h-0">
               {/* Column 1 of the actions grid holds the back chevron plus
                   the keyboard hints; the numbered chips on each row already
                   advertise 1-9, so the hint only covers the arrow / Enter
@@ -431,30 +434,26 @@ export function QuestionForm({
               <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
                 <QuestionnairePrevious
                   aria-label="Previous question"
-                  size="sm"
+                  size="icon-sm"
                   variant="ghost"
-                  className="size-7 min-h-0 shrink-0 px-0 text-subtle-foreground sm:min-h-0"
+                  className="min-h-0 text-muted-foreground sm:min-h-0"
                 >
                   <ChevronLeft className="size-3.5" />
                 </QuestionnairePrevious>
                 <div
                   data-testid="aq-hints"
-                  className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-subtle-foreground"
+                  className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-caption text-subtle-foreground"
                 >
                   <span>
                     <Kbd>←</Kbd> <Kbd>→</Kbd> navigate
                   </span>
-                  <span aria-hidden>·</span>
                   <span>
                     <Kbd>Enter</Kbd> {isLast ? "send" : "next"}
                   </span>
                   {onSkip && (
-                    <>
-                      <span aria-hidden>·</span>
-                      <span>
-                        <Kbd>Esc</Kbd> skip
-                      </span>
-                    </>
+                    <span>
+                      <Kbd>Esc</Kbd> skip
+                    </span>
                   )}
                 </div>
               </div>
@@ -463,7 +462,7 @@ export function QuestionForm({
                   type="button"
                   data-testid="aq-skip"
                   onClick={onSkip}
-                  className="col-start-2 row-start-1 h-7 rounded-md px-2 text-label text-muted-foreground transition-colors duration-100 hover:bg-surface-2 hover:text-foreground"
+                  className="col-start-2 row-start-1 h-7 rounded-control px-2 text-body-sm font-medium text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
                 >
                   Skip · answer in chat
                 </button>
@@ -471,20 +470,20 @@ export function QuestionForm({
               <QuestionnaireNext
                 size="sm"
                 disabled={nextDisabled}
-                className="h-7 min-h-0 px-3 text-label sm:min-h-0"
+                className="min-h-0 sm:min-h-0"
               >
                 Next
               </QuestionnaireNext>
               <QuestionnaireSubmit
                 size="sm"
                 disabled={submitted || nextDisabled}
-                className="h-7 min-h-0 px-3 text-label sm:min-h-0"
+                className="min-h-0 sm:min-h-0"
               >
                 Send
               </QuestionnaireSubmit>
             </QuestionnaireActions>
           </Questionnaire>
-        </div>
+        </section>
       </div>
     </div>
   );
@@ -493,6 +492,22 @@ export function QuestionForm({
 // ---------------------------------------------------------------------------
 // Subcomponents
 // ---------------------------------------------------------------------------
+
+/**
+ * An answer row: a boxed choice, 50px tall, with its number key leading. The
+ * selected row takes the raised fill and an ink-filled key; the radio or
+ * checkbox dot stays only where there is no number key (past nine).
+ */
+const CHOICE_CLASS = cn(
+  "min-h-12.5 items-center gap-3 rounded-md border-transparent bg-transparent px-3 py-1.75 ring-1 ring-inset ring-line-strong hover:bg-sel dark:bg-transparent",
+  "data-checked:border-transparent data-checked:bg-popover dark:data-checked:bg-popover",
+  "[&>[data-slot=questionnaire-choice-indicator]]:translate-y-0 [&>[data-slot=questionnaire-choice-indicator]]:border-line-strong",
+  "data-checked:[&>[data-slot=questionnaire-choice-indicator]]:border-foreground data-checked:[&>[data-slot=questionnaire-choice-indicator]]:bg-foreground data-checked:[&>[data-slot=questionnaire-choice-indicator]]:text-background",
+  "[&_[data-slot=questionnaire-choice-indicator-dot]]:bg-background",
+  "[&[data-shortcut]>[data-slot=questionnaire-choice-indicator]]:hidden",
+  "[&>[data-slot=questionnaire-choice-shortcut]]:order-first [&>[data-slot=questionnaire-choice-shortcut]]:ms-0 [&>[data-slot=questionnaire-choice-shortcut]]:translate-y-0 [&>[data-slot=questionnaire-choice-shortcut]]:rounded-sm [&>[data-slot=questionnaire-choice-shortcut]]:border-0 [&>[data-slot=questionnaire-choice-shortcut]]:bg-line-strong [&>[data-slot=questionnaire-choice-shortcut]]:text-caption [&>[data-slot=questionnaire-choice-shortcut]]:font-normal [&>[data-slot=questionnaire-choice-shortcut]]:text-foreground",
+  "data-checked:[&>[data-slot=questionnaire-choice-shortcut]]:bg-foreground data-checked:[&>[data-slot=questionnaire-choice-shortcut]]:text-background",
+);
 
 interface OptionChoiceProps {
   questionIndex: number;
@@ -528,15 +543,15 @@ function OptionChoice({
       checked={checked}
       onChange={onToggle}
       data-testid={`aq-option-${questionIndex}-${optionIndex}`}
-      className="min-h-0 gap-2 rounded-md px-2.5 py-1.5"
+      className={CHOICE_CLASS}
     >
-      <span className="text-body leading-snug text-foreground">{label}</span>
+      <span className="text-body font-semibold leading-snug text-foreground">{label}</span>
       {/* The registry's description slot: besides the muted styling it is
           what the indicator / shortcut chip alignment classes key off
           (`group-has-data-[slot=questionnaire-choice-description]`), so a
           raw span here would misalign both by a fraction of a spacing unit. */}
       {description && (
-        <QuestionnaireChoiceDescription className="text-label leading-snug">
+        <QuestionnaireChoiceDescription className="text-label leading-snug text-subtle-foreground">
           {description}
         </QuestionnaireChoiceDescription>
       )}
@@ -612,7 +627,7 @@ function OtherRow({
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
-        className="h-8 min-h-0 rounded-md ps-8 text-body sm:min-h-0 md:text-body"
+        className="h-8.5 min-h-0 rounded-md border-line-strong bg-popover ps-8 text-body sm:min-h-0 md:text-body dark:bg-popover"
       />
       <Pencil
         aria-hidden

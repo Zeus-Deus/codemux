@@ -30,7 +30,7 @@ import { InboxLifecycle } from "./use-inbox-lifecycle";
  *  looking at Projects or the collapsed rail.
  */
 export function SidebarWorkspaceList() {
-  const { state } = useSidebar();
+  const { state, isMobile } = useSidebar();
   const view = useSidebarViewStore((s) => s.view);
   const viewLoaded = useSidebarViewStore((s) => s.loaded);
   const loadView = useSidebarViewStore((s) => s.load);
@@ -41,7 +41,7 @@ export function SidebarWorkspaceList() {
 
   return (
     <>
-      {state === "collapsed" ? (
+      {!isMobile && state === "collapsed" ? (
         <SidebarRailWorkspaces />
       ) : (
         <SidebarWorkspaceViews view={viewLoaded ? view : null} />

@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 import { CountBadge } from "@/components/ui/count-badge";
+import { FOOTER_COUNT_BADGE } from "./footer-availability";
 import { useMemo } from "react";
 import { GitPullRequest, type LucideIcon } from "lucide-react";
 
@@ -48,16 +49,16 @@ export function SidebarPullRequestsButton({
       <TooltipTrigger asChild>
         <Button
           variant="ghost"
-          size={labeled ? "sm" : "icon-sm"}
+          size={labeled ? "sm" : "icon"}
           aria-label={label}
           data-testid="sidebar-pull-requests"
           onClick={() => setShowPullRequests(true)}
-          className={cn("relative text-muted-foreground hover:bg-surface-2 hover:text-foreground", labeled ? "w-full justify-start gap-2 text-label" : "")}
+          className={cn("relative text-muted-foreground", labeled && "w-full justify-start")}
         >
-          <Icon className="size-[15px]" />
+          <Icon className={labeled ? "size-3.5" : "size-4"} />
           {labeled && "Pull requests"}
           {count > 0 && (
-            <CountBadge data-testid="sidebar-pull-requests-badge">
+            <CountBadge data-testid="sidebar-pull-requests-badge" className={FOOTER_COUNT_BADGE}>
               {badgeLabel(count)}
             </CountBadge>
           )}

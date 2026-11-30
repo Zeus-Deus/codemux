@@ -15,9 +15,10 @@ import { useUIStore } from "@/stores/ui-store";
 import { CHAT_COLUMN } from "./chat-column";
 
 /**
- * The first-run ways to get a project: three equal tiles under the composer
- * (Open folder, Clone repository, New project), then recent projects once
- * there are some. A folder dropped anywhere on the window opens it.
+ * The first-run ways to get a project: three actions under the composer
+ * (Open folder, Clone repository, New project), each an icon, a title and
+ * one quiet line, then recent projects once there are some. A folder
+ * dropped anywhere on the window opens it.
  */
 export function FirstProjectActions({
   onProjectOpened,
@@ -45,7 +46,7 @@ export function FirstProjectActions({
 
   return (
     <div className={cn(CHAT_COLUMN, "flex flex-col gap-6")}>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12.5rem),1fr))] gap-x-2 gap-y-1">
         <ProjectTile
           icon={<FolderOpen />}
           label="Open folder"
@@ -100,17 +101,22 @@ function ProjectTile({
     <button
       type="button"
       onClick={onClick}
+      data-highlighted={highlighted || undefined}
       className={cn(
-        "flex min-w-0 flex-col items-start rounded-lg border border-border px-3 py-3 text-left transition-colors duration-150 hover:bg-surface-2",
-        highlighted && "border-foreground/30 bg-surface-2",
+        "flex min-h-12.5 min-w-0 items-start gap-2.5 rounded-control p-2 text-left transition-[background-color] duration-100 hover:bg-sel",
+        highlighted && "bg-sel",
       )}
     >
-      <span className="flex w-full items-center justify-between gap-2 text-muted-foreground [&_svg]:size-4">
+      <span className="mt-0.75 flex shrink-0 text-muted-foreground [&_svg]:size-4">
         {icon}
-        {keycap}
       </span>
-      <span className="mt-2.5 w-full truncate text-body text-foreground">{label}</span>
-      <span className="w-full truncate text-label text-muted-foreground">{hint}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className="truncate text-body font-semibold text-foreground">{label}</span>
+          {keycap && <span className="flex shrink-0">{keycap}</span>}
+        </span>
+        <span className="truncate text-label text-subtle-foreground">{hint}</span>
+      </span>
     </button>
   );
 }

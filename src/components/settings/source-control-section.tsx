@@ -58,6 +58,7 @@ import {
   useSyncedSettingsStore,
 } from "@/stores/synced-settings-store";
 import { SubsectionHeader } from "./settings-primitives";
+import { StatusLine, type ProviderStatus } from "./provider-parts";
 import { Spinner } from "@/components/ui/spinner";
 
 // ── Diagnostics ──────────────────────────────────────────────────────
@@ -69,11 +70,12 @@ function toneOf(row: ProviderDiagnostic): RowTone {
   return row.cli_installed && row.authenticated ? "ready" : "attention";
 }
 
-const TONE_DOT: Record<RowTone, string> = {
-  ready: "bg-success",
-  attention: "bg-warning",
-  inert: "bg-muted-foreground/40",
-};
+function rowStatus(row: ProviderDiagnostic): ProviderStatus {
+  const label = statusLabel(row);
+  if (!row.supported || !row.cli_installed) return { tone: "off", label };
+  if (!row.authenticated) return { tone: "warn", label };
+  return { tone: "ok", label };
+}
 
 /**
  * What this product's adapter actually serves, in the order a user cares
@@ -124,7 +126,7 @@ function AccountValue({ account }: { account: string }) {
       onClick={() => setRevealed((v) => !v)}
       title={revealed ? "Hide account" : "Click to reveal account"}
       aria-label={revealed ? "Hide account name" : "Reveal account name"}
-      className="font-mono text-body-sm text-foreground/90 rounded-sm px-1 -mx-1 hover:bg-muted/60 transition-colors duration-150"
+      className="-mx-1 rounded-sm px-1 font-mono text-label text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
     >
       {revealed ? account : maskAccount(account)}
     </button>
@@ -158,30 +160,29 @@ function ProviderRow({
     <div
       data-testid={`source-control-row-${row.kind}`}
       data-status={tone}
-      className={cn(
-        "rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5",
-        tone === "inert" && "opacity-55",
-      )}
+      className="py-2"
     >
-      <div className="flex items-center gap-2.5 min-w-0">
-        <span
+      <div className="flex min-w-0 items-center gap-2.5">
+        <Icon
+          className={cn("size-3.5 shrink-0", tone === "inert" ? "text-subtle-foreground" : "text-muted-foreground")}
           aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])}
         />
-        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="text-body font-medium text-foreground truncate">
+        <span
+          className={cn(
+            "truncate text-body-sm font-medium",
+            tone === "inert" ? "text-subtle-foreground" : "text-foreground",
+          )}
+        >
           {provider.name}
         </span>
-        <span className="ml-auto shrink-0 text-label text-subtle-foreground">
-          {statusLabel(row)}
-        </span>
+        <StatusLine status={rowStatus(row)} className="ml-auto shrink-0" />
         {row.detail && (
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
             aria-label={open ? "Hide details" : "Show details"}
             aria-expanded={open}
-            className="shrink-0 rounded-sm p-0.5 text-subtle-foreground hover:text-foreground hover:bg-muted/60 transition-colors duration-150"
+            className="shrink-0 rounded-sm p-0.5 text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
           >
             <ChevronRight
               className={cn(
@@ -195,7 +196,7 @@ function ProviderRow({
       </div>
 
       {row.supported && row.cli_installed && (
-        <div className="mt-1.5 pl-[1.375rem] flex flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="mt-1.5 pl-6 flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="font-mono text-label text-subtle-foreground">
             {row.cli_version ?? provider.cli}
           </span>
@@ -204,22 +205,22 @@ function ProviderRow({
       )}
 
       {row.supported && servedFeatures(row, provider).length > 0 && (
-        <p className="mt-1.5 pl-[1.375rem] text-label text-subtle-foreground">
+        <p className="mt-1.5 pl-6 text-label text-subtle-foreground">
           Serves {formatList(servedFeatures(row, provider))}
         </p>
       )}
 
       {fixIt?.code && (
-        <p className="mt-1.5 pl-[1.375rem] text-label text-subtle-foreground">
+        <p className="mt-1.5 pl-6 text-label text-subtle-foreground">
           {fixIt.prefix}
-          <code className="font-mono text-foreground/90 break-all">
+          <code className="font-mono break-all text-foreground">
             {fixIt.code}
           </code>
         </p>
       )}
 
       {open && row.detail && (
-        <p className="mt-2 pl-[1.375rem] text-label leading-relaxed text-subtle-foreground max-w-prose">
+        <p className="mt-2 pl-6 text-label leading-relaxed text-subtle-foreground max-w-prose">
           {row.detail}
         </p>
       )}
@@ -301,14 +302,14 @@ function CustomHostsEditor() {
   );
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1">
       {entries.map(([host, kind]) => (
         <div
           key={host}
           data-testid={`custom-host-${host}`}
-          className="group/host flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2"
+          className="group/host flex min-h-9 items-center gap-2"
         >
-          <span className="font-mono text-body-sm text-foreground truncate min-w-0 flex-1">
+          <span className="min-w-0 flex-1 truncate font-mono text-label text-foreground">
             {host}
           </span>
           <Select
@@ -318,7 +319,8 @@ function CustomHostsEditor() {
             }
           >
             <SelectTrigger
-              className="h-7 w-[7.5rem] shrink-0 text-body-sm"
+              size="sm"
+              className="w-30 shrink-0"
               aria-label={`Product for ${host}`}
             >
               <SelectValue />
@@ -336,7 +338,7 @@ function CustomHostsEditor() {
             size="icon-xs"
             onClick={() => handleRemove(host)}
             aria-label={`Remove ${host}`}
-            className="shrink-0 opacity-0 group-hover/host:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 hover:bg-destructive/10 hover:text-destructive"
+            className="shrink-0 text-muted-foreground opacity-0 transition-opacity duration-150 group-focus-within/host:opacity-100 group-hover/host:opacity-100 hover:bg-bad-soft hover:text-bad focus-visible:opacity-100"
           >
             <X className="size-3.5" />
           </Button>
@@ -344,9 +346,9 @@ function CustomHostsEditor() {
       ))}
 
       {adding ? (
-        <div className="space-y-3 rounded-lg border border-border/60 bg-muted/30 p-3">
+        <div className="space-y-3 pt-2">
           <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1.5 min-w-[12rem] flex-1">
+            <div className="min-w-48 flex-1 space-y-1.5">
               <Label
                 htmlFor="custom-host-name"
                 className="text-label text-muted-foreground font-normal"
@@ -365,7 +367,7 @@ function CustomHostsEditor() {
                   if (e.key === "Enter") handleAdd();
                 }}
                 autoFocus
-                className="h-8 text-body font-mono"
+                className="font-mono"
               />
             </div>
             <div className="space-y-1.5">
@@ -381,7 +383,7 @@ function CustomHostsEditor() {
               >
                 <SelectTrigger
                   id="custom-host-kind"
-                  className="w-[7.5rem] text-body"
+                  className="w-30"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -396,7 +398,7 @@ function CustomHostsEditor() {
             </div>
           </div>
           {error && (
-            <p className="text-label text-destructive">{error}</p>
+            <p className="text-label text-bad">{error}</p>
           )}
           <div className="flex justify-end gap-1.5">
             <Button
@@ -413,7 +415,6 @@ function CustomHostsEditor() {
             </Button>
             <Button
               type="button"
-              variant="secondary"
               size="sm"
               onClick={handleAdd}
             >
@@ -427,7 +428,7 @@ function CustomHostsEditor() {
           variant="ghost"
           size="sm"
           onClick={() => setAdding(true)}
-          className="w-full justify-start gap-2 text-muted-foreground hover:text-foreground hover:bg-muted/40 border border-dashed border-border/60"
+          className="-ml-2 text-muted-foreground"
         >
           <Plus className="size-3.5" />
           Add self-hosted server
@@ -500,10 +501,7 @@ export function SourceControlSection() {
             aria-busy={scanning}
             aria-label="Rescan source control providers"
           >
-            <RotateCw
-              className={cn("mr-1 size-3", scanning && "animate-spin")}
-              aria-hidden
-            />
+            <RotateCw className="size-3.5" aria-hidden />
             Rescan
           </Button>
         }
@@ -512,26 +510,26 @@ export function SourceControlSection() {
       {error && (
         <p
           data-testid="source-control-error"
-          className="mb-3 rounded-md bg-destructive/10 px-3 py-2 text-label text-destructive"
+          className="mb-3 text-body-sm text-bad"
         >
           Could not probe source control providers: {error}
         </p>
       )}
 
       {rows === null && scanning ? (
-        <div className="flex items-center gap-2 py-6 text-body text-muted-foreground">
-          <Spinner className="size-4" aria-hidden />
+        <div className="flex items-center gap-2 py-4 text-body-sm text-subtle-foreground">
+          <Spinner className="size-3.5" aria-hidden />
           Checking installed tooling…
         </div>
       ) : (
-        <div className="space-y-1.5">
+        <div>
           {ordered.map(({ provider, row }) => (
             <ProviderRow key={row.kind} provider={provider} row={row} />
           ))}
         </div>
       )}
 
-      <section className="mt-10">
+      <section className="mt-8">
         <SubsectionHeader
           title="Self-hosted servers"
           description="Tell Codemux which product a server runs when its hostname doesn't say — a self-hosted instance on your own domain, for example. Everything else is detected automatically."
@@ -539,7 +537,7 @@ export function SourceControlSection() {
         <CustomHostsEditor />
       </section>
 
-      <section className="mt-10">
+      <section className="mt-8">
         <SubsectionHeader
           title="Links"
           description="What happens when you click a pull request link inside Codemux."
@@ -564,12 +562,12 @@ function PrLinkDestination() {
   const updateSetting = useSyncedSettingsStore((s) => s.updateSetting);
 
   return (
-    <div className="flex items-center justify-between gap-8 py-4">
-      <div className="min-w-0 space-y-1">
-        <p className="text-body-lg font-semibold leading-tight text-foreground">
+    <div data-settings-row className="flex items-center justify-between gap-6 py-2">
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-body-sm leading-normal font-medium text-foreground">
           Open pull request links in the browser
         </p>
-        <p className="text-body-sm leading-relaxed text-subtle-foreground">
+        <p className="max-w-lg text-label leading-relaxed text-subtle-foreground">
           Off, a link to a pull request in a project you have open goes to the Pull
           Requests page instead of your browser. Shift-click always goes to the
           browser either way.

@@ -33,12 +33,12 @@ export function ToolCallBlock({ content, error, text }: Props) {
   return (
     <div
       className={cn(
-        "code-surface select-text rounded-md bg-surface-1",
+        "code-surface select-text rounded-md bg-soft",
         "text-foreground whitespace-pre-wrap break-words",
         error && "text-foreground",
       )}
     >
-      <div className="px-3 py-2">
+      <div className={cn("px-3 py-2.5", showToggle && "pb-1")}>
         {visible}
         {showToggle && !expanded && (
           <span className="text-subtle-foreground">{"\n"}…</span>
@@ -48,7 +48,8 @@ export function ToolCallBlock({ content, error, text }: Props) {
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="block w-full border-t border-hairline px-3 py-1.5 text-left text-label text-muted-foreground hover:text-foreground"
+          aria-expanded={expanded}
+          className="block h-7.5 rounded-md px-3 text-left font-sans text-label font-medium text-muted-foreground transition-colors duration-100 hover:text-foreground"
         >
           {expanded ? "Show less" : `Show ${hiddenCount} more line${hiddenCount === 1 ? "" : "s"}`}
         </button>

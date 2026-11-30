@@ -23,6 +23,7 @@ import type { WorkspaceSnapshot, TabKind, ActivePaneStatus, PaneStatus, PaneNode
 import { useAppStore } from "@/stores/app-store";
 import { getHighestPriorityStatus } from "@/lib/pane-status";
 import { cn } from "@/lib/utils";
+import { TabDropIndicator } from "./tab-drop-indicator";
 import { StatusIndicator } from "@/components/ui/status-indicator";
 import {
   EditorDirtyDot,
@@ -226,7 +227,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
   }
 
   return (
-    <div className="flex h-[45px] shrink-0 items-center border-b border-border bg-background">
+    <div className="flex h-10 shrink-0 items-center gap-1 bg-background px-1.5">
       <Tabs
         value={workspace.active_tab_id}
         onValueChange={handleTabChange}
@@ -244,15 +245,9 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
               leading-dot + thin neutral line. No accent color, so it
               reads as a UI cue rather than an alert. */}
           {dragTabId && dropIndicatorLeft !== null && (
-            <div
-              className="absolute top-1 bottom-1 z-30 pointer-events-none flex flex-col items-center"
-              style={{ left: dropIndicatorLeft - 1, width: 2 }}
-            >
-              <div className="size-1.5 rounded-full bg-foreground/70 shrink-0 -mt-0.5" />
-              <div className="w-px flex-1 bg-foreground/40 rounded-full" />
-            </div>
+            <TabDropIndicator left={dropIndicatorLeft} />
           )}
-          <TabsList variant="line" className="!h-full !p-0 gap-0">
+          <TabsList variant="line" className="!h-full !p-0 gap-0.5">
             {workspace.tabs.map((tab, idx) => (
               <TabContextMenu
                 key={tab.tab_id}
@@ -268,10 +263,10 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
                   {...middleClickCloseProps(() => {
                     requestCloseTab(workspace.workspace_id, tab.tab_id).catch(console.error);
                   })}
-                  className={cn("group relative h-full", dragTabId === tab.tab_id && "opacity-40")}
+                  className={cn("group relative flex h-full items-center", dragTabId === tab.tab_id && "opacity-40")}
                 >
                   {renamingTabId === tab.tab_id ? (
-                    <div className="flex h-full items-center gap-1 bg-card px-3 text-label text-foreground">
+                    <div className="flex h-7 items-center gap-1.5 rounded-sm bg-sel px-2.5 text-label text-foreground">
                       {tab.icon ? <PresetIcon icon={tab.icon} className="size-3" /> : tabIcon[tab.kind]}
                       <TabTitleInput
                         workspaceId={workspace.workspace_id}
@@ -285,13 +280,13 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
                       <TabsTrigger
                         value={tab.tab_id}
                         onDoubleClick={() => setRenamingTabId(tab.tab_id)}
-                        className="relative gap-1 pl-3 pr-8 !h-full !py-0 !m-0 text-label !rounded-none !border-transparent !shadow-none after:!hidden data-[state=active]:!bg-card data-[state=active]:!text-foreground data-[state=inactive]:!text-subtle-foreground data-[state=inactive]:!border-r data-[state=inactive]:!border-r-border/40 data-[state=inactive]:hover:!text-muted-foreground data-[state=inactive]:hover:!bg-muted/20"
+                        className="relative gap-1.5 pl-2.5 pr-7 !h-7 !py-0 !m-0 text-label font-medium !rounded-sm !border-transparent !shadow-none after:!hidden data-[state=active]:!bg-sel data-[state=active]:!text-foreground data-[state=active]:font-semibold data-[state=inactive]:!text-muted-foreground data-[state=inactive]:hover:!text-foreground data-[state=inactive]:hover:!bg-sel"
                       >
                         {tab.icon ? <PresetIcon icon={tab.icon} className="size-3" /> : tabIcon[tab.kind]}
-                        <span className="truncate max-w-[120px]">{tab.title}</span>
+                        <span className="truncate max-w-30">{tab.title}</span>
                         {tab.kind === "editor" && <EditorDirtyDot tabId={tab.tab_id} />}
                         {tabStatusMap.has(tab.tab_id) && (
-                          <StatusIndicator status={tabStatusMap.get(tab.tab_id)!} />
+                          <StatusIndicator status={tabStatusMap.get(tab.tab_id)!} size="sm" />
                         )}
                       </TabsTrigger>
                       {/* A sibling over the trigger, not a child of it: a button
@@ -299,7 +294,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
                           screen readers flatten it into the tab's name. */}
                       <button
                         type="button"
-                        className="absolute right-3 top-1/2 -translate-y-1/2 rounded-sm p-0.5 opacity-0 hover:bg-muted group-hover:opacity-100 transition-opacity duration-150 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground opacity-0 hover:bg-sel hover:text-foreground group-hover:opacity-100 transition-opacity duration-150 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                         onClick={(e) => handleCloseTab(e, tab.tab_id)}
                         aria-label={`Close ${tab.title}`}
                         title="Close tab"
@@ -318,7 +313,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  className="ml-1 shrink-0 bg-muted/50 text-muted-foreground"
+                  className="ml-0.5 shrink-0"
                   aria-label="New tab"
                 >
                   <Plus className="size-3.5" />
@@ -327,7 +322,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
             </ShortcutTooltip>
             <DropdownMenuContent align="start">
               <DropdownMenuItem onClick={handleCreateTab}>
-                <Terminal className="size-3.5 mr-2" />
+                <Terminal className="size-3.5" />
                 Terminal
                 <MenuKeycap actionId="newTab" className="pl-4" />
               </DropdownMenuItem>
@@ -337,7 +332,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
                   if (surface) createBrowserPane(surface.active_pane_id).catch(console.error);
                 }}
               >
-                <Globe className="size-3.5 mr-2" />
+                <Globe className="size-3.5" />
                 Browser
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -352,7 +347,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
         <Button
           variant="ghost"
           size="icon-sm"
-          className={`ml-1 shrink-0 ${rightPanelTab ? "bg-card text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+          className={cn("ml-1 shrink-0", rightPanelTab && "bg-sel text-foreground")}
           onClick={togglePanel}
           aria-label={rightPanelTab ? "Close panel" : "Open panel"}
           aria-pressed={rightPanelTab != null}

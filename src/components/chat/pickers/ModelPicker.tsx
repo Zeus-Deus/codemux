@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Zap } from "lucide-react";
 
 import {
   Command,
@@ -24,8 +24,16 @@ import {
   FOOTER_TRIGGER,
   FOOTER_TRIGGER_ICON_ONLY,
   leafModelName,
+  PICKER_GROUP,
   type PickerPlacement,
 } from "./footer-trigger";
+import {
+  ReasoningStrip,
+  reasoningDescription,
+  reasoningTriggerSuffix,
+  resolveReasoning,
+  type ReasoningControls,
+} from "./reasoning-strip";
 import { refreshProviderCapabilitiesForIntent } from "@/stores/provider-capabilities-store";
 
 // The model list + default-model / label helpers moved to
@@ -83,6 +91,9 @@ interface Props {
   iconOnly?: boolean;
   /** Footer row (default) or the context row under the composer. */
   placement?: PickerPlacement;
+  /** The current model's effort, speed and context choices, set in a strip
+   *  under the list and named beside the model on the trigger. */
+  reasoning?: ReasoningControls;
 }
 
 export function ModelPicker({
@@ -94,6 +105,7 @@ export function ModelPicker({
   leafLabel = false,
   iconOnly = false,
   placement = "footer",
+  reasoning,
 }: Props) {
   const [open, setOpen] = useState(false);
   const inContextRow = placement === "context-row";
@@ -118,6 +130,20 @@ export function ModelPicker({
     void refreshProviderCapabilitiesForIntent(provider);
   }, [open, provider]);
 
+  const label = modelLabel(provider, current);
+  const resolved = reasoning
+    ? resolveReasoning(
+        reasoning.model,
+        reasoning.effortValue,
+        reasoning.contextWindowValue,
+        reasoning.labelMap,
+        reasoning.serviceTier,
+      )
+    : null;
+  const suffix = reasoning && !reasoning.hideInTrigger ? reasoningTriggerSuffix(resolved) : null;
+  const summary = reasoningDescription(resolved);
+  const title = summary ? `${label} · ${summary}` : label;
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -129,38 +155,48 @@ export function ModelPicker({
               ? cn(CONTEXT_ROW_TRIGGER, "shrink")
               : cn(
                   FOOTER_TRIGGER,
-                  iconOnly ? FOOTER_TRIGGER_ICON_ONLY : "min-w-[60px] shrink",
+                  iconOnly ? FOOTER_TRIGGER_ICON_ONLY : "min-w-15 shrink",
                 )
           }
-          aria-label={
-            iconOnly ? `Model: ${modelLabel(provider, current)}` : undefined
-          }
-          title={modelLabel(provider, current)}
+          aria-label={iconOnly ? `Model: ${title}` : undefined}
+          title={title}
         >
           <ProviderLogo provider={provider} className="size-3.5 shrink-0" />
           {!iconOnly && (
             <>
-              <span className="max-w-[140px] truncate">
+              <span className="max-w-35 truncate">
                 {leafLabel
-                  ? leafModelName(modelLabel(provider, current), sessionProviderLabel(provider))
-                  : modelLabel(provider, current)}
+                  ? leafModelName(label, sessionProviderLabel(provider))
+                  : label}
+                {suffix && (
+                  <span data-testid="model-picker-reasoning-label">
+                    {" · "}
+                    {suffix}
+                  </span>
+                )}
               </span>
+              {resolved?.accelerated && (
+                <Zap aria-hidden data-testid="fast-mode-indicator" className="size-3 fill-current" />
+              )}
               {!inContextRow && (
-                <ChevronDown className="size-3 shrink-0 opacity-50" />
+                <ChevronDown className="size-3 shrink-0 text-subtle-foreground" />
               )}
             </>
           )}
         </button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-[300px] p-0"
+        // In a short window the popup scrolls, so the strip under the list
+        // is never cut off.
+        className="thin-scrollbar flex max-h-(--radix-popover-content-available-height) w-90 max-w-[calc(100vw-2rem)] flex-col overflow-x-hidden overflow-y-auto p-0"
+        aria-label="Choose model"
         {...(inContextRow ? CONTEXT_ROW_POPOVER : { align: "start" as const })}
         onOpenAutoFocus={focusCmdkOnOpen}
       >
-        <Command>
-          <CommandList className="max-h-[300px]">
+        <Command className="bg-transparent">
+          <CommandList className="max-h-75 thin-scrollbar">
             <CommandEmpty>No models available</CommandEmpty>
-            <CommandGroup>
+            <CommandGroup heading={sessionProviderLabel(provider)} className={PICKER_GROUP}>
               {list.map((model) => (
                 <CommandItem
                   key={model.id}
@@ -169,26 +205,26 @@ export function ModelPicker({
                     onChange(model.id);
                     setOpen(false);
                   }}
-                  className="min-h-9 gap-2 text-label"
+                  className="h-7.5 min-h-7.5 gap-2.5 py-0"
+                  showCheckmark={false}
                 >
-                  <ProviderLogo
-                    provider={provider}
-                    className="size-3.5 shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate">{model.label}</div>
-                    {model.description ? (
-                      <div
-                        className="mt-0.5 truncate text-label text-subtle-foreground"
-                        title={model.description}
-                      >
-                        {model.description}
-                      </div>
-                    ) : null}
-                  </div>
+                  <span
+                    className={cn(
+                      "max-w-[60%] shrink-0 truncate text-foreground",
+                      current === model.id && "font-semibold",
+                    )}
+                  >
+                    {model.label}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 truncate text-label text-subtle-foreground"
+                    title={model.description ?? undefined}
+                  >
+                    {model.description}
+                  </span>
                   <Check
                     className={cn(
-                      "size-3.5 shrink-0 text-muted-foreground",
+                      "size-3.5 shrink-0 text-foreground",
                       current === model.id ? "opacity-100" : "opacity-0",
                     )}
                   />
@@ -197,6 +233,7 @@ export function ModelPicker({
             </CommandGroup>
           </CommandList>
         </Command>
+        {reasoning && <ReasoningStrip controls={reasoning} disabled={disabled} />}
       </PopoverContent>
     </Popover>
   );

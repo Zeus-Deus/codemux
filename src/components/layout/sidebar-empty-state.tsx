@@ -5,6 +5,8 @@ import { SIDEBAR_EMPTY_STATE_AREA } from "@/sdk/areas";
 import "@fontsource/instrument-serif/latin-400-italic.css";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { formatKeyCombo } from "@/components/ui/menu-chrome";
+import { Button } from "@/components/ui/button";
+import { KbdKeys } from "@/components/ui/kbd";
 import { LAST_PLATE_KEY, PLATES, readLastPlate } from "@/lib/plates";
 import { useNewAgentAction } from "./sidebar-action-row";
 
@@ -106,44 +108,40 @@ export function SidebarEmptyState({ filterName }: { filterName: string | null })
       ) : (
         <Plate src={plate.src} />
       )}
-      <span className="font-mono text-micro uppercase tracking-[0.14em] text-subtle-foreground">
-        <b className="font-medium text-status-working">{plate.fig}</b> — {plate.caption}
+      <span className="text-caption text-subtle-foreground">
+        <b className="font-medium text-muted-foreground">{plate.fig}</b> — {plate.caption}
       </span>
       <figure className="flex flex-col items-center gap-2">
         <blockquote
           style={{ fontFamily: "'Instrument Serif', Georgia, serif" }}
           // Display size for the serif quote, above the UI type scale on
           // purpose, but in rem so it still follows the interface size.
-          className="max-w-[15.5rem] text-[1.4375rem] italic leading-[1.1] text-foreground/90"
+          className="max-w-[15.5rem] text-[1.4375rem] italic leading-[1.1] text-foreground"
         >
           {`“${plate.quote}”`}
         </blockquote>
-        <figcaption className="font-mono text-micro uppercase tracking-[0.1em] text-subtle-foreground">
+        <figcaption className="text-caption text-subtle-foreground">
           — {plate.source}
         </figcaption>
       </figure>
       {filterName && (
-        <span className="text-label text-muted-foreground">
-          Nothing running in <span className="font-mono">{filterName}</span>
+        <span className="text-body-sm text-muted-foreground">
+          Nothing running in <span className="font-medium text-foreground">{filterName}</span>
         </span>
       )}
-      {/* Square, mono, outlined — the site's button, scaled to the sidebar.
-          Hovering it wakes the plate (see `.cm-plate` in globals.css). In a
-          narrow sidebar the shortcut drops to its own line and the label
-          wraps, rather than the button overflowing. */}
-      <button
+      {/* The one way forward from an empty sidebar. Hovering it wakes the
+          plate (see `.cm-plate` in globals.css). In a narrow sidebar the
+          label wraps rather than the button overflowing. */}
+      <Button
         type="button"
+        variant="outline"
         data-cta
         onClick={handleNewAgent}
-        className="mt-1 inline-flex min-h-8 max-w-full flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 border border-border px-3 py-1.5 font-mono text-caption uppercase leading-tight tracking-[0.1em] text-foreground/85 transition-colors duration-150 hover:border-foreground/60 hover:bg-surface-2 hover:text-foreground"
+        className="mt-1 max-w-full"
       >
-        <span className="text-balance">Put them to work</span>
-        {newAgentKeys && (
-          <span className="whitespace-nowrap text-subtle-foreground">
-            {formatKeyCombo(newAgentKeys)}
-          </span>
-        )}
-      </button>
+        <span className="truncate">Put them to work</span>
+        {newAgentKeys && <KbdKeys keys={formatKeyCombo(newAgentKeys)} />}
+      </Button>
     </div>
   );
 }

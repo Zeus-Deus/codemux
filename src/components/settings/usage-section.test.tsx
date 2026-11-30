@@ -616,13 +616,13 @@ describe("plan quota meters", () => {
     resets_at_ms: number | null = null,
   ): PlanUsageWindow => ({ kind, used_pct, resets_at_ms });
 
-  it("uses status tones at the design's thresholds", () => {
-    expect(meterTone(10)).toBe("bg-status-open");
-    expect(meterTone(59.9)).toBe("bg-status-open");
-    expect(meterTone(60)).toBe("bg-accent-ember");
-    expect(meterTone(84.9)).toBe("bg-accent-ember");
-    expect(meterTone(85)).toBe("bg-status-attention");
-    expect(meterTone(100)).toBe("bg-status-attention");
+  it("stays neutral until the window is nearly spent, then needs you", () => {
+    expect(meterTone(10)).toBe("bg-muted-foreground");
+    expect(meterTone(59.9)).toBe("bg-muted-foreground");
+    expect(meterTone(60)).toBe("bg-muted-foreground");
+    expect(meterTone(84.9)).toBe("bg-muted-foreground");
+    expect(meterTone(85)).toBe("bg-needs-you");
+    expect(meterTone(100)).toBe("bg-needs-you");
   });
 
   it("shows 5h + overall weekly, not the per-model weeklies", () => {

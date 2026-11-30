@@ -1,14 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlarmClock,
-  Check,
-  ChevronRight,
-  Circle,
-  CircleDotDashed,
-  Plus,
-} from "lucide-react";
+import { AlarmClock, ChevronRight, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ProjectAvatar } from "@/components/ui/project-avatar";
+import { ProjectTag } from "@/components/ui/project-tag";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { Collapse } from "@/components/ui/collapse";
 import { PresenceList, PresenceRow } from "@/components/ui/presence";
@@ -41,22 +35,32 @@ import {
   resolveSettledTimestamp,
   useSidebarInboxStore,
 } from "@/stores/sidebar-inbox-store";
-import { formatElapsed } from "@/stores/sidebar-density-store";
+import {
+  formatElapsed,
+  PERMISSION_BLOCKER_FALLBACK,
+  permissionBlockerText,
+} from "@/stores/sidebar-density-store";
+import {
+  selectSidebarShowGitStats,
+  useSettingsStore,
+} from "@/stores/settings-store";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { launchAgentChatPane } from "@/lib/agent-chat/launch-pane";
 import { createEmptyWorkspace } from "@/tauri/commands";
-import {
-  getWorkspaceStatus,
-  STATUS_LABEL,
-  STATUS_TEXT_CLASS,
-} from "@/lib/pane-status";
+import { getWorkspaceProviders, getWorkspaceStatus } from "@/lib/pane-status";
 import { useCoarseClock } from "@/lib/use-coarse-clock";
 import type { ActivePaneStatus, WorkspaceSnapshot } from "@/tauri/types";
 import { useProjectAppearance } from "./use-project-appearance";
 import { WorkspaceInboxMenu } from "./workspace-inbox-menu";
 import { WorkspaceHoverCard } from "./workspace-hover-card";
 import { isRowActivationKey } from "./sidebar-row-activation";
-import { SidebarNeedsYouStrip } from "./sidebar-needs-you-strip";
+import {
+  RowDiff,
+  SHELF_TOGGLE_LINE,
+  RowLogos,
+  RowPr,
+  RowStatus,
+} from "./sidebar-row-parts";
 import { SidebarStickyHeader } from "./sidebar-sticky-header";
 import { SidebarHeaderActions, useNewAgentAction } from "./sidebar-action-row";
 import {
@@ -116,59 +120,11 @@ async function newChatInProject(projectPath: string, shiftKey: boolean) {
  *  header is hovered or contains keyboard focus, and visible on touch. The
  *  primitive's enlarged touch target (`after:`) is dropped so it never
  *  overlaps the header's own toggle. */
-const HEADER_PLUS_CLASS =
-  "top-1 right-1 size-6 text-muted-foreground pointer-events-none opacity-0 transition-opacity duration-150 motion-reduce:transition-none after:hidden hover:bg-surface-3 hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [&>svg]:size-3.5";
+/** A quiet sentence-case group label above a section's rows. */
+const GROUP_LABEL_CLASS = "h-7 items-end px-2 pb-1 pt-0";
 
-/** Status glyph at the start of a row. Each state has its own shape, so the
- *  row reads correctly in any palette; colour only reinforces it. */
-function StatusGlyph({
-  status,
-  snoozed,
-}: {
-  status: ActivePaneStatus | null;
-  snoozed: boolean;
-}) {
-  if (status === "permission") {
-    return (
-      <span className="flex size-3.5 shrink-0 items-center justify-center">
-        <span className="size-2 rounded-full bg-status-attention motion-safe:animate-pulse" />
-      </span>
-    );
-  }
-  if (status === "working") {
-    // Static, like the inbox card's working mark: navigation reports
-    // lifecycle, and the animated activity belongs inside the thread.
-    return (
-      <CircleDotDashed
-        aria-hidden
-        className="size-3.5 shrink-0 text-status-working"
-      />
-    );
-  }
-  if (status === "review") {
-    return <Check aria-hidden className="size-3.5 shrink-0 text-status-open" />;
-  }
-  if (status === "monitoring") {
-    return (
-      <span className="flex size-3.5 shrink-0 items-center justify-center">
-        <span className="size-2 rounded-full bg-status-monitoring" />
-      </span>
-    );
-  }
-  if (snoozed) {
-    return (
-      <AlarmClock
-        aria-hidden
-        className="size-3.5 shrink-0 text-subtle-foreground"
-      />
-    );
-  }
-  return (
-    <span className="flex size-3.5 shrink-0 items-center justify-center">
-      <Circle aria-hidden className="size-2 text-subtle-foreground" />
-    </span>
-  );
-}
+const HEADER_PLUS_CLASS =
+  "top-1 right-1 size-6 rounded-sm text-muted-foreground pointer-events-none opacity-0 transition-opacity duration-150 motion-reduce:transition-none after:hidden hover:bg-sel hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [&>svg]:size-3.5";
 
 interface ProjectRowProps {
   workspace: WorkspaceSnapshot;
@@ -176,17 +132,21 @@ interface ProjectRowProps {
   status: ActivePaneStatus | null;
   isActive: boolean;
   unread: boolean;
-  /** Right-side text when no live status speaks: relative time since work,
-   *  or time until a snooze wakes. */
+  /** Time text when no live status speaks: relative time since work, or
+   *  time until a snooze wakes. */
   meta: string | null;
   /** Parked rows (settled / snoozed), shown in the shelf or under a project
    *  with nothing live. */
   parked: "settled" | "snoozed" | null;
+  /** Settings → Appearance → Sidebar → Show git stats. */
+  showGitStats: boolean;
 }
 
-/** One workspace row: status glyph, title, short status or time. Memoized
- *  with primitive props, so a status flip on one workspace re-renders only
- *  that row. */
+/** One workspace row. A live row is the same two lines as the Activity
+ *  view's (title and time; status, detail, PR and provider logos) without the
+ *  project tag, which the group header already says. A parked row is one
+ *  quiet line, like the Activity view's shelves. Memoized with primitive
+ *  props, so a status flip on one workspace re-renders only that row. */
 const ProjectRow = memo(function ProjectRow({
   workspace,
   repo,
@@ -195,6 +155,7 @@ const ProjectRow = memo(function ProjectRow({
   unread,
   meta,
   parked,
+  showGitStats,
 }: ProjectRowProps) {
   const id = workspace.workspace_id;
   const activate = () => {
@@ -203,9 +164,30 @@ const ProjectRow = memo(function ProjectRow({
   // Settle / snooze guardrail shared with the inbox: live or blocked work can
   // never be parked, and a pin overrides parking.
   const canPark = workspace.pinned_at == null && isSnoozeable(status);
-  // Quiet when nothing here wants a human: an idle workspace you are not in
-  // and have read. Hover restores it.
-  const receded = !isActive && !unread && status === null;
+  // Bright vs dim, by the Activity view's rule: the open workspace, a
+  // blocked or finished one and unread output are bright; quiet work, and
+  // anything parked, is dim. Hover restores the title.
+  const receded =
+    !isActive &&
+    !unread &&
+    (parked !== null ||
+      status === null ||
+      status === "working" ||
+      status === "monitoring");
+  const blockerText = status === "permission" ? permissionBlockerText(workspace) : null;
+
+  const title = (
+    <span
+      className={cn(
+        "min-w-0 truncate text-body-sm transition-colors duration-150",
+        receded
+          ? "font-normal text-subtle-foreground group-hover/card:text-foreground group-focus-visible/card:text-foreground"
+          : "font-semibold text-foreground",
+      )}
+    >
+      {workspace.title}
+    </span>
+  );
 
   return (
     <WorkspaceInboxMenu
@@ -264,46 +246,59 @@ const ProjectRow = memo(function ProjectRow({
               activate();
             }}
             className={cn(
-              "group/row flex h-8 min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2",
-              "[content-visibility:auto] [contain-intrinsic-size:auto_32px]",
-              "outline-none transition-colors duration-150 hover:bg-surface-2 focus-visible:bg-surface-2",
-              isActive && "bg-sidebar-accent",
+              "group/card min-w-0 cursor-pointer outline-none transition-colors duration-150 hover:bg-sel focus-visible:bg-sel",
+              parked
+                ? "flex h-7 items-center gap-2 rounded-sm px-2 [content-visibility:auto] [contain-intrinsic-size:auto_28px]"
+                : "flex flex-col gap-0.75 rounded-control p-2 [content-visibility:auto] [contain-intrinsic-size:auto_54px]",
+              isActive && "bg-sel",
             )}
           >
-            <StatusGlyph status={status} snoozed={parked === "snoozed"} />
             {unread && <span className="sr-only">Unread: </span>}
-            <span
-              className={cn(
-                "min-w-0 flex-1 truncate text-body transition-colors duration-150",
-                unread ? "font-semibold" : "font-medium",
-                receded || parked
-                  ? "text-muted-foreground group-hover/row:text-foreground group-focus-visible/row:text-foreground"
-                  : "text-foreground",
-              )}
-            >
-              {workspace.title}
-            </span>
-            {status !== null && status !== "working" ? (
-              <span
-                className={cn(
-                  "shrink-0 text-label font-semibold",
-                  STATUS_TEXT_CLASS[status],
+            {parked ? (
+              <>
+                {parked === "snoozed" && (
+                  <AlarmClock
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-subtle-foreground"
+                  />
                 )}
-              >
-                {STATUS_LABEL[status]}
-              </span>
-            ) : status === "working" ? (
-              <span className="shrink-0 text-label font-semibold text-status-working">
-                <span role="status">{STATUS_LABEL.working}</span>
-              </span>
-            ) : meta ? (
-              <span
-                aria-label={parked === "snoozed" ? `Wakes in ${meta}` : undefined}
-                className="shrink-0 font-mono text-label tabular-nums text-subtle-foreground"
-              >
-                {meta}
-              </span>
-            ) : null}
+                <span className="flex min-w-0 flex-1">{title}</span>
+                {meta && (
+                  <span
+                    aria-label={parked === "snoozed" ? `Wakes in ${meta}` : undefined}
+                    className="shrink-0 text-caption tabular-nums text-subtle-foreground"
+                  >
+                    {parked === "snoozed" ? `in ${meta}` : meta}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="flex h-5 min-w-0 items-center gap-2">
+                  {title}
+                  <span className="flex-1" />
+                  {status === null && meta && (
+                    <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
+                      {meta}
+                    </span>
+                  )}
+                </div>
+                <div className="flex h-4.5 min-w-0 items-center gap-1.5 text-label">
+                  <RowStatus status={status} />
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    {blockerText !== null &&
+                      blockerText !== PERMISSION_BLOCKER_FALLBACK &&
+                      blockerText}
+                  </span>
+                  {status === "review" && showGitStats && <RowDiff workspace={workspace} />}
+                  <RowPr workspace={workspace} receded={receded} />
+                  <RowLogos
+                    providers={getWorkspaceProviders(workspace.surfaces)}
+                    receded={receded}
+                  />
+                </div>
+              </>
+            )}
           </div>
         </WorkspaceHoverCard>
       </div>
@@ -311,20 +306,10 @@ const ProjectRow = memo(function ProjectRow({
   );
 });
 
-/** Project avatar for a group header, resolving the project's appearance. */
+/** Project tag for a group header, resolving the project's colour. */
 function GroupAvatar({ name, path }: { name: string; path: string }) {
   const appearance = useProjectAppearance(path);
-  return (
-    <ProjectAvatar
-      name={name}
-      color={appearance.customColor}
-      imageUrl={appearance.imageUrl}
-      cacheBust={appearance.imageVersion}
-      size="md"
-      shape="square"
-      className="font-bold"
-    />
-  );
+  return <ProjectTag name={name} color={appearance.customColor} />;
 }
 
 function shelfLabel(settled: number, snoozed: number): string {
@@ -335,11 +320,16 @@ function shelfLabel(settled: number, snoozed: number): string {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Long enough for `Collapse` to finish unfolding before a reveal scroll. */
+const REVEAL_AFTER_MS = 260;
+
 /** Settled-shelf paging: recent history first, the deep tail on request. */
 const SHELF_INITIAL_COUNT = 10;
 const SHELF_PAGE_COUNT = 25;
 
-/** A footer disclosure ("N more projects", the Settled shelf). */
+/** A footer disclosure ("N more projects", the Settled shelf): one of the
+ *  quiet toggles on the line at the foot of the list. Its content opens
+ *  above the line. */
 function FooterToggle({
   open,
   label,
@@ -358,18 +348,16 @@ function FooterToggle({
       aria-expanded={open}
       onClick={onToggle}
       {...data}
-      className="flex h-8 w-full min-w-0 items-center gap-2 rounded-lg pl-1.5 pr-1 text-left text-body font-medium text-muted-foreground outline-none transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:bg-surface-2"
+      className={cn(
+        "flex h-6.5 min-w-0 items-center gap-1.5 rounded-sm px-2 text-left text-label transition-colors duration-100",
+        open
+          ? "bg-sel font-semibold text-foreground"
+          : "text-muted-foreground hover:bg-sel hover:text-foreground",
+      )}
     >
-      <ChevronRight
-        aria-hidden
-        className={cn(
-          "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-150 ease-drawer",
-          open && "rotate-90",
-        )}
-      />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="min-w-0 truncate">{label}</span>
       {count !== undefined && (
-        <span className="min-w-6 px-1 text-center text-label tabular-nums text-subtle-foreground">
+        <span className="font-normal tabular-nums text-subtle-foreground">
           {count}
         </span>
       )}
@@ -408,6 +396,7 @@ export function SidebarProjectsView() {
   const setFolded = useSidebarViewStore((s) => s.setFolded);
 
   const now = useCoarseClock(true);
+  const showGitStats = useSettingsStore(selectSidebarShowGitStats);
 
   useEffect(() => {
     void loadInbox();
@@ -597,6 +586,20 @@ export function SidebarProjectsView() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [shelfOpen, setShelfOpen] = useState(false);
   const [shelfLimit, setShelfLimit] = useState(SHELF_INITIAL_COUNT);
+  // The footer toggles stick to the bottom of a long list, so what they open
+  // lands out of sight above them; bring it into view once it has unfolded.
+  const moreRef = useRef<HTMLDivElement>(null);
+  const shelfRef = useRef<HTMLDivElement>(null);
+  const reveal = (ref: React.RefObject<HTMLDivElement | null>) => {
+    window.setTimeout(() => {
+      const reduceMotion =
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      ref.current?.scrollIntoView?.({
+        block: "nearest",
+        behavior: reduceMotion ? "auto" : "smooth",
+      });
+    }, REVEAL_AFTER_MS);
+  };
 
   const statusOf = (id: string) => statusById.get(id) ?? null;
   const unreadOf = (ws: WorkspaceSnapshot) =>
@@ -630,11 +633,12 @@ export function SidebarProjectsView() {
                 unread={unreadOf(ws)}
                 meta={idleMeta(ws)}
                 parked={null}
+                showGitStats={showGitStats}
               />
               {row.children.length > 0 && (
                 <SidebarMenuSub
                   data-ws-children={ws.workspace_id}
-                  className="mx-0 ml-[15px] translate-x-0 gap-0 border-border/70 px-0 py-0 pl-1.5"
+                  className="mx-0 ml-3.5 translate-x-0 gap-0 border-l-0 px-0 py-0"
                 >
                   {renderRows(row.children, true)}
                 </SidebarMenuSub>
@@ -667,6 +671,7 @@ export function SidebarProjectsView() {
             unread={unreadOf(ws)}
             meta={meta}
             parked={snoozeEntry ? "snoozed" : "settled"}
+            showGitStats={showGitStats}
           />
         </PresenceRow>
       </SidebarMenuItem>
@@ -731,14 +736,14 @@ export function SidebarProjectsView() {
             flight, the open workspace, a quiet project's history) sit in
             their own list below and enter or leave row by row. */}
         <Collapse open={open}>
-          <SidebarMenu className={cn(!hasTail && "pb-1")}>
+          <SidebarMenu className={cn("pl-5", !hasTail && "pb-1")}>
             {renderRows(project.rows)}
           </SidebarMenu>
         </Collapse>
-        <SidebarMenu className={cn(hasTail && "pb-1")}>
+        <SidebarMenu className={cn("pl-5", hasTail && "pb-1")}>
           {pending.map((pw) => (
             <SidebarMenuItem key={pw.id}>
-              <PendingWorkspaceRow pending={pw} className="gap-2 px-2 py-2" />
+              <PendingWorkspaceRow pending={pw} />
             </SidebarMenuItem>
           ))}
           {renderParkedRows(parked)}
@@ -759,7 +764,7 @@ export function SidebarProjectsView() {
   return (
     <div className="flex flex-1 flex-col" data-sidebar-projects-view>
       <SidebarStickyHeader>
-        <div className="flex min-w-0 items-center gap-1 px-2.5 pb-2.5">
+        <div className="flex h-8 min-w-0 items-center gap-0.5 pl-4 pr-2.5">
           <SidebarProjectFilter
             projectGroups={projectGroups}
             counts={projectCounts}
@@ -769,10 +774,9 @@ export function SidebarProjectsView() {
           />
           <SidebarHeaderActions />
         </div>
-        <SidebarNeedsYouStrip projectGroups={projectGroups} filterPath={filter} />
       </SidebarStickyHeader>
 
-      <div className="flex flex-1 flex-col px-2.5 pb-2.5">
+      <div className="flex flex-1 flex-col px-2 pt-3">
         <SidebarDraftBlock
           catalog={sidebarDraftCatalog}
           filterPath={filter}
@@ -780,7 +784,7 @@ export function SidebarProjectsView() {
         />
 
         {isEmpty && (
-          <p className="px-2 py-6 text-center text-label text-muted-foreground">
+          <p className="px-2 py-6 text-center text-body-sm text-muted-foreground">
             {filterName ? `No workspaces in ${filterName}` : "No workspaces yet"}
           </p>
         )}
@@ -798,7 +802,7 @@ export function SidebarProjectsView() {
               <SidebarMenu className="pb-1">
                 {pendingWorkspaces.map((pw) => (
                   <SidebarMenuItem key={pw.id}>
-                    <PendingWorkspaceRow pending={pw} className="gap-2 px-2 py-2" />
+                    <PendingWorkspaceRow pending={pw} />
                   </SidebarMenuItem>
                 ))}
               </SidebarMenu>
@@ -840,7 +844,7 @@ export function SidebarProjectsView() {
 
         {!treeLayout && model.projects.length > 0 && (
           <SidebarGroup role="region" aria-label="Projects" className="p-0">
-            <SidebarGroupLabel className="h-7 pt-1">
+            <SidebarGroupLabel className={GROUP_LABEL_CLASS}>
               <Eyebrow>Projects</Eyebrow>
             </SidebarGroupLabel>
             <SidebarMenu>{model.projects.map(renderProject)}</SidebarMenu>
@@ -848,28 +852,67 @@ export function SidebarProjectsView() {
         )}
 
         {((!treeLayout && model.quietProjects.length > 0) || model.shelf.length > 0) && (
-          <div className="mt-auto flex flex-col gap-1 border-t border-border/70 pt-2">
+          <>
+          <div className="mt-auto flex flex-col">
+            {/* Whatever the toggles below open lists here, above them. The
+                toggles are a sibling, not a child, so their sticky box is
+                bounded by the whole list and they stay at the bottom of the
+                scroller wherever it is scrolled. */}
             {!treeLayout && model.quietProjects.length > 0 && (
               <SidebarGroup
+                ref={moreRef}
                 role="region"
                 aria-label="More projects"
-                className="p-0"
+                className="scroll-mb-12 p-0"
               >
-                <FooterToggle
-                  open={moreOpen}
-                  label={`${model.quietProjects.length} more ${
-                    model.quietProjects.length === 1 ? "project" : "projects"
-                  }`}
-                  onToggle={() => setMoreOpen((v) => !v)}
-                  data-more-projects-toggle=""
-                />
                 <Collapse open={moreOpen}>
                   <SidebarMenu>{model.quietProjects.map(renderProject)}</SidebarMenu>
                 </Collapse>
               </SidebarGroup>
             )}
             {model.shelf.length > 0 && (
-              <SidebarGroup role="region" aria-label="Settled" className="p-0">
+              <SidebarGroup ref={shelfRef} role="region" aria-label="Settled" className="scroll-mb-12 p-0">
+                <Collapse open={shelfOpen}>
+                  {shelfGroups.map((g) => (
+                    <div key={g.path} data-shelf-group={g.path}>
+                      <div className="flex h-7 items-end px-2 pb-1">
+                        <Eyebrow className="truncate">{g.name}</Eyebrow>
+                      </div>
+                      <SidebarMenu>{renderParkedRows(g.workspaces)}</SidebarMenu>
+                    </div>
+                  ))}
+                  {shelfHidden > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShelfLimit((n) => n + SHELF_PAGE_COUNT)}
+                      className="flex h-7 w-full items-center rounded-sm px-2 text-left text-label text-subtle-foreground transition-colors duration-150 hover:bg-sel hover:text-foreground"
+                    >
+                      Show {Math.min(shelfHidden, SHELF_PAGE_COUNT)} more
+                    </button>
+                  )}
+                </Collapse>
+              </SidebarGroup>
+            )}
+          </div>
+            <div
+              data-projects-footer-toggles
+              data-sidebar-sticky-foot
+              className={SHELF_TOGGLE_LINE}
+            >
+              {!treeLayout && model.quietProjects.length > 0 && (
+                <FooterToggle
+                  open={moreOpen}
+                  label={`${model.quietProjects.length} more ${
+                    model.quietProjects.length === 1 ? "project" : "projects"
+                  }`}
+                  onToggle={() => {
+                    if (!moreOpen) reveal(moreRef);
+                    setMoreOpen((v) => !v);
+                  }}
+                  data-more-projects-toggle=""
+                />
+              )}
+              {model.shelf.length > 0 && (
                 <FooterToggle
                   open={shelfOpen}
                   label={shelfLabel(
@@ -879,33 +922,17 @@ export function SidebarProjectsView() {
                   count={model.shelf.length}
                   onToggle={() => {
                     // Reset paging on open, so a long shelf folds away whole.
-                    if (!shelfOpen) setShelfLimit(SHELF_INITIAL_COUNT);
+                    if (!shelfOpen) {
+                      setShelfLimit(SHELF_INITIAL_COUNT);
+                      reveal(shelfRef);
+                    }
                     setShelfOpen(!shelfOpen);
                   }}
                   data-settled-shelf-toggle=""
                 />
-                <Collapse open={shelfOpen}>
-                  {shelfGroups.map((g) => (
-                    <div key={g.path} data-shelf-group={g.path}>
-                      <div className="truncate pb-0.5 pl-[30px] pr-2 pt-1.5 text-label font-semibold text-subtle-foreground">
-                        {g.name}
-                      </div>
-                      <SidebarMenu>{renderParkedRows(g.workspaces)}</SidebarMenu>
-                    </div>
-                  ))}
-                  {shelfHidden > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShelfLimit((n) => n + SHELF_PAGE_COUNT)}
-                      className="flex h-7 w-full items-center rounded-lg pl-[30px] text-left text-label text-subtle-foreground transition-colors duration-150 hover:text-foreground"
-                    >
-                      Show {Math.min(shelfHidden, SHELF_PAGE_COUNT)} more
-                    </button>
-                  )}
-                </Collapse>
-              </SidebarGroup>
-            )}
-          </div>
+              )}
+            </div>
+          </>
         )}
       </div>
     </div>
@@ -917,7 +944,7 @@ export function SidebarProjectsView() {
 function ChatsHeader() {
   const handleNewAgent = useNewAgentAction();
   return (
-    <SidebarGroupLabel className="group/chats relative h-7 pt-1">
+    <SidebarGroupLabel className={cn("group/chats relative", GROUP_LABEL_CLASS)}>
       <Eyebrow className="flex-1">Chats</Eyebrow>
       <Tooltip>
         <TooltipTrigger asChild>
@@ -926,7 +953,7 @@ function ChatsHeader() {
             onClick={handleNewAgent}
             className={cn(
               HEADER_PLUS_CLASS,
-              "right-2 hover:bg-surface-2 group-hover/chats:pointer-events-auto group-hover/chats:opacity-100 group-focus-within/chats:pointer-events-auto group-focus-within/chats:opacity-100",
+              "right-1 top-0.5 group-hover/chats:pointer-events-auto group-hover/chats:opacity-100 group-focus-within/chats:pointer-events-auto group-focus-within/chats:opacity-100",
             )}
           >
             <Plus />
@@ -961,14 +988,14 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
   onToggle: (path: string, folded: boolean) => void;
 }) {
   return (
-    <div className="group/proj relative grid h-8 grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg pr-1 transition-colors duration-150 hover:bg-surface-2">
+    <div className="group/proj relative grid h-8 grid-cols-[minmax(0,1fr)_auto] items-center rounded-control pr-1 transition-colors duration-150 hover:bg-sel">
       <button
         type="button"
         aria-expanded={!folded}
         aria-label={count > 0 ? `${name} (${count})` : name}
         data-project-header={path}
         onClick={() => onToggle(path, !folded)}
-        className="col-start-1 row-start-1 flex h-full min-w-0 items-center gap-2 rounded-lg pl-1.5 text-left outline-none focus-visible:bg-surface-2"
+        className="col-start-1 row-start-1 flex h-full min-w-0 items-center gap-2 rounded-control pl-2 text-left outline-none focus-visible:bg-sel"
       >
         <ChevronRight
           aria-hidden
@@ -978,16 +1005,22 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
           )}
         />
         <GroupAvatar name={name} path={path} />
-        <span className="min-w-0 truncate text-body font-semibold text-foreground">
+        <span
+          className={cn(
+            "min-w-0 truncate text-body-sm",
+            count > 0 ? "font-semibold text-foreground" : "font-medium text-muted-foreground",
+          )}
+        >
           {name}
         </span>
         {needsYou && (
           <span
             data-folded-needs-you
             title="A workspace in this project needs you"
-            className="flex shrink-0 items-center"
+            className="flex shrink-0 items-center gap-1 text-label font-semibold text-needs-you"
           >
-            <span className="size-1.5 rounded-full bg-status-attention motion-safe:animate-pulse" />
+            <StatusSymbol status="needs-you" size="sm" labelled={false} />
+            <span aria-hidden>Needs you</span>
             <span className="sr-only">A workspace in this project needs you</span>
           </span>
         )}
@@ -996,8 +1029,7 @@ const ProjectGroupHeader = memo(function ProjectGroupHeader({
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none col-start-2 row-start-1 min-w-6 px-1 text-center text-label tabular-nums text-subtle-foreground transition-opacity duration-150 motion-reduce:transition-none group-hover/proj:opacity-0 group-focus-within/proj:opacity-0 pointer-coarse:opacity-0",
-          count === 0 && "font-mono",
+          "pointer-events-none col-start-2 row-start-1 min-w-6 px-1 text-center text-caption tabular-nums text-subtle-foreground transition-opacity duration-150 motion-reduce:transition-none group-hover/proj:opacity-0 group-focus-within/proj:opacity-0 pointer-coarse:opacity-0",
         )}
       >
         {count > 0 ? count : meta}

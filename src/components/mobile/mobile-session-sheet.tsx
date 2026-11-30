@@ -205,7 +205,7 @@ export function MobileSessionSheet({
                   {row()}
                   <button
                     type="button"
-                    className="flex size-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-surface-2"
+                    className="flex size-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-sel"
                     aria-label={`Close ${tab.title}`}
                     disabled={busy}
                     onClick={() => void close(tab.tab_id)}
@@ -214,7 +214,7 @@ export function MobileSessionSheet({
                   </button>
                 </div>
                 {leaves.length > 1 && (
-                  <div className="ml-5 border-l border-border pl-2">
+                  <div className="ml-5 border-l border-line pl-2">
                     {leaves.map((pane) => (
                       <div key={pane.pane_id} className="flex min-w-0">
                         {row(pane)}
@@ -229,7 +229,7 @@ export function MobileSessionSheet({
             <p className="px-3 py-4 text-muted-foreground">No sessions yet.</p>
           )}
         </div>
-        <div className="mx-4 flex items-center justify-between border-t border-border pt-2 pb-4">
+        <div className="mx-4 flex items-center justify-between border-t border-line pt-2 pb-4">
           <span className="font-medium">Add chat, terminal or browser</span>
           <AgentLauncher workspace={workspace} mobile />
         </div>

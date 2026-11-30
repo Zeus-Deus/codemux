@@ -11,46 +11,33 @@ import { PLATFORM_CONTRIBUTION_SOURCE, platformPluginLabel } from "@/components/
 /**
  * The right panel — a **pane deck**.
  *
- * It used to be four hard-coded tabs (Files / Changes / Review / Tasks)
- * splitting a fixed 45px strip four ways, each pane growing its own
- * header underneath. It is now a deck with two fixed rows:
- *
- *   1. one 36px row of panel chrome — closable icon tabs and a `+` menu on
- *      the left, the active pane's own actions and the panel controls on
- *      the right (see `right-panel/pane-tab-strip.tsx`),
- *   2. a 26px status foot that follows the active pane.
- *
- * There was briefly a third band between them, a breadcrumb row reading
- * "<workspace> › <pane>". It said nothing the sidebar, the composer and
- * the tab label weren't already saying, and it pushed the first line of
- * real content down behind three stacked bars. Its buttons moved into the
- * tab row's right-hand slot; the "what am I looking at" text it carried
- * (the browser's URL, the diff's file) moved to the status foot.
+ * Two rows of chrome at most: the tab row (plain text tabs, the `+` menu,
+ * see `right-panel/pane-tab-strip.tsx`) and, under it, the active pane's own
+ * bar (`right-panel/pane-bar.tsx`) with what the pane is looking at on the
+ * left and its controls on the right. There is no status strip at the
+ * bottom.
  *
  * Panes are declared in `right-panel/pane-registry.ts`, opened/closed
  * like editor tabs, and persisted per workspace in `ui-store`
  * (`rightPanelPanes` = order, `rightPanelTabs` = active,
- * `rightPanelDismissedPanes` = "don't auto-reopen this one"). Nothing
- * that was reachable before is unreachable now: the four original tabs
- * are default panes, Review/Orchestration/Subagents are panes too, and
- * anything closed comes back from the `+` menu.
+ * `rightPanelDismissedPanes` = "don't auto-reopen this one"). Anything
+ * closed comes back from the `+` menu.
  *
- * Live activity in the strip is a mono badge, not a blinking dot — live
- * work itself is shown inside the thread.
+ * Changes shows the picked file's diff inline under its list; "Open in a
+ * tab" hands the same diff to a main-area tab.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignJustify,
   Check,
+  ChevronRight,
   Code2,
   Columns2,
   Copy,
+  Ellipsis,
   ExternalLink,
   Eye,
   EyeOff,
-  FileImage,
-  FileText,
-  FileVideo,
   ListFilter,
   PanelRight as PanelRightIcon,
   RefreshCw,
@@ -72,7 +59,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Spinner } from "@/components/ui/spinner";
+import { MENU_ROW } from "@/components/ui/menu-chrome";
+import { StatusSymbol } from "@/components/ui/status-indicator";
+import { browserUrlCrumb } from "@/components/browser/browser-nav";
 import { WorkflowPanel } from "@/components/workflows/workflow-panel";
 import { useFeatureFlags } from "@/stores/feature-flags";
 import { OrchestrationPanel } from "@/components/workflow/orchestration-panel";
@@ -87,14 +76,12 @@ import { useActiveChatTasks } from "@/hooks/use-active-chat-tasks";
 import { useTitlebarOverlay } from "@/hooks/use-gui-chrome";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { isMarkdownFile } from "@/components/editor/EditorPane";
-import { contextUsageForProvider } from "@/lib/agent-chat/context-usage";
 import {
   closeSideChat,
   lastSideChatTurn,
   selectWorkspaceSideChat,
   useSideChatStore,
 } from "@/lib/agent-chat/side-chat";
-import { sessionProviderLabel } from "@/lib/agent-chat/session-mentions";
 import {
   subagentDeckSummary,
   type SubagentDeckSummary,
@@ -142,9 +129,8 @@ import {
 } from "./right-panel/browser-pane";
 import { DocPane } from "./right-panel/doc-pane";
 import { PaneActionButton } from "./right-panel/pane-actions";
+import { PaneBar } from "./right-panel/pane-bar";
 import { PanePicker } from "./right-panel/pane-picker";
-import { PaneStatusFoot } from "./right-panel/pane-status-foot";
-import { deckStatusLine } from "./right-panel/pane-status";
 import {
   CONDITIONAL_PANES,
   PANE_REGISTRY,
@@ -253,16 +239,10 @@ function ReviewTabBadge({
 
   return (
     <>
-      {commentCount > 0 && (
-        <span className="font-mono text-caption tabular-nums">
-          {commentCount}
-        </span>
-      )}
-      {status === "pending" && (
-        <Spinner className="size-3 text-status-working" role="presentation" aria-hidden />
-      )}
-      {status === "success" && <Check className="size-3 text-status-open" />}
-      {status === "failure" && <X className="size-3 text-status-attention" />}
+      {commentCount > 0 && <span className="tabular-nums">{commentCount}</span>}
+      {status === "pending" && <StatusSymbol status="working" size="sm" />}
+      {status === "success" && <StatusSymbol status="done" size="sm" />}
+      {status === "failure" && <StatusSymbol status="failed" size="sm" />}
     </>
   );
 }
@@ -276,6 +256,18 @@ interface DocViewState {
 }
 
 const DEFAULT_DOC_VIEW: DocViewState = { raw: false, wrap: true, tree: false };
+
+/** The folder a deck document sits in, relative to the workspace root when
+ *  it is inside it. Empty for a file at the root. */
+function docFolder(filePath: string, root: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const inside = base && normalized.startsWith(`${base}/`)
+    ? normalized.slice(base.length + 1)
+    : normalized;
+  const cut = inside.lastIndexOf("/");
+  return cut > 0 ? inside.slice(0, cut) : "";
+}
 
 const CHANGES_FILTER_LABEL: Record<ChangesSectionFilter, string> = {
   all: "All changes",
@@ -327,21 +319,13 @@ export const RightPanel = memo(function RightPanel({
   const enableAgentChat = useFeatureFlags((state) => state.enableAgentChat);
   const {
     threadId,
-    provider: activeChatProvider,
     tasks: activeChatTasks,
     updatedAt: tasksUpdatedAt,
-    streaming: tasksThreadStreaming = false,
   } = useActiveChatTasks(workspace);
   const tasksSnapshot =
     activeChatTasks && activeChatTasks.tasks.length > 0
       ? activeChatTasks
       : null;
-  const contextUsage = useAgentChatStore((s) =>
-    contextUsageForProvider(
-      threadId ? (s.threads[threadId]?.contextUsage ?? null) : null,
-      activeChatProvider,
-    ),
-  );
 
   // The Orchestration pane appears only once a run is approved (design:
   // the approval card in the thread owns the pending_approval state; the
@@ -596,16 +580,17 @@ export const RightPanel = memo(function RightPanel({
       .catch(console.error);
   }, [diffTabId, diffInitTab, workspaceId]);
 
-  const openDiffPane = useCallback(
+  // Picking a file in Changes shows its diff inline under the list. The
+  // standalone Diff pane reads the same diff tab, so both stay in step.
+  const selectChangesFile = useCallback(
     (filePath: string, staged: boolean) => {
       if (useDiffStore.getState().getTab(diffTabId)) {
         diffSetFile(diffTabId, filePath, staged);
       } else {
         diffInitTab(diffTabId, { file: filePath, staged });
       }
-      setRightPanelTab(workspaceId, "diff");
     },
-    [diffTabId, diffInitTab, diffSetFile, setRightPanelTab, workspaceId],
+    [diffTabId, diffInitTab, diffSetFile],
   );
 
   // Closing the pane you're looking at hands focus to its neighbour, and
@@ -771,26 +756,18 @@ export const RightPanel = memo(function RightPanel({
   // ── Strip model ──
   const tabs: DeckTab[] = visiblePanes.map((id) => {
     const path = docPanePath(id);
-    if (path) {
-      const icon = isVideoExtension(path)
-        ? FileVideo
-        : isImageExtension(path)
-          ? FileImage
-          : FileText;
-      return { id, label: baseName(path), icon, testId: "doc-tab" };
-    }
+    if (path) return { id, label: baseName(path), testId: "doc-tab" };
     if (isPluginPane(id)) {
       const panel = pluginPanes.find((panel) => panel.pane === id)!;
       return {
         id,
         label: panel.title,
         attribution: panel.pluginName,
-        icon: panel.icon as DeckTab["icon"],
         testId: "plugin-tab",
       };
     }
     const meta = paneMeta(id as RightPanelCorePane)!;
-    const tab: DeckTab = { id, label: meta.label, icon: meta.icon };
+    const tab: DeckTab = { id, label: meta.label };
     switch (id) {
       case "changes":
         tab.testId = "changes-tab";
@@ -814,7 +791,6 @@ export const RightPanel = memo(function RightPanel({
           tasksSnapshot?.tasks.filter((t) => t.status === "completed").length ??
           0;
         tab.badge = `${done}/${tasksSnapshot?.tasks.length ?? 0}`;
-        tab.accentBadgeWhenActive = true;
         break;
       }
       case "subagents":
@@ -837,7 +813,7 @@ export const RightPanel = memo(function RightPanel({
       case "side-chat":
         tab.testId = "side-chat-tab";
         if (lastSideChatTurn(sideChat)?.status === "streaming") {
-          tab.badge = <Spinner label="Answering" className="size-3 text-status-working" />;
+          tab.badge = <StatusSymbol status="working" size="sm" labelled={false} />;
         }
         break;
     }
@@ -845,9 +821,9 @@ export const RightPanel = memo(function RightPanel({
   });
 
   // One action set, two renderers: the `+` menu in the tab row and the
-  // empty panel's card grid (`pane-picker.tsx`). Terminal leads because it
-  // is the only entry that isn't a deck pane — it opens a real workspace
-  // pane next door, exactly as the main tab strip's `+` does.
+  // empty panel's list (`pane-picker.tsx`). Terminal leads because it is
+  // the only entry that isn't a deck pane — it opens a real workspace pane
+  // next door, exactly as the main tab strip's `+` does.
   const surfaces: SurfaceAction[] = [
     {
       id: "terminal",
@@ -878,20 +854,70 @@ export const RightPanel = memo(function RightPanel({
       })),
   ];
 
-  // ── Pane action model ──
+  // ── Diff controls ──
+  // Shared by the inline diff under Changes and the standalone Diff pane.
+  const diffLayoutUnified = diffTab?.layout === "unified";
+  const diffViewMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label="Diff view options"
+          title="Diff view options"
+          data-testid="diff-view-menu"
+          className="flex size-6.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground data-[state=open]:bg-sel data-[state=open]:text-foreground"
+        >
+          <Ellipsis className="size-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[188px]">
+        <DropdownMenuItem
+          className={MENU_ROW}
+          onClick={() =>
+            diffSetLayout(diffTabId, diffLayoutUnified ? "split" : "unified")
+          }
+        >
+          {diffLayoutUnified ? <Columns2 /> : <AlignJustify />}
+          {diffLayoutUnified ? "Split view" : "Unified view"}
+        </DropdownMenuItem>
+        {!diffLayoutUnified ? null : (
+          <DropdownMenuItem
+            className={MENU_ROW}
+            onClick={() => setDiffWrap((w) => !w)}
+          >
+            <WrapText />
+            {diffWrap ? "Disable soft wrap" : "Soft wrap"}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  const promoteDiffButton = (
+    <PaneActionButton
+      label="Open in a tab"
+      icon={ExternalLink}
+      disabled={!diffTab?.filePath}
+      onClick={handlePromoteDiff}
+    />
+  );
+
+  // ── Pane bar model ──
   //
-  // Every pane's controls are a plain `ReactNode` rendered into the tab
-  // row's right-hand slot, and they swap in place when the active tab
-  // changes. There is no per-pane toolbar and no breadcrumb row: the
-  // workspace name is already in the sidebar and the composer, and the
-  // pane's own name is already the tab label. Anything a pane wants to say
-  // about *what it is looking at* goes to the status foot below the body
-  // (see `pane-status.ts`) — that is where the browser's URL and the
-  // change/PR summaries live.
+  // Under the tab row, each pane gets one bar: what it is looking at on the
+  // left, its own controls on the right. Changes draws its bar itself (it
+  // holds the live file list the summary is counted from); Review and the
+  // workflow panes carry their own headers.
+  let barTitle: ReactNode = null;
   let actions: ReactNode = null;
 
   if (activeDocPath) {
     const paneKey = activePane as string;
+    const folder = docFolder(activeDocPath, workspace.worktree_path ?? workspace.cwd);
+    barTitle = folder ? (
+      <span className="truncate text-label text-subtle-foreground" title={activeDocPath}>
+        {folder}
+      </span>
+    ) : null;
     actions = (
       <>
         {isMarkdownFile(activeDocPath) && (
@@ -929,7 +955,24 @@ export const RightPanel = memo(function RightPanel({
     );
   } else {
     switch (activePane) {
-      case "files":
+      case "files": {
+        const keys = getKeysForAction("fileSearch");
+        barTitle = (
+          <button
+            type="button"
+            data-testid="files-search"
+            onClick={handleOpenFile}
+            className="-ml-2 flex h-7 min-w-0 flex-1 items-center gap-2 rounded-sm px-2 text-left text-body-sm text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-muted-foreground"
+          >
+            <Search className="size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">Search files</span>
+            {keys && (
+              <kbd className="shrink-0 font-mono text-caption text-subtle-foreground">
+                {keys}
+              </kbd>
+            )}
+          </button>
+        );
         actions = (
           <>
             <PaneActionButton
@@ -950,139 +993,141 @@ export const RightPanel = memo(function RightPanel({
           </>
         );
         break;
-      case "changes":
-        actions = (
-          <>
-            {/* The pane's footer carries the same numbers, so a narrow
-                band drops these first. */}
-            <span className="shrink-0 font-mono text-label tabular-nums text-success @max-2xs/pane-band:hidden">
-              +{workspace.git_additions}
-            </span>
-            <span className="shrink-0 font-mono text-label tabular-nums text-danger @max-2xs/pane-band:hidden">
-              −{workspace.git_deletions}
-            </span>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="Filter changes"
-                  data-testid="changes-filter"
-                  className={cn(
-                    "flex size-6 shrink-0 items-center justify-center rounded-md",
-                    "transition-colors duration-100",
-                    changesFilter === "all"
-                      ? "text-subtle-foreground hover:bg-surface-2 hover:text-foreground/80"
-                      : "bg-surface-3 text-foreground",
-                  )}
-                >
-                  <ListFilter className="size-[13px]" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {(
-                  Object.keys(CHANGES_FILTER_LABEL) as ChangesSectionFilter[]
-                ).map((value) => (
-                  <DropdownMenuItem
-                    key={value}
-                    onClick={() => setChangesFilter(value)}
-                  >
-                    {CHANGES_FILTER_LABEL[value]}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <PaneActionButton
-              label="Refresh"
-              icon={RefreshCw}
-              testId="changes-refresh"
-              onClick={() => setChangesRefreshKey((n) => n + 1)}
-            />
-          </>
-        );
-        break;
+      }
       case "diff":
         actions = (
           <>
-            <PaneActionButton
-              label={
-                diffTab?.layout === "unified" ? "Split view" : "Unified view"
-              }
-              icon={diffTab?.layout === "unified" ? Columns2 : AlignJustify}
-              onClick={() =>
-                diffSetLayout(
-                  diffTabId,
-                  diffTab?.layout === "unified" ? "split" : "unified",
-                )
-              }
-            />
-            {diffTab?.layout !== "split" && (
-              <PaneActionButton
-                label={diffWrap ? "Disable soft wrap" : "Soft wrap"}
-                icon={WrapText}
-                active={diffWrap}
-                onClick={() => setDiffWrap((w) => !w)}
-              />
-            )}
-            <PaneActionButton
-              label="Open in a tab"
-              icon={ExternalLink}
-              disabled={!diffTab?.filePath}
-              onClick={handlePromoteDiff}
-            />
+            {diffViewMenu}
+            {promoteDiffButton}
           </>
         );
         break;
-      case "browser":
-        // Back/forward/reload only. The address is too long to sit honestly
-        // in a shared 36px row next to the tabs, so it stays in the status
-        // foot, which tracks `current_url` — the session's own field, so it
-        // follows agent navigation as well as the user's.
+      case "browser": {
+        const browserUrl = browserSession?.current_url ?? null;
+        // While the session docks, the body says "Starting browser…".
+        barTitle = !browserDocked ? null : (
+          <>
+            <span
+              data-testid="browser-pane-url"
+              className="min-w-0 truncate font-mono text-label text-muted-foreground"
+              title={browserUrl ?? undefined}
+            >
+              {browserUrl ? browserUrlCrumb(browserUrl) : "about:blank"}
+            </span>
+            {browserSession?.is_active === true && (
+              <span className="flex shrink-0 items-center gap-1 text-caption text-subtle-foreground">
+                <Eye className="size-3" aria-hidden />
+                Agent session
+              </span>
+            )}
+          </>
+        );
+        // Back/forward/reload, through the same helper the main-area
+        // browser toolbar uses; the address follows `current_url`, the
+        // session's own field, so it tracks agent navigation too.
         actions = browserSessionName ? (
           <BrowserPaneActions sessionName={browserSessionName} />
         ) : null;
         break;
+      }
       case "tasks":
-        actions = tasksSnapshot ? (
-          <TasksPaneActions snapshot={tasksSnapshot} />
-        ) : null;
+        // The task list states its own progress, with Copy, in its first
+        // row, so it needs no bar of its own.
+        break;
+      case "subagents":
+        if (subagentSummary.groups > 0) {
+          const { running, finished } = subagentSummary;
+          barTitle = (
+            <>
+              <span className={running > 0 ? "font-semibold text-foreground" : undefined}>
+                {running > 0 ? `${running} running` : "No agents running"}
+              </span>
+              {finished > 0 && (
+                <span className="truncate text-subtle-foreground">
+                  {finished} finished this thread
+                </span>
+              )}
+            </>
+          );
+          actions = (
+            <button
+              type="button"
+              data-testid="subagents-history-toggle"
+              aria-pressed={subagentsHistoryOpen}
+              onClick={() => setSubagentsHistoryOpen(!subagentsHistoryOpen)}
+              className={cn(
+                "flex h-6.5 items-center gap-1 rounded-sm px-2 text-label transition-colors duration-100 hover:bg-sel hover:text-foreground",
+                subagentsHistoryOpen ? "bg-sel text-foreground" : "text-muted-foreground",
+              )}
+            >
+              History
+              <ChevronRight className="size-3" aria-hidden />
+            </button>
+          );
+        }
+        break;
+      case "side-chat":
+        if (sideChat) {
+          barTitle = (
+            <span className="truncate text-subtle-foreground">
+              {sideChat.ended
+                ? "Side chat ended · nothing was added to the chat"
+                : "Read-only fork · not saved"}
+            </span>
+          );
+        }
         break;
     }
   }
 
-  const statusLine = deckStatusLine({
-    activePane,
-    paneCount: visiblePanes.length,
-    agentsWorking: subagentSummary.running + (tasksThreadStreaming ? 1 : 0),
-    tasks: tasksSnapshot
-      ? {
-          completed: tasksSnapshot.tasks.filter((t) => t.status === "completed")
-            .length,
-          total: tasksSnapshot.tasks.length,
-          working: tasksSnapshot.tasks.filter((t) => t.status === "in_progress")
-            .length,
-        }
-      : null,
-    changes: {
-      changedFiles: workspace.git_changed_files,
-      additions: workspace.git_additions,
-      deletions: workspace.git_deletions,
-    },
-    review: { prNumber: workspace.pr_number, state: workspace.pr_state },
-    browser: browserOpen
-      ? {
-          docked: browserDocked,
-          url: browserSession?.current_url ?? null,
-          agentDriven: browserSession?.is_active === true,
-        }
-      : null,
-    subagents: {
-      running: subagentSummary.running,
-      finished: subagentSummary.finished,
-    },
-    sideChat: sideChat
-      ? { providerLabel: sessionProviderLabel(sideChat.provider), ended: sideChat.ended }
-      : null,
-  });
+  const changesActions = (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label="Filter changes"
+            title="Filter changes"
+            data-testid="changes-filter"
+            className={cn(
+              "flex size-6.5 shrink-0 items-center justify-center rounded-sm",
+              "transition-colors duration-100 hover:bg-sel hover:text-foreground",
+              changesFilter === "all"
+                ? "text-muted-foreground"
+                : "bg-sel text-foreground",
+            )}
+          >
+            <ListFilter className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {(Object.keys(CHANGES_FILTER_LABEL) as ChangesSectionFilter[]).map(
+            (value) => (
+              <DropdownMenuItem
+                key={value}
+                className={cn(MENU_ROW, value === changesFilter && "font-semibold")}
+                onClick={() => setChangesFilter(value)}
+              >
+                {CHANGES_FILTER_LABEL[value]}
+                {value === changesFilter && <Check className="ml-auto size-3.5" />}
+              </DropdownMenuItem>
+            ),
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <PaneActionButton
+        label="Refresh"
+        icon={RefreshCw}
+        testId="changes-refresh"
+        onClick={() => setChangesRefreshKey((n) => n + 1)}
+      />
+    </>
+  );
+
+  const showPaneBar =
+    activePane != null &&
+    activePane !== "changes" &&
+    (barTitle != null || actions != null);
 
   return (
     // No left border: the resize handle in `workspace-main.tsx` is the seam.
@@ -1091,7 +1136,6 @@ export const RightPanel = memo(function RightPanel({
         <select aria-label="Open tool or file" className="mobile-pane-picker" value={activePane ?? "empty"} onChange={e => setRightPanelTab(workspaceId, e.target.value as RightPanelTab)}>
           <option value="empty">All tools</option>{tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
         </select>
-        <div className="mobile-panel-actions">{actions}</div>
         <button aria-label="Find a file" title="Find a file" onClick={handleOpenFile}><Search className="size-4" aria-hidden /></button>
         {activePane && <button aria-label="Close this view" title="Close this view" onClick={() => handleClose(activePane)}><X className="size-4" aria-hidden /></button>}
       </div> : <PaneTabStrip
@@ -1102,7 +1146,6 @@ export const RightPanel = memo(function RightPanel({
         onClose={handleClose}
         onCloseMany={handleCloseMany}
         onReorder={handleReorder}
-        actions={actions}
         surfaces={surfaces}
         onOpenFile={handleOpenFile}
         openFileKeys={getKeysForAction("fileSearch")}
@@ -1110,6 +1153,8 @@ export const RightPanel = memo(function RightPanel({
         expanded={expanded}
         onCollapsePanel={handleCollapsePanel}
       />}
+
+      {showPaneBar && <PaneBar title={barTitle} actions={actions} />}
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {activeDocPath ? (
@@ -1147,8 +1192,30 @@ export const RightPanel = memo(function RightPanel({
             workspace={workspace}
             refreshKey={changesRefreshKey}
             sectionFilter={changesFilter}
-            onOpenDiff={openDiffPane}
+            onOpenDiff={selectChangesFile}
             returnFocusPath={changesFocusPath}
+            headerActions={changesActions}
+            selectedFile={
+              diffTab?.filePath
+                ? { path: diffTab.filePath, staged: diffTab.staged }
+                : null
+            }
+            renderInlineDiff={(onBack) => (
+              <DiffPane
+                tabId={diffTabId}
+                workspace={workspace}
+                embedded
+                wrap={diffWrap}
+                onBack={onBack}
+                hidePath
+                headerActions={
+                  <>
+                    {promoteDiffButton}
+                    {diffViewMenu}
+                  </>
+                }
+              />
+            )}
           />
         ) : activePane === "diff" ? (
           <DiffPane
@@ -1171,7 +1238,11 @@ export const RightPanel = memo(function RightPanel({
         ) : activePane === "workflows" ? (
           <WorkflowPanel key={workspaceId} workspaceId={workspaceId} />
         ) : activePane === "tasks" && tasksSnapshot ? (
-          <TasksPanel snapshot={tasksSnapshot} updatedAt={tasksUpdatedAt} />
+          <TasksPanel
+            snapshot={tasksSnapshot}
+            updatedAt={tasksUpdatedAt}
+            actions={<TasksPaneActions snapshot={tasksSnapshot} />}
+          />
         ) : activePane === "orchestration" && workflowRun ? (
           <OrchestrationPanel
             workspace={workspace}
@@ -1191,23 +1262,6 @@ export const RightPanel = memo(function RightPanel({
           <PanePicker surfaces={surfaces} />
         )}
       </div>
-
-      <PaneStatusFoot
-        status={statusLine}
-        action={
-          activePane === "subagents" && subagentSummary.groups > 0
-            ? {
-                label: "History ›",
-                onClick: () => setSubagentsHistoryOpen(!subagentsHistoryOpen),
-                pressed: subagentsHistoryOpen,
-              }
-            : undefined
-        }
-        tokens={
-          contextUsage?.total_processed_tokens ??
-          (activeChatProvider === "antigravity" ? null : contextUsage?.used_tokens ?? null)
-        }
-      />
     </div>
   );
 });

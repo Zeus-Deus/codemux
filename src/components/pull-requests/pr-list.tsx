@@ -1,32 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  ListFilter,
-  PenLine,
-  RefreshCw,
-  Search,
-  Users,
-  type LucideIcon,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Eye, RefreshCw, Search } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { resolveProvider } from "@/lib/source-control";
 import { withTimeFormat } from "@/lib/time-format";
-import {
-  btnCard,
-  shortAge,
-  tzBody,
-  tzEyebrow,
-  tzMetaNum,
-} from "@/components/workspace/review/review-ui";
+import { shortAge } from "@/components/workspace/review/review-ui";
 import {
   applyPlan,
   freezePlan,
@@ -271,56 +252,52 @@ export function PrList({
   return (
     <div className="flex h-full min-h-0 w-full flex-col" data-testid="pr-list">
       <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-5 pb-12 pt-3 sm:px-6">
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex h-8 min-w-0 flex-1 basis-56 items-center gap-2 rounded-md border border-border bg-background px-2.5 transition-colors duration-150 focus-within:border-ring/60 dark:bg-input/30">
-              <Search className="size-3.5 shrink-0 text-muted-foreground" />
+        <div className="mx-auto flex w-full max-w-[808px] flex-col px-4 pb-12">
+          <div className="flex flex-wrap items-center gap-2 px-2 pb-1.5 pt-1">
+            <label className="flex h-8.5 min-w-0 flex-1 basis-56 items-center gap-2 rounded-md border border-line-strong bg-popover px-2.5 transition-[border-color,box-shadow] duration-100 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/24 focus-within:ring-inset">
+              <Search aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search pull requests, or is:draft ci:failing"
                 aria-label="Search pull requests"
                 data-testid="pr-search"
-                className={cn(
-                  "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-                  tzBody,
-                )}
+                className="min-w-0 flex-1 bg-transparent text-body-sm text-foreground outline-none placeholder:text-subtle-foreground"
               />
             </label>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  data-testid="pr-state-filter"
-                  className={cn(TOOLBAR_BUTTON, "gap-1.5 px-2.5")}
-                >
-                  <ListFilter className="size-3.5 text-muted-foreground" />
-                  {STATE_LABEL[stateFilter]}
-                  <ChevronDown className="size-3 text-muted-foreground" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-28">
-                {(["open", "closed", "all"] as PrStateFilter[]).map((state) => (
-                  <DropdownMenuItem key={state} onSelect={() => onStateFilter(state)}>
-                    {STATE_LABEL[state]}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <button
+            <ToggleGroup
+              type="single"
+              size="sm"
+              aria-label="Pull request state"
+              data-testid="pr-state-filter"
+              value={stateFilter}
+              onValueChange={(value) => {
+                if (value) onStateFilter(value as PrStateFilter);
+              }}
+            >
+              {(["open", "closed", "all"] as PrStateFilter[]).map((state) => (
+                <ToggleGroupItem key={state} value={state}>
+                  {STATE_LABEL[state]}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               aria-label="Refresh pull requests"
+              aria-busy={isLoading || undefined}
               title="Refresh"
               data-testid="pr-list-refresh"
               disabled={rateLimitedUntil > 0}
+              className="text-muted-foreground"
               onClick={() => {
                 applyPendingOrder();
                 onRefresh();
               }}
-              className={cn(TOOLBAR_BUTTON, "w-8 justify-center")}
             >
-              <RefreshCw className={cn("size-3.5", isLoading && "animate-spin")} />
-            </button>
+              <RefreshCw className={cn("size-3.5", isLoading && "motion-safe:animate-spin")} />
+            </Button>
           </div>
 
           {showStaleStrip && (
@@ -338,7 +315,7 @@ export function PrList({
             tabIndex={0}
             data-testid="pr-list-rows"
             data-held={hold}
-            className="flex flex-col gap-4 rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring/40"
+            className="flex flex-col rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
             onKeyDown={onKeyDown}
             onFocus={() => setListFocused(true)}
             onBlur={() => setListFocused(false)}
@@ -359,52 +336,55 @@ export function PrList({
             ) : (
               <>
                 {review.length > 0 && (
-                  <section className="flex flex-col gap-0.5">
+                  <section role="group" aria-labelledby="pr-group-review" className="flex flex-col">
                     <GroupHeader id="review" count={review.length} />
                     {review.map((row) => renderRow(row))}
                   </section>
                 )}
 
                 {yours.length > 0 && (
-                  <section className="flex flex-col gap-0.5">
+                  <section role="group" aria-labelledby="pr-group-yours" className="flex flex-col">
                     <GroupHeader id="yours" count={yours.length} />
                     {yours.map((row) => renderRow(row))}
                   </section>
                 )}
 
                 {watching.length > 0 && (
-                  <section className="flex flex-col gap-0.5">
+                  <section className="flex flex-col">
                     <button
                       type="button"
                       data-testid="pr-group-watching-toggle"
                       aria-expanded={watchingOpen}
+                      aria-describedby={watchingOpen ? undefined : "pr-group-watching-hint"}
                       onClick={() => setWatchingChoice(!watchingOpen)}
-                      className={cn(GROUP_HEADER, "rounded-sm text-left hover:text-foreground")}
+                      className={cn(
+                        GROUP_HEADER,
+                        "rounded-sm text-left text-subtle-foreground transition-colors duration-100 hover:text-foreground",
+                      )}
                     >
                       {watchingOpen ? (
                         <ChevronDown aria-hidden className="size-3.5 shrink-0" />
                       ) : (
                         <ChevronRight aria-hidden className="size-3.5 shrink-0" />
                       )}
-                      <Users aria-hidden className="size-3.5 shrink-0" />
                       <span className="shrink-0">{GROUP_LABEL.watching}</span>
-                      <span className="shrink-0 tabular-nums text-subtle-foreground">
-                        {watching.length}
-                      </span>
-                      <span aria-hidden className="h-px min-w-2 flex-1 bg-border/60" />
+                      <span className="shrink-0 font-normal tabular-nums">{watching.length}</span>
                     </button>
                     {watchingOpen ? (
                       watching.map((row) => renderRow(row, true))
                     ) : (
-                      <p className={cn("px-3 leading-relaxed text-subtle-foreground", tzMetaNum)}>
-                        Repositories you have open but aren't involved in.
+                      <p
+                        id="pr-group-watching-hint"
+                        className="pl-7 pr-2 text-caption leading-4.5 text-subtle-foreground"
+                      >
+                        Repositories you have open but aren&apos;t involved in.
                       </p>
                     )}
                   </section>
                 )}
 
                 {hidden > 0 && (
-                  <p className={cn("px-3 text-muted-foreground", tzMetaNum)}>
+                  <p className="px-2 pt-3 text-label text-subtle-foreground">
                     Showing the first {MAX_RENDERED} of {review.length + yours.length + watching.length}.
                     Narrow it with the search field above.
                   </p>
@@ -413,7 +393,7 @@ export function PrList({
             )}
           </div>
 
-          <div className={cn("flex items-center gap-2 px-3 text-muted-foreground", tzMetaNum)}>
+          <div className="flex h-10 items-center gap-2.5 px-2 pt-2 text-caption text-subtle-foreground">
             <span className="min-w-0 flex-1 truncate">
               {hostCount} {hostCount === 1 ? "repository" : "repositories"}
               {localOnlyCount > 0 && (
@@ -426,7 +406,7 @@ export function PrList({
                 <>
                   {" · "}
                   <span
-                    className="text-status-working"
+                    className="font-medium text-bad"
                     data-testid="pr-list-failures"
                     title={failures.map((f) => `${f.root.name}: ${f.message}`).join("\n")}
                   >
@@ -443,9 +423,7 @@ export function PrList({
                 </>
               )}
             </span>
-            <span className={cn("shrink-0 font-mono text-subtle-foreground", tzEyebrow)}>
-              ↑↓ move · ↵ open
-            </span>
+            <Kbd className="shrink-0">↑↓ move · ↵ open</Kbd>
           </div>
         </div>
       </div>
@@ -453,12 +431,8 @@ export function PrList({
   );
 }
 
-/** The toolbar's outlined control shape, shared by the filter and refresh. */
-const TOOLBAR_BUTTON =
-  "flex h-8 shrink-0 items-center rounded-md border border-border bg-background text-body text-foreground/90 transition-colors duration-150 hover:bg-accent/60 disabled:pointer-events-none disabled:opacity-50 dark:bg-input/30";
-
 const GROUP_HEADER =
-  "flex w-full items-center gap-2 px-3 pb-1 text-label font-medium text-muted-foreground";
+  "flex w-full items-center gap-1.5 px-2 pb-1 pt-3.5 text-caption font-medium";
 
 /**
  * The refresh failed and you are reading what was there before.
@@ -516,41 +490,38 @@ function StaleStrip({
     <div
       role="status"
       data-testid="pr-stale-strip"
-      className="flex shrink-0 flex-wrap items-center gap-2 rounded-md border border-status-working/25 bg-status-working/10 px-3 py-2"
+      className="flex shrink-0 flex-wrap items-center gap-2.5 px-2 py-2"
     >
-      <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-working" />
-      <span className={cn("min-w-[11rem] flex-1 leading-snug text-foreground/80", tzBody)}>
+      <CircleAlert aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-[11rem] flex-1 text-body-sm leading-snug text-foreground">
         {sentence}
       </span>
-      <button
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
         data-testid="pr-stale-retry"
         disabled={resumesAt != null}
         onClick={onRetry}
-        className={cn(btnCard, "disabled:pointer-events-none disabled:opacity-50")}
       >
         Retry
-      </button>
+      </Button>
     </div>
   );
 }
 
-const GROUP_ICON: Record<"review" | "yours", LucideIcon> = {
-  review: Eye,
-  yours: PenLine,
-};
-
 function GroupHeader({ id, count }: { id: "review" | "yours"; count: number }) {
-  const Icon = GROUP_ICON[id];
+  const review = id === "review";
   return (
-    <div className={GROUP_HEADER} data-testid={`pr-group-${id}`}>
-      <Icon
-        aria-hidden
-        className={cn("size-3.5 shrink-0", id === "review" && "text-accent-ember")}
-      />
-      <h2 className="shrink-0">{GROUP_LABEL[id]}</h2>
-      <span className="shrink-0 tabular-nums text-subtle-foreground">{count}</span>
-      <span aria-hidden className="h-px min-w-2 flex-1 bg-border/60" />
+    <div
+      className={cn(GROUP_HEADER, review ? "font-semibold text-needs-you" : "text-subtle-foreground")}
+      data-testid={`pr-group-${id}`}
+    >
+      {review && <Eye aria-hidden className="size-3.5 shrink-0" />}
+      <h2 id={`pr-group-${id}`} className="shrink-0">
+        {GROUP_LABEL[id]}
+      </h2>
+      <span className="shrink-0 font-normal tabular-nums text-subtle-foreground">{count}</span>
     </div>
   );
 }
@@ -592,42 +563,37 @@ function EmptyList({
 }) {
   if (query.trim() && hasRows) {
     return (
-      <div className="flex flex-col items-start gap-2 px-3 py-8">
-        <p className="text-label text-foreground">Nothing matches that search.</p>
-        <p className={cn("text-muted-foreground", tzBody)}>
+      <div className="flex flex-col items-start gap-2 px-2 py-8">
+        <p className="text-body font-medium text-foreground">Nothing matches that search.</p>
+        <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
           Tokens are <span className="font-mono">is:draft</span>,{" "}
           <span className="font-mono">ci:failing</span> and{" "}
           <span className="font-mono">author:name</span>; everything else is title text.
         </p>
-        <button
-          type="button"
-          onClick={onClearQuery}
-          className={cn(
-            "rounded-md bg-card px-3 py-1.5 text-foreground/90 hover:bg-accent/50",
-            tzBody,
-          )}
-        >
+        <Button type="button" variant="outline" size="sm" className="mt-1" onClick={onClearQuery}>
           Clear the search
-        </button>
+        </Button>
       </div>
     );
   }
 
   if (!hasHosts) {
     return (
-      <div className="flex flex-col items-start gap-2 px-3 py-8">
-        <p className="text-label text-foreground">No projects open.</p>
-        <p className={cn("leading-relaxed text-muted-foreground", tzBody)}>
+      <div className="flex flex-col items-start gap-2 px-2 py-8">
+        <p className="text-body font-medium text-foreground">No projects open.</p>
+        <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
           This page lists pull requests across the projects you have open. Open one and
           its repository shows up here.
         </p>
-        <button
+        <Button
           type="button"
-          className={btnCard}
+          variant="outline"
+          size="sm"
+          className="mt-1"
           onClick={() => void openProjectFlow().catch(console.error)}
         >
           Open project
-        </button>
+        </Button>
       </div>
     );
   }
@@ -637,9 +603,9 @@ function EmptyList({
   // and we do not have one. The strip above this says when we will.
   if (unanswered) {
     return (
-      <div className="flex flex-col items-start gap-2 px-3 py-8" data-testid="pr-list-unanswered">
-        <p className="text-label text-foreground">Nothing to show yet.</p>
-        <p className={cn("leading-relaxed text-muted-foreground", tzBody)}>
+      <div className="flex flex-col items-start gap-2 px-2 py-8" data-testid="pr-list-unanswered">
+        <p className="text-body font-medium text-foreground">Nothing to show yet.</p>
+        <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
           The host is refusing requests until the account&apos;s API budget refills, so this
           page has not been able to ask what is open. It tries again on its own.
         </p>
@@ -649,9 +615,9 @@ function EmptyList({
 
   if (allLocalOnly) {
     return (
-      <div className="flex flex-col items-start gap-2 px-3 py-8" data-testid="pr-list-local-only-empty">
-        <p className="text-label text-foreground">No repositories with a remote.</p>
-        <p className={cn("leading-relaxed text-muted-foreground", tzBody)}>
+      <div className="flex flex-col items-start gap-2 px-2 py-8" data-testid="pr-list-local-only-empty">
+        <p className="text-body font-medium text-foreground">No repositories with a remote.</p>
+        <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
           The projects you have open live only on this machine. Add a remote to one and its
           pull requests show up here.
         </p>
@@ -665,21 +631,21 @@ function EmptyList({
   if (failures.length > 0) {
     const signedOut = failures.some((f) => AUTH_ERROR.test(f.message));
     return (
-      <div className="flex flex-col items-start gap-2 px-3 py-8" data-testid="pr-list-all-failed">
-        <p className="text-label text-foreground">
+      <div className="flex flex-col items-start gap-2 px-2 py-8" data-testid="pr-list-all-failed">
+        <p className="text-body font-medium text-foreground">
           Couldn&apos;t list pull requests for {failures.length}{" "}
           {failures.length === 1 ? "repository" : "repositories"}.
         </p>
-        <ul className={cn("flex flex-col gap-1 leading-relaxed text-muted-foreground", tzBody)}>
+        <ul className={"flex max-w-xl flex-col gap-1 text-body-sm leading-relaxed text-muted-foreground"}>
           {failures.map((f) => (
             <li key={f.root.path} className="break-words">
-              <span className="text-foreground/90">{f.root.name}</span>: {f.message}
+              <span className="text-foreground">{f.root.name}</span>: {f.message}
             </li>
           ))}
         </ul>
         {signedOut && (
-          <p className={cn("leading-relaxed text-muted-foreground", tzBody)}>
-            Check that the host CLI is signed in under Settings ▸ Source Control.
+          <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
+            Check that the host CLI is signed in under Settings ▸ Source control.
           </p>
         )}
       </div>
@@ -692,9 +658,9 @@ function EmptyList({
   // the host has not been asked yet.
   if (isLoading) {
     return (
-      <div className="flex flex-col items-start gap-2 px-3 py-8" data-testid="pr-list-first-load">
-        <p className="text-label text-foreground">Looking for pull requests…</p>
-        <p className={cn("leading-relaxed text-muted-foreground", tzBody)}>
+      <div className="flex flex-col items-start gap-2 px-2 py-8" data-testid="pr-list-first-load">
+        <p className="text-body font-medium text-foreground">Looking for pull requests…</p>
+        <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
           Asking each repository you have open. Rows appear as they answer.
         </p>
       </div>
@@ -702,18 +668,20 @@ function EmptyList({
   }
 
   return (
-    <div className="flex flex-col items-start gap-2 px-3 py-8">
-      <p className="text-label text-foreground">No open pull requests.</p>
-      <p className={cn("leading-relaxed text-muted-foreground", tzBody)}>
+    <div className="flex flex-col items-start gap-2 px-2 py-8">
+      <p className="text-body font-medium text-foreground">No open pull requests.</p>
+      <p className={"max-w-xl text-body-sm leading-relaxed text-muted-foreground"}>
         Nothing is open on the repositories that answered.
       </p>
-      <button
+      <Button
         type="button"
-        className={btnCard}
+        variant="outline"
+        size="sm"
+        className="mt-1"
         onClick={() => useUIStore.getState().setShowSettings(true, "source_control")}
       >
-        Open Source Control settings
-      </button>
+        Open Source control settings
+      </Button>
     </div>
   );
 }

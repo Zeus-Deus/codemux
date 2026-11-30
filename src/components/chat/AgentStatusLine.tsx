@@ -1,7 +1,10 @@
+import { Check, CircleDashed } from "lucide-react";
+
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { AGENT_NAME, type FirstRunAgents } from "./first-run-agents";
+import { CHAT_COLUMN } from "./chat-column";
 
 const SEPARATOR = <span aria-hidden className="text-subtle-foreground">·</span>;
 
@@ -58,21 +61,19 @@ export function AgentStatusLine({
   return (
     <div
       data-testid="agent-status-line"
-      className="flex min-h-7 w-full items-center justify-center px-4"
+      className={cn(CHAT_COLUMN, "flex min-h-7 items-center")}
     >
       {known && leadText && (
         <p
           role="status"
-          className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-body-sm text-muted-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-muted-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150"
         >
-          <span
-            aria-hidden
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              anyReady ? "bg-success" : "bg-muted-foreground/60",
-            )}
-          />
-          <span className="text-foreground/80">{leadText}</span>
+          {anyReady ? (
+            <Check aria-hidden className="size-3.5 shrink-0 text-ok" />
+          ) : (
+            <CircleDashed aria-hidden className="size-3.5 shrink-0 text-subtle-foreground" />
+          )}
+          <span>{leadText}</span>
           {setupText && (
             <>
               {SEPARATOR}
@@ -83,7 +84,7 @@ export function AgentStatusLine({
           <button
             type="button"
             onClick={openSettings}
-            className="rounded-sm underline decoration-muted-foreground/50 underline-offset-4 transition-colors duration-100 hover:text-foreground hover:decoration-foreground"
+            className="h-6 rounded-sm font-medium text-foreground underline decoration-line-strong underline-offset-3 transition-[text-decoration-color] duration-100 hover:decoration-foreground"
           >
             Set up
           </button>

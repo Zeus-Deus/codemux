@@ -1,6 +1,6 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { host, status } from "@/components/devices/host-fixtures.test-utils";
@@ -184,7 +184,8 @@ describe("RunContextControl", () => {
       renderControl({ showWorkspace: true });
       await user.click(trigger());
       expect(await screen.findByText("Workspace")).toBeInTheDocument();
-      expect(screen.queryByText("Run on")).toBeNull();
+      // The trigger itself reads "Run on …"; the menu has no device group.
+      expect(within(screen.getByRole("dialog")).queryByText("Run on")).toBeNull();
       expect(screen.queryByText("this device")).toBeNull();
       expect(screen.getByRole("button", { name: "Add a device…" })).toBeInTheDocument();
     });
@@ -194,7 +195,7 @@ describe("RunContextControl", () => {
       hosts = [host(7, "homelab")];
       renderControl({ showWorkspace: true });
       await user.click(trigger());
-      const runOn = await screen.findByText("Run on");
+      const runOn = await within(await screen.findByRole("dialog")).findByText("Run on");
       expect(
         runOn.compareDocumentPosition(screen.getByText("Workspace")) &
           Node.DOCUMENT_POSITION_FOLLOWING,

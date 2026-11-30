@@ -210,7 +210,7 @@ function InstallDialog({
               <Badge variant={tier === "official" ? "secondary" : "outline"}>{TIER_LABEL[tier]}</Badge>
             </Field>
             {tier !== "official" && (
-              <p className="rounded-md border border-hairline bg-surface-1 px-3 py-2 text-body-sm text-foreground" role="note">
+              <p className="rounded-md bg-popover px-3 py-2 text-body-sm text-foreground" role="note">
                 {FULL_ACCESS_WARNING}
               </p>
             )}
@@ -218,7 +218,7 @@ function InstallDialog({
         )}
 
         {stage.kind === "failed" && (
-          <p className="break-words text-body-sm text-destructive" role="alert">
+          <p className="break-words text-body-sm text-bad" role="alert">
             {stage.message}
           </p>
         )}
@@ -294,21 +294,21 @@ export function PluginCatalog({ onInstall }: { onInstall: (source: InstallSource
           <Spinner /> Loading the catalog…
         </p>
       ) : plugins.length === 0 ? (
-        <p className="text-body-sm text-muted-foreground">
+        <p className="text-body-sm text-subtle-foreground">
           {view?.error ? `The catalog is unavailable: ${view.error}` : "The catalog has no plugins yet."}
         </p>
       ) : (
-        <div className="divide-y divide-hairline rounded-md border border-hairline">
+        <div>
           {plugins.map((p) => {
             const installed = !!records[p.id];
             return (
-              <article key={p.id} className="flex items-start gap-3 px-4 py-3" data-catalog-row={p.id}>
+              <article key={p.id} className="flex items-start gap-3 py-2.5" data-catalog-row={p.id}>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h3 className="truncate font-medium text-foreground">{p.name}</h3>
-                    <Badge variant={p.tier === "official" ? "secondary" : "outline"}>{TIER_LABEL[p.tier]}</Badge>
+                  <div className="flex items-baseline gap-2">
+                    <h3 className="truncate text-body-sm font-medium text-foreground">{p.name}</h3>
+                    <span className="shrink-0 text-caption text-subtle-foreground">{TIER_LABEL[p.tier]}</span>
                   </div>
-                  {p.description && <p className="mt-0.5 text-body-sm text-muted-foreground">{p.description}</p>}
+                  {p.description && <p className="mt-0.5 max-w-lg text-label leading-relaxed text-subtle-foreground">{p.description}</p>}
                 </div>
                 <Button
                   size="sm"

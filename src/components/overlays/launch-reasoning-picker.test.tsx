@@ -77,7 +77,7 @@ describe("LaunchReasoningPicker — interaction", () => {
     const { trigger } = renderPicker({ onReasoningChange });
     await userEvent.click(trigger as HTMLElement);
     expect(screen.getByText("Reasoning")).toBeInTheDocument();
-    expect(screen.getByText("Context Window")).toBeInTheDocument();
+    expect(screen.getByText("Context window")).toBeInTheDocument();
     await userEvent.click(screen.getByText("Extra High"));
     expect(onReasoningChange).toHaveBeenCalledWith("xhigh");
   });
@@ -94,6 +94,6 @@ describe("LaunchReasoningPicker — interaction", () => {
     const { trigger } = renderPicker({ contextOptions: [] });
     await userEvent.click(trigger as HTMLElement);
     expect(screen.getByText("Reasoning")).toBeInTheDocument();
-    expect(screen.queryByText("Context Window")).not.toBeInTheDocument();
+    expect(screen.queryByText("Context window")).not.toBeInTheDocument();
   });
 });

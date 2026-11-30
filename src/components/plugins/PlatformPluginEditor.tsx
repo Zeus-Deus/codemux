@@ -14,7 +14,6 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapse } from "@/components/ui/collapse";
 import { Switch } from "@/components/ui/switch";
@@ -22,6 +21,7 @@ import { DetailSection } from "@/components/settings/provider-parts";
 import { copyToClipboard } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicator";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
 import { useFeatureFlags } from "@/stores/feature-flags";
 import { useUIStore } from "@/stores/ui-store";
@@ -62,18 +62,12 @@ export type PluginDialog =
   | { kind: "review"; installationId: string; installed?: PluginInstallation }
   | { kind: "remove" | "details" | "use-previous"; installationId: string };
 
-export const TONE_DOT: Record<PluginStatusTone, string> = {
-  success: "bg-status-open",
-  warning: "bg-status-attention",
-  error: "bg-destructive",
-  muted: "bg-muted-foreground/50",
-};
-
-const TONE_BADGE: Record<PluginStatusTone, string> = {
-  success: "border-status-open/40 text-foreground",
-  warning: "border-status-attention/50 text-foreground",
-  error: "border-destructive/50 text-destructive",
-  muted: "text-muted-foreground",
+/** The status vocabulary word each plugin status tone reads as. */
+export const TONE_STATUS: Record<PluginStatusTone, StatusKind> = {
+  success: "done",
+  warning: "needs-you",
+  error: "failed",
+  muted: "idle",
 };
 
 const REVIEW_LABELS: Record<PluginReviewRevision, string> = {
@@ -204,25 +198,24 @@ export function PlatformPluginEditor({
 
   return (
     <div data-platform-plugin-editor={id}>
-      <div className="px-5 pt-4 pb-3">
+      <div className="pt-1 pb-3">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <h4
                 ref={headingRef}
                 tabIndex={-1}
-                className="min-w-0 text-body-lg font-semibold text-foreground outline-none [overflow-wrap:anywhere]"
+                className="min-w-0 text-body font-semibold text-foreground outline-none [overflow-wrap:anywhere]"
               >
                 {manifest.name}
               </h4>
               {version ? <span className="font-mono text-label break-all text-subtle-foreground">v{version}</span> : null}
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              <Badge variant="outline" className={TONE_BADGE[status.tone]} data-plugin-status-label>
-                <span aria-hidden className={cn("size-1.5 rounded-full", TONE_DOT[status.tone])} />
-                {status.label}
-              </Badge>
-              {recovery.runningLocalFix ? <Badge variant="outline">Local fix</Badge> : null}
+              <span className="text-label" data-plugin-status-label>
+                <StatusIndicator showLabel size="sm" status={TONE_STATUS[status.tone]} label={status.label} />
+              </span>
+              {recovery.runningLocalFix ? <span className="text-caption text-subtle-foreground">Local fix</span> : null}
             </div>
           </div>
           {showSwitch ? (
@@ -326,7 +319,7 @@ export function PlatformPluginEditor({
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="text-destructive"
+                  className="text-bad"
                   disabled={working}
                   onClick={() => onDialog({ kind: "remove", installationId: id })}
                 >
@@ -386,7 +379,7 @@ function FoldedSection({ title, children }: { title: string; children: ReactNode
   const [open, setOpen] = useState(false);
   const id = useId();
   return (
-    <section aria-labelledby={`${id}-toggle`} className="border-t border-hairline px-5 py-2">
+    <section aria-labelledby={`${id}-toggle`} className="py-1">
       <button
         id={`${id}-toggle`}
         type="button"
@@ -424,23 +417,19 @@ function Notice({
     <div
       role={tone === "error" ? "alert" : "status"}
       className={cn(
-        "flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-body-sm",
-        tone === "error"
-          ? "border-destructive/40"
-          : tone === "warning"
-            ? "border-status-attention/40"
-            : "border-hairline",
+        "flex items-start gap-2.5 rounded-md px-3 py-2.5 text-body-sm",
+        tone === "error" ? "bg-bad-soft" : "bg-popover",
       )}
     >
       <Icon
         aria-hidden
         className={cn(
           "mt-0.5 size-3.5 shrink-0",
-          tone === "error" ? "text-destructive" : tone === "warning" ? "text-status-attention" : "text-muted-foreground",
+          tone === "error" ? "text-bad" : "text-muted-foreground",
         )}
       />
       <div className="min-w-0 flex-1">
-        <p className={cn("font-medium", tone === "error" ? "text-destructive" : "text-foreground")}>{title}</p>
+        <p className={cn("font-medium", tone === "error" ? "text-bad" : "text-foreground")}>{title}</p>
         {children ? <div className="mt-0.5 text-muted-foreground [overflow-wrap:anywhere]">{children}</div> : null}
         {actions ? <div className="mt-2 flex flex-wrap gap-2">{actions}</div> : null}
       </div>

@@ -35,7 +35,7 @@ export function SyncSection() {
         {sessionStatus === "degraded" && (
           <p
             role="status"
-            className="rounded-md border border-warning/35 bg-warning/5 p-3 text-label text-muted-foreground"
+            className="text-label text-muted-foreground"
           >
             Signed in, but settings refresh failed. Your cached settings are
             still active.
@@ -47,7 +47,7 @@ export function SyncSection() {
   }
 
   return (
-    <p className="rounded-md border border-border bg-muted/30 p-3 text-label text-muted-foreground">
+    <p className="text-body-sm text-muted-foreground">
       Sign in to sync your skills across devices.
     </p>
   );
@@ -108,20 +108,21 @@ function SyncReadyRow() {
 
   return (
     <div className="space-y-3">
-      <div className="rounded-md border border-border bg-muted/30 p-3">
+      <div>
         <SyncStatusDisplay />
-        <p className="mt-3 text-label text-muted-foreground">
+        <p className="mt-2 max-w-prose text-label leading-relaxed text-subtle-foreground">
           Your skills sync to your Codemux account so they follow you
           across devices. They're stored on Codemux servers, encrypted
           at rest.
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="-ml-2 flex flex-wrap gap-x-2">
         <Button
           type="button"
-          variant="outline"
+          variant="ghost"
           size="sm"
+          className="text-muted-foreground"
           onClick={handleExport}
           disabled={busy !== null}
         >
@@ -134,8 +135,9 @@ function SyncReadyRow() {
         </Button>
         <Button
           type="button"
-          variant="outline"
+          variant="ghost"
           size="sm"
+          className="text-muted-foreground"
           onClick={handleImport}
           disabled={busy !== null}
         >

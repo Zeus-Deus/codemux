@@ -5,6 +5,9 @@ import type { ComponentProps } from "react";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 
+const layout = vi.hoisted(() => ({ mobile: false }));
+vi.mock("@/hooks/use-mobile-layout", () => ({ useMobileLayout: () => layout.mobile }));
+
 vi.mock("@/tauri/commands", async (importActual) => {
   const actual = (await importActual()) as Record<string, unknown>;
   return {
@@ -16,13 +19,13 @@ vi.mock("@/tauri/commands", async (importActual) => {
 });
 
 import {
-  collapseDisabledFor,
   Composer,
   composerFooterLadder,
   FOOTER_COMPACT_STEPS,
   FOOTER_MIN_GAP_EXPANDED_PX,
   FOOTER_MIN_GAP_PX,
   footerMinGapFor,
+  isNarrowComposer,
   MIN_TEXTAREA_PX,
   OPEN_TEXTAREA_PX,
   nextFooterFit,
@@ -78,47 +81,49 @@ function renderComposer(props: Partial<ComposerProps> = {}) {
   return { ...result, wrapper, body, textarea };
 }
 
-const USAGE = { used_tokens: 44_000, max_tokens: 200_000 };
+/** A nearly full window: the only usage the composer itself shows. */
+const USAGE = { used_tokens: 188_000, max_tokens: 200_000 };
 
 afterEach(() => {
   cleanup();
+  layout.mobile = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-describe("Composer pill collapse", () => {
-  it("rests as a 22px-radius pill with the placeholder in the controls gap", () => {
+describe("Composer box", () => {
+  it("is one bordered box with the text above the toolbar, in every state", () => {
     const { wrapper, body, getByTestId, queryByTestId } = renderComposer({
       contextUsage: USAGE,
     });
-    expect(wrapper()).not.toHaveAttribute("data-expanded");
-    expect(wrapper().className).toContain("rounded-[22px]");
-    expect(body()).toHaveAttribute("data-collapsed");
-    expect(body().className).toContain("grid-rows-[0fr]");
-    expect(getByTestId("composer-gap")).toHaveTextContent(
+    expect(wrapper()).toHaveClass("rounded-lg", "border", "border-line-strong", "bg-popover");
+    // Nothing folds: the text area is always there, above the toolbar.
+    expect(body()).not.toHaveAttribute("data-collapsed");
+    expect(body().compareDocumentPosition(getByTestId("composer-controls-row"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(wrapper()).toContainElement(getByTestId("composer-controls-row"));
+    expect(queryByTestId("composer-chin")).toBeNull();
+    // The placeholder lives in the textarea, not in the toolbar.
+    expect(getByTestId("composer-gap")).not.toHaveTextContent("Reply or steer the agent…");
+    expect(wrapper().querySelector("textarea")).toHaveAttribute(
+      "placeholder",
       "Reply or steer the agent…",
     );
-    // The ring rests in the chin under the pill, not on the pill's row.
-    expect(getByTestId("composer-chin")).toContainElement(
+    // A nearly full window warns from the toolbar.
+    expect(getByTestId("composer-controls-row")).toContainElement(
       getByTestId("context-usage-trigger"),
     );
-    expect(
-      getByTestId("composer-controls-row").querySelector('[data-testid="context-usage-trigger"]'),
-    ).toBeNull();
-    expect(queryByTestId("composer-chin")).not.toBeNull();
   });
 
-  it("expands for draft text and keeps the ring in the expanded card", () => {
-    const { wrapper, getByTestId } = renderComposer({
-      draft: "hi",
-      contextUsage: USAGE,
+  it("keeps the context meter out of the toolbar while the window has room", () => {
+    const { queryByTestId } = renderComposer({
+      contextUsage: { used_tokens: 44_000, max_tokens: 200_000 },
     });
-    expect(wrapper()).toHaveAttribute("data-expanded");
-    expect(wrapper().className).toContain("rounded-[22px]");
-    expect(getByTestId("context-usage-trigger")).toBeInTheDocument();
+    expect(queryByTestId("context-usage-trigger")).toBeNull();
   });
 
-  it("compacts until a newly visible context ring fits a 40px gap with 60px of content", () => {
+  function fitGapScenario() {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     const gapWidth = (element: HTMLElement) =>
       element.parentElement?.querySelector('[aria-label^="Model:"]') ? 64 : 40;
@@ -142,11 +147,24 @@ describe("Composer pill collapse", () => {
     const gap = result.getByTestId("composer-gap");
     gap.style.minWidth = "0px";
     gap.style.paddingLeft = "8px";
-    // Without the ring, the small phone gap leaves the model label intact.
+    // Without a readout, the small phone gap leaves the model label intact.
     expect(result.getByTitle("Claude Opus 4.8")).toHaveTextContent("Claude Opus 4.8");
+    return { result, gap, props };
+  }
 
+  it("compacts until a newly shown context warning fits a 40px gap with 60px of content", () => {
+    const { result, gap, props } = fitGapScenario();
     result.rerender(ui({ ...props, contextUsage: USAGE }));
     expect(result.getByTestId("context-usage-trigger")).toBeInTheDocument();
+    expect(result.getByRole("button", { name: "Model: Claude Opus 4.8" })).toBeInTheDocument();
+    expect(gap.scrollWidth).toBeLessThanOrEqual(gap.clientWidth);
+  });
+
+  it("compacts for the phone's quiet readout when its first snapshot arrives", () => {
+    layout.mobile = true;
+    const { result, gap, props } = fitGapScenario();
+    result.rerender(ui({ ...props, contextUsage: { used_tokens: 44_000, max_tokens: 200_000 } }));
+    expect(result.getByTestId("context-usage-trigger")).toHaveTextContent("Context 22%");
     expect(result.getByRole("button", { name: "Model: Claude Opus 4.8" })).toBeInTheDocument();
     expect(gap.scrollWidth).toBeLessThanOrEqual(gap.clientWidth);
   });
@@ -168,139 +186,72 @@ describe("Composer pill collapse", () => {
     expect(getByRole("button", { name: "Message delivery: Queue" })).toBeInTheDocument();
   });
 
-  it("rests model and access in the chin, and opens them into the card", () => {
+  it("keeps model and access in the toolbar whether or not there is text", () => {
     const permissionModes = [
       { value: "bypassPermissions", label: "Full access", description: "", is_default: true },
     ];
     const resting = renderComposer({ permissionModes });
-    expect(resting.getByTestId("composer-chin")).toContainElement(
+    expect(resting.getByTestId("composer-controls-row")).toContainElement(
       resting.getByRole("button", { name: /Full access/ }),
     );
     cleanup();
 
-    const open = renderComposer({ permissionModes, draft: "x" });
-    expect(open.queryByTestId("composer-chin")).toBeNull();
-    expect(open.getByTestId("composer-controls-row")).toContainElement(
-      open.getByRole("button", { name: /Full access/ }),
+    const typing = renderComposer({ permissionModes, draft: "x" });
+    expect(typing.getByTestId("composer-controls-row")).toContainElement(
+      typing.getByRole("button", { name: /Full access/ }),
     );
   });
 
-  it("stays open with its settings inside when a strip sits under the card", () => {
-    const { wrapper, queryByTestId } = renderComposer({
+  it("puts a strip slot under the box without folding anything", () => {
+    const { wrapper, getByText, queryByTestId } = renderComposer({
       belowComposerSlot: <div>project · branch</div>,
     });
-    expect(wrapper()).toHaveAttribute("data-expanded");
+    const strip = getByText("project · branch");
+    expect(wrapper().contains(strip)).toBe(false);
+    expect(wrapper().compareDocumentPosition(strip)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(queryByTestId("composer-chin")).toBeNull();
   });
 
-  it("uses the 94px textarea floor on drafts and two lines on a live card", () => {
+  it("uses the 72px textarea floor on drafts and one line on a live box", () => {
     const draft = renderComposer({ isDraft: true });
-    expect(draft.wrapper()).toHaveAttribute("data-expanded");
     expect(draft.textarea().style.minHeight).toBe(`${MIN_TEXTAREA_PX}px`);
     cleanup();
 
-    const live = renderComposer({ draft: "x" });
+    const live = renderComposer();
     expect(live.textarea().style.minHeight).toBe(`${OPEN_TEXTAREA_PX}px`);
     expect(live.textarea().style.maxHeight).toBe("220px");
   });
 
-  it.each<[string, Partial<ComposerProps>]>([
-    ["a staged attachment", {
-      stagedAttachments: [
-        { id: "i", kind: "image", ref: "image:1", metadata: { label: "a.png" } },
-      ],
-    }],
-    ["an active mode", { mode: "plan" }],
-  ])("expands for %s", (_name, props) => {
-    const { wrapper } = renderComposer(props);
-    expect(wrapper()).toHaveAttribute("data-expanded");
-  });
-
-  it("stays collapsed while a queued message waits in the strip", () => {
-    const { wrapper } = renderComposer({
-      streaming: true,
-      stripSlot: <div>Queued follow-up</div>,
-    });
-    expect(wrapper()).not.toHaveAttribute("data-expanded");
-  });
-
-  it("expands on focus, collapses on blur — but never within 400ms of a send", () => {
-    vi.useFakeTimers();
-    const onSubmit = vi.fn();
-    const result = renderComposer({ draft: "ship it", onSubmit });
-    act(() => result.textarea().focus());
-    expect(result.wrapper()).toHaveAttribute("data-expanded");
-
-    fireEvent.keyDown(result.textarea(), { key: "Enter" });
-    expect(onSubmit).toHaveBeenCalledOnce();
-    // The send clears the draft and focus leaves the card.
-    result.rerender(ui({ draft: "", onSubmit }));
-    act(() => result.textarea().blur());
-    expect(result.wrapper()).toHaveAttribute("data-expanded");
-
-    act(() => {
-      vi.advanceTimersByTime(400);
-    });
-    expect(result.wrapper()).not.toHaveAttribute("data-expanded");
-  });
-
-  it("folds back to the pill after a send even though the caret stays", () => {
-    vi.useFakeTimers();
+  it("keeps the caret after a send without the box changing shape", () => {
     const onSubmit = vi.fn();
     const result = renderComposer({ draft: "ship it", onSubmit });
     act(() => result.textarea().focus());
     fireEvent.keyDown(result.textarea(), { key: "Enter" });
     expect(onSubmit).toHaveBeenCalledOnce();
     result.rerender(ui({ draft: "", onSubmit }));
-    act(() => {
-      vi.advanceTimersByTime(400);
-    });
-    // Still focused — typing keeps landing — but the card is a pill.
     expect(document.activeElement).toBe(result.textarea());
-    expect(result.wrapper()).not.toHaveAttribute("data-expanded");
-    // The fold animates; the unfold must stay instant.
-    expect(result.body().className).toContain("transition-");
-
-    // Typing the next message re-expands it.
-    result.rerender(ui({ draft: "a", onSubmit }));
-    expect(result.wrapper()).toHaveAttribute("data-expanded");
-    expect(result.body().className).not.toContain("transition-");
-    result.rerender(ui({ draft: "", onSubmit }));
-    expect(result.wrapper()).not.toHaveAttribute("data-expanded");
-
-    // So does reaching for the card.
-    fireEvent.pointerDown(result.wrapper(), { button: 0 });
-    expect(result.wrapper()).toHaveAttribute("data-expanded");
+    expect(result.body()).not.toHaveAttribute("data-collapsed");
   });
 
-  it("focus carried across a send by focusOnMount rests as a pill", () => {
+  it("focusOnMount carries the caret into the box", () => {
     const result = renderComposer({ focusOnMount: true });
     expect(document.activeElement).toBe(result.textarea());
-    expect(result.wrapper()).not.toHaveAttribute("data-expanded");
-    // Tabbing away and back is a real focus, which opens it.
-    act(() => result.textarea().blur());
-    act(() => result.textarea().focus());
-    expect(result.wrapper()).toHaveAttribute("data-expanded");
   });
 
-  it("clicking the gap focuses the textarea, which expands the card", () => {
-    const { getByTestId, textarea, wrapper } = renderComposer();
-    fireEvent.pointerDown(getByTestId("composer-gap"), { button: 0 });
-    expect(document.activeElement).toBe(textarea());
-    expect(wrapper()).toHaveAttribute("data-expanded");
-  });
-
-  it("a pane drag grows the collapsed pill into a 74px drop target", () => {
-    const { wrapper, getByTestId, rerender } = renderComposer({
+  it("a pane drag names the box as the drop target", () => {
+    const { wrapper, getByTestId, rerender, queryByTestId } = renderComposer({
       paneDragActive: true,
     });
     expect(wrapper()).toHaveAttribute("data-drop-target");
-    expect(getByTestId("composer-drop-target").className).toContain("h-[30px]");
+    expect(getByTestId("composer-drop-target")).toHaveTextContent("Drop images to attach");
     rerender(ui({ paneDragActive: false }));
     expect(wrapper()).not.toHaveAttribute("data-drop-target");
+    expect(queryByTestId("composer-drop-target")).toBeNull();
   });
 
-  it("docks the strip slot above the pill, outside the card", () => {
+  it("docks the strip slot above the box, outside it", () => {
     const { wrapper, getByText } = renderComposer({
       stripSlot: <div>strip here</div>,
     });
@@ -312,10 +263,10 @@ describe("Composer pill collapse", () => {
   });
 });
 
-describe("collapseDisabledFor", () => {
-  it("keeps the pill expanded below 400px", () => {
-    expect(collapseDisabledFor(400)).toBe(false);
-    expect(collapseDisabledFor(399)).toBe(true);
+describe("isNarrowComposer", () => {
+  it("counts a box under 400px as narrow", () => {
+    expect(isNarrowComposer(400)).toBe(false);
+    expect(isNarrowComposer(399)).toBe(true);
   });
 });
 

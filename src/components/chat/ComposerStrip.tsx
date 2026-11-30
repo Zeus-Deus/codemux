@@ -1,11 +1,9 @@
 import { InlineButton } from "@/components/ui/button";
 import {
   Bot,
-  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  CircleAlert,
   Clock,
   EllipsisVertical,
   Hourglass,
@@ -14,7 +12,8 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { Spinner } from "@/components/ui/spinner";
+import { ProviderLogoStack } from "@/components/ui/provider-logo-stack";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import { AnimatedHeight } from "@/components/ui/animated-height";
 import {
   DropdownMenu,
@@ -33,7 +32,6 @@ import { cn } from "@/lib/utils";
 import type { AgentChatProviderKind } from "@/tauri/types";
 
 import { COMPOSER_STRIP_SURFACE } from "./composer-surface";
-import { ProviderLogo } from "./provider-logo";
 import { TickingText } from "./TickingText";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
@@ -120,7 +118,8 @@ export interface StripOccupant {
   /** One row per pending item, shown while the strip is open (running
    *  subagents flatten to one row each). */
   rows: StripRow[];
-  /** Live work — draws the 1px ember sweep on the strip's top edge. */
+  /** Live work. The row's own spinner carries it; kept so occupants can
+   *  say so without the strip guessing from the mark. */
   live?: boolean;
 }
 
@@ -150,68 +149,50 @@ export interface StripGoal {
 }
 
 /** One strip row's resting height. Exported so the occupant row, the goal
- *  row and the tests all read the same value from one place instead of
- *  three copies of a pixel literal. */
-export const STRIP_ROW_HEIGHT = "h-[34px]";
+ *  row and the tests all read the same value from one place. */
+export const STRIP_ROW_HEIGHT = "h-7.5";
 
-/** Rows are 34px; four fit before the list scrolls (4 × 34 + 3 × 3). */
-const OPEN_MAX_HEIGHT = "max-h-[145px]";
+/** Rows are 30px; four fit before the list scrolls (4 × 30 + 3 × 2). */
+const OPEN_MAX_HEIGHT = "max-h-31.5";
 
-/** Sweep geometry: a 1px, 30%-wide light travelling the top edge from
- *  -60% to 260% of the track. `cm-sweep` resolves `translateX` against the
- *  segment's own width, so the endpoints are track % ÷ 30%. Reduced motion
- *  is handled by the keyframe class, which drops the animation. */
-const SWEEP_STYLE = {
-  "--cm-sweep-from": "-200%",
-  "--cm-sweep-to": "866%",
-  animationDuration: "2.4s",
-} as React.CSSProperties;
-
-const STRIP_CHIP =
-  "inline-flex h-[26px] shrink-0 items-center justify-center gap-1 rounded-md bg-surface-1 px-2.5 text-label font-semibold text-foreground/80 outline-none transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-50";
-
-// Goal row controls, drawn to Canvas-12 2a / 4a: 26px, 6px corners, 11px/600.
-const GOAL_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
+const STRIP_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
+/** The standard row action: a 24px button that reads as one (a 1px ring). */
+const STRIP_CHIP = cn(
+  "inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-control px-2 text-label font-medium text-foreground ring-1 ring-inset ring-line-strong transition-[background-color] duration-100 hover:bg-sel",
+  STRIP_FOCUS,
+);
 /** Quiet text action (Copy, Clear beside Resume). */
 const GOAL_CHIP = cn(
-  "inline-flex h-[26px] shrink-0 items-center justify-center gap-[5px] rounded-sm px-2 text-label font-semibold text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground",
-  GOAL_FOCUS,
+  "inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-control px-2 text-label font-medium text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground",
+  STRIP_FOCUS,
 );
 /** Clear when it is the strongest action in the row. */
-const GOAL_CHIP_OUTLINE = cn(
-  GOAL_CHIP,
-  "border border-hairline-strong text-foreground/85",
-);
-/** Hide and the `+n` pill: filled, with a trailing chevron. */
-const GOAL_CHIP_FILLED = cn(
-  GOAL_CHIP,
-  "bg-surface-2 px-[7px] text-foreground/80 hover:bg-surface-3",
-);
-/** The resting chevron and the overflow trigger: icon only, no fill. */
+const GOAL_CHIP_OUTLINE = STRIP_CHIP;
+/** Hide and the `+n` toggle: quiet text with a trailing chevron. */
+const GOAL_CHIP_FILLED = cn(GOAL_CHIP, "tabular-nums");
+/** The resting chevron and the overflow trigger: icon only. */
 const GOAL_ICON_BUTTON = cn(
-  "inline-flex size-[26px] shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground",
-  GOAL_FOCUS,
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground",
+  STRIP_FOCUS,
 );
-/** Resume is the one solid control in the strip: only an interrupted goal
- *  or a lifted usage limit asks for that decision. */
+/** Resume is the one ink-filled control in the strip: only an interrupted
+ *  goal or a lifted usage limit asks for that decision. */
 const GOAL_RESUME = cn(
-  "inline-flex h-[26px] shrink-0 items-center justify-center rounded-sm bg-status-working px-2.5 text-label font-bold text-status-working-foreground transition-[filter] duration-150 hover:brightness-110",
-  GOAL_FOCUS,
+  "inline-flex h-6 shrink-0 items-center justify-center rounded-control bg-foreground px-2.5 text-label font-semibold text-background transition-[background-color] duration-100 hover:bg-foreground/90",
+  STRIP_FOCUS,
 );
 const GOAL_META =
-  "shrink-0 whitespace-nowrap text-label tabular-nums text-muted-foreground";
+  "shrink-0 whitespace-nowrap text-caption tabular-nums text-subtle-foreground";
 const GOAL_LINK = cn(
-  "inline-flex shrink-0 items-center gap-[5px] rounded-sm transition-colors duration-150 hover:text-foreground",
-  GOAL_FOCUS,
+  "inline-flex shrink-0 items-center gap-1 rounded-sm transition-colors duration-100 hover:text-foreground",
+  STRIP_FOCUS,
 );
-const GOAL_MENU_ITEM = "h-[26px] rounded-sm px-2 py-0 text-body-sm";
+const GOAL_MENU_ITEM = "h-7.5 rounded-sm px-2 py-0 text-body-sm";
 
 /**
- * The one strip docked above the composer pill. It mirrors the scope
- * strip's chin under the draft composer, flipped: inset 20px on each side
- * (720px in the 760px column), a 1px border on every side except the one
- * facing the pill, 14px outer corners, and an 18px seam tucked under the
- * pill so the two read as layers rather than neighbours.
+ * The one strip docked above the composer box: quiet rows on the panel,
+ * each a symbol, a plain label and one fact, lined up with the box's own
+ * text. Nothing boxes it in.
  *
  * Occupants compete for one slot. Collapsed, the strip is exactly one row:
  * the highest-priority occupant, plus a "+n" chip counting everything
@@ -294,14 +275,6 @@ export function ComposerStrip({
   );
 
   const lead = present[0];
-  const interrupted = goal?.goal.status === "interrupted";
-  // An interrupted goal draws a still amber edge instead; the two never
-  // share the top edge.
-  const sweep = interrupted
-    ? false
-    : open || goal
-      ? present.some((o) => o.live)
-      : lead?.live === true;
 
   const rest = total - 1;
   const toggle =
@@ -314,7 +287,7 @@ export function ComposerStrip({
         aria-label={open ? "Collapse pending activity" : `Show ${rest} more`}
         title={open ? "Collapse" : `Show ${rest} more`}
         onClick={() => setOpen((cur) => !cur)}
-        className={cn(STRIP_CHIP, "min-w-[26px] px-1.5 tabular-nums")}
+        className={cn(GOAL_CHIP, "min-w-6 px-1.5 tabular-nums")}
       >
         {open ? (
           <ChevronDown className="size-3" aria-hidden />
@@ -330,46 +303,16 @@ export function ComposerStrip({
       data-testid="composer-strip"
       data-open={open || undefined}
       data-lead={goal ? "goal" : (lead?.kind ?? "queue")}
-      // Rises out from under the pill when something first docks here.
-      // Transform and opacity only, so the transcript never reflows for it.
-      className="relative z-0 w-full px-5 animate-in fade-in-0 slide-in-from-bottom-2 duration-250 ease-drawer"
+      // Fades in when something first docks here. Opacity only, so the
+      // transcript never reflows for it.
+      className="relative z-0 w-full px-1.5 pb-1.5 animate-in fade-in-0 duration-250 ease-drawer"
     >
       <div
-        className={cn(
-          "relative -mb-[18px] overflow-hidden rounded-t-[14px] border border-b-0 border-border/70 pb-[18px]",
-          COMPOSER_STRIP_SURFACE,
-        )}
+        data-testid="composer-strip-shell"
+        className={cn("relative flex flex-col gap-0.5", COMPOSER_STRIP_SURFACE)}
       >
-        {interrupted && (
-          <>
-            <span
-              data-testid="composer-strip-goal-tint"
-              className="pointer-events-none absolute inset-0 bg-[color-mix(in_oklch,var(--status-working)_6%,transparent)]"
-              aria-hidden
-            />
-            <span
-              data-testid="composer-strip-goal-edge"
-              className="pointer-events-none absolute top-0 left-[16%] h-px w-[30%] bg-gradient-to-r from-transparent via-status-working to-transparent"
-              aria-hidden
-            />
-          </>
-        )}
-        {sweep && (
-          <span
-            data-testid="composer-strip-sweep"
-            className="cm-sweep pointer-events-none absolute top-0 left-0 h-px w-[30%] bg-gradient-to-r from-transparent via-accent-ember to-transparent"
-            style={SWEEP_STYLE}
-            aria-hidden
-          />
-        )}
         {tasks && <TasksRowView tasks={tasks} />}
-        {tasks && (queue || goal || total > 0) ? (
-          <div className="relative mx-2 h-px bg-border/60" aria-hidden />
-        ) : null}
         {queue}
-        {queue && (goal || total > 0) ? (
-          <div className="relative mx-2 h-px bg-border/60" aria-hidden />
-        ) : null}
         {!goal && total === 0 ? null : goal ? (
           <ul aria-label="Pending activity" className="relative flex flex-col">
             {pinnedRows.map(({ row, kind }) => (
@@ -394,7 +337,7 @@ export function ComposerStrip({
                   id={listId}
                   aria-label="Other activity"
                   className={cn(
-                    "flex flex-col gap-[3px] overflow-y-auto thin-scrollbar [scrollbar-gutter:stable]",
+                    "flex flex-col gap-0.5 overflow-y-auto thin-scrollbar [scrollbar-gutter:stable]",
                     OPEN_MAX_HEIGHT,
                   )}
                 >
@@ -416,7 +359,7 @@ export function ComposerStrip({
               id={listId}
               aria-label="Pending activity"
               className={cn(
-                "relative flex flex-col gap-[3px]",
+                "relative flex flex-col gap-0.5",
                 open &&
                   `${OPEN_MAX_HEIGHT} overflow-y-auto thin-scrollbar`,
               )}
@@ -466,26 +409,26 @@ function TasksRowView({ tasks }: { tasks: StripTasks }) {
       title={tasks.open ? "Hide tasks" : "Show tasks"}
       onClick={tasks.onToggle}
       className={cn(
-        "relative flex w-full shrink-0 items-center gap-2.5 px-2 text-left outline-none transition-colors duration-150 hover:bg-surface-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring",
+        "relative flex w-full shrink-0 items-center gap-2.5 rounded-sm px-1.5 text-left outline-none transition-[background-color] duration-100 hover:bg-sel aria-pressed:bg-sel focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60",
         STRIP_ROW_HEIGHT,
       )}
     >
-      <span className="flex size-5 shrink-0 items-center justify-center">
+      <span className="flex size-4 shrink-0 items-center justify-center">
         {running ? (
-          <Spinner className="size-3.5 text-muted-foreground" role="presentation" aria-hidden />
+          <StatusSymbol status="working" labelled={false} />
         ) : done ? (
-          <Check className="size-4 text-status-open" aria-hidden />
+          <StatusSymbol status="done" labelled={false} />
         ) : (
           <ListTodo className="size-3.5 text-muted-foreground" aria-hidden />
         )}
       </span>
-      <span className="shrink-0 text-body-sm font-semibold text-foreground/80">
+      <span className="shrink-0 text-body-sm font-medium text-foreground">
         Tasks
       </span>
       <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">
         {current}
       </span>
-      <span className="shrink-0 text-label tabular-nums text-muted-foreground">
+      <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
         {completed}/{total}
       </span>
       <TaskProgress completed={completed} total={total} />
@@ -494,10 +437,10 @@ function TasksRowView({ tasks }: { tasks: StripTasks }) {
 }
 
 function TaskProgress({ completed, total }: { completed: number; total: number }) {
-  const fill = completed === total ? "bg-status-open" : "bg-foreground/55";
+  const fill = completed === total ? "bg-ok" : "bg-muted-foreground";
   if (total > MAX_TASK_SEGMENTS) {
     return (
-      <span className="h-[3px] w-12 shrink-0 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+      <span className="h-1 w-12 shrink-0 overflow-hidden rounded-full bg-line-strong" aria-hidden>
         <span
           className={cn("block h-full rounded-full", fill)}
           style={{ width: `${(completed / total) * 100}%` }}
@@ -510,7 +453,7 @@ function TaskProgress({ completed, total }: { completed: number; total: number }
       {Array.from({ length: total }, (_, i) => (
         <span
           key={i}
-          className={cn("h-[3px] w-2 rounded-full", i < completed ? fill : "bg-surface-3")}
+          className={cn("h-1 w-2 rounded-full", i < completed ? fill : "bg-line-strong")}
         />
       ))}
     </span>
@@ -562,39 +505,39 @@ function StripRowView({
       <div
         role={row.announce ? "status" : undefined}
         className={cn(
-          "flex shrink-0 items-center gap-2.5 px-2",
+          "flex shrink-0 items-center gap-2.5 px-1.5",
           STRIP_ROW_HEIGHT,
         )}
       >
-        <span className="flex size-5 shrink-0 items-center justify-center">
+        <span className="flex size-4 shrink-0 items-center justify-center">
           <StripMarkView mark={row.mark} />
         </span>
-        <span className="max-w-[40%] shrink-0 truncate whitespace-nowrap text-body-sm font-semibold text-foreground/80">
+        <span className="max-w-[40%] shrink-0 truncate whitespace-nowrap text-body-sm font-medium text-foreground">
           {row.label}{row.labelLink && <> <InlineButton aria-label={`Open subagent ${row.labelLink.label}`} onClick={row.labelLink.onClick}>{row.labelLink.label}</InlineButton></>}
         </span>
         {row.liveDetail ? (
           <TickingText
             testId={row.liveDetail.testId}
-            className="min-w-0 flex-1 truncate text-label text-muted-foreground tabular-nums"
+            className="min-w-0 flex-1 truncate text-label text-subtle-foreground tabular-nums"
             compute={row.liveDetail.compute}
             intervalMs={row.liveDetail.intervalMs}
           />
         ) : (
           <span
-            className="min-w-0 flex-1 truncate text-label text-muted-foreground"
+            className="min-w-0 flex-1 truncate text-label text-subtle-foreground"
             title={row.detail ?? undefined}
           >
             {row.detailLinks ? row.detailLinks.map((link, i) => <span key={i}>{i > 0 && ", "}<InlineButton aria-label={`Open subagent ${link.label}`} onClick={link.onClick}>{link.label}</InlineButton></span>) : row.detail}
           </span>
         )}
         {row.meta && (
-          <span className="shrink-0 whitespace-nowrap text-label text-muted-foreground tabular-nums">
+          <span className="shrink-0 whitespace-nowrap text-caption text-subtle-foreground tabular-nums">
             {row.meta}
           </span>
         )}
         {row.elapsed && (
           <TickingText
-            className="shrink-0 whitespace-nowrap text-label text-muted-foreground tabular-nums"
+            className="shrink-0 whitespace-nowrap text-caption text-subtle-foreground tabular-nums"
             compute={row.elapsed}
           />
         )}
@@ -607,7 +550,7 @@ function StripRowView({
       {row.note && (
         <p
           data-testid="composer-strip-usage-explanation"
-          className="pb-2 pl-[38px] pr-3 text-label leading-relaxed text-muted-foreground"
+          className="pb-2 pl-8 pr-3 text-label leading-relaxed text-muted-foreground"
         >
           {row.note}
         </p>
@@ -631,7 +574,7 @@ function StripActionButton({ action }: { action: StripAction }) {
           : action.tone === "quiet"
             ? GOAL_CHIP
             : STRIP_CHIP,
-        "disabled:pointer-events-none disabled:opacity-50",
+        "disabled:pointer-events-none disabled:text-subtle-foreground",
       )}
     >
       {action.label}
@@ -691,12 +634,12 @@ function GoalRowView({
       data-open={open || undefined}
       className="flex shrink-0 flex-col"
     >
-      <div className={cn("flex items-center gap-2 px-2", STRIP_ROW_HEIGHT)}>
-        <span className="flex size-5 shrink-0 items-center justify-center">
+      <div className={cn("flex items-center gap-2 px-1.5", STRIP_ROW_HEIGHT)}>
+        <span className="flex size-4 shrink-0 items-center justify-center">
           {interrupted ? (
-            <GoalPauseGlyph className="text-status-working" />
+            <GoalPauseGlyph className="text-needs-you" />
           ) : (
-            <GoalTargetGlyph className="text-status-open" />
+            <GoalTargetGlyph className="text-ok" />
           )}
         </span>
         <button
@@ -706,16 +649,21 @@ function GoalRowView({
           aria-controls={open ? detailsId : undefined}
           onClick={onToggle}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-sm text-left",
-            GOAL_FOCUS,
+            "flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm text-left",
+            STRIP_FOCUS,
           )}
         >
-          <span className="shrink-0 whitespace-nowrap text-body-sm font-semibold text-foreground/80">
+          <span
+            className={cn(
+              "shrink-0 whitespace-nowrap text-body-sm",
+              interrupted ? "font-semibold text-needs-you" : "font-medium text-foreground",
+            )}
+          >
             {interrupted ? "Goal interrupted" : "Goal"}
           </span>
           {!open ? (
             <span
-              className="min-w-0 flex-1 truncate text-body-sm text-muted-foreground"
+              className="min-w-0 flex-1 truncate text-label text-subtle-foreground"
               title={goal.text}
             >
               {goal.text}
@@ -771,10 +719,7 @@ function GoalRowView({
               className={GOAL_CHIP_FILLED}
             >
               Hide
-              <ChevronDown
-                className="size-[9px] opacity-60"
-                aria-hidden
-              />
+              <ChevronDown className="size-3" aria-hidden />
             </button>
           </>
         ) : (
@@ -811,10 +756,7 @@ function GoalRowView({
                 className={GOAL_CHIP_FILLED}
               >
                 <span className="tabular-nums">+{others}</span>
-                <ChevronUp
-                  className="size-[9px] opacity-60"
-                  aria-hidden
-                />
+                <ChevronUp className="size-3" aria-hidden />
               </button>
             ) : (
               !interrupted && (
@@ -836,21 +778,21 @@ function GoalRowView({
         <div
           id={detailsId}
           data-testid="composer-strip-goal-details"
-          className="flex flex-col gap-[7px] pt-px pr-2.5 pb-[3px] pl-9"
+          className="flex flex-col gap-2 pt-px pr-2.5 pb-1 pl-8"
         >
-          <p className="max-h-[102px] overflow-y-auto whitespace-pre-wrap break-words text-body-sm leading-[1.55] text-foreground/[0.82] thin-scrollbar">
+          <p className="max-h-25 overflow-y-auto whitespace-pre-wrap break-words text-body-sm leading-relaxed text-foreground thin-scrollbar">
             {goal.text}
           </p>
           {interrupted && (
             <div
               data-testid="composer-strip-goal-sends"
-              className="flex min-w-0 items-center gap-2 rounded-md border border-border/70 bg-surface-1 px-[9px] py-1.5"
+              className="flex min-w-0 items-center gap-2 rounded-md bg-popover px-2.5 py-1.5"
             >
               <Eyebrow className="shrink-0">
-                sends
+                Sends
               </Eyebrow>
               <code
-                className="min-w-0 flex-1 truncate font-mono text-label text-accent-ember"
+                className="min-w-0 flex-1 truncate font-mono text-label text-foreground"
                 title={strip.resumePhrase}
               >
                 {strip.resumePhrase}
@@ -859,8 +801,8 @@ function GoalRowView({
                 type="button"
                 onClick={strip.onEditResume}
                 className={cn(
-                  "shrink-0 rounded-sm text-label text-muted-foreground transition-colors duration-150 hover:text-foreground",
-                  GOAL_FOCUS,
+                  "shrink-0 rounded-sm text-label text-muted-foreground transition-colors duration-100 hover:text-foreground",
+                  STRIP_FOCUS,
                 )}
               >
                 edit before sending
@@ -868,14 +810,11 @@ function GoalRowView({
             </div>
           )}
           {(jump || note || summary) && (
-            <div className="flex min-w-0 items-center gap-2.5 text-label text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-2.5 text-label text-subtle-foreground">
               {jump && (
                 <button type="button" onClick={jump.onClick} className={GOAL_LINK}>
                   {jump.label}
-                  <ChevronRight
-                    className="size-[9px]"
-                    aria-hidden
-                  />
+                  <ChevronRight className="size-3" aria-hidden />
                 </button>
               )}
               {[note, summary]
@@ -886,9 +825,7 @@ function GoalRowView({
                     className="flex min-w-0 items-center gap-2.5"
                   >
                     {(jump || index > 0) && (
-                      <span aria-hidden className="opacity-40">
-                        ·
-                      </span>
+                      <span aria-hidden>·</span>
                     )}
                     {part === summary ? (
                       <button
@@ -898,8 +835,8 @@ function GoalRowView({
                         aria-controls={listOpen ? listId : undefined}
                         onClick={onToggleList}
                         className={cn(
-                          "min-w-0 truncate rounded-sm text-left transition-colors duration-150 hover:text-foreground",
-                          GOAL_FOCUS,
+                          "min-w-0 truncate rounded-sm text-left transition-colors duration-100 hover:text-foreground",
+                          STRIP_FOCUS,
                         )}
                       >
                         {part}
@@ -931,7 +868,7 @@ function GoalOverflowMenu({ strip }: { strip: StripGoal }) {
           <EllipsisVertical className="size-3" aria-hidden />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="w-[168px] p-1">
+      <DropdownMenuContent align="end" side="top" className="w-44">
         <DropdownMenuItem className={GOAL_MENU_ITEM} onSelect={strip.onCopy}>
           Copy goal text
         </DropdownMenuItem>
@@ -942,7 +879,7 @@ function GoalOverflowMenu({ strip }: { strip: StripGoal }) {
         >
           Jump to message
         </DropdownMenuItem>
-        <DropdownMenuSeparator className="mx-1.5 my-[3px]" />
+        <DropdownMenuSeparator />
         <DropdownMenuItem className={GOAL_MENU_ITEM} onSelect={strip.onClear}>
           Clear goal
         </DropdownMenuItem>
@@ -992,65 +929,35 @@ function GoalPauseGlyph({ className }: { className?: string }) {
 function StripMarkView({ mark }: { mark: StripMark }) {
   switch (mark.kind) {
     case "running":
-      return <Spinner className="size-3.5 text-muted-foreground" role="presentation" aria-hidden />;
+      return <StatusSymbol status="working" labelled={false} />;
     case "providers": {
-      const [first, second] = mark.providers;
-      if (!first) {
+      if (mark.providers.length === 0) {
         return <Bot className="size-3.5 text-muted-foreground" aria-hidden />;
       }
-      if (!second) return <ProviderLogo provider={first} className="size-3.5" />;
-      // Two marks share the 20px slot, overlapped like an avatar stack.
+      // Up to two overlapping marks, the last on top.
+      return <ProviderLogoStack providers={mark.providers.slice(0, 2)} />;
+    }
+    case "input":
+      return <MessageCircleQuestion className="size-3.5 text-needs-you" aria-hidden />;
+    case "waiting":
+      // The agent idles while its subagents work: live work, not a
+      // question for the person.
+      return <StatusSymbol status="working" labelled={false} />;
+    case "monitoring":
+      // Calm background presence: the eye, never a pulse.
       return (
-        <span className="flex items-center -space-x-1" aria-hidden>
-          {[first, second].map((provider) => (
-            <span
-              key={provider}
-              className="flex size-3.5 items-center justify-center rounded-full bg-background ring-1 ring-background"
-            >
-              <ProviderLogo provider={provider} className="size-3" />
-            </span>
-          ))}
+        <span data-testid="composer-strip-monitoring-dot" className="flex">
+          <StatusSymbol status="monitoring" labelled={false} />
         </span>
       );
-    }
-    case "input": return <MessageCircleQuestion className="size-3.5 text-status-working" aria-hidden />;
-    case "waiting": return <span className="size-1.5 rounded-full bg-status-working motion-safe:animate-pulse" aria-hidden />;
-    case "monitoring":
-      // Calm background presence: a still dot, never a pulse.
-      return (
-        <span
-          data-testid="composer-strip-monitoring-dot"
-          className="size-2 rounded-full bg-warning"
-          aria-hidden
-        />
-      );
     case "finished":
-      return (
-        <Check
-          className="size-4 text-status-open"
-          aria-hidden
-        />
-      );
+      return <StatusSymbol status="done" labelled={false} />;
     case "queued":
-      return (
-        <Clock
-          className="size-3.5 text-muted-foreground"
-          aria-hidden
-        />
-      );
+      return <Clock className="size-3.5 text-muted-foreground" aria-hidden />;
     case "usage":
-      return (
-        <Hourglass
-          className="size-3.5 text-status-working"
-          aria-hidden
-        />
-      );
+      // Resumes on its own once the limit resets: quiet, not a call to act.
+      return <Hourglass className="size-3.5 text-muted-foreground" aria-hidden />;
     case "error":
-      return (
-        <CircleAlert
-          className="size-4 text-danger"
-          aria-hidden
-        />
-      );
+      return <StatusSymbol status="failed" labelled={false} />;
   }
 }

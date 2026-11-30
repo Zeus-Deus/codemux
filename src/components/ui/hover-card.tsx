@@ -46,7 +46,7 @@ function HoverCardContent({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          "z-50 w-64 origin-(--radix-hover-card-content-transform-origin) rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-popup outline-hidden",
+          "z-50 w-64 origin-(--radix-hover-card-content-transform-origin) rounded-lg bg-popover p-3 text-popover-foreground shadow-float outline-hidden",
           ENTRANCE_CLASS[entrance],
           // Set by a card that opened inside a group phase (see
           // `@/lib/hover-card-group`): it did not wait, so it must not spend

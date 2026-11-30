@@ -242,12 +242,12 @@ export function FileSearchDialog() {
           className={cn("max-h-[50vh] overflow-y-auto p-1.5", staleListClass(loading))}
         >
           {!searching && items.length === 0 && (
-            <p className="text-label text-muted-foreground text-center py-8">
+            <p className="text-body-sm text-subtle-foreground text-center py-8">
               Type a file name to search
             </p>
           )}
           {searching && !loading && results.length === 0 && (
-            <p className="text-label text-muted-foreground text-center py-8">
+            <p className="text-body-sm text-subtle-foreground text-center py-8">
               No matching files
             </p>
           )}
@@ -268,18 +268,18 @@ export function FileSearchDialog() {
                 <button
                   data-item-index={idx}
                   className={cn(
-                    "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body",
-                    idx === selectedIndex ? "bg-accent" : "hover:bg-accent/50",
+                    "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-sm px-2 text-left text-body-sm",
+                    idx === selectedIndex ? "bg-sel" : "hover:bg-sel",
                   )}
                   onClick={() => openFile(item.path)}
                   onMouseEnter={() => setSelectedIndex(idx)}
                 >
-                  <FileTypeIcon filename={fileName} className="size-3.5 opacity-75" />
+                  <FileTypeIcon filename={fileName} className="size-3.5" />
                   <span className="max-w-[70%] shrink-0 truncate font-medium">
                     <MatchHighlight
                       text={fileName}
                       range={searching ? findMatchRange(fileName, query) : null}
-                      className="rounded-sm bg-accent-ember/15 text-foreground"
+                      className="rounded-sm bg-transparent font-semibold text-foreground underline decoration-muted-foreground underline-offset-2"
                     />
                   </span>
                   {dirPath && (
@@ -288,7 +288,7 @@ export function FileSearchDialog() {
                     // path itself reading left to right.
                     <span
                       dir="rtl"
-                      className="min-w-0 flex-1 truncate text-left text-label text-muted-foreground"
+                      className="min-w-0 flex-1 truncate text-left text-label text-subtle-foreground"
                     >
                       <bdi>{dirPath}</bdi>
                     </span>

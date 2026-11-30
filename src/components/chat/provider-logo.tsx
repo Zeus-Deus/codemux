@@ -37,6 +37,11 @@ const PROVIDER_LABEL: Record<AgentChatProviderKind, string> = {
   opencode: "OpenCode",
 };
 
+/** The provider's display name, as the logo's alt text reads it. */
+export function providerLabel(provider: AgentChatProviderKind): string {
+  return PROVIDER_LABEL[provider];
+}
+
 interface Props {
   provider: AgentChatProviderKind;
   className?: string;

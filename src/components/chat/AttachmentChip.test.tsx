@@ -43,7 +43,7 @@ describe("AttachmentChip", () => {
       );
       const chip = getByRole("status");
       expect(chip).toHaveAttribute("data-attachment-kind", "session");
-      expect(chip.className).toContain("bg-primary/10");
+      expect(chip.className).toContain("bg-sel");
       expect(getByText("Harden authentication")).toBeInTheDocument();
     });
 
@@ -90,16 +90,15 @@ describe("AttachmentChip", () => {
       expect(chip.className).toContain("text-foreground");
     });
 
-    it("renders a bordered card chip in its own tint (design D3/D10)", () => {
-      // The redesign gives every staged ref the bordered-card look the
-      // design shows on the green issue chip; the border colour tracks
-      // the per-kind tint.
+    it("renders a soft-filled chip in its own tint, with no border", () => {
+      // A chip is a soft fill, never a box: the fill and ink track the
+      // per-kind tint.
       const { getByRole } = render(
         <AttachmentChip attachment={makeAttachment()} onRemove={vi.fn()} />,
       );
       const chip = getByRole("status");
-      expect(chip.className).toContain("border");
-      expect(chip.className).toContain("border-border/60");
+      expect(chip).toHaveClass("bg-sel", "rounded-sm");
+      expect(chip.className.split(/\s+/)).not.toContain("border");
     });
 
     it("omits the line-count slot when lineCount is undefined", () => {
@@ -189,7 +188,7 @@ describe("AttachmentChip", () => {
       expect(getByLabelText(/folder attachment/)).toBeInTheDocument();
     });
 
-    it("open issue uses the warning accent", () => {
+    it("open issue uses the open tone", () => {
       const { getByRole } = render(
         <AttachmentChip
           attachment={makeAttachment({
@@ -199,7 +198,7 @@ describe("AttachmentChip", () => {
           onRemove={vi.fn()}
         />,
       );
-      expect(getByRole("status").className).toContain("bg-warning/15");
+      expect(getByRole("status").className).toContain("bg-ok-soft");
     });
 
     it("closed issue falls back to muted neutral", () => {
@@ -215,7 +214,7 @@ describe("AttachmentChip", () => {
       expect(getByRole("status").className).toContain("text-muted-foreground");
     });
 
-    it("open PR uses the primary accent", () => {
+    it("open PR uses the open tone", () => {
       const { getByRole } = render(
         <AttachmentChip
           attachment={makeAttachment({
@@ -225,7 +224,7 @@ describe("AttachmentChip", () => {
           onRemove={vi.fn()}
         />,
       );
-      expect(getByRole("status").className).toContain("bg-primary/15");
+      expect(getByRole("status").className).toContain("bg-ok-soft");
     });
 
     it("merged PR uses the merged-purple variant (chart-4 token)", () => {
@@ -273,7 +272,7 @@ describe("AttachmentChip", () => {
       expect(getByRole("status").className).toContain("text-muted-foreground");
     });
 
-    it("image uses the accent variant", () => {
+    it("image uses the neutral soft fill", () => {
       const { getByRole } = render(
         <AttachmentChip
           attachment={makeAttachment({
@@ -283,7 +282,7 @@ describe("AttachmentChip", () => {
           onRemove={vi.fn()}
         />,
       );
-      expect(getByRole("status").className).toContain("bg-accent/15");
+      expect(getByRole("status").className).toContain("bg-sel");
     });
   });
 
@@ -330,15 +329,15 @@ describe("AttachmentChip", () => {
       expect(created[0].type).toBe("image/png");
     });
 
-    it("switches the chip to the rounded-rect preview shape", () => {
+    it("switches the chip to the taller preview shape", () => {
       stubObjectUrls();
       const { getByRole } = render(
         <AttachmentChip attachment={imageAttachment()} onRemove={vi.fn()} />,
       );
       const chip = getByRole("status");
       expect(chip).toHaveAttribute("data-preview", "true");
-      expect(chip.className).toContain("rounded-md");
-      expect(chip.className).not.toContain("rounded-full");
+      expect(chip.className).toContain("h-7");
+      expect(chip.className).toContain("pl-0.5");
     });
 
     it("revokes the object URL on unmount so removed chips don't leak", () => {
@@ -357,7 +356,8 @@ describe("AttachmentChip", () => {
       );
       fireEvent.error(getByTestId("attachment-chip-thumbnail"));
       expect(queryByTestId("attachment-chip-thumbnail")).toBeNull();
-      expect(getByRole("status").className).toContain("rounded-full");
+      expect(getByRole("status").className).not.toContain("h-7");
+      expect(getByRole("status").className).toContain("px-2");
     });
 
     it("opens the shared lightbox when the preview chip is pressed", () => {

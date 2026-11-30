@@ -203,7 +203,7 @@ export function WorkspaceStatusCluster({
           disabled={initializing}
           aria-label="Initialize a git repository in this project folder"
           title="This project is not a git repository — worktrees, diffs, and checkpoints are unavailable until one is initialized"
-          className="inline-flex h-6 shrink-0 items-center rounded-md border px-2 text-label font-semibold text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex h-6 shrink-0 items-center rounded-md border px-2 text-label font-semibold text-muted-foreground transition-colors duration-150 hover:bg-sel hover:text-foreground disabled:cursor-not-allowed disabled:text-subtle-foreground"
         >
           {initializing ? "Initializing…" : "Initialize Git"}
         </button>
@@ -228,7 +228,7 @@ export function WorkspaceStatusCluster({
           {showAhead && (
             <span
               className={cn(
-                "inline-flex h-6 items-center gap-1 rounded-md px-2 font-mono text-label tabular-nums text-success",
+                "inline-flex h-6 items-center gap-1 rounded-md px-2 font-mono text-label tabular-nums text-ok",
                 CONTEXT_ROW_HIDE_GIT_COUNTS,
               )}
               title={`${workspace.git_ahead} commit${workspace.git_ahead === 1 ? "" : "s"} ahead`}
@@ -255,9 +255,9 @@ export function WorkspaceStatusCluster({
                   : undefined
               }
               className={cn(
-                "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-label font-semibold transition-colors duration-150 hover:enabled:bg-surface-2",
+                "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-label font-semibold transition-colors duration-150 hover:enabled:bg-sel",
                 prStatusTextClass(prState),
-                !workspace.pr_url && "cursor-not-allowed opacity-60",
+                !workspace.pr_url && "cursor-not-allowed text-subtle-foreground",
               )}
             >
               <PrStatusIcon state={prState} size={3.5} />
@@ -282,8 +282,8 @@ export function WorkspaceStatusCluster({
                 aria-label="Workspace details"
                 title="Workspace details"
                 className={cn(
-                  "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-body-sm font-semibold text-foreground/80 transition-colors duration-150 hover:bg-surface-2",
-                  open && "bg-surface-3",
+                  "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-body-sm font-semibold text-muted-foreground transition-colors hover:text-foreground duration-150 hover:bg-sel",
+                  open && "bg-sel",
                 )}
               >
                 {(showBehind || showAhead) && (
@@ -305,7 +305,7 @@ export function WorkspaceStatusCluster({
               side="top"
               align="end"
               sideOffset={8}
-              className="w-[290px] p-0"
+              className="w-72.5 p-0"
             >
               <div className="border-b px-3.5 py-2.5">
                 <div className="truncate text-body font-bold text-foreground">
@@ -331,7 +331,7 @@ export function WorkspaceStatusCluster({
                   <DetailRow
                     label="Ahead"
                     value={`↑${workspace.git_ahead}`}
-                    valueClassName="text-success"
+                    valueClassName="text-ok"
                   />
                 )}
                 {showUncommitted && (
@@ -353,7 +353,7 @@ export function WorkspaceStatusCluster({
                     value={`#${workspace.linked_issue.number} · ${workspace.linked_issue.state}`}
                     valueClassName={
                       workspace.linked_issue.state === "Open"
-                        ? "text-success"
+                        ? "text-ok"
                         : "text-muted-foreground"
                     }
                   />
@@ -367,7 +367,7 @@ export function WorkspaceStatusCluster({
                       type="button"
                       onClick={handlePrClick}
                       onAuxClick={handlePrAuxClick}
-                      className="h-[30px] flex-1 rounded-md border bg-background text-body-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2"
+                      className="h-7.5 flex-1 rounded-md border bg-background text-body-sm font-semibold text-foreground transition-colors duration-150 hover:bg-sel"
                     >
                       View {provider.shortNoun}{" "}
                       {providerRef(provider, workspace.pr_number)}
@@ -378,7 +378,7 @@ export function WorkspaceStatusCluster({
                       type="button"
                       onClick={handleSync}
                       disabled={pulling}
-                      className="h-[30px] flex-1 rounded-md border bg-background text-body-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="h-7.5 flex-1 rounded-md border bg-background text-body-sm font-semibold text-foreground transition-colors duration-150 hover:bg-sel disabled:cursor-not-allowed disabled:text-subtle-foreground"
                     >
                       {pulling ? "Syncing…" : `Sync ↓${workspace.git_behind}`}
                     </button>
@@ -411,7 +411,7 @@ function DetailRow({
   muted?: boolean;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors duration-150 hover:bg-surface-2">
+    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 transition-colors duration-150 hover:bg-sel">
       <span className="min-w-0 flex-1 truncate text-body-sm text-muted-foreground">
         {label}
       </span>

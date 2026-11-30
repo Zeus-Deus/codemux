@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { CountBadge } from "@/components/ui/count-badge";
+import { FOOTER_COUNT_BADGE } from "./footer-availability";
 import { useState, useMemo, useCallback, useRef } from "react";
 import {
   Popover,
@@ -188,18 +189,17 @@ export function SidebarPortsPopover({ icon: Icon = Plug, labeled = false, toolti
           <PopoverTrigger asChild>
             <Button
               variant="ghost"
-              size={labeled ? "sm" : "icon-sm"}
+              size={labeled ? "sm" : "icon"}
               aria-label={portsLabel}
               className={cn(
-                "relative text-muted-foreground hover:text-foreground hover:bg-sidebar-accent",
-                portCount > 0 && "text-foreground",
-                labeled ? "w-full justify-start gap-2 text-label" : "",
+                "relative text-muted-foreground",
+                labeled && "w-full justify-start",
               )}
             >
-              <Icon className="size-[18px]" />
+              <Icon className={labeled ? "size-3.5" : "size-4"} />
               {labeled && "Ports"}
               {portCount > 0 && (
-                <CountBadge>{portCount}</CountBadge>
+                <CountBadge className={FOOTER_COUNT_BADGE}>{portCount}</CountBadge>
               )}
             </Button>
           </PopoverTrigger>
@@ -220,7 +220,7 @@ export function SidebarPortsPopover({ icon: Icon = Plug, labeled = false, toolti
             {portCount === 0 ? (
               <CommandEmpty>
                 <div className="flex flex-col items-center justify-center py-6 text-muted-foreground">
-                  <Plug className="size-5 mb-2 opacity-50" />
+                  <Plug className="mb-2 size-5 text-subtle-foreground" />
                   <span className="text-label">No active ports detected</span>
                 </div>
               </CommandEmpty>
@@ -259,7 +259,7 @@ export function SidebarPortsPopover({ icon: Icon = Plug, labeled = false, toolti
                                 e.stopPropagation();
                                 openInBrowser(port);
                               }}
-                              className="flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                              className="flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-sel hover:text-foreground"
                               aria-label="Open in browser pane"
                             >
                               <Globe className="size-3" />
@@ -277,7 +277,7 @@ export function SidebarPortsPopover({ icon: Icon = Plug, labeled = false, toolti
                                 e.stopPropagation();
                                 copyUrl(port);
                               }}
-                              className="flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                              className="flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-sel hover:text-foreground"
                               aria-label="Copy URL"
                             >
                               <Copy className="size-3" />
@@ -296,7 +296,7 @@ export function SidebarPortsPopover({ icon: Icon = Plug, labeled = false, toolti
                                   e.stopPropagation();
                                   handleKill(port);
                                 }}
-                                className="flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-danger/15 hover:text-danger"
+                                className="flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-bad-soft hover:text-bad"
                                 aria-label="Kill process"
                               >
                                 <X className="size-3" />

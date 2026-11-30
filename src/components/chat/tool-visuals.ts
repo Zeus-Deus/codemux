@@ -85,20 +85,3 @@ export function toolIcon(toolName: string): LucideIcon {
   if (isSuggestToolName(toolName)) return ListPlus;
   return ICON_BY_TOOL[toolName] ?? Wrench;
 }
-
-/** Tailwind classes for the 22px tinted icon chip. Search stays sky, web
- *  goes violet, everything else neutral — a subtle ~15% wash. */
-export function categoryTint(category: ToolCategory): string {
-  switch (category) {
-    case "search":
-      return "bg-status-remote/15 text-status-remote";
-    case "web":
-      return "bg-accent-violet/15 text-accent-violet";
-    case "agent":
-      return "bg-accent-ember/15 text-accent-ember";
-    case "file":
-    case "terminal":
-    case "other":
-      return "bg-surface-3 text-muted-foreground";
-  }
-}

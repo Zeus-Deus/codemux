@@ -26,7 +26,7 @@ import type { BranchDetail, WorkspaceSnapshot } from "@/tauri/types";
 
 import { focusCmdkOnOpen } from "./focus-cmdk-root";
 import { COMPOSER_STRIP_SURFACE } from "../composer-surface";
-import { RunContextControl } from "./RunContextControl";
+import { RunContextControl, SCOPE_TRIGGER } from "./RunContextControl";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
 // Module-scoped stable empty array — returning a fresh `[]` literal
@@ -34,19 +34,12 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 // cached" warning and re-render loops.
 const EMPTY_WORKSPACES: WorkspaceSnapshot[] = [];
 
-const GHOST_BTN =
-  "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-label font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50";
-
-/** Scope-strip shell — the bar tucked under the composer card. Inset on
- *  both sides by the card's 20px corner radius (so its edges land on the
- *  card's bottom tangent points), bottom-only rounding, and one tonal
- *  step less elevated than the card, which makes it read as a second
- *  layer sliding out from beneath the composer rather than a floating
- *  row. Shared with the running-thread Context Row so the layered
- *  silhouette survives the first send. */
-export const SCOPE_STRIP_INSET = "w-full px-5";
+/** Scope row — the quiet line of "label value ⌄" controls under the
+ *  composer box: no border or fill, text with space around it. Shared with
+ *  the running-thread Context Row. */
+export const SCOPE_STRIP_INSET = "w-full px-0.5 pt-1.5";
 export const SCOPE_STRIP =
-  "flex w-full items-center justify-between gap-2.5 rounded-b-[14px] border border-t-0 border-border/70 px-2 py-1 " +
+  "flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 " +
   COMPOSER_STRIP_SURFACE;
 
 function formatRelativeTime(unixSeconds: number): string {
@@ -186,7 +179,7 @@ export function ThreadScopeRow({
   }, [projectIsGit, checkoutMode, onChangeCheckoutMode]);
 
   return (
-    <div className="rise-in flex w-full flex-col items-center gap-3">
+    <div className="rise-in flex w-full flex-col">
       <div className={SCOPE_STRIP_INSET}>
         <div className={SCOPE_STRIP} data-mobile-draft-scope>
           <div className="flex min-w-0 items-center">
@@ -202,7 +195,7 @@ export function ThreadScopeRow({
             />
           </div>
           {projectPath !== null && projectIsGit && (
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex min-w-0 items-center">
               {hostId !== null && checkoutMode === "current" ? (
                 <DeviceCheckoutLabel hostId={hostId} />
               ) : (
@@ -235,11 +228,11 @@ function DeviceCheckoutLabel({ hostId }: { hostId: number }) {
     useHosts().find((h) => h.id === hostId)?.name ?? "the device";
   return (
     <span
-      className="inline-flex h-6 shrink-0 items-center gap-1.5 px-2 text-label font-medium text-muted-foreground"
+      className="inline-flex h-6.5 shrink-0 items-center gap-1.5 px-1.5 text-label text-subtle-foreground"
       title={`Works on the branch checked out on ${deviceName}`}
     >
-      <GitBranch className="size-3" />
-      <span className="max-w-[200px] truncate">
+      <GitBranch className="size-3.5 text-muted-foreground" />
+      <span className="max-w-50 truncate text-foreground">
         {deviceName}&apos;s checkout
       </span>
     </span>
@@ -384,52 +377,54 @@ function BranchControl({
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <button type="button" disabled={disabled} className={GHOST_BTN}>
-          <GitBranch className="size-3 text-muted-foreground" />
-          <span className="font-medium text-muted-foreground">From</span>
-          <span className="max-w-[160px] truncate font-mono text-foreground">
+        <button type="button" disabled={disabled} className={SCOPE_TRIGGER}>
+          <GitBranch className="size-3.5 text-muted-foreground" />
+          <span>From</span>
+          <span className="max-w-40 truncate font-mono text-foreground">
             {baseBranch || "…"}
           </span>
-          <ChevronDown className="size-3 opacity-45" />
+          <ChevronDown className="size-3" />
         </button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-[340px] p-0"
-        align="end"
+        className="w-85 p-0"
+        align="start"
         side="top"
         onOpenAutoFocus={focusCmdkOnOpen}
       >
         <Command>
-          <CommandInput placeholder="Search branches…" className="h-8" />
-          <div className="mx-2 mt-1 mb-1 flex items-center gap-0.5 rounded-md bg-surface-1 p-0.5">
+          <CommandInput placeholder="Search branches…" />
+          <div role="group" aria-label="Show" className="mx-1.5 mt-1 mb-1 flex items-center gap-0.5">
             <button
               type="button"
+              aria-pressed={filterMode === "all"}
               className={cn(
-                "flex-1 rounded-md px-2 py-1 text-label transition-colors duration-150",
+                "flex h-6.5 flex-1 items-center justify-center gap-1.5 rounded-control px-2 text-label transition-[color,background-color] duration-100",
                 filterMode === "all"
-                  ? "bg-background text-foreground shadow-sm"
+                  ? "bg-sel font-semibold text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
               onClick={() => setFilterMode("all")}
             >
-              All <span className="text-caption text-subtle-foreground tabular-nums">{allCount}</span>
+              All <span className="text-caption font-normal text-subtle-foreground tabular-nums">{allCount}</span>
             </button>
             <button
               type="button"
+              aria-pressed={filterMode === "worktrees"}
               className={cn(
-                "flex-1 rounded-md px-2 py-1 text-label transition-colors duration-150",
+                "flex h-6.5 flex-1 items-center justify-center gap-1.5 rounded-control px-2 text-label transition-[color,background-color] duration-100",
                 filterMode === "worktrees"
-                  ? "bg-background text-foreground shadow-sm"
+                  ? "bg-sel font-semibold text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
               onClick={() => setFilterMode("worktrees")}
             >
               Worktrees{" "}
-              <span className="text-caption text-subtle-foreground tabular-nums">{worktreeCount}</span>
+              <span className="text-caption font-normal text-subtle-foreground tabular-nums">{worktreeCount}</span>
             </button>
           </div>
           <CommandList
-            className="max-h-[280px] overflow-y-auto thin-scrollbar [scrollbar-gutter:stable]"
+            className="max-h-70 overflow-y-auto thin-scrollbar [scrollbar-gutter:stable]"
             onWheel={(e) => e.stopPropagation()}
           >
             <CommandEmpty>
@@ -449,7 +444,7 @@ function BranchControl({
                       key={branch.name}
                       value={branch.name}
                       onSelect={() => handleSelect(branch.name)}
-                      className="h-8 gap-2 px-2 text-label"
+                      className="h-7.5 min-h-7.5 gap-2.5 px-2 py-0 text-label"
                       data-checked={active ? "true" : undefined}
                     >
                       <BranchRowIcon
@@ -461,11 +456,11 @@ function BranchControl({
                         {branch.name}
                       </span>
                       {hasWorktree && (
-                        <Eyebrow className="shrink-0 rounded-sm bg-status-working/15 px-1.5 py-0.5 text-status-working">
+                        <Eyebrow className="shrink-0 rounded-sm bg-sel px-1.5 text-muted-foreground">
                           Worktree
                         </Eyebrow>
                       )}
-                      <span className="shrink-0 text-label tabular-nums text-subtle-foreground">
+                      <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
                         {formatRelativeTime(branch.last_commit_unix)}
                       </span>
                     </CommandItem>

@@ -25,7 +25,7 @@ export function PluginCardSummary({
 }) {
   return (
     <div
-      className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2 text-label"
+      className="flex flex-col gap-1 rounded-lg bg-popover px-3 py-2 text-label"
       data-plugin-card-summary={card.installationId}
     >
       <span className="flex items-center gap-1.5 text-muted-foreground">
@@ -82,7 +82,7 @@ function NearViewport({ children }: { children: ReactNode }) {
   }, []);
   return (
     <div ref={boxRef} data-plugin-card-frame={near ? "live" : "parked"}>
-      {near ? children : <div aria-hidden className="rounded-lg border border-border" style={{ height: reservedHeight }} />}
+      {near ? children : <div aria-hidden className="rounded-lg bg-popover" style={{ height: reservedHeight }} />}
     </div>
   );
 }
@@ -145,7 +145,7 @@ function LivePluginConversationCard({ card, workspaceId, threadId: threadIdProp 
           threadId={threadId}
           card={card}
           renderFailure={(message, retry) => (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-label text-muted-foreground">
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-popover px-3 py-2 text-label text-muted-foreground">
               <span>{message}</span>
               <Button size="xs" variant="ghost" onClick={retry}>
                 <RotateCcw />

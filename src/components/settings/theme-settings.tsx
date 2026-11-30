@@ -31,14 +31,14 @@ export function ThemeSettings() {
   const isCustom = customThemes.some((theme) => theme.id === activeTheme.id);
 
   return (
-    <div className="flex items-center gap-4 rounded-lg border border-border/60 bg-muted/30 px-4 py-3.5">
-      <ThemeCoins theme={activeTheme} size={34} />
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+      <ThemeCoins theme={activeTheme} size={30} />
       <div className="min-w-0 flex-1 space-y-0.5">
-        <p className="flex items-center gap-1.5 text-body font-semibold text-foreground">
+        <p className="flex items-baseline gap-2 text-body-sm font-semibold text-foreground">
           <span className="truncate">{activeTheme.label}</span>
           <ThemeSchemeBadge scheme={activeTheme.scheme} />
         </p>
-        <p className="text-body-sm text-subtle-foreground">
+        <p className="text-label text-subtle-foreground">
           {source === "omarchy"
             ? omarchy ? "Following this desktop’s theme. Changes apply automatically." : "Omarchy is unavailable. Using your saved theme until it returns."
             : "Shell, terminal, code and editor. Synced to your account."}

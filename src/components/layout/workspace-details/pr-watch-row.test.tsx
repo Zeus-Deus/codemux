@@ -125,7 +125,7 @@ describe("PrWatchRow", () => {
     } as unknown as Partial<WorkspaceSnapshot>);
     render(<PrWatchRow workspace={split} />);
     const other = await screen.findByTestId("workspace-details-pr-watch-other");
-    expect(other).toHaveTextContent("Watch #99 · other chat");
+    expect(other).toHaveTextContent("#99 · other chat");
     // The focused chat's own row is still there to start a watch.
     expect(screen.getByTestId("workspace-details-pr-watch")).toHaveTextContent("Off");
     fireEvent.click(other);

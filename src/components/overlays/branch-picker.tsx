@@ -12,7 +12,6 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   GitBranch,
@@ -216,15 +215,16 @@ export function BranchPicker({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-label text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground"
+          aria-label={`${isOpenMode ? "Branch" : "Base branch"}: ${baseBranch}`}
+          className="-mx-1.5 inline-flex h-7 min-w-0 items-center gap-1.5 rounded-sm px-1.5 font-mono text-label text-foreground transition-colors duration-100 hover:bg-sel"
           title={baseBranch}
         >
-          {isOpenMode ? <CornerDownRight className="size-3" /> : <GitBranch className="size-3" />}
-          <span className="max-w-[120px] truncate">{baseBranch}</span>
-          <ChevronDown className="size-3 opacity-40" />
+          {isOpenMode && <CornerDownRight className="size-3 text-muted-foreground" />}
+          <span className="max-w-[200px] truncate">{baseBranch}</span>
+          <ChevronDown className="size-3 text-subtle-foreground" />
         </button>
       </PopoverTrigger>
-      <PopoverContent aria-label="Choose branch" className="w-[380px] p-0" align="start">
+      <PopoverContent aria-label="Choose branch" className="w-[420px] p-0" align="start">
         <Command
           label="Search branches"
           shouldFilter={false}
@@ -248,15 +248,11 @@ export function BranchPicker({
           />
 
           {/* Tab bar — hidden in base-only mode */}
-          {!baseOnly && <div className="flex items-center gap-0.5 mx-2 mt-1 mb-1 rounded-md bg-muted/40 p-0.5">
+          {!baseOnly && <div className="mx-1.5 mt-1 mb-1 flex items-center gap-0.5">
             <button
               type="button"
-              className={cn(
-                "flex-1 px-2 py-1 text-label rounded-md transition-colors duration-150",
-                filterMode === "all"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+              aria-pressed={filterMode === "all"}
+              className={cn(FILTER_CLASS, filterMode === "all" && FILTER_ON_CLASS)}
               onClick={() => setFilterMode("all")}
             >
               All{" "}
@@ -264,12 +260,8 @@ export function BranchPicker({
             </button>
             <button
               type="button"
-              className={cn(
-                "flex-1 px-2 py-1 text-label rounded-md transition-colors duration-150",
-                filterMode === "worktrees"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+              aria-pressed={filterMode === "worktrees"}
+              className={cn(FILTER_CLASS, filterMode === "worktrees" && FILTER_ON_CLASS)}
               onClick={() => setFilterMode("worktrees")}
             >
               Worktrees{" "}
@@ -277,7 +269,7 @@ export function BranchPicker({
             </button>
             {syncing && !loading && (
               <span
-                className="flex shrink-0 items-center gap-1 px-1.5 text-caption text-muted-foreground"
+                className="ml-auto flex shrink-0 items-center gap-1 px-1.5 text-caption text-muted-foreground"
                 title="Fetching from origin. New remote branches appear when it finishes."
               >
                 <Spinner className="size-3" aria-hidden />
@@ -291,7 +283,7 @@ export function BranchPicker({
             onWheel={(e) => e.stopPropagation()}
           >
             {loading ? (
-              <div className="flex items-center justify-center py-8 text-label text-muted-foreground">
+              <div role="status" className="flex items-center justify-center py-8 text-label text-muted-foreground">
                 <Spinner className="mr-2 size-3.5" aria-hidden />
                 Loading branches…
               </div>
@@ -347,7 +339,7 @@ export function BranchPicker({
                           key={branch.name}
                           value={branch.name}
                           onSelect={() => handlePrimaryAction(branch)}
-                          className="h-9 text-label gap-2 px-2 group/row"
+                          className="group/row h-8 gap-2 px-2"
                         >
                           {/* Icon */}
                           <BranchIcon
@@ -357,7 +349,7 @@ export function BranchPicker({
                           />
 
                           {/* Name */}
-                          <span className="flex-1 min-w-0 truncate font-mono">
+                          <span className="min-w-16 flex-1 truncate font-mono text-label">
                             {branch.name}
                           </span>
 
@@ -367,43 +359,23 @@ export function BranchPicker({
                             // checked-out branch, so the row whose
                             // primary action behaves differently looked
                             // identical to every other row.
-                            <Badge
-                              variant="secondary"
-                              className="text-micro px-1 py-0 shrink-0"
-                            >
-                              checked out
-                            </Badge>
+                            <BranchTag>checked out</BranchTag>
                           )}
                           {isDefault && (
-                            <Badge
-                              variant="secondary"
-                              className="text-micro px-1 py-0 shrink-0"
-                            >
-                              default
-                            </Badge>
+                            <BranchTag>default</BranchTag>
                           )}
                           {hasPr && (
-                            <Badge
-                              variant="secondary"
-                              className="text-micro px-1 py-0 shrink-0 bg-accent-violet/15 text-accent-violet border-accent-violet/20"
-                            >
-                              PR
-                            </Badge>
+                            <BranchTag>PR</BranchTag>
                           )}
                           {hasOpenWorkspace && (
-                            <Badge
-                              variant="secondary"
-                              className="text-micro px-1 py-0 shrink-0 bg-success/10 text-success border-success/20"
-                            >
-                              active
-                            </Badge>
+                            <BranchTag>active</BranchTag>
                           )}
 
                           {/* Timestamp — visible at rest, swapped for the
                               actions on hover and on the keyboard-selected
                               row, so arrowing shows what Enter will do. */}
                           {!alwaysShowActions && (
-                            <span className="text-label text-subtle-foreground tabular-nums shrink-0 group-hover/row:hidden group-data-[selected=true]/row:hidden">
+                            <span className="shrink-0 text-caption tabular-nums text-subtle-foreground group-hover/row:hidden group-data-[selected=true]/row:hidden">
                               {formatRelativeTime(branch.last_commit_unix)}
                             </span>
                           )}
@@ -417,7 +389,6 @@ export function BranchPicker({
                           )}>
                             <Button
                               type="button"
-                              variant="inverse"
                               size="xs"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -425,16 +396,16 @@ export function BranchPicker({
                               }}
                             >
                               {primaryLabel}
-                              <kbd className="opacity-50">↵</kbd>
+                              <kbd className="font-mono text-caption font-normal">↵</kbd>
                             </Button>
                             {!baseOnly && <Button
                               type="button"
-                              variant="secondary"
+                              variant="outline"
                               size="xs"
                               onClick={(e) => handleSecondaryAction(e, branch)}
                             >
                               {secondaryLabel}
-                              <kbd className="opacity-50">⌃↵</kbd>
+                              <kbd className="font-mono text-caption font-normal text-subtle-foreground">⌃↵</kbd>
                             </Button>}
                           </span>
                         </CommandItem>
@@ -447,6 +418,19 @@ export function BranchPicker({
         </Command>
       </PopoverContent>
     </Popover>
+  );
+}
+
+const FILTER_CLASS =
+  "inline-flex h-6.5 items-center gap-1.5 rounded-control px-2.5 text-label text-muted-foreground transition-colors duration-100 hover:text-foreground";
+const FILTER_ON_CLASS = "bg-sel font-semibold text-foreground";
+
+/** A neutral tag on a branch row: checked out, default, PR, active. */
+function BranchTag({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="shrink-0 text-caption text-subtle-foreground">
+      {children}
+    </span>
   );
 }
 

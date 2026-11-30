@@ -1,5 +1,5 @@
 import { isRemoteClient } from "@/components/remote/is-remote-client";
-import { ArrowUpRight, Check, GitMerge, ListPlus } from "lucide-react";
+import { ArrowUpRight, GitMerge, ListPlus } from "lucide-react";
 import { memo, useContext, useMemo, useState } from "react";
 
 import {
@@ -23,8 +23,7 @@ import {
 } from "@/lib/agent-chat/follow-ups";
 import { codexTurnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
 import { sessionProviderLabel } from "@/lib/agent-chat/session-mentions";
-import { statusTone } from "@/lib/agent-chat/subagents";
-import type { SubagentView, SubagentViewStatus, ToolCallItem } from "@/lib/agent-chat/types";
+import type { SubagentView, ToolCallItem } from "@/lib/agent-chat/types";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
@@ -33,7 +32,7 @@ import {
   selectModel,
   useProviderCapabilities,
 } from "@/stores/provider-capabilities-store";
-import { Badge } from "@/components/ui/badge";
+import { StatusIndicator, type StatusKind } from "@/components/ui/status-indicator";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -55,28 +54,19 @@ import { ReasoningPicker } from "./pickers/ReasoningPicker";
 import { ProviderLogo } from "./provider-logo";
 
 /** Same tones as the delegation card, so a started task reads the same. */
-const PHASE_TONE: Record<DelegationPhase, SubagentViewStatus> = {
-  starting: "pending",
-  working: "running",
-  waiting: "failed",
-  paused: "interrupted",
-  done: "completed",
-  failed: "failed",
-  stopped: "stopped",
-};
-
 const PHASE_LABEL: Record<DelegationPhase, string> = {
   ...DELEGATION_PHASE_LABEL,
   waiting: "Waiting for your answer",
 };
 
-const PHASE_DOT: Record<Exclude<DelegationPhase, "starting">, string> = {
-  working: "bg-status-working",
-  waiting: "bg-status-attention motion-safe:animate-pulse",
-  paused: "bg-status-working/60",
-  done: "bg-status-open",
-  failed: "bg-status-attention",
-  stopped: "bg-muted-foreground/60",
+const PHASE_STATUS: Record<DelegationPhase, StatusKind> = {
+  starting: "working",
+  working: "working",
+  waiting: "needs-you",
+  paused: "idle",
+  done: "done",
+  failed: "failed",
+  stopped: "idle",
 };
 
 const FALLBACK_PROVIDERS: FollowUpProvider[] = [
@@ -275,23 +265,22 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
   return (
     <div
       data-testid="suggested-tasks-card"
-      className="overflow-hidden rounded-md border border-hairline-strong bg-surface-1"
+      className="flex flex-col gap-1 rounded-lg bg-soft px-3.5 py-2.5"
     >
       {/* min-h keeps the header still when its buttons come and go. */}
-      <div className="flex min-h-10 items-center gap-2.5 border-b border-hairline px-3 py-2">
+      <div className="flex min-h-8 items-center gap-2.5">
         <ListPlus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-label font-medium text-foreground/90">
+        <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
           {count} suggested task{count === 1 ? "" : "s"}
         </span>
         {writable && mergeable > 0 && (
           <Button
-            variant="ghost"
+            variant="secondary"
             size="xs"
             data-testid="suggested-tasks-merge-all"
             disabled={merging}
             onClick={() => void mergeAll()}
             title={`Merge this chat's ${mergeable} finished branch${mergeable === 1 ? "" : "es"} into this workspace`}
-            className="text-muted-foreground"
           >
             {merging ? <Spinner className="size-3" aria-hidden /> : <GitMerge aria-hidden />}
             {merging ? "Merging…" : "Merge all"}
@@ -316,14 +305,14 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
           data-testid="suggested-tasks-merge-result"
           role="status"
           className={cn(
-            "border-b border-hairline px-3 py-2 text-label",
-            summary.failed ? "text-status-attention" : "text-muted-foreground",
+            "text-label",
+            summary.failed ? "text-bad" : "text-muted-foreground",
           )}
         >
           {summary.text}
         </p>
       )}
-      <ul className="flex flex-col divide-y divide-hairline">
+      <ul className="flex flex-col gap-1">
         {tasks.map((task, index) => {
           const run = resolvedRun(index);
           return (
@@ -378,7 +367,7 @@ function SuggestedTaskRow({
     <li
       data-testid="suggested-task-row"
       data-state={state ? state.phase : "suggested"}
-      className="flex flex-col gap-1.5 px-3 py-2.5"
+      className="flex flex-col gap-1.5 py-2"
     >
       <div className="min-w-0">
         <p className="truncate text-body-sm font-medium text-foreground" title={task.title}>
@@ -491,7 +480,6 @@ function RunPicker({
 
 function StartedStatus({ state }: { state: StartedTaskState }) {
   const caps = useProviderCapabilities();
-  const tone = statusTone(PHASE_TONE[state.phase]);
   const open =
     state.childThreadId != null ? () => void openDelegatedChat(state.childThreadId!) : null;
   const ranOn = state.provider ? runLabel(caps, state.provider, state.model, state.effort) : null;
@@ -507,16 +495,12 @@ function StartedStatus({ state }: { state: StartedTaskState }) {
     .join(" · ");
   return (
     <div data-testid="suggested-task-status" className="flex min-w-0 items-center gap-2">
-      <Badge variant="secondary" className={tone.chipBg}>
-        {state.phase === "starting" ? (
-          <Spinner className="size-3" aria-hidden />
-        ) : state.merged ? (
-          <Check aria-hidden />
-        ) : (
-          <span className={cn("size-1.5 shrink-0 rounded-full", PHASE_DOT[state.phase])} aria-hidden />
-        )}
-        {state.merged ? "Merged" : PHASE_LABEL[state.phase]}
-      </Badge>
+      <StatusIndicator
+        showLabel
+        status={state.merged ? "done" : PHASE_STATUS[state.phase]}
+        label={state.merged ? "Merged" : PHASE_LABEL[state.phase]}
+        className="shrink-0 text-label"
+      />
       {state.provider && ranOn && (
         <span
           data-testid="suggested-task-model"
@@ -530,7 +514,7 @@ function StartedStatus({ state }: { state: StartedTaskState }) {
       <span
         className={cn(
           "min-w-0 flex-1 truncate text-label",
-          state.phase === "failed" ? "text-status-attention" : "text-muted-foreground",
+          state.phase === "failed" ? "text-bad" : "text-muted-foreground",
         )}
         title={[state.line, detail].filter(Boolean).join("\n")}
       >
@@ -538,12 +522,11 @@ function StartedStatus({ state }: { state: StartedTaskState }) {
       </span>
       {open && (
         <Button
-          variant="ghost"
+          variant="secondary"
           size="xs"
           data-testid="suggested-task-open"
           onClick={open}
           title="Open its workspace"
-          className="text-muted-foreground"
         >
           Open
           <ArrowUpRight aria-hidden />

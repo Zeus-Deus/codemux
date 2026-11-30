@@ -1,6 +1,10 @@
+import { useSidebarViewStore } from "@/components/layout/sidebar-view-store";
+import { remoteWorkspaces, type RemoteWorkspace } from "@/environments/remote-workspaces";
+import { useEnvironmentsStore, type EnvironmentView } from "@/environments/store";
 import { getWorkspaceStatus } from "@/lib/pane-status";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
+import { useSidebarInboxStore } from "@/stores/sidebar-inbox-store";
 import {
   useSidebarDensityStore,
   type StatusMark,
@@ -13,7 +17,7 @@ import type { PaneStatus, WorkspaceSnapshot } from "@/tauri/types";
  * first. An item with no mark yet ranks as newest (it just started blocking as
  * far as we can tell); ties keep the input order.
  */
-export function sortOldestBlockedFirst<T>(
+function sortOldestBlockedFirst<T>(
   items: readonly T[],
   idOf: (item: T) => string,
   statusSince: Readonly<Record<string, StatusMark>>,
@@ -35,18 +39,19 @@ export function sortOldestBlockedFirst<T>(
     .map(({ item }) => item);
 }
 
-/** Every workspace waiting on the user, oldest-blocked first. */
+/** Every workspace waiting on the user, oldest-blocked first. `remoteIds`
+ *  are blocked workspaces on the account's other machines, ranked in the
+ *  same queue. */
 export function needsYouWorkspaceIds(
   workspaces: readonly WorkspaceSnapshot[],
   paneStatuses: Readonly<Record<string, PaneStatus>>,
   statusSince: Readonly<Record<string, StatusMark>>,
+  remoteIds: readonly string[] = [],
 ): string[] {
-  const blocked = workspaces.filter(
-    (ws) => getWorkspaceStatus(ws.surfaces, paneStatuses) === "permission",
-  );
-  return sortOldestBlockedFirst(blocked, (ws) => ws.workspace_id, statusSince).map(
-    (ws) => ws.workspace_id,
-  );
+  const local = workspaces
+    .filter((ws) => getWorkspaceStatus(ws.surfaces, paneStatuses) === "permission")
+    .map((ws) => ws.workspace_id);
+  return sortOldestBlockedFirst([...remoteIds, ...local], (id) => id, statusSince);
 }
 
 /**
@@ -65,17 +70,89 @@ export function nextNeedsYouTarget(
   return target === currentId ? null : target;
 }
 
-/** Activate the next workspace that needs the user. False when none does, or
- *  the user is already on the only one. */
-export function jumpToNextNeedsYou(): boolean {
+export function remoteNeedsYouWorkspaceIds(rows: readonly RemoteWorkspace[]): string[] {
+  return rows
+    .filter((row) => row.status === "permission")
+    .map((row) => row.workspace.workspace_id);
+}
+
+/** Observe every remote snapshot, including transitions between React renders. */
+export function trackRemoteNeedsYou(): () => void {
+  const { observeStatus } = useSidebarDensityStore.getState();
+  let blocked = new Set<string>();
+  const update = (environments: Record<string, EnvironmentView>) => {
+    const next = new Set<string>();
+    for (const { workspace, machine, status } of remoteWorkspaces(Object.values(environments))) {
+      const id = workspace.workspace_id;
+      if (status === "permission") {
+        observeStatus(id, "permission");
+        next.add(id);
+      } else if (!machine.live && blocked.has(id)) {
+        // A dropped connection says nothing about whether the agent unblocked.
+        next.add(id);
+      }
+    }
+    for (const id of blocked) {
+      if (!next.has(id) && useSidebarDensityStore.getState().statusSince[id]?.status === "permission") {
+        observeStatus(id, null);
+      }
+    }
+    blocked = next;
+  };
+  update(useEnvironmentsStore.getState().environments);
+  return useEnvironmentsStore.subscribe((state, previous) => {
+    if (state.environments !== previous.environments) update(state.environments);
+  });
+}
+
+/** The last jump that landed on another machine's workspace. Such a jump
+ *  cannot activate its target, so this is what lets the next press walk on
+ *  from it, for as long as the user stays on the workspace they jumped from. */
+let lastRemoteJump: { id: string; from: string | null } | null = null;
+
+function needsYouQueue() {
   const store = useAppStore.getState();
+  const activeId = selectActiveWorkspaceId(store);
+  const remoteIds = useSidebarInboxStore.getState().remoteJumpAvailable
+    ? remoteNeedsYouWorkspaceIds(remoteWorkspaces(Object.values(useEnvironmentsStore.getState().environments)))
+    : [];
   const ids = needsYouWorkspaceIds(
     store.appState?.workspaces ?? [],
     store.appState?.pane_statuses ?? {},
     useSidebarDensityStore.getState().statusSince,
+    remoteIds,
   );
-  const target = nextNeedsYouTarget(ids, selectActiveWorkspaceId(store));
+  // A lone remote blocker remains a jump target so the user can reveal its
+  // row again after moving away from Activity.
+  const current =
+    ids.length > 1 &&
+    lastRemoteJump &&
+    lastRemoteJump.from === activeId &&
+    remoteIds.includes(lastRemoteJump.id)
+      ? lastRemoteJump.id
+      : activeId;
+  return { target: nextNeedsYouTarget(ids, current), remoteIds, activeId };
+}
+
+/** Whether the jump has somewhere to go. */
+export function canJumpToNextNeedsYou(): boolean {
+  return needsYouQueue().target !== null;
+}
+
+/** Go to the next workspace that needs the user: activate it, or, for one on
+ *  another machine, scroll its sidebar card into view. False when none does,
+ *  or the user is already on the only one. */
+export function jumpToNextNeedsYou(): boolean {
+  const { target, remoteIds, activeId } = needsYouQueue();
   if (!target) return false;
+  if (remoteIds.includes(target)) {
+    lastRemoteJump = { id: target, from: activeId };
+    useSidebarViewStore.getState().setView("activity");
+    useSidebarInboxStore.getState().setRemoteJumpId(target);
+    return true;
+  }
+  lastRemoteJump = null;
+  useSidebarInboxStore.getState().setRemoteJumpId(null);
   activateWorkspaceInteraction(target).catch(console.error);
   return true;
 }

@@ -1,4 +1,5 @@
-import { Kbd } from "@/components/ui/kbd";
+import { KbdKeys } from "@/components/ui/kbd";
+import { useShortcutLabel } from "@/components/ui/menu-chrome";
 import { useCallback, useLayoutEffect } from "react";
 import {
   Terminal,
@@ -6,6 +7,7 @@ import {
   ExternalLink,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
@@ -19,32 +21,27 @@ import {
 import { ensureEditorsDetected } from "@/stores/editor-discovery-store";
 import { toast } from "@/lib/toast";
 import { runDeleteWithForceToast } from "@/hooks/use-force-delete";
-import logomark from "@/assets/codemux-logomark.svg";
 import { markPaneReady } from "@/lib/perf/interaction-trace";
 
 interface ActionRowProps {
   icon: React.ReactNode;
   label: string;
-  keys: string[];
+  /** The `keybind-registry` action that does the same thing, if any. */
+  actionId?: string;
   onClick: () => void;
 }
 
-function ActionRow({ icon, label, keys, onClick }: ActionRowProps) {
+function ActionRow({ icon, label, actionId, onClick }: ActionRowProps) {
+  const keys = useShortcutLabel(actionId);
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-body text-subtle-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
+      className="flex h-8 w-full items-center gap-2.5 rounded-control px-2 text-left text-body-sm text-foreground transition-colors duration-100 hover:bg-sel"
     >
-      <span className="rounded-sm p-1 text-subtle-foreground transition-colors duration-150 group-hover:text-foreground">
-        {icon}
-      </span>
-      <span className="flex-1 text-left">{label}</span>
-      <span className="flex items-center gap-1">
-        {keys.map((k) => (
-          <Kbd key={k}>{k}</Kbd>
-        ))}
-      </span>
+      <span className="flex shrink-0 text-muted-foreground">{icon}</span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {keys && <KbdKeys keys={keys} />}
     </button>
   );
 }
@@ -137,42 +134,29 @@ export function EmptyWorkspaceState() {
   }, [workspaceId, ws?.title, canRemoveWorktree]);
 
   return (
-    <div className="flex h-full flex-1 items-center justify-center px-6 py-10">
-      <div className="w-full max-w-sm">
-        {/* Logomark */}
-        <div className="mb-8 flex items-center justify-center">
-          <img
-            src={logomark}
-            alt=""
-            className="h-12 w-auto select-none opacity-25"
-            draggable={false}
-          />
-        </div>
-
-        {/* Action rows */}
-        <div className="mx-auto grid w-full gap-0.5">
+    <div className="flex h-full flex-1 items-center justify-center px-6 pb-12 pt-10">
+      <div className="flex w-full max-w-sm flex-col gap-7">
+        <div className="flex flex-col gap-0.5">
           <ActionRow
             icon={<Terminal className="size-4" />}
-            label="Open Terminal"
-            keys={["Ctrl", "T"]}
+            label="Open terminal"
+            actionId="newTab"
             onClick={handleOpenTerminal}
           />
           <ActionRow
             icon={<Globe className="size-4" />}
-            label="Open Browser"
-            keys={["Ctrl", "Alt", "B"]}
+            label="Open browser"
             onClick={handleOpenBrowser}
           />
           <ActionRow
             icon={<ExternalLink className="size-4" />}
-            label="Open in Editor"
-            keys={["Ctrl", "Shift", "E"]}
+            label="Open in editor"
             onClick={handleOpenInEditor}
           />
           <ActionRow
             icon={<Search className="size-4" />}
-            label="Search Files"
-            keys={["Ctrl", "Shift", "P"]}
+            label="Search files"
+            actionId="fileSearch"
             onClick={handleSearchFiles}
           />
         </div>
@@ -180,16 +164,18 @@ export function EmptyWorkspaceState() {
         {/* Delete / close workspace — the label matches the action the
             backend will actually take: only a per-branch worktree is
             deleted (files removed); everything else is closed. */}
-        <div className="mt-8 flex justify-center">
-          <button
-            type="button"
-            onClick={handleDeleteWorkspace}
-            className="flex items-center gap-1.5 text-label text-subtle-foreground transition-colors duration-150 hover:text-muted-foreground"
-          >
-            <Trash2 className="size-3" />
-            {canRemoveWorktree ? "Delete workspace" : "Close workspace"}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleDeleteWorkspace}
+          className={
+            canRemoveWorktree
+              ? "flex h-6 items-center gap-2 self-start rounded-sm px-2 text-label text-subtle-foreground transition-colors duration-100 hover:bg-bad-soft hover:text-bad"
+              : "flex h-6 items-center gap-2 self-start rounded-sm px-2 text-label text-subtle-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground"
+          }
+        >
+          {canRemoveWorktree ? <Trash2 className="size-3" /> : <X className="size-3" />}
+          {canRemoveWorktree ? "Delete workspace" : "Close workspace"}
+        </button>
       </div>
     </div>
   );

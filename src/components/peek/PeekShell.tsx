@@ -203,7 +203,7 @@ export function PeekShell({ content, workspaceId, allowExit = true }: {
       } as CSSProperties}
       className={cn(
         "absolute right-3.5 z-30 flex h-(--peek-h) w-(--peek-w) flex-col overflow-hidden",
-        "rounded-lg border border-border bg-popover shadow-2xl",
+        "rounded-lg bg-popover shadow-float",
         "animate-in fade-in slide-in-from-bottom-1 duration-250 ease-out motion-reduce:animate-none",
         "data-[state=closed]:pointer-events-none data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:slide-out-to-bottom-1 data-[state=closed]:fill-mode-forwards",
       )}>
@@ -211,19 +211,19 @@ export function PeekShell({ content, workspaceId, allowExit = true }: {
         <PeekStatus status={shown.status} label={shown.statusLabel} />
         {shown.icon}
         <span className={cn("min-w-0 flex-1 truncate text-label", shown.titlePresentation === "url"
-          ? "rounded-md border border-border px-2 py-1 font-mono text-muted-foreground"
+          ? "rounded-md border border-line-strong px-2 py-1 font-mono text-muted-foreground"
           : "font-medium text-foreground")}>{shown.title}</span>
         {shown.dock && <Tooltip>
           <TooltipTrigger asChild>
             <button type="button" onClick={shown.dock} aria-label="Open in side panel"
-              className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground">
+              className="flex size-6.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground">
               <PanelRightOpen className="size-3.5" aria-hidden />
             </button>
           </TooltipTrigger>
           <TooltipContent side="bottom">Open in side panel</TooltipContent>
         </Tooltip>}
         <button type="button" onClick={shown.close} aria-label="Close preview"
-          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground">
+          className="flex size-6.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground">
           <X className="size-3.5" aria-hidden />
         </button>
       </PanelHeader>

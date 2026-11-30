@@ -1,55 +1,39 @@
 /**
- * Workspace details — the card behind the square-menu toggle in the title
- * bar's fixed top-right cluster (design reference: T3 Code's thread details
- * card and DP Code's Environment panel).
+ * Workspace details — the floating card behind the toggle in the title
+ * bar's fixed top-right cluster.
  *
- * It gathers what used to be a row of title-bar buttons (Run, Open in
- * editor) together with the workspace's version-control state and its live
- * agents, so the band itself stays quiet:
+ * A column of facts about the workspace, each a quiet label and its value,
+ * showing only the rows that apply:
  *
- *   Where        device · worktree/local
- *   Open in …    default editor, chevron picks another
- *   Run          the project's run command, chevron configures it
- *   ──────────
- *   Branch       ahead / behind
- *   PR           the branch's change request, when there is one
- *   Watch        CI & review watch on that PR
- *   Issue        the linked issue, opens its details
- *   Git action   Commit / Push / Pull / Sync / Publish, chevron for the rest
- *   Changes      +N −N, opens the Changes pane
- *   ──────────
- *   Live         background browser and plugin status controls
- *   ──────────
- *   Agents       running subagents, workflow run, task list
+ *   Project · Runs on · Branch · Pull request · Watch · Changes · Issue
+ *   Agent · Tasks · Context · Subagents · Workflow · Browser · Live
  *
- * Like T3's card it is pinned and on by default: it sits in the workspace
- * column's top-right corner while you work, so agents can be watched as
- * they come and go, and only the toggle (or its shortcut) hides it — which
- * then sticks across restarts (`ui-store`). When the column is too narrow
- * to hold it beside the chat, it turns into a light-dismiss popover in the
- * same corner, closed until asked for.
+ * then two quiet actions: open in an editor, and the git action this
+ * workspace most likely wants next (its chevron lists the rest).
+ *
+ * It is pinned and on by default: it sits in the workspace column's
+ * top-right corner while you work, and only the toggle (or its shortcut)
+ * hides it — which then sticks across restarts (`ui-store`). When the
+ * column is too narrow to hold it beside the chat, it turns into a
+ * light-dismiss popover in the same corner, closed until asked for.
  */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  Bot,
   ChevronDown,
-  CircleDot,
   Download,
-  FileDiff,
-  Folder,
-  FolderGit2,
-  GitBranch,
   GitCommitHorizontal,
   GitPullRequestCreateArrow,
-  Globe,
-  ListChecks,
-  Monitor,
   SquareMenu,
   Upload,
-  Workflow,
 } from "lucide-react";
 
 import { useBackgroundBrowserSession } from "@/components/browser/background-browser-indicator";
@@ -59,18 +43,16 @@ import { COMPOSER_STATUS_AREA } from "@/sdk/areas";
 import { openDelegatedChat } from "@/components/chat/delegation-actions";
 import { TickingText } from "@/components/chat/TickingText";
 import {
-  PrStatusIcon,
   humanizePrState,
   normalizePrState,
   prStatusTextClass,
 } from "@/components/github/pr-status-icon";
 import { IssueDetailPopover } from "@/components/github/issue-detail-popover";
-import { EditorIcon } from "@/components/icons/editor-icon";
+import { providerLabel } from "@/components/chat/provider-logo";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -78,7 +60,9 @@ import {
   PopoverAnchor,
   PopoverContent,
 } from "@/components/ui/popover";
+import { Meter } from "@/components/ui/meter";
 import { Spinner } from "@/components/ui/spinner";
+import { StatusIndicator, StatusSymbol } from "@/components/ui/status-indicator";
 import { useActiveChatTasks } from "@/hooks/use-active-chat-tasks";
 import { useEditorLauncher } from "@/hooks/use-editor-launcher";
 import { showNoGitState, useInitializeGit } from "@/hooks/use-initialize-git";
@@ -92,16 +76,34 @@ import {
   subagentWaves,
 } from "@/lib/agent-chat/subagents";
 import type { ChatViewItem } from "@/lib/agent-chat/types";
+import { fallbackModelLabel } from "@/lib/agent-chat/capability-defaults";
+import {
+  contextUsageForProvider,
+  deriveContextUsageDisplay,
+  formatContextPercentage,
+  formatContextTokens,
+  resolveContextWindowTokens,
+} from "@/lib/agent-chat/context-usage";
 import { openExternalUrl } from "@/lib/open-url";
 import { currentFocus, restoreFocus } from "@/lib/focus-return";
 import { providerForWorkspace, providerRef } from "@/lib/source-control";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
-import { useActiveWorkspace, useHomeDir } from "@/stores/app-store";
+import {
+  projectDisplayName,
+  resolveProjectRoot,
+  useActiveWorkspace,
+  useHomeDir,
+} from "@/stores/app-store";
 import { useBrowserPeekStore } from "@/stores/browser-peek-store";
 import { useHosts } from "@/stores/hosts-store";
 import { useLocalDeviceName } from "@/stores/local-device-store";
+import {
+  selectCapabilities,
+  selectModel,
+  useProviderCapabilities,
+} from "@/stores/provider-capabilities-store";
 import { useUIStore, type RightPanelTab } from "@/stores/ui-store";
 import { useWorkspaceWorkflow } from "@/components/workflow/use-workspace-workflow";
 import {
@@ -110,26 +112,21 @@ import {
   gitPullChanges,
   gitPushChanges,
 } from "@/tauri/commands";
-import type { WorkspaceSnapshot } from "@/tauri/types";
+import type { AgentChatProviderKind, WorkspaceSnapshot } from "@/tauri/types";
 
 import { EditorMenuItems } from "../editor-menu-items";
 import { PaneActionButton } from "../right-panel/pane-actions";
-import { RunButton } from "../run-button";
 import { PrWatchRow } from "./pr-watch-row";
 import {
-  DETAILS_CHEVRON,
-  DETAILS_DIFF_STAT,
-  DETAILS_ICON,
-  DETAILS_LABEL,
+  DETAILS_ACTION,
+  DETAILS_ACTION_CHEVRON,
+  DETAILS_KEY,
   DETAILS_MENU_ICON,
-  DETAILS_MENU_ITEM,
+  DETAILS_MONO,
   DETAILS_ROW,
-  DETAILS_SPLIT_GROUP,
-  DETAILS_SPLIT_PRIMARY,
-  DETAILS_SPLIT_SECONDARY,
-  DETAILS_SPLIT_SEPARATOR,
   DETAILS_STATIC_ROW,
   DETAILS_TRAILING,
+  DETAILS_VALUE,
 } from "./styles";
 
 const EMPTY_MESSAGES: ChatViewItem[] = [];
@@ -149,21 +146,29 @@ const DETAILS_CARD_WIDTH_REM = 17.5;
 const DETAILS_CARD_TOP_REM = 2.75;
 /** Bottom air when the card is clipped to the window. */
 const DETAILS_CARD_BOTTOM_GAP_REM = 0.75;
-/** Air the card keeps from the centered chat column beside it. */
-const DETAILS_CARD_CLEARANCE_REM = 1;
+/** The card's inset from the column's right edge, matching its gap below
+ *  the title-bar buttons. */
+export const DETAILS_CARD_EDGE_GAP_REM = 0.625;
 /** Shorter than this and the card is a scrolling sliver: use the popover. */
 const DETAILS_CARD_MIN_HEIGHT_REM = 10;
-/** The chat column's max width (`CHAT_COLUMN` in chat-column.ts). */
-const CHAT_COLUMN_MAX_REM = 47.5;
+/** Narrowest chat lane left beside a pinned card that still reads well. */
+const DETAILS_CARD_MIN_LANE_REM = 39;
 
 /**
- * Pinned while the card fits in the workspace column's top-right corner
- * without covering anything; otherwise `null` — the card becomes a popover
- * in that same corner. This is T3 Code's rule (pin while a readable chat
- * lane fits beside the card), with two Codemux differences: the chat stays
- * centered rather than shifting over, and only a surface that is one chat
- * pane has that free margin at all — a terminal, an editor or a split runs
- * edge to edge, so a pinned card would sit on its content.
+ * The width a pinned card takes from the right of the workspace column: the
+ * card and its inset from the edge. While the card is pinned the chat lane
+ * gives up this much, so the conversation centres in what is left and never
+ * runs under the card; the chat column's own side padding is the air
+ * between them.
+ */
+export const DETAILS_CARD_RESERVE_REM = DETAILS_CARD_WIDTH_REM + DETAILS_CARD_EDGE_GAP_REM;
+
+/**
+ * Pinned while a readable chat lane is left beside the card in the
+ * workspace column's top-right corner; otherwise `null` — the card becomes a
+ * popover in that same corner. Only a surface that is one chat pane has a
+ * lane to give up: a terminal, an editor or a split runs edge to edge, so a
+ * pinned card would sit on its content.
  */
 export function resolveDetailsCardPlacement({
   columnWidth,
@@ -183,10 +188,8 @@ export function resolveDetailsCardPlacement({
   if (!soleChat) return null;
   const width = DETAILS_CARD_WIDTH_REM * remPx;
   const top = DETAILS_CARD_TOP_REM * remPx;
-  const chatWidth = Math.min(CHAT_COLUMN_MAX_REM * remPx, columnWidth - 2 * remPx);
-  const chatRight = (columnWidth + chatWidth) / 2;
-  const cardLeft = columnWidth - edgeGap - width;
-  if (cardLeft - chatRight < DETAILS_CARD_CLEARANCE_REM * remPx) return null;
+  const lane = columnWidth - edgeGap - width;
+  if (lane < DETAILS_CARD_MIN_LANE_REM * remPx) return null;
   const maxHeight = viewportHeight - top - DETAILS_CARD_BOTTOM_GAP_REM * remPx;
   if (maxHeight < DETAILS_CARD_MIN_HEIGHT_REM * remPx) return null;
   return { top, width, maxHeight };
@@ -215,16 +218,11 @@ const viewportHeight = () => window.innerHeight;
 
 const TOGGLE_SELECTOR = "[data-testid='workspace-details-toggle']";
 
-const CARD_SCROLL = "thin-scrollbar overflow-y-auto border border-border bg-popover";
+const CARD_SCROLL = "thin-scrollbar overflow-y-auto";
 
-/** The pinned card is part of the canvas, not a menu over it: a quieter
- *  lift than the popover's menu plume (`cm-menu-surface`), but the same
- *  theme radius and raised-surface lines, so the card reads as one object
- *  in both modes. */
-const PINNED_SURFACE = cn(
-  CARD_SCROLL,
-  "cm-raised-surface rounded-lg shadow-[0_6px_24px_-10px_oklch(0_0_0/0.3)] dark:shadow-[0_8px_28px_-12px_oklch(0_0_0/0.6)]",
-);
+/** One floating-panel recipe for both forms, so the card reads as the same
+ *  object pinned or as a popover. */
+const PINNED_SURFACE = cn(CARD_SCROLL, "rounded-lg bg-popover shadow-float");
 
 const POPOVER_SURFACE = cn(CARD_SCROLL, "cm-menu-surface");
 
@@ -277,15 +275,17 @@ export function WorkspaceDetailsHost({
    *  Enter, the composer after the shortcut. */
   const focusOriginRef = useRef<HTMLElement | null>(null);
 
-  // The toggle and its shortcut act on whichever form is showing.
-  useEffect(() => {
+  // The toggle and its shortcut act on whichever form is showing, and the
+  // chat lane makes room for a pinned card; a layout effect so the lane
+  // moves in the same frame the card appears.
+  useLayoutEffect(() => {
     setMode(mode);
   }, [mode, setMode]);
 
-  // The shortcut handler gates on this, so it never flips the saved
-  // preference for a card that is not mounted (Settings, the new-project
-  // screen, a utility page, a draft, a fully expanded panel).
-  useEffect(() => {
+  // The shortcut handler gates on this, and the chat lane only makes room
+  // for a card that is mounted (never under Settings, the new-project
+  // screen, a utility page, a draft or a fully expanded panel).
+  useLayoutEffect(() => {
     setHosted(true);
     return () => setHosted(false);
   }, [setHosted]);
@@ -470,137 +470,66 @@ function WorkspaceDetailsCard({
   };
 
   return (
-    <div className="flex flex-col">
-      <WorkspaceSection workspace={workspace} onClose={onClose} />
+    <div className="flex flex-col p-1.5">
+      <WorkspaceSection workspace={workspace} />
       <VersionControlSection workspace={workspace} openPane={openPane} onClose={onClose} />
-      <LiveSection workspace={workspace} onOpened={onClose} />
       <AgentsSection workspace={workspace} openPane={openPane} onNavigate={onClose} />
+      <LiveSection workspace={workspace} onOpened={onClose} />
+      <ActionsFooter workspace={workspace} openPane={openPane} onClose={onClose} />
     </div>
   );
 }
 
+/** A group of rows. Every row in it may render nothing; it then hides. */
 function Section({
   children,
-  title,
-  separated = true,
   testId,
 }: {
   children: React.ReactNode;
-  title?: React.ReactNode;
-  separated?: boolean;
   testId?: string;
 }) {
   return (
-    <section
-      data-testid={testId}
-      className={cn(
-        "flex flex-col gap-px p-1.5 empty:hidden",
-        separated && "border-t border-border",
-      )}
-    >
-      {title && (
-        <h3 className="flex h-7 items-center px-2.5 text-label font-medium text-muted-foreground">
-          {title}
-        </h3>
-      )}
+    <div data-testid={testId} className="flex flex-col empty:hidden">
       {children}
-    </section>
+    </div>
   );
 }
 
-// ── Workspace: where it runs, open in editor, run ──
+/** The label column of a row. */
+function Key({ children }: { children?: React.ReactNode }) {
+  return <span className={DETAILS_KEY}>{children}</span>;
+}
 
-function WorkspaceSection({
-  workspace,
-  onClose,
-}: {
-  workspace: WorkspaceSnapshot;
-  onClose: () => void;
-}) {
+// ── Workspace: project and where it runs ──
+
+function WorkspaceSection({ workspace }: { workspace: WorkspaceSnapshot }) {
   const hosts = useHosts();
   const localName = useLocalDeviceName();
+  const homeDir = useHomeDir();
   const isRemote = workspace.host_id !== null && workspace.host_id !== undefined;
   const deviceName = isRemote
     ? (hosts.find((h) => h.id === workspace.host_id)?.name ?? "Remote host")
     : (localName ?? "This device");
   const isWorktree = !!workspace.worktree_path;
+  const projectName = projectDisplayName(resolveProjectRoot(workspace), homeDir);
 
   return (
-    <Section separated={false} testId="workspace-details-workspace">
+    <Section testId="workspace-details-workspace">
+      <div className={DETAILS_STATIC_ROW}>
+        <Key>Project</Key>
+        <span className={DETAILS_VALUE}>{projectName}</span>
+      </div>
       <div className={DETAILS_STATIC_ROW} title={workspace.worktree_path ?? workspace.cwd}>
-        {/* One icon, like every other row, so the labels share a column;
-            the checkout kind rides on the right with its own glyph. */}
-        <Monitor className={DETAILS_ICON} />
-        <span className={DETAILS_LABEL}>{deviceName}</span>
-        <span className={DETAILS_TRAILING}>
-          {isWorktree ? (
-            <FolderGit2 className="size-3.5" aria-hidden />
-          ) : (
-            <Folder className="size-3.5" aria-hidden />
-          )}
-          {isWorktree ? "Worktree" : "Local"}
+        <Key>Runs on</Key>
+        <span className={DETAILS_VALUE}>
+          {deviceName} · {isWorktree ? "Worktree" : "Local"}
         </span>
       </div>
-      <OpenInEditorRow onOpened={onClose} />
-      <RunButton workspaceId={workspace.workspace_id} variant="panel" />
     </Section>
   );
 }
 
-function OpenInEditorRow({ onOpened }: { onOpened: () => void }) {
-  const { editors, defaultEditor, defaultEditorId, isLoading, open, unavailable } =
-    useEditorLauncher();
-  if (unavailable) return null;
-
-  const openWith = (editorId: string) => {
-    open(editorId);
-    onOpened();
-  };
-
-  return (
-    <DropdownMenu>
-      <div role="group" className={DETAILS_SPLIT_GROUP}>
-        <button
-          type="button"
-          disabled={isLoading || !defaultEditor}
-          onClick={() => defaultEditor && openWith(defaultEditor.id)}
-          className={DETAILS_SPLIT_PRIMARY}
-        >
-          {defaultEditor ? (
-            <EditorIcon id={defaultEditor.id} className="size-4 shrink-0" />
-          ) : (
-            <Monitor className={DETAILS_ICON} />
-          )}
-          <span className={DETAILS_LABEL}>
-            {defaultEditor ? `Open in ${defaultEditor.name}` : "Open in editor"}
-          </span>
-        </button>
-        <span aria-hidden className={DETAILS_SPLIT_SEPARATOR} />
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            disabled={isLoading}
-            aria-label="Choose editor"
-            title="Choose editor"
-            className={DETAILS_SPLIT_SECONDARY}
-          >
-            <ChevronDown className={DETAILS_CHEVRON} />
-          </button>
-        </DropdownMenuTrigger>
-      </div>
-      <DropdownMenuContent align="end" className="w-56">
-        <EditorMenuItems
-          editors={editors}
-          defaultEditorId={defaultEditorId}
-          onOpen={openWith}
-          itemClassName={DETAILS_MENU_ITEM}
-        />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-// ── Version control: branch, PR, git action, changes ──
+// ── Version control: branch, PR, watch, issue, changes ──
 
 type GitOp = "push" | "publish" | "pull" | "sync" | "fetch";
 
@@ -660,7 +589,6 @@ function VersionControlSection({
 
   if (!branch) {
     const showNoGit = showNoGitState(workspace, homeDir);
-    // Every row here may render nothing; `Section` then hides itself.
     return (
       <Section testId="workspace-details-git">
         {showNoGit && (
@@ -671,8 +599,8 @@ function VersionControlSection({
             className={DETAILS_ROW}
             title="Worktrees, diffs, and checkpoints need a git repository"
           >
-            <GitBranch className={DETAILS_ICON} />
-            <span className={DETAILS_LABEL}>
+            <Key>Git</Key>
+            <span className={DETAILS_VALUE}>
               {initializing ? "Initializing…" : "Initialize Git"}
             </span>
           </button>
@@ -689,27 +617,19 @@ function VersionControlSection({
       <BranchRow workspace={workspace} branch={branch} />
       <PullRequestRow workspace={workspace} onOpened={onClose} />
       <PrWatchRow workspace={workspace} />
-      <IssueRow workspace={workspace} />
-      {/* Push / pull / fetch / publish and the upstream probe run git in a
-          local path. A workspace on another device (or attached in place
-          there) has no local checkout to run them in, so — like the right
-          panel's host-local panes — the row is left out for it. */}
-      {!isHostBacked(workspace) && (
-        <GitActionRow workspace={workspace} openPane={openPane} />
-      )}
       <button
         type="button"
         onClick={() => openPane("changes")}
         className={DETAILS_ROW}
       >
-        <FileDiff className={DETAILS_ICON} />
-        <span className={DETAILS_LABEL}>Changes</span>
+        <Key>Changes</Key>
         <DiffStat
           files={workspace.git_changed_files}
           additions={workspace.git_additions}
           deletions={workspace.git_deletions}
         />
       </button>
+      <IssueRow workspace={workspace} />
     </Section>
   );
 }
@@ -740,26 +660,18 @@ function BranchRow({
       className={DETAILS_ROW}
       title={`${branch} — click to copy`}
     >
-      <GitBranch className={DETAILS_ICON} />
-      <span className={DETAILS_LABEL}>{branch}</span>
+      <Key>Branch</Key>
+      <span className={cn(DETAILS_VALUE, DETAILS_MONO)}>{branch}</span>
       {(ahead > 0 || behind > 0) && (
-        <span className={DETAILS_TRAILING}>
+        <span className={cn(DETAILS_TRAILING, "font-mono")}>
           {behind > 0 && (
-            <span
-              className="inline-flex items-center text-warning"
-              title={`${behind} commit${behind === 1 ? "" : "s"} behind`}
-            >
-              <ArrowDown className="size-3" />
-              {behind}
+            <span title={`${behind} commit${behind === 1 ? "" : "s"} behind`}>
+              ↓{behind}
             </span>
           )}
           {ahead > 0 && (
-            <span
-              className="inline-flex items-center text-success"
-              title={`${ahead} commit${ahead === 1 ? "" : "s"} ahead`}
-            >
-              <ArrowUp className="size-3" />
-              {ahead}
+            <span title={`${ahead} commit${ahead === 1 ? "" : "s"} ahead`}>
+              ↑{ahead}
             </span>
           )}
         </span>
@@ -791,14 +703,16 @@ function PullRequestRow({
         onOpened();
       }}
       className={DETAILS_ROW}
+      aria-label={`${provider.nounTitle} ${ref}, ${humanizePrState(workspace.pr_state)}`}
       title={`Open on ${provider.name}`}
     >
-      <PrStatusIcon state={prState} size={4} className={prStatusTextClass(prState) ?? undefined} />
-      <span className={DETAILS_LABEL}>
-        {provider.nounTitle} {ref}
-      </span>
-      <span className={cn(DETAILS_TRAILING, prStatusTextClass(prState))}>
-        {humanizePrState(workspace.pr_state)}
+      <Key>{provider.nounTitle}</Key>
+      <span className={DETAILS_VALUE}>
+        <span className="font-mono">{ref}</span>
+        <span className={cn("text-muted-foreground", prStatusTextClass(prState))}>
+          {" · "}
+          {humanizePrState(workspace.pr_state)}
+        </span>
       </span>
     </button>
   );
@@ -824,10 +738,13 @@ function IssueRow({ workspace }: { workspace: WorkspaceSnapshot }) {
           className={DETAILS_ROW}
           title={issue.title}
         >
-          <CircleDot className={cn(DETAILS_ICON, open && "text-success")} />
-          <span className={DETAILS_LABEL}>Issue #{issue.number}</span>
-          <span className={cn(DETAILS_TRAILING, open && "text-success")}>
-            {open ? "Open" : "Closed"}
+          <Key>Issue</Key>
+          <span className={DETAILS_VALUE}>
+            <span className="font-mono">#{issue.number}</span>
+            <span className="text-muted-foreground">
+              {" · "}
+              {open ? "Open" : "Closed"}
+            </span>
           </span>
         </button>
       }
@@ -835,7 +752,110 @@ function IssueRow({ workspace }: { workspace: WorkspaceSnapshot }) {
   );
 }
 
-function GitActionRow({
+function DiffStat({
+  files,
+  additions,
+  deletions,
+}: {
+  files: number;
+  additions: number;
+  deletions: number;
+}) {
+  if (files === 0) return <span className={cn(DETAILS_VALUE, "text-muted-foreground")}>clean</span>;
+  const fileText = `${files} ${files === 1 ? "file" : "files"}`;
+  // Untracked, binary and renamed-only files change no line counts.
+  if (additions === 0 && deletions === 0) {
+    return <span className={DETAILS_VALUE}>{fileText}</span>;
+  }
+  return (
+    <span className={cn(DETAILS_VALUE, "flex items-center gap-1.5")}>
+      <span>{fileText}</span>
+      <span
+        className={cn(DETAILS_MONO, "flex gap-1 tabular-nums")}
+        aria-label={`${additions} ${additions === 1 ? "line" : "lines"} added, ${deletions} removed`}
+      >
+        <span className="text-ok">+{additions}</span>
+        <span className="text-bad">−{deletions}</span>
+      </span>
+    </span>
+  );
+}
+
+// ── Footer: open in an editor, and the next git step ──
+
+function ActionsFooter({
+  workspace,
+  openPane,
+  onClose,
+}: {
+  workspace: WorkspaceSnapshot;
+  openPane: (pane: RightPanelTab) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      data-testid="workspace-details-actions"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pt-1.5 empty:hidden"
+    >
+      <OpenInEditorAction onOpened={onClose} />
+      {/* Push / pull / fetch / publish and the upstream probe run git in a
+          local path. A workspace on another device (or attached in place
+          there) has no local checkout to run them in, so — like the right
+          panel's host-local panes — the action is left out for it. */}
+      {workspace.git_branch && !isHostBacked(workspace) && (
+        <GitAction workspace={workspace} openPane={openPane} />
+      )}
+    </div>
+  );
+}
+
+function OpenInEditorAction({ onOpened }: { onOpened: () => void }) {
+  const { editors, defaultEditor, defaultEditorId, isLoading, open, unavailable } =
+    useEditorLauncher();
+  if (unavailable) return null;
+
+  const openWith = (editorId: string) => {
+    open(editorId);
+    onOpened();
+  };
+
+  return (
+    <DropdownMenu>
+      <div role="group" className="flex min-w-0 items-center">
+        <button
+          type="button"
+          disabled={isLoading || !defaultEditor}
+          onClick={() => defaultEditor && openWith(defaultEditor.id)}
+          className={DETAILS_ACTION}
+        >
+          <span className="truncate">
+            {defaultEditor ? `Open in ${defaultEditor.name}` : "Open in editor"}
+          </span>
+        </button>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            disabled={isLoading}
+            aria-label="Choose editor"
+            title="Choose editor"
+            className={DETAILS_ACTION_CHEVRON}
+          >
+            <ChevronDown className="size-3" />
+          </button>
+        </DropdownMenuTrigger>
+      </div>
+      <DropdownMenuContent align="start" className="w-56">
+        <EditorMenuItems
+          editors={editors}
+          defaultEditorId={defaultEditorId}
+          onOpen={openWith}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function GitAction({
   workspace,
   openPane,
 }: {
@@ -843,8 +863,8 @@ function GitActionRow({
   openPane: (pane: RightPanelTab) => void;
 }) {
   const cwd = workspace.worktree_path ?? workspace.cwd;
-  // Everything this row learns or starts belongs to one checkout + branch.
-  // A result that lands after the branch changed (or a publish that
+  // Everything this action learns or starts belongs to one checkout +
+  // branch. A result that lands after the branch changed (or a publish that
   // finishes after it) describes the old branch and must not leak into the
   // new one, so state is stored against this key and ignored once stale.
   const contextKey = `${cwd}\n${workspace.git_branch ?? ""}`;
@@ -902,36 +922,24 @@ function GitActionRow({
     hasUpstream,
   });
 
-  const primaryIcon =
-    primary.kind === "commit" ? GitCommitHorizontal
-    : primary.kind === "sync" ? ArrowUpDown
-    : primary.kind === "push" || primary.kind === "publish" ? Upload
-    : primary.kind === "pull" ? ArrowDown
-    : Download;
-  const PrimaryIcon = primaryIcon;
-
   return (
     <DropdownMenu>
-      <div role="group" className={DETAILS_SPLIT_GROUP}>
+      <div role="group" className="flex min-w-0 items-center">
         <button
           type="button"
           disabled={busy !== null}
           onClick={() =>
             primary.kind === "commit" ? openPane("changes") : void run(primary.kind)
           }
-          className={DETAILS_SPLIT_PRIMARY}
+          className={DETAILS_ACTION}
           title={
             primary.kind === "commit"
               ? "Write a commit message in the Changes pane"
               : undefined
           }
         >
-          {busy ? (
-            <Spinner className="size-4 shrink-0 text-muted-foreground" />
-          ) : (
-            <PrimaryIcon className={DETAILS_ICON} />
-          )}
-          <span className={DETAILS_LABEL}>
+          {busy && <Spinner className="size-3 shrink-0" />}
+          <span className="truncate">
             {busy
               ? GIT_OP_BUSY[busy]
               : primary.kind === "commit"
@@ -939,45 +947,41 @@ function GitActionRow({
                 : primary.label}
           </span>
         </button>
-        <span aria-hidden className={DETAILS_SPLIT_SEPARATOR} />
         <DropdownMenuTrigger asChild>
           <button
             type="button"
             aria-label="Git actions"
             title="Git actions"
             disabled={busy !== null}
-            className={DETAILS_SPLIT_SECONDARY}
+            className={DETAILS_ACTION_CHEVRON}
           >
-            <ChevronDown className={DETAILS_CHEVRON} />
+            <ChevronDown className="size-3" />
           </button>
         </DropdownMenuTrigger>
       </div>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuItem className={DETAILS_MENU_ITEM} onClick={() => openPane("changes")}>
+      <DropdownMenuContent align="start" className="w-56">
+        <DropdownMenuItem onClick={() => openPane("changes")}>
           <GitCommitHorizontal className={DETAILS_MENU_ICON} />
           <span>Commit…</span>
         </DropdownMenuItem>
         <DropdownMenuItem
-          className={DETAILS_MENU_ITEM}
           onClick={() => void run(hasUpstream === false ? "publish" : "push")}
         >
           <Upload className={DETAILS_MENU_ICON} />
           <span>{hasUpstream === false ? "Publish branch" : "Push"}</span>
         </DropdownMenuItem>
         <DropdownMenuItem
-          className={DETAILS_MENU_ITEM}
           disabled={hasUpstream === false}
           onClick={() => void run("pull")}
         >
           <ArrowDown className={DETAILS_MENU_ICON} />
           <span>Pull</span>
         </DropdownMenuItem>
-        <DropdownMenuItem className={DETAILS_MENU_ITEM} onClick={() => void run("fetch")}>
+        <DropdownMenuItem onClick={() => void run("fetch")}>
           <Download className={DETAILS_MENU_ICON} />
           <span>Fetch</span>
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem className={DETAILS_MENU_ITEM} onClick={() => openPane("review")}>
+        <DropdownMenuItem onClick={() => openPane("review")}>
           <GitPullRequestCreateArrow className={DETAILS_MENU_ICON} />
           <span>
             {hasPr ? `Review ${provider.shortNoun}` : `Create ${provider.shortNoun}`}
@@ -988,38 +992,9 @@ function GitActionRow({
   );
 }
 
-function DiffStat({
-  files,
-  additions,
-  deletions,
-}: {
-  files: number;
-  additions: number;
-  deletions: number;
-}) {
-  if (files === 0) return <span className={DETAILS_TRAILING}>clean</span>;
-  // Untracked, binary and renamed-only files change no line counts.
-  if (additions === 0 && deletions === 0) {
-    return (
-      <span className={DETAILS_TRAILING}>
-        {files} {files === 1 ? "file" : "files"}
-      </span>
-    );
-  }
-  return (
-    <span
-      className={cn(DETAILS_TRAILING, DETAILS_DIFF_STAT)}
-      aria-label={`${additions} ${additions === 1 ? "line" : "lines"} added, ${deletions} removed`}
-    >
-      <span className="text-success">+{additions}</span>
-      <span className="text-danger">−{deletions}</span>
-    </span>
-  );
-}
-
 // ── Live: tools the agent is driving in the background ──
 
-/** Host (and port) of a page, for a row's trailing label. */
+/** Host (and port) of a page, for a row's value. */
 function pageHost(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
@@ -1041,14 +1016,14 @@ function LiveSection({
   const peekOpen = useBrowserPeekStore((s) => s.openWorkspaceId === workspaceId);
   const togglePeek = useBrowserPeekStore((s) => s.toggle);
   const { threadId } = useActiveChatTasks(workspace);
-  // Plugin chips render nothing while idle; only title the section when one
+  // Plugin chips render nothing while idle; only give them a row when one
   // is actually showing, never over an empty slot.
   const hasStatus = useHasComposerStatus({ workspaceId, threadId });
   if (!session && !hasStatus) return null;
   const host = pageHost(session?.current_url);
 
   return (
-    <Section testId="workspace-details-live" title="Live">
+    <Section testId="workspace-details-live">
       {session && (
         <button
           type="button"
@@ -1065,22 +1040,128 @@ function LiveSection({
           className={DETAILS_ROW}
           title={session.current_url ?? "Background browser"}
         >
-          <Globe className={DETAILS_ICON} />
-          <span className={DETAILS_LABEL}>Browser</span>
-          {host && <span className={DETAILS_TRAILING}>{host}</span>}
-          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-status-open" />
+          <Key>Browser</Key>
+          <span className={cn(DETAILS_VALUE, host && DETAILS_MONO)}>
+            {host ?? "Open"}
+          </span>
         </button>
       )}
       {hasStatus && (
-        <div className="flex flex-wrap items-center gap-1 px-1">
-          <Slot area={COMPOSER_STATUS_AREA} props={{ workspaceId, threadId }} />
+        <div className={DETAILS_STATIC_ROW}>
+          <Key>Live</Key>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 py-1">
+            <Slot area={COMPOSER_STATUS_AREA} props={{ workspaceId, threadId }} />
+          </div>
         </div>
       )}
     </Section>
   );
 }
 
-// ── Agents: subagents, workflow, tasks ──
+// ── Agents: the chat's agent and context, subagents, workflow, tasks ──
+
+/** "Running" from a workflow run's raw status. */
+function humanizeRunStatus(status: string): string {
+  const text = status.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function runStatusKind(status: string) {
+  if (status === "running") return "working" as const;
+  if (status === "failed") return "failed" as const;
+  if (status === "completed" || status === "succeeded") return "done" as const;
+  return "idle" as const;
+}
+
+/** Context fuller than this reads as a warning. */
+const CONTEXT_WARN_PERCENT = 90;
+
+/** The active chat's provider and model, and how full its context is. */
+function AgentRows({
+  threadId,
+  provider,
+}: {
+  threadId: string | null;
+  provider: AgentChatProviderKind | null;
+}) {
+  const settings = useAgentChatStore(
+    useShallow((s) => {
+      const t = threadId ? s.threads[threadId] : undefined;
+      return {
+        model: t?.model ?? null,
+        contextWindow: t?.contextWindow ?? null,
+        usage: t?.contextUsage ?? null,
+      };
+    }),
+  );
+  const caps = useProviderCapabilities((s) =>
+    provider ? selectCapabilities(s, provider) : null,
+  );
+  if (!provider) return null;
+  const model = selectModel(caps, settings.model);
+  // Named the way the composer's model button names it: a model the shared
+  // catalog does not list (an account-specific one) by its id, and no
+  // choice yet as the provider's default.
+  const modelLabel =
+    model?.label ??
+    (settings.model ? fallbackModelLabel(settings.model) : (caps?.models[0]?.label ?? null));
+  const usage = contextUsageForProvider(settings.usage, provider);
+  const display = deriveContextUsageDisplay(
+    usage,
+    resolveContextWindowTokens(model, settings.contextWindow),
+  );
+  const percent = formatContextPercentage(display.usedPercentage);
+  const used = formatContextTokens(display.usedTokens);
+  const max = display.maxTokens !== null ? formatContextTokens(display.maxTokens) : null;
+  const contextTitle = [
+    max ? `${used} of ${max} tokens` : `${used} tokens`,
+    display.totalProcessedTokens !== null
+      ? `${formatContextTokens(display.totalProcessedTokens)} processed`
+      : null,
+    display.compactsAutomatically
+      ? `${providerLabel(provider)} compacts its context automatically`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <>
+      <div className={DETAILS_STATIC_ROW}>
+        <Key>Agent</Key>
+        <span className={DETAILS_VALUE}>
+          {providerLabel(provider)}
+          {modelLabel && ` · ${modelLabel}`}
+        </span>
+      </div>
+      {usage && (
+        <div
+          data-testid="workspace-details-context"
+          className={DETAILS_STATIC_ROW}
+          title={contextTitle}
+        >
+          <Key>Context</Key>
+          {display.usedPercentage !== null && percent !== null ? (
+            <>
+              <Meter
+                value={display.usedPercentage}
+                label="Context window used"
+                tone={display.usedPercentage > CONTEXT_WARN_PERCENT ? "bad" : "default"}
+                className="min-w-0 flex-1"
+                trackClassName="w-auto flex-1"
+              />
+              <span className={DETAILS_TRAILING}>
+                {percent} · {used}
+              </span>
+            </>
+          ) : (
+            <span className={DETAILS_VALUE}>{used} tokens</span>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
 
 function AgentsSection({
   workspace,
@@ -1091,7 +1172,7 @@ function AgentsSection({
   openPane: (pane: RightPanelTab) => void;
   onNavigate: () => void;
 }) {
-  const { threadId, tasks } = useActiveChatTasks(workspace);
+  const { threadId, provider, tasks } = useActiveChatTasks(workspace);
   const messages = useAgentChatStore((s) =>
     threadId ? (s.threads[threadId]?.messages ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
   );
@@ -1111,8 +1192,6 @@ function AgentsSection({
     workflow.run && workflow.run.status !== "pending_approval" ? workflow.run : null;
   const taskList = tasks && tasks.tasks.length > 0 ? tasks.tasks : null;
 
-  if (!model && !workflowRun && !taskList) return null;
-
   const running = model?.running ?? [];
   const shown = running.slice(0, MAX_SUBAGENT_ROWS);
 
@@ -1125,18 +1204,40 @@ function AgentsSection({
     onNavigate();
   };
 
+  const subagentSummary = model
+    ? [
+        running.length > 0 ? `${running.length} running` : null,
+        model.finishedCount > 0 ? `${model.finishedCount} done` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "0 running"
+    : null;
+
   return (
-    <Section
-      testId="workspace-details-agents"
-      title={
-        <>
-          Agents
-          {running.length > 0 && (
-            <span className="ml-1 text-status-working">· {running.length} running</span>
-          )}
-        </>
-      }
-    >
+    <Section testId="workspace-details-agents">
+      <AgentRows threadId={threadId} provider={provider} />
+      {taskList && (
+        <button
+          type="button"
+          onClick={() => openPane("tasks")}
+          className={DETAILS_ROW}
+        >
+          <Key>Tasks</Key>
+          <span className={cn(DETAILS_VALUE, "tabular-nums")}>
+            {taskList.filter((t) => t.status === "completed").length} of {taskList.length} done
+          </span>
+        </button>
+      )}
+      {model && (
+        <button
+          type="button"
+          onClick={() => openPane("subagents")}
+          className={DETAILS_ROW}
+        >
+          <Key>Subagents</Key>
+          <span className={cn(DETAILS_VALUE, "tabular-nums")}>{subagentSummary}</span>
+        </button>
+      )}
       {shown.map((view) => (
         <button
           key={view.id}
@@ -1144,10 +1245,11 @@ function AgentsSection({
           onClick={() => openSubagent(view.id)}
           className={DETAILS_ROW}
         >
-          <span className="flex size-4 shrink-0 items-center justify-center">
-            <span className="size-1.5 rounded-full bg-status-working motion-safe:animate-pulse" />
+          <Key />
+          <span className={cn(DETAILS_VALUE, "flex items-center gap-1.5")}>
+            <StatusSymbol status="working" size="sm" />
+            <span className="truncate">{subagentRowTitle(view)}</span>
           </span>
-          <span className={DETAILS_LABEL}>{subagentRowTitle(view)}</span>
           <TickingText
             className={DETAILS_TRAILING}
             compute={(now) => {
@@ -1157,53 +1259,21 @@ function AgentsSection({
           />
         </button>
       ))}
-      {model && (
-        <button
-          type="button"
-          onClick={() => openPane("subagents")}
-          className={DETAILS_ROW}
-        >
-          <Bot className={DETAILS_ICON} />
-          <span className={DETAILS_LABEL}>
-            {running.length > shown.length
-              ? `${running.length - shown.length} more running`
-              : "Subagents"}
-          </span>
-          {model.finishedCount > 0 && (
-            <span className={DETAILS_TRAILING}>{model.finishedCount} done</span>
-          )}
-        </button>
-      )}
       {workflowRun && (
         <button
           type="button"
           onClick={() => openPane("orchestration")}
           className={DETAILS_ROW}
         >
-          <Workflow className={DETAILS_ICON} />
-          <span className={DETAILS_LABEL}>{workflowRun.name ?? "Workflow"}</span>
-          <span
-            className={cn(
-              DETAILS_TRAILING,
-              workflowRun.status === "running" && "text-status-working",
-              workflowRun.status === "failed" && "text-danger",
-            )}
-          >
-            {workflowRun.status}
-          </span>
-        </button>
-      )}
-      {taskList && (
-        <button
-          type="button"
-          onClick={() => openPane("tasks")}
-          className={DETAILS_ROW}
-        >
-          <ListChecks className={DETAILS_ICON} />
-          <span className={DETAILS_LABEL}>Tasks</span>
-          <span className={DETAILS_TRAILING}>
-            {taskList.filter((t) => t.status === "completed").length}/{taskList.length}
-          </span>
+          <Key>Workflow</Key>
+          <span className={DETAILS_VALUE}>{workflowRun.name ?? "Workflow"}</span>
+          <StatusIndicator
+            status={runStatusKind(workflowRun.status)}
+            label={humanizeRunStatus(workflowRun.status)}
+            showLabel
+            size="sm"
+            className="shrink-0 text-caption"
+          />
         </button>
       )}
     </Section>

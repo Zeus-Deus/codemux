@@ -62,12 +62,12 @@ import { toast } from "@/lib/toast";
 import { aiTextCliSelection, utilitySelectionFromStores } from "@/lib/utility-agent";
 import { useAppStore } from "@/stores/app-store";
 import { cn } from "@/lib/utils";
+import { StatusSymbol } from "@/components/ui/status-indicator";
 import {
   btnCard,
   btnEmberSolid,
   plural,
   tzBody,
-  tzEyebrow,
   tzMeta,
   tzMetaNum,
   tzPanelHeader,
@@ -109,25 +109,25 @@ async function loadRepoTemplate(
 }
 
 const LABEL =
-  `${tzEyebrow} font-medium text-muted-foreground`;
+  "text-caption font-medium text-subtle-foreground";
 
 const FIELD =
-  `w-full rounded-md border-0 bg-muted/60 px-2.5 py-2 ${tzRowTitle} text-foreground ` +
+  `w-full rounded-md border border-line-strong bg-popover px-2.5 py-2 ${tzRowTitle} text-foreground ` +
   "outline-none transition-colors duration-150 placeholder:text-subtle-foreground " +
-  "focus-visible:ring-2 focus-visible:ring-focus-ring";
+  "focus-visible:ring-2 focus-visible:ring-ring/60";
 
 /** A chip on the card background — the description's helpers. */
 const CHIP =
-  "inline-flex h-[24px] shrink-0 items-center gap-1 rounded-sm border-0 bg-card px-2.5 " +
-  `${tzMeta} text-foreground/90 transition-colors duration-100 hover:bg-accent/50 ` +
-  "disabled:opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-focus-ring";
+  "inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm border-0 bg-transparent px-2 " +
+  `${tzMeta} font-medium text-foreground transition-colors duration-100 hover:bg-sel ` +
+  "disabled:text-subtle-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
 /** A chip that is an invitation rather than an action. */
 const DASHED_CHIP =
-  "inline-flex h-[24px] shrink-0 items-center gap-1 rounded-full border border-dashed " +
-  `border-border px-2.5 ${tzBody} text-muted-foreground transition-colors duration-100 ` +
-  "hover:border-foreground/40 hover:text-foreground outline-none " +
-  "focus-visible:ring-2 focus-visible:ring-focus-ring";
+  "inline-flex h-6.5 shrink-0 items-center gap-1 rounded-sm border-0 " +
+  `px-2 ${tzBody} text-muted-foreground transition-colors duration-100 ` +
+  "hover:bg-sel hover:text-foreground outline-none " +
+  "focus-visible:ring-2 focus-visible:ring-ring/60";
 
 export interface CreatePrFormProps {
   cwd: string;
@@ -332,13 +332,13 @@ export function CreatePrForm({
   return (
     <div className="flex flex-col" data-testid="create-pr-form">
       {/* ── Header: what is being opened, and against what ── */}
-      <div className="flex flex-col gap-[7px] border-b border-border/40 px-3 pb-2.5 pt-2.5">
+      <div className="flex flex-col gap-1.5 pt-2 pr-2.5 pb-2 pl-4.5">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             aria-label="Back"
             onClick={onCancel}
-            className="-ml-1 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-accent/50 hover:text-foreground"
+            className="-ml-1 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150 hover:bg-sel hover:text-foreground"
           >
             <ChevronLeft className="size-3.5" />
           </button>
@@ -352,7 +352,7 @@ export function CreatePrForm({
               aria-expanded={showCommits}
               aria-controls="create-pr-commits"
               onClick={() => setShowCommits((v) => !v)}
-              className={`flex shrink-0 items-center gap-1 rounded-sm px-1 ${tzMetaNum} text-muted-foreground transition-colors duration-100 hover:bg-accent/50 hover:text-foreground`}
+              className={`flex shrink-0 items-center gap-1 rounded-sm px-1 ${tzMetaNum} text-muted-foreground transition-colors duration-100 hover:bg-sel hover:text-foreground`}
             >
               {plural(commitCount, "commit")}
               <ChevronRight
@@ -371,12 +371,12 @@ export function CreatePrForm({
               that identifies them. */}
           <span
             dir="rtl"
-            className="min-w-0 truncate text-left text-foreground/80"
+            className="min-w-0 truncate text-left text-muted-foreground"
             title={branchName ?? undefined}
           >
             {branchName ?? "this branch"}
           </span>
-          <span className="shrink-0 opacity-60">→</span>
+          <span className="shrink-0 font-sans text-subtle-foreground">into</span>
           <Select value={baseBranch} onValueChange={setBaseBranch}>
             <SelectTrigger
               aria-label="Base branch"
@@ -408,7 +408,7 @@ export function CreatePrForm({
                 <span className="shrink-0 font-mono text-muted-foreground">
                   {commit.short_hash}
                 </span>
-                <span className="min-w-0 truncate text-foreground/85" title={commit.subject}>
+                <span className="min-w-0 truncate text-foreground" title={commit.subject}>
                   {commit.subject}
                 </span>
               </li>
@@ -418,7 +418,7 @@ export function CreatePrForm({
       </div>
 
       {/* ── Body ── */}
-      <div className="flex flex-col gap-3 px-3 py-3">
+      <div className="flex flex-col gap-4 pt-2 pr-2.5 pb-3 pl-4.5">
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-1.5">
             <label className={`${LABEL} flex-1`} htmlFor="create-pr-title">
@@ -427,9 +427,8 @@ export function CreatePrForm({
             {draftedNote && !writing && (
               <span
                 data-testid="create-pr-drafted-note"
-                className={`flex items-center gap-1.5 ${tzMeta} text-accent-ember`}
+                className={`flex items-center gap-1.5 ${tzMeta} text-subtle-foreground`}
               >
-                <span className="size-[5px] rounded-full bg-accent-ember" />
                 {draftedNote}
               </span>
             )}
@@ -543,7 +542,7 @@ export function CreatePrForm({
           {reviewers.map((reviewer) => (
             <span
               key={reviewer}
-              className={`inline-flex h-[24px] items-center gap-1 rounded-full bg-card px-2.5 ${tzBody} text-foreground/90`}
+              className={`inline-flex h-6.5 items-center gap-1.5 rounded-sm px-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)] ${tzBody} text-foreground`}
             >
               {reviewer}
               <button
@@ -572,7 +571,7 @@ export function CreatePrForm({
             <input
               ref={reviewerInputRef}
               aria-label="Reviewer handle"
-              className={`h-[24px] w-28 rounded-full border-0 bg-muted/60 px-2.5 ${tzBody} outline-none focus-visible:ring-2 focus-visible:ring-focus-ring`}
+              className={`h-6.5 w-28 rounded-sm border border-line-strong bg-popover px-2 ${tzBody} outline-none focus-visible:ring-2 focus-visible:ring-ring/60`}
               value={reviewerDraft}
               placeholder="handle"
               onChange={(event) => setReviewerDraft(event.target.value)}
@@ -588,10 +587,9 @@ export function CreatePrForm({
         {dirtyFiles > 0 && (
           <div
             data-testid="create-pr-dirty"
-            className="flex items-center gap-2 rounded-md bg-status-working/[0.08] px-2.5 py-2"
+            className="flex items-center gap-2"
           >
-            <span className="size-2 shrink-0 rounded-full bg-status-working" />
-            <span className={`flex-1 ${tzBody} text-foreground/85`}>
+            <span className={`flex-1 ${tzBody} text-foreground`}>
               {plural(dirtyFiles, "file")} {dirtyFiles === 1 ? "has" : "have"} uncommitted
               changes
             </span>
@@ -604,10 +602,10 @@ export function CreatePrForm({
         {error && (
           <div
             data-testid="create-pr-error"
-            className="flex items-start gap-2 rounded-md bg-status-attention/[0.08] px-2.5 py-2"
+            className="flex items-start gap-2 rounded-md bg-bad-soft px-2.5 py-2"
           >
-            <span className="mt-1 size-2 shrink-0 rounded-full bg-status-attention" />
-            <span className={`flex-1 break-words ${tzBody} text-foreground/85`}>
+            <StatusSymbol status="failed" className="mt-0.5" labelled={false} />
+            <span className={`flex-1 break-words ${tzBody} text-foreground`}>
               {error} — your title and description are still here.
             </span>
           </div>
@@ -615,8 +613,8 @@ export function CreatePrForm({
       </div>
 
       {/* ── Footer: the promise, and the two ways to keep it ── */}
-      <div className="flex items-center gap-1.5 border-t border-border/40 bg-muted/40 px-3 py-2.5">
-        <span className={`flex-1 ${tzMetaNum} text-muted-foreground`}>
+      <div className="flex items-center gap-2 pt-1 pr-2.5 pb-3 pl-4.5">
+        <span className={`flex-1 ${tzMetaNum} text-subtle-foreground`}>
           Pushes the branch first
         </span>
         {/* Both buttons keep their box in flight (binding rule 1): the
