@@ -14,7 +14,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CODEMUX: &str = env!("CARGO_BIN_EXE_codemux");
@@ -1278,3 +1278,211 @@ fn connector_status_names_the_executable_outside_assistants_launch() {
     let command = status["localCommand"].as_str().expect("localCommand");
     assert!(command.ends_with(" mcp") && command.contains(executable), "{status}");
 }
+
+/// `connect` saves the account and relay settings only while no backend owns
+/// this configuration, checked again after the credentials are verified.
+#[test]
+fn connect_does_not_save_account_if_a_backend_starts_during_sign_in() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    let (request_tx, request_rx) = mpsc::channel();
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let api = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut first_line = String::new();
+        reader.read_line(&mut first_line).unwrap();
+        assert!(first_line.starts_with("POST /api/auth/desktop/signin "), "{first_line}");
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "sign-in request ended before its headers");
+            if line == "\r\n" {
+                break;
+            }
+        }
+        request_tx.send(()).unwrap();
+        reply_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let body = r#"{"token":"new-race-token","expiresAt":"2099-01-01T00:00:00Z","user":{"id":"race-user","email":"race@example.com","name":null,"image":null}}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        stream.flush().unwrap();
+    });
+
+    let mut command = Command::new(CODEMUX);
+    isolate(&mut command, root.path());
+    let mut child = command
+        .env("CODEMUX_API_URL", api_url)
+        .env("CODEMUX_PASSWORD", "race-password")
+        .args(["connect", "--email", "race@example.com"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    request_rx.recv_timeout(Duration::from_secs(30)).expect("connect reached credential verification");
+
+    // The first ownership check has finished, while the API response is held.
+    // A backend takes the layout now, before connect may save the account.
+    let lock_path = layout_path(root.path()).with_extension("lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock.try_lock().expect("connect does not hold a blocking lock across the API await");
+    reply_tx.send(()).unwrap();
+    api.join().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            panic!("connect did not finish after ownership changed");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    drop(lock);
+    assert_eq!(exit_code(&output), 1, "{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("owns this configuration"), "{stderr}");
+
+    let account = cli_in(root.path(), &["login", "--status"]);
+    assert_eq!(exit_code(&account), 1);
+    assert!(String::from_utf8_lossy(&account.stderr).contains("Not signed in"));
+    let remote = cli_in(root.path(), &["connect", "status"]);
+    assert_eq!(exit_code(&remote), 0, "{}", String::from_utf8_lossy(&remote.stderr));
+    let status = String::from_utf8_lossy(&remote.stdout);
+    assert!(status.contains("Enabled:      no"), "{status}");
+    assert!(status.contains("Relay mode:   off"), "{status}");
+}
+
+#[test]
+fn connect_refuses_a_layout_owner_without_a_control_socket_before_account_login() {
+    let root = tempfile::tempdir().unwrap();
+    let lock_path = layout_path(root.path()).with_extension("lock");
+    std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    let output = cli_in(root.path(), &["connect"]);
+    assert_eq!(exit_code(&output), 1, "{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("owns this configuration"), "{stderr}");
+    assert!(!stderr.contains("For an account with no password"), "login must not run: {stderr}");
+    assert!(!root.path().join("run").join(SOCKET).exists(), "the fixture has no control endpoint");
+}
+
+/// A Codemux API that answers one email sign-in, as the CLI verifies it.
+fn one_sign_in_api() -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    let api = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut first_line = String::new();
+        reader.read_line(&mut first_line).unwrap();
+        assert!(first_line.starts_with("POST /api/auth/desktop/signin "), "{first_line}");
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "sign-in request ended before its headers");
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let body = r#"{"token":"handed-over-token","expiresAt":"2099-01-01T00:00:00Z","user":{"id":"live-user","email":"live@example.com","name":null,"image":null}}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        stream.flush().unwrap();
+    });
+    (api_url, api)
+}
+
+/// With an instance running, `connect` only verifies the account. The
+/// session goes to the instance inside its owner-gated request; the CLI saves
+/// nothing itself, so a refused request leaves the account as it was.
+#[test]
+fn live_connect_hands_the_session_to_the_instance_and_saves_nothing_itself() {
+    let (api_url, api) = one_sign_in_api();
+    let app = FakeApp::start(|request| match request["command"].as_str() {
+        Some("web_remote_status") => ok_reply(json!({"relay_mode_enabled": false, "lan_enabled": true})),
+        // The check before sign-in passes; the real request is refused.
+        Some("web_remote_connect") if request["params"]["check"] == true => ok_reply(json!({"ready": true})),
+        Some("web_remote_connect") => json!({
+            "ok": false, "protocol_version": 2, "data": null,
+            "error": "admin_refused: refused after the check, as a changed lock would",
+        }),
+        _ => ok_reply(json!({})),
+    });
+    let mut command = Command::new(CODEMUX);
+    isolate(&mut command, app.root.path());
+    let output = command
+        .env("CODEMUX_API_URL", api_url)
+        .env("CODEMUX_PASSWORD", "live-password")
+        .args(["connect", "--email", "live@example.com"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    api.join().unwrap();
+    assert_eq!(exit_code(&output), 1, "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("admin_refused"), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let requests = app.requests();
+    let connect = requests
+        .iter()
+        .find(|request| request["command"] == "web_remote_connect" && request["params"]["check"].is_null())
+        .expect("one owner-gated request");
+    assert!(connect["params"].get("keep_relay_only").is_none(), "the instance decides the LAN listener: {connect}");
+    let session = &connect["params"]["session"];
+    assert_eq!(session["token"], "handed-over-token", "{connect}");
+    assert_eq!(session["user"]["email"], "live@example.com");
+    assert!(session["revision"].is_i64(), "the session is bound to the revision read before verification: {connect}");
+    for separate in ["web_remote_set_relay", "web_remote_enable"] {
+        assert!(!requests.iter().any(|request| request["command"] == separate), "{separate} sent outside the gated request");
+    }
+    let account = cli_in(app.root.path(), &["login", "--status"]);
+    assert_eq!(exit_code(&account), 1, "the CLI saved the session itself");
+    assert!(String::from_utf8_lossy(&account.stderr).contains("Not signed in"));
+}
+
+/// Before it asks for or checks any credentials, live `connect` asks the
+/// instance whether this caller may run it there. An agent, or an instance
+/// too old for `web_remote_connect`, is turned away without a sign-in, and
+/// nothing is saved.
+#[test]
+fn live_connect_checks_with_the_instance_before_sign_in() {
+    for (answer, expected) in [
+        ("Unknown control command: web_remote_connect", "Restart it with the updated version"),
+        ("admin_refused: Agent processes cannot run it", "admin_refused"),
+    ] {
+        let app = FakeApp::start(move |request| match request["command"].as_str() {
+            Some("web_remote_connect") => json!({"ok": false, "protocol_version": 2, "data": null, "error": answer}),
+            _ => ok_reply(json!({})),
+        });
+        let mut command = Command::new(CODEMUX);
+        isolate(&mut command, app.root.path());
+        // An API nothing may reach.
+        let output = command
+            .env("CODEMUX_API_URL", "http://127.0.0.1:1")
+            .env("CODEMUX_PASSWORD", "live-password")
+            .args(["connect", "--email", "live@example.com"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(exit_code(&output), 1, "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("127.0.0.1:1"), "sign-in was attempted: {stderr}");
+        let sent: Vec<Value> = app.requests().into_iter().filter(|request| request["command"] == "web_remote_connect").collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["params"], json!({"check": true}), "only the check was sent");
+        let account = cli_in(app.root.path(), &["login", "--status"]);
+        assert!(String::from_utf8_lossy(&account.stderr).contains("Not signed in"));
+    }
+}
+

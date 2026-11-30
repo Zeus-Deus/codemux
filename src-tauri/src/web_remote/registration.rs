@@ -48,6 +48,16 @@ const RETRY_BASE: Duration = Duration::from_secs(10);
 
 /// How long to wait after `consecutive_failures` failed cycles in a row
 /// (`>= 1`): 10s, 20s, 40s, 80s, 160s, then capped at [`REFRESH_INTERVAL`].
+fn retry_delay_for(shared: &Shared, consecutive_failures: u32) -> Duration {
+    #[cfg(test)]
+    if shared.iroh.test_hooks().short_deadlines.load(std::sync::atomic::Ordering::Acquire) {
+        return Duration::from_millis(100);
+    }
+    #[cfg(not(test))]
+    let _ = shared;
+    retry_delay(consecutive_failures)
+}
+
 fn retry_delay(consecutive_failures: u32) -> Duration {
     let doublings = consecutive_failures.saturating_sub(1).min(8);
     (RETRY_BASE * 2u32.pow(doublings)).min(REFRESH_INTERVAL)
@@ -128,6 +138,14 @@ impl RegistrationManager {
     #[cfg(test)]
     fn is_running(&self) -> bool {
         self.inner.lock().unwrap().refresh.is_some()
+    }
+
+    /// Park the supervisor so a manual transition owns the first bind.
+    #[cfg(test)]
+    pub(crate) fn park_for_test(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        assert!(inner.refresh.is_none());
+        inner.refresh = Some(tauri::async_runtime::spawn(std::future::pending()));
     }
 
     fn record_success(&self, reg: &DeviceRegistration) {
@@ -303,7 +321,7 @@ async fn register_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> 
 /// rather than waiting for an app restart — then register. Returns whether
 /// the cycle ended registered.
 async fn supervise_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> bool {
-    if !shared.iroh.is_running() {
+    if !shared.iroh.accepting() {
         match super::iroh::start(app, shared).await {
             Ok(()) => super::emit_state_changed(app),
             Err(e) => {
@@ -312,6 +330,13 @@ async fn supervise_once<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) ->
                 super::emit_state_changed(app);
                 return false;
             }
+        }
+        // Never advertise an endpoint that is not accepting connections
+        // (relay switched off meanwhile, or the old one still closing).
+        if !shared.iroh.accepting() {
+            shared.registration.record_error(None, "relay transport is not running");
+            super::emit_state_changed(app);
+            return false;
         }
     }
     register_once(app, shared).await
@@ -329,7 +354,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, shared: Arc<Shared>, generatio
             tokio::time::sleep(REFRESH_INTERVAL).await;
         } else {
             failures = failures.saturating_add(1);
-            tokio::time::sleep(retry_delay(failures)).await;
+            tokio::time::sleep(retry_delay_for(&shared, failures)).await;
         }
     }
     {
@@ -370,11 +395,19 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
 /// registry (it goes stale via `lastSeenAt` and the picker filters on that);
 /// hard de-registration is an account-side action (`DELETE /api/devices/:id`).
 pub(crate) fn stop(shared: &Arc<Shared>) {
+    drop(stop_taking(shared));
+}
+
+/// [`stop`], handing back the aborted refresh task so a caller can wait
+/// until it has ended.
+pub(crate) fn stop_taking(shared: &Arc<Shared>) -> Option<tauri::async_runtime::JoinHandle<()>> {
     let mut inner = shared.registration.inner.lock().unwrap();
-    if let Some(handle) = inner.refresh.take() {
+    let handle = inner.refresh.take();
+    if let Some(handle) = &handle {
         handle.abort();
     }
     inner.status.registered = false;
+    handle
 }
 
 #[cfg(test)]
@@ -438,7 +471,7 @@ mod tests {
         .await
         .expect("the supervisor must end once relay is not wanted");
         assert!(!shared.registration.is_running(), "the ended loop clears its handle");
-        assert!(!shared.iroh.is_running(), "no endpoint was bound");
+        assert!(shared.iroh.fully_stopped(), "no endpoint was bound");
 
         start(app.handle(), &shared);
         assert_eq!(

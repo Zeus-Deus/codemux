@@ -25,6 +25,7 @@ use codemux_lib::mcp_connector;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
@@ -141,7 +142,13 @@ fn boot() -> World {
         .canonicalize()
         .unwrap();
     // The socket path must fit `sun_path`, so it gets a short dir of its own.
-    let runtime = tempfile::Builder::new().prefix("oac-").tempdir().unwrap().keep();
+    // The control socket requires a private runtime dir.
+    let runtime = tempfile::Builder::new()
+        .prefix("oac-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+        .keep();
     let bin = root.join("bin");
     let home = root.join("home");
     let logs = root.join("logs");

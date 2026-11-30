@@ -1,7 +1,8 @@
 //! The control socket end to end through the built `codemux` binary: it tells
 //! the owner from processes Codemux started for agents, `codemux mcp` carries
-//! a client's name and access, and the legacy workspace commands keep their
-//! shapes.
+//! a client's name and access, the legacy workspace commands keep their
+//! shapes, and the optional owner lock makes separate processes prove the
+//! owner passphrase before they change anything.
 //!
 //! Each test runs its own `codemux serve` child in a throwaway home with its
 //! own `XDG_RUNTIME_DIR`, and drives it with the `codemux` CLI. Every child
@@ -12,14 +13,16 @@
 #![cfg(unix)]
 
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CODEMUX: &str = env!("CARGO_BIN_EXE_codemux");
+const SOCKET: &str = if cfg!(debug_assertions) { "codemux-dev.sock" } else { "codemux.sock" };
 const AGENT_PROCESS: &str = "CODEMUX_AGENT_PROCESS";
 const PROVIDER_ORIGIN: &str = "CODEMUX_MCP_PROVIDER_ORIGIN";
 const IDENTITY_VARS: [&str; 4] =
@@ -44,13 +47,27 @@ fn isolate(cmd: &mut Command, root: &Path) {
     ] {
         let dir = root.join(sub);
         std::fs::create_dir_all(&dir).unwrap();
+        // The control socket requires a private runtime dir.
+        if key == "XDG_RUNTIME_DIR" {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         cmd.env(key, dir);
     }
 }
 
 impl Serve {
     fn start(env: &[(&str, &str)]) -> Self {
+        Self::start_in(tempfile::tempdir().unwrap(), env)
+    }
+
+    /// A serve whose owner lock is on with `passphrase` from the start.
+    fn start_locked(passphrase: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
+        write_owner_lock(root.path(), passphrase);
+        Self::start_in(root, &[])
+    }
+
+    fn start_in(root: tempfile::TempDir, env: &[(&str, &str)]) -> Self {
         let log = std::fs::File::create(root.path().join("serve.log")).unwrap();
         let mut cmd = Command::new(CODEMUX);
         isolate(&mut cmd, root.path());
@@ -71,6 +88,37 @@ impl Serve {
         serve
     }
 
+    fn socket(&self) -> std::path::PathBuf {
+        self.root.path().join("run").join(SOCKET)
+    }
+
+    /// A `codemux` command with the isolated env, its stdin closed: no
+    /// terminal, so it can never be asked for a passphrase.
+    fn cli(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+        let mut cmd = Command::new(CODEMUX);
+        isolate(&mut cmd, self.root.path());
+        cmd.envs(env.iter().copied()).args(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    /// One request line on the socket from this test process, a separate
+    /// process from the server that no agent started. `proof` is the owner
+    /// passphrase; `agent` claims the agent marker.
+    fn raw(&self, command: &str, params: Value, proof: Option<&str>, agent: Option<&str>) -> Value {
+        let mut line = json!({"command": command, "params": params});
+        if let Some(proof) = proof {
+            line["owner_proof"] = json!(proof);
+        }
+        if let Some(kind) = agent {
+            line["client"] = json!({"agent": {"kind": kind}});
+        }
+        let mut stream = UnixStream::connect(self.socket()).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        writeln!(stream, "{line}").unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap_or_else(|_| panic!("`{command}` replied {reply:?}:\n{}", self.log()))
+    }
+
     fn log(&self) -> String {
         std::fs::read_to_string(self.root.path().join("serve.log")).unwrap_or_default()
     }
@@ -82,6 +130,11 @@ impl Serve {
                 panic!("codemux serve exited early ({status}):\n{}", self.log());
             }
             if self.try_json("status", "{}", &[]).is_some_and(|reply| reply["ok"] == true) {
+                let socket = self.socket();
+                assert!(
+                    std::fs::symlink_metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()),
+                    "serve answered outside its private runtime dir: {socket:?}"
+                );
                 return;
             }
             assert!(Instant::now() < deadline, "codemux serve never answered on its socket:\n{}", self.log());
@@ -731,3 +784,506 @@ fn socket_worktree_default_base_is_repo_default_branch() {
     let missing = serve.json("create_worktree_workspace", &json!({ "branch": "x" }).to_string(), &[]);
     assert_eq!(missing["error"], "Missing required parameter: repo_path", "{missing}");
 }
+
+// ── The owner lock ───────────────────────────────────────────────────────
+
+const PASSPHRASE: &str = "correct horse battery";
+
+/// Turn the owner lock on in `root` before `serve` starts, as `codemux owner
+/// passphrase set` would offline. A cheap argon2 cost keeps the debug build
+/// fast; the server checks a verifier with its own stored parameters.
+fn write_owner_lock(root: &Path, passphrase: &str) {
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    use std::os::unix::fs::DirBuilderExt;
+    let mut dir = root.join("data");
+    for part in [codemux_lib::APP_DIR_NAME, "owner"] {
+        dir = dir.join(part);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let params = argon2::Params::new(8, 1, 1, None).unwrap();
+    let salt = SaltString::encode_b64(b"integration-salt").unwrap();
+    let verifier = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password(passphrase.as_bytes(), &salt)
+        .unwrap()
+        .to_string();
+    let path = dir.join("verifier");
+    std::fs::write(&path, format!("{verifier}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn text(output: &std::process::Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+fn pairing_token(output: &str) -> Option<&str> {
+    output.lines().find_map(|line| line.trim().strip_prefix("Token:").map(str::trim))
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The default: no passphrase is set, and a `codemux` you run from another
+/// shell (an SSH session to a headless server, say) can pair a device and
+/// run the connector without being asked for one, as before the lock existed.
+#[test]
+fn without_the_lock_a_separate_cli_pairs_and_administers_the_connector() {
+    let serve = Serve::start(&[]);
+    let status = serve.cli(&["owner", "passphrase", "status"], &[]);
+    assert!(text(&status).contains("The owner lock is off"), "{}", text(&status));
+
+    let paired = serve.cli(&["remote", "pair", "--name", "phone"], &[]);
+    let paired_text = text(&paired);
+    assert!(paired.status.success(), "{paired_text}");
+    assert!(paired_text.contains("Pairing link:"), "{paired_text}");
+    let token = pairing_token(&paired_text).expect("a pairing token");
+    assert!(!serve.log().contains(token), "the new link reached the server's own output");
+
+    let port = free_port().to_string();
+    let enabled = serve.cli(&["connector", "enable", "--port", &port, "--no-origin"], &[]);
+    assert!(enabled.status.success(), "{}", text(&enabled));
+    let issued = serve.cli(&["connector", "issue", "--label", "bot", "--access", "read-only"], &[]);
+    assert!(issued.status.success(), "{}", text(&issued));
+    let revoked = serve.cli(&["connector", "revoke", "bot"], &[]);
+    assert!(revoked.status.success(), "{}", text(&revoked));
+    let listed = serve.json("agent_connector_status", "{}", &[]);
+    assert_eq!(listed["data"]["enabled"], true, "{listed}");
+    assert!(listed["data"]["clients"].as_array().unwrap().is_empty(), "the grant was revoked: {listed}");
+}
+
+/// With the lock on, a separate process can read, but every change needs
+/// the passphrase on that request: the CLI without a terminal is refused,
+/// a wrong passphrase is refused, and the right one admits one request.
+#[test]
+fn with_the_lock_on_a_separate_cli_needs_the_passphrase_for_each_change() {
+    let serve = Serve::start_locked(PASSPHRASE);
+    assert_eq!(serve.json("status", "{}", &[])["ok"], true, "reads need no passphrase");
+    let status = serve.cli(&["owner", "passphrase", "status"], &[]);
+    assert!(text(&status).contains("The owner lock is on"), "{}", text(&status));
+
+    // No terminal: refused with a message that says how to run it.
+    let refused = serve.cli(&["remote", "pair"], &[]);
+    let refused_text = text(&refused);
+    assert!(!refused.status.success());
+    assert!(refused_text.contains("owner passphrase") && refused_text.contains("interactive"), "{refused_text}");
+    assert!(pairing_token(&refused_text).is_none(), "{refused_text}");
+    for (command, params) in [
+        ("notify", json!({"message": "must not appear"})),
+        ("web_remote_pair", json!({})),
+        ("agent_connector_set_config", json!({"enabled": true, "public_origin": null})),
+        ("owner_lock_clear", json!({})),
+    ] {
+        let reply = serve.json(command, &params.to_string(), &[]);
+        assert_eq!(error_code(&reply), "owner_proof_required", "{command}: {reply}");
+    }
+
+    // A wrong passphrase is refused and changes nothing.
+    let wrong = serve.raw("web_remote_pair", json!({}), Some("wrong horse battery"), None);
+    assert_eq!(error_code(&wrong), "owner_proof_rejected", "{wrong}");
+
+    // The right one: a fresh pairing link, and connector enable, issue and revoke.
+    let paired = serve.raw("web_remote_pair", json!({"name": "phone"}), Some(PASSPHRASE), None);
+    assert_eq!(paired["ok"], true, "{paired}");
+    let token = paired["data"]["token"].as_str().expect("a pairing token");
+    assert!(!serve.log().contains(token), "the new link reached the server's own output");
+    let port = free_port();
+    let enabled = serve.raw("agent_connector_set_config", json!({"enabled": true, "public_origin": null, "port": port}), Some(PASSPHRASE), None);
+    assert_eq!(enabled["ok"], true, "{enabled}");
+    let issued = serve.raw("agent_connector_issue", json!({"label": "bot", "access": "read_only"}), Some(PASSPHRASE), None);
+    assert_eq!(issued["ok"], true, "{issued}");
+    let listed = serve.raw("agent_connector_status", json!({}), Some(PASSPHRASE), None);
+    let client = listed["data"]["clients"][0]["id"].as_str().expect("the issued grant").to_owned();
+    let revoked = serve.raw("agent_connector_revoke", json!({"client_id": client}), Some(PASSPHRASE), None);
+    assert_eq!(revoked["ok"], true, "{revoked}");
+    let listed = serve.raw("agent_connector_status", json!({}), Some(PASSPHRASE), None);
+    assert!(listed["data"]["clients"].as_array().unwrap().is_empty(), "{listed}");
+
+    // A proof covers its own request only.
+    let after = serve.raw("agent_connector_status", json!({}), None, None);
+    assert_eq!(error_code(&after), "owner_proof_required", "{after}");
+}
+
+/// Repeated wrong passphrases make the server wait before it checks another
+/// one, even the right one.
+#[test]
+fn wrong_passphrases_are_throttled() {
+    let serve = Serve::start_locked(PASSPHRASE);
+    for attempt in 0..5 {
+        let wrong = serve.raw("notify", json!({"message": "x"}), Some("wrong horse battery"), None);
+        assert_eq!(error_code(&wrong), "owner_proof_rejected", "attempt {attempt}: {wrong}");
+    }
+    let throttled = serve.raw("notify", json!({"message": "x"}), Some(PASSPHRASE), None);
+    assert_eq!(error_code(&throttled), "owner_proof_rejected", "{throttled}");
+    assert!(throttled["error"].as_str().unwrap().contains("Too many"), "{throttled}");
+    std::thread::sleep(Duration::from_millis(1100));
+    let allowed = serve.raw("notify", json!({"message": "x"}), Some(PASSPHRASE), None);
+    assert_eq!(allowed["ok"], true, "the wait passed: {allowed}");
+}
+
+/// An agent process never gets Admin, and so can never set, change or clear
+/// the owner lock, with the lock off or on and whatever it sends.
+#[test]
+fn agent_processes_cannot_manage_the_owner_lock() {
+    let marker = [(AGENT_PROCESS, "1")];
+    let verifier = json!({"verifier": "$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"}).to_string();
+
+    let unlocked = Serve::start(&[]);
+    let set = unlocked.json("owner_lock_set", &verifier, &marker);
+    assert_eq!(error_code(&set), "admin_refused", "{set}");
+    let cli = unlocked.cli(&["owner", "passphrase", "status"], &marker);
+    assert!(text(&cli).contains("The owner lock is off"), "{}", text(&cli));
+    let still_off = unlocked.json("owner_lock_status", "{}", &[]);
+    assert_eq!(still_off["data"]["enabled"], false, "{still_off}");
+
+    let locked = Serve::start_locked(PASSPHRASE);
+    for command in ["owner_lock_clear", "web_remote_pair"] {
+        let marked = locked.json(command, "{}", &marker);
+        assert_eq!(error_code(&marked), "admin_refused", "{command}: {marked}");
+        // Even with the passphrase, a self-declared agent is not the owner.
+        let proven = locked.raw(command, json!({}), Some(PASSPHRASE), Some("1"));
+        assert_eq!(error_code(&proven), "admin_refused", "{command}: {proven}");
+    }
+    let replaced = locked.raw("owner_lock_set", serde_json::from_str(&verifier).unwrap(), Some(PASSPHRASE), Some("1"));
+    assert_eq!(error_code(&replaced), "admin_refused", "{replaced}");
+    let still_on = locked.json("owner_lock_status", "{}", &[]);
+    assert_eq!(still_on["data"]["enabled"], true, "{still_on}");
+}
+
+/// `codemux <args>` in a real terminal with the isolated env plus `env`.
+/// Each prompt ending in "passphrase: " gets the next of `answers`, typed
+/// once the terminal stopped echoing. Returns success and everything shown.
+fn in_terminal(serve: &Serve, args: &[&str], env: &[(&str, &str)], answers: &[&str]) -> (bool, String) {
+    use portable_pty::{CommandBuilder, PtySize};
+    let pty = portable_pty::native_pty_system()
+        .openpty(PtySize { rows: 40, cols: 200, pixel_width: 0, pixel_height: 0 })
+        .unwrap();
+    let mut cmd = CommandBuilder::new(CODEMUX);
+    cmd.env_clear();
+    cmd.cwd(serve.root.path());
+    let root = serve.root.path();
+    for (key, value) in [
+        ("HOME", root.to_path_buf()),
+        ("PATH", "/usr/bin:/bin".into()),
+        ("LANG", "C.UTF-8".into()),
+        ("TERM", "dumb".into()),
+        ("XDG_CONFIG_HOME", root.join("config")),
+        ("XDG_DATA_HOME", root.join("data")),
+        ("XDG_STATE_HOME", root.join("state")),
+        ("XDG_CACHE_HOME", root.join("cache")),
+        ("XDG_RUNTIME_DIR", root.join("run")),
+    ] {
+        cmd.env(key, value);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.args(args);
+    let mut child = pty.slave.spawn_command(cmd).unwrap();
+    drop(pty.slave);
+    let mut reader = pty.master.try_clone_reader().unwrap();
+    let mut writer = pty.master.take_writer().unwrap();
+    // A prompt is printed before echo is turned off; answer only once the
+    // terminal stopped echoing, as a person typing would.
+    let master_fd = pty.master.as_raw_fd().expect("a pty master fd");
+    let echoing = || {
+        // SAFETY: `termios` is plain data and the fd stays open while `pty` lives.
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        let read = unsafe { libc::tcgetattr(master_fd, &mut termios) };
+        read != 0 || termios.c_lflag & libc::ECHO != 0
+    };
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(read) = reader.read(&mut buffer) {
+            if read == 0 || tx.send(buffer[..read].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut output = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut answered = 0;
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the CLI never finished:\n{}", String::from_utf8_lossy(&output));
+        if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+            output.extend(chunk);
+        }
+        let shown = String::from_utf8_lossy(&output).into_owned();
+        if answered < answers.len() && shown.matches("passphrase: ").count() > answered && !echoing() {
+            writer.write_all(format!("{}\r", answers[answered]).as_bytes()).unwrap();
+            writer.flush().unwrap();
+            answered += 1;
+        }
+    }
+    while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+        output.extend(chunk);
+    }
+    let success = child.wait().unwrap().success();
+    let output = String::from_utf8_lossy(&output).into_owned();
+    for answer in answers {
+        assert!(!output.contains(answer), "a passphrase was echoed:\n{output}");
+    }
+    (success, output)
+}
+
+/// At a real terminal the CLI asks for the passphrase without echo, once,
+/// and the command then runs as the owner. A wrong answer is refused.
+#[test]
+fn the_cli_asks_for_the_passphrase_at_a_terminal() {
+    let serve = Serve::start_locked(PASSPHRASE);
+    let (ok, output) = in_terminal(&serve, &["remote", "pair"], &[], &[PASSPHRASE]);
+    assert_eq!(output.matches("Owner passphrase:").count(), 1, "asked once:\n{output}");
+    assert!(ok && output.contains("Pairing link:"), "{output}");
+    let token = pairing_token(&output).expect("a pairing token");
+    assert!(!serve.log().contains(token), "the new link reached the server's own output");
+    let (ok, output) = in_terminal(&serve, &["remote", "pair"], &[], &["wrong horse battery"]);
+    assert!(!ok && output.contains("owner passphrase is incorrect"), "{output}");
+}
+
+/// The owner commands ask the server first whether this process may manage
+/// the lock, so an agent process at a terminal is refused without ever being
+/// shown a passphrase prompt, with the lock off or on.
+#[test]
+fn owner_commands_refuse_an_agent_before_any_prompt() {
+    let marker = [(AGENT_PROCESS, "1")];
+    for (serve, commands) in [
+        (Serve::start(&[]), &["set"][..]),
+        (Serve::start_locked(PASSPHRASE), &["change", "clear"][..]),
+    ] {
+        for command in commands {
+            let (ok, output) = in_terminal(&serve, &["owner", "passphrase", command], &marker, &[]);
+            assert!(!ok, "{command}: {output}");
+            assert!(!output.contains("passphrase: "), "{command} prompted an agent:\n{output}");
+            assert!(output.contains("admin_refused"), "{command}: {output}");
+        }
+    }
+    // The owner is still asked, at the same terminal.
+    let serve = Serve::start_locked(PASSPHRASE);
+    let answers = ["wrong horse battery", "a brand new passphrase", "a brand new passphrase"];
+    let (ok, output) = in_terminal(&serve, &["owner", "passphrase", "change"], &[], &answers);
+    assert!(output.contains("Current owner passphrase:"), "{output}");
+    assert!(!ok && output.contains("owner passphrase is incorrect"), "{output}");
+    assert_eq!(serve.json("owner_lock_status", "{}", &[])["data"]["enabled"], true);
+}
+
+/// A Codemux API that answers one email sign-in, as `codemux connect`
+/// verifies it.
+fn one_sign_in_api() -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    let api = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "sign-in request ended before its headers");
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let body = r#"{"token":"live-token","expiresAt":"2099-01-01T00:00:00Z","user":{"id":"live-user","email":"live@example.com","name":null,"image":null}}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        stream.flush().unwrap();
+    });
+    (api_url, api)
+}
+
+/// `codemux connect` against this running instance, signing in as it goes.
+fn live_connect(serve: &Serve, env: &[(&str, &str)]) -> std::process::Output {
+    let (api_url, api) = one_sign_in_api();
+    let mut env = env.to_vec();
+    env.extend([("CODEMUX_API_URL", api_url.as_str()), ("CODEMUX_PASSWORD", "live-password")]);
+    let output = serve.cli(&["connect", "--email", "live@example.com"], &env);
+    api.join().unwrap();
+    output
+}
+
+/// A `connect` that the instance refuses (the owner lock without the
+/// passphrase, or an agent process) is turned away before it asks for or
+/// checks any credentials, and changes neither the saved account nor the
+/// remote settings; the owner's `connect` saves both.
+#[test]
+fn a_refused_live_connect_changes_neither_the_account_nor_remote_access() {
+    let marker = [(AGENT_PROCESS, "1")];
+    for (serve, env, refusal) in [
+        (Serve::start_locked(PASSPHRASE), &[][..], "owner passphrase"),
+        (Serve::start(&[]), &marker[..], "admin_refused"),
+    ] {
+        let before = serve.json("web_remote_status", "{}", &[]);
+        // An API nothing should reach: the refusal comes before sign-in.
+        let mut env = env.to_vec();
+        env.extend([("CODEMUX_API_URL", "http://127.0.0.1:1"), ("CODEMUX_PASSWORD", "live-password")]);
+        let refused = serve.cli(&["connect", "--email", "live@example.com"], &env);
+        assert!(!refused.status.success(), "{}", text(&refused));
+        assert!(text(&refused).contains(refusal), "{}", text(&refused));
+        assert!(!text(&refused).contains("127.0.0.1:1"), "sign-in was attempted: {}", text(&refused));
+        let account = serve.cli(&["login", "--status"], &[]);
+        assert!(text(&account).contains("Not signed in"), "a refused connect saved the account: {}", text(&account));
+        let after = serve.json("web_remote_status", "{}", &[]);
+        for field in ["enabled", "relay_mode_enabled", "lan_enabled", "port", "bind_scope"] {
+            assert_eq!(after["data"][field], before["data"][field], "{field} changed: {after}");
+        }
+    }
+
+    let serve = Serve::start(&[]);
+    let connected = live_connect(&serve, &[]);
+    assert!(connected.status.success(), "{}\n{}", text(&connected), serve.log());
+    assert!(text(&connected).contains("live@example.com"), "{}", text(&connected));
+    let account = serve.cli(&["login", "--status"], &[]);
+    assert!(text(&account).contains("live@example.com"), "{}", text(&account));
+    let status = serve.json("web_remote_status", "{}", &[]);
+    assert_eq!(status["data"]["relay_mode_enabled"], true, "{status}");
+}
+
+/// Two `owner_lock_set` requests sent together with no lock: exactly one
+/// wins, and the other is told the lock changed.
+#[test]
+fn concurrent_first_passphrases_let_exactly_one_win() {
+    let serve = Serve::start(&[]);
+    let verifiers = ["c2FsdEE", "c2FsdEI", "c2FsdEM", "c2FsdEQ"].map(|salt| {
+        format!("$argon2id$v=19$m=65536,t=3,p=1${salt}$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g")
+    });
+    let serve = &serve;
+    let replies: Vec<Value> = std::thread::scope(|scope| {
+        let threads: Vec<_> = verifiers
+            .iter()
+            .map(|verifier| scope.spawn(move || serve.raw("owner_lock_set", json!({"verifier": verifier}), None, None)))
+            .collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    assert_eq!(replies.iter().filter(|reply| reply["ok"] == true).count(), 1, "{replies:?}");
+    for reply in replies.iter().filter(|reply| reply["ok"] != true) {
+        let error = reply["error"].as_str().unwrap();
+        // Authorized before the winner committed: the lock changed. After:
+        // the passphrase is now required.
+        assert!(error.contains("owner lock changed") || error.starts_with("owner_proof_required"), "{reply}");
+    }
+    assert_eq!(serve.json("owner_lock_status", "{}", &[])["data"]["enabled"], true);
+}
+
+/// The remote-access settings row as saved.
+fn saved_remote_config(root: &Path) -> Value {
+    let db_path = root.join("config").join(codemux_lib::APP_DIR_NAME).join("codemux.db");
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let text: String = db
+        .query_row("SELECT value FROM settings WHERE key = 'web_remote.config'", [], |row| row.get(0))
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// `codemux connect off` asks the managed service to stop itself, naming its
+/// systemd run. Only that run, and only for its owner, saves remote access
+/// off and exits cleanly (status 0, so `Restart=on-failure` leaves it
+/// stopped); every other request leaves it running.
+#[test]
+fn only_the_named_run_shuts_itself_down_for_the_owner() {
+    let mut serve = Serve::start(&[("INVOCATION_ID", "run-a")]);
+    let marker = [(AGENT_PROCESS, "1")];
+    // Another run, an agent, and (below) the owner lock without the
+    // passphrase are refused, and the server keeps serving.
+    let other = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-b"}), None, None);
+    assert!(other["error"].as_str().unwrap().contains("not that run"), "{other}");
+    let agent = serve.json("web_remote_managed_shutdown", &json!({"invocation_id": "run-a"}).to_string(), &marker);
+    assert_eq!(error_code(&agent), "admin_refused", "{agent}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(serve.child.try_wait().unwrap().is_none(), "a refused request stopped the server");
+    assert_eq!(serve.json("status", "{}", &[])["ok"], true);
+
+    let accepted = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-a"}), None, None);
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = serve.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server did not stop itself:\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success(), "a requested stop exits 0 ({status}):\n{}", serve.log());
+    let saved = saved_remote_config(serve.root.path());
+    assert_eq!(saved["relay_mode_enabled"], false, "{saved}");
+    assert_eq!(saved["lan_enabled"], false, "{saved}");
+    assert_eq!(saved["lan_explicitly_disabled"], true, "{saved}");
+
+    let locked = Serve::start_locked(PASSPHRASE);
+    let unproven = locked.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-a"}), None, None);
+    assert_eq!(error_code(&unproven), "owner_proof_required", "{unproven}");
+}
+
+/// After an accepted `connect off`, a teardown that does not finish cleanly
+/// (here, a setup script still running past the drain) is logged, but the
+/// server still exits 0, so `Restart=on-failure` does not start it again.
+#[test]
+fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
+    let mut serve = Serve::start(&[("INVOCATION_ID", "run-a")]);
+    let repo = serve.root.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "trunk"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "first"]);
+    let created = serve.json("create_worktree_workspace", &json!({ "repo_path": repo, "branch": "feat", "layout": "empty" }).to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
+    // Says when it runs (the request then holds its shutdown lease), and
+    // stays blocked past the server's 20 s drain until the server has exited.
+    let (started, release) = (serve.root.path().join("setup-started"), serve.root.path().join("setup-release"));
+    // Its own deadline (2 min) bounds it even if this test never releases it.
+    let script = format!(
+        "touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done",
+        started.display(),
+        release.display()
+    );
+    serve.save_project_scripts(&repo, json!({ "setup": [script] }));
+    /// Releases the setup script and stops the CLI this test started, by its
+    /// own handle, on any exit from the test, a failed assertion included.
+    struct Setup {
+        cli: Child,
+        release: std::path::PathBuf,
+    }
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.release, "");
+            let _ = self.cli.kill();
+            let _ = self.cli.wait();
+        }
+    }
+    let _setup = Setup {
+        release: release.clone(),
+        cli: {
+        let mut cmd = Command::new(CODEMUX);
+        isolate(&mut cmd, serve.root.path());
+        cmd.args(["json", "rerun_setup", &json!({ "workspace_id": id }).to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+        },
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the setup script never started:\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let accepted = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-a"}), None, None);
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let status = loop {
+        if let Some(status) = serve.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server did not stop itself:\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(status.success(), "an accepted stop exits 0 even when teardown fails ({status}):\n{}", serve.log());
+    assert!(
+        serve.log().contains("stopped for `codemux connect off`; teardown reported:"),
+        "the teardown problem is logged:\n{}", serve.log()
+    );
+    let saved = saved_remote_config(serve.root.path());
+    assert_eq!(saved["relay_mode_enabled"], false, "{saved}");
+    assert_eq!(saved["lan_enabled"], false, "{saved}");
+}
+

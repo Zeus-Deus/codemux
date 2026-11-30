@@ -134,6 +134,11 @@ pub struct WebRemoteConfig {
     /// `serve`, and `connect` turn it on explicitly. Legacy configs load `true`.
     #[serde(default = "legacy_lan_enabled")]
     pub lan_enabled: bool,
+    /// Remembers an explicit LAN-off choice after relay mode is turned off.
+    /// A fresh config also has `lan_enabled = false`, but a first `serve` or
+    /// `connect` should open its listener unless the user chose otherwise.
+    #[serde(default)]
+    pub lan_explicitly_disabled: bool,
     pub port: u16,
     pub require_approval: bool,
     /// Which interfaces to bind: `all` (0.0.0.0) | `tailscale` | `loopback`.
@@ -176,6 +181,7 @@ impl Default for WebRemoteConfig {
         Self {
             enabled: false,
             lan_enabled: false,
+            lan_explicitly_disabled: false,
             port: DEFAULT_PORT,
             require_approval: false,
             bind_scope: default_bind_scope(),
@@ -247,6 +253,19 @@ pub(crate) struct Shared {
     /// mutates the config therefore calls [`ensure_config_hydrated`] first,
     /// which flips this once.
     config_hydrated: AtomicBool,
+    /// Held while a save takes its snapshot of `config` and writes it, so
+    /// saves reach the settings row in the order their snapshots were taken
+    /// and an older snapshot can never land over a newer one. It also holds
+    /// it's taken with the config lock by the save that makes them final.
+    save_lock: Mutex<()>,
+    /// The settings are final: a managed service saved remote access off for
+    /// an accepted `connect off`. Set while holding both the save lock and the
+    /// config lock, in the same critical section as that save. Every change
+    /// that could turn something on checks it while holding the config lock
+    /// ([`live_config`]), every save checks it under the save lock, and no
+    /// transport starts once it is set, so nothing done after the stop lands
+    /// or runs.
+    stopping: AtomicBool,
     pub runtime: Mutex<Option<RunningServer>>,
     /// Serialises LAN-listener binds so the boot restore, the bind-retry loop,
     /// and a user-initiated enable/retry can never race two listeners onto
@@ -284,6 +303,8 @@ impl Default for Shared {
         Self {
             config: Mutex::new(WebRemoteConfig::default()),
             config_hydrated: AtomicBool::new(false),
+            save_lock: Mutex::new(()),
+            stopping: AtomicBool::new(false),
             runtime: Mutex::new(None),
             bind_lock: tokio::sync::Mutex::new(()),
             bind_error: Mutex::new(None),
@@ -574,7 +595,7 @@ pub struct ControlEnableResult {
 
 /// Validate an enable request's scope and fold it (plus the port) into `cfg`,
 /// flipping `enabled` and the LAN listener (`lan_enabled`) on. Callers that
-/// may keep a relay-only setup decide that first (see [`keeps_relay_only`]).
+/// may keep the LAN listener off decide that first (see [`keeps_lan_disabled`]).
 /// Pure so the config side of [`control_enable`] is
 /// unit-testable without an `AppHandle`. On an unknown scope it returns a clear
 /// error and leaves `cfg` untouched (nothing is persisted).
@@ -590,6 +611,7 @@ fn apply_enable_request(
     }
     cfg.enabled = true;
     cfg.lan_enabled = true;
+    cfg.lan_explicitly_disabled = false;
     if let Some(p) = port {
         cfg.port = p;
     }
@@ -600,22 +622,24 @@ fn apply_enable_request(
     Ok(())
 }
 
-/// Whether a `codemux serve` / `codemux connect` request keeps a relay-only
-/// setup relay-only instead of switching the LAN listener on.
+/// Whether a `codemux serve` / `codemux connect` request keeps the LAN
+/// listener off instead of opening it.
 ///
-/// Relay-only is an explicit choice — relay mode on, "On my network" off — and
-/// it survives the kill switch: a user who set it up and then turned remote
-/// access off has still chosen that nothing listens on their network. So it is
-/// kept whether `enabled` is on or off. Anything else opens the listener (a
-/// fresh config has both switches off, so a first run still does), and so do
-/// explicit `--scope` / `--port` flags. `codemux remote enable` never asks.
+/// A relay-only setup already proves that the user chose LAN off, including
+/// configs written before `lan_explicitly_disabled` existed. The persisted bit
+/// keeps that choice after relay mode is turned off. A fresh config has both
+/// switches and the bit off, so its first run still opens the listener.
+/// Explicit `--scope` / `--port` flags also open it.
 ///
-/// Callers must pass the relay and LAN switches as persisted **before** the
-/// request changed anything — `connect` and `serve --relay` turn relay mode on
-/// first, which would otherwise make a fresh config look relay-only. Pure so
-/// it is unit-testable.
-pub fn keeps_relay_only(relay_mode_enabled: bool, lan_enabled: bool, has_lan_flags: bool) -> bool {
-    !has_lan_flags && relay_mode_enabled && !lan_enabled
+/// Callers must pass the switches as persisted **before** the request changes
+/// anything — `connect` and `serve --relay` turn relay mode on first.
+pub fn keeps_lan_disabled(
+    relay_mode_enabled: bool,
+    lan_enabled: bool,
+    lan_explicitly_disabled: bool,
+    has_lan_flags: bool,
+) -> bool {
+    !has_lan_flags && !lan_enabled && (relay_mode_enabled || lan_explicitly_disabled)
 }
 
 /// Keep only addresses where the HTTP listener actually binds. The raw
@@ -681,26 +705,291 @@ pub async fn control_enable<R: Runtime>(
 
 /// [`control_enable`] for `codemux serve` and `codemux connect`, which bring
 /// remote access up as the user configured it rather than to open the LAN
-/// listener. `keep_relay_only` is the caller's [`keeps_relay_only`] decision,
+/// listener. `keep_lan_disabled` is the caller's [`keeps_lan_disabled`] decision,
 /// taken on the config as it was before the request touched it: when set (and
-/// no `scope`/`port` is passed) remote access comes on relay-only and nothing
-/// listens on the network. Otherwise this is exactly [`control_enable`].
+/// no `scope`/`port` is passed) nothing listens on the network. The relay runs
+/// only if its own switch is on. Otherwise this is exactly [`control_enable`].
 pub async fn control_enable_as_configured<R: Runtime>(
     app: &AppHandle<R>,
     scope: Option<String>,
     port: Option<u16>,
-    keep_relay_only: bool,
+    keep_lan_disabled: bool,
 ) -> Result<ControlEnableResult, String> {
-    enable_request(app, scope, port, keep_relay_only).await
+    enable_request(app, scope, port, keep_lan_disabled).await
+}
+
+/// `codemux connect` against this running instance. The relay, LAN and
+/// master switches are decided and changed together, under the config lock,
+/// from this instance's own saved switches (including an explicit LAN-off
+/// choice), with the same [`connect::apply_connect_request`] the offline
+/// `connect` uses; only then are the transports brought to that state. A
+/// change saved meanwhile (Settings turning LAN off while the relay starts)
+/// is never overwritten by a decision taken before it. Explicit `scope` /
+/// `port` still open the listener.
+pub async fn control_connect<R: Runtime>(
+    app: &AppHandle<R>,
+    scope: Option<String>,
+    port: Option<u16>,
+) -> Result<ControlEnableResult, String> {
+    let db = app.state::<crate::database::DatabaseStore>().inner();
+    control_connect_with_account(app, scope, port, |key, value| db.set_setting(key, value))
+        .await
+        .map(|((), result, _)| result)
+}
+
+/// [`control_connect`] that also saves the account `connect` verified, as
+/// one unit with the remote change. `save` receives the settings row (key
+/// and JSON) and must write it together with the account in one database
+/// transaction. It runs under the same locks, after the stop check, and the
+/// live config and transports change only once it succeeded, so either the
+/// whole `connect` lands, before any `connect off` stop, or none of it does.
+pub(crate) async fn control_connect_with_account<R: Runtime, A>(
+    app: &AppHandle<R>,
+    scope: Option<String>,
+    port: Option<u16>,
+    save: impl FnOnce(&str, &str) -> Result<A, String>,
+) -> Result<(A, ControlEnableResult, ConnectRelay), String> {
+    let shared = app.state::<WebRemoteState>().shared();
+    ensure_config_hydrated(app, &shared);
+    let driver = AppTransports { app, shared: &shared };
+    let was_bound = shared.runtime.lock().unwrap().is_some();
+    let db = app.state::<crate::database::DatabaseStore>();
+    let write = |cfg: &WebRemoteConfig| save_config_to_db(&db, cfg);
+    // The CLI reports `connect` as saved, so a backend on the startup
+    // in-memory fallback refuses it before changing anything. (The rollback
+    // `write` runs only after this first save succeeded.)
+    let first = |cfg: &WebRemoteConfig| {
+        db.require_persistent_storage()?;
+        let value = serde_json::to_string(cfg).map_err(|e| format!("serialize config: {e}"))?;
+        save(CONFIG_KEY, &value)
+    };
+    let connected = live_connect_with(&shared, &driver, write, first, was_bound, scope, port).await;
+    emit_state_changed(app);
+    let (account, relay) = connected?;
+    let status = build_status(app, &shared);
+    Ok((account, enable_result(status, false), relay))
+}
+
+/// The listener address fields a live `connect` may change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListenAddress {
+    port: u16,
+    bind_scope: String,
+    allow_insecure_all_interfaces: bool,
+}
+
+impl ListenAddress {
+    fn of(cfg: &WebRemoteConfig) -> Self {
+        Self { port: cfg.port, bind_scope: cfg.bind_scope.clone(), allow_insecure_all_interfaces: cfg.allow_insecure_all_interfaces }
+    }
+
+    fn apply(&self, cfg: &mut WebRemoteConfig) {
+        cfg.port = self.port;
+        cfg.bind_scope = self.bind_scope.clone();
+        cfg.allow_insecure_all_interfaces = self.allow_insecure_all_interfaces;
+    }
+}
+
+/// [`control_connect`] over a transport seam: decide, save and switch under
+/// the config lock, then reconcile. Nothing is awaited between the decision
+/// and the switch change, and a change whose save fails is not made at all.
+///
+/// The relay is reconciled independently of the LAN listener. A listener
+/// that cannot bind is reported as an error. When the request moved a
+/// listener that was working, the previous address is restored and rebound,
+/// but only if the saved address is still the one this request set, so a
+/// later change in Settings is never overwritten.
+async fn live_connect_with<D: TransportDriver, A>(
+    shared: &Shared,
+    driver: &D,
+    write: impl Fn(&WebRemoteConfig) -> Result<(), String>,
+    first: impl FnOnce(&WebRemoteConfig) -> Result<A, String>,
+    was_bound: bool,
+    scope: Option<String>,
+    port: Option<u16>,
+) -> Result<(A, ConnectRelay), String> {
+    // `first` saves the changed settings (with the account, for `connect`)
+    // and only then are they made live.
+    let ((previous, requested), account) = commit_with(
+        shared,
+        |cfg| {
+            let before = ListenAddress::of(cfg);
+            connect::apply_connect_request(cfg, scope, port)?;
+            Ok((before, ListenAddress::of(cfg)))
+        },
+        first,
+    )?;
+    // From here on the change is saved: a transport error is reported, but
+    // the saved sign-in and settings stay.
+    let rebind = was_bound && previous != requested;
+    let relay = reconcile_after_connect(shared, driver, &write, rebind, previous, requested)
+        .await
+        .map_err(|error| format!("{error} {CONNECT_SAVED_NOTE}"))?;
+    Ok((account, relay))
+}
+
+/// Ends every error a live `connect` reports after its save committed.
+pub(crate) const CONNECT_SAVED_NOTE: &str = "The sign-in and remote-access settings this `connect` saved stay in place; run `codemux connect status` to check, or `codemux connect off` to turn remote access off.";
+
+/// Bring the transports to a committed `connect`, and roll a failed move
+/// of a working listener back (see [`live_connect_with`]).
+async fn reconcile_after_connect<D: TransportDriver>(
+    shared: &Shared,
+    driver: &D,
+    write: &impl Fn(&WebRemoteConfig) -> Result<(), String>,
+    rebind: bool,
+    previous: ListenAddress,
+    requested: ListenAddress,
+) -> Result<ConnectRelay, String> {
+    if rebind {
+        driver.stop_lan();
+    }
+    let (lan, relay) = reconcile_transports_outcome_with(shared, driver).await;
+    let Err(error) = lan else {
+        return Ok(ConnectRelay::of(&relay, relay_wanted_now(shared)));
+    };
+    if !rebind {
+        return Err(format!(
+            "The network listener could not bind port {}: {error}. Codemux keeps retrying.",
+            requested.port
+        ));
+    }
+    // Restoring the address and restarting the listener are separate: the
+    // rollback is saved whenever the address is still this request's, and
+    // the listener is restarted only if it is still wanted (Settings may
+    // have turned it off while the bind failed).
+    let rollback = commit_checked(shared, write, |cfg| {
+        let restored = ListenAddress::of(cfg) == requested;
+        if restored {
+            previous.apply(cfg);
+        }
+        Ok(((restored, restored && lan_wanted(cfg)), restored))
+    });
+    let (restored, restart) = match rollback {
+        Ok(outcome) => outcome,
+        Err(save) => {
+            return Err(format!(
+                "The network listener could not move to port {}: {error}. Restoring port {} could not be saved: {save}.",
+                requested.port, previous.port
+            ));
+        }
+    };
+    if !restored {
+        return Err(format!(
+            "The network listener could not bind port {}: {error}. The address was changed again meanwhile and is left as saved.",
+            requested.port
+        ));
+    }
+    if !restart {
+        return Err(format!(
+            "The network listener could not move to port {}: {error}. Port {} is kept, and the listener stays off as it is now set.",
+            requested.port, previous.port
+        ));
+    }
+    match driver.start_lan().await {
+        Ok(()) => Err(format!(
+            "The network listener could not move to port {}: {error}. It stays on port {}.",
+            requested.port, previous.port
+        )),
+        Err(again) => Err(format!(
+            "The network listener could not move to port {}: {error}. Port {} is kept, but could not be bound again either: {again}. Codemux keeps retrying.",
+            requested.port, previous.port
+        )),
+    }
+}
+
+pub(crate) const STOPPING: &str = "Codemux is stopping for `codemux connect off`; remote access is saved as off and can't be changed now.";
+
+/// Refuse a remote-access change once the settings are final.
+fn ensure_not_stopping(shared: &Shared) -> Result<(), String> {
+    if shared.stopping.load(Ordering::Acquire) {
+        return Err(STOPPING.into());
+    }
+    Ok(())
+}
+
+/// The live config for a change that could turn something on: locked, and
+/// refused once the settings are final. The stop sets `stopping` while
+/// holding this lock, so a change either happens before the stop's off save
+/// (which then overrides it) or is refused.
+fn live_config(shared: &Shared) -> Result<std::sync::MutexGuard<'_, WebRemoteConfig>, String> {
+    let cfg = shared.config.lock().unwrap();
+    ensure_not_stopping(shared)?;
+    Ok(cfg)
+}
+
+/// Decide, save and switch in one step: `decide` works on a copy of the live
+/// config and says whether it changed anything; a change is saved with
+/// `write` and made live only if the save succeeded, so nothing in memory (or
+/// started from it) is ahead of what is on disk. Holds the save lock and then
+/// the config lock, the same order as every live save.
+fn commit_checked<T>(
+    shared: &Shared,
+    write: impl FnOnce(&WebRemoteConfig) -> Result<(), String>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    commit_checked_then(shared, write, decide, false)
+}
+
+/// Like [`commit_checked`] for a change that is always saved, where `save`
+/// writes the changed copy (possibly with more in the same transaction) and
+/// returns a value. Nothing becomes live unless `save` succeeded.
+fn commit_with<T, W>(
+    shared: &Shared,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<T, String>,
+    save: impl FnOnce(&WebRemoteConfig) -> Result<W, String>,
+) -> Result<(T, W), String> {
+    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut live = live_config(shared)?;
+    let mut next = live.clone();
+    let decided = decide(&mut next)?;
+    let saved = save(&next)?;
+    *live = next;
+    Ok((decided, saved))
+}
+
+/// [`commit_checked`]; with `finalize`, a successful save also makes the
+/// settings final in the same critical section. A failed save never does.
+fn commit_checked_then<T>(
+    shared: &Shared,
+    write: impl FnOnce(&WebRemoteConfig) -> Result<(), String>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+    finalize: bool,
+) -> Result<T, String> {
+    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut live = live_config(shared)?;
+    let mut next = live.clone();
+    let (result, changed) = decide(&mut next)?;
+    if changed || finalize {
+        write(&next).map_err(|error| format!("could not save the remote-access settings: {error}"))?;
+        *live = next;
+    }
+    if finalize {
+        shared.stopping.store(true, Ordering::Release);
+    }
+    Ok(result)
+}
+
+fn enable_result(status: WebRemoteStatus, already_running: bool) -> ControlEnableResult {
+    let ep = recommended_endpoint(status.port, &status.bind_scope);
+    ControlEnableResult {
+        endpoint_url: ep.as_ref().map(|e| e.url.clone()),
+        endpoint_host: ep.as_ref().map(|e| e.host.clone()),
+        endpoint_kind: ep.as_ref().map(|e| e.kind.clone()),
+        endpoint_secure: ep.as_ref().map(|e| e.secure).unwrap_or(false),
+        status,
+        already_running,
+    }
 }
 
 async fn enable_request<R: Runtime>(
     app: &AppHandle<R>,
     scope: Option<String>,
     port: Option<u16>,
-    keep_relay_only: bool,
+    keep_lan_disabled: bool,
 ) -> Result<ControlEnableResult, String> {
     let shared = app.state::<WebRemoteState>().shared();
+    ensure_not_stopping(&shared)?;
     // Decide against the persisted config, never against the pre-boot default:
     // an enable with no flags must keep the persisted port/scope/relay, and
     // must not persist a default over them.
@@ -709,12 +998,12 @@ async fn enable_request<R: Runtime>(
     // open it, so a relay-only setup takes the off → on path below.
     let already_enabled = lan_wanted(&shared.config.lock().unwrap());
     let already_bound = shared.runtime.lock().unwrap().is_some();
-    let relay_only = keep_relay_only && scope.is_none() && port.is_none();
+    let lan_disabled = keep_lan_disabled && scope.is_none() && port.is_none();
 
-    let (status, already_running) = if relay_only {
-        // Relay-only, kept as configured: make sure the relay is up (a no-op
-        // for the listener, which stays off).
-        let relay_was_up = shared.iroh.is_running();
+    let (status, already_running) = if lan_disabled {
+        // Keep the listener off as configured. The relay starts if its own
+        // switch is still on; after disconnect, neither transport starts.
+        let relay_was_up = shared.iroh.accepting();
         (enable_core(app, &shared).await?, relay_was_up)
     } else if already_enabled {
         if scope.is_some() || port.is_some() {
@@ -762,11 +1051,12 @@ async fn enable_request<R: Runtime>(
         // Was off. Capture the last-good config so a failed bind (e.g.
         // `--scope tailscale` with no tailnet) restores it rather than
         // leaving a bad scope persisted with the server off.
-        let previous = shared.config.lock().unwrap().clone();
-        {
-            let mut cfg = shared.config.lock().unwrap();
+        let previous = {
+            let mut cfg = live_config(&shared)?;
+            let previous = cfg.clone();
             apply_enable_request(&mut cfg, scope, port)?;
-        }
+            previous
+        };
         match enable_core(app, &shared).await {
             Ok(status) => (status, false),
             Err(e) => {
@@ -774,10 +1064,11 @@ async fn enable_request<R: Runtime>(
                 // the previous switches and scope/port too and persist the
                 // last-good config. (Relay mode is off on this path, so nothing
                 // else is running.)
-                {
-                    let mut cfg = shared.config.lock().unwrap();
+                // After a stop the settings are final; leave them.
+                if let Ok(mut cfg) = live_config(&shared) {
                     cfg.enabled = previous.enabled;
                     cfg.lan_enabled = previous.lan_enabled;
+                    cfg.lan_explicitly_disabled = previous.lan_explicitly_disabled;
                     cfg.port = previous.port;
                     cfg.bind_scope = previous.bind_scope;
                     cfg.allow_insecure_all_interfaces = previous.allow_insecure_all_interfaces;
@@ -791,38 +1082,177 @@ async fn enable_request<R: Runtime>(
         }
     };
 
-    let ep = recommended_endpoint(status.port, &status.bind_scope);
-    Ok(ControlEnableResult {
-        endpoint_url: ep.as_ref().map(|e| e.url.clone()),
-        endpoint_host: ep.as_ref().map(|e| e.host.clone()),
-        endpoint_kind: ep.as_ref().map(|e| e.kind.clone()),
-        endpoint_secure: ep.as_ref().map(|e| e.secure).unwrap_or(false),
-        status,
-        already_running,
-    })
+    Ok(enable_result(status, already_running))
 }
 
 /// Turn the from-anywhere relay transport on or off in a RUNNING instance,
 /// from the same-machine control socket (`codemux connect` / `codemux connect
 /// off` when a GUI or `serve` already holds the control endpoint).
 ///
-/// Goes through the same [`set_config_core`] the Settings pane's relay switch
-/// uses, so the flag is persisted and — whenever remote access is on, whether or
-/// not the LAN listener is bound — the iroh endpoint plus device registration
-/// start/stop in lockstep. Deliberately the
-/// only way the CLI flips relay mode on a live instance: writing the setting
-/// row directly would be silently overwritten the next time the instance
-/// persists its in-memory config.
+/// The CLI reports the change as saved, so unlike the Settings pane's
+/// best-effort switch ([`set_config_core`]) it is a checked commit: the
+/// settings row is written first, under the save lock, and the switch is
+/// made live only if that write succeeded; a failed write is returned and
+/// changes nothing. The row is written even when the switch already matches,
+/// so an earlier best-effort save that failed cannot leave relay on on disk.
+/// Then the relay alone is brought to the saved switch, whether or not this
+/// call changed it: a Settings change that saved the same switch may still be
+/// reconciling. The relay switch never changes whether the LAN listener is
+/// wanted, so nothing here waits on LAN work. Turning relay off succeeds
+/// only with a stop confirmed under the transition lock
+/// ([`RelaySync::Stopped`]); the socket reply carries that as
+/// `relay_stop_confirmed`. If its turn found relay on again (a newer change
+/// saved it meanwhile), it fails as superseded.
+/// Deliberately the only way the CLI flips relay mode on a live instance:
+/// writing the setting row directly would be silently overwritten the next
+/// time the instance persists its in-memory config.
 pub async fn control_set_relay<R: Runtime>(
     app: &AppHandle<R>,
     enabled: bool,
 ) -> Result<WebRemoteStatus, String> {
+    commit_live_config(app, |cfg| {
+        apply_config_change(cfg, ConfigChange { relay_mode_enabled: Some(enabled), ..ConfigChange::default() });
+        Ok(((), true))
+    })?;
     let shared = app.state::<WebRemoteState>().shared();
-    let change = ConfigChange {
-        relay_mode_enabled: Some(enabled),
-        ..ConfigChange::default()
-    };
-    set_config_core(app, &shared, change).await
+    let synced = sync_relay(app, &shared).await;
+    emit_state_changed(app);
+    let synced = synced.map_err(|error| format!("Relay mode is saved as {}, but {error}. Run the command again.", if enabled { "on" } else { "off" }))?;
+    if !enabled && synced != RelaySync::Stopped {
+        return Err(RELAY_OFF_SUPERSEDED.into());
+    }
+    Ok(build_status(app, &shared))
+}
+
+pub(crate) const RELAY_OFF_SUPERSEDED: &str = "A newer change (another `codemux connect`, or Settings) turned relay back on before this `connect off` took effect, so relay stays on. Run `codemux connect off` again to turn it off.";
+
+/// What one relay transition did, decided under the transition lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelaySync {
+    /// The saved switch was off, and the relay is fully stopped: every
+    /// teardown joined, no endpoint installed.
+    Stopped,
+    /// The saved switch was on. `accepting` says whether the endpoint was up
+    /// when the transition ended. If it is down, the supervisor retries
+    /// while relay is still wanted.
+    Started { accepting: bool },
+}
+
+/// What a live `connect` reports about its relay, from its own transition
+/// (the `relay_outcome` field of the `web_remote_connect` reply).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectRelay {
+    /// The relay endpoint is up.
+    Started,
+    /// Relay is still wanted but not up yet; the supervisor keeps trying.
+    Starting,
+    /// A change saved meanwhile turned relay off before this `connect`
+    /// brought it up.
+    Superseded,
+}
+
+impl ConnectRelay {
+    fn of(synced: &Result<RelaySync, String>, still_wanted: bool) -> Self {
+        match synced {
+            Ok(RelaySync::Started { accepting: true }) => Self::Started,
+            Ok(RelaySync::Stopped) => Self::Superseded,
+            _ if still_wanted => Self::Starting,
+            _ => Self::Superseded,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Starting => "starting",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
+/// Bring the relay transport to the saved switch as it is now, as one relay
+/// transition (see `IrohManager::transition`): transitions run one at a
+/// time, so an earlier stop is always finished before this one reads the
+/// slot, and an older "off" can never act after a newer "on". The whole
+/// transition, waiting for its turn included, has one deadline
+/// (`iroh::TRANSITION_DEADLINE`, 10 s); past it, it fails as busy. Turning
+/// off returns once the endpoint is fully stopped: registration and the
+/// accept loop have ended and the endpoint has closed; one that does not
+/// finish within `iroh::STOP_WAIT` (5 s) is an error. Starting reports a
+/// bind failure as the registration error, retried by the supervisor, not
+/// as an error.
+///
+/// Invariant: while relay is wanted (and shutdown has not begun), the
+/// registration supervisor runs. It is started first, outside the deadline,
+/// so a start that times out waiting for its turn, or fails, is still
+/// retried by the supervisor without another command.
+pub(crate) async fn sync_relay<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<RelaySync, String> {
+    ensure_relay_supervised(app, shared);
+    let synced = tokio::time::timeout(iroh::transition_deadline(shared), async {
+        let transition = shared.iroh.transition().await?;
+        if !relay_wanted_now(shared) {
+            stop_relay_locked(shared, &transition).await?;
+            // Confirmed under the lock: no transition can install between
+            // this check and the reply's success.
+            return if shared.iroh.fully_stopped() {
+                Ok(RelaySync::Stopped)
+            } else {
+                Err(iroh::RELAY_STILL_STOPPING.to_string())
+            };
+        }
+        if let Err(e) = iroh::start_locked(app, shared, &transition).await {
+            log::warn!("[codemux::web_remote] relay transport start failed: {e}");
+            shared.registration.note_transport_error(&e);
+        }
+        Ok(RelaySync::Started { accepting: shared.iroh.accepting() })
+    })
+    .await
+    .unwrap_or_else(|_| Err(iroh::RELAY_BUSY.into()));
+    if let Err(error) = &synced {
+        if relay_wanted_now(shared) {
+            shared.registration.note_transport_error(error);
+        }
+    }
+    // The transition may have stopped a supervisor that was started just
+    // before it, on a switch saved on again since.
+    ensure_relay_supervised(app, shared);
+    synced
+}
+
+/// Relay wanted by the saved switch, and the settings not final.
+fn relay_wanted_now(shared: &Shared) -> bool {
+    relay_wanted(&shared.config.lock().unwrap()) && !shared.stopping.load(Ordering::Acquire)
+}
+
+/// Keep the registration supervisor running while relay is wanted, unless
+/// shutdown has begun. Idempotent; it brings the endpoint up on its own
+/// schedule when a transition could not.
+fn ensure_relay_supervised<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
+    if relay_wanted_now(shared) && !shared.iroh.shutting_down() {
+        registration::start(app, shared);
+    }
+}
+
+/// Stop the relay, whatever the saved switch says, under the transition
+/// lock: sever its sessions, then end registration (its supervisor may
+/// otherwise re-start the endpoint), then the endpoint.
+async fn stop_relay_locked(shared: &Arc<Shared>, transition: &iroh::RelayTransition<'_>) -> Result<(), String> {
+    shared.connections.close_transport(server::Transport::Relay);
+    if let Some(refresh) = registration::stop_taking(shared) {
+        // An aborted supervisor waiting for this lock is cancelled there.
+        let _ = refresh.await;
+    }
+    iroh::stop_locked(shared, transition).await
+}
+
+/// Stop the relay for process shutdown without waiting for a transition:
+/// transitions still queued then do nothing, the current endpoint is told
+/// to stop now, and its teardown is waited for once, at most
+/// `iroh::STOP_WAIT` (5 s).
+pub(crate) async fn shutdown_relay(shared: &Arc<Shared>) -> Result<(), String> {
+    shared.connections.close_transport(server::Transport::Relay);
+    registration::stop(shared);
+    iroh::shutdown(shared).await
 }
 
 /// Disable web remote access from the same-machine control socket (the
@@ -889,7 +1319,7 @@ fn build_status<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> WebRemo
         } else {
             None
         },
-        relay_running: shared.iroh.is_running(),
+        relay_running: shared.iroh.accepting(),
         registration_error: if registration.registered || !relay_wanted(&cfg) {
             None
         } else {
@@ -918,8 +1348,25 @@ fn persist_config<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
         shared.config_hydrated.load(Ordering::SeqCst),
         "persist_config before ensure_config_hydrated would clobber persisted fields"
     );
+    let db = app.state::<crate::database::DatabaseStore>();
+    save_snapshot(shared, |cfg| {
+        if let Err(error) = save_config_to_db(&db, cfg) {
+            eprintln!("[web-remote] could not save the remote-access settings: {error}");
+        }
+    });
+}
+
+/// Take a snapshot of the live config and write it, both under the save lock.
+/// Once the settings are final, nothing is written: a change made in memory
+/// before or after that point never reaches the settings row.
+fn save_snapshot(shared: &Shared, write: impl FnOnce(&WebRemoteConfig)) {
+    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if shared.stopping.load(Ordering::Acquire) {
+        eprintln!("[web-remote] {STOPPING} A change was not saved.");
+        return;
+    }
     let cfg = shared.config.lock().unwrap().clone();
-    let _ = save_config_to_db(&app.state::<crate::database::DatabaseStore>(), &cfg);
+    write(&cfg);
 }
 
 /// Read the persisted config into `shared.config` exactly once, before anything
@@ -932,6 +1379,50 @@ fn persist_config<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
 /// See [`Shared::config_hydrated`].
 pub(crate) fn ensure_config_hydrated<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
     hydrate_config_from(shared, &app.state::<crate::database::DatabaseStore>());
+}
+
+/// Read, decide and change the hydrated config in one critical section,
+/// saved before it is made live: if the save fails, nothing changes and the
+/// error is returned, so a caller never acts on a change that is not on
+/// disk. `decide` reports whether it changed anything.
+pub(crate) fn commit_live_config<R: Runtime, T>(
+    app: &AppHandle<R>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    commit_live_config_then(app, decide, false)
+}
+
+/// [`commit_live_config`] that, on a successful save, makes the saved
+/// settings final for the rest of this process: the off state of an accepted
+/// `connect off` that no later change may overwrite.
+pub(crate) fn commit_final_live_config<R: Runtime, T>(
+    app: &AppHandle<R>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    commit_live_config_then(app, decide, true)
+}
+
+fn commit_live_config_then<R: Runtime, T>(
+    app: &AppHandle<R>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+    finalize: bool,
+) -> Result<T, String> {
+    let shared = app.state::<WebRemoteState>().shared();
+    ensure_config_hydrated(app, &shared);
+    let db = app.state::<crate::database::DatabaseStore>();
+    let result = commit_checked_then(&shared, |cfg| save_config_to_db(&db, cfg), decide, finalize)?;
+    emit_state_changed(app);
+    Ok(result)
+}
+
+/// Snapshot the hydrated settings, for tests. The live status omits the
+/// persisted LAN-off intent bit.
+#[cfg(test)]
+pub(crate) fn config_snapshot<R: Runtime>(app: &AppHandle<R>) -> WebRemoteConfig {
+    let shared = app.state::<WebRemoteState>().shared();
+    ensure_config_hydrated(app, &shared);
+    let config = shared.config.lock().unwrap().clone();
+    config
 }
 
 /// [`ensure_config_hydrated`] against a `DatabaseStore` directly, so the
@@ -1049,6 +1540,8 @@ async fn start_server<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> R
     // One bind at a time: the boot restore, the retry loop, and a user
     // enable/retry can all reach here concurrently.
     let _bind = shared.bind_lock.lock().await;
+    // Nothing listens once the settings are final for a stop.
+    ensure_not_stopping(shared)?;
     // Idempotent: already bound → nothing to do.
     if shared.runtime.lock().unwrap().is_some() {
         return Ok(());
@@ -1253,26 +1746,11 @@ pub(crate) fn relay_wanted(cfg: &WebRemoteConfig) -> bool {
     cfg.enabled && cfg.relay_mode_enabled
 }
 
-/// Bring the relay transport up if the config wants it: bind the iroh endpoint
-/// (a failure is logged + surfaced as the registration error, never fatal) and
-/// start the registration supervisor, which also re-tries the endpoint on its
-/// own schedule. A no-op when relay is not wanted; idempotent otherwise.
-async fn start_relay<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
-    if !relay_wanted(&shared.config.lock().unwrap()) {
-        return;
-    }
-    if let Err(e) = iroh::start(app, shared).await {
-        log::warn!("[codemux::web_remote] relay transport start failed: {e}");
-        shared.registration.note_transport_error(&e);
-    }
-    // If relay was switched off while the bind was in flight, `iroh::start`
-    // installed nothing and the supervisor ends on its first relay check.
-    registration::start(app, shared);
-}
-
-/// Stop the relay transport: sever its sessions, then registration (its
-/// supervisor may otherwise re-start the endpoint right after it is torn
-/// down), then the endpoint.
+/// Stop the relay transport at once, outside a transition: the kill switch
+/// (`disable`), which can't wait for its turn. Severs its sessions, then
+/// registration (its supervisor may otherwise re-start the endpoint right
+/// after it is torn down), then the endpoint, which reads as stopping until
+/// its teardown finishes; the next transition waits for that.
 fn stop_relay(shared: &Arc<Shared>) {
     shared.connections.close_transport(server::Transport::Relay);
     registration::stop(shared);
@@ -1293,8 +1771,8 @@ fn desired_transports(cfg: &WebRemoteConfig) -> (bool, bool) {
 trait TransportDriver {
     async fn start_lan(&self) -> Result<(), String>;
     fn stop_lan(&self);
-    async fn start_relay(&self);
-    fn stop_relay(&self);
+    async fn start_relay(&self) -> Result<RelaySync, String>;
+    async fn stop_relay(&self) -> Result<RelaySync, String>;
 }
 
 struct AppTransports<'a, R: Runtime> {
@@ -1312,14 +1790,16 @@ impl<R: Runtime> TransportDriver for AppTransports<'_, R> {
         stop_lan(self.shared);
     }
 
-    async fn start_relay(&self) {
-        // Endpoint + registration supervisor; a failure is reported as the
-        // registration error and retried by the supervisor, never returned.
-        start_relay(self.app, self.shared).await;
+    // Both relay directions are one relay transition to the saved switch as
+    // it is when its turn comes (`sync_relay`).
+    async fn start_relay(&self) -> Result<RelaySync, String> {
+        // Endpoint + registration supervisor; a bind failure is reported as
+        // the registration error and retried by the supervisor.
+        sync_relay(self.app, self.shared).await
     }
 
-    fn stop_relay(&self) {
-        stop_relay(self.shared);
+    async fn stop_relay(&self) -> Result<RelaySync, String> {
+        sync_relay(self.app, self.shared).await
     }
 }
 
@@ -1328,7 +1808,23 @@ impl<R: Runtime> TransportDriver for AppTransports<'_, R> {
 /// coming up; it is returned so a caller can decide whether it is fatal (only
 /// [`enable_core`] with relay mode off treats it so), and is recorded as the
 /// status's `bind_error` either way.
+///
+/// Callers that act only on the listener drop the relay outcome: Settings,
+/// enable and boot restore show the relay through the status
+/// (`relay_running`, and `registration_error`, where a failed or busy
+/// transition is recorded), and while relay is wanted its supervisor keeps
+/// retrying (see [`sync_relay`]). A live `connect`, which reports the relay
+/// to the CLI, uses [`reconcile_transports_outcome_with`].
 async fn reconcile_transports_with<D: TransportDriver>(shared: &Shared, driver: &D) -> Result<(), String> {
+    reconcile_transports_outcome_with(shared, driver).await.0
+}
+
+/// [`reconcile_transports_with`], also returning the relay transition's
+/// outcome.
+async fn reconcile_transports_outcome_with<D: TransportDriver>(
+    shared: &Shared,
+    driver: &D,
+) -> (Result<(), String>, Result<RelaySync, String>) {
     let (want_lan, want_relay) = desired_transports(&shared.config.lock().unwrap());
     let lan = if want_lan {
         driver.start_lan().await
@@ -1336,12 +1832,12 @@ async fn reconcile_transports_with<D: TransportDriver>(shared: &Shared, driver: 
         driver.stop_lan();
         Ok(())
     };
-    if want_relay {
-        driver.start_relay().await;
+    let relay = if want_relay {
+        driver.start_relay().await
     } else {
-        driver.stop_relay();
-    }
-    lan
+        driver.stop_relay().await
+    };
+    (lan, relay)
 }
 
 async fn reconcile_transports<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<(), String> {
@@ -1434,10 +1930,10 @@ pub fn e2e_autostart<R: Runtime>(app: &AppHandle<R>) {
         // Same rule as every other mutate-then-persist path: load the persisted
         // row before overriding the three fields the harness owns.
         ensure_config_hydrated(&app, &shared);
-        {
-            let mut cfg = shared.config.lock().unwrap();
+        if let Ok(mut cfg) = live_config(&shared) {
             cfg.enabled = true;
             cfg.lan_enabled = true;
+            cfg.lan_explicitly_disabled = false;
             cfg.port = port;
             // Deterministic pairing for the harness: approval off.
             cfg.require_approval = false;
@@ -1518,11 +2014,12 @@ pub fn web_remote_status<R: Runtime>(app: AppHandle<R>) -> WebRemoteStatus {
 /// the enable stands: relay comes up, the bind failure is reported through the
 /// status's `bind_error`, and the retry loop keeps trying the listener.
 async fn enable_core<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<WebRemoteStatus, String> {
+    ensure_not_stopping(shared)?;
     // Enabling changes exactly one field. Hydrating first is what keeps the
     // `persist_config` below from writing the in-memory default over every
     // other persisted field (notably `relay_mode_enabled`).
     ensure_config_hydrated(app, shared);
-    shared.config.lock().unwrap().enabled = true;
+    live_config(shared)?.enabled = true;
     persist_config(app, shared);
     if let Err(e) = reconcile_transports(app, shared).await {
         if !shared.config.lock().unwrap().relay_mode_enabled {
@@ -1641,10 +2138,14 @@ fn apply_config_change(cfg: &mut WebRemoteConfig, change: ConfigChange) -> bool 
     }
     // The two transport switches start/stop their own transport only.
     if let Some(r) = change.relay_mode_enabled {
+        if cfg.relay_mode_enabled && !r && !cfg.lan_enabled {
+            cfg.lan_explicitly_disabled = true;
+        }
         cfg.relay_mode_enabled = r;
     }
     if let Some(l) = change.lan_enabled {
         cfg.lan_enabled = l;
+        cfg.lan_explicitly_disabled = !l;
     }
     cfg.port != old_port || cfg.bind_scope != old_scope
 }
@@ -1657,6 +2158,7 @@ async fn set_config_core<R: Runtime>(
     shared: &Arc<Shared>,
     change: ConfigChange,
 ) -> Result<WebRemoteStatus, String> {
+    ensure_not_stopping(shared)?;
     // Every `Some(…)` is an intentional change; every `None` must be left
     // exactly as persisted, which requires the persisted values to be in memory
     // before the write-back.
@@ -1671,7 +2173,7 @@ async fn set_config_core<R: Runtime>(
     }
 
     let (old_port, old_scope, old_all_opt_in, address_changed, switches_changed) = {
-        let mut cfg = shared.config.lock().unwrap();
+        let mut cfg = live_config(shared)?;
         let (old_port, old_scope, old_all_opt_in) = (cfg.port, cfg.bind_scope.clone(), cfg.allow_insecure_all_interfaces);
         let (old_lan, old_relay) = (cfg.lan_enabled, cfg.relay_mode_enabled);
         let address_changed = apply_config_change(&mut cfg, change);
@@ -1694,14 +2196,16 @@ async fn set_config_core<R: Runtime>(
             // tailnet address). Restore the previous address and rebind to it
             // so the listener keeps running on its last-good address instead of
             // being left off, then report why the change was rejected.
-            {
-                let mut cfg = shared.config.lock().unwrap();
+            // After a stop the settings are final and nothing is rebound.
+            if let Ok(mut cfg) = live_config(shared) {
                 cfg.port = old_port;
                 cfg.bind_scope = old_scope;
                 cfg.allow_insecure_all_interfaces = old_all_opt_in;
             }
             persist_config(app, shared);
-            let _ = start_listener(app, shared).await;
+            if let Err(rebind) = start_listener(app, shared).await {
+                eprintln!("[web-remote] could not rebind the previous address: {rebind}");
+            }
             emit_state_changed(app);
             return Err(e);
         }
@@ -1752,7 +2256,10 @@ pub async fn web_remote_retry<R: Runtime>(app: AppHandle<R>) -> Result<WebRemote
         // Restart registration so its first attempt runs now instead of at
         // the next backoff tick.
         registration::stop(&shared);
-        start_relay(&app, &shared).await;
+        // Settings' retry reports the relay through the status it returns:
+        // a failed or busy transition is the `registration_error`, and the
+        // supervisor, running again, keeps retrying.
+        let _ = sync_relay(&app, &shared).await;
     }
     emit_state_changed(&app);
     bind.map(|()| build_status(&app, &shared))
@@ -1963,6 +2470,7 @@ mod tests {
         let cfg = WebRemoteConfig {
             enabled: true,
             lan_enabled: true,
+            lan_explicitly_disabled: false,
             port: 5000,
             require_approval: true,
             bind_scope: BIND_SCOPE_TAILSCALE.to_string(),
@@ -1977,6 +2485,7 @@ mod tests {
         assert_eq!(back.port, cfg.port);
         assert_eq!(back.require_approval, cfg.require_approval);
         assert_eq!(back.bind_scope, cfg.bind_scope);
+        assert_eq!(back.lan_explicitly_disabled, cfg.lan_explicitly_disabled);
     }
 
     #[test]
@@ -2019,6 +2528,7 @@ mod tests {
         let cfg = WebRemoteConfig {
             enabled: true,
             lan_enabled: true,
+            lan_explicitly_disabled: false,
             port: 4377,
             require_approval: false,
             bind_scope: BIND_SCOPE_ALL.to_string(),
@@ -2669,11 +3179,13 @@ mod tests {
         fn stop_lan(&self) {
             self.calls.lock().unwrap().push("stop_lan");
         }
-        async fn start_relay(&self) {
+        async fn start_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("start_relay");
+            Ok(RelaySync::Started { accepting: true })
         }
-        fn stop_relay(&self) {
+        async fn stop_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("stop_relay");
+            Ok(RelaySync::Stopped)
         }
     }
 
@@ -2681,6 +3193,423 @@ mod tests {
         let shared = Shared::default();
         *shared.config.lock().unwrap() = cfg;
         shared
+    }
+
+    fn saved_ok(_: &WebRemoteConfig) -> Result<(), String> {
+        Ok(())
+    }
+
+
+    #[tokio::test]
+    async fn a_change_whose_save_fails_is_not_made() {
+        let off = WebRemoteConfig {
+            enabled: true,
+            lan_enabled: false,
+            lan_explicitly_disabled: true,
+            relay_mode_enabled: false,
+            ..WebRemoteConfig::default()
+        };
+        let shared = shared_with(off.clone());
+        let driver = ScriptedDriver::default();
+        let disk_full = |_: &WebRemoteConfig| -> Result<(), String> { Err("disk full".into()) };
+        let error = live_connect_with(&shared, &driver, disk_full, disk_full, false, None, None).await.unwrap_err();
+        assert!(error.contains("disk full"), "{error}");
+        let cfg = shared.config.lock().unwrap().clone();
+        assert!(!cfg.relay_mode_enabled, "relay was not switched on in memory");
+        assert_eq!(serde_json::to_value(&cfg).unwrap(), serde_json::to_value(&off).unwrap(), "nothing changed");
+        assert!(driver.calls().is_empty(), "no transport was started on an unsaved change");
+
+        // A new sign-in saved with the settings row in one transaction: the
+        // row write fails, and the session and its revision roll back too.
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
+        db.set_setting(CONFIG_KEY, "{}").unwrap();
+        db.execute_batch_for_test(
+            "CREATE TEMP TRIGGER fail_remote_settings BEFORE UPDATE ON settings
+             WHEN NEW.key = 'web_remote.config' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let revision = db.auth_session_revision().unwrap();
+        let prepared = crate::auth::cli_login::PreparedConnectSignIn::from_request(serde_json::json!({
+            "revision": revision,
+            "token": "new-sign-in",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "user": {"id": "u1", "email": "owner@example.com", "name": null, "image": null},
+        }))
+        .unwrap();
+        let shared = shared_with(off.clone());
+        let driver = ScriptedDriver::default();
+        let error = live_connect_with(&shared, &driver, saved_ok, |cfg: &WebRemoteConfig| {
+            let value = serde_json::to_string(cfg).unwrap();
+            crate::auth::cli_login::commit_connect_sign_in_with_setting(&db, prepared, (CONFIG_KEY, &value))
+        }, false, None, None)
+        .await
+        .unwrap_err();
+        assert!(error.contains("injected"), "{error}");
+        assert!(crate::auth::load_token(&db).is_none(), "the session rolled back");
+        assert_eq!(db.auth_session_revision().unwrap(), revision, "and so did its revision");
+        assert_eq!(db.get_setting(CONFIG_KEY).as_deref(), Some("{}"), "the settings row is unchanged");
+        assert!(!shared.config.lock().unwrap().relay_mode_enabled, "nothing became live");
+        assert!(driver.calls().is_empty(), "no transport was started");
+
+        // The shared commit: an unchanged decision writes nothing.
+        let wrote = std::cell::Cell::new(false);
+        let unchanged = commit_checked(&shared, |_| { wrote.set(true); Ok(()) }, |_| Ok(((), false)));
+        assert!(unchanged.is_ok() && !wrote.get());
+    }
+
+    /// Records calls like [`ScriptedDriver`], and holds relay startup until
+    /// released, so a test can change settings while `connect` is under way.
+    struct PausingDriver {
+        calls: Mutex<Vec<&'static str>>,
+        relay_started: tokio::sync::Notify,
+        release_relay: tokio::sync::Notify,
+    }
+
+    impl TransportDriver for PausingDriver {
+        async fn start_lan(&self) -> Result<(), String> {
+            self.calls.lock().unwrap().push("start_lan");
+            Ok(())
+        }
+        fn stop_lan(&self) {
+            self.calls.lock().unwrap().push("stop_lan");
+        }
+        async fn start_relay(&self) -> Result<RelaySync, String> {
+            self.calls.lock().unwrap().push("start_relay");
+            self.relay_started.notify_one();
+            self.release_relay.notified().await;
+            Ok(RelaySync::Started { accepting: true })
+        }
+        async fn stop_relay(&self) -> Result<RelaySync, String> {
+            self.calls.lock().unwrap().push("stop_relay");
+            Ok(RelaySync::Stopped)
+        }
+    }
+
+    #[tokio::test]
+    async fn live_connect_does_not_undo_a_lan_off_change_made_while_the_relay_starts() {
+        // LAN on, relay off: a flagless `connect` keeps the listener and adds
+        // the relay. While the relay starts, Settings turns LAN off.
+        let shared = shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: true,
+            relay_mode_enabled: false,
+            ..WebRemoteConfig::default()
+        });
+        let driver = PausingDriver {
+            calls: Mutex::new(Vec::new()),
+            relay_started: tokio::sync::Notify::new(),
+            release_relay: tokio::sync::Notify::new(),
+        };
+        let settings = async {
+            driver.relay_started.notified().await;
+            apply_config_change(&mut shared.config.lock().unwrap(), ConfigChange {
+                lan_enabled: Some(false),
+                ..ConfigChange::default()
+            });
+            driver.stop_lan();
+            driver.release_relay.notify_one();
+        };
+        let (connected, ()) = tokio::join!(live_connect_with(&shared, &driver, saved_ok, saved_ok, false, None, None), settings);
+        connected.unwrap();
+
+        let cfg = shared.config.lock().unwrap().clone();
+        assert!(cfg.relay_mode_enabled, "connect turned the relay on");
+        assert!(!cfg.lan_enabled && cfg.lan_explicitly_disabled, "the later LAN-off choice stands: {cfg:?}");
+        let calls = driver.calls.lock().unwrap().clone();
+        assert_eq!(calls, vec!["start_lan", "start_relay", "stop_lan"], "nothing reopened the listener");
+    }
+
+    #[tokio::test]
+    async fn live_connect_decides_lan_on_the_saved_switches() {
+        // Both transports off with LAN explicitly off: only the relay.
+        let off = || shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: false,
+            lan_explicitly_disabled: true,
+            relay_mode_enabled: false,
+            ..WebRemoteConfig::default()
+        });
+        let shared = off();
+        let driver = ScriptedDriver::default();
+        let saved = std::cell::Cell::new(false);
+        live_connect_with(&shared, &driver, saved_ok, |_: &WebRemoteConfig| { saved.set(true); Ok(()) }, false, None, None).await.unwrap();
+        assert!(saved.get(), "the decision is persisted before the transports follow");
+        let cfg = shared.config.lock().unwrap().clone();
+        assert!(cfg.relay_mode_enabled && !cfg.lan_enabled && cfg.lan_explicitly_disabled, "{cfg:?}");
+        assert_eq!(driver.calls(), vec!["stop_lan", "start_relay"]);
+        // An explicit port asks for the listener.
+        let shared = off();
+        let driver = ScriptedDriver::default();
+        live_connect_with(&shared, &driver, saved_ok, saved_ok, false, None, Some(4399)).await.unwrap();
+        let cfg = shared.config.lock().unwrap().clone();
+        assert!(cfg.lan_enabled && !cfg.lan_explicitly_disabled && cfg.port == 4399, "{cfg:?}");
+        assert_eq!(driver.calls(), vec!["start_lan", "start_relay"]);
+        // An unknown scope changes nothing.
+        let shared = off();
+        let error = live_connect_with(&shared, &ScriptedDriver::default(), saved_ok, |_: &WebRemoteConfig| -> Result<(), String> { panic!("nothing is saved") }, false, Some("moon".into()), None).await;
+        assert!(error.is_err());
+        assert!(!shared.config.lock().unwrap().relay_mode_enabled);
+    }
+
+    /// A listener that cannot bind one port, as when another program holds it.
+    struct TakenPortDriver<'a> {
+        shared: &'a Shared,
+        taken: u16,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl TransportDriver for TakenPortDriver<'_> {
+        async fn start_lan(&self) -> Result<(), String> {
+            let port = self.shared.config.lock().unwrap().port;
+            self.calls.lock().unwrap().push(format!("start_lan {port}"));
+            if port == self.taken { Err(format!("bind 127.0.0.1:{port}: Address already in use")) } else { Ok(()) }
+        }
+        fn stop_lan(&self) {
+            self.calls.lock().unwrap().push("stop_lan".into());
+        }
+        async fn start_relay(&self) -> Result<RelaySync, String> {
+            self.calls.lock().unwrap().push("start_relay".into());
+            Ok(RelaySync::Started { accepting: true })
+        }
+        async fn stop_relay(&self) -> Result<RelaySync, String> {
+            self.calls.lock().unwrap().push("stop_relay".into());
+            Ok(RelaySync::Stopped)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_live_rebind_keeps_the_working_listener_and_says_why() {
+        let running = || shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: true,
+            relay_mode_enabled: false,
+            port: 4377,
+            ..WebRemoteConfig::default()
+        });
+        let shared = running();
+        let driver = TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) };
+        let saves = std::cell::Cell::new(0);
+        let error = live_connect_with(&shared, &driver, |_: &WebRemoteConfig| { saves.set(saves.get() + 1); Ok(()) }, |_: &WebRemoteConfig| { saves.set(saves.get() + 1); Ok(()) }, true, None, Some(4399))
+            .await
+            .unwrap_err();
+        assert!(error.contains("4399") && error.contains("stays on port 4377"), "{error}");
+        let cfg = shared.config.lock().unwrap().clone();
+        assert_eq!(cfg.port, 4377, "the last working address is kept");
+        assert!(cfg.relay_mode_enabled && cfg.lan_enabled, "relay stays on: {cfg:?}");
+        assert_eq!(saves.get(), 2, "the restore is saved too");
+        assert_eq!(*driver.calls.lock().unwrap(), ["stop_lan", "start_lan 4399", "start_relay", "start_lan 4377"]);
+
+        // A Settings change made while the bind failed is not overwritten.
+        let shared = running();
+        struct MovedMeanwhile<'a>(TakenPortDriver<'a>);
+        impl TransportDriver for MovedMeanwhile<'_> {
+            async fn start_lan(&self) -> Result<(), String> {
+                let result = self.0.start_lan().await;
+                self.0.shared.config.lock().unwrap().port = 4500;
+                result
+            }
+            fn stop_lan(&self) { self.0.stop_lan() }
+            async fn start_relay(&self) -> Result<RelaySync, String> { self.0.start_relay().await }
+            async fn stop_relay(&self) -> Result<RelaySync, String> { self.0.stop_relay().await }
+        }
+        let driver = MovedMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
+        let error = live_connect_with(&shared, &driver, saved_ok, saved_ok, true, None, Some(4399)).await.unwrap_err();
+        assert!(error.contains("changed again meanwhile"), "{error}");
+        assert_eq!(shared.config.lock().unwrap().port, 4500);
+    }
+
+    #[tokio::test]
+    async fn a_failed_rebind_saves_the_old_address_when_both_transports_are_turned_off() {
+        let shared = shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: true,
+            relay_mode_enabled: false,
+            port: 4377,
+            ..WebRemoteConfig::default()
+        });
+        // Settings turns both transports off while the new port fails to bind.
+        struct OffMeanwhile<'a>(TakenPortDriver<'a>);
+        impl TransportDriver for OffMeanwhile<'_> {
+            async fn start_lan(&self) -> Result<(), String> {
+                let result = self.0.start_lan().await;
+                apply_config_change(&mut self.0.shared.config.lock().unwrap(), ConfigChange {
+                    lan_enabled: Some(false),
+                    relay_mode_enabled: Some(false),
+                    ..ConfigChange::default()
+                });
+                result
+            }
+            fn stop_lan(&self) { self.0.stop_lan() }
+            async fn start_relay(&self) -> Result<RelaySync, String> { self.0.stop_relay().await }
+            async fn stop_relay(&self) -> Result<RelaySync, String> { self.0.stop_relay().await }
+        }
+        let driver = OffMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
+        let saved = Mutex::new(Vec::new());
+        let error = live_connect_with(&shared, &driver, |cfg: &WebRemoteConfig| { saved.lock().unwrap().push(cfg.clone()); Ok(()) }, |cfg: &WebRemoteConfig| { saved.lock().unwrap().push(cfg.clone()); Ok(()) }, true, None, Some(4399))
+            .await
+            .unwrap_err();
+        assert!(error.contains("Port 4377 is kept") && error.contains("stays off"), "{error}");
+        assert!(error.starts_with("The network listener could not move to port 4399:"), "{error}");
+        let saved = saved.lock().unwrap();
+        let last = saved.last().expect("the rollback was saved");
+        assert_eq!(last.port, 4377, "the failed address is not left on disk");
+        assert!(!last.lan_enabled && last.lan_explicitly_disabled, "the LAN-off choice is saved too: {last:?}");
+        assert!(!last.relay_mode_enabled, "the relay-off choice is saved too: {last:?}");
+        assert_eq!(saved.len(), 2);
+        assert_eq!(desired_transports(&shared.config.lock().unwrap()), (false, false));
+        assert_eq!(*driver.0.calls.lock().unwrap(), ["stop_lan", "start_lan 4399", "stop_relay"], "the listener was not restarted");
+    }
+
+    #[test]
+    fn nothing_saves_over_an_accepted_stop() {
+        let shared = std::sync::Arc::new(shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: true,
+            relay_mode_enabled: true,
+            ..WebRemoteConfig::default()
+        }));
+        let disk = std::sync::Arc::new(Mutex::new(Vec::<WebRemoteConfig>::new()));
+        let record = |disk: &std::sync::Arc<Mutex<Vec<WebRemoteConfig>>>| {
+            let disk = disk.clone();
+            move |cfg: &WebRemoteConfig| -> Result<(), String> {
+                disk.lock().unwrap().push(cfg.clone());
+                Ok(())
+            }
+        };
+        // A Settings change has been made in memory and pauses before its
+        // save while the stop saves remote access off.
+        let (changed, resume) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        let settings = {
+            let (shared, disk) = (shared.clone(), disk.clone());
+            let (changed, resume) = (changed.0, resume.1);
+            std::thread::spawn(move || {
+                apply_config_change(&mut shared.config.lock().unwrap(), ConfigChange {
+                    relay_mode_enabled: Some(true),
+                    lan_enabled: Some(true),
+                    ..ConfigChange::default()
+                });
+                changed.send(()).unwrap();
+                resume.recv().unwrap();
+                save_snapshot(&shared, |cfg| disk.lock().unwrap().push(cfg.clone()));
+            })
+        };
+        changed.1.recv().unwrap();
+        commit_checked_then(&shared, record(&disk), |cfg| {
+            connect::apply_managed_disconnect_request(cfg);
+            Ok(((), true))
+        }, true)
+        .unwrap();
+        resume.0.send(()).unwrap();
+        settings.join().unwrap();
+
+        // A connect admitted before the stop, saving after it, is refused too.
+        let connect = commit_checked(&shared, record(&disk), |cfg| {
+            connect::apply_connect_request(cfg, None, None)?;
+            Ok(((), true))
+        });
+        assert_eq!(connect.unwrap_err(), STOPPING);
+        assert_eq!(ensure_not_stopping(&shared).unwrap_err(), STOPPING);
+
+        let disk = disk.lock().unwrap();
+        assert_eq!(disk.len(), 1, "only the stop's off state was written: {disk:?}");
+        assert!(!disk[0].relay_mode_enabled && !disk[0].lan_enabled && disk[0].lan_explicitly_disabled);
+    }
+
+    #[tokio::test]
+    async fn a_connect_reaching_its_change_after_the_stop_does_nothing() {
+        let shared = shared_with(WebRemoteConfig { enabled: true, ..WebRemoteConfig::default() });
+        commit_checked_then(&shared, saved_ok, |cfg| {
+            connect::apply_managed_disconnect_request(cfg);
+            Ok(((), true))
+        }, true)
+        .unwrap();
+        let driver = ScriptedDriver::default();
+        let error = live_connect_with(&shared, &driver, saved_ok, |_: &WebRemoteConfig| -> Result<(), String> {
+            panic!("no account is saved after the stop")
+        }, false, None, None)
+        .await
+        .unwrap_err();
+        assert_eq!(error, STOPPING);
+        assert!(!shared.config.lock().unwrap().relay_mode_enabled);
+        assert!(driver.calls().is_empty(), "nothing was started");
+        assert!(live_config(&shared).is_err());
+    }
+
+    #[test]
+    fn a_failed_off_save_leaves_the_settings_changeable() {
+        let shared = shared_with(WebRemoteConfig { enabled: true, relay_mode_enabled: true, ..WebRemoteConfig::default() });
+        let failed = commit_checked_then(&shared, |_| Err("disk full".into()), |cfg| {
+            connect::apply_managed_disconnect_request(cfg);
+            Ok(((), true))
+        }, true);
+        assert!(failed.unwrap_err().contains("disk full"));
+        assert!(ensure_not_stopping(&shared).is_ok(), "the stop was not agreed to");
+        assert!(shared.config.lock().unwrap().relay_mode_enabled, "nothing changed");
+        let wrote = std::cell::Cell::new(false);
+        save_snapshot(&shared, |_| wrote.set(true));
+        assert!(wrote.get(), "later saves still work");
+    }
+
+    #[test]
+    fn a_stale_save_cannot_land_over_a_newer_one() {
+        // A Settings save has taken its snapshot (LAN off, the failed port
+        // 4399) and is paused before its write. Meanwhile the rebind rollback
+        // restores port 4377 and saves. Whatever the order, the settings row
+        // must end with the newer state.
+        let shared = std::sync::Arc::new(shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: false,
+            lan_explicitly_disabled: true,
+            port: 4399,
+            ..WebRemoteConfig::default()
+        }));
+        let disk = std::sync::Arc::new(Mutex::new(Vec::<WebRemoteConfig>::new()));
+        let (snapshot_taken, resume) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let settings = {
+            let (shared, disk) = (shared.clone(), disk.clone());
+            let (taken, resume) = (snapshot_taken.0, resume.1);
+            std::thread::spawn(move || {
+                save_snapshot(&shared, |cfg| {
+                    taken.send(()).unwrap();
+                    resume.recv().unwrap();
+                    disk.lock().unwrap().push(cfg.clone());
+                });
+            })
+        };
+        snapshot_taken.1.recv().unwrap();
+        let rollback = {
+            let (shared, disk) = (shared.clone(), disk.clone());
+            std::thread::spawn(move || {
+                shared.config.lock().unwrap().port = 4377;
+                save_snapshot(&shared, |cfg| disk.lock().unwrap().push(cfg.clone()));
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(disk.lock().unwrap().is_empty(), "the rollback waits for the save already under way");
+        resume.0.send(()).unwrap();
+        settings.join().unwrap();
+        rollback.join().unwrap();
+        let disk = disk.lock().unwrap();
+        let last = disk.last().unwrap();
+        assert_eq!(disk.len(), 2);
+        assert_eq!(last.port, 4377, "the restored address is what stays saved");
+        assert!(!last.lan_enabled && last.lan_explicitly_disabled, "and so does LAN-off");
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_cannot_bind_is_reported_not_swallowed() {
+        let shared = shared_with(WebRemoteConfig {
+            enabled: false,
+            lan_enabled: false,
+            relay_mode_enabled: false,
+            port: 4399,
+            ..WebRemoteConfig::default()
+        });
+        let driver = TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) };
+        let error = live_connect_with(&shared, &driver, saved_ok, saved_ok, false, None, None).await.unwrap_err();
+        assert!(error.starts_with("The network listener could not bind port 4399:"), "{error}");
+        assert!(error.ends_with(CONNECT_SAVED_NOTE), "a post-commit error says what stays saved: {error}");
+        assert!(shared.config.lock().unwrap().relay_mode_enabled);
     }
 
     #[tokio::test]
@@ -2760,6 +3689,7 @@ mod tests {
         let legacy = r#"{"enabled":true,"port":4377,"require_approval":false,"bind_scope":"all","relay_mode_enabled":true}"#;
         let cfg: WebRemoteConfig = serde_json::from_str(legacy).unwrap();
         assert!(cfg.lan_enabled);
+        assert!(!cfg.lan_explicitly_disabled);
         // A fresh config opens nothing on the network until asked to.
         assert!(!WebRemoteConfig::default().lan_enabled);
     }
@@ -2770,23 +3700,27 @@ mod tests {
         // turns that way in back on after a relay-only setup.
         let mut cfg = WebRemoteConfig {
             lan_enabled: false,
+            lan_explicitly_disabled: true,
             ..WebRemoteConfig::default()
         };
         apply_enable_request(&mut cfg, None, None).unwrap();
         assert!(cfg.enabled && cfg.lan_enabled);
+        assert!(!cfg.lan_explicitly_disabled);
     }
 
     #[test]
-    fn serve_and_connect_keep_a_relay_only_setup_without_lan_flags() {
-        // (relay_mode_enabled, lan_enabled, has_lan_flags), as persisted
-        // before the request.
-        assert!(keeps_relay_only(true, false, false), "relay-only is kept");
-        assert!(!keeps_relay_only(true, false, true), "a --scope/--port flag opens it");
+    fn serve_and_connect_keep_an_explicit_lan_off_choice_without_lan_flags() {
+        // (relay_mode_enabled, lan_enabled, lan_explicitly_disabled,
+        // has_lan_flags), as persisted before the request.
+        assert!(keeps_lan_disabled(true, false, false, false), "legacy relay-only is kept");
+        assert!(!keeps_lan_disabled(true, false, false, true), "a --scope/--port flag opens it");
+        assert!(keeps_lan_disabled(false, false, true, false), "LAN-off survives relay-off");
+        assert!(!keeps_lan_disabled(false, false, true, true));
         // A fresh config has both switches off: a first run opens the listener
         // (the relay intent `connect` / `serve --relay` add comes after).
-        assert!(!keeps_relay_only(false, false, false));
-        assert!(!keeps_relay_only(true, true, false), "an on listener stays on");
-        assert!(!keeps_relay_only(false, true, false));
+        assert!(!keeps_lan_disabled(false, false, false, false));
+        assert!(!keeps_lan_disabled(true, true, false, false), "an on listener stays on");
+        assert!(!keeps_lan_disabled(false, true, true, false));
         // The kill switch is not an input: relay-only set up and then switched
         // off is still relay-only (see the `enabled`-less signature).
     }
@@ -2817,6 +3751,24 @@ mod tests {
         };
         assert!(!apply_config_change(&mut cfg, toggles), "switches never rebind");
         assert!(!cfg.lan_enabled && cfg.relay_mode_enabled && cfg.require_approval);
+        assert!(cfg.lan_explicitly_disabled);
+
+        apply_config_change(&mut cfg, ConfigChange {
+            lan_enabled: Some(true),
+            ..ConfigChange::default()
+        });
+        assert!(cfg.lan_enabled && !cfg.lan_explicitly_disabled);
+
+        let mut legacy_relay_only = WebRemoteConfig {
+            enabled: true,
+            relay_mode_enabled: true,
+            ..WebRemoteConfig::default()
+        };
+        apply_config_change(&mut legacy_relay_only, ConfigChange {
+            relay_mode_enabled: Some(false),
+            ..ConfigChange::default()
+        });
+        assert!(legacy_relay_only.lan_explicitly_disabled);
 
         let same_port = ConfigChange {
             port: Some(cfg.port),
@@ -2837,5 +3789,277 @@ mod tests {
         let a = state.channel_router();
         let b = state.shared().channels.clone();
         assert!(Arc::ptr_eq(&a, &b), "interceptor + dispatcher share one router");
+    }
+
+    // ── Relay transitions ────────────────────────────────────────
+
+    /// An app with remote access on, relay on and the LAN listener off, whose
+    /// relay binds direct-only endpoints (no network). The database file
+    /// lives in the returned directory.
+    async fn relay_app() -> (tauri::App<tauri::test::MockRuntime>, Arc<Shared>, tempfile::TempDir) {
+        let (app, shared, dir) = relay_app_not_started();
+        sync_relay(app.handle(), &shared).await.unwrap();
+        assert!(shared.iroh.accepting(), "the relay starts");
+        (app, shared, dir)
+    }
+
+    /// [`relay_app`] before anything started the relay.
+    fn relay_app_not_started() -> (tauri::App<tauri::test::MockRuntime>, Arc<Shared>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
+        update_config_headless(&db, |cfg| {
+            cfg.enabled = true;
+            cfg.lan_enabled = false;
+            cfg.relay_mode_enabled = true;
+            Ok(())
+        })
+        .unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(db);
+        app.manage(WebRemoteState::default());
+        let shared = app.state::<WebRemoteState>().shared();
+        shared.iroh.test_hooks().local_bind.store(true, Ordering::Release);
+        ensure_config_hydrated(app.handle(), &shared);
+        (app, shared, dir)
+    }
+
+    /// Hold every relay teardown until the returned gate gets a permit.
+    fn pause_teardowns(shared: &Shared) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *shared.iroh.test_hooks().teardown_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// Until `done`, checked on every scheduler turn, within a bound.
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !done() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+    }
+
+    fn relay_settings(enabled: bool) -> ConfigChange {
+        ConfigChange { relay_mode_enabled: Some(enabled), ..ConfigChange::default() }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_relay_off_waits_for_a_first_stop_still_under_way() {
+        let (app, shared, _dir) = relay_app().await;
+        let gate = pause_teardowns(&shared);
+        // Settings turns relay off; its teardown is held before the accept
+        // loop is joined.
+        let settings = tokio::spawn({
+            let (app, shared) = (app.handle().clone(), shared.clone());
+            async move { set_config_core(&app, &shared, relay_settings(false)).await }
+        });
+        until("the first stop has begun", || shared.iroh.is_stopping()).await;
+        // `connect off` on the socket cannot acknowledge while that stop
+        // has not finished.
+        let socket = tokio::spawn({
+            let app = app.handle().clone();
+            async move { control_set_relay(&app, false).await }
+        });
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            while !socket.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(waited.is_err(), "the second stop acknowledged before the first finished");
+        assert!(shared.iroh.is_stopping());
+
+        gate.add_permits(1);
+        let status = socket.await.unwrap().expect("relay off once the stop finished");
+        assert!(!status.relay_running && !status.relay_mode_enabled, "{status:?}");
+        assert!(shared.iroh.fully_stopped(), "stopped, not just stopping");
+        settings.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_newer_relay_on_wins_over_an_older_paused_relay_off() {
+        let (app, shared, _dir) = relay_app().await;
+        let gate = pause_teardowns(&shared);
+        let off = tokio::spawn({
+            let app = app.handle().clone();
+            async move { control_set_relay(&app, false).await }
+        });
+        until("the older stop has begun", || shared.iroh.is_stopping()).await;
+        // The newer `on` is saved now, and takes its turn after the stop.
+        let on = tokio::spawn({
+            let app = app.handle().clone();
+            async move { control_set_relay(&app, true).await }
+        });
+        until("the newer on is saved", || shared.config.lock().unwrap().relay_mode_enabled).await;
+        assert!(shared.iroh.is_stopping(), "the endpoint marked for shutdown is not reused");
+
+        gate.add_permits(1);
+        let _ = off.await.unwrap();
+        let status = on.await.unwrap().expect("relay on");
+        assert!(status.relay_mode_enabled && status.relay_running, "{status:?}");
+        assert!(shared.iroh.accepting(), "a new endpoint runs");
+        let db = app.state::<crate::database::DatabaseStore>();
+        assert!(load_config_from_db(&db).relay_mode_enabled, "saved on");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_settings_and_socket_relay_toggles_end_on_the_saved_switch() {
+        let (app, shared, _dir) = relay_app().await;
+        for round in 0..6 {
+            let mut changes = Vec::new();
+            for step in 0..4 {
+                let enabled = (round + step) % 2 == 0;
+                let (app, shared) = (app.handle().clone(), shared.clone());
+                changes.push(tokio::spawn(async move {
+                    if step % 2 == 0 {
+                        set_config_core(&app, &shared, relay_settings(enabled)).await.map(|_| ())
+                    } else {
+                        control_set_relay(&app, enabled).await.map(|_| ())
+                    }
+                }));
+            }
+            for change in changes {
+                // A socket relay-off overtaken by a newer "on" is reported
+                // as superseded, never as a stop.
+                match change.await.unwrap() {
+                    Ok(()) => {}
+                    Err(error) => assert_eq!(error, RELAY_OFF_SUPERSEDED, "round {round}"),
+                }
+            }
+            let saved = load_config_from_db(&app.state::<crate::database::DatabaseStore>()).relay_mode_enabled;
+            assert_eq!(saved, shared.config.lock().unwrap().relay_mode_enabled, "round {round}");
+            assert_eq!(shared.iroh.accepting(), saved, "round {round}: the relay follows the final saved switch");
+            assert_eq!(shared.iroh.fully_stopped(), !saved, "round {round}: nothing is left stopping");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_past_its_deadline_is_not_accepting_and_is_neither_replaced_nor_advertised() {
+        let (app, shared, _dir) = relay_app().await;
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        let gate = pause_teardowns(&shared);
+        // `connect off` whose teardown overruns its wait: not confirmed.
+        let off = control_set_relay(app.handle(), false).await.unwrap_err();
+        assert!(off.contains(iroh::RELAY_STILL_STOPPING), "{off}");
+        assert!(!shared.iroh.accepting() && !shared.iroh.fully_stopped(), "stopping: neither up nor gone");
+        assert!(!build_status(app.handle(), &shared).relay_running);
+
+        // A newer enable while that teardown is still pending: saved, but
+        // not reported ready, and no replacement shares the closing
+        // endpoint's key.
+        let on = control_set_relay(app.handle(), true).await.expect("relay on is saved");
+        assert!(on.relay_mode_enabled && !on.relay_running, "{on:?}");
+        let note = connect::relay_starting_note(&serde_json::to_value(&on).unwrap());
+        assert!(note.contains(iroh::PREVIOUS_RELAY_STILL_STOPPING), "{note}");
+        assert!(!shared.iroh.accepting());
+        // The supervisor tries too, and does not reach registration.
+        let registration = shared.registration.status();
+        assert!(!registration.registered, "{registration:?}");
+        assert!(registration.last_error.as_deref().is_some_and(|error| error.contains(iroh::PREVIOUS_RELAY_STILL_STOPPING)), "{registration:?}");
+
+        // Once the old endpoint has closed, a replacement comes up.
+        gate.add_permits(1);
+        until("the old endpoint has closed", || !shared.iroh.is_stopping()).await;
+        sync_relay(app.handle(), &shared).await.unwrap();
+        assert!(shared.iroh.accepting() && build_status(app.handle(), &shared).relay_running);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn relay_shutdown_does_not_queue_behind_a_stalled_stop() {
+        let (app, shared, _dir) = relay_app().await;
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        let gate = pause_teardowns(&shared);
+        // A stalled stop holds the transition lock, and more changes queue
+        // behind it.
+        let stalled = tokio::spawn({
+            let app = app.handle().clone();
+            async move { control_set_relay(&app, false).await }
+        });
+        until("the stop has stalled", || shared.iroh.is_stopping()).await;
+        let mut queued: Vec<_> = (0..4)
+            .map(|change| {
+                let app = app.handle().clone();
+                tokio::spawn(async move { control_set_relay(&app, change % 2 == 0).await })
+            })
+            .collect();
+        queued.push(stalled);
+
+        let started = std::time::Instant::now();
+        let stopped = shutdown_relay(&shared).await;
+        let took = started.elapsed();
+        assert_eq!(stopped.unwrap_err(), iroh::RELAY_STILL_STOPPING, "its one wait ran out");
+        assert!(took < iroh::TEST_TRANSITION_DEADLINE, "shutdown waited {took:?}, more than its one stop wait");
+        // Every queued change ends within its own deadline, and none
+        // installs an endpoint after shutdown began.
+        let all = tokio::time::timeout(2 * iroh::TEST_TRANSITION_DEADLINE, async {
+            for change in queued {
+                let _ = change.await.unwrap();
+            }
+        })
+        .await;
+        assert!(all.is_ok(), "a queued change outlived its deadline");
+        assert!(!shared.iroh.accepting());
+        assert_eq!(sync_relay(app.handle(), &shared).await.unwrap_err(), iroh::RELAY_SHUTTING_DOWN);
+        gate.add_permits(1);
+        until("the stalled teardown ends", || shared.iroh.fully_stopped()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_relay_off_is_confirmed_only_by_its_own_finished_stop() {
+        let (app, shared, _dir) = relay_app().await;
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        let gate = pause_teardowns(&shared);
+        // An older teardown is still under way.
+        stop_relay(&shared);
+        assert!(shared.iroh.is_stopping());
+
+        // Off, queued; another caller saves relay on before its turn.
+        let held = shared.iroh.transition().await.unwrap();
+        let off = tokio::spawn({
+            let app = app.handle().clone();
+            async move { control_set_relay(&app, false).await }
+        });
+        until("the off is saved", || !shared.config.lock().unwrap().relay_mode_enabled).await;
+        commit_live_config(app.handle(), |cfg| {
+            apply_config_change(cfg, relay_settings(true));
+            Ok(((), true))
+        })
+        .unwrap();
+        drop(held);
+        // Its turn found relay on: superseded, not a success.
+        assert_eq!(off.await.unwrap().unwrap_err(), RELAY_OFF_SUPERSEDED);
+
+        // A newer off while the old teardown is still held: not confirmed.
+        // (Under load its turn can also run out behind the supervisor's
+        // retry, which is not a confirmation either.)
+        let pending = control_set_relay(app.handle(), false).await.unwrap_err();
+        assert!(pending.contains(iroh::RELAY_STILL_STOPPING) || pending.contains(iroh::RELAY_BUSY), "{pending}");
+        assert!(!shared.iroh.fully_stopped());
+
+        // Once that teardown ends, an off is confirmed, fully stopped.
+        gate.add_permits(1);
+        until("the old endpoint has closed", || !shared.iroh.is_stopping()).await;
+        let stopped = control_set_relay(app.handle(), false).await.expect("confirmed");
+        assert!(!stopped.relay_running && shared.iroh.fully_stopped(), "{stopped:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_relay_start_that_times_out_is_retried_without_another_command() {
+        let (app, shared, _dir) = relay_app_not_started();
+        shared.iroh.test_hooks().short_deadlines.store(true, Ordering::Release);
+        // Relay is saved on and nothing runs yet, not even the supervisor;
+        // the first start cannot get its turn before its deadline.
+        let held = shared.iroh.transition().await.unwrap();
+        assert_eq!(sync_relay(app.handle(), &shared).await.unwrap_err(), iroh::RELAY_BUSY);
+        assert!(!shared.iroh.accepting());
+        let registration = shared.registration.status();
+        assert!(registration.last_error.as_deref().is_some_and(|error| error.contains(iroh::RELAY_BUSY)), "{registration:?}");
+
+        // The stall clears; the supervisor brings the relay up by itself.
+        drop(held);
+        until("the supervisor started the relay", || shared.iroh.accepting()).await;
+        assert!(build_status(app.handle(), &shared).relay_running);
     }
 }

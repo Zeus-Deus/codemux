@@ -34,6 +34,8 @@ codes! {
     AccessDenied => "access_denied",
     AdminRefused => "admin_refused",
     AgentIdentityRequired => "agent_identity_required",
+    OwnerProofRequired => "owner_proof_required",
+    OwnerProofRejected => "owner_proof_rejected",
     PermissionDenied => "permission_denied",
     PermissionCeiling => "permission_ceiling",
     PermissionStateUnconfirmed => "permission_state_unconfirmed",
