@@ -122,7 +122,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interactive DOM actions (click, fill, screenshot, snapshot, eval, …).
 /// Bounded well above their normal sub-second latency.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
-const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.15";
+const PATCHED_BROWSER_VERSION: &str = "0.44.0+codemux.16";
 /// Patched builds whose daemon owns a managed Chrome cleanup lease and may
 /// still be reaping Chrome after its control socket is gone. `.1` carried
 /// only listener authentication; the lease arrived with the CDP pipe patch in
@@ -142,6 +142,7 @@ const MANAGED_CLEANUP_BROWSER_VERSIONS: &[&str] = &[
     "0.44.0+codemux.12",
     "0.44.0+codemux.13",
     "0.44.0+codemux.14",
+    "0.44.0+codemux.15",
     PATCHED_BROWSER_VERSION,
 ];
 
@@ -9904,7 +9905,7 @@ mod tests {
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         std::fs::write(&version_file, "0.44.0").unwrap();
         assert!(!browser_daemon_has_protected_stream("session", temp.path()));
-        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4", "0.44.0+codemux.5", "0.44.0+codemux.6", "0.44.0+codemux.7", "0.44.0+codemux.8", "0.44.0+codemux.9", "0.44.0+codemux.10", "0.44.0+codemux.11", "0.44.0+codemux.12", "0.44.0+codemux.13", "0.44.0+codemux.14"] {
+        for unverifying in ["0.44.0+codemux.1", "0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4", "0.44.0+codemux.5", "0.44.0+codemux.6", "0.44.0+codemux.7", "0.44.0+codemux.8", "0.44.0+codemux.9", "0.44.0+codemux.10", "0.44.0+codemux.11", "0.44.0+codemux.12", "0.44.0+codemux.13", "0.44.0+codemux.14", "0.44.0+codemux.15"] {
             std::fs::write(&version_file, unverifying).unwrap();
             assert!(!browser_daemon_has_protected_stream("session", temp.path()));
         }
@@ -11148,7 +11149,7 @@ mod tests {
         let app_dir = temp.path().join("app");
         std::fs::create_dir(&app_dir).unwrap();
         let binary = app_dir.join("agent-browser");
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.15'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.16'\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(bundled_browser_binary_name(), "agent-browser");
         let candidates = native_binary_candidates(
@@ -11189,13 +11190,14 @@ mod tests {
         // unmarked names as another session's state; `.12` can skip token
         // rotation for a path clear it cannot list or that has hard links;
         // `.13` turns away every session's save for an unattributed path;
-        // `.14` can let a pending save undo an interrupted path clear.
-        for older in ["0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4", "0.44.0+codemux.5", "0.44.0+codemux.6", "0.44.0+codemux.7", "0.44.0+codemux.8", "0.44.0+codemux.9", "0.44.0+codemux.10", "0.44.0+codemux.11", "0.44.0+codemux.12", "0.44.0+codemux.13", "0.44.0+codemux.14"] {
+        // `.14` can let a pending save undo an interrupted path clear;
+        // `.15` can block unrelated saves and let an export mask the unlink.
+        for older in ["0.44.0+codemux.2", "0.44.0+codemux.3", "0.44.0+codemux.4", "0.44.0+codemux.5", "0.44.0+codemux.6", "0.44.0+codemux.7", "0.44.0+codemux.8", "0.44.0+codemux.9", "0.44.0+codemux.10", "0.44.0+codemux.11", "0.44.0+codemux.12", "0.44.0+codemux.13", "0.44.0+codemux.14", "0.44.0+codemux.15"] {
             std::fs::write(&binary, format!("#!/bin/sh\necho 'agent-browser {older}'\n")).unwrap();
             assert!(resolve_verified_candidate(&[binary.clone()]).is_err());
         }
 
-        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.15'\n").unwrap();
+        std::fs::write(&binary, b"#!/bin/sh\necho 'agent-browser 0.44.0+codemux.16'\n").unwrap();
         assert_eq!(resolve_verified_candidate(&[binary.clone()]).unwrap(), binary.to_string_lossy());
     }
 

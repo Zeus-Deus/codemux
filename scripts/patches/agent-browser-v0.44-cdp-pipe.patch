@@ -75,7 +75,7 @@ index 4efd513..64ce8d1 100644
 +    }
  }
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
-index 6eaa79c..fe12f1c 100644
+index 6eaa79c..2faf742 100644
 --- a/cli/src/codemux_auth.rs
 +++ b/cli/src/codemux_auth.rs
 @@ -5,7 +5,7 @@ use std::sync::OnceLock;
@@ -83,7 +83,7 @@ index 6eaa79c..fe12f1c 100644
  pub const HEADER: &str = "x-codemux-browser-token";
  pub const FIELD: &str = "codemuxToken";
 -pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
-+pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.15");
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.16");
  
  pub fn expected_token() -> Option<&'static str> {
      static TOKEN: OnceLock<Option<String>> = OnceLock::new();
@@ -527,7 +527,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..18c9b30 100644
+index 6b70830..99e429e 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -2001,7 +2001,15 @@ index 6b70830..18c9b30 100644
  
          let mut attached = super::DaemonState::new();
          for cmd in [
-@@ -20018,7 +20711,7 @@ mod tests {
+@@ -19995,6 +20688,7 @@ mod tests {
+             .filter(|name| name.starts_with("AGENT_BROWSER_"))
+             .collect();
+         for name in [
++            "AGENT_BROWSER_ENCRYPTION_KEY",
+             "AGENT_BROWSER_SOCKET_DIR",
+             "HOME",
+             "USERPROFILE",
+@@ -20018,7 +20712,7 @@ mod tests {
          state.session_name = Some(key.to_string());
          let sessions = state::get_sessions_dir();
          fs::create_dir_all(&sessions).unwrap();
@@ -2010,7 +2018,7 @@ index 6b70830..18c9b30 100644
          let original = br#"{"cookies":[{"name":"sid","value":"victim","domain":"example.com","path":"/","expires":-1,"size":9,"httpOnly":true,"secure":true,"session":true}],"origins":[]}"#.to_vec();
          fs::write(&saved, &original).unwrap();
          (
-@@ -20959,6 +21652,7 @@ mod tests {
+@@ -20959,6 +21653,7 @@ mod tests {
              Vec::new(),
              &cmd,
              false,
@@ -2018,7 +2026,7 @@ index 6b70830..18c9b30 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,90 +21661,2910 @@ mod tests {
+@@ -20967,90 +21662,3019 @@ mod tests {
          );
      }
  
@@ -4069,21 +4077,130 @@ index 6b70830..18c9b30 100644
 +        let sessions = state::get_sessions_dir();
 +        let token_path = sessions.join(format!(".clear-key.{}", state::encode_state_name(key)));
 +        let bystander = clear_test_publication(&state, &sessions, "pipe-bystander", STALE_COOKIE_STATE);
++        let stale = clear_test_publication(&state, &sessions, key, STALE_COOKIE_STATE);
 +        let (cleared, published) = clear_while_a_save_is_held(&state, &sessions, key, || {
 +            // Make the atomic token replacement fail after the unlink.
 +            fs::create_dir(&token_path).unwrap();
 +            let result = state::state_clear(saved.to_str());
 +            assert!(!saved.exists(), "the clear did not reach the unlink");
-+            fs::remove_dir(&token_path).unwrap();
 +            result
 +        });
-+        let error = cleared.unwrap_err();
-+        assert!(error.contains("Failed to record state clear") && error.contains(".clear-key."), "{error}");
-+        assert_eq!(published, Err(state::CLEARED_AUTO_STATE.to_string()));
-+        assert!(!saved.exists(), "the pending save recreated the cleared snapshot");
++        for error in [cleared.unwrap_err(), published.unwrap_err()] {
++            assert!(error.contains("Failed to record state clear") && error.contains(".clear-key."), "{error}");
++        }
++        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
++        let read_generation = |key| runtime.block_on(state::read_state_clear_generation_bounded(
++            sessions.clone(), key, std::time::Duration::from_secs(2),
++        ));
++        assert!(read_generation(key).unwrap_err().contains("Failed to record state clear"));
++        assert_eq!(read_generation("pipe-bystander").unwrap(), bystander.clear_generation);
 +        assert_still_publishes(bystander);
++        assert!(token_path.is_dir(), "the obstruction must outlast the bystander's save");
++        assert!(!saved.exists(), "the pending save recreated the cleared snapshot");
++
++        fs::remove_dir(&token_path).unwrap();
++        assert_eq!(state::publish_auto_state(stale), Err(state::CLEARED_AUTO_STATE.to_string()));
 +        assert_still_publishes(clear_test_publication(&state, &sessions, key, STALE_COOKIE_STATE));
 +        assert!(saved.exists(), "a save collected after recovery could not publish");
++    }
++
++    #[tokio::test]
++    #[allow(clippy::await_holding_lock)]
++    async fn codemux_case_state_save_orders_explicit_exports_after_path_clear_recovery() {
++        let key = "pipe-explicit-export";
++
++        async fn save(path: &std::path::Path, state: &mut DaemonState) -> Value {
++            let args = ["state".into(), "save".into(), path.to_str().unwrap().into()];
++            let cmd = crate::commands::parse_command(&args, &crate::flags::parse_flags(&[])).unwrap();
++            execute_command(&cmd, state).await
++        }
++
++        for encrypted in [false, true] {
++            let (env, mut state, saved, original) = isolated_home_restore_session(key);
++            let (mut browser, _) = recording_state(&[], &["S-W"]).await;
++            state.browser = browser.browser.take();
++            let sessions = state::get_sessions_dir();
++            let token_path = sessions.join(format!(".clear-key.{}", state::encode_state_name(key)));
++            let target = if encrypted {
++                env._guard.set("AGENT_BROWSER_ENCRYPTION_KEY", "fixture-key");
++                saved.with_extension("json.enc")
++            } else {
++                saved.clone()
++            };
++            fs::write(&target, &original).unwrap();
++            let uppercase = sessions.join(saved.file_name().unwrap().to_str().unwrap().to_ascii_uppercase());
++            let spelled = if !encrypted && uppercase.exists() {
++                uppercase
++            } else {
++                sessions.join("..").join("sessions").join(saved.file_name().unwrap())
++            };
++            let mut stale = clear_test_publication(&state, &sessions, key, STALE_COOKIE_STATE);
++            stale.encryption_key = encrypted.then(|| "fixture-key".into());
++            fs::create_dir(&token_path).unwrap();
++            assert!(state::state_clear(target.to_str()).is_err());
++            assert!(!target.exists(), "the clear did not reach the unlink");
++
++            let exports = tempfile::tempdir().unwrap();
++            let ordinary = exports.path().join(saved.file_name().unwrap());
++            let response = save(&ordinary, &mut state).await;
++            assert_eq!(response["success"], true, "{response}");
++            let actual_ordinary = if encrypted { ordinary.with_extension("json.enc") } else { ordinary };
++            assert_eq!(response["data"]["path"], actual_ordinary.to_str().unwrap());
++            state::validate_state_file(actual_ordinary.to_str().unwrap()).unwrap();
++
++            // With encryption the effective name (including .enc) can be
++            // a dangling symlink to the managed file that was just unlinked.
++            #[cfg(unix)]
++            let requested = if encrypted {
++                let alias = exports.path().join("alias.json");
++                std::os::unix::fs::symlink(&target, alias.with_extension("json.enc")).unwrap();
++                alias
++            } else {
++                spelled
++            };
++            #[cfg(not(unix))]
++            let requested = spelled;
++            let response = save(&requested, &mut state).await;
++            assert_eq!(response["success"], false, "{response}");
++            assert!(response["error"].as_str().unwrap().contains("Failed to record state clear"), "{response}");
++            assert!(!target.exists());
++
++            fs::remove_dir(&token_path).unwrap();
++            let response = save(&requested, &mut state).await;
++            assert_eq!(response["success"], true, "{response}");
++            let effective = if encrypted { requested.with_extension("json.enc") } else { requested };
++            assert_eq!(response["data"]["path"], effective.to_str().unwrap());
++            state::validate_state_file(target.to_str().unwrap()).unwrap();
++            let fresh = fs::read(&target).unwrap();
++            assert_ne!(fresh, original);
++            assert_eq!(state::publish_auto_state(stale), Err(state::CLEARED_AUTO_STATE.to_string()));
++            assert_eq!(fs::read(&target).unwrap(), fresh, "the older snapshot replaced the explicit export");
++        }
++    }
++
++    #[test]
++    fn pipe_state_rename_recovers_before_recreating_a_managed_snapshot() {
++        let key = "pipe-rename";
++        let (_env, state, saved, original) = isolated_home_restore_session(key);
++        let sessions = state::get_sessions_dir();
++        let stale = clear_test_publication(&state, &sessions, key, STALE_COOKIE_STATE);
++        let token_path = sessions.join(format!(".clear-key.{}", state::encode_state_name(key)));
++        fs::create_dir(&token_path).unwrap();
++        assert!(state::state_clear(saved.to_str()).is_err());
++        assert!(!saved.exists());
++
++        let source = sessions.join("backup.json");
++        fs::write(&source, &original).unwrap();
++        let command = json!({
++            "action": "state_rename", "path": source,
++            "name": saved.file_stem().unwrap().to_str().unwrap(),
++        });
++        assert!(state::dispatch_state_command(&command).unwrap().is_err());
++        assert!(source.exists() && !saved.exists());
++        fs::remove_dir(&token_path).unwrap();
++        state::dispatch_state_command(&command).unwrap().unwrap();
++        assert_eq!(state::publish_auto_state(stale), Err(state::CLEARED_AUTO_STATE.to_string()));
++        assert_eq!(fs::read(&saved).unwrap(), original);
 +    }
 +
 +    #[test]
@@ -4986,7 +5103,7 @@ index 6b70830..18c9b30 100644
              "plugin:stealth:launch.mutate"
          );
          let pending = state.pending_confirmation.as_ref().unwrap();
-@@ -21443,15 +24957,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +25067,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -5005,7 +5122,7 @@ index 6b70830..18c9b30 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +25931,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +26041,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -10178,7 +10295,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..5990181 100644
+index 791691f..b4e9a37 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -10343,7 +10460,7 @@ index 791691f..5990181 100644
  }
  
  async fn collect_storage_in_target(
-@@ -246,12 +331,59 @@ async fn collect_storage_in_target(
+@@ -246,12 +331,91 @@ async fn collect_storage_in_target(
  }
  
  pub async fn save_state(
@@ -10369,30 +10486,62 @@ index 791691f..5990181 100644
 +        )
 +        .await;
 +    };
++    let encryption_key = state_encryption_key()?;
++    let save_path = state_file_path(PathBuf::from(save_path), encryption_key.is_some());
++    let target = resolve_export_target(save_path.clone())
++        .map_err(|e| format!("Failed to resolve state export {}: {e}", save_path.display()))?;
++    let dir = get_sessions_dir();
++    let managed = if let Some(key) = managed_state_path_key(&dir, &target)? {
++        let generation = read_state_clear_generation_bounded(
++            dir.clone(), &key, STATE_GENERATION_READ_BUDGET,
++        ).await?;
++        Some((key, generation))
++    } else {
++        None
++    };
++
 +    let json_str = collect_state_json(client, session_id, visited_origins).await?;
-+    write_state_file(
-+        save_path.to_string(),
-+        &json_str,
-+        state_encryption_key()?,
-+    )
++    let _lock = if let Some((key, generation)) = managed {
++        let lock = StateDirLock::try_acquire_within(&dir, STATE_CLEAR_LOCK_WAIT)?;
++        check_state_publication_generation(&dir, &key, &generation)?;
++        Some(lock)
++    } else {
++        None
++    };
++    write_state_file(&target, &json_str, encryption_key.as_deref())?;
++    Ok(save_path.to_string_lossy().into_owned())
 +}
 +
-+/// Write serialized state, encrypting it and adding `.enc` when a key is set.
-+fn write_state_file(
-+    mut save_path: String,
-+    json_str: &str,
-+    encryption_key: Option<String>,
-+) -> Result<String, String> {
-+    if let Some(key) = encryption_key {
-+        let encrypted = encrypt_data(json_str.as_bytes(), &key)?;
-+        save_path.push_str(".enc");
-+        fs::write(&save_path, &encrypted)
-+            .map_err(|e| format!("Failed to write state to {}: {}", save_path, e))?;
-+    } else {
-+        fs::write(&save_path, json_str)
-+            .map_err(|e| format!("Failed to write state to {}: {}", save_path, e))?;
++fn state_file_path(mut path: PathBuf, encrypted: bool) -> PathBuf {
++    if encrypted {
++        path.as_mut_os_string().push(".enc");
 +    }
-+    Ok(save_path)
++    path
++}
++
++/// Write serialized state to its effective path.
++fn write_state_file(
++    save_path: &Path,
++    json_str: &str,
++    encryption_key: Option<&str>,
++) -> Result<(), String> {
++    let write = |bytes: &[u8]| {
++        let opened = fs::OpenOptions::new().write(true).truncate(true).open(save_path);
++        let mut file = match opened {
++            // A new leaf symlink could redirect a create after the export
++            // resolved its target. Create only the checked directory entry.
++            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::File::create_new(save_path)?,
++            result => result?,
++        };
++        file.write_all(bytes)
++    };
++    if let Some(key) = encryption_key {
++        let encrypted = encrypt_data(json_str.as_bytes(), key)?;
++        write(&encrypted)
++    } else {
++        write(json_str.as_bytes())
++    }
++    .map_err(|e| format!("Failed to write state to {}: {e}", save_path.display()))
 +}
 +
 +/// Collect cookies and origin storage over CDP. This part only awaits, so a
@@ -10404,7 +10553,7 @@ index 791691f..5990181 100644
  ) -> Result<String, String> {
      let cookies = cookies::get_all_cookies(client, session_id).await?;
  
-@@ -298,47 +430,29 @@ pub async fn save_state(
+@@ -298,47 +462,29 @@ pub async fn save_state(
      all_origins.remove(&current_origin);
      if !all_origins.is_empty() {
          let remaining: Vec<String> = all_origins.into_iter().collect();
@@ -10468,7 +10617,7 @@ index 791691f..5990181 100644
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,10 +461,623 @@ pub async fn save_auto_state_transactional(
+@@ -347,10 +493,655 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
@@ -10628,7 +10777,7 @@ index 791691f..5990181 100644
 +    }
 +    Ok(())
 +}
- 
++
 +fn read_clear_token(path: &std::path::Path) -> Result<String, String> {
 +    match fs::read_to_string(path) {
 +        Ok(text) => Ok(text.trim().to_owned()),
@@ -10698,7 +10847,7 @@ index 791691f..5990181 100644
 +        Err(format!("Failed to delete temporary saved state: {}", failures.join("; ")))
 +    }
 +}
-+
+ 
 +/// A daemon that exited mid-save can leave a candidate behind. Saves create
 +/// candidates only under the state lock, so under that lock any candidate
 +/// is stale. Runs on its own thread at daemon start so a stalled filesystem
@@ -10764,10 +10913,14 @@ index 791691f..5990181 100644
 +            names,
 +            token: uuid::Uuid::new_v4().simple().to_string(),
 +        };
-+        let data = serde_json::to_vec(&intent)
-+            .map_err(|e| format!("Failed to encode state clear: {e}"))?;
-+        write_clear_record(dir, PATH_CLEAR_INTENT_FILE, &data)?;
++        intent.write(dir)?;
 +        Ok(intent)
++    }
++
++    fn write(&self, dir: &Path) -> Result<(), String> {
++        let data = serde_json::to_vec(self)
++            .map_err(|e| format!("Failed to encode state clear: {e}"))?;
++        write_clear_record(dir, PATH_CLEAR_INTENT_FILE, &data)
 +    }
 +
 +    fn remove(dir: &Path) -> Result<(), String> {
@@ -10776,29 +10929,46 @@ index 791691f..5990181 100644
 +            .map_err(|e| format!("Failed to remove state clear intent {}: {e}", path.display()))
 +    }
 +
-+    /// Run under the state lock. The names that still exist were not
-+    /// unlinked. Reuse the recorded token so retrying is idempotent even
-+    /// when the previous process wrote the token but left the intent behind.
-+    fn finish(&self, dir: &Path) -> Result<(), String> {
-+        for name in &self.names {
-+            let key = managed_snapshot_name_key(name)
-+                .ok_or_else(|| format!("Invalid saved state name in clear intent: {name}"))?;
++    /// Run under the state lock. Check every name before relying on its
++    /// ownership. A save can leave unrelated keys for later recovery.
++    fn finish(mut self, dir: &Path, only_key: Option<&str>) -> Result<(), String> {
++        let keys = self.names.iter().map(|name| {
++            managed_snapshot_name_key(name)
++                .ok_or_else(|| format!("Invalid saved state name in clear intent: {name}"))
++        }).collect::<Result<Vec<_>, _>>()?;
++        let mut remaining = Vec::new();
++        for (name, key) in self.names.iter().zip(keys) {
++            if only_key.is_some_and(|own| own != key) {
++                remaining.push(name.clone());
++                continue;
++            }
 +            let path = dir.join(name);
 +            match fs::symlink_metadata(&path) {
 +                Ok(_) => {}
 +                Err(e) if e.kind() == io::ErrorKind::NotFound => {
++                    // Retry with the same token if the clear stopped after
++                    // replacing it and before updating the intent.
 +                    write_clear_record(dir, &session_clear_token_file(&key), self.token.as_bytes())?;
 +                }
 +                Err(e) => return Err(format!("Failed to check cleared state {}: {e}", path.display())),
 +            }
 +        }
-+        Self::remove(dir)
++        if remaining.is_empty() {
++            Self::remove(dir)
++        } else if remaining.len() < self.names.len() {
++            // Forget completed keys before they can write another snapshot
++            // or rotate their token again.
++            self.names = remaining;
++            self.write(dir)
++        } else {
++            Ok(())
++        }
 +    }
 +}
 +
 +/// Complete a path clear interrupted before its token was committed. Call
 +/// under the state lock before another operation can recreate the snapshot.
-+fn recover_path_clear(dir: &Path) -> Result<(), String> {
++fn recover_path_clear(dir: &Path, only_key: Option<&str>) -> Result<(), String> {
 +    let path = dir.join(PATH_CLEAR_INTENT_FILE);
 +    let data = match fs::read(&path) {
 +        Ok(data) => data,
@@ -10807,20 +10977,36 @@ index 791691f..5990181 100644
 +    };
 +    let intent: PathClearIntent = serde_json::from_slice(&data)
 +        .map_err(|e| format!("Failed to decode state clear intent {}: {e}", path.display()))?;
-+    intent.finish(dir)
++    intent.finish(dir, only_key)
 +}
 +
 +fn read_generation_for_collection(dir: &Path, key: &str) -> Result<String, String> {
-+    // Normally the generation read needs no lock. Recover a leftover intent
-+    // before collecting so a new save can publish immediately after recovery.
 +    let path = dir.join(PATH_CLEAR_INTENT_FILE);
-+    let has_intent = path.try_exists()
-+        .map_err(|e| format!("Failed to check state clear intent {}: {e}", path.display()))?;
-+    if has_intent {
-+        let _lock = StateDirLock::acquire(dir)?;
-+        recover_path_clear(dir)?;
++    let has_intent = || match fs::symlink_metadata(&path) {
++        Ok(_) => Ok(true),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
++        Err(e) => Err(format!("Failed to check state clear intent {}: {e}", path.display())),
++    };
++    // Keep the normal read lock-free. If a clear was in progress while we
++    // read the token, resolve that intent before using the generation.
++    if !has_intent()? {
++        let generation = read_state_clear_generation(dir, key);
++        if !has_intent()? {
++            return generation;
++        }
 +    }
++    let _lock = StateDirLock::acquire(dir)?;
++    recover_path_clear(dir, Some(key))?;
 +    read_state_clear_generation(dir, key)
++}
++
++/// Verify that the collected snapshot is still current with the lock held.
++fn check_state_publication_generation(dir: &Path, key: &str, generation: &str) -> Result<(), String> {
++    recover_path_clear(dir, Some(key))?;
++    if read_state_clear_generation(dir, key)? != generation {
++        return Err(CLEARED_AUTO_STATE.to_string());
++    }
++    Ok(())
 +}
 +
 +type PublicationReply = oneshot::Sender<Result<String, String>>;
@@ -11085,38 +11271,33 @@ index 791691f..5990181 100644
 +    // created or promoted outside the window in which a clear is excluded,
 +    // and a snapshot collected before a clear is discarded unwritten.
 +    let _state_lock = StateDirLock::acquire(&dir)?;
-+    recover_path_clear(&dir)?;
-+    match read_state_clear_generation(&dir, &session_name) {
-+        Ok(current) if current.as_bytes() == clear_generation.as_bytes() => {}
-+        Ok(_) => return Err(CLEARED_AUTO_STATE.to_string()),
-+        Err(err) => return Err(err),
-+    }
++    check_state_publication_generation(&dir, &session_name, &clear_generation)?;
  
      let tmp_dir = dir.join(".tmp");
      fs::create_dir_all(&tmp_dir).map_err(|e| {
-@@ -361,65 +1088,109 @@ pub async fn save_auto_state_transactional(
+@@ -361,65 +1152,93 @@ pub async fn save_auto_state_transactional(
          )
      })?;
  
 -    let base_name = format!("{}-{}", session_name, session_id_str);
-+    let base_name = snapshot_base_name(&session_name, &session_id);
-     let final_json_path = dir.join(format!("{}.json", base_name));
+-    let final_json_path = dir.join(format!("{}.json", base_name));
 -    let final_path = if std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").is_ok() {
-+    let final_path = if encryption_key.is_some() {
-         PathBuf::from(format!("{}.enc", final_json_path.to_string_lossy()))
-     } else {
-         final_json_path
-     };
+-        PathBuf::from(format!("{}.enc", final_json_path.to_string_lossy()))
+-    } else {
+-        final_json_path
+-    };
+-    let candidate_json_path = tmp_dir.join(format!(
+-        "{}-candidate-{}.json",
++    let base_name = snapshot_base_name(&session_name, &session_id);
++    let encrypted = encryption_key.is_some();
++    let final_path = state_file_path(dir.join(format!("{base_name}.json")), encrypted);
 +    // Each publication owns its candidate, so overlapping saves never share
 +    // a temporary file.
-     let candidate_json_path = tmp_dir.join(format!(
--        "{}-candidate-{}.json",
++    let candidate = state_file_path(tmp_dir.join(format!(
 +        "{}.candidate-{}-{}.json",
          base_name,
 -        std::process::id()
-+        std::process::id(),
-+        sequence
-     ));
+-    ));
 -    let candidate_arg = candidate_json_path.to_string_lossy().to_string();
 -
 -    let candidate_path = save_state(
@@ -11128,29 +11309,23 @@ index 791691f..5990181 100644
 -        visited_origins,
 -    )
 -    .await?;
-+    let encrypted = encryption_key.is_some();
-+    let candidate_path = match write_state_file(
-+        candidate_json_path.to_string_lossy().to_string(),
-+        &json,
-+        encryption_key,
-+    ) {
-+        Ok(path) => path,
-+        Err(err) => {
-+            // A failed write can leave a partial candidate holding cookies.
-+            let partial = if encrypted {
-+                format!("{}.enc", candidate_json_path.to_string_lossy())
-+            } else {
-+                candidate_json_path.to_string_lossy().to_string()
-+            };
-+            return Err(err + &discard_candidate(&partial));
-+        }
-+    };
++        std::process::id(),
++        sequence
++    )), encrypted);
++    let candidate_path = candidate.to_str()
++        .ok_or_else(|| format!("Cannot save state at non-Unicode path {}", candidate.display()))?;
++    if let Err(err) = write_state_file(&candidate, &json, encryption_key.as_deref()) {
++        // A failed write can leave a partial candidate holding cookies.
++        return Err(err + &discard_candidate(candidate_path));
++    }
  
-     if let Err(err) = validate_state_file(&candidate_path) {
+-    if let Err(err) = validate_state_file(&candidate_path) {
 -        let _ = fs::remove_file(&candidate_path);
 -        return Err(err);
--    }
--
++    if let Err(err) = validate_state_file(candidate_path) {
++        return Err(err + &discard_candidate(candidate_path));
+     }
+ 
 -    let previous_path = PathBuf::from(format!("{}.previous", final_path.to_string_lossy()));
 -    if final_path.exists() {
 -        let _ = fs::remove_file(&previous_path);
@@ -11162,23 +11337,20 @@ index 791691f..5990181 100644
 -                e
 -            )
 -        })?;
-+        return Err(err + &discard_candidate(&candidate_path));
-+    }
-+
 +    let mut published = published_auto_states()
 +        .lock()
 +        .unwrap_or_else(|poison| poison.into_inner());
 +    if published.get(&final_path).is_some_and(|newest| *newest >= sequence) {
-+        return Err(SUPERSEDED_AUTO_STATE.to_string() + &discard_candidate(&candidate_path));
++        return Err(SUPERSEDED_AUTO_STATE.to_string() + &discard_candidate(candidate_path));
      }
  
+-    let candidate = PathBuf::from(&candidate_path);
 +    #[cfg(test)]
 +    stall_auto_state_publication(&session_name, PublicationStall::AtPromotion);
 +
 +    // One rename replaces the live snapshot with the validated candidate. The
 +    // live path is never moved away first, so a daemon that exits at any
 +    // point leaves either the old or the new snapshot where restore looks.
-     let candidate = PathBuf::from(&candidate_path);
      if let Err(err) = fs::rename(&candidate, &final_path) {
 -        if previous_path.exists() && !final_path.exists() {
 -            let _ = fs::rename(&previous_path, &final_path);
@@ -11188,7 +11360,7 @@ index 791691f..5990181 100644
              candidate.display(),
              final_path.display(),
              err
-+        ) + &discard_candidate(&candidate_path));
++        ) + &discard_candidate(candidate_path));
 +    }
 +    published.insert(final_path.clone(), sequence);
 +
@@ -11240,7 +11412,7 @@ index 791691f..5990181 100644
  }
  
  fn read_state_json(path: &str) -> Result<String, String> {
-@@ -427,18 +1198,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
+@@ -427,18 +1246,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
          let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
              "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
          })?;
@@ -11263,7 +11435,7 @@ index 791691f..5990181 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +1239,15 @@ pub async fn load_state(
+@@ -468,10 +1287,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -11283,7 +11455,7 @@ index 791691f..5990181 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -639,29 +1415,274 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -639,29 +1463,342 @@ pub fn state_show(path: &str) -> Result<Value, String> {
      }))
  }
  
@@ -11389,15 +11561,77 @@ index 791691f..5990181 100644
 +    snapshot_key(file_name)
 +}
 +
++/// Follow the final symlink as a write would, including a dangling link
++/// whose target the export would create. A hard-linked export already has
++/// its own directory entry and writing it cannot recreate a cleared name.
++fn resolve_export_target(mut target: PathBuf) -> io::Result<PathBuf> {
++    for _ in 0..=40 {
++        match fs::symlink_metadata(&target) {
++            Ok(meta) if meta.is_symlink() => {
++                let link = fs::read_link(&target)?;
++                target = path_parent(&target).join(link);
++            }
++            Ok(_) => return Ok(target),
++            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(target),
++            Err(e) => return Err(e),
++        }
++    }
++    Err(io::Error::other("too many symbolic links"))
++}
++
++fn path_parent(path: &Path) -> &Path {
++    path.parent()
++        .filter(|parent| !parent.as_os_str().is_empty())
++        .unwrap_or_else(|| Path::new("."))
++}
++
++fn managed_state_path_key(dir: &Path, path: &Path) -> Result<Option<String>, String> {
++    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
++        return Ok(None);
++    };
++    #[cfg(windows)]
++    let name = name.split(':').next().unwrap_or(name).trim_end_matches([' ', '.']);
++    // Cover alternate case on case-insensitive filesystems, even when the
++    // entry was already unlinked and there is nothing to canonicalize.
++    let Some(key) = managed_snapshot_name_key(&name.to_ascii_lowercase()) else {
++        return Ok(None);
++    };
++    let parent = path_parent(path);
++    if parent == dir {
++        return Ok(Some(key));
++    }
++    let error = |e| format!("Cannot identify the managed state directory for {}: {e}", path.display());
++    let parent = file_identity(parent, true).map_err(error)?;
++    match file_identity(dir, true) {
++        Ok(identity) => Ok((identity == parent).then_some(key)),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
++        Err(e) => Err(error(e)),
++    }
++}
++
++/// A rename can recreate a managed pathname or remove one. Resolve pending
++/// clears first, while their unlinks are still observable, then hold the
++/// lock until the rename finishes.
++fn lock_managed_state_paths(dir: &Path, paths: &[&Path]) -> Result<Option<StateDirLock>, String> {
++    let keys = paths.iter().map(|path| managed_state_path_key(dir, path))
++        .collect::<Result<Vec<_>, _>>()?;
++    let mut keys = keys.iter().flatten().peekable();
++    if keys.peek().is_none() {
++        return Ok(None);
++    }
++    let lock = StateDirLock::try_acquire_within(dir, STATE_CLEAR_LOCK_WAIT)?;
++    for key in keys {
++        recover_path_clear(dir, Some(key))?;
++    }
++    Ok(Some(lock))
++}
++
 +/// Managed names that the explicit path might unlink. An exact managed
 +/// name requires no listing, even in a directory with write and search
 +/// permission only. For an alias, file identity finds the possible entries;
 +/// after unlink, only the managed name that disappeared counts as cleared.
 +fn path_clear_candidates(dir: &Path, target: &Path) -> Result<Vec<String>, String> {
-+    let parent = match target.parent() {
-+        Some(parent) if !parent.as_os_str().is_empty() => parent,
-+        _ => Path::new("."),
-+    };
++    let parent = path_parent(target);
 +    let undetermined = |e: io::Error| {
 +        format!("Cannot tell whether {} is saved state in {}: {}", target.display(), dir.display(), e)
 +    };
@@ -11405,7 +11639,7 @@ index 791691f..5990181 100644
 +        != file_identity(dir, true).map_err(undetermined)?
 +    {
 +        return Ok(Vec::new());
-+    }
+     }
 +    let name = target.file_name().unwrap_or_default();
 +    fs::symlink_metadata(target).map_err(|e| format!("Failed to delete state: {e}"))?;
 +    if let Some(name) = name.to_str().filter(|name| managed_snapshot_name_key(name).is_some()) {
@@ -11455,11 +11689,11 @@ index 791691f..5990181 100644
 +        return Err(error);
 +    }
 +    if let Some(intent) = intent {
-+        intent.finish(dir)?;
-     }
++        intent.finish(dir, None)?;
++    }
 +    Ok(())
 +}
- 
++
 +/// `None` clears every saved state; `Some(path)` removes that file.
 +pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
 +    let scope = path.map_or(StateClearScope::All, StateClearScope::Path);
@@ -11474,7 +11708,7 @@ index 791691f..5990181 100644
 +    let scope = path.map_or(StateClearScope::All, StateClearScope::Path);
 +    state_clear_scoped(scope, lock_wait)
 +}
-+
+ 
 +pub(crate) fn state_clear_scoped(
 +    scope: StateClearScope<'_>,
 +    lock_wait: std::time::Duration,
@@ -11492,22 +11726,28 @@ index 791691f..5990181 100644
 +    // and ask for a retry rather than report a clear that did not happen.
 +    let _state_lock = StateDirLock::try_acquire_within(&dir, lock_wait)?;
 +    if let StateClearScope::Path(p) = scope {
-+        recover_path_clear(&dir)?;
++        recover_path_clear(&dir, None)?;
 +        clear_state_path(&dir, Path::new(p))?;
 +        return Ok(json!({ "cleared": 1, "deleted": p }));
 +    }
 +    // From here on every step is attempted even if an earlier one failed, so
 +    // one stuck file cannot keep others, or the live snapshot, on disk. Any
 +    // failure fails the whole clear; it never reports success.
-+    let mut failures: Vec<_> = recover_path_clear(&dir).err().into_iter().collect();
++    let recovery = match scope {
++        StateClearScope::Session(name) => recover_path_clear(&dir, Some(name)),
++        _ => recover_path_clear(&dir, None),
++    };
 +    // `--all` rotates the directory token and turns away every pending save.
 +    // A session clear rotates only that session's token, so other sessions'
 +    // saves still publish.
 +    let token_file = match scope {
 +        StateClearScope::All => Some(STATE_CLEAR_GENERATION_FILE.to_string()),
-+        StateClearScope::Session(name) => Some(session_clear_token_file(name)),
-+        StateClearScope::Path(_) | StateClearScope::Nothing => None,
++        // A retained intent can replay its old token. Let recovery be the
++        // last writer before advancing a session's token again.
++        StateClearScope::Session(name) if recovery.is_ok() => Some(session_clear_token_file(name)),
++        _ => None,
 +    };
++    let mut failures: Vec<_> = recovery.err().into_iter().collect();
 +    if let Some(token_file) = token_file {
 +        if let Err(e) = advance_state_clear_generation(&dir, &token_file) {
 +            failures.push(e);
@@ -11541,13 +11781,13 @@ index 791691f..5990181 100644
 +            Err(e) => {
 +                failures.push(format!("{}: {}", dir.display(), e));
 +                continue;
-             }
++            }
 +        };
 +        let path = entry.path();
 +        let file_name = entry.file_name().to_string_lossy().into_owned();
 +        if !is_state_file(&path) {
 +            continue;
-         }
++        }
 +        let covered = scope.covers(&file_name);
 +        if covered == Some(false) {
 +            legacy_kept.push(file_name);
@@ -11558,12 +11798,12 @@ index 791691f..5990181 100644
 +                Ok(()) => count += 1,
 +                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
 +                Err(e) => failures.push(format!("{}: {}", path.display(), e)),
-+            }
-+        }
-+    }
+             }
+         }
+     }
 +    if !failures.is_empty() {
 +        return Err(format!("Failed to clear saved state: {}", failures.join("; ")));
-     }
++    }
  
 -    Ok(json!({ "deleted": count }))
 +    legacy_kept.sort();
@@ -11571,7 +11811,15 @@ index 791691f..5990181 100644
  }
  
  pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
-@@ -764,7 +1785,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -710,6 +1847,7 @@ pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
+     let dir = old.parent().unwrap_or(&fallback);
+     let new_path = dir.join(format!("{}.json", new_name));
+ 
++    let _lock = lock_managed_state_paths(&get_sessions_dir(), &[&old, &new_path])?;
+     fs::rename(&old, &new_path).map_err(|e| format!("Failed to rename state: {}", e))?;
+ 
+     Ok(json!({
+@@ -764,7 +1902,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      if !dir.exists() {
          return None;
      }
@@ -11579,7 +11827,7 @@ index 791691f..5990181 100644
      let mut best_path: Option<(String, std::time::SystemTime)> = None;
  
      if let Ok(entries) = fs::read_dir(&dir) {
-@@ -775,7 +1795,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -775,7 +1912,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
                  .unwrap_or_default()
                  .to_string_lossy()
                  .to_string();
@@ -11591,7 +11839,7 @@ index 791691f..5990181 100644
                  && (fname.ends_with(".json") || fname.ends_with(".json.enc"));
              if !is_match {
                  continue;
-@@ -792,6 +1815,131 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -792,6 +1932,131 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      best_path.map(|(p, _)| p)
  }
  
@@ -11703,7 +11951,7 @@ index 791691f..5990181 100644
 +    }
 +    if !migrate.is_empty() {
 +        let lock = StateDirLock::try_acquire_within(&dir, Duration::from_secs(1));
-+        let can_migrate = lock.is_ok() && recover_path_clear(&dir).is_ok();
++        let can_migrate = lock.is_ok() && recover_path_clear(&dir, Some(key)).is_ok();
 +        for (path, session, ext) in migrate {
 +            let migrated = can_migrate && check_state_names(key, &session).is_ok() && {
 +                let target = dir.join(format!("{}{ext}", snapshot_base_name(key, &session)));
@@ -11723,7 +11971,7 @@ index 791691f..5990181 100644
  /// Dispatch a state management command from its JSON payload.
  /// Returns `Some(result)` for recognised state_* actions, `None` otherwise.
  pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
-@@ -804,10 +1952,10 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+@@ -804,10 +2069,10 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
                  .ok_or_else(|| "Missing 'path' parameter".to_string())
                  .and_then(state_show),
          ),
@@ -11738,7 +11986,7 @@ index 791691f..5990181 100644
          "state_clean" => {
              let days = cmd.get("days").and_then(|v| v.as_u64()).unwrap_or(30);
              Some(state_clean(days))
-@@ -855,6 +2003,789 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +2120,791 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
@@ -11797,6 +12045,8 @@ index 791691f..5990181 100644
 +            assert_eq!(read_state_clear_generation(dir, "play").unwrap(), play_generation);
 +            assert_eq!(dir.join(&work).exists(), !unlinked);
 +            assert!(dir.join(&play).exists());
++            assert!(dir.join(PATH_CLEAR_INTENT_FILE).exists(), "the other name is still pending");
++            assert_eq!(read_generation_for_collection(dir, "play").unwrap(), play_generation);
 +            assert!(!dir.join(PATH_CLEAR_INTENT_FILE).exists());
 +        }
 +    }
