@@ -84,7 +84,7 @@ index 4efd513..64ce8d1 100644
 +    }
  }
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
-index 6eaa79c..a409b75 100644
+index 6eaa79c..a5d2a8a 100644
 --- a/cli/src/codemux_auth.rs
 +++ b/cli/src/codemux_auth.rs
 @@ -5,7 +5,7 @@ use std::sync::OnceLock;
@@ -92,7 +92,7 @@ index 6eaa79c..a409b75 100644
  pub const HEADER: &str = "x-codemux-browser-token";
  pub const FIELD: &str = "codemuxToken";
 -pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
-+pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.19");
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.20");
  
  pub fn expected_token() -> Option<&'static str> {
      static TOKEN: OnceLock<Option<String>> = OnceLock::new();
@@ -536,7 +536,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..1743351 100644
+index 6b70830..cc64dae 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -2045,7 +2045,7 @@ index 6b70830..1743351 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,90 +21663,3145 @@ mod tests {
+@@ -20967,90 +21663,3148 @@ mod tests {
          );
      }
  
@@ -4302,12 +4302,15 @@ index 6b70830..1743351 100644
 +            crate::commands::parse_command(&args, &crate::flags::parse_flags(&[])).unwrap()
 +        };
 +
-+        *state::FAIL_CANDIDATE_WRITE.lock().unwrap() = Some(saved.clone());
-+        let failed = execute_command(&command(&saved), &mut state).await;
-+        assert_eq!(failed["success"], false, "{failed}");
-+        assert!(failed["error"].as_str().unwrap().contains("injected staging write failure"), "{failed}");
-+        assert_eq!(fs::read(&saved).unwrap(), original);
-+        assert!(fs::read_dir(state::get_sessions_dir().join(".tmp")).unwrap().next().is_none());
++        let unnamed = saved.with_extension("json::$DATA");
++        for path in [&saved, &unnamed] {
++            *state::FAIL_CANDIDATE_WRITE.lock().unwrap() = Some(saved.clone());
++            let failed = execute_command(&command(path), &mut state).await;
++            assert_eq!(failed["success"], false, "{failed}");
++            assert!(failed["error"].as_str().unwrap().contains("injected staging write failure"), "{failed}");
++            assert_eq!(fs::read(&saved).unwrap(), original);
++            assert!(fs::read_dir(state::get_sessions_dir().join(".tmp")).unwrap().next().is_none());
++        }
 +
 +        let stream = saved.with_extension("json:metadata");
 +        fs::write(&stream, b"initial stream").unwrap();
@@ -5248,7 +5251,7 @@ index 6b70830..1743351 100644
              "plugin:stealth:launch.mutate"
          );
          let pending = state.pending_confirmation.as_ref().unwrap();
-@@ -21443,15 +25194,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +25197,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -5267,7 +5270,7 @@ index 6b70830..1743351 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +26168,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +26171,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -10440,7 +10443,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..a3d4694 100644
+index 791691f..f908069 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -10858,13 +10861,16 @@ index 791691f..a3d4694 100644
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,79 +589,838 @@ pub async fn save_auto_state_transactional(
+@@ -347,183 +589,947 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
+-
 +    // Resolve the destination here, not in the detached worker, so the save
 +    // never depends on process environment read after the caller moved on.
-+    let dir = get_sessions_dir();
+     let dir = get_sessions_dir();
+-    fs::create_dir_all(&dir)
+-        .map_err(|e| format!("Failed to create state directory {}: {}", dir.display(), e))?;
 +    // Read before collection: a clear that lands while this snapshot is being
 +    // collected must still invalidate it. The read runs on the state worker,
 +    // so a stalled filesystem costs this caller at most the wait below.
@@ -10893,21 +10899,54 @@ index 791691f..a3d4694 100644
 +        .await
 +        .map_err(|_| "State save stopped before reporting a result".to_string())?
 +}
-+
+
+-    let tmp_dir = dir.join(".tmp");
+-    fs::create_dir_all(&tmp_dir).map_err(|e| {
+-        format!(
+-            "Failed to create temporary state directory {}: {}",
+-            tmp_dir.display(),
+-            e
+-        )
+-    })?;
 +pub(crate) const SUPERSEDED_AUTO_STATE: &str = "A newer restore state snapshot was already saved";
 +pub(crate) const CLEARED_AUTO_STATE: &str = "Saved state was cleared after this snapshot was collected";
-+
+
+-    let base_name = format!("{}-{}", session_name, session_id_str);
+-    let final_json_path = dir.join(format!("{}.json", base_name));
+-    let final_path = if std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").is_ok() {
+-        PathBuf::from(format!("{}.enc", final_json_path.to_string_lossy()))
+-    } else {
+-        final_json_path
+-    };
+-    let candidate_json_path = tmp_dir.join(format!(
+-        "{}-candidate-{}.json",
+-        base_name,
+-        std::process::id()
+-    ));
+-    let candidate_arg = candidate_json_path.to_string_lossy().to_string();
 +const STATE_LOCK_FILE: &str = ".state.lock";
 +const STATE_CLEAR_GENERATION_FILE: &str = ".clear-generation";
 +const STATE_CLEAR_SESSION_TOKEN_PREFIX: &str = ".clear-key.";
 +const PATH_CLEAR_INTENT_FILE: &str = ".clear-path-intent";
-+
+
+-    let candidate_path = save_state(
+-        client,
+-        session_id,
+-        Some(&candidate_arg),
+-        Some(session_name),
+-        session_id_str,
+-        visited_origins,
+-    )
+-    .await?;
 +/// Cross-process exclusive lock on the sessions directory, held by
 +/// `state clear` and by every autosave promotion.
 +struct StateDirLock {
 +    _file: fs::File,
 +}
-+
+
+-    if let Err(err) = validate_state_file(&candidate_path) {
+-        let _ = fs::remove_file(&candidate_path);
+-        return Err(err);
 +pub(crate) const STATE_LOCK_BUSY: &str =
 +    "Saved state is busy with a save that has not finished; retry the command";
 +const STATE_CLEAR_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -10927,8 +10966,19 @@ index 791691f..a3d4694 100644
 +        options
 +            .open(&path)
 +            .map_err(|e| format!("Failed to open state lock {}: {}", path.display(), e))
-+    }
-+
+     }
+
+-    let previous_path = PathBuf::from(format!("{}.previous", final_path.to_string_lossy()));
+-    if final_path.exists() {
+-        let _ = fs::remove_file(&previous_path);
+-        fs::rename(&final_path, &previous_path).map_err(|e| {
+-            format!(
+-                "Failed to rotate previous state {} to {}: {}",
+-                final_path.display(),
+-                previous_path.display(),
+-                e
+-            )
+-        })?;
 +    /// Blocking acquire, used only on the state worker, whose callers wait
 +    /// for it with their own deadline.
 +    fn acquire(dir: &std::path::Path) -> Result<Self, String> {
@@ -10936,8 +10986,12 @@ index 791691f..a3d4694 100644
 +        file.lock()
 +            .map_err(|e| format!("Failed to lock state directory {}: {}", dir.display(), e))?;
 +        Ok(Self { _file: file })
-+    }
-+
+     }
+
+-    let candidate = PathBuf::from(&candidate_path);
+-    if let Err(err) = fs::rename(&candidate, &final_path) {
+-        if previous_path.exists() && !final_path.exists() {
+-            let _ = fs::rename(&previous_path, &final_path);
 +    /// Non-blocking attempts until `wait` has passed, for callers that must
 +    /// not wait behind a stalled save and must not leave a waiter behind.
 +    fn try_acquire_within(dir: &std::path::Path, wait: std::time::Duration) -> Result<Self, String> {
@@ -10955,7 +11009,7 @@ index 791691f..a3d4694 100644
 +                return Err(STATE_LOCK_BUSY.to_string());
 +            }
 +            std::thread::sleep(std::time::Duration::from_millis(20));
-+        }
+         }
 +    }
 +}
 +
@@ -11010,12 +11064,18 @@ index 791691f..a3d4694 100644
 +
 +pub(crate) fn check_state_names(key: &str, session: &str) -> Result<(), String> {
 +    if key.len() + session.len() > MAX_STATE_NAME_BYTES {
-+        return Err(format!(
+         return Err(format!(
+-            "Failed to promote state {} to {}: {}",
+-            candidate.display(),
+-            final_path.display(),
+-            err
 +            "Restore key and session name are too long to name a saved state file ({} bytes, limit {})",
 +            key.len() + session.len(),
 +            MAX_STATE_NAME_BYTES
-+        ));
-+    }
+         ));
+     }
+-    if previous_path.exists() {
+-        let _ = fs::remove_file(&previous_path);
 +    Ok(())
 +}
 +
@@ -11024,9 +11084,10 @@ index 791691f..a3d4694 100644
 +        Ok(text) => Ok(text.trim().to_owned()),
 +        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
 +        Err(e) => Err(format!("Failed to read {}: {}", path.display(), e)),
-+    }
+     }
 +}
-+
+
+-    Ok(final_path.to_string_lossy().to_string())
 +/// Marks a managed snapshot name. Upstream names (`{key}-{session}`) contain
 +/// no `.` before `.json`, so they can never start with it.
 +const MANAGED_SNAPSHOT_PREFIX: &str = "cmx1.";
@@ -11038,8 +11099,34 @@ index 791691f..a3d4694 100644
 +/// matched `work-...`.
 +pub(crate) fn snapshot_base_name(key: &str, session: &str) -> String {
 +    format!("{MANAGED_SNAPSHOT_PREFIX}{}.{}", encode_state_name(key), encode_state_name(session))
-+}
+ }
 
+-fn read_state_json(path: &str) -> Result<String, String> {
+-    if is_encrypted_state(std::path::Path::new(path)) {
+-        let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
+-            "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
+-        })?;
+-        let data =
+-            fs::read(path).map_err(|e| format!("Failed to read state from {}: {}", path, e))?;
+-        let decrypted = decrypt_data(&data, &key)?;
+-        Ok(String::from_utf8(decrypted)
+-            .map_err(|e| format!("Decrypted state is not valid UTF-8: {}", e))?)
+-    } else {
+-        match fs::read_to_string(path) {
+-            Ok(s) => Ok(s),
+-            Err(e) => {
+-                if let Ok(key) = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY") {
+-                    let enc_path = format!("{}.enc", path);
+-                    if let Ok(data) = fs::read(&enc_path) {
+-                        let decrypted = decrypt_data(&data, &key)?;
+-                        Ok(String::from_utf8(decrypted)
+-                            .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
+-                    } else {
+-                        Err(format!("Failed to read state from {}: {}", path, e))
+-                    }
+-                } else {
+-                    Err(format!("Failed to read state from {}: {}", path, e))
+-                }
 +/// The restore key of a snapshot or save candidate written by this build.
 +/// Anything else, including upstream's `-` names, is not attributed.
 +fn snapshot_key(file_name: &str) -> Option<String> {
@@ -11072,7 +11159,7 @@ index 791691f..a3d4694 100644
 +        let result = entry.and_then(|entry| {
 +            if entry.file_type()?.is_dir() || !covered(&entry.file_name().to_string_lossy()) {
 +                return Ok(());
-+            }
+             }
 +            match fs::remove_file(entry.path()) {
 +                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
 +                other => other.map_err(|e| io::Error::new(e.kind(), format!("{}: {}", entry.path().display(), e))),
@@ -11080,23 +11167,26 @@ index 791691f..a3d4694 100644
 +        });
 +        if let Err(e) = result {
 +            failures.push(e.to_string());
-+        }
-+    }
+         }
+     }
 +    if failures.is_empty() {
 +        Ok(())
 +    } else {
 +        Err(format!("Failed to delete temporary saved state: {}", failures.join("; ")))
 +    }
-+}
-+
+ }
+
+-pub fn validate_state_file(path: &str) -> Result<(), String> {
+-    let json_str = read_state_json(path)?;
+-    let _: StorageState =
+-        serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
+-    Ok(())
 +/// A daemon that exited mid-save can leave a candidate behind. Saves create
 +/// candidates only under the state lock, so under that lock any candidate
 +/// is stale. Runs on its own thread at daemon start so a stalled filesystem
 +/// cannot delay start-up.
 +pub fn remove_stale_state_candidates_in_background() {
-     let dir = get_sessions_dir();
--    fs::create_dir_all(&dir)
--        .map_err(|e| format!("Failed to create state directory {}: {}", dir.display(), e))?;
++    let dir = get_sessions_dir();
 +    let _ = std::thread::Builder::new()
 +        .name("agent-browser-state-sweep".into())
 +        .spawn(move || {
@@ -11108,8 +11198,20 @@ index 791691f..a3d4694 100644
 +                let _ = remove_state_temp_files(&dir, |_| true);
 +            }
 +        });
-+}
-+
+ }
+
+-/// Restore cookies and per-origin storage from a state file.
+-///
+-/// Storage is written through CDP DOMStorage, so no page script sees the values and Chrome only accepts the write when a frame is at the saved origin. Origins that redirect elsewhere or fail to load are skipped and returned.
+-pub async fn load_state(
+-    client: &CdpClient,
+-    session_id: &str,
+-    path: &str,
+-) -> Result<Vec<String>, String> {
+-    let json_str = read_state_json(path)?;
+-
+-    let state: StorageState =
+-        serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
 +/// Record a new clear token in `token_file`. Called with the state lock held,
 +/// before anything is deleted. The old token is never read here, so no
 +/// failure to read it can produce a value that a pending save already holds.
@@ -11117,7 +11219,14 @@ index 791691f..a3d4694 100644
 +    let next = uuid::Uuid::new_v4().simple().to_string();
 +    write_clear_record(dir, token_file, next.as_bytes())
 +}
-+
+
+-    if !state.cookies.is_empty() {
+-        let cookie_values: Vec<Value> = state
+-            .cookies
+-            .iter()
+-            .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+-            .collect();
+-        cookies::set_cookies(client, session_id, cookie_values, None).await?;
 +/// Publish a complete record or leave the previous record intact. A process
 +/// that exits during staging cannot leave a partial record at the live path.
 +fn write_clear_record(dir: &Path, name: &str, data: &[u8]) -> Result<(), String> {
@@ -11129,7 +11238,7 @@ index 791691f..a3d4694 100644
 +    {
 +        use std::os::unix::fs::OpenOptionsExt;
 +        options.mode(0o600);
-+    }
+     }
 +    let record_error = |e| format!("Failed to record state clear in {}: {}", path.display(), e);
 +    let mut file = options.open(&staged).map_err(record_error)?;
 +    let written = file.write_all(data);
@@ -11141,7 +11250,11 @@ index 791691f..a3d4694 100644
 +            record_error(e)
 +        })
 +}
-+
+
+-    let mut skipped = Vec::new();
+-    for origin in &state.origins {
+-        if origin.local_storage.is_empty() && origin.session_storage.is_empty() {
+-            continue;
 +#[derive(Serialize, Deserialize)]
 +struct PathClearIntent {
 +    names: Vec<String>,
@@ -11153,7 +11266,12 @@ index 791691f..a3d4694 100644
 +        Self {
 +            names,
 +            token: uuid::Uuid::new_v4().simple().to_string(),
-+        }
+         }
+-        if restore_origin_storage(client, session_id, origin)
+-            .await
+-            .is_err()
+-        {
+-            skipped.push(origin.origin.clone());
 +    }
 +
 +    /// Run under the state lock. Check every name before relying on its
@@ -11184,13 +11302,14 @@ index 791691f..a3d4694 100644
 +                }
 +                Err(e) => return Err(format!("Failed to check cleared state {}: {e}", path.display())),
 +            }
-+        }
+         }
 +        let changed = remaining.len() < self.names.len();
 +        self.names = remaining;
 +        Ok(changed)
-+    }
+     }
 +}
-+
+
+-    Ok(skipped)
 +// Keep reading the original single-intent record. Only write a list when
 +// an unrelated clear is still pending, so each intent retains its own token.
 +#[derive(Deserialize)]
@@ -11198,8 +11317,12 @@ index 791691f..a3d4694 100644
 +enum PathClearRecord {
 +    Single(PathClearIntent),
 +    Multiple(Vec<PathClearIntent>),
-+}
-+
+ }
+
+-async fn restore_origin_storage(
+-    client: &CdpClient,
+-    session_id: &str,
+-    origin: &OriginStorage,
 +fn read_path_clear_intents(dir: &Path) -> Result<Vec<PathClearIntent>, String> {
 +    let path = dir.join(PATH_CLEAR_INTENT_FILE);
 +    let data = match fs::read(&path) {
@@ -11232,7 +11355,21 @@ index 791691f..a3d4694 100644
 +    dir: &Path,
 +    intents: &mut Vec<PathClearIntent>,
 +    covers: impl Fn(&str) -> bool,
-+) -> Result<(), String> {
+ ) -> Result<(), String> {
+-    let security_origin = url::Url::parse(&origin.origin)
+-        .ok()
+-        .map(|u| u.origin())
+-        .filter(|o| o.is_tuple())
+-        .map(|o| o.ascii_serialization())
+-        .unwrap_or_else(|| origin.origin.trim_end_matches('/').to_string());
+-    client
+-        .send_command(
+-            "Page.navigate",
+-            Some(json!({ "url": format!("{}/", security_origin) })),
+-            Some(session_id),
+-        )
+-        .await?;
+-    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 +    let mut changed = false;
 +    for intent in intents.iter_mut() {
 +        changed |= intent.finish(dir, &covers)?;
@@ -11245,7 +11382,13 @@ index 791691f..a3d4694 100644
 +    }
 +    Ok(())
 +}
-+
+
+-    let entries = origin
+-        .local_storage
+-        .iter()
+-        .map(|e| (true, e))
+-        .chain(origin.session_storage.iter().map(|e| (false, e)));
+-    for (is_local_storage, entry) in entries {
 +/// Complete a path clear interrupted before its token was committed. Call
 +/// under the state lock before another operation can recreate the snapshot.
 +fn recover_path_clear(dir: &Path, only_key: Option<&str>) -> Result<(), String> {
@@ -11569,17 +11712,12 @@ index 791691f..a3d4694 100644
 +        }
 +    }
 +}
-
++
 +fn state_candidate_dir(dir: &Path) -> Result<PathBuf, String> {
-     let tmp_dir = dir.join(".tmp");
-     fs::create_dir_all(&tmp_dir).map_err(|e| {
--        format!(
--            "Failed to create temporary state directory {}: {}",
--            tmp_dir.display(),
--            e
--        )
++    let tmp_dir = dir.join(".tmp");
++    fs::create_dir_all(&tmp_dir).map_err(|e| {
 +        format!("Failed to create temporary state directory {}: {e}", tmp_dir.display())
-     })?;
++    })?;
 +    #[cfg(windows)]
 +    {
 +        // `.tmp` may be a junction or volume mount point. Do not write a
@@ -11592,35 +11730,13 @@ index 791691f..a3d4694 100644
 +    }
 +    Ok(tmp_dir)
 +}
-
--    let base_name = format!("{}-{}", session_name, session_id_str);
--    let final_json_path = dir.join(format!("{}.json", base_name));
--    let final_path = if std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").is_ok() {
--        PathBuf::from(format!("{}.enc", final_json_path.to_string_lossy()))
--    } else {
--        final_json_path
--    };
--    let candidate_json_path = tmp_dir.join(format!(
--        "{}-candidate-{}.json",
--        base_name,
--        std::process::id()
--    ));
--    let candidate_arg = candidate_json_path.to_string_lossy().to_string();
--
--    let candidate_path = save_state(
--        client,
++
 +pub(crate) fn publish_auto_state(publication: AutoStatePublication) -> Result<String, String> {
 +    let AutoStatePublication {
 +        dir,
 +        clear_generation,
 +        session_name,
-         session_id,
--        Some(&candidate_arg),
--        Some(session_name),
--        session_id_str,
--        visited_origins,
--    )
--    .await?;
++        session_id,
 +        sequence,
 +        json,
 +        encryption_key,
@@ -11656,46 +11772,27 @@ index 791691f..a3d4694 100644
 +        // A failed write can leave a partial candidate holding cookies.
 +        return Err(err + &discard_candidate(&candidate));
 +    }
-
--    if let Err(err) = validate_state_file(&candidate_path) {
--        let _ = fs::remove_file(&candidate_path);
--        return Err(err);
++
 +    if let Err(err) = validate_state_file(candidate_path) {
 +        return Err(err + &discard_candidate(&candidate));
-     }
- 
--    let previous_path = PathBuf::from(format!("{}.previous", final_path.to_string_lossy()));
--    if final_path.exists() {
--        let _ = fs::remove_file(&previous_path);
--        fs::rename(&final_path, &previous_path).map_err(|e| {
--            format!(
--                "Failed to rotate previous state {} to {}: {}",
--                final_path.display(),
--                previous_path.display(),
--                e
--            )
--        })?;
++    }
++
 +    let mut published = published_auto_states()
 +        .lock()
 +        .unwrap_or_else(|poison| poison.into_inner());
 +    if published.get(&final_path).is_some_and(|newest| *newest >= sequence) {
 +        return Err(SUPERSEDED_AUTO_STATE.to_string() + &discard_candidate(&candidate));
-     }
- 
--    let candidate = PathBuf::from(&candidate_path);
--    if let Err(err) = fs::rename(&candidate, &final_path) {
--        if previous_path.exists() && !final_path.exists() {
--            let _ = fs::rename(&previous_path, &final_path);
--        }
++    }
++
 +    #[cfg(test)]
 +    stall_auto_state_publication(&session_name, PublicationStall::AtPromotion);
 +
 +    if let Err(err) = promote_state_candidate(&candidate, &final_path) {
-         return Err(format!(
-             "Failed to promote state {} to {}: {}",
-             candidate.display(),
-             final_path.display(),
-             err
++        return Err(format!(
++            "Failed to promote state {} to {}: {}",
++            candidate.display(),
++            final_path.display(),
++            err
 +        ) + &discard_candidate(&candidate));
 +    }
 +    published.insert(final_path.clone(), sequence);
@@ -11725,10 +11822,8 @@ index 791691f..a3d4694 100644
 +        return Err(io::Error::new(
 +            io::ErrorKind::InvalidData,
 +            "file exceeds 64 MiB startup limit",
-         ));
-     }
--    if previous_path.exists() {
--        let _ = fs::remove_file(&previous_path);
++        ));
++    }
 +    let mut data = Vec::new();
 +    file.take(MAX_STARTUP_FILE_BYTES + 1)
 +        .read_to_end(&mut data)?;
@@ -11737,48 +11832,61 @@ index 791691f..a3d4694 100644
 +            io::ErrorKind::InvalidData,
 +            "file exceeds 64 MiB startup limit",
 +        ));
-     }
++    }
 +    Ok(data)
 +}
- 
--    Ok(final_path.to_string_lossy().to_string())
++
 +pub(super) fn read_regular_file_to_string(path: &str) -> io::Result<String> {
 +    String::from_utf8(read_regular_file(path)?)
 +        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
- }
- 
- fn read_state_json(path: &str) -> Result<String, String> {
-@@ -427,18 +1428,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
-         let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
-             "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
-         })?;
--        let data =
--            fs::read(path).map_err(|e| format!("Failed to read state from {}: {}", path, e))?;
++}
++
++fn read_state_json(path: &str) -> Result<String, String> {
++    if is_encrypted_state(std::path::Path::new(path)) {
++        let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
++            "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
++        })?;
 +        let data = read_regular_file(path)
 +            .map_err(|e| format!("Failed to read state from {}: {}", path, e))?;
-         let decrypted = decrypt_data(&data, &key)?;
-         Ok(String::from_utf8(decrypted)
-             .map_err(|e| format!("Decrypted state is not valid UTF-8: {}", e))?)
-     } else {
--        match fs::read_to_string(path) {
++        let decrypted = decrypt_data(&data, &key)?;
++        Ok(String::from_utf8(decrypted)
++            .map_err(|e| format!("Decrypted state is not valid UTF-8: {}", e))?)
++    } else {
 +        match read_regular_file_to_string(path) {
-             Ok(s) => Ok(s),
-             Err(e) => {
-                 if let Ok(key) = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY") {
-                     let enc_path = format!("{}.enc", path);
--                    if let Ok(data) = fs::read(&enc_path) {
++            Ok(s) => Ok(s),
++            Err(e) => {
++                if let Ok(key) = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY") {
++                    let enc_path = format!("{}.enc", path);
 +                    if let Ok(data) = read_regular_file(&enc_path) {
-                         let decrypted = decrypt_data(&data, &key)?;
-                         Ok(String::from_utf8(decrypted)
-                             .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +1469,15 @@ pub async fn load_state(
-     session_id: &str,
-     path: &str,
- ) -> Result<Vec<String>, String> {
--    let json_str = read_state_json(path)?;
--
--    let state: StorageState =
--        serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
++                        let decrypted = decrypt_data(&data, &key)?;
++                        Ok(String::from_utf8(decrypted)
++                            .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
++                    } else {
++                        Err(format!("Failed to read state from {}: {}", path, e))
++                    }
++                } else {
++                    Err(format!("Failed to read state from {}: {}", path, e))
++                }
++            }
++        }
++    }
++}
++
++pub fn validate_state_file(path: &str) -> Result<(), String> {
++    let json_str = read_state_json(path)?;
++    let _: StorageState =
++        serde_json::from_str(&json_str).map_err(|e| format!("Invalid state file: {}", e))?;
++    Ok(())
++}
++
++/// Restore cookies and per-origin storage from a state file.
++///
++/// Storage is written through CDP DOMStorage, so no page script sees the values and Chrome only accepts the write when a frame is at the saved origin. Origins that redirect elsewhere or fail to load are skipped and returned.
++pub async fn load_state(
++    client: &CdpClient,
++    session_id: &str,
++    path: &str,
++) -> Result<Vec<String>, String> {
 +    // File I/O and JSON parsing must not block the daemon's async startup
 +    // deadline while it owns a newly launched browser.
 +    let path = path.to_string();
@@ -11788,10 +11896,62 @@ index 791691f..a3d4694 100644
 +    })
 +    .await
 +    .map_err(|e| format!("Storage state load task failed: {e}"))??;
- 
-     if !state.cookies.is_empty() {
-         let cookie_values: Vec<Value> = state
-@@ -639,29 +1645,417 @@ pub fn state_show(path: &str) -> Result<Value, String> {
++
++    if !state.cookies.is_empty() {
++        let cookie_values: Vec<Value> = state
++            .cookies
++            .iter()
++            .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
++            .collect();
++        cookies::set_cookies(client, session_id, cookie_values, None).await?;
++    }
++
++    let mut skipped = Vec::new();
++    for origin in &state.origins {
++        if origin.local_storage.is_empty() && origin.session_storage.is_empty() {
++            continue;
++        }
++        if restore_origin_storage(client, session_id, origin)
++            .await
++            .is_err()
++        {
++            skipped.push(origin.origin.clone());
++        }
++    }
++
++    Ok(skipped)
++}
++
++async fn restore_origin_storage(
++    client: &CdpClient,
++    session_id: &str,
++    origin: &OriginStorage,
++) -> Result<(), String> {
++    let security_origin = url::Url::parse(&origin.origin)
++        .ok()
++        .map(|u| u.origin())
++        .filter(|o| o.is_tuple())
++        .map(|o| o.ascii_serialization())
++        .unwrap_or_else(|| origin.origin.trim_end_matches('/').to_string());
++    client
++        .send_command(
++            "Page.navigate",
++            Some(json!({ "url": format!("{}/", security_origin) })),
++            Some(session_id),
++        )
++        .await?;
++    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
++
++    let entries = origin
++        .local_storage
++        .iter()
++        .map(|e| (true, e))
++        .chain(origin.session_storage.iter().map(|e| (false, e)));
++    for (is_local_storage, entry) in entries {
+         client
+             .send_command(
+                 "DOMStorage.setDOMStorageItem",
+@@ -639,29 +1645,435 @@ pub fn state_show(path: &str) -> Result<Value, String> {
      }))
  }
  
@@ -11839,7 +11999,7 @@ index 791691f..a3d4694 100644
 +            Self::Session(name) => state_file_owned_by(&state_file_owner(file_name), name),
 +            Self::Path(_) | Self::Nothing => None,
 +        }
-+    }
+     }
 +}
 +
 +/// Identity of a file or directory: device and inode on Unix, volume serial
@@ -11852,7 +12012,7 @@ index 791691f..a3d4694 100644
 +    let meta = if follow { fs::metadata(path)? } else { fs::symlink_metadata(path)? };
 +    Ok((meta.dev(), meta.ino()))
 +}
-+
+
 +#[cfg(windows)]
 +fn file_identity(path: &std::path::Path, follow: bool) -> io::Result<(u32, u64)> {
 +    use std::os::windows::fs::OpenOptionsExt;
@@ -11902,6 +12062,10 @@ index 791691f..a3d4694 100644
 +/// its own directory entry and writing it cannot recreate a cleared name.
 +fn resolve_export_target(mut target: PathBuf) -> io::Result<PathBuf> {
 +    for _ in 0..=40 {
++        #[cfg(windows)]
++        if let Some(base) = windows_snapshot::unnamed_stream_base(&target) {
++            target = base;
++        }
 +        match fs::symlink_metadata(&target) {
 +            Ok(meta) if meta.is_symlink() => {
 +                let link = fs::read_link(&target)?;
@@ -11944,8 +12108,12 @@ index 791691f..a3d4694 100644
 +    };
 +    #[cfg(windows)]
 +    let (name, target) = {
-+        if name.contains(':') {
-+            // An explicit stream path edits just that stream, never the whole file.
++        if let Some((_, stream)) = name.split_once(':') {
++            // Export resolution normalized the unnamed data stream already.
++            // A genuinely named stream still edits only that stream.
++            if stream.starts_with(':') {
++                return Err("Cannot export saved state to an unnamed stream other than $DATA".into());
++            }
 +            return Ok(None);
 +        }
 +        let trimmed = name.trim_end_matches([' ', '.']);
@@ -12075,7 +12243,7 @@ index 791691f..a3d4694 100644
 +    let names = path_clear_candidates(dir, target)?;
 +    if names.is_empty() {
 +        return remove();
-     }
++    }
 +    let keys: HashSet<_> = names.iter().filter_map(|name| managed_snapshot_name_key(name)).collect();
 +    let mut intents = read_path_clear_intents(dir)?;
 +    finish_path_clear_intents(dir, &mut intents, |key| keys.contains(key))?;
@@ -12120,7 +12288,7 @@ index 791691f..a3d4694 100644
 +    let scope = path.map_or(StateClearScope::All, StateClearScope::Path);
 +    state_clear_scoped(scope, lock_wait)
 +}
- 
++
 +pub(crate) fn state_clear_scoped(
 +    scope: StateClearScope<'_>,
 +    lock_wait: std::time::Duration,
@@ -12205,6 +12373,16 @@ index 791691f..a3d4694 100644
 +            continue;
 +        }
 +        if covered == Some(true) {
++            #[cfg(windows)]
++            if managed_snapshot_name_key(&file_name).is_some() {
++                match windows_snapshot::remove_backup(&path) {
++                    Ok(removed) => count += usize::from(removed),
++                    Err(e) => {
++                        failures.push(format!("Failed to clear backup of {}: {e}", path.display()));
++                        continue;
++                    }
++                }
++            }
 +            match fs::remove_file(&path) {
 +                Ok(()) => count += 1,
 +                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -12222,7 +12400,45 @@ index 791691f..a3d4694 100644
  }
  
  pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
-@@ -701,6 +2095,24 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -670,6 +2082,9 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+         return Ok(json!({ "cleaned": 0, "keptCount": 0, "days": max_age_days }));
+     }
+
++    // A restore must not see the backup between pruning the two entries.
++    #[cfg(windows)]
++    let _lock = StateDirLock::try_acquire_within(&dir, STATE_CLEAR_LOCK_WAIT)?;
+     let now = std::time::SystemTime::now();
+     let max_age = std::time::Duration::from_secs(max_age_days * 86400);
+     let mut deleted = 0;
+@@ -682,10 +2097,26 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+                 continue;
+             }
+
+-            if let Ok(metadata) = fs::metadata(&path) {
++            let metadata = fs::metadata(&path);
++            #[cfg(windows)]
++            if metadata.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
++                // The live entry can have pruned the backup earlier in this walk.
++                continue;
++            }
++            if let Ok(metadata) = metadata {
+                 if let Ok(modified) = metadata.modified() {
+                     if let Ok(age) = now.duration_since(modified) {
+                         if age > max_age {
++                            #[cfg(windows)]
++                            if managed_snapshot_name_key(&entry.file_name().to_string_lossy()).is_some() {
++                                match windows_snapshot::remove_backup(&path) {
++                                    Ok(removed) => deleted += usize::from(removed),
++                                    Err(_) => {
++                                        kept += 1;
++                                        continue;
++                                    }
++                                }
++                            }
+                             let _ = fs::remove_file(&path);
+                             deleted += 1;
+                             continue;
+@@ -701,6 +2132,24 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
  }
 
  pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
@@ -12247,7 +12463,7 @@ index 791691f..a3d4694 100644
      let old = PathBuf::from(old_path);
      if !old.exists() {
          return Err(format!("State file not found: {}", old_path));
-@@ -710,6 +2122,11 @@ pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
+@@ -710,6 +2159,20 @@ pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
      let dir = old.parent().unwrap_or(&fallback);
      let new_path = dir.join(format!("{}.json", new_name));
  
@@ -12256,10 +12472,19 @@ index 791691f..a3d4694 100644
 +    if let Some(operation) = operation {
 +        operation.begin_commit()?;
 +    }
++    #[cfg(windows)]
++    if managed_state_path_key(sessions, &old)?.is_some() {
++        let source = windows_snapshot::unnamed_stream_base(&old).unwrap_or_else(|| old.clone());
++        if let Some(source) = managed_export_target(sessions, &source)? {
++            // Leaving a backup would let startup recreate the old name.
++            windows_snapshot::remove_backup(&source)
++                .map_err(|e| format!("Failed to remove backup of {}: {e}", source.display()))?;
++        }
++    }
      fs::rename(&old, &new_path).map_err(|e| format!("Failed to rename state: {}", e))?;
  
      Ok(json!({
-@@ -764,7 +2181,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -764,7 +2227,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      if !dir.exists() {
          return None;
      }
@@ -12267,7 +12492,7 @@ index 791691f..a3d4694 100644
      let mut best_path: Option<(String, std::time::SystemTime)> = None;
  
      if let Ok(entries) = fs::read_dir(&dir) {
-@@ -775,7 +2191,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -775,7 +2237,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
                  .unwrap_or_default()
                  .to_string_lossy()
                  .to_string();
@@ -12279,7 +12504,7 @@ index 791691f..a3d4694 100644
                  && (fname.ends_with(".json") || fname.ends_with(".json.enc"));
              if !is_match {
                  continue;
-@@ -792,6 +2211,130 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -792,6 +2257,148 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      best_path.map(|(p, _)| p)
  }
  
@@ -12373,10 +12598,17 @@ index 791691f..a3d4694 100644
 +        return discovery;
 +    };
 +    let mut migrate = Vec::new();
++    #[cfg(windows)]
++    let mut backups = Vec::new();
 +    for entry in entries.flatten() {
 +        let name = entry.file_name().to_string_lossy().into_owned();
-+        if name.ends_with(".previous") {
-+            // Restore never read upstream's backups; `state clear` removes them.
++        if let Some(_live) = name.strip_suffix(".previous") {
++            // Only our Windows replacement backups have a known owner and
++            // can be the sole copy of a managed snapshot.
++            #[cfg(windows)]
++            if managed_snapshot_name_key(_live).as_deref() == Some(key) {
++                backups.push(dir.join(_live));
++            }
 +            continue;
 +        }
 +        let owner = state_file_owner(&name);
@@ -12388,9 +12620,20 @@ index 791691f..a3d4694 100644
 +            _ => {}
 +        }
 +    }
-+    if !migrate.is_empty() {
++    let needs_lock = !migrate.is_empty();
++    #[cfg(windows)]
++    let needs_lock = needs_lock || !backups.is_empty();
++    if needs_lock {
 +        let lock = StateDirLock::try_acquire_within(&dir, Duration::from_secs(1));
 +        let can_migrate = lock.is_ok() && recover_path_clear(&dir, Some(key)).is_ok();
++        #[cfg(windows)]
++        if can_migrate {
++            for path in backups {
++                if let Err(e) = windows_snapshot::recover_backup(&path) {
++                    eprintln!("Failed to recover saved state {}: {e}", path.display());
++                }
++            }
++        }
 +        for (path, session, ext) in migrate {
 +            let migrated = can_migrate && check_state_names(key, &session).is_ok() && {
 +                let target = dir.join(format!("{}{ext}", snapshot_base_name(key, &session)));
@@ -12410,7 +12653,7 @@ index 791691f..a3d4694 100644
  /// Dispatch a state management command from its JSON payload.
  /// Returns `Some(result)` for recognised state_* actions, `None` otherwise.
  pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
-@@ -804,29 +2347,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+@@ -804,29 +2411,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
                  .ok_or_else(|| "Missing 'path' parameter".to_string())
                  .and_then(state_show),
          ),
@@ -12451,10 +12694,49 @@ index 791691f..a3d4694 100644
  /// Return the agent-browser state root (`~/.agent-browser`, falling back to
  /// `<tempdir>/agent-browser` when the home directory can't be resolved).
  /// This is the parent of `sessions/`, auth storage, and the encryption key.
-@@ -855,6 +2394,792 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +2458,831 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
++    #[cfg(windows)]
++    #[test]
++    fn codemux_windows_restore_recovers_only_a_backup_that_was_not_cleared() {
++        let root = tempfile::tempdir().unwrap();
++        let env = crate::test_utils::EnvGuard::new(&["HOME", "USERPROFILE", "AGENT_BROWSER_NAMESPACE"]);
++        env.set("HOME", root.path().to_str().unwrap());
++        env.set("USERPROFILE", root.path().to_str().unwrap());
++        env.remove("AGENT_BROWSER_NAMESPACE");
++        let dir = get_sessions_dir();
++        fs::create_dir_all(&dir).unwrap();
++        let key = "win-recovery";
++        let live_name = format!("{}.json", snapshot_base_name(key, "test"));
++        let live = dir.join(&live_name);
++        let backup = dir.join(format!("{live_name}.previous"));
++        let upstream_backup = dir.join(format!("{key}-test.json.previous"));
++        fs::write(&upstream_backup, b"upstream backup").unwrap();
++        fs::write(&backup, b"original snapshot").unwrap();
++        assert_eq!(discover_auto_state(key).path.as_deref(), live.to_str());
++        assert_eq!(fs::read(&live).unwrap(), b"original snapshot");
++        assert!(!backup.exists());
++        assert!(upstream_backup.exists());
++
++        fs::write(&backup, b"older snapshot").unwrap();
++        assert_eq!(discover_auto_state(key).path.as_deref(), live.to_str());
++        assert_eq!(fs::read(&live).unwrap(), b"original snapshot");
++        assert!(backup.exists());
++
++        // The clear unlinked the live snapshot and exited before committing
++        // its token. Discovery must complete that clear before rollback.
++        write_path_clear_intents(&dir, &[PathClearIntent::new(vec![live_name])]).unwrap();
++        fs::remove_file(&live).unwrap();
++        let generation = read_state_clear_generation(&dir, key).unwrap();
++        assert!(discover_auto_state(key).path.is_none());
++        assert!(!live.exists());
++        assert!(!backup.exists());
++        assert!(upstream_backup.exists());
++        assert_ne!(read_state_clear_generation(&dir, key).unwrap(), generation);
++    }
++
 +    #[test]
 +    fn pipe_path_clear_candidates_find_managed_entries_and_ignore_exact_backups() {
 +        let root = tempfile::tempdir().unwrap();
@@ -13246,10 +13528,10 @@ index 791691f..a3d4694 100644
          let state = StorageState {
 diff --git a/cli/src/native/state/windows_snapshot.rs b/cli/src/native/state/windows_snapshot.rs
 new file mode 100644
-index 0000000..4d255fd
+index 0000000..f7429b4
 --- /dev/null
 +++ b/cli/src/native/state/windows_snapshot.rs
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,520 @@
 +//! Publication of ordinary managed state files on Windows.
 +
 +use std::fs::{self, File};
@@ -13435,6 +13717,12 @@ index 0000000..4d255fd
 +    file.sync_all()
 +}
 +
++pub(super) fn unnamed_stream_base(path: &Path) -> Option<PathBuf> {
++    let (base, stream) = path.file_name()?.to_str()?.split_once(':')?;
++    (!base.is_empty() && (stream.is_empty() || stream.eq_ignore_ascii_case(":$DATA")))
++        .then(|| path.with_file_name(base))
++}
++
 +fn backup_path(target: &Path) -> PathBuf {
 +    let mut name = target.as_os_str().to_os_string();
 +    name.push(".previous");
@@ -13445,11 +13733,26 @@ index 0000000..4d255fd
 +    regular_snapshot_exists(&backup_path(target))
 +}
 +
-+pub(super) fn remove_backup(target: &Path) -> io::Result<()> {
++pub(super) fn remove_backup(target: &Path) -> io::Result<bool> {
 +    match fs::remove_file(backup_path(target)) {
-+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-+        result => result,
++        Ok(()) => Ok(true),
++        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
++        Err(error) => Err(error),
 +    }
++}
++
++/// Check again under the state lock. A clear may have removed the backup,
++/// or another publisher may have installed a newer live snapshot.
++pub(super) fn recover_backup(target: &Path) -> io::Result<bool> {
++    if regular_snapshot_exists(target)? {
++        return Ok(true);
++    }
++    let backup = backup_path(target);
++    if !regular_snapshot_exists(&backup)? {
++        return Ok(false);
++    }
++    restore_backup(&backup, &wide_path(&backup)?, &wide_path(target)?)?;
++    Ok(true)
 +}
 +
 +fn move_without_replacing(from: &[u16], to: &[u16]) -> io::Result<()> {
@@ -13464,16 +13767,11 @@ index 0000000..4d255fd
 +pub(super) fn promote(candidate: &Path, target: &Path) -> io::Result<()> {
 +    let replacement = wide_path(candidate)?;
 +    let destination = wide_path(target)?;
++    if !recover_backup(target)? {
++        return move_without_replacing(&replacement, &destination);
++    }
 +    let backup = backup_path(target);
 +    let backup_name = wide_path(&backup)?;
-+    if !regular_snapshot_exists(target)? {
-+        if !regular_snapshot_exists(&backup)? {
-+            return move_without_replacing(&replacement, &destination);
-+        }
-+        // A crash or failed rollback can leave only the original backup.
-+        // Restore it before replacement so its security still applies.
-+        restore_backup(&backup, &backup_name, &destination)?;
-+    }
 +    // A previous backup can be retired because the live snapshot still exists.
 +    remove_backup(target)?;
 +    // SAFETY: all paths are NUL-terminated and the reserved arguments are null.
