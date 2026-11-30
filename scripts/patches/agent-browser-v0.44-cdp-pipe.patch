@@ -527,7 +527,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..c91d5f3 100644
+index 6b70830..8bd2eff 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -2018,7 +2018,7 @@ index 6b70830..c91d5f3 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,90 +21661,2603 @@ mod tests {
+@@ -20967,90 +21661,2729 @@ mod tests {
          );
      }
  
@@ -3882,6 +3882,132 @@ index 6b70830..c91d5f3 100644
 +        assert!(ambiguous.exists());
 +    }
 +
++    /// A path spelled in another case reaches the same file on a
++    /// case-insensitive volume (the macOS and Windows default). Clear must
++    /// identify the managed entry and rotate the token of its stored name.
++    /// On a case-sensitive volume the spelling names no file, and nothing is
++    /// cleared or invalidated.
++    #[test]
++    fn codemux_case_spelled_path_clear_uses_the_stored_name() {
++        let (_env, state, saved, _original) = isolated_home_restore_session("pipe-spelled");
++        let sessions = state::get_sessions_dir();
++        let spelled = sessions.join(saved.file_name().unwrap().to_string_lossy().to_uppercase());
++        let insensitive = spelled.exists();
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-spelled".into(), state::PublicationStall::BeforeWrite, stalled));
++        let held = state::submit_auto_state_publication(
++            clear_test_publication(&state, &sessions, "pipe-spelled", STALE_COOKIE_STATE),
++        );
++        let started = std::time::Instant::now();
++        while state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_some() {
++            assert!(started.elapsed() < std::time::Duration::from_secs(5), "save was never held");
++            std::thread::yield_now();
++        }
++        let cleared = state::state_clear(spelled.to_str());
++        release.send(()).unwrap();
++        let published = held.blocking_recv().unwrap();
++        drain_state_worker();
++        if insensitive {
++            eprintln!("case-insensitive volume: clearing through {}", spelled.display());
++            cleared.unwrap();
++            assert_eq!(published, Err(state::CLEARED_AUTO_STATE.to_string()),
++                "a case-spelled clear did not invalidate the managed save");
++            assert!(!saved.exists());
++        } else {
++            assert!(cleared.is_err(), "a spelling that names no file was cleared");
++            assert!(published.is_ok(), "a clear that removed nothing invalidated the save");
++            assert!(saved.exists());
++        }
++    }
++
++    /// Deleting an exported copy that happens to share a managed snapshot's
++    /// file name is an ordinary file removal: the managed session's pending
++    /// save and snapshot are untouched.
++    #[test]
++    fn pipe_state_clear_of_a_same_named_export_leaves_the_managed_save_alone() {
++        let (_env, state, saved, original) = isolated_home_restore_session("pipe-export");
++        let sessions = state::get_sessions_dir();
++        let export_dir = tempfile::tempdir().unwrap();
++        let export = export_dir.path().join(saved.file_name().unwrap());
++        fs::write(&export, &original).unwrap();
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("pipe-export".into(), state::PublicationStall::BeforeWrite, stalled));
++        let fresh = r#"{"cookies":[],"origins":[]}"#;
++        let held = state::submit_auto_state_publication(
++            clear_test_publication(&state, &sessions, "pipe-export", fresh),
++        );
++        let started = std::time::Instant::now();
++        while state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_some() {
++            assert!(started.elapsed() < std::time::Duration::from_secs(5), "save was never held");
++            std::thread::yield_now();
++        }
++        state::state_clear(export.to_str()).unwrap();
++        assert!(!export.exists());
++        release.send(()).unwrap();
++        assert!(held.blocking_recv().unwrap().is_ok(), "removing an export invalidated the managed save");
++        drain_state_worker();
++        assert_eq!(fs::read_to_string(&saved).unwrap(), fresh);
++    }
++
++    /// After an upgrade, a session clear before the first restore deletes
++    /// the upstream snapshot restore would have migrated, and keeps only
++    /// files it cannot attribute. The next restore finds nothing to load.
++    #[test]
++    fn pipe_state_clear_before_first_restore_after_upgrade_leaves_no_login() {
++        let (_env, state, saved, original) = isolated_home_restore_session("myapp");
++        let sessions = state::get_sessions_dir();
++        fs::remove_file(&saved).unwrap();
++        let attributable = sessions.join(format!("myapp-{}.json", state.session_id));
++        let backup = sessions.join(format!("myapp-{}.json.previous", state.session_id));
++        let ambiguous = sessions.join("myapp-x-default.json");
++        for file in [&attributable, &backup, &ambiguous] {
++            fs::write(file, &original).unwrap();
++        }
++
++        let cleared = state::state_clear_scoped(
++            state::StateClearScope::Session("myapp"),
++            std::time::Duration::from_secs(5),
++        ).unwrap();
++        assert_eq!(cleared["cleared"], 2, "{cleared}");
++        assert_eq!(cleared["legacyKept"], json!(["myapp-x-default.json"]), "{cleared}");
++        assert!(!attributable.exists() && !backup.exists());
++        assert!(ambiguous.exists());
++
++        let found = state::discover_auto_state("myapp");
++        assert_eq!(found.path, None, "a cleared session still had a login to restore");
++        assert_eq!(found.legacy_retained, vec![ambiguous.to_string_lossy().into_owned()]);
++    }
++
++    /// Names without the managed marker are never decoded, even when every
++    /// part is valid hex: an intermediate-build name that parses as hex is
++    /// reported, not restored or deleted as some other session's state.
++    #[test]
++    fn pipe_unmarked_dotted_names_are_reported_never_attributed() {
++        let (_env, _state, _saved, original) = isolated_home_restore_session("pipe-unmarked");
++        let sessions = state::get_sessions_dir();
++        // Hex of "ab" and "cd", and a raw dotted name.
++        let hex_shaped = sessions.join("6162.6364.json");
++        let raw = sessions.join("ab.cd.json");
++        for file in [&hex_shaped, &raw] {
++            fs::write(file, &original).unwrap();
++        }
++        for key in ["ab", "6162"] {
++            let found = state::discover_auto_state(key);
++            assert_eq!(found.path, None, "{key} restored an unmarked file");
++            assert!(found.legacy_retained.contains(&hex_shaped.to_string_lossy().into_owned()), "{found:?}");
++            assert!(found.legacy_retained.contains(&raw.to_string_lossy().into_owned()), "{found:?}");
++        }
++        let cleared = state::state_clear_scoped(
++            state::StateClearScope::Session("ab"),
++            std::time::Duration::from_secs(5),
++        ).unwrap();
++        assert_eq!(cleared["cleared"], 0, "{cleared}");
++        assert!(hex_shaped.exists() && raw.exists());
++        assert!(cleared["legacyKept"].as_array().unwrap().len() >= 2, "{cleared}");
++    }
++
 +    /// The clear token is fresh and random, and clear never reads the old
 +    /// one, so an unreadable token file cannot make a clear reuse a token a
 +    /// waiting save holds. A save that cannot read the token never publishes.
@@ -4679,7 +4805,7 @@ index 6b70830..c91d5f3 100644
              "plugin:stealth:launch.mutate"
          );
          let pending = state.pending_confirmation.as_ref().unwrap();
-@@ -21443,15 +24650,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +24776,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -4698,7 +4824,7 @@ index 6b70830..c91d5f3 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +25624,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +25750,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -9871,7 +9997,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..8613d92 100644
+index 791691f..78cda74 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -10159,7 +10285,7 @@ index 791691f..8613d92 100644
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,10 +461,528 @@ pub async fn save_auto_state_transactional(
+@@ -347,10 +461,533 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
@@ -10306,7 +10432,7 @@ index 791691f..8613d92 100644
 +/// Hex doubles a name's length. Keep `{key}.{session}.candidate-...` well
 +/// under the common 255-byte file name limit; refuse longer names instead
 +/// of truncating them.
-+const MAX_STATE_NAME_BYTES: usize = 100;
++const MAX_STATE_NAME_BYTES: usize = 96;
 +
 +pub(crate) fn check_state_names(key: &str, session: &str) -> Result<(), String> {
 +    if key.len() + session.len() > MAX_STATE_NAME_BYTES {
@@ -10327,19 +10453,24 @@ index 791691f..8613d92 100644
 +    }
 +}
 +
++/// Marks a managed snapshot name. Upstream names (`{key}-{session}`) contain
++/// no `.` before `.json`, so they can never start with it.
++const MANAGED_SNAPSHOT_PREFIX: &str = "cmx1.";
++
 +/// Restore snapshots written by this build are named
-+/// `{hex(key)}.{hex(session)}`. Hex has no `.`, so the key is exactly the
-+/// text before the first dot, and no two keys map to names that differ only
-+/// in case. Upstream's `{key}-{session}` was ambiguous: `work` and `work-2`
-+/// both matched `work-...`.
++/// `cmx1.{hex(key)}.{hex(session)}`. Hex has no `.`, so each part is exactly
++/// delimited, and no two keys map to names that differ only in case.
++/// Upstream's `{key}-{session}` was ambiguous: `work` and `work-2` both
++/// matched `work-...`.
 +pub(crate) fn snapshot_base_name(key: &str, session: &str) -> String {
-+    format!("{}.{}", encode_state_name(key), encode_state_name(session))
++    format!("{MANAGED_SNAPSHOT_PREFIX}{}.{}", encode_state_name(key), encode_state_name(session))
 +}
- 
++
 +/// The restore key of a snapshot or save candidate written by this build.
 +/// Anything else, including upstream's `-` names, is not attributed.
 +fn snapshot_key(file_name: &str) -> Option<String> {
-+    let (key, rest) = file_name.split_once('.')?;
++    let rest = file_name.strip_prefix(MANAGED_SNAPSHOT_PREFIX)?;
++    let (key, rest) = rest.split_once('.')?;
 +    let (session, tail) = rest.split_once('.')?;
 +    decode_state_name(session)?;
 +    let snapshot = matches!(tail, "json" | "json.enc");
@@ -10383,7 +10514,7 @@ index 791691f..8613d92 100644
 +        Err(format!("Failed to delete temporary saved state: {}", failures.join("; ")))
 +    }
 +}
-+
+ 
 +/// A daemon that exited mid-save can leave a candidate behind. Saves create
 +/// candidates only under the state lock, so under that lock any candidate
 +/// is stale. Runs on its own thread at daemon start so a stalled filesystem
@@ -10690,7 +10821,7 @@ index 791691f..8613d92 100644
  
      let tmp_dir = dir.join(".tmp");
      fs::create_dir_all(&tmp_dir).map_err(|e| {
-@@ -361,65 +993,109 @@ pub async fn save_auto_state_transactional(
+@@ -361,65 +998,109 @@ pub async fn save_auto_state_transactional(
          )
      })?;
  
@@ -10759,15 +10890,15 @@ index 791691f..8613d92 100644
 -            )
 -        })?;
 +        return Err(err + &discard_candidate(&candidate_path));
-+    }
-+
+     }
+ 
 +    let mut published = published_auto_states()
 +        .lock()
 +        .unwrap_or_else(|poison| poison.into_inner());
 +    if published.get(&final_path).is_some_and(|newest| *newest >= sequence) {
 +        return Err(SUPERSEDED_AUTO_STATE.to_string() + &discard_candidate(&candidate_path));
-     }
- 
++    }
++
 +    #[cfg(test)]
 +    stall_auto_state_publication(&session_name, PublicationStall::AtPromotion);
 +
@@ -10836,7 +10967,7 @@ index 791691f..8613d92 100644
  }
  
  fn read_state_json(path: &str) -> Result<String, String> {
-@@ -427,18 +1103,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
+@@ -427,18 +1108,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
          let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
              "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
          })?;
@@ -10859,7 +10990,7 @@ index 791691f..8613d92 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +1144,15 @@ pub async fn load_state(
+@@ -468,10 +1149,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -10879,7 +11010,7 @@ index 791691f..8613d92 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -639,29 +1320,169 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -639,29 +1325,212 @@ pub fn state_show(path: &str) -> Result<Value, String> {
      }))
  }
  
@@ -10918,24 +11049,64 @@ index 791691f..8613d92 100644
 +        }
 +    }
 +
-+    fn covers(&self, file_name: &str) -> bool {
++    /// `Some(true)` deletes, `Some(false)` keeps and reports, `None` leaves
++    /// the file alone. A session clear deletes exactly what restore would
++    /// load or migrate for that key, so no clear leaves a login to restore.
++    fn covers(&self, file_name: &str) -> Option<bool> {
 +        match self {
-+            Self::All => true,
-+            Self::Session(name) => snapshot_key(file_name).as_deref() == Some(*name),
-+            Self::Path(_) | Self::Nothing => false,
++            Self::All => Some(true),
++            Self::Session(name) => state_file_owned_by(&state_file_owner(file_name), name),
++            Self::Path(_) | Self::Nothing => None,
 +        }
 +    }
++}
 +
-+    /// An upstream-format file this clear may have been meant for but cannot
-+    /// attribute: `{name}-...` is also the prefix of other valid keys.
-+    fn may_own_legacy(&self, file_name: &str) -> bool {
-+        match self {
-+            Self::Session(name) => {
-+                snapshot_key(file_name).is_none() && file_name.starts_with(&format!("{name}-"))
-+            }
-+            Self::All | Self::Path(_) | Self::Nothing => false,
-+        }
++/// The stored name of the managed-directory entry `target` refers to, or
++/// `None` if it is not one. Decided by file identity, not spelling. A symlink
++/// at `target` is not the entry: removing the link leaves the entry in place.
++#[cfg(unix)]
++fn managed_entry_name(dir: &std::path::Path, target: &std::path::Path) -> Option<String> {
++    use std::os::unix::fs::MetadataExt;
++
++    let file = fs::symlink_metadata(target).ok()?;
++    if !file.is_file() {
++        return None;
++    }
++    let parent = match target.parent() {
++        Some(parent) if !parent.as_os_str().is_empty() => parent,
++        _ => std::path::Path::new("."),
++    };
++    let parent = fs::metadata(parent).ok()?;
++    let managed = fs::metadata(dir).ok()?;
++    if (parent.dev(), parent.ino()) != (managed.dev(), managed.ino()) {
++        return None;
++    }
++    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
++        let meta = entry.metadata().ok()?;
++        ((meta.dev(), meta.ino()) == (file.dev(), file.ino()))
++            .then(|| entry.file_name().to_string_lossy().into_owned())
++    })
++}
++
++/// Windows resolves the target to its final path, whose last component is
++/// the name as stored, and compares its directory with the managed one.
++#[cfg(windows)]
++fn managed_entry_name(dir: &std::path::Path, target: &std::path::Path) -> Option<String> {
++    if fs::symlink_metadata(target).ok()?.file_type().is_symlink() {
++        return None;
      }
++    let resolved = fs::canonicalize(target).ok()?;
++    let managed = fs::canonicalize(dir).ok()?;
++    let same_dir = resolved.parent().is_some_and(|parent| {
++        parent.as_os_str().to_string_lossy().to_lowercase()
++            == managed.as_os_str().to_string_lossy().to_lowercase()
++    });
++    same_dir.then(|| resolved.file_name().map(|name| name.to_string_lossy().into_owned())).flatten()
++}
++
++#[cfg(not(any(unix, windows)))]
++fn managed_entry_name(_dir: &std::path::Path, _target: &std::path::Path) -> Option<String> {
++    None
 +}
 +
 +/// `None` clears every saved state; `Some(path)` removes that file.
@@ -10975,19 +11146,18 @@ index 791691f..8613d92 100644
 +    let mut failures = Vec::new();
 +    // `--all` rotates the directory token and turns away every pending save.
 +    // A session clear rotates only that session's token, so other sessions'
-+    // saves still publish. An explicit path to a managed snapshot rotates the
-+    // token of the session that wrote it.
++    // saves still publish. An explicit path that is a managed snapshot
++    // rotates the token of the session that wrote it.
 +    let token_file = match scope {
 +        StateClearScope::All => Some(STATE_CLEAR_GENERATION_FILE.to_string()),
 +        StateClearScope::Session(name) => Some(session_clear_token_file(name)),
 +        // A path is spelled however the caller likes: relative, through a
-+        // symlinked directory, or another link to the sessions directory. Any
-+        // file named like a managed snapshot rotates its key's token wherever
-+        // the path points, which costs at most one later save when it is not
-+        // the managed copy and can never let a pending save recreate it.
-+        StateClearScope::Path(p) => std::path::Path::new(p)
-+            .file_name()
-+            .and_then(|name| snapshot_key(&name.to_string_lossy()))
++        // symlinked directory, or in another case on a case-insensitive
++        // volume. Identify the file itself under the lock; if it is an entry
++        // of the managed directory, its stored name picks the token. Any
++        // other file is an ordinary export and touches no token.
++        StateClearScope::Path(p) => managed_entry_name(&dir, std::path::Path::new(p))
++            .and_then(|name| snapshot_key(&name))
 +            .map(|key| session_clear_token_file(&key)),
 +        StateClearScope::Nothing => None,
 +    };
@@ -10999,7 +11169,7 @@ index 791691f..8613d92 100644
 +    // Saves create candidates only while holding this lock, so any candidate
 +    // in `.tmp` belongs to a save that died; it may hold cleared cookies.
 +    if !matches!(scope, StateClearScope::Path(_)) {
-+        if let Err(e) = remove_state_temp_files(&dir, |name| scope.covers(name)) {
++        if let Err(e) = remove_state_temp_files(&dir, |name| scope.covers(name) == Some(true)) {
 +            failures.push(e);
 +        }
 +    }
@@ -11036,25 +11206,29 @@ index 791691f..8613d92 100644
 +            Err(e) => {
 +                failures.push(format!("{}: {}", dir.display(), e));
 +                continue;
-+            }
+             }
 +        };
 +        let path = entry.path();
 +        let file_name = entry.file_name().to_string_lossy().into_owned();
-+        if is_state_file(&path) && scope.may_own_legacy(&file_name) {
-+            legacy_kept.push(file_name);
++        if !is_state_file(&path) {
 +            continue;
 +        }
-+        if scope.covers(&file_name) && is_state_file(&path) {
++        let covered = scope.covers(&file_name);
++        if covered == Some(false) {
++            legacy_kept.push(file_name);
++            continue;
+         }
++        if covered == Some(true) {
 +            match fs::remove_file(&path) {
 +                Ok(()) => count += 1,
 +                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
 +                Err(e) => failures.push(format!("{}: {}", path.display(), e)),
-             }
-         }
-     }
++            }
++        }
++    }
 +    if !failures.is_empty() {
 +        return Err(format!("Failed to clear saved state: {}", failures.join("; ")));
-+    }
+     }
  
 -    Ok(json!({ "deleted": count }))
 +    legacy_kept.sort();
@@ -11062,7 +11236,7 @@ index 791691f..8613d92 100644
  }
  
  pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
-@@ -764,7 +1585,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -764,7 +1633,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      if !dir.exists() {
          return None;
      }
@@ -11070,7 +11244,7 @@ index 791691f..8613d92 100644
      let mut best_path: Option<(String, std::time::SystemTime)> = None;
  
      if let Ok(entries) = fs::read_dir(&dir) {
-@@ -775,7 +1595,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -775,7 +1643,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
                  .unwrap_or_default()
                  .to_string_lossy()
                  .to_string();
@@ -11082,10 +11256,75 @@ index 791691f..8613d92 100644
                  && (fname.ends_with(".json") || fname.ends_with(".json.enc"));
              if !is_match {
                  continue;
-@@ -792,6 +1615,80 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -792,6 +1663,130 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      best_path.map(|(p, _)| p)
  }
  
++/// Whose saved state a file in the sessions directory is, as far as can be
++/// told from its name. Clear and restore both decide with this one rule.
++#[derive(Debug, PartialEq, Eq)]
++enum StateFileOwner {
++    /// `cmx1.{hex(key)}.{hex(session)}`, written by this build.
++    Managed(String),
++    /// Upstream `{key}-{session}` that splits into two valid names in exactly
++    /// one way, so its owner is certain.
++    Upstream { key: String, session: String, ext: &'static str },
++    /// Upstream `{key}-{session}` with several valid splits; each listed key
++    /// may own it.
++    AmbiguousUpstream(Vec<String>),
++    /// A `.`-separated name without the managed marker. Such names come only
++    /// from intermediate builds of the change that added the marker, which
++    /// never shipped; nothing about them is assumed.
++    Unrecognised,
++    /// Not a restore snapshot (an explicit `state save` file, for example).
++    Other,
++}
++
++fn state_file_owner(file_name: &str) -> StateFileOwner {
++    if let Some(key) = snapshot_key(file_name) {
++        return StateFileOwner::Managed(key);
++    }
++    // Upstream kept a `.previous` backup next to a snapshot; it belongs to
++    // the same owner.
++    let file_name = file_name.strip_suffix(".previous").unwrap_or(file_name);
++    let (stem, ext) = if let Some(stem) = file_name.strip_suffix(".json.enc") {
++        (stem, ".json.enc")
++    } else if let Some(stem) = file_name.strip_suffix(".json") {
++        (stem, ".json")
++    } else {
++        return StateFileOwner::Other;
++    };
++    if stem.contains('.') {
++        return StateFileOwner::Unrecognised;
++    }
++    let splits: Vec<(&str, &str)> = stem
++        .match_indices('-')
++        .map(|(at, _)| (&stem[..at], &stem[at + 1..]))
++        .filter(|(key, session)| is_valid_session_name(key) && is_valid_session_name(session))
++        .collect();
++    match splits.as_slice() {
++        [] => StateFileOwner::Other,
++        [(key, session)] => StateFileOwner::Upstream {
++            key: (*key).to_owned(),
++            session: (*session).to_owned(),
++            ext,
++        },
++        many => StateFileOwner::AmbiguousUpstream(many.iter().map(|(key, _)| (*key).to_owned()).collect()),
++    }
++}
++
++/// Whether a file is `key`'s saved state: `Some(true)` if certainly,
++/// `Some(false)` if it may be but cannot be attributed, `None` if not.
++fn state_file_owned_by(owner: &StateFileOwner, key: &str) -> Option<bool> {
++    match owner {
++        StateFileOwner::Managed(owner) => (owner == key).then_some(true),
++        StateFileOwner::Upstream { key: owner, .. } => (owner == key).then_some(true),
++        StateFileOwner::AmbiguousUpstream(keys) => keys.iter().any(|owner| owner == key).then_some(false),
++        StateFileOwner::Unrecognised => Some(false),
++        StateFileOwner::Other => None,
++    }
++}
++
 +/// What restore found for a key: the snapshot to load, and upstream-format
 +/// files that may belong to it but were not restored because their owner
 +/// cannot be determined.
@@ -11095,13 +11334,6 @@ index 791691f..8613d92 100644
 +    pub legacy_retained: Vec<String>,
 +}
 +
-+/// Every way an upstream `{key}-{session}` stem splits into two valid names.
-+fn legacy_splits(stem: &str) -> Vec<(&str, &str)> {
-+    stem.match_indices('-')
-+        .map(|(at, _)| (&stem[..at], &stem[at + 1..]))
-+        .filter(|(key, session)| is_valid_session_name(key) && is_valid_session_name(session))
-+        .collect()
-+}
 +
 +/// Find the snapshot to restore for `key`, first migrating upstream-format
 +/// snapshots whose owner is certain. A legacy name has a certain owner only
@@ -11118,44 +11350,36 @@ index 791691f..8613d92 100644
 +    let Ok(entries) = fs::read_dir(&dir) else {
 +        return discovery;
 +    };
-+    let prefix = format!("{key}-");
-+    let legacy: Vec<(PathBuf, String, &'static str)> = entries
-+        .flatten()
-+        .filter_map(|entry| {
-+            let name = entry.file_name().to_string_lossy().into_owned();
-+            if !name.starts_with(&prefix) || snapshot_key(&name).is_some() {
-+                return None;
++    let mut migrate = Vec::new();
++    for entry in entries.flatten() {
++        let name = entry.file_name().to_string_lossy().into_owned();
++        if name.ends_with(".previous") {
++            // Restore never read upstream's backups; `state clear` removes them.
++            continue;
++        }
++        let owner = state_file_owner(&name);
++        match (state_file_owned_by(&owner, key), owner) {
++            (Some(true), StateFileOwner::Upstream { session, ext, .. }) => {
++                migrate.push((entry.path(), session, ext));
 +            }
-+            let (stem, ext) = if let Some(stem) = name.strip_suffix(".json.enc") {
-+                (stem.to_owned(), ".json.enc")
-+            } else {
-+                (name.strip_suffix(".json")?.to_owned(), ".json")
-+            };
-+            Some((entry.path(), stem, ext))
-+        })
-+        .collect();
-+    if !legacy.is_empty() {
++            (Some(false), _) => discovery.legacy_retained.push(entry.path().to_string_lossy().into_owned()),
++            _ => {}
++        }
++    }
++    if !migrate.is_empty() {
 +        let lock = StateDirLock::try_acquire_within(&dir, std::time::Duration::from_secs(1)).ok();
-+        for (path, stem, ext) in legacy {
-+            let splits = legacy_splits(&stem);
-+            let owner = match splits.as_slice() {
-+                [(owner, session)] if *owner == key && check_state_names(owner, session).is_ok() => Some(*session),
-+                _ => None,
-+            };
-+            let migrated = match (owner, &lock) {
-+                (Some(session), Some(_)) => {
-+                    let target = dir.join(format!("{}{ext}", snapshot_base_name(key, session)));
-+                    // Never replace a snapshot written in the new format.
-+                    !target.exists() && fs::rename(&path, &target).is_ok()
-+                }
-+                _ => false,
++        for (path, session, ext) in migrate {
++            let migrated = lock.is_some() && check_state_names(key, &session).is_ok() && {
++                let target = dir.join(format!("{}{ext}", snapshot_base_name(key, &session)));
++                // Never replace a snapshot written in the managed format.
++                !target.exists() && fs::rename(&path, &target).is_ok()
 +            };
 +            if !migrated {
 +                discovery.legacy_retained.push(path.to_string_lossy().into_owned());
 +            }
 +        }
-+        discovery.legacy_retained.sort();
 +    }
++    discovery.legacy_retained.sort();
 +    discovery.path = find_auto_state_file(key);
 +    discovery
 +}
@@ -11163,7 +11387,7 @@ index 791691f..8613d92 100644
  /// Dispatch a state management command from its JSON payload.
  /// Returns `Some(result)` for recognised state_* actions, `None` otherwise.
  pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
-@@ -804,10 +1701,10 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+@@ -804,10 +1799,10 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
                  .ok_or_else(|| "Missing 'path' parameter".to_string())
                  .and_then(state_show),
          ),
@@ -11178,7 +11402,7 @@ index 791691f..8613d92 100644
          "state_clean" => {
              let days = cmd.get("days").and_then(|v| v.as_u64()).unwrap_or(30);
              Some(state_clean(days))
-@@ -855,6 +1752,730 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +1850,730 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  

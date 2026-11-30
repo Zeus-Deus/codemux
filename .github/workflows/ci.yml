@@ -638,8 +638,8 @@ jobs:
         shell: bash
         run: |
           # The default macOS volume is case-insensitive: run the saved-state
-          # test that keeps keys differing only in case apart on it.
-          CODEMUX_BROWSER_RUN_PIPE_TESTS=1 CODEMUX_BROWSER_TEST_FILTER=codemux_case_only_keys \
+          # tests for keys and paths that differ only in case on it.
+          CODEMUX_BROWSER_RUN_PIPE_TESTS=1 CODEMUX_BROWSER_TEST_FILTER=codemux_case_ \
             bash scripts/copy-agent-browser.sh
           TARGET="$(rustc -vV | awk '/^host:/ {print $2}')"
           node scripts/test-agent-browser-listeners.mjs "src-tauri/binaries/agent-browser-$TARGET"
