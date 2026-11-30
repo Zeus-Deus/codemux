@@ -1,5 +1,5 @@
 diff --git a/cli/Cargo.toml b/cli/Cargo.toml
-index f31f005..e6488c6 100644
+index f31f005..3cd6917 100644
 --- a/cli/Cargo.toml
 +++ b/cli/Cargo.toml
 @@ -15,7 +15,7 @@ serde = { version = "1.0", features = ["derive"] }
@@ -11,6 +11,15 @@ index f31f005..e6488c6 100644
  tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
  rustls = { version = "0.23", default-features = false }
  rustls-native-certs = "0.8"
+@@ -44,7 +44,7 @@ psl = "=2.1.246"
+ libc = "0.2"
+
+ [target.'cfg(windows)'.dependencies]
+-windows-sys = { version = "0.52", features = ["Win32_System_Threading", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_JobObjects", "Win32_System_StationsAndDesktops", "Win32_Graphics_Gdi"] }
++windows-sys = { version = "0.52", features = ["Win32_System_Threading", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_SystemServices", "Win32_System_JobObjects", "Win32_System_StationsAndDesktops", "Win32_Graphics_Gdi"] }
+
+ [dev-dependencies]
+ tempfile = "3"
 diff --git a/cli/src/ca_bundle.rs b/cli/src/ca_bundle.rs
 index 4efd513..64ce8d1 100644
 --- a/cli/src/ca_bundle.rs
@@ -75,7 +84,7 @@ index 4efd513..64ce8d1 100644
 +    }
  }
 diff --git a/cli/src/codemux_auth.rs b/cli/src/codemux_auth.rs
-index 6eaa79c..2f5412c 100644
+index 6eaa79c..a409b75 100644
 --- a/cli/src/codemux_auth.rs
 +++ b/cli/src/codemux_auth.rs
 @@ -5,7 +5,7 @@ use std::sync::OnceLock;
@@ -83,7 +92,7 @@ index 6eaa79c..2f5412c 100644
  pub const HEADER: &str = "x-codemux-browser-token";
  pub const FIELD: &str = "codemuxToken";
 -pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.1");
-+pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.18");
++pub const BUILD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+codemux.19");
  
  pub fn expected_token() -> Option<&'static str> {
      static TOKEN: OnceLock<Option<String>> = OnceLock::new();
@@ -527,7 +536,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..8beac84 100644
+index 6b70830..1743351 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -2036,7 +2045,7 @@ index 6b70830..8beac84 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,90 +21663,3112 @@ mod tests {
+@@ -20967,90 +21663,3145 @@ mod tests {
          );
      }
  
@@ -4281,6 +4290,39 @@ index 6b70830..8beac84 100644
 +        }
 +    }
 +
++    #[cfg(windows)]
++    #[tokio::test]
++    #[allow(clippy::await_holding_lock)]
++    async fn codemux_windows_managed_export_keeps_live_state_on_staging_failure() {
++        let (_env, mut state, saved, original) = isolated_home_restore_session("win-export");
++        let (mut browser, _) = recording_state(&[], &["S-W"]).await;
++        state.browser = browser.browser.take();
++        let command = |path: &std::path::Path| {
++            let args = ["state".into(), "save".into(), path.to_str().unwrap().into()];
++            crate::commands::parse_command(&args, &crate::flags::parse_flags(&[])).unwrap()
++        };
++
++        *state::FAIL_CANDIDATE_WRITE.lock().unwrap() = Some(saved.clone());
++        let failed = execute_command(&command(&saved), &mut state).await;
++        assert_eq!(failed["success"], false, "{failed}");
++        assert!(failed["error"].as_str().unwrap().contains("injected staging write failure"), "{failed}");
++        assert_eq!(fs::read(&saved).unwrap(), original);
++        assert!(fs::read_dir(state::get_sessions_dir().join(".tmp")).unwrap().next().is_none());
++
++        let stream = saved.with_extension("json:metadata");
++        fs::write(&stream, b"initial stream").unwrap();
++        let response = execute_command(&command(&stream), &mut state).await;
++        assert_eq!(response["success"], true, "{response}");
++        assert_eq!(fs::read(&saved).unwrap(), original);
++        let stream_contents = fs::read(&stream).unwrap();
++        assert_ne!(stream_contents, b"initial stream");
++
++        let response = execute_command(&command(&saved), &mut state).await;
++        assert_eq!(response["success"], true, "{response}");
++        assert_ne!(fs::read(&saved).unwrap(), original);
++        assert_eq!(fs::read(&stream).unwrap(), stream_contents);
++    }
++
 +    #[test]
 +    fn pipe_state_rename_recovers_before_recreating_a_managed_snapshot() {
 +        let key = "pipe-rename";
@@ -5206,7 +5248,7 @@ index 6b70830..8beac84 100644
              "plugin:stealth:launch.mutate"
          );
          let pending = state.pending_confirmation.as_ref().unwrap();
-@@ -21443,15 +25161,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +25194,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -5225,7 +5267,7 @@ index 6b70830..8beac84 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +26135,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +26168,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -10398,7 +10440,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..7484249 100644
+index 791691f..a3d4694 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -10422,16 +10464,21 @@ index 791691f..7484249 100644
  use super::cdp::types::{
      AttachToTargetParams, AttachToTargetResult, CloseTargetParams, CreateTargetParams,
      CreateTargetResult, EvaluateParams,
-@@ -15,6 +20,8 @@ use super::cdp::types::{
+@@ -15,6 +20,13 @@ use super::cdp::types::{
  use super::cookies::{self, Cookie};
  use crate::validation::{is_valid_session_name, sanitize_session_component, session_name_error};
  
++#[cfg(windows)]
++mod windows_snapshot;
++#[cfg(all(test, windows))]
++pub(super) use windows_snapshot::FAIL_CANDIDATE_WRITE;
++
 +const MAX_STARTUP_FILE_BYTES: u64 = 64 * 1024 * 1024;
 +
  #[derive(Debug, Serialize, Deserialize)]
  #[serde(rename_all = "camelCase")]
  pub struct StorageState {
-@@ -107,38 +114,116 @@ async fn eval_origin_storage(
+@@ -107,38 +119,116 @@ async fn eval_origin_storage(
      parse_origin_storage(&data)
  }
  
@@ -10563,7 +10610,7 @@ index 791691f..7484249 100644
  }
  
  async fn collect_storage_in_target(
-@@ -246,12 +331,178 @@ async fn collect_storage_in_target(
+@@ -246,12 +336,182 @@ async fn collect_storage_in_target(
  }
  
  pub async fn save_state(
@@ -10621,12 +10668,6 @@ index 791691f..7484249 100644
 +            let Some(target) = managed_export_target(&dir, &target)? else {
 +                return write_in_place(&target);
 +            };
-+            // An in-place overwrite preserves an existing Windows file's
-+            // security descriptor. This write still holds the state lock.
-+            #[cfg(windows)]
-+            if target.try_exists().map_err(|e| state_write_error(&target, e))? {
-+                return write_in_place(&target);
-+            }
 +            operation.check_deadline()?;
 +            let tmp_dir = state_candidate_dir(&dir)?;
 +            // The sweep and scoped clears recognize the key in this
@@ -10646,7 +10687,7 @@ index 791691f..7484249 100644
 +                    #[cfg(test)]
 +                    stall_auto_state_publication(&key, PublicationStall::BeforeExportPromotion);
 +                    operation.begin_commit()?;
-+                    fs::rename(&candidate, &target).map_err(|e| state_write_error(&target, e))
++                    promote_state_candidate(&candidate, &target).map_err(|e| state_write_error(&target, e))
 +                });
 +            result.map_err(|e| e + &discard_candidate(&candidate))
 +        } else {
@@ -10690,31 +10731,41 @@ index 791691f..7484249 100644
 +
 +fn write_state_candidate(
 +    candidate: &Path,
-+    #[cfg_attr(not(unix), allow(unused_variables))] target: &Path,
++    #[cfg_attr(not(any(unix, windows)), allow(unused_variables))] target: &Path,
 +    json_str: &str,
 +    encryption_key: Option<&str>,
 +) -> Result<(), String> {
-+    let mut options = fs::OpenOptions::new();
-+    options.write(true).create_new(true);
-+    #[cfg(unix)]
-+    {
-+        use std::os::unix::fs::OpenOptionsExt;
-+        use std::os::unix::fs::PermissionsExt;
-+
-+        // Never expose cookies as they are written, or grant owner access
-+        // beyond what an existing snapshot allows.
-+        let mode = match fs::metadata(target) {
-+            Ok(metadata) => metadata.permissions().mode() & 0o600,
-+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0o600,
-+            Err(error) => return Err(state_write_error(target, error)),
-+        };
-+        options.mode(mode);
-+    }
 +    with_state_bytes(json_str, encryption_key, |bytes| {
-+        options.open(candidate)
-+            .and_then(|mut file| file.write_all(bytes))
-+            .map_err(|error| state_write_error(candidate, error))
++        #[cfg(not(windows))]
++        let write = || {
++            let mut options = fs::OpenOptions::new();
++            options.write(true).create_new(true);
++            #[cfg(unix)]
++            {
++                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
++
++                // Never expose cookies as they are written, or grant owner access
++                // beyond what an existing snapshot allows.
++                let mode = match fs::metadata(target) {
++                    Ok(metadata) => metadata.permissions().mode() & 0o600,
++                    Err(error) if error.kind() == io::ErrorKind::NotFound => 0o600,
++                    Err(error) => return Err(error),
++                };
++                options.mode(mode);
++            }
++            options.open(candidate)?.write_all(bytes)
++        };
++        #[cfg(windows)]
++        let write = || windows_snapshot::write_candidate(candidate, target, bytes);
++        write().map_err(|error| state_write_error(candidate, error))
 +    })
++}
++
++fn promote_state_candidate(candidate: &Path, target: &Path) -> io::Result<()> {
++    #[cfg(windows)]
++    return windows_snapshot::promote(candidate, target);
++    #[cfg(not(windows))]
++    fs::rename(candidate, target)
 +}
 +
 +fn with_state_bytes(
@@ -10743,7 +10794,7 @@ index 791691f..7484249 100644
  ) -> Result<String, String> {
      let cookies = cookies::get_all_cookies(client, session_id).await?;
  
-@@ -298,47 +549,29 @@ pub async fn save_state(
+@@ -298,47 +558,29 @@ pub async fn save_state(
      all_origins.remove(&current_origin);
      if !all_origins.is_empty() {
          let remaining: Vec<String> = all_origins.into_iter().collect();
@@ -10807,7 +10858,7 @@ index 791691f..7484249 100644
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,79 +580,826 @@ pub async fn save_auto_state_transactional(
+@@ -347,79 +589,838 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
@@ -10988,7 +11039,7 @@ index 791691f..7484249 100644
 +pub(crate) fn snapshot_base_name(key: &str, session: &str) -> String {
 +    format!("{MANAGED_SNAPSHOT_PREFIX}{}.{}", encode_state_name(key), encode_state_name(session))
 +}
-+
+
 +/// The restore key of a snapshot or save candidate written by this build.
 +/// Anything else, including upstream's `-` names, is not attributed.
 +fn snapshot_key(file_name: &str) -> Option<String> {
@@ -11003,7 +11054,7 @@ index 791691f..7484249 100644
 +    }
 +    decode_state_name(key)
 +}
-
++
 +/// Remove every file in the temporary state directory. Call with the state
 +/// lock held.
 +fn remove_state_temp_files(
@@ -11122,6 +11173,11 @@ index 791691f..7484249 100644
 +            match fs::symlink_metadata(&path) {
 +                Ok(_) => {}
 +                Err(e) if e.kind() == io::ErrorKind::NotFound => {
++                    // A partial Windows replacement can retain the original
++                    // at `.previous`. Clear it with the live entry.
++                    #[cfg(windows)]
++                    windows_snapshot::remove_backup(&path)
++                        .map_err(|e| format!("Failed to clear backup of {}: {e}", path.display()))?;
 +                    // Retry with the same token if the clear stopped after
 +                    // replacing it and before updating the intent.
 +                    write_clear_record(dir, &session_clear_token_file(&key), self.token.as_bytes())?;
@@ -11252,7 +11308,7 @@ index 791691f..7484249 100644
 +    static IDLE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 +    IDLE.get_or_init(tokio::sync::Notify::new)
 +}
-
++
 +/// Read the clear generation on the state worker, including any wait for
 +/// an earlier operation, within the caller's budget.
 +pub(crate) async fn read_state_clear_generation_bounded(
@@ -11513,7 +11569,7 @@ index 791691f..7484249 100644
 +        }
 +    }
 +}
-+
+
 +fn state_candidate_dir(dir: &Path) -> Result<PathBuf, String> {
      let tmp_dir = dir.join(".tmp");
      fs::create_dir_all(&tmp_dir).map_err(|e| {
@@ -11524,6 +11580,16 @@ index 791691f..7484249 100644
 -        )
 +        format!("Failed to create temporary state directory {}: {e}", tmp_dir.display())
      })?;
++    #[cfg(windows)]
++    {
++        // `.tmp` may be a junction or volume mount point. Do not write a
++        // candidate if Windows cannot replace the snapshot on this volume.
++        let volume = |path| file_identity(path, true).map(|id| id.0)
++            .map_err(|error| state_write_error(path, error));
++        if volume(&tmp_dir)? != volume(dir)? {
++            return Err(format!("Temporary state directory {} is on a different volume", tmp_dir.display()));
++        }
++    }
 +    Ok(tmp_dir)
 +}
 
@@ -11617,16 +11683,14 @@ index 791691f..7484249 100644
      }
  
 -    let candidate = PathBuf::from(&candidate_path);
-+    #[cfg(test)]
-+    stall_auto_state_publication(&session_name, PublicationStall::AtPromotion);
-+
-+    // One rename replaces the live snapshot with the validated candidate. The
-+    // live path is never moved away first, so a daemon that exits at any
-+    // point leaves either the old or the new snapshot where restore looks.
-     if let Err(err) = fs::rename(&candidate, &final_path) {
+-    if let Err(err) = fs::rename(&candidate, &final_path) {
 -        if previous_path.exists() && !final_path.exists() {
 -            let _ = fs::rename(&previous_path, &final_path);
 -        }
++    #[cfg(test)]
++    stall_auto_state_publication(&session_name, PublicationStall::AtPromotion);
++
++    if let Err(err) = promote_state_candidate(&candidate, &final_path) {
          return Err(format!(
              "Failed to promote state {} to {}: {}",
              candidate.display(),
@@ -11684,7 +11748,7 @@ index 791691f..7484249 100644
  }
  
  fn read_state_json(path: &str) -> Result<String, String> {
-@@ -427,18 +1407,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
+@@ -427,18 +1428,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
          let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
              "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
          })?;
@@ -11707,7 +11771,7 @@ index 791691f..7484249 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +1448,15 @@ pub async fn load_state(
+@@ -468,10 +1469,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -11727,7 +11791,7 @@ index 791691f..7484249 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -639,29 +1624,398 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -639,29 +1645,417 @@ pub fn state_show(path: &str) -> Result<Value, String> {
      }))
  }
  
@@ -11879,25 +11943,32 @@ index 791691f..7484249 100644
 +        return Ok(None);
 +    };
 +    #[cfg(windows)]
-+    let name = {
++    let (name, target) = {
 +        if name.contains(':') {
-+            // Replacing the whole file would discard its other streams.
++            // An explicit stream path edits just that stream, never the whole file.
 +            return Ok(None);
 +        }
-+        name.trim_end_matches([' ', '.'])
++        let trimmed = name.trim_end_matches([' ', '.']);
++        if trimmed != name && matches!(target.components().next(),
++            Some(std::path::Component::Prefix(prefix)) if prefix.kind().is_verbatim())
++        {
++            // Verbatim paths can address a different entry with this spelling.
++            return Ok(None);
++        }
++        (trimmed, target.with_file_name(trimmed))
 +    };
 +    let canonical_name = name.to_ascii_lowercase();
 +    if name != canonical_name {
 +        let alternate_lock = dir.join(STATE_LOCK_FILE.to_ascii_uppercase());
 +        match file_identity(&alternate_lock, false) {
 +            Ok(alternate) if file_identity(&dir.join(STATE_LOCK_FILE), false)
-+                .map_err(|error| state_write_error(target, error))? == alternate =>
++                .map_err(|error| state_write_error(&target, error))? == alternate =>
 +            {
 +                return Ok(Some(target.with_file_name(canonical_name)));
 +            }
 +            Ok(_) => {}
 +            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-+            Err(error) => return Err(state_write_error(target, error)),
++            Err(error) => return Err(state_write_error(&target, error)),
 +        }
 +    }
 +    Ok(Some(target.to_owned()))
@@ -11994,7 +12065,7 @@ index 791691f..7484249 100644
 +    let remove = || fs::remove_file(target).map_err(|e| format!("Failed to delete state: {e}"));
 +    if !is_state_path_parent(dir, target)? {
 +        return remove();
-     }
++    }
 +    let _lock = StateDirLock::try_acquire_within(dir, lock_wait)?;
 +    if target.file_name().and_then(|name| name.to_str())
 +        .is_some_and(|name| name.eq_ignore_ascii_case(PATH_CLEAR_INTENT_FILE))
@@ -12004,16 +12075,28 @@ index 791691f..7484249 100644
 +    let names = path_clear_candidates(dir, target)?;
 +    if names.is_empty() {
 +        return remove();
-+    }
+     }
 +    let keys: HashSet<_> = names.iter().filter_map(|name| managed_snapshot_name_key(name)).collect();
 +    let mut intents = read_path_clear_intents(dir)?;
 +    finish_path_clear_intents(dir, &mut intents, |key| keys.contains(key))?;
-+    // A previous intent may refer to this missing path. Recover its token
-+    // first, but only record a fresh intent if there is actually an entry.
-+    fs::symlink_metadata(target).map_err(|e| format!("Failed to delete state: {e}"))?;
++    // Recover any earlier intent before recording a new clear for the live
++    // entry or a Windows replacement backup left at this pathname.
++    let remove_live = match fs::symlink_metadata(target) {
++        Ok(_) => true,
++        #[cfg(windows)]
++        Err(e) if e.kind() == io::ErrorKind::NotFound && names.len() == 1 => {
++            let has_backup = windows_snapshot::has_backup(&dir.join(&names[0]))
++                .map_err(|error| format!("Failed to inspect backup of {}: {error}", target.display()))?;
++            if !has_backup {
++                return Err(format!("Failed to delete state: {e}"));
++            }
++            false
++        }
++        Err(e) => return Err(format!("Failed to delete state: {e}")),
++    };
 +    intents.push(PathClearIntent::new(names));
 +    write_path_clear_intents(dir, &intents)?;
-+    if let Err(mut error) = remove() {
++    if let Err(mut error) = if remove_live { remove() } else { Ok(()) } {
 +        intents.pop();
 +        if let Err(cleanup_error) = write_path_clear_intents(dir, &intents) {
 +            error.push_str(&format!("; {cleanup_error}"));
@@ -12139,7 +12222,7 @@ index 791691f..7484249 100644
  }
  
  pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
-@@ -701,6 +2055,24 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -701,6 +2095,24 @@ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
  }
 
  pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
@@ -12164,7 +12247,7 @@ index 791691f..7484249 100644
      let old = PathBuf::from(old_path);
      if !old.exists() {
          return Err(format!("State file not found: {}", old_path));
-@@ -710,6 +2082,11 @@ pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
+@@ -710,6 +2122,11 @@ pub fn state_rename(old_path: &str, new_name: &str) -> Result<Value, String> {
      let dir = old.parent().unwrap_or(&fallback);
      let new_path = dir.join(format!("{}.json", new_name));
  
@@ -12176,7 +12259,7 @@ index 791691f..7484249 100644
      fs::rename(&old, &new_path).map_err(|e| format!("Failed to rename state: {}", e))?;
  
      Ok(json!({
-@@ -764,7 +2141,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -764,7 +2181,6 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      if !dir.exists() {
          return None;
      }
@@ -12184,7 +12267,7 @@ index 791691f..7484249 100644
      let mut best_path: Option<(String, std::time::SystemTime)> = None;
  
      if let Ok(entries) = fs::read_dir(&dir) {
-@@ -775,7 +2151,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -775,7 +2191,10 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
                  .unwrap_or_default()
                  .to_string_lossy()
                  .to_string();
@@ -12196,7 +12279,7 @@ index 791691f..7484249 100644
                  && (fname.ends_with(".json") || fname.ends_with(".json.enc"));
              if !is_match {
                  continue;
-@@ -792,6 +2171,131 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+@@ -792,6 +2211,130 @@ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
      best_path.map(|(p, _)| p)
  }
  
@@ -12221,12 +12304,11 @@ index 791691f..7484249 100644
 +}
 +
 +fn state_file_owner(file_name: &str) -> StateFileOwner {
++    // A replacement backup belongs to the same restore key as the snapshot.
++    let file_name = file_name.strip_suffix(".previous").unwrap_or(file_name);
 +    if let Some(key) = snapshot_key(file_name) {
 +        return StateFileOwner::Managed(key);
 +    }
-+    // Upstream kept a `.previous` backup next to a snapshot; it belongs to
-+    // the same owner.
-+    let file_name = file_name.strip_suffix(".previous").unwrap_or(file_name);
 +    let (stem, ext) = if let Some(stem) = file_name.strip_suffix(".json.enc") {
 +        (stem, ".json.enc")
 +    } else if let Some(stem) = file_name.strip_suffix(".json") {
@@ -12328,7 +12410,7 @@ index 791691f..7484249 100644
  /// Dispatch a state management command from its JSON payload.
  /// Returns `Some(result)` for recognised state_* actions, `None` otherwise.
  pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
-@@ -804,29 +2308,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+@@ -804,29 +2347,25 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
                  .ok_or_else(|| "Missing 'path' parameter".to_string())
                  .and_then(state_show),
          ),
@@ -12369,7 +12451,7 @@ index 791691f..7484249 100644
  /// Return the agent-browser state root (`~/.agent-browser`, falling back to
  /// `<tempdir>/agent-browser` when the home directory can't be resolved).
  /// This is the parent of `sessions/`, auth storage, and the encryption key.
-@@ -855,6 +2355,792 @@ pub fn get_sessions_dir() -> PathBuf {
+@@ -855,6 +2394,792 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
@@ -13162,6 +13244,516 @@ index 791691f..7484249 100644
      #[test]
      fn test_storage_state_serialization() {
          let state = StorageState {
+diff --git a/cli/src/native/state/windows_snapshot.rs b/cli/src/native/state/windows_snapshot.rs
+new file mode 100644
+index 0000000..4d255fd
+--- /dev/null
++++ b/cli/src/native/state/windows_snapshot.rs
+@@ -0,0 +1,504 @@
++//! Publication of ordinary managed state files on Windows.
++
++use std::fs::{self, File};
++use std::io::{self, Write};
++use std::os::windows::ffi::OsStrExt;
++use std::os::windows::fs::MetadataExt;
++use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++use std::path::{Path, PathBuf};
++use std::ptr::{null, null_mut};
++
++use windows_sys::Win32::Foundation::{
++    LocalFree, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, GENERIC_WRITE, HANDLE, HLOCAL,
++    INVALID_HANDLE_VALUE,
++};
++use windows_sys::Win32::Security::Authorization::{
++    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
++};
++use windows_sys::Win32::Security::{
++    GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
++};
++use windows_sys::Win32::Storage::FileSystem::{
++    CreateFileW, GetVolumeInformationByHandleW, MoveFileExW, ReplaceFileW, CREATE_NEW,
++    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, MAX_SID_SIZE,
++};
++use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
++use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
++
++struct LocalAllocation(HLOCAL);
++
++impl Drop for LocalAllocation {
++    fn drop(&mut self) {
++        // SAFETY: this wrapper owns the allocation returned by Windows.
++        unsafe { LocalFree(self.0) };
++    }
++}
++
++fn owner_only_descriptor(extra_aces: &str) -> io::Result<LocalAllocation> {
++    let mut token: HANDLE = 0;
++    // SAFETY: the pseudo-handle is valid and `token` is writable.
++    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
++        return Err(io::Error::last_os_error());
++    }
++    // SAFETY: Windows transferred ownership of the token handle to us.
++    let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
++    #[repr(C)]
++    struct TokenUserBuffer {
++        user: TOKEN_USER,
++        sid: [u8; MAX_SID_SIZE as usize],
++    }
++    let mut buffer = std::mem::MaybeUninit::<TokenUserBuffer>::uninit();
++    let mut written = 0;
++    // SAFETY: the aligned buffer holds TOKEN_USER and its SID.
++    if unsafe {
++        GetTokenInformation(
++            token.as_raw_handle() as HANDLE,
++            TokenUser,
++            buffer.as_mut_ptr().cast(),
++            std::mem::size_of::<TokenUserBuffer>() as u32,
++            &mut written,
++        )
++    } == 0
++    {
++        return Err(io::Error::last_os_error());
++    }
++    let mut sid_text = null_mut();
++    // SAFETY: a successful token query initialized `user` and the SID it points into.
++    let sid = unsafe { (*buffer.as_ptr()).user.User.Sid };
++    // SAFETY: `sid` is live and Windows writes the address of a NUL-terminated string.
++    if unsafe { ConvertSidToStringSidW(sid, &mut sid_text) } == 0 {
++        return Err(io::Error::last_os_error());
++    }
++    let _sid_allocation = LocalAllocation(sid_text.cast());
++    // SAFETY: Windows returned a live, NUL-terminated UTF-16 string.
++    let sid = unsafe {
++        let mut len = 0;
++        while *sid_text.add(len) != 0 {
++            len += 1;
++        }
++        String::from_utf16_lossy(std::slice::from_raw_parts(sid_text, len))
++    };
++    // An elevated token can default to an administrator group as owner.
++    // Set the individual user explicitly and block inheritance from `.tmp`.
++    security_descriptor(&format!("O:{sid}D:P(A;;FA;;;{sid}){extra_aces}"))
++}
++
++fn security_descriptor(sddl: &str) -> io::Result<LocalAllocation> {
++    let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
++    let mut sd = null_mut();
++    // SAFETY: the string is NUL-terminated and `sd` is a writable output pointer.
++    if unsafe {
++        ConvertStringSecurityDescriptorToSecurityDescriptorW(
++            sddl.as_ptr(),
++            SDDL_REVISION_1,
++            &mut sd,
++            null_mut(),
++        )
++    } == 0
++    {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(LocalAllocation(sd))
++}
++
++// Canonicalize the parent so Win32 receives a long-path-safe absolute path,
++// including when the file is a new candidate or backup that does not exist.
++fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
++    let absolute = std::path::absolute(path)?;
++    let name = absolute
++        .file_name()
++        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a snapshot name"))?;
++    let path = fs::canonicalize(super::path_parent(&absolute))?.join(name);
++    Ok(path.as_os_str().encode_wide().chain(Some(0)).collect())
++}
++
++fn create_candidate(path: &Path, descriptor: &LocalAllocation) -> io::Result<File> {
++    let name = wide_path(path)?;
++    let attributes = SECURITY_ATTRIBUTES {
++        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
++        lpSecurityDescriptor: descriptor.0,
++        bInheritHandle: 0,
++    };
++    // SAFETY: the name and descriptor stay live for the call. CREATE_NEW
++    // creates the entry with this DACL before any bytes can be written.
++    let handle = unsafe {
++        CreateFileW(
++            name.as_ptr(),
++            GENERIC_WRITE | FILE_READ_ATTRIBUTES,
++            0,
++            &attributes,
++            CREATE_NEW,
++            FILE_ATTRIBUTE_NORMAL,
++            0,
++        )
++    };
++    if handle == INVALID_HANDLE_VALUE {
++        return Err(io::Error::last_os_error());
++    }
++    // SAFETY: CreateFileW transferred ownership of this valid file handle.
++    Ok(unsafe { File::from_raw_handle(handle as _) })
++}
++
++#[cfg(test)]
++pub(crate) static FAIL_CANDIDATE_WRITE: std::sync::Mutex<Option<PathBuf>> =
++    std::sync::Mutex::new(None);
++
++pub(super) fn write_candidate(candidate: &Path, _target: &Path, bytes: &[u8]) -> io::Result<()> {
++    let mut file = create_candidate(candidate, &owner_only_descriptor("")?)?;
++    // CreateFileW can ignore the descriptor on a filesystem without ACLs.
++    // Check before writing even a partial cookie snapshot.
++    let mut flags = 0;
++    // SAFETY: the handle is live and the filesystem flags pointer is writable.
++    if unsafe {
++        GetVolumeInformationByHandleW(
++            file.as_raw_handle() as HANDLE,
++            null_mut(),
++            0,
++            null_mut(),
++            null_mut(),
++            &mut flags,
++            null_mut(),
++            0,
++        )
++    } == 0
++    {
++        return Err(io::Error::last_os_error());
++    }
++    if flags & FILE_PERSISTENT_ACLS == 0 {
++        return Err(io::Error::new(
++            io::ErrorKind::Unsupported,
++            "snapshot volume does not support ACLs",
++        ));
++    }
++    #[cfg(test)]
++    {
++        let mut fail = FAIL_CANDIDATE_WRITE.lock().unwrap();
++        if fail.as_deref() == Some(_target) {
++            fail.take();
++            file.write_all(&bytes[..bytes.len() / 2])?;
++            return Err(io::Error::other("injected staging write failure"));
++        }
++    }
++    file.write_all(bytes)?;
++    file.sync_all()
++}
++
++fn backup_path(target: &Path) -> PathBuf {
++    let mut name = target.as_os_str().to_os_string();
++    name.push(".previous");
++    name.into()
++}
++
++pub(super) fn has_backup(target: &Path) -> io::Result<bool> {
++    regular_snapshot_exists(&backup_path(target))
++}
++
++pub(super) fn remove_backup(target: &Path) -> io::Result<()> {
++    match fs::remove_file(backup_path(target)) {
++        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
++        result => result,
++    }
++}
++
++fn move_without_replacing(from: &[u16], to: &[u16]) -> io::Result<()> {
++    // SAFETY: both paths are NUL-terminated. Flags 0 forbid overwriting a
++    // file at the destination and forbid falling back to a cross-volume copy.
++    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
++
++pub(super) fn promote(candidate: &Path, target: &Path) -> io::Result<()> {
++    let replacement = wide_path(candidate)?;
++    let destination = wide_path(target)?;
++    let backup = backup_path(target);
++    let backup_name = wide_path(&backup)?;
++    if !regular_snapshot_exists(target)? {
++        if !regular_snapshot_exists(&backup)? {
++            return move_without_replacing(&replacement, &destination);
++        }
++        // A crash or failed rollback can leave only the original backup.
++        // Restore it before replacement so its security still applies.
++        restore_backup(&backup, &backup_name, &destination)?;
++    }
++    // A previous backup can be retired because the live snapshot still exists.
++    remove_backup(target)?;
++    // SAFETY: all paths are NUL-terminated and the reserved arguments are null.
++    // No ignore flags: Windows must preserve the destination DACL and streams.
++    if unsafe {
++        ReplaceFileW(
++            destination.as_ptr(),
++            replacement.as_ptr(),
++            backup_name.as_ptr(),
++            0,
++            null(),
++            null(),
++        )
++    } != 0
++    {
++        if let Err(error) = remove_backup(target) {
++            eprintln!(
++                "Saved state, but could not remove backup {}: {error}",
++                backup.display()
++            );
++        }
++        return Ok(());
++    }
++    finish_failed_replace(
++        io::Error::last_os_error(),
++        &backup,
++        &backup_name,
++        &destination,
++    )
++}
++
++fn regular_snapshot_exists(path: &Path) -> io::Result<bool> {
++    match fs::symlink_metadata(path) {
++        Ok(metadata)
++            if metadata.is_file()
++                && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 =>
++        {
++            Ok(true)
++        }
++        Ok(_) => Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            "expected a regular snapshot",
++        )),
++        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
++        Err(error) => Err(error),
++    }
++}
++
++fn restore_backup(backup: &Path, backup_name: &[u16], destination: &[u16]) -> io::Result<()> {
++    move_without_replacing(backup_name, destination).map_err(|error| {
++        io::Error::other(format!(
++            "the previous snapshot is at {} (could not restore it: {error})",
++            backup.display(),
++        ))
++    })
++}
++
++fn finish_failed_replace(
++    error: io::Error,
++    backup: &Path,
++    backup_name: &[u16],
++    destination: &[u16],
++) -> io::Result<()> {
++    // For this documented partial failure, Windows has already moved the
++    // original to the backup name. Other failures leave it at the live path.
++    if error.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 as i32) {
++        if let Err(restore_error) = restore_backup(backup, backup_name, destination) {
++            return Err(io::Error::other(format!("{error}; {restore_error}")));
++        }
++    }
++    Err(error)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::windows::fs::OpenOptionsExt;
++    use windows_sys::Win32::Security::Authorization::{
++        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
++        SE_FILE_OBJECT,
++    };
++    use windows_sys::Win32::Security::{
++        GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
++    };
++    use windows_sys::Win32::Storage::FileSystem::{
++        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
++    };
++
++    fn dacl(path: &Path) -> String {
++        let file = fs::OpenOptions::new()
++            .access_mode(READ_CONTROL)
++            .open(path)
++            .unwrap();
++        let mut descriptor = null_mut();
++        // SAFETY: the handle is live and GetSecurityInfo initializes the output descriptor.
++        assert_eq!(
++            unsafe {
++                GetSecurityInfo(
++                    file.as_raw_handle() as HANDLE,
++                    SE_FILE_OBJECT,
++                    DACL_SECURITY_INFORMATION,
++                    null_mut(),
++                    null_mut(),
++                    null_mut(),
++                    null_mut(),
++                    &mut descriptor,
++                )
++            },
++            0
++        );
++        let descriptor = LocalAllocation(descriptor);
++        let mut sddl = null_mut();
++        let mut len = 0;
++        // SAFETY: descriptor is valid and Windows writes the string and its length.
++        assert_ne!(
++            unsafe {
++                ConvertSecurityDescriptorToStringSecurityDescriptorW(
++                    descriptor.0,
++                    SDDL_REVISION_1,
++                    DACL_SECURITY_INFORMATION,
++                    &mut sddl,
++                    &mut len,
++                )
++            },
++            0
++        );
++        let _sddl_allocation = LocalAllocation(sddl.cast());
++        // SAFETY: the returned buffer contains `len` code units including its terminator.
++        String::from_utf16(unsafe { std::slice::from_raw_parts(sddl, len as usize - 1) }).unwrap()
++    }
++
++    fn give_tmp_inheritable_read_access(dir: &Path) {
++        let directory = fs::OpenOptions::new()
++            .access_mode(WRITE_DAC)
++            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
++            .open(dir)
++            .unwrap();
++        let descriptor = owner_only_descriptor("(A;OICI;FR;;;WD)").unwrap();
++        let (mut present, mut acl, mut defaulted) = (0, null_mut(), 0);
++        // SAFETY: the descriptor is live and all output pointers are writable.
++        assert_ne!(
++            unsafe {
++                GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted)
++            },
++            0
++        );
++        assert_ne!(present, 0);
++        // SAFETY: the directory handle and ACL remain live through the call.
++        assert_eq!(
++            unsafe {
++                SetSecurityInfo(
++                    directory.as_raw_handle() as HANDLE,
++                    SE_FILE_OBJECT,
++                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
++                    null_mut(),
++                    null_mut(),
++                    acl,
++                    null(),
++                )
++            },
++            0
++        );
++    }
++
++    #[test]
++    fn codemux_windows_autosave_preserves_destination_dacl_and_streams() {
++        use super::super::{
++            publish_auto_state, read_state_clear_generation, snapshot_base_name,
++            AutoStatePublication,
++        };
++
++        let root = tempfile::tempdir().unwrap();
++        let dir = root.path();
++        let tmp = dir.join(".tmp");
++        fs::create_dir(&tmp).unwrap();
++        give_tmp_inheritable_read_access(&tmp);
++        let inherited = tmp.join("inherited");
++        fs::write(&inherited, []).unwrap();
++        assert!(dacl(&inherited).contains(";;;WD)"));
++
++        let key = "win-acl";
++        let session = "test";
++        let target = dir.join(format!("{}.json", snapshot_base_name(key, session)));
++        let stage = tmp.join("stage");
++        write_candidate(&stage, &target, b"fixture").unwrap();
++        let staging_dacl = dacl(&stage);
++        assert!(staging_dacl.starts_with("D:P"), "{staging_dacl}");
++        assert!(!staging_dacl.contains(";;;WD)"), "{staging_dacl}");
++
++        // The destination has a separate, deliberately configured DACL. A
++        // plain rename would keep the stage's DACL instead of this one.
++        let descriptor = owner_only_descriptor("(A;;FR;;;SY)").unwrap();
++        create_candidate(&target, &descriptor)
++            .unwrap()
++            .write_all(b"old")
++            .unwrap();
++        let old_dacl = dacl(&target);
++        assert_ne!(old_dacl, staging_dacl);
++        let stream = target.with_extension("json:metadata");
++        fs::write(&stream, b"named stream").unwrap();
++        let fresh = r#"{"cookies":[],"origins":[]}"#;
++        publish_auto_state(AutoStatePublication {
++            dir: dir.to_owned(),
++            clear_generation: read_state_clear_generation(dir, key).unwrap(),
++            session_name: key.into(),
++            session_id: session.into(),
++            sequence: 1,
++            json: fresh.into(),
++            encryption_key: None,
++        })
++        .unwrap();
++        assert_eq!(fs::read(&target).unwrap(), fresh.as_bytes());
++        assert_eq!(dacl(&target), old_dacl);
++        assert_eq!(fs::read(stream).unwrap(), b"named stream");
++        assert!(!backup_path(&target).exists());
++    }
++
++    #[test]
++    fn codemux_windows_failed_promotion_keeps_the_live_snapshot() {
++        let root = tempfile::tempdir().unwrap();
++        let target = root.path().join("snapshot.json");
++        let candidate = root.path().join("candidate");
++        fs::write(&target, b"old state").unwrap();
++        write_candidate(&candidate, &target, b"new state").unwrap();
++        let held = fs::OpenOptions::new()
++            .read(true)
++            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
++            .open(&target)
++            .unwrap();
++        assert!(promote(&candidate, &target).is_err());
++        assert_eq!(fs::read(&target).unwrap(), b"old state");
++        drop(held);
++        assert!(!backup_path(&target).exists());
++    }
++
++    #[test]
++    fn codemux_windows_path_clear_removes_a_replacement_backup() {
++        use super::super::{clear_state_path, read_state_clear_generation, snapshot_base_name};
++        use std::time::Duration;
++
++        let root = tempfile::tempdir().unwrap();
++        let dir = root.path();
++        let key = "win-clear";
++        let target = dir.join(format!("{}.json", snapshot_base_name(key, "test")));
++        let backup = backup_path(&target);
++        fs::write(&backup, b"old state").unwrap();
++        let generation = read_state_clear_generation(dir, key).unwrap();
++        clear_state_path(dir, &target, Duration::from_secs(1)).unwrap();
++        assert!(!backup.exists());
++        assert!(!target.exists());
++        assert_ne!(read_state_clear_generation(dir, key).unwrap(), generation);
++    }
++
++    #[test]
++    fn codemux_windows_partial_replacement_restores_or_retains_the_original() {
++        let root = tempfile::tempdir().unwrap();
++        let target = root.path().join("snapshot.json");
++        let backup = backup_path(&target);
++        let backup_name = wide_path(&backup).unwrap();
++        let destination = wide_path(&target).unwrap();
++        let error = || io::Error::from_raw_os_error(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 as i32);
++        // Model the documented state after ReplaceFileW has moved the old
++        // file aside and then failed to rename the candidate.
++        fs::write(&backup, b"old state").unwrap();
++        assert!(finish_failed_replace(error(), &backup, &backup_name, &destination).is_err());
++        assert_eq!(fs::read(&target).unwrap(), b"old state");
++        assert!(!backup.exists());
++
++        fs::rename(&target, &backup).unwrap();
++        fs::write(&target, b"an intervening file").unwrap();
++        let failure =
++            finish_failed_replace(error(), &backup, &backup_name, &destination).unwrap_err();
++        assert!(
++            failure.to_string().contains(&backup.display().to_string()),
++            "{failure}"
++        );
++        assert_eq!(fs::read(&backup).unwrap(), b"old state");
++        assert_eq!(fs::read(&target).unwrap(), b"an intervening file");
++    }
++}
 diff --git a/cli/src/native/stream/http.rs b/cli/src/native/stream/http.rs
 index 0ebfa48..1504b96 100644
 --- a/cli/src/native/stream/http.rs

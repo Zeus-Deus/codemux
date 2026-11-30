@@ -602,22 +602,31 @@ jobs:
           path: windows-claude-evidence/
           if-no-files-found: warn
 
-  # Exercise patched upstream pipe lifecycle tests on a separate Linux runner.
-  # The desktop Rust job is near its timeout and native smoke does not cover
-  # cancellation and retry internals.
+  # Keep patched-source lifecycle tests off the desktop Rust job's critical
+  # path. The Windows runner also exercises real DACLs and named streams.
   browser-sidecar-pipe-tests:
     needs: changes
     if: needs.changes.outputs.rust == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.claude_install_only)
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            filter: pipe_ codemux_ stale_confirmation_ids
+          - os: windows-latest
+            filter: codemux_windows_
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Test patched browser pipe lifecycle
+      - name: Test patched browser sidecar
+        shell: bash
         env:
           CODEMUX_BROWSER_RUN_PIPE_TESTS: '1'
+          CODEMUX_BROWSER_TEST_FILTER: ${{ matrix.filter }}
         run: bash scripts/copy-agent-browser.sh
 
   browser-sidecar-macos:
