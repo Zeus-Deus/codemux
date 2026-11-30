@@ -527,7 +527,7 @@ index afb567c..30e5501 100644
              &[],
          ),
 diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
-index 6b70830..c4f5db0 100644
+index 6b70830..5b79f1d 100644
 --- a/cli/src/native/actions.rs
 +++ b/cli/src/native/actions.rs
 @@ -5,12 +5,14 @@ use std::fs;
@@ -1963,7 +1963,7 @@ index 6b70830..c4f5db0 100644
          ));
          let outer = std::mem::size_of_val(&auto_launch_with(&mut state, Vec::new(), &cmd, false));
          assert!(
-@@ -20967,86 +21644,2387 @@ mod tests {
+@@ -20967,86 +21644,2440 @@ mod tests {
          );
      }
  
@@ -3597,18 +3597,71 @@ index 6b70830..c4f5db0 100644
 +        assert!(!saved.exists(), "a failed candidate cleanup left the restorable snapshot");
 +        assert_eq!(state::find_auto_state_file("pipe-clear-denied"), None);
 +
-+        // Nor may it block clearing an unrelated exported file.
++        // Nor may it block clearing an unrelated exported file, which does
++        // not sweep restore candidates at all.
 +        let export_dir = tempfile::tempdir().unwrap();
 +        let export = export_dir.path().join("export.json");
 +        fs::write(&export, STALE_COOKIE_STATE).unwrap();
-+        let error = state::state_clear(export.to_str()).unwrap_err();
-+        assert!(error.contains("pipe-clear-denied-candidate"), "{error}");
-+        assert!(!export.exists(), "a failed candidate cleanup blocked an explicit clear");
++        state::state_clear(export.to_str()).unwrap();
++        assert!(!export.exists(), "a stuck candidate blocked an explicit clear");
 +
 +        drop(restore);
 +        assert!(state::state_clear(None).is_ok());
 +        assert!(!candidate.exists());
 +        assert!(!saved.exists());
++    }
++
++    /// Each `state clear` form, parsed the way the CLI parses it, removes
++    /// what upstream defined: a name clears only that session's states, no
++    /// argument clears nothing, and `--all` clears every saved state.
++    #[test]
++    fn pipe_state_clear_cli_forms_follow_upstream_scope() {
++        let (_env, state, work, _original) = isolated_home_restore_session("work");
++        let sessions = state::get_sessions_dir();
++        let home = sessions.join("home-default.json");
++        fs::write(&home, STALE_COOKIE_STATE).unwrap();
++        let run = |line: &str| {
++            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
++            let cmd = crate::commands::parse_command(&args, &crate::flags::parse_flags(&[])).unwrap();
++            state::dispatch_state_command(&cmd).expect("a state command").unwrap()
++        };
++
++        assert_eq!(run("state clear")["cleared"], 0);
++        assert!(work.exists() && home.exists(), "a clear without a scope deleted state");
++
++        // A save for `home` waits while `work` is cleared. The directory-wide
++        // token turns it away, but `home`'s published snapshot stays.
++        let (release, stalled) = std::sync::mpsc::channel();
++        *state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap() =
++            Some(("home".into(), state::PublicationStall::BeforeWrite, stalled));
++        let held = state::submit_auto_state_publication(state::AutoStatePublication {
++            dir: sessions.clone(),
++            clear_generation: state::read_state_clear_generation(&sessions).unwrap(),
++            session_name: "home".into(),
++            session_id: "default".into(),
++            sequence: state::next_auto_state_sequence(),
++            json: r#"{"cookies":[],"origins":[]}"#.into(),
++            encryption_key: None,
++        });
++        let started = std::time::Instant::now();
++        while state::STALL_AUTO_STATE_PUBLICATION.lock().unwrap().is_some() {
++            assert!(started.elapsed() < std::time::Duration::from_secs(5), "save was never held");
++            std::thread::yield_now();
++        }
++
++        assert_eq!(run("state clear work")["cleared"], 1);
++        assert!(!work.exists());
++        assert!(home.exists(), "clearing `work` deleted another session's snapshot");
++        assert_eq!(state::find_auto_state_file("home").as_deref(), home.to_str());
++        release.send(()).unwrap();
++        assert_eq!(held.blocking_recv().unwrap(), Err(state::CLEARED_AUTO_STATE.to_string()));
++        assert_eq!(fs::read_to_string(&home).unwrap(), STALE_COOKIE_STATE, "home's snapshot changed");
++        drain_state_worker();
++
++        fs::write(&work, STALE_COOKIE_STATE).unwrap();
++        assert_eq!(run("state clear --all")["cleared"], 2);
++        assert!(!work.exists() && !home.exists());
++        let _ = state;
 +    }
 +
 +    /// The clear token is fresh and random, and clear never reads the old
@@ -4404,7 +4457,7 @@ index 6b70830..c4f5db0 100644
              true
          );
          assert_eq!(
-@@ -21443,15 +24421,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -21443,15 +24474,10 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
      #[tokio::test]
      #[ignore = "requires Chrome"]
      async fn e2e_browser_use_owned_connection_preserves_plain_command_state() {
@@ -4423,7 +4476,7 @@ index 6b70830..c4f5db0 100644
          state.active_provider_session = Some(pending_browser_use_session());
          state.active_provider_connection = true;
          let target = state
-@@ -22422,6 +25395,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
+@@ -22422,6 +25448,57 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
          assert!(error.contains("Cannot use --ca-cert with --no-ca-cert"));
      }
  
@@ -9596,7 +9649,7 @@ index 749a5b7..5927f7b 100644
      let url_a = "data:text/html,gone-session-a";
      let url_b = "data:text/html,gone-session-b";
 diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
-index 791691f..e708bdf 100644
+index 791691f..7fe802f 100644
 --- a/cli/src/native/state.rs
 +++ b/cli/src/native/state.rs
 @@ -3,11 +3,16 @@ use base64::Engine;
@@ -9884,7 +9937,7 @@ index 791691f..e708bdf 100644
      session_id: &str,
      session_name: &str,
      session_id_str: &str,
-@@ -347,10 +461,444 @@ pub async fn save_auto_state_transactional(
+@@ -347,10 +461,447 @@ pub async fn save_auto_state_transactional(
      if !is_valid_session_name(session_name) {
          return Err(session_name_error(session_name));
      }
@@ -9918,7 +9971,7 @@ index 791691f..e708bdf 100644
 +
 +pub(crate) const SUPERSEDED_AUTO_STATE: &str = "A newer restore state snapshot was already saved";
 +pub(crate) const CLEARED_AUTO_STATE: &str = "Saved state was cleared after this snapshot was collected";
- 
++
 +const STATE_LOCK_FILE: &str = ".state.lock";
 +const STATE_CLEAR_GENERATION_FILE: &str = ".clear-generation";
 +
@@ -9992,10 +10045,13 @@ index 791691f..e708bdf 100644
 +        Err(e) => Err(format!("Failed to read {}: {}", path.display(), e)),
 +    }
 +}
-+
+ 
 +/// Remove every file in the temporary state directory. Call with the state
 +/// lock held.
-+fn remove_state_temp_files(dir: &std::path::Path) -> Result<(), String> {
++fn remove_state_temp_files(
++    dir: &std::path::Path,
++    covered: impl Fn(&str) -> bool,
++) -> Result<(), String> {
 +    let tmp_dir = dir.join(".tmp");
 +    let entries = match fs::read_dir(&tmp_dir) {
 +        Ok(entries) => entries,
@@ -10005,7 +10061,7 @@ index 791691f..e708bdf 100644
 +    let mut failures = Vec::new();
 +    for entry in entries {
 +        let result = entry.and_then(|entry| {
-+            if entry.file_type()?.is_dir() {
++            if entry.file_type()?.is_dir() || !covered(&entry.file_name().to_string_lossy()) {
 +                return Ok(());
 +            }
 +            match fs::remove_file(entry.path()) {
@@ -10040,7 +10096,7 @@ index 791691f..e708bdf 100644
 +            }
 +            // Best effort: a busy or failing sweep is retried at next start.
 +            if let Ok(_lock) = StateDirLock::try_acquire_within(&dir, STATE_CLEAR_LOCK_WAIT) {
-+                let _ = remove_state_temp_files(&dir);
++                let _ = remove_state_temp_files(&dir, |_| true);
 +            }
 +        });
 +}
@@ -10331,7 +10387,7 @@ index 791691f..e708bdf 100644
  
      let tmp_dir = dir.join(".tmp");
      fs::create_dir_all(&tmp_dir).map_err(|e| {
-@@ -361,65 +909,109 @@ pub async fn save_auto_state_transactional(
+@@ -361,65 +912,109 @@ pub async fn save_auto_state_transactional(
          )
      })?;
  
@@ -10477,7 +10533,7 @@ index 791691f..e708bdf 100644
  }
  
  fn read_state_json(path: &str) -> Result<String, String> {
-@@ -427,18 +1019,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
+@@ -427,18 +1022,18 @@ fn read_state_json(path: &str) -> Result<String, String> {
          let key = std::env::var("AGENT_BROWSER_ENCRYPTION_KEY").map_err(|_| {
              "Encrypted state file requires AGENT_BROWSER_ENCRYPTION_KEY".to_string()
          })?;
@@ -10500,7 +10556,7 @@ index 791691f..e708bdf 100644
                          let decrypted = decrypt_data(&data, &key)?;
                          Ok(String::from_utf8(decrypted)
                              .map_err(|de| format!("Decrypted state is not valid UTF-8: {}", de))?)
-@@ -468,10 +1060,15 @@ pub async fn load_state(
+@@ -468,10 +1063,15 @@ pub async fn load_state(
      session_id: &str,
      path: &str,
  ) -> Result<Vec<String>, String> {
@@ -10520,21 +10576,74 @@ index 791691f..e708bdf 100644
  
      if !state.cookies.is_empty() {
          let cookie_values: Vec<Value> = state
-@@ -640,26 +1237,72 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+@@ -639,29 +1239,137 @@ pub fn state_show(path: &str) -> Result<Value, String> {
+     }))
  }
  
- pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
+-pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
 -    if let Some(p) = path {
 -        fs::remove_file(p).map_err(|e| format!("Failed to delete state: {}", e))?;
 -        return Ok(json!({ "deleted": p }));
--    }
-+    state_clear_within(path, STATE_CLEAR_LOCK_WAIT)
++/// What one `state clear` removes, as upstream defined it: `--all` clears
++/// every saved state, a session name clears the states saved under that
++/// name (files named `<name>-...`, the prefix restore discovery matches),
++/// and no argument clears nothing. An explicit path removes that one file.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum StateClearScope<'a> {
++    All,
++    Session(&'a str),
++    Path(&'a str),
++    Nothing,
 +}
++
++impl<'a> StateClearScope<'a> {
++    /// Read the scope from a `state_clear` command. `--all` wins over a name,
++    /// as it did upstream.
++    pub(crate) fn from_command(cmd: &'a Value) -> Result<Self, String> {
++        if let Some(path) = cmd.get("path").and_then(Value::as_str) {
++            return Ok(Self::Path(path));
++        }
++        if cmd.get("all").and_then(Value::as_bool).unwrap_or(false) {
++            return Ok(Self::All);
++        }
++        match cmd.get("sessionName").and_then(Value::as_str) {
++            Some(name) if !is_valid_session_name(name) => Err(session_name_error(name)),
++            Some(name) => Ok(Self::Session(name)),
++            None => Ok(Self::Nothing),
++        }
+     }
  
++    fn covers(&self, file_name: &str) -> bool {
++        match self {
++            Self::All => true,
++            Self::Session(name) => file_name.starts_with(&format!("{name}-")),
++            Self::Path(_) | Self::Nothing => false,
++        }
++    }
++}
++
++/// `None` clears every saved state; `Some(path)` removes that file.
++pub fn state_clear(path: Option<&str>) -> Result<Value, String> {
++    let scope = path.map_or(StateClearScope::All, StateClearScope::Path);
++    state_clear_scoped(scope, STATE_CLEAR_LOCK_WAIT)
++}
++
++#[cfg(test)]
 +pub(crate) fn state_clear_within(
 +    path: Option<&str>,
 +    lock_wait: std::time::Duration,
 +) -> Result<Value, String> {
++    let scope = path.map_or(StateClearScope::All, StateClearScope::Path);
++    state_clear_scoped(scope, lock_wait)
++}
++
++pub(crate) fn state_clear_scoped(
++    scope: StateClearScope<'_>,
++    lock_wait: std::time::Duration,
++) -> Result<Value, String> {
++    if scope == StateClearScope::Nothing {
++        return Ok(json!({ "cleared": 0, "deleted": 0 }));
++    }
      let dir = get_sessions_dir();
 -    if !dir.exists() {
 -        return Ok(json!({ "deleted": 0 }));
@@ -10548,23 +10657,30 @@ index 791691f..e708bdf 100644
 +    // one stuck file cannot keep others, or the live snapshot, on disk. Any
 +    // failure fails the whole clear; it never reports success.
 +    let mut failures = Vec::new();
++    // The token covers the whole directory, so any clear also turns away
++    // pending saves for other sessions. That only costs those sessions their
++    // next save; their published snapshots are never touched. A finer token
++    // would have to follow upstream's prefix matching, where clearing `work`
++    // also removes `work-2-...`.
 +    if let Err(e) = advance_state_clear_generation(&dir) {
 +        failures.push(e);
 +    }
-+    // Saves create candidates only while holding this lock, so anything left
++    // Saves create candidates only while holding this lock, so any candidate
 +    // in `.tmp` belongs to a save that died; it may hold cleared cookies.
-+    if let Err(e) = remove_state_temp_files(&dir) {
-+        failures.push(e);
++    if !matches!(scope, StateClearScope::Path(_)) {
++        if let Err(e) = remove_state_temp_files(&dir, |name| scope.covers(name)) {
++            failures.push(e);
++        }
 +    }
 +
-+    if let Some(p) = path {
++    if let StateClearScope::Path(p) = scope {
 +        if let Err(e) = fs::remove_file(p) {
 +            failures.push(format!("Failed to delete state: {}", e));
 +        }
 +        if !failures.is_empty() {
 +            return Err(failures.join("; "));
 +        }
-+        return Ok(json!({ "deleted": p }));
++        return Ok(json!({ "cleared": 1, "deleted": p }));
      }
  
      let mut count = 0;
@@ -10591,7 +10707,10 @@ index 791691f..e708bdf 100644
 +            }
 +        };
 +        let path = entry.path();
-+        if is_state_file(&path) {
++        let covered = path
++            .file_name()
++            .is_some_and(|name| scope.covers(&name.to_string_lossy()));
++        if covered && is_state_file(&path) {
 +            match fs::remove_file(&path) {
 +                Ok(()) => count += 1,
 +                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -10603,9 +10722,27 @@ index 791691f..e708bdf 100644
 +        return Err(format!("Failed to clear saved state: {}", failures.join("; ")));
 +    }
  
-     Ok(json!({ "deleted": count }))
+-    Ok(json!({ "deleted": count }))
++    Ok(json!({ "cleared": count, "deleted": count }))
  }
-@@ -855,6 +1498,730 @@ pub fn get_sessions_dir() -> PathBuf {
+ 
+ pub fn state_clean(max_age_days: u64) -> Result<Value, String> {
+@@ -804,10 +1512,10 @@ pub fn dispatch_state_command(cmd: &Value) -> Option<Result<Value, String>> {
+                 .ok_or_else(|| "Missing 'path' parameter".to_string())
+                 .and_then(state_show),
+         ),
+-        "state_clear" => {
+-            let path = cmd.get("path").and_then(|v| v.as_str());
+-            Some(state_clear(path))
+-        }
++        "state_clear" => Some(
++            StateClearScope::from_command(cmd)
++                .and_then(|scope| state_clear_scoped(scope, STATE_CLEAR_LOCK_WAIT)),
++        ),
+         "state_clean" => {
+             let days = cmd.get("days").and_then(|v| v.as_u64()).unwrap_or(30);
+             Some(state_clean(days))
+@@ -855,6 +1563,730 @@ pub fn get_sessions_dir() -> PathBuf {
  mod tests {
      use super::*;
  
