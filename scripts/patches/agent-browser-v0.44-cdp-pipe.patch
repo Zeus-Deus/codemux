@@ -13789,10 +13789,10 @@ index 791691f..bb4836b 100644
          let state = StorageState {
 diff --git a/cli/src/native/state/windows_snapshot.rs b/cli/src/native/state/windows_snapshot.rs
 new file mode 100644
-index 0000000..f7429b4
+index 0000000..afbab28
 --- /dev/null
 +++ b/cli/src/native/state/windows_snapshot.rs
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,502 @@
 +//! Publication of ordinary managed state files on Windows.
 +
 +use std::fs::{self, File};
@@ -14111,14 +14111,11 @@ index 0000000..f7429b4
 +    use super::*;
 +    use std::os::windows::fs::OpenOptionsExt;
 +    use windows_sys::Win32::Security::Authorization::{
-+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
-+        SE_FILE_OBJECT,
++        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT,
 +    };
-+    use windows_sys::Win32::Security::{
-+        GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-+    };
++    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 +    use windows_sys::Win32::Storage::FileSystem::{
-+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
++        CreateDirectoryW, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
 +    };
 +
 +    fn dacl(path: &Path) -> String {
@@ -14164,36 +14161,22 @@ index 0000000..f7429b4
 +        String::from_utf16(unsafe { std::slice::from_raw_parts(sddl, len as usize - 1) }).unwrap()
 +    }
 +
-+    fn give_tmp_inheritable_read_access(dir: &Path) {
-+        let directory = fs::OpenOptions::new()
-+            .access_mode(WRITE_DAC)
-+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-+            .open(dir)
-+            .unwrap();
-+        let descriptor = owner_only_descriptor("(A;OICI;FR;;;WD)").unwrap();
-+        let (mut present, mut acl, mut defaulted) = (0, null_mut(), 0);
-+        // SAFETY: the descriptor is live and all output pointers are writable.
++    fn create_tmp_with_inheritable_read_access(dir: &Path) {
++        let name = wide_path(dir).unwrap();
++        let descriptor = owner_only_descriptor("(A;OICIIO;FA;;;CO)(A;OICI;FR;;;WD)").unwrap();
++        let attributes = SECURITY_ATTRIBUTES {
++            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
++            lpSecurityDescriptor: descriptor.0,
++            bInheritHandle: 0,
++        };
++        // SAFETY: the NUL-terminated name and security descriptor are live.
++        // Supply the ACL on creation so setup works without changing security
++        // on a directory that has already inherited its parent's ACL.
 +        assert_ne!(
-+            unsafe {
-+                GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted)
-+            },
-+            0
-+        );
-+        assert_ne!(present, 0);
-+        // SAFETY: the directory handle and ACL remain live through the call.
-+        assert_eq!(
-+            unsafe {
-+                SetSecurityInfo(
-+                    directory.as_raw_handle() as HANDLE,
-+                    SE_FILE_OBJECT,
-+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-+                    null_mut(),
-+                    null_mut(),
-+                    acl,
-+                    null(),
-+                )
-+            },
-+            0
++            unsafe { CreateDirectoryW(name.as_ptr(), &attributes) },
++            0,
++            "creating the test staging directory: {}",
++            io::Error::last_os_error()
 +        );
 +    }
 +
@@ -14207,8 +14190,7 @@ index 0000000..f7429b4
 +        let root = tempfile::tempdir().unwrap();
 +        let dir = root.path();
 +        let tmp = dir.join(".tmp");
-+        fs::create_dir(&tmp).unwrap();
-+        give_tmp_inheritable_read_access(&tmp);
++        create_tmp_with_inheritable_read_access(&tmp);
 +        let inherited = tmp.join("inherited");
 +        fs::write(&inherited, []).unwrap();
 +        assert!(dacl(&inherited).contains(";;;WD)"));
