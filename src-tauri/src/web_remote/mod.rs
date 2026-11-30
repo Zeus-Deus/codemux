@@ -734,7 +734,7 @@ pub async fn control_connect<R: Runtime>(
     let db = app.state::<crate::database::DatabaseStore>().inner();
     control_connect_with_account(app, scope, port, |key, value| db.set_setting(key, value))
         .await
-        .map(|((), result)| result)
+        .map(|((), result, _)| result)
 }
 
 /// [`control_connect`] that also saves the account `connect` verified, as
@@ -748,7 +748,7 @@ pub(crate) async fn control_connect_with_account<R: Runtime, A>(
     scope: Option<String>,
     port: Option<u16>,
     save: impl FnOnce(&str, &str) -> Result<A, String>,
-) -> Result<(A, ControlEnableResult), String> {
+) -> Result<(A, ControlEnableResult, ConnectRelay), String> {
     let shared = app.state::<WebRemoteState>().shared();
     ensure_config_hydrated(app, &shared);
     let driver = AppTransports { app, shared: &shared };
@@ -765,9 +765,9 @@ pub(crate) async fn control_connect_with_account<R: Runtime, A>(
     };
     let connected = live_connect_with(&shared, &driver, write, first, was_bound, scope, port).await;
     emit_state_changed(app);
-    let account = connected?;
+    let (account, relay) = connected?;
     let status = build_status(app, &shared);
-    Ok((account, enable_result(status, false)))
+    Ok((account, enable_result(status, false), relay))
 }
 
 /// The listener address fields a live `connect` may change.
@@ -807,7 +807,7 @@ async fn live_connect_with<D: TransportDriver, A>(
     was_bound: bool,
     scope: Option<String>,
     port: Option<u16>,
-) -> Result<A, String> {
+) -> Result<(A, ConnectRelay), String> {
     // `first` saves the changed settings (with the account, for `connect`)
     // and only then are they made live.
     let ((previous, requested), account) = commit_with(
@@ -822,10 +822,10 @@ async fn live_connect_with<D: TransportDriver, A>(
     // From here on the change is saved: a transport error is reported, but
     // the saved sign-in and settings stay.
     let rebind = was_bound && previous != requested;
-    reconcile_after_connect(shared, driver, &write, rebind, previous, requested)
+    let relay = reconcile_after_connect(shared, driver, &write, rebind, previous, requested)
         .await
         .map_err(|error| format!("{error} {CONNECT_SAVED_NOTE}"))?;
-    Ok(account)
+    Ok((account, relay))
 }
 
 /// Ends every error a live `connect` reports after its save committed.
@@ -840,12 +840,14 @@ async fn reconcile_after_connect<D: TransportDriver>(
     rebind: bool,
     previous: ListenAddress,
     requested: ListenAddress,
-) -> Result<(), String> {
+) -> Result<ConnectRelay, String> {
     if rebind {
         driver.stop_lan();
     }
-    let Err(error) = reconcile_transports_with(shared, driver).await else {
-        return Ok(());
+    let (lan, relay) = reconcile_transports_outcome_with(shared, driver).await;
+    let relay = ConnectRelay::of(&relay, relay_wanted_now(shared));
+    let Err(error) = lan else {
+        return Ok(relay);
     };
     if !rebind {
         return Err(format!(
@@ -1131,9 +1133,45 @@ pub(crate) enum RelaySync {
     /// The saved switch was off, and the relay is fully stopped: every
     /// teardown joined, no endpoint installed.
     Stopped,
-    /// The saved switch was on. The endpoint is up, or its start failed in
-    /// a way the registration supervisor retries.
+    /// The saved switch was on. `accepting` says whether the endpoint was up
+    /// when the transition ended; if not, its start failed in a way the
+    /// registration supervisor retries.
+    Started { accepting: bool },
+}
+
+/// What a live `connect` reports about its relay, from its own transition
+/// (the `relay_outcome` field of the `web_remote_connect` reply).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectRelay {
+    /// The relay endpoint is up.
     Started,
+    /// Relay is still wanted but not up yet; the supervisor keeps trying.
+    Starting,
+    /// A change saved meanwhile turned relay off again before this
+    /// `connect`'s transition ran; nothing will start it.
+    Superseded,
+}
+
+impl ConnectRelay {
+    fn of(synced: &Result<RelaySync, String>, still_wanted: bool) -> Self {
+        match synced {
+            Ok(RelaySync::Started { accepting: true }) => Self::Started,
+            Ok(RelaySync::Started { accepting: false }) => Self::Starting,
+            Ok(RelaySync::Stopped) => Self::Superseded,
+            // Busy or still stopping: the supervisor retries while relay is
+            // wanted.
+            Err(_) if still_wanted => Self::Starting,
+            Err(_) => Self::Superseded,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Starting => "starting",
+            Self::Superseded => "superseded",
+        }
+    }
 }
 
 /// Bring the relay transport to the saved switch as it is now, as one relay
@@ -1170,7 +1208,7 @@ pub(crate) async fn sync_relay<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shar
             log::warn!("[codemux::web_remote] relay transport start failed: {e}");
             shared.registration.note_transport_error(&e);
         }
-        Ok(RelaySync::Started)
+        Ok(RelaySync::Started { accepting: shared.iroh.accepting() })
     })
     .await
     .unwrap_or_else(|_| Err(iroh::RELAY_BUSY.into()));
@@ -1737,8 +1775,8 @@ fn desired_transports(cfg: &WebRemoteConfig) -> (bool, bool) {
 trait TransportDriver {
     async fn start_lan(&self) -> Result<(), String>;
     fn stop_lan(&self);
-    async fn start_relay(&self);
-    async fn stop_relay(&self);
+    async fn start_relay(&self) -> Result<RelaySync, String>;
+    async fn stop_relay(&self) -> Result<RelaySync, String>;
 }
 
 struct AppTransports<'a, R: Runtime> {
@@ -1758,16 +1796,14 @@ impl<R: Runtime> TransportDriver for AppTransports<'_, R> {
 
     // Both relay directions are one relay transition to the saved switch as
     // it is when its turn comes (`sync_relay`).
-    async fn start_relay(&self) {
-        // Endpoint + registration supervisor; a failure is reported as the
-        // registration error and retried by the supervisor, never returned.
-        let _ = sync_relay(self.app, self.shared).await;
+    async fn start_relay(&self) -> Result<RelaySync, String> {
+        // Endpoint + registration supervisor; a bind failure is reported as
+        // the registration error and retried by the supervisor.
+        sync_relay(self.app, self.shared).await
     }
 
-    async fn stop_relay(&self) {
-        if let Err(error) = sync_relay(self.app, self.shared).await {
-            log::warn!("[codemux::web_remote] relay transport stop: {error}");
-        }
+    async fn stop_relay(&self) -> Result<RelaySync, String> {
+        sync_relay(self.app, self.shared).await
     }
 }
 
@@ -1776,7 +1812,23 @@ impl<R: Runtime> TransportDriver for AppTransports<'_, R> {
 /// coming up; it is returned so a caller can decide whether it is fatal (only
 /// [`enable_core`] with relay mode off treats it so), and is recorded as the
 /// status's `bind_error` either way.
+///
+/// Callers that act only on the listener drop the relay outcome: Settings,
+/// enable and boot restore show the relay through the status
+/// (`relay_running`, and `registration_error`, where a failed or busy
+/// transition is recorded), and while relay is wanted its supervisor keeps
+/// retrying (see [`sync_relay`]). A live `connect`, which reports the relay
+/// to the CLI, uses [`reconcile_transports_outcome_with`].
 async fn reconcile_transports_with<D: TransportDriver>(shared: &Shared, driver: &D) -> Result<(), String> {
+    reconcile_transports_outcome_with(shared, driver).await.0
+}
+
+/// [`reconcile_transports_with`], also returning the relay transition's
+/// outcome.
+async fn reconcile_transports_outcome_with<D: TransportDriver>(
+    shared: &Shared,
+    driver: &D,
+) -> (Result<(), String>, Result<RelaySync, String>) {
     let (want_lan, want_relay) = desired_transports(&shared.config.lock().unwrap());
     let lan = if want_lan {
         driver.start_lan().await
@@ -1784,12 +1836,12 @@ async fn reconcile_transports_with<D: TransportDriver>(shared: &Shared, driver: 
         driver.stop_lan();
         Ok(())
     };
-    if want_relay {
-        driver.start_relay().await;
+    let relay = if want_relay {
+        driver.start_relay().await
     } else {
-        driver.stop_relay().await;
-    }
-    lan
+        driver.stop_relay().await
+    };
+    (lan, relay)
 }
 
 async fn reconcile_transports<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<(), String> {
@@ -2208,6 +2260,9 @@ pub async fn web_remote_retry<R: Runtime>(app: AppHandle<R>) -> Result<WebRemote
         // Restart registration so its first attempt runs now instead of at
         // the next backoff tick.
         registration::stop(&shared);
+        // Settings' retry reports the relay through the status it returns:
+        // a failed or busy transition is the `registration_error`, and the
+        // supervisor, running again, keeps retrying.
         let _ = sync_relay(&app, &shared).await;
     }
     emit_state_changed(&app);
@@ -3128,11 +3183,13 @@ mod tests {
         fn stop_lan(&self) {
             self.calls.lock().unwrap().push("stop_lan");
         }
-        async fn start_relay(&self) {
+        async fn start_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("start_relay");
+            Ok(RelaySync::Started { accepting: true })
         }
-        async fn stop_relay(&self) {
+        async fn stop_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("stop_relay");
+            Ok(RelaySync::Stopped)
         }
     }
 
@@ -3220,13 +3277,15 @@ mod tests {
         fn stop_lan(&self) {
             self.calls.lock().unwrap().push("stop_lan");
         }
-        async fn start_relay(&self) {
+        async fn start_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("start_relay");
             self.relay_started.notify_one();
             self.release_relay.notified().await;
+            Ok(RelaySync::Started { accepting: true })
         }
-        async fn stop_relay(&self) {
+        async fn stop_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("stop_relay");
+            Ok(RelaySync::Stopped)
         }
     }
 
@@ -3312,11 +3371,13 @@ mod tests {
         fn stop_lan(&self) {
             self.calls.lock().unwrap().push("stop_lan".into());
         }
-        async fn start_relay(&self) {
+        async fn start_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("start_relay".into());
+            Ok(RelaySync::Started { accepting: true })
         }
-        async fn stop_relay(&self) {
+        async fn stop_relay(&self) -> Result<RelaySync, String> {
             self.calls.lock().unwrap().push("stop_relay".into());
+            Ok(RelaySync::Stopped)
         }
     }
 
@@ -3352,8 +3413,8 @@ mod tests {
                 result
             }
             fn stop_lan(&self) { self.0.stop_lan() }
-            async fn start_relay(&self) { self.0.start_relay().await }
-            async fn stop_relay(&self) { self.0.stop_relay().await }
+            async fn start_relay(&self) -> Result<RelaySync, String> { self.0.start_relay().await }
+            async fn stop_relay(&self) -> Result<RelaySync, String> { self.0.stop_relay().await }
         }
         let driver = MovedMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
         let error = live_connect_with(&shared, &driver, saved_ok, saved_ok, true, None, Some(4399)).await.unwrap_err();
@@ -3382,8 +3443,8 @@ mod tests {
                 result
             }
             fn stop_lan(&self) { self.0.stop_lan() }
-            async fn start_relay(&self) { self.0.start_relay().await }
-            async fn stop_relay(&self) { self.0.stop_relay().await }
+            async fn start_relay(&self) -> Result<RelaySync, String> { self.0.start_relay().await }
+            async fn stop_relay(&self) -> Result<RelaySync, String> { self.0.stop_relay().await }
         }
         let driver = OffMeanwhile(TakenPortDriver { shared: &shared, taken: 4399, calls: Mutex::new(Vec::new()) });
         let saved = Mutex::new(Vec::new());
@@ -3891,7 +3952,7 @@ mod tests {
         // endpoint's key.
         let on = control_set_relay(app.handle(), true).await.expect("relay on is saved");
         assert!(on.relay_mode_enabled && !on.relay_running, "{on:?}");
-        let note = connect::relay_start_note(&serde_json::to_value(&on).unwrap()).expect("the connect reply says so");
+        let note = connect::relay_starting_note(&serde_json::to_value(&on).unwrap());
         assert!(note.contains(iroh::PREVIOUS_RELAY_STILL_STOPPING), "{note}");
         assert!(!shared.iroh.accepting());
         // The supervisor tries too, and does not reach registration.

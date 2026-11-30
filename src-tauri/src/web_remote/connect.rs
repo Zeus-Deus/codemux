@@ -1118,6 +1118,8 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
             .unwrap_or_else(|| "the running Codemux instance refused to set up remote access".into()));
     }
     let data = response.data.unwrap_or(json!({}));
+    // Decided by this `connect`'s own relay transition on the instance.
+    let relay_note = live_connect_relay(&data)?;
     let identity = data["account"].as_str().unwrap_or("the account stored on this machine").to_owned();
     let cfg = config_from_enable_status(&data["enable"]["status"]);
     println!();
@@ -1133,23 +1135,37 @@ async fn run_connect_live(opts: ConnectOptions) -> Result<(), String> {
             service: ServiceReport::RunningInstance,
         })
     );
-    if let Some(note) = relay_start_note(&data["enable"]["status"]) {
+    if let Some(note) = relay_note {
         println!("{note}");
     }
     Ok(())
 }
 
+/// What a live `connect` says about its relay, from the reply's
+/// `relay_outcome`: nothing more when it started, a note when it is still
+/// starting, and a failure when a change saved meanwhile turned relay off
+/// again, or when the instance is too old to say.
+pub(crate) fn live_connect_relay(data: &Value) -> Result<Option<String>, String> {
+    match data.get("relay_outcome").and_then(Value::as_str) {
+        Some("started") => Ok(None),
+        Some("starting") => Ok(Some(relay_starting_note(&data["enable"]["status"]))),
+        Some("superseded") => Err(CONNECT_SUPERSEDED.into()),
+        _ => Err(CONNECT_OUTCOME_UNKNOWN.into()),
+    }
+}
+
+const CONNECT_SUPERSEDED: &str = "A newer `codemux connect off` (or Settings) turned relay off before this `connect` took effect, so relay stays off. Your sign-in is saved. Run `codemux connect` again to turn relay on.";
+
+const CONNECT_OUTCOME_UNKNOWN: &str = "Your sign-in and remote-access settings are saved, but the running Codemux is older than this `codemux` command and can't say whether relay started. Restart the running Codemux with the updated version, then check `codemux connect status`.";
+
 /// What a live `connect` says when its reply shows the relay transport not
 /// running yet: the settings are saved, but the device can't be reached
 /// from anywhere until it starts.
-pub(crate) fn relay_start_note(status: &Value) -> Option<String> {
-    if status["relay_running"].as_bool() != Some(false) {
-        return None;
-    }
-    Some(match status["registration_error"].as_str() {
+pub(crate) fn relay_starting_note(status: &Value) -> String {
+    match status["registration_error"].as_str() {
         Some(error) => format!("⚠ The relay transport is not running yet ({error}). Codemux keeps retrying; check with `codemux connect status`."),
         None => "⚠ The relay transport is still starting. Check with `codemux connect status`.".to_string(),
-    })
+    }
 }
 
 const LIVE_CONNECT_UNSUPPORTED: &str = "The running Codemux is older than this `codemux` command and can't set up remote access from the command line. Restart it with the updated version, then run `codemux connect` again.";
@@ -1567,14 +1583,17 @@ async fn disconnect_live(
 /// Success for a live relay-off is the instance confirming the stop, which
 /// it does only once the relay is fully stopped under its transition lock,
 /// not readiness inferred from the status. An older instance sends no
-/// confirmation, so it is never taken as one.
+/// confirmation, so it is never taken as one; running `connect off` against
+/// it again cannot succeed, so it is told to restart.
 pub(crate) fn relay_off_confirmed(status: &Value) -> Result<(), String> {
-    if status["relay_stop_confirmed"].as_bool() == Some(true) && status["relay_mode_enabled"].as_bool() == Some(false) {
-        Ok(())
-    } else {
-        Err(RELAY_NOT_CONFIRMED_OFF.into())
+    match status.get("relay_stop_confirmed").and_then(Value::as_bool) {
+        None => Err(RELAY_OFF_UNCONFIRMABLE.into()),
+        Some(true) if status["relay_mode_enabled"].as_bool() == Some(false) => Ok(()),
+        Some(_) => Err(RELAY_NOT_CONFIRMED_OFF.into()),
     }
 }
+
+const RELAY_OFF_UNCONFIRMABLE: &str = "The running Codemux is older than this `codemux` command and can't confirm that the relay transport stopped, so from-anywhere access may still be on. Restart the running Codemux with the updated version, then run `codemux connect off` again.";
 
 const RELAY_NOT_CONFIRMED_OFF: &str = "The running Codemux did not confirm that the relay transport stopped, so from-anywhere access may still be on. Nothing else was changed. Run `codemux connect off` again, or turn relay off in Settings.";
 
@@ -1651,24 +1670,39 @@ mod tests {
     fn live_relay_off_needs_the_instance_to_confirm_the_relay_stopped() {
         assert!(relay_off_confirmed(&json!({"relay_mode_enabled": false, "relay_running": false, "relay_stop_confirmed": true})).is_ok());
         for reply in [
-            // An older instance, or a closing endpoint: not running is not
-            // a confirmed stop.
-            json!({"relay_mode_enabled": false, "relay_running": false}),
             json!({"relay_mode_enabled": false, "relay_running": false, "relay_stop_confirmed": false}),
             json!({"relay_mode_enabled": true, "relay_running": false, "relay_stop_confirmed": true}),
-            Value::Null,
         ] {
             assert_eq!(relay_off_confirmed(&reply).unwrap_err(), RELAY_NOT_CONFIRMED_OFF, "{reply}");
+        }
+        // An older instance sends no confirmation: not running is not a
+        // confirmed stop, and the fix is restarting it.
+        for reply in [json!({"relay_mode_enabled": false, "relay_running": false}), Value::Null] {
+            assert_eq!(relay_off_confirmed(&reply).unwrap_err(), RELAY_OFF_UNCONFIRMABLE, "{reply}");
         }
     }
 
     #[test]
-    fn a_live_connect_says_when_the_relay_is_not_running_yet() {
-        assert_eq!(relay_start_note(&json!({"relay_running": true})), None);
-        let starting = relay_start_note(&json!({"relay_running": false})).unwrap();
+    fn a_live_connect_reports_its_relay_from_its_own_transition() {
+        let reply = |outcome: Option<&str>, status: Value| {
+            let mut data = json!({"account": "a@example.com", "enable": {"status": status}});
+            if let Some(outcome) = outcome {
+                data["relay_outcome"] = json!(outcome);
+            }
+            live_connect_relay(&data)
+        };
+        assert_eq!(reply(Some("started"), json!({"relay_running": true})), Ok(None));
+        let starting = reply(Some("starting"), json!({"relay_running": false})).unwrap().unwrap();
         assert!(starting.contains("still starting"), "{starting}");
-        let failed = relay_start_note(&json!({"relay_running": false, "registration_error": "relay transport couldn't start: no network"})).unwrap();
+        let failed = reply(Some("starting"), json!({"relay_running": false, "registration_error": "relay transport couldn't start: no network"})).unwrap().unwrap();
         assert!(failed.contains("not running yet") && failed.contains("no network"), "{failed}");
+        // Off again before this `connect` took effect: a failure, never the
+        // "still starting" note, whatever the status snapshot says.
+        assert_eq!(reply(Some("superseded"), json!({"relay_running": false})), Err(CONNECT_SUPERSEDED.into()));
+        // An older instance can't say: restart it.
+        for outcome in [None, Some("unknown")] {
+            assert_eq!(reply(outcome, json!({"relay_running": true})), Err(CONNECT_OUTCOME_UNKNOWN.into()), "{outcome:?}");
+        }
     }
 
     // ── Unit file ────────────────────────────────────────────────

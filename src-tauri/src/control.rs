@@ -2666,7 +2666,7 @@ async fn dispatch_socket_request<R: Runtime>(
                     // reported but leaves the session and relay settings in
                     // place.
                     let db = app.state::<crate::database::DatabaseStore>().inner();
-                    let (account, enabled) = crate::web_remote::control_connect_with_account(app, args.scope, args.port, |key, value| {
+                    let (account, enabled, relay) = crate::web_remote::control_connect_with_account(app, args.scope, args.port, |key, value| {
                         crate::auth::cli_login::commit_connect_sign_in_with_setting(db, prepared, (key, value))
                             .map(|outcome| outcome.identity().to_string())
                     })
@@ -2674,6 +2674,9 @@ async fn dispatch_socket_request<R: Runtime>(
                     Ok::<_, String>(serde_json::json!({
                         "account": account,
                         "enable": serde_json::to_value(enabled).map_err(|error| error.to_string())?,
+                        // From this `connect`'s own relay transition; the CLI
+                        // decides its message and exit status from it.
+                        "relay_outcome": relay.as_str(),
                     }))
                 }.await,
             }
@@ -3481,6 +3484,64 @@ mod tests {
         assert_eq!(status["relay_running"], false, "{status}");
         crate::web_remote::connect::relay_off_confirmed(&status).expect("the CLI accepts this reply");
         assert!(!crate::web_remote::web_remote_status(app.handle().clone()).relay_running, "stopped before the reply");
+    }
+
+    /// A live `connect` queued behind another relay transition, while
+    /// `connect off` (or Settings) saves relay off: its own transition finds
+    /// relay off, and the CLI fails as superseded instead of printing the
+    /// success banner with a "still starting" note. The sign-in stays saved.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_connect_overtaken_by_a_relay_off_is_reported_superseded() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::init_test_file_database(&dir.path().join("codemux.db"));
+        crate::web_remote::update_config_headless(&db, |cfg| {
+            cfg.enabled = true;
+            cfg.lan_enabled = false;
+            cfg.lan_explicitly_disabled = true;
+            cfg.relay_mode_enabled = false;
+            Ok(())
+        })
+        .unwrap();
+        let session = serde_json::json!({
+            "revision": db.auth_session_revision().unwrap(),
+            "token": "live-connect",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "user": {"id": "u1", "email": "owner@example.com", "name": null, "image": null},
+        });
+        let app = operation_app_with(db);
+        app.manage(crate::web_remote::WebRemoteState::default());
+        let shared = app.state::<crate::web_remote::WebRemoteState>().shared();
+        shared.iroh.test_hooks().local_bind.store(true, std::sync::atomic::Ordering::Release);
+        crate::web_remote::ensure_config_hydrated(app.handle(), &shared);
+
+        let held = shared.iroh.transition().await.unwrap();
+        let connect = tokio::spawn({
+            let app = app.handle().clone();
+            async move { dispatch_request(&app, request("web_remote_connect", serde_json::json!({"session": session}))).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !crate::web_remote::config_snapshot(app.handle()).relay_mode_enabled {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("connect saved relay on");
+        crate::web_remote::commit_live_config(app.handle(), |cfg| {
+            crate::web_remote::connect::apply_disconnect_request(cfg);
+            Ok(((), true))
+        })
+        .unwrap();
+        drop(held);
+
+        let reply = connect.await.unwrap();
+        let data = reply.data.expect("the sign-in and settings were saved");
+        assert_eq!(data["relay_outcome"], "superseded", "{data}");
+        let refused = crate::web_remote::connect::live_connect_relay(&data).unwrap_err();
+        assert!(refused.contains("turned relay off before this `connect` took effect"), "{refused}");
+        let db = app.state::<crate::database::DatabaseStore>();
+        assert!(crate::auth::load_token(&db).is_some(), "the sign-in is saved");
+        assert!(!crate::web_remote::web_remote_status(app.handle().clone()).relay_running, "nothing started");
+        assert!(shared.iroh.fully_stopped());
     }
 
     /// Live `connect off` against an instance whose database file rejects
