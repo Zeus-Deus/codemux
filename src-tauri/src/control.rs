@@ -2615,12 +2615,18 @@ async fn dispatch_socket_request<R: Runtime>(
                     Some(shutdown) => accept_managed_shutdown(
                         std::env::var("INVOCATION_ID").ok().as_deref(),
                         &args.invocation_id,
-                        || crate::web_remote::commit_live_config(app, |cfg| {
+                        // The off save also makes the settings final, in the
+                        // same critical section: no change admitted earlier
+                        // or later reaches the settings row after it.
+                        || crate::web_remote::commit_final_live_config(app, |cfg| {
                             let relay_was_on = cfg.relay_mode_enabled;
                             crate::web_remote::connect::apply_managed_disconnect_request(cfg);
                             Ok((relay_was_on, true))
                         }),
-                        || shutdown.request(),
+                        || {
+                            crate::web_remote::serve::ShutdownAdmission::close_now(app);
+                            shutdown.request();
+                        },
                     ),
                 },
             }

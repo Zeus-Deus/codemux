@@ -255,8 +255,9 @@ pub(crate) struct Shared {
     config_hydrated: AtomicBool,
     /// Held while a save takes its snapshot of `config` and writes it, so
     /// saves reach the settings row in the order their snapshots were taken
-    /// and an older snapshot can never land over a newer one.
-    save_lock: Mutex<()>,
+    /// and an older snapshot can never land over a newer one. It also holds
+    /// whether the settings are final (see [`SaveGate`]).
+    save_lock: Mutex<SaveGate>,
     pub runtime: Mutex<Option<RunningServer>>,
     /// Serialises LAN-listener binds so the boot restore, the bind-retry loop,
     /// and a user-initiated enable/retry can never race two listeners onto
@@ -294,7 +295,7 @@ impl Default for Shared {
         Self {
             config: Mutex::new(WebRemoteConfig::default()),
             config_hydrated: AtomicBool::new(false),
-            save_lock: Mutex::new(()),
+            save_lock: Mutex::new(SaveGate::default()),
             runtime: Mutex::new(None),
             bind_lock: tokio::sync::Mutex::new(()),
             bind_error: Mutex::new(None),
@@ -833,6 +834,26 @@ async fn live_connect_with<D: TransportDriver>(
     }
 }
 
+/// Whether the saved settings may still change. Set once a managed service
+/// has durably saved remote access off for an accepted `connect off`, in the
+/// same critical section as that save; from then on no live save reaches the
+/// settings row, whenever its change was made, so the stop's off state is the
+/// one that stays on disk.
+#[derive(Default)]
+struct SaveGate {
+    stopping: bool,
+}
+
+pub(crate) const STOPPING: &str = "Codemux is stopping for `codemux connect off`; remote access is saved as off and can't be changed now.";
+
+/// Refuse a remote-access change once the settings are final.
+fn ensure_not_stopping(shared: &Shared) -> Result<(), String> {
+    if shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stopping {
+        return Err(STOPPING.into());
+    }
+    Ok(())
+}
+
 /// Decide, save and switch in one step: `decide` works on a copy of the live
 /// config and says whether it changed anything; a change is saved with
 /// `write` and made live only if the save succeeded, so nothing in memory (or
@@ -843,13 +864,30 @@ fn commit_checked<T>(
     write: impl FnOnce(&WebRemoteConfig) -> Result<(), String>,
     decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
-    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    commit_checked_then(shared, write, decide, false)
+}
+
+/// [`commit_checked`]; with `finalize`, a successful save also makes the
+/// settings final in the same critical section. A failed save never does.
+fn commit_checked_then<T>(
+    shared: &Shared,
+    write: impl FnOnce(&WebRemoteConfig) -> Result<(), String>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+    finalize: bool,
+) -> Result<T, String> {
+    let mut gate = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if gate.stopping {
+        return Err(STOPPING.into());
+    }
     let mut live = shared.config.lock().unwrap();
     let mut next = live.clone();
     let (result, changed) = decide(&mut next)?;
-    if changed {
+    if changed || finalize {
         write(&next).map_err(|error| format!("could not save the remote-access settings: {error}"))?;
         *live = next;
+    }
+    if finalize {
+        gate.stopping = true;
     }
     Ok(result)
 }
@@ -873,6 +911,7 @@ async fn enable_request<R: Runtime>(
     keep_lan_disabled: bool,
 ) -> Result<ControlEnableResult, String> {
     let shared = app.state::<WebRemoteState>().shared();
+    ensure_not_stopping(&shared)?;
     // Decide against the persisted config, never against the pre-boot default:
     // an enable with no flags must keep the persisted port/scope/relay, and
     // must not persist a default over them.
@@ -1092,8 +1131,14 @@ fn persist_config<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) {
 }
 
 /// Take a snapshot of the live config and write it, both under the save lock.
+/// Once the settings are final, nothing is written: a change made in memory
+/// before or after that point never reaches the settings row.
 fn save_snapshot(shared: &Shared, write: impl FnOnce(&WebRemoteConfig)) {
-    let _save = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let gate = shared.save_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if gate.stopping {
+        eprintln!("[web-remote] {STOPPING} A change was not saved.");
+        return;
+    }
     let cfg = shared.config.lock().unwrap().clone();
     write(&cfg);
 }
@@ -1118,10 +1163,28 @@ pub(crate) fn commit_live_config<R: Runtime, T>(
     app: &AppHandle<R>,
     decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
+    commit_live_config_then(app, decide, false)
+}
+
+/// [`commit_live_config`] that, on a successful save, makes the saved
+/// settings final for the rest of this process: the off state of an accepted
+/// `connect off` that no later change may overwrite.
+pub(crate) fn commit_final_live_config<R: Runtime, T>(
+    app: &AppHandle<R>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    commit_live_config_then(app, decide, true)
+}
+
+fn commit_live_config_then<R: Runtime, T>(
+    app: &AppHandle<R>,
+    decide: impl FnOnce(&mut WebRemoteConfig) -> Result<(T, bool), String>,
+    finalize: bool,
+) -> Result<T, String> {
     let shared = app.state::<WebRemoteState>().shared();
     ensure_config_hydrated(app, &shared);
     let db = app.state::<crate::database::DatabaseStore>();
-    let result = commit_checked(&shared, |cfg| save_config_to_db(&db, cfg), decide)?;
+    let result = commit_checked_then(&shared, |cfg| save_config_to_db(&db, cfg), decide, finalize)?;
     emit_state_changed(app);
     Ok(result)
 }
@@ -1721,6 +1784,7 @@ pub fn web_remote_status<R: Runtime>(app: AppHandle<R>) -> WebRemoteStatus {
 /// the enable stands: relay comes up, the bind failure is reported through the
 /// status's `bind_error`, and the retry loop keeps trying the listener.
 async fn enable_core<R: Runtime>(app: &AppHandle<R>, shared: &Arc<Shared>) -> Result<WebRemoteStatus, String> {
+    ensure_not_stopping(shared)?;
     // Enabling changes exactly one field. Hydrating first is what keeps the
     // `persist_config` below from writing the in-memory default over every
     // other persisted field (notably `relay_mode_enabled`).
@@ -1864,6 +1928,7 @@ async fn set_config_core<R: Runtime>(
     shared: &Arc<Shared>,
     change: ConfigChange,
 ) -> Result<WebRemoteStatus, String> {
+    ensure_not_stopping(shared)?;
     // Every `Some(…)` is an intentional change; every `None` must be left
     // exactly as persisted, which requires the persisted values to be in memory
     // before the write-back.
@@ -3116,6 +3181,76 @@ mod tests {
         assert_eq!(saved.len(), 2);
         assert!(!lan_wanted(&shared.config.lock().unwrap()));
         assert_eq!(*driver.0.calls.lock().unwrap(), ["stop_lan", "start_lan 4399", "start_relay"], "the listener was not restarted");
+    }
+
+    #[test]
+    fn nothing_saves_over_an_accepted_stop() {
+        let shared = std::sync::Arc::new(shared_with(WebRemoteConfig {
+            enabled: true,
+            lan_enabled: true,
+            relay_mode_enabled: true,
+            ..WebRemoteConfig::default()
+        }));
+        let disk = std::sync::Arc::new(Mutex::new(Vec::<WebRemoteConfig>::new()));
+        let record = |disk: &std::sync::Arc<Mutex<Vec<WebRemoteConfig>>>| {
+            let disk = disk.clone();
+            move |cfg: &WebRemoteConfig| -> Result<(), String> {
+                disk.lock().unwrap().push(cfg.clone());
+                Ok(())
+            }
+        };
+        // A Settings change has been made in memory and pauses before its
+        // save while the stop saves remote access off.
+        let (changed, resume) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        let settings = {
+            let (shared, disk) = (shared.clone(), disk.clone());
+            let (changed, resume) = (changed.0, resume.1);
+            std::thread::spawn(move || {
+                apply_config_change(&mut shared.config.lock().unwrap(), ConfigChange {
+                    relay_mode_enabled: Some(true),
+                    lan_enabled: Some(true),
+                    ..ConfigChange::default()
+                });
+                changed.send(()).unwrap();
+                resume.recv().unwrap();
+                save_snapshot(&shared, |cfg| disk.lock().unwrap().push(cfg.clone()));
+            })
+        };
+        changed.1.recv().unwrap();
+        commit_checked_then(&shared, record(&disk), |cfg| {
+            connect::apply_managed_disconnect_request(cfg);
+            Ok(((), true))
+        }, true)
+        .unwrap();
+        resume.0.send(()).unwrap();
+        settings.join().unwrap();
+
+        // A connect admitted before the stop, saving after it, is refused too.
+        let connect = commit_checked(&shared, record(&disk), |cfg| {
+            connect::apply_connect_request(cfg, None, None)?;
+            Ok(((), true))
+        });
+        assert_eq!(connect.unwrap_err(), STOPPING);
+        assert_eq!(ensure_not_stopping(&shared).unwrap_err(), STOPPING);
+
+        let disk = disk.lock().unwrap();
+        assert_eq!(disk.len(), 1, "only the stop's off state was written: {disk:?}");
+        assert!(!disk[0].relay_mode_enabled && !disk[0].lan_enabled && disk[0].lan_explicitly_disabled);
+    }
+
+    #[test]
+    fn a_failed_off_save_leaves_the_settings_changeable() {
+        let shared = shared_with(WebRemoteConfig { enabled: true, relay_mode_enabled: true, ..WebRemoteConfig::default() });
+        let failed = commit_checked_then(&shared, |_| Err("disk full".into()), |cfg| {
+            connect::apply_managed_disconnect_request(cfg);
+            Ok(((), true))
+        }, true);
+        assert!(failed.unwrap_err().contains("disk full"));
+        assert!(ensure_not_stopping(&shared).is_ok(), "the stop was not agreed to");
+        assert!(shared.config.lock().unwrap().relay_mode_enabled, "nothing changed");
+        let wrote = std::cell::Cell::new(false);
+        save_snapshot(&shared, |_| wrote.set(true));
+        assert!(wrote.get(), "later saves still work");
     }
 
     #[test]

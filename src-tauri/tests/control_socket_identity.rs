@@ -1225,8 +1225,15 @@ fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
     let created = serve.json("create_worktree_workspace", &json!({ "repo_path": repo, "branch": "feat", "layout": "empty" }).to_string(), &[]);
     assert_eq!(created["ok"], true, "{created}");
     let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
-    // Outlives the server's 20 s drain.
-    serve.save_project_scripts(&repo, json!({ "setup": ["sleep 25"] }));
+    // Says when it runs (the request then holds its shutdown lease), and
+    // stays blocked past the server's 20 s drain until the server has exited.
+    let (started, release) = (serve.root.path().join("setup-started"), serve.root.path().join("setup-release"));
+    let script = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+        started.display(),
+        release.display()
+    );
+    serve.save_project_scripts(&repo, json!({ "setup": [script] }));
     let mut setup = {
         let mut cmd = Command::new(CODEMUX);
         isolate(&mut cmd, serve.root.path());
@@ -1237,7 +1244,11 @@ fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
             .spawn()
             .unwrap()
     };
-    std::thread::sleep(Duration::from_secs(2));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the setup script never started:\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     let accepted = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-a"}), None, None);
     assert_eq!(accepted["ok"], true, "{accepted}");
@@ -1249,7 +1260,8 @@ fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
         assert!(Instant::now() < deadline, "the server did not stop itself:\n{}", serve.log());
         std::thread::sleep(Duration::from_millis(200));
     };
-    // This test started it; stop it by its own handle.
+    // Let the script finish, and stop the CLI this test started by its handle.
+    std::fs::write(&release, "").unwrap();
     let _ = setup.kill();
     let _ = setup.wait();
     assert!(status.success(), "an accepted stop exits 0 even when teardown fails ({status}):\n{}", serve.log());

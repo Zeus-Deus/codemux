@@ -72,6 +72,14 @@ impl ShutdownAdmission {
         app.try_state::<Self>().map(|admission| admission.try_admit()).transpose()
     }
 
+    /// Refuse new requests from now on without waiting for those in flight:
+    /// an accepted `connect off` has made the settings final.
+    pub(crate) fn close_now<R: Runtime>(app: &AppHandle<R>) {
+        if let Some(admission) = app.try_state::<Self>() {
+            admission.closed.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn check_open<R: Runtime>(app: &AppHandle<R>) -> Result<(), &'static str> {
         app.try_state::<Self>().map_or(Ok(()), |admission| admission.ensure_open())
     }

@@ -1427,13 +1427,22 @@ const MANAGED_REPLACED: &str = "codemux.service turned remote access off and sto
 
 const MANAGED_STILL_STOPPING: &str = "codemux.service saved remote access as off and is stopping, but has not stopped yet. Nothing else was changed. Run `codemux connect off` again once it has stopped to remove the unit.";
 
+/// How many of the stopped run's last journal lines are searched for the note.
+const STOP_NOTE_LINES: &str = "200";
+
 /// The teardown problem `serve` logged for run `run`, if any: only its own
-/// marker line from that run's journal, nothing else.
+/// marker line from that run's journal, nothing else. Best effort and
+/// bounded: the run's last few hundred entries, read for at most 5 s
+/// (`--grep` is not used because journald can be built without it). No note
+/// is reported when the journal cannot be read.
 fn managed_stop_note(host: &dyn ServiceHost, run: &str) -> Option<String> {
     let filter = format!("_SYSTEMD_INVOCATION_ID={run}");
-    let journal = host.run("journalctl", &["--user", &filter, "-o", "cat", "--no-pager"]).ok()?;
+    let journal = host
+        .run("timeout", &["5", "journalctl", "--user", &filter, "-o", "cat", "--no-pager", "-n", STOP_NOTE_LINES])
+        .ok()
+        .filter(|journal| journal.success)?;
     journal.stdout.lines().rev().find_map(|line| {
-        line.strip_prefix(super::serve::MANAGED_STOP_NOTE).map(|note| note.trim().to_string())
+        line.strip_prefix(super::serve::MANAGED_STOP_NOTE).map(|note| note.chars().take(500).collect::<String>().trim().to_string())
     })
 }
 
@@ -2328,6 +2337,15 @@ mod tests {
         let text = format_disconnect_report(&report);
         assert!(text.contains("shutdown was not clean: the drain timed out"), "{text}");
         assert!(!text.contains("shutting down…"), "only the marked line is passed on");
+    }
+
+    #[test]
+    fn an_unreadable_journal_means_no_note() {
+        let host = FakeHost::new().script("_SYSTEMD_INVOCATION_ID=run-1", fail("No journal files were found."));
+        assert_eq!(managed_stop_note(&host, "run-1"), None);
+        assert!(host.ran("timeout 5 journalctl") && host.ran("-n 200"), "the lookup is bounded");
+        let quiet = FakeHost::new();
+        assert_eq!(managed_stop_note(&quiet, "run-1"), None, "a clean stop logs no note");
     }
 
     #[tokio::test]
