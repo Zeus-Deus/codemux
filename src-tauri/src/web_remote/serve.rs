@@ -32,11 +32,21 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 #[derive(Default)]
 pub struct ServeShutdown {
     requested: Arc<tokio::sync::Notify>,
+    /// An owner-approved `connect off` asked for this stop, after its off
+    /// settings were saved.
+    accepted: AtomicBool,
 }
 
+/// Starts the line `serve` logs when the teardown after an accepted
+/// `connect off` reported a problem; `codemux connect off` looks for it in
+/// that run's journal.
+pub(crate) const MANAGED_STOP_NOTE: &str = "[codemux serve] stopped for `codemux connect off`; teardown reported:";
+
 impl ServeShutdown {
-    /// Stop shortly after the current reply has been written.
+    /// Stop shortly after the current reply has been written. Only called
+    /// once the off settings are saved.
     pub(crate) fn request(&self) {
+        self.accepted.store(true, Ordering::Release);
         let requested = Arc::clone(&self.requested);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -265,8 +275,25 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
     });
     let persistence_result = flush_shutdown_state(app.handle(), drain_result);
     crate::agent_browser::kill_stream_daemons();
+    let accepted = app.state::<ServeShutdown>().accepted.load(Ordering::Acquire);
     drop(app);
-    result.and(coordinator_result).and(persistence_result)
+    let (outcome, note) = stop_outcome(accepted, result.and(coordinator_result).and(persistence_result));
+    if let Some(note) = note {
+        eprintln!("{note}");
+    }
+    outcome
+}
+
+/// The exit outcome of `serve`. After an accepted `connect off` the stop is
+/// intentional and its off settings are already on disk, so a teardown
+/// problem (a request that outlived the drain, a failed cleanup) is logged
+/// rather than returned: returning it would exit non-zero, and the unit's
+/// `Restart=on-failure` would start the service again.
+fn stop_outcome(accepted_managed_stop: bool, outcome: Result<(), String>) -> (Result<(), String>, Option<String>) {
+    match outcome {
+        Err(error) if accepted_managed_stop => (Ok(()), Some(format!("{MANAGED_STOP_NOTE} {error}"))),
+        outcome => (outcome, None),
+    }
 }
 
 fn flush_shutdown_state<R: Runtime>(app: &AppHandle<R>, drain_result: Result<(), String>) -> Result<(), String> {
@@ -328,7 +355,7 @@ pub async fn serve_startup<R: tauri::Runtime>(
     // itself starts there. An omitted `--relay` never turns a persisted relay
     // off.
     let has_lan_flags = opts.scope.is_some() || opts.port.is_some();
-    let (scope, keep_lan_disabled) = web_remote::update_live_config(handle, |cfg| {
+    let (scope, keep_lan_disabled) = web_remote::commit_live_config(handle, |cfg| {
         let keep_lan_disabled = web_remote::keeps_lan_disabled(
             cfg.relay_mode_enabled,
             cfg.lan_enabled,
@@ -344,8 +371,9 @@ pub async fn serve_startup<R: tauri::Runtime>(
         if turn_relay_on {
             cfg.relay_mode_enabled = true;
         }
-        ((scope, keep_lan_disabled), turn_relay_on)
-    });
+        Ok(((scope, keep_lan_disabled), turn_relay_on))
+    })
+    .map_err(|e| format!("could not turn the relay on: {e}"))?;
 
     // A saved LAN-off choice must not come back listening on the network after
     // a restart, even if relay mode was turned off. Explicit `--scope` /
@@ -494,6 +522,17 @@ fn dev_dist_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accepted_managed_stop_exits_cleanly_even_if_teardown_fails() {
+        let (outcome, note) = stop_outcome(true, Err("a request outlived the drain".into()));
+        assert_eq!(outcome, Ok(()), "a clean exit, so Restart=on-failure leaves it stopped");
+        let note = note.expect("the problem is still logged");
+        assert!(note.starts_with(MANAGED_STOP_NOTE) && note.contains("outlived the drain"), "{note}");
+        assert_eq!(stop_outcome(true, Ok(())), (Ok(()), None));
+        // Any other stop keeps reporting failure, so a crash still restarts.
+        assert_eq!(stop_outcome(false, Err("boom".into())), (Err("boom".into()), None));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn timed_out_shutdown_keeps_requests_closed() {

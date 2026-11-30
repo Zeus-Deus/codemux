@@ -1212,3 +1212,53 @@ fn only_the_named_run_shuts_itself_down_for_the_owner() {
     assert_eq!(error_code(&unproven), "owner_proof_required", "{unproven}");
 }
 
+/// After an accepted `connect off`, a teardown that does not finish cleanly
+/// (here, a setup script still running past the drain) is logged, but the
+/// server still exits 0, so `Restart=on-failure` does not start it again.
+#[test]
+fn an_accepted_managed_stop_exits_cleanly_even_when_the_drain_times_out() {
+    let mut serve = Serve::start(&[("INVOCATION_ID", "run-a")]);
+    let repo = serve.root.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "trunk"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "first"]);
+    let created = serve.json("create_worktree_workspace", &json!({ "repo_path": repo, "branch": "feat", "layout": "empty" }).to_string(), &[]);
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["data"]["workspace_id"].as_str().unwrap().to_owned();
+    // Outlives the server's 20 s drain.
+    serve.save_project_scripts(&repo, json!({ "setup": ["sleep 25"] }));
+    let mut setup = {
+        let mut cmd = Command::new(CODEMUX);
+        isolate(&mut cmd, serve.root.path());
+        cmd.args(["json", "rerun_setup", &json!({ "workspace_id": id }).to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    std::thread::sleep(Duration::from_secs(2));
+
+    let accepted = serve.raw("web_remote_managed_shutdown", json!({"invocation_id": "run-a"}), None, None);
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let status = loop {
+        if let Some(status) = serve.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server did not stop itself:\n{}", serve.log());
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    // This test started it; stop it by its own handle.
+    let _ = setup.kill();
+    let _ = setup.wait();
+    assert!(status.success(), "an accepted stop exits 0 even when teardown fails ({status}):\n{}", serve.log());
+    assert!(
+        serve.log().contains("stopped for `codemux connect off`; teardown reported:"),
+        "the teardown problem is logged:\n{}", serve.log()
+    );
+    let saved = saved_remote_config(serve.root.path());
+    assert_eq!(saved["relay_mode_enabled"], false, "{saved}");
+    assert_eq!(saved["lan_enabled"], false, "{saved}");
+}
+

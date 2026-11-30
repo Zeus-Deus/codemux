@@ -904,6 +904,9 @@ pub struct DisconnectReport {
     pub relay_turned_off: bool,
     /// A running desktop or manually started instance applied the change.
     pub instance_running: bool,
+    /// What the managed service reported while it stopped itself, when its
+    /// teardown was not clean.
+    pub stop_note: Option<String>,
     /// `None` when signed out.
     pub identity: Option<String>,
 }
@@ -928,6 +931,11 @@ pub fn format_disconnect_report(report: &DisconnectReport) -> String {
         out.push_str(
             "  The Codemux instance running on this machine applied the change immediately.\n",
         );
+    }
+    if let Some(note) = &report.stop_note {
+        out.push_str(&format!(
+            "  The service saved this before it stopped, but its shutdown was not clean: {note}\n"
+        ));
     }
     match &report.identity {
         Some(identity) => out.push_str(&format!(
@@ -1291,6 +1299,7 @@ pub async fn run_connect_off() -> Result<(), String> {
             service_supported: disconnected.service_supported,
             relay_turned_off: disconnected.relay_turned_off,
             instance_running: disconnected.instance_running,
+            stop_note: disconnected.stop_note,
             identity,
         })
     );
@@ -1358,8 +1367,11 @@ where
             };
             let relay_turned_off = shutdown(run.clone()).await?;
             wait_for_run_to_end(host, &run)?;
+            // The off settings are saved; finish the removal either way, and
+            // pass on a teardown problem the stopped run logged.
             let mut report = offline_disconnect(db, Some(host), backend_reachable, acquire_layout_lock)?;
             report.relay_turned_off = relay_turned_off;
+            report.stop_note = managed_stop_note(host, &run);
             Ok(report)
         }
         DisconnectRoute::Offline => offline_disconnect(db, host, backend_reachable, acquire_layout_lock),
@@ -1414,6 +1426,16 @@ const SHUTDOWN_POLL_ATTEMPTS: usize = 60;
 const MANAGED_REPLACED: &str = "codemux.service turned remote access off and stopped, but a new run of it started before the unit was removed. That run was left installed and running. Run `codemux connect off` again to turn it off.";
 
 const MANAGED_STILL_STOPPING: &str = "codemux.service saved remote access as off and is stopping, but has not stopped yet. Nothing else was changed. Run `codemux connect off` again once it has stopped to remove the unit.";
+
+/// The teardown problem `serve` logged for run `run`, if any: only its own
+/// marker line from that run's journal, nothing else.
+fn managed_stop_note(host: &dyn ServiceHost, run: &str) -> Option<String> {
+    let filter = format!("_SYSTEMD_INVOCATION_ID={run}");
+    let journal = host.run("journalctl", &["--user", &filter, "-o", "cat", "--no-pager"]).ok()?;
+    journal.stdout.lines().rev().find_map(|line| {
+        line.strip_prefix(super::serve::MANAGED_STOP_NOTE).map(|note| note.trim().to_string())
+    })
+}
 
 /// Wait until the run that agreed to stop has ended. A different run
 /// meanwhile is a replacement: refuse, and leave it alone.
@@ -1505,6 +1527,7 @@ async fn disconnect_live(
         service_supported,
         relay_turned_off,
         instance_running: true,
+        stop_note: None,
         identity: None,
     })
 }
@@ -1567,6 +1590,7 @@ fn offline_disconnect<G>(
         service_supported,
         relay_turned_off,
         instance_running: false,
+        stop_note: None,
         identity: None,
     })
 }
@@ -2276,6 +2300,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stop_that_was_not_clean_is_reported_and_the_unit_still_removed() {
+        let db = crate::database::init_test_database();
+        relay_and_lan_on(&db);
+        let journal = format!(
+            "[codemux serve] shutting down…\n{} the drain timed out\n",
+            super::super::serve::MANAGED_STOP_NOTE
+        );
+        let host = FakeHost::new()
+            .with_unit_installed()
+            .active_after(&["active", "inactive"])
+            .runs(&["run-1"])
+            .script("_SYSTEMD_INVOCATION_ID=run-1", ok(&journal));
+        let report = connect_off_with(
+            &db,
+            Some(&host),
+            true,
+            reachable_only_at_first(),
+            |_| async { Ok(service_saves_off(&db)) },
+            || async { panic!("a managed backend is not driven like a desktop") },
+            || Ok(()),
+        )
+        .await
+        .expect("the settings are off, so the removal completes");
+        assert_eq!(report.stop_note.as_deref(), Some("the drain timed out"));
+        assert!(report.service_removed && !host.unit_exists());
+        let text = format_disconnect_report(&report);
+        assert!(text.contains("shutdown was not clean: the drain timed out"), "{text}");
+        assert!(!text.contains("shutting down…"), "only the marked line is passed on");
+    }
+
+    #[tokio::test]
     async fn a_run_that_replaces_the_stopping_one_is_left_alone() {
         let db = crate::database::init_test_database();
         relay_and_lan_on(&db);
@@ -2870,6 +2925,7 @@ mod tests {
             service_supported: true,
             relay_turned_off: true,
             instance_running: false,
+            stop_note: None,
             identity: Some("user@example.com".to_string()),
         });
         assert!(text.contains("✓ Background service stopped and removed (codemux.service)"));
@@ -2886,6 +2942,7 @@ mod tests {
             service_supported: true,
             relay_turned_off: false,
             instance_running: false,
+            stop_note: None,
             identity: None,
         });
         assert!(text.contains("No background service was installed"));
@@ -2907,6 +2964,7 @@ mod tests {
             service_supported: true,
             relay_turned_off: true,
             instance_running: true,
+            stop_note: None,
             identity: None,
         });
         assert!(text.contains("applied the change immediately"), "{text}");

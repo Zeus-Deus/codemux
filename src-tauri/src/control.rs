@@ -1272,6 +1272,24 @@ fn registry_caller(caller: &SocketCaller) -> Result<crate::agent_control::Contro
     }
 }
 
+/// `web_remote_managed_shutdown` once its caller is authorized: only the
+/// named run accepts, and the off settings must be on disk before the stop
+/// is agreed to. A failed save changes nothing, keeps the server running and
+/// is returned to the caller.
+fn accept_managed_shutdown(
+    own_run: Option<&str>,
+    requested_run: &str,
+    save_off: impl FnOnce() -> Result<bool, String>,
+    stop: impl FnOnce(),
+) -> Result<Value, String> {
+    if own_run.filter(|run| !run.is_empty()) != Some(requested_run) {
+        return Err(format!("invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}"));
+    }
+    let relay_was_on = save_off()?;
+    stop();
+    Ok(serde_json::json!({ "stopping": true, "relay_was_on": relay_was_on }))
+}
+
 /// The refusal of `web_remote_managed_shutdown` by a server that is not the
 /// named run of the managed service. `codemux connect off` recognises it.
 pub(crate) const MANAGED_SHUTDOWN_OTHER_RUN: &str = "This Codemux is not that run of codemux.service";
@@ -2592,24 +2610,19 @@ async fn dispatch_socket_request<R: Runtime>(
             struct Args { invocation_id: String }
             match serde_json::from_value::<Args>(request.params.clone()) {
                 Err(error) => Err(error.to_string()),
-                Ok(args) => {
-                    let own_run = std::env::var("INVOCATION_ID").ok().filter(|id| !id.is_empty());
-                    match app.try_state::<crate::web_remote::serve::ServeShutdown>() {
-                        _ if own_run.as_deref() != Some(args.invocation_id.as_str()) => Err(format!(
-                            "invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}"
-                        )),
-                        None => Err(format!("invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}")),
-                        Some(shutdown) => {
-                            let relay_was_on = crate::web_remote::update_live_config(app, |cfg| {
-                                let relay_was_on = cfg.relay_mode_enabled;
-                                crate::web_remote::connect::apply_managed_disconnect_request(cfg);
-                                (relay_was_on, true)
-                            });
-                            shutdown.request();
-                            Ok(serde_json::json!({ "stopping": true, "relay_was_on": relay_was_on }))
-                        }
-                    }
-                }
+                Ok(args) => match app.try_state::<crate::web_remote::serve::ServeShutdown>() {
+                    None => Err(format!("invalid_target: {MANAGED_SHUTDOWN_OTHER_RUN}")),
+                    Some(shutdown) => accept_managed_shutdown(
+                        std::env::var("INVOCATION_ID").ok().as_deref(),
+                        &args.invocation_id,
+                        || crate::web_remote::commit_live_config(app, |cfg| {
+                            let relay_was_on = cfg.relay_mode_enabled;
+                            crate::web_remote::connect::apply_managed_disconnect_request(cfg);
+                            Ok((relay_was_on, true))
+                        }),
+                        || shutdown.request(),
+                    ),
+                },
             }
         }
         "web_remote_connect" => {
@@ -3048,6 +3061,22 @@ mod tests {
 
     fn refused_with(response: &ControlResponse, code: &str) -> bool {
         !response.ok && response.error.as_deref().is_some_and(|error| error.starts_with(&format!("{code}: ")))
+    }
+
+    #[test]
+    fn a_managed_stop_is_agreed_to_only_after_its_settings_are_saved() {
+        let stopped = std::cell::Cell::new(false);
+        let failed = accept_managed_shutdown(Some("run-a"), "run-a", || Err("disk full".into()), || stopped.set(true));
+        assert!(failed.unwrap_err().contains("disk full"));
+        assert!(!stopped.get(), "no stop on an unsaved change");
+        for own in [None, Some(""), Some("run-b")] {
+            let other = accept_managed_shutdown(own, "run-a", || panic!("nothing is saved for another run"), || stopped.set(true));
+            assert!(other.unwrap_err().contains(MANAGED_SHUTDOWN_OTHER_RUN), "{own:?}");
+        }
+        assert!(!stopped.get());
+        let accepted = accept_managed_shutdown(Some("run-a"), "run-a", || Ok(true), || stopped.set(true)).unwrap();
+        assert_eq!(accepted, serde_json::json!({"stopping": true, "relay_was_on": true}));
+        assert!(stopped.get());
     }
 
     #[test]
