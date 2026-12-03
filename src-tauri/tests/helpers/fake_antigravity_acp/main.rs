@@ -109,6 +109,35 @@ fn shell_updates() {
         "rawOutput": null
     }));
     tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "supplemented", "kind": "execute",
+        "status": "in_progress", "rawInput": { "command": "npm run build" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "supplemented",
+        "rawOutput": { "combined_output": "Build output\n", "exit_code": 4 },
+        "content": [{ "type": "content", "content": { "type": "text", "text": "Building project" } }]
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "supplemented", "status": "completed",
+        "content": [{ "type": "terminal", "terminalId": "build-terminal" }]
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "mixed", "kind": "execute",
+        "status": "in_progress", "rawInput": { "command": "npm run report" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "mixed", "status": "completed",
+        "rawOutput": { "exit_code": 0 },
+        "content": [
+            { "type": "content", "content": { "type": "text", "text": "old output\n".repeat(900) } },
+            { "type": "terminal", "terminalId": "report-terminal" },
+            { "type": "content", "content": {
+                "type": "text", "text": format!("💡{}", "a".repeat(7_988))
+            } },
+            { "type": "content", "content": { "type": "text", "text": "last line" } }
+        ]
+    }));
+    tool_update(json!({
         "sessionUpdate": "tool_call", "toolCallId": "late", "kind": "execute",
         "status": "pending"
     }));

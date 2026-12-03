@@ -21,7 +21,9 @@ pub(crate) struct ShellCalls(HashMap<String, ShellCall>);
 struct ShellCall {
     command: Option<String>,
     cwd: Option<String>,
-    output: Option<Value>,
+    raw_text: Option<String>,
+    acp_text: Option<String>,
+    acp_blocks: Vec<Value>,
     exit_code: Option<i64>,
 }
 
@@ -96,30 +98,66 @@ impl ShellCall {
                 )
             })
             .or_else(|| output.as_str());
-        if let Some(text) = text.filter(|text| !text.is_empty()) {
-            self.output = Some(Value::String(bound_output(text)));
-        } else if let Some(content) = update
-            .get("content")
-            .filter(|content| !content.is_null() && !content.as_array().is_some_and(Vec::is_empty))
+        if let Some(text) = text.filter(|text| !text.is_empty() || self.raw_text.is_none()) {
+            self.raw_text = Some(bound_output(&[text]));
+        }
+        if let Some(content) = update.get("content") {
+            self.observe_acp_content(content);
+        }
+    }
+
+    fn observe_acp_content(&mut self, content: &Value) {
+        let content = match content {
+            Value::Array(blocks) => blocks.as_slice(),
+            _ => std::slice::from_ref(content),
+        };
+        let mut lines = Vec::new();
+        let mut blocks = Vec::new();
+        for block in content {
+            let block = match (block["type"].as_str(), block.get("content")) {
+                (Some("content"), Some(content)) => content,
+                _ => block,
+            };
+            let text = block.as_str().or_else(|| match block["type"].as_str() {
+                None | Some("text") => block["text"].as_str(),
+                _ => None,
+            });
+            if let Some(text) = text {
+                lines.push(text);
+            } else if !block.is_null() {
+                blocks.push(block.clone());
+            }
+        }
+        // ACP updates can provide text and attachments in separate frames.
+        if !lines.is_empty()
+            && (self.acp_text.is_none() || lines.iter().any(|line| !line.is_empty()))
         {
-            self.output = Some(normalize_acp_content(content));
-        } else if self.output.is_none() && text.is_some() {
-            self.output = Some(Value::String(String::new()));
+            self.acp_text = Some(bound_output(&lines));
+        }
+        if !blocks.is_empty() {
+            self.acp_blocks = blocks;
         }
     }
 
     fn result(&self) -> Option<(Value, bool)> {
-        if self.output.is_none() && self.exit_code.is_none() {
-            return None;
-        }
-        let result = match &self.output {
-            Some(Value::String(text)) => {
-                json!({ "text": text, "exitCode": self.exit_code })
+        let text = self
+            .raw_text
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .or(self.acp_text.as_deref())
+            .or(self.raw_text.as_deref());
+        let result = if self.acp_blocks.is_empty() {
+            if text.is_none() && self.exit_code.is_none() {
+                return None;
             }
-            Some(content) => {
-                json!({ "content": content, "exitCode": self.exit_code })
+            json!({ "text": text.unwrap_or_default(), "exitCode": self.exit_code })
+        } else {
+            let mut content = Vec::with_capacity(self.acp_blocks.len() + 1);
+            if let Some(text) = text.filter(|text| !text.is_empty()) {
+                content.push(json!({ "type": "text", "text": text }));
             }
-            None => json!({ "text": "", "exitCode": self.exit_code }),
+            content.extend(self.acp_blocks.iter().cloned());
+            json!({ "content": content, "exitCode": self.exit_code })
         };
         Some((result, self.exit_code.is_some_and(|code| code != 0)))
     }
@@ -148,39 +186,27 @@ fn update_field(field: &mut Option<String>, value: Option<&str>) -> bool {
     true
 }
 
-fn normalize_acp_content(content: &Value) -> Value {
-    if let Some(text) = content.as_str() {
-        return Value::String(bound_output(text));
+fn bound_output(lines: &[&str]) -> String {
+    let mut remaining = MAX_OUTPUT_BYTES;
+    for (index, line) in lines.iter().enumerate().rev() {
+        if line.len() > remaining {
+            let start = line.ceil_char_boundary(line.len() - remaining);
+            let mut output = format!("{TRUNCATED_OUTPUT}{}", &line[start..]);
+            for line in &lines[index + 1..] {
+                output.push('\n');
+                output.push_str(line);
+            }
+            return output;
+        }
+        remaining -= line.len();
+        if index > 0 {
+            if remaining == 0 {
+                return format!("{TRUNCATED_OUTPUT}{}", lines[index..].join("\n"));
+            }
+            remaining -= 1; // Separator before this block.
+        }
     }
-    let Some(blocks) = content.as_array() else {
-        return content.clone();
-    };
-    let blocks: Vec<_> = blocks
-        .iter()
-        .map(
-            |block| match (block["type"].as_str(), block.get("content")) {
-                (Some("content"), Some(content)) => content,
-                _ => block,
-            },
-        )
-        .collect();
-    let text = blocks
-        .iter()
-        .map(|block| block.as_str().or_else(|| block["text"].as_str()))
-        .collect::<Option<Vec<_>>>();
-    match text {
-        Some(lines) => Value::String(bound_output(&lines.join("\n"))),
-        None => Value::Array(blocks.into_iter().cloned().collect()),
-    }
-}
-
-fn bound_output(text: &str) -> String {
-    if text.len() > MAX_OUTPUT_BYTES {
-        let start = text.ceil_char_boundary(text.len() - MAX_OUTPUT_BYTES);
-        format!("{TRUNCATED_OUTPUT}{}", &text[start..])
-    } else {
-        text.to_owned()
-    }
+    lines.join("\n")
 }
 
 fn string_field<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
