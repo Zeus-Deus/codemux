@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::agent_provider::antigravity::tool_calls::ShellCalls;
 use crate::agent_provider::{
     pricing, ApprovalDecision, CompletedItem, ContentDelta, ContextUsageTracker, CostSource,
     ProviderError, ProviderKind, ProviderRuntimeEvent, ProviderSessionId, RequestId, SendOutcome,
@@ -19,7 +20,7 @@ use crate::agent_provider::{
     TurnStatus, TurnUsage,
 };
 use crate::json_rpc_child::{
-    IncomingRequest, JsonRpcChild, Notification, RpcChildError, RpcError, SpawnConfig,
+    ChildMessage, IncomingRequest, JsonRpcChild, Notification, RpcChildError, RpcError, SpawnConfig,
 };
 
 use super::protocol::{
@@ -344,6 +345,7 @@ pub(crate) struct AcpSessionState {
     /// Bumped by every native mode report, so a mode Codemux set never
     /// replaces a report that arrived while that request was in flight.
     antigravity_native_revision: u64,
+    antigravity_shell_calls: ShellCalls,
 }
 
 // Authority rejection is local to an undispatched input, not a provider failure.
@@ -365,6 +367,7 @@ impl AcpSessionState {
     /// but every claim must come through here so interrupt targeting
     /// stays accurate.
     fn claim_turn(&mut self) -> u64 {
+        self.antigravity_shell_calls.clear();
         self.turn_generation = self.turn_generation.wrapping_add(1);
         self.turn_generation
     }
@@ -434,7 +437,7 @@ pub(crate) struct AcpSession {
     event_tx: broadcast::Sender<ProviderRuntimeEvent>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     queue_cleanup_tasks: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
-    /// Ordering barriers into the two tasks that consume child messages.
+    /// Ordering barriers into the tasks that consume child messages.
     /// See [`AcpSession::await_child_messages_drained`].
     notification_barrier_tx: mpsc::UnboundedSender<NotificationBarrier>,
     request_barrier_tx: mpsc::UnboundedSender<NotificationBarrier>,
@@ -528,15 +531,11 @@ impl AcpSession {
             .map_err(|error| map_spawn_error(error, dialect))?,
         };
         let child = Arc::new(child);
+        let receiver_claimed = || ProviderError::RpcError {
+            message: format!("{} ACP message receiver was already claimed", dialect.label()),
+        };
         let notification_rx = child.notifications();
-        let request_rx = child
-            .incoming_requests()
-            .ok_or_else(|| ProviderError::RpcError {
-                message: format!(
-                    "{} ACP request receiver was already claimed",
-                    dialect.label()
-                ),
-            })?;
+        let request_rx = child.incoming_requests().ok_or_else(receiver_claimed)?;
 
         let setup = async {
             let initialized = child
@@ -761,6 +760,13 @@ impl AcpSession {
                 return Err(error);
             }
         };
+        // A load can replay the transcript before its RPC responds. Enable
+        // ordered delivery only when the session is ready to consume it.
+        let ordered_rx = if dialect.is_antigravity() {
+            Some(child.ordered_messages().ok_or_else(receiver_claimed)?)
+        } else {
+            None
+        };
         if let Some(mcp) = &mcp {
             mcp.session.bind_session(&provider_session_id);
         }
@@ -800,6 +806,7 @@ impl AcpSession {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 antigravity_native_revision: 0,
+                antigravity_shell_calls: ShellCalls::default(),
             }),
             cwd,
             on_device: remote.is_some(),
@@ -822,6 +829,7 @@ impl AcpSession {
             .start_background_tasks(
                 notification_rx,
                 request_rx,
+                ordered_rx,
                 notification_barrier_rx,
                 request_barrier_rx,
             )
@@ -913,10 +921,46 @@ impl AcpSession {
     async fn start_background_tasks(
         self: &Arc<Self>,
         mut notification_rx: broadcast::Receiver<Notification>,
-        mut request_rx: tokio::sync::mpsc::Receiver<IncomingRequest>,
+        mut request_rx: mpsc::Receiver<IncomingRequest>,
+        ordered_rx: Option<mpsc::Receiver<ChildMessage>>,
         mut notification_barrier_rx: mpsc::UnboundedReceiver<NotificationBarrier>,
         mut request_barrier_rx: mpsc::UnboundedReceiver<NotificationBarrier>,
     ) {
+        if let Some(mut messages) = ordered_rx {
+            let session = Arc::clone(self);
+            let task = tokio::spawn(async move {
+                // Setup messages already routed to the original receivers
+                // precede everything in the ordered stream.
+                loop {
+                    match notification_rx.try_recv() {
+                        Ok(notification) => session.handle_notification(notification).await,
+                        Err(broadcast::error::TryRecvError::Lagged(count)) => session.warn_notification_lag(count),
+                        Err(_) => break,
+                    }
+                }
+                while let Ok(request) = request_rx.try_recv() {
+                    session.handle_request(request).await;
+                }
+                drop(notification_rx);
+                drop(request_rx);
+                loop {
+                    tokio::select! {
+                        biased;
+                        received = messages.recv() => match received {
+                            Some(ChildMessage::Notification(notification)) => session.handle_notification(notification).await,
+                            Some(ChildMessage::Request(request)) => session.handle_request(request).await,
+                            None => break,
+                        },
+                        barrier = notification_barrier_rx.recv() => match barrier {
+                            Some(ack) => { let _ = ack.send(()); }
+                            None => break,
+                        },
+                    }
+                }
+            });
+            self.tasks.lock().await.push(task);
+            return;
+        }
         let notifications = Arc::clone(self);
         let notification_task = tokio::spawn(async move {
             loop {
@@ -928,12 +972,7 @@ impl AcpSession {
                     biased;
                     received = notification_rx.recv() => match received {
                         Ok(notification) => notifications.handle_notification(notification).await,
-                        Err(broadcast::error::RecvError::Lagged(count)) => {
-                            notifications.warn(
-                                format!("{} ACP notification stream dropped {count} messages", notifications.dialect.label()),
-                                None,
-                            );
-                        }
+                        Err(broadcast::error::RecvError::Lagged(count)) => notifications.warn_notification_lag(count),
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                     barrier = notification_barrier_rx.recv() => match barrier {
@@ -967,6 +1006,13 @@ impl AcpSession {
             .lock()
             .await
             .extend([notification_task, request_task]);
+    }
+
+    fn warn_notification_lag(&self, count: u64) {
+        self.warn(
+            format!("{} ACP notification stream dropped {count} messages", self.dialect.label()),
+            None,
+        );
     }
 
     pub async fn enqueue_or_send(
@@ -1057,7 +1103,7 @@ impl AcpSession {
         Ok(turn_id)
     }
 
-    /// Block until both message pumps have applied everything the child
+    /// Block until the message pumps have applied everything the child
     /// wrote before now.
     ///
     /// `session/prompt`'s response is delivered through the transport's
@@ -1072,8 +1118,9 @@ impl AcpSession {
     ///
     /// The transport's reader routes lines in order, so by the time the
     /// response resolves every earlier message is already queued. Both
-    /// pumps answer a barrier only when their channel is empty, so an ack
-    /// from each restores the ordering the transcript depends on.
+    /// pumps answer a barrier only when their channel is empty. Antigravity
+    /// sends both kinds through one pump so permission snapshots and shell
+    /// updates are applied in their wire order.
     async fn await_child_messages_drained(&self) {
         let barriers = [&self.request_barrier_tx, &self.notification_barrier_tx]
             .into_iter()
@@ -2301,6 +2348,9 @@ impl AcpSession {
             if let Some((questions, payload)) = antigravity_question(&request.params) {
                 return self.open_antigravity_question(request, questions, payload).await;
             }
+            if let Some(tool) = request.params.get("toolCall") {
+                self.record_antigravity_permission_tool(tool).await;
+            }
         }
         let options = request
             .params
@@ -2383,6 +2433,36 @@ impl AcpSession {
                 thread_id: self.thread_id.clone(),
                 status: SessionStatus::WaitingApproval { request_id },
             });
+    }
+
+    async fn record_antigravity_permission_tool(&self, tool: &Value) {
+        let Some(id) = tool.get("toolCallId").and_then(Value::as_str) else {
+            return;
+        };
+        let mut state = self.state.lock().await;
+        let Some(turn_id) = state.active_turn.clone() else {
+            return;
+        };
+        if let Some(input) = state
+            .antigravity_shell_calls
+            .observe(id, tool, false)
+            .and_then(|shell| shell.input)
+        {
+            self.emit_tool_use(turn_id, id, "Bash", input);
+        }
+    }
+
+    fn emit_tool_use(&self, turn_id: TurnId, id: &str, name: &str, input: Value) {
+        let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
+            thread_id: self.thread_id.clone(),
+            turn_id,
+            item: CompletedItem::ToolUse {
+                tool_name: name.into(),
+                input,
+                tool_use_id: id.into(),
+            },
+            subagent_id: None,
+        });
     }
 
     async fn open_antigravity_question(
@@ -2843,51 +2923,63 @@ impl AcpSession {
                     });
                 }
             }
-            "tool_call" => {
+            "tool_call" | "tool_call_update" => {
                 let id = update
                     .get("toolCallId")
                     .and_then(Value::as_str)
                     .unwrap_or("acp-tool");
-                let name = update
-                    .get("kind")
-                    .or_else(|| update.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool");
-                let input = update
-                    .get("rawInput")
-                    .cloned()
-                    .unwrap_or_else(|| update.clone());
-                let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
-                    thread_id: self.thread_id.clone(),
-                    turn_id,
-                    item: CompletedItem::ToolUse {
-                        tool_name: name.into(),
-                        input,
-                        tool_use_id: id.into(),
-                    },
-                    subagent_id: None,
-                });
-            }
-            "tool_call_update" => {
-                if let Some(is_error) =
-                    tool_call_outcome(update.get("status").and_then(Value::as_str))
-                {
-                    let id = update
-                        .get("toolCallId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("acp-tool");
-                    let content = update
+                let outcome = tool_call_outcome(update.get("status").and_then(Value::as_str));
+                let mut shell = if self.dialect.is_antigravity() {
+                    let mut state = self.state.lock().await;
+                    if state.active_turn.as_ref() != Some(&turn_id) {
+                        return;
+                    }
+                    state.antigravity_shell_calls.observe(id, update, outcome.is_some())
+                } else {
+                    None
+                };
+                let tool_use = match &mut shell {
+                    Some(shell) => shell.input.take().map(|input| ("Bash", input)),
+                    None if kind == "tool_call" => {
+                        let name = update
+                            .get("kind")
+                            .or_else(|| update.get("title"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let input = update
+                            .get("rawInput")
+                            .cloned()
+                            .unwrap_or_else(|| update.clone());
+                        Some((name, input))
+                    }
+                    None => None,
+                };
+                if let Some((name, input)) = tool_use {
+                    self.emit_tool_use(turn_id.clone(), id, name, input);
+                }
+                if let Some(is_error) = outcome {
+                    if kind == "tool_call" && shell.is_none() {
+                        return;
+                    }
+                    let raw_output = update
                         .get("rawOutput")
-                        .or_else(|| update.get("content"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
+                        .filter(|value| shell.is_none() || !value.is_null());
+                    let (content, command_failed) = shell
+                        .and_then(|shell| shell.result)
+                        .unwrap_or_else(|| {
+                            let content = raw_output
+                                .or_else(|| update.get("content"))
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            (content, false)
+                        });
                     let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
                         thread_id: self.thread_id.clone(),
                         turn_id,
                         item: CompletedItem::ToolResult {
                             tool_use_id: id.into(),
                             content,
-                            is_error,
+                            is_error: is_error || command_failed,
                         },
                         subagent_id: None,
                     });
@@ -5409,6 +5501,7 @@ mod tests {
             grok_effort: None,
             antigravity_native_mode: None,
             antigravity_native_revision: 0,
+            antigravity_shell_calls: ShellCalls::default(),
         }
     }
 

@@ -403,6 +403,147 @@ describe("ToolCallCard", () => {
     expect(screen.getByPlaceholderText("Reason (optional)")).toBeTruthy();
   });
 
+  it("shows the commandless Antigravity shell operation from the approval request before allowing it", () => {
+    const onDecide = vi.fn();
+    render(
+      <ChatProviderContext.Provider value="antigravity">
+        <ToolCallCard
+          item={makeTool({ input: { rawInput: "npm test" }, approval_request_id: "req-agy-input" })}
+          approval={makePendingApproval({
+            request_id: "req-agy-input",
+            payload: { toolCall: { toolCallId: "tu-1", title: "Run the frontend lint check", rawInput: "npm run lint" } },
+          })}
+          onDecide={onDecide}
+        />
+      </ChatProviderContext.Provider>,
+    );
+
+    expect(screen.getByText("Approval requested: Run the frontend lint check")).toBeInTheDocument();
+    expect(screen.getByText("npm run lint")).toBeInTheDocument();
+    expect(screen.queryByText(/npm test/)).not.toBeInTheDocument();
+    expect(onDecide).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith({ decision: "allow" });
+  });
+
+  it("shows the Antigravity tool title and falls back to original input when the request omits input", () => {
+    render(
+      <ChatProviderContext.Provider value="antigravity">
+        <ToolCallCard
+          item={makeTool({ input: { rawInput: "npm test" }, approval_request_id: "req-agy-title" })}
+          approval={makePendingApproval({
+            request_id: "req-agy-title",
+            payload: { toolCall: { toolCallId: "tu-1", title: "Run workspace tests" } },
+          })}
+          onDecide={vi.fn()}
+        />
+      </ChatProviderContext.Provider>,
+    );
+
+    expect(screen.getByText("Approval requested: Run workspace tests")).toBeInTheDocument();
+    expect(screen.getByText(/npm test/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+  });
+
+  describe.each([
+    { mode: "one-time approval", exactOptions: false, affirmative: "Allow" },
+    { mode: "provider-supplied options", exactOptions: true, affirmative: "Allow always" },
+  ])("Antigravity shell $mode", ({ exactOptions, affirmative }) => {
+    it.each([
+      {
+        update: "directory-only input",
+        rawInput: { cwd: "/workspace/frontend" },
+        command: "npm test",
+        cwd: "/workspace/frontend",
+      },
+      {
+        update: "an explicit native command",
+        rawInput: { CommandLine: "npm run lint" },
+        command: "npm run lint",
+        cwd: "/workspace/root",
+      },
+    ])("merges $update into the approval preview", ({ rawInput, command, cwd }) => {
+      render(
+        <ChatProviderContext.Provider value="antigravity">
+          <ToolCallCard
+            item={makeTool({ input: { command: "npm test", cwd: "/workspace/root" }, approval_request_id: "req-agy-merge" })}
+            approval={makePendingApproval({
+              request_id: "req-agy-merge",
+              payload: {
+                _codemuxExactOptions: exactOptions,
+                toolCall: { toolCallId: "tu-1", title: "Run workspace checks", rawInput },
+                options: [{ optionId: "allow", name: affirmative, kind: exactOptions ? "allow_always" : "allow_once" }],
+              },
+            })}
+            onDecide={vi.fn()}
+          />
+        </ChatProviderContext.Provider>,
+      );
+
+      expect(screen.getByText((text) => text.includes(command) && text.includes(cwd))).toBeInTheDocument();
+      expect(screen.queryByText(command === "npm test" ? /\/workspace\/root/ : /npm test/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: affirmative })).toBeInTheDocument();
+    });
+
+    it("shows the recorded operation when a request supplies only a directory", () => {
+      render(
+        <ChatProviderContext.Provider value="antigravity">
+          <ToolCallCard
+            item={makeTool({ input: { title: "Check workspace settings" }, approval_request_id: "req-agy-cwd" })}
+            approval={makePendingApproval({
+              request_id: "req-agy-cwd",
+              payload: {
+                _codemuxExactOptions: exactOptions,
+                toolCall: { toolCallId: "tu-1", rawInput: { cwd: "/workspace/frontend" } },
+                options: [{ optionId: "allow", name: affirmative, kind: exactOptions ? "allow_always" : "allow_once" }],
+              },
+            })}
+            onDecide={vi.fn()}
+          />
+        </ChatProviderContext.Provider>,
+      );
+
+      expect(screen.getByText(/Check workspace settings/)).toBeInTheDocument();
+      expect(screen.getByText(/\/workspace\/frontend/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: affirmative })).toBeInTheDocument();
+    });
+  });
+
+  it("shows the recorded operation and output on expanded shell history without a confirmed command", () => {
+    render(
+      <ToolCallCard
+        item={makeTool({
+          input: { rawInput: "npm test", title: "Run the workspace tests" },
+          result_content: { text: "Tests passed\n", exitCode: 0 },
+          status: "done",
+        })}
+        approval={null}
+        onDecide={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("Run the workspace tests")).toBeInTheDocument();
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.getByText("Tests passed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy output" })).toBeInTheDocument();
+  });
+
+  it("shows the recorded working directory when a completed shell call is expanded", () => {
+    render(
+      <ToolCallCard
+        item={makeTool({ input: { command: "npm run lint", cwd: "/workspace/frontend" }, status: "done" })}
+        approval={null}
+        onDecide={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("Working directory")).toHaveTextContent("/workspace/frontend");
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeInTheDocument();
+  });
+
   it("shows Antigravity's own options when it offers no one-time approval", async () => {
     const user = userEvent.setup();
     const onDecide = vi.fn();

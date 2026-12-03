@@ -87,7 +87,7 @@ function renderToolBody(
             item={item}
             input={{ command: native.command }}
             output={native.output ?? ""}
-            exitCode={native.exitCode}
+            exitCode={native.exitCode ?? undefined}
           />
         );
       case "file_change":
@@ -98,8 +98,20 @@ function renderToolBody(
     }
   }
   switch (item.tool_name) {
-    case "Bash":
+    case "Bash": {
+      const result = item.result_content;
+      if (isRecord(result)) {
+        const { text, content, exitCode } = result;
+        if (
+          (typeof text === "string" || "content" in result) &&
+          (typeof exitCode === "number" || exitCode === null)
+        ) {
+          const output = typeof text === "string" ? text : shellContentText(content);
+          return <BashToolBody item={item} input={input} output={output} exitCode={exitCode} />;
+        }
+      }
       return <BashToolBody item={item} input={input} />;
+    }
     case "Read":
       return <ReadToolBody item={item} input={input} />;
     case "Grep":
@@ -129,13 +141,17 @@ export function BashToolBody({
   /** Output already extracted from a provider envelope; defaults to the
    *  stringified `result_content`. */
   output?: string;
-  /** Exit code the provider reported, when it reported one. */
+  /** Structured result metadata. Undefined lets the legacy text parser run. */
   exitCode?: number | null;
 }) {
   const command = input ? stringField(input, "command") : null;
   const description = input ? stringField(input, "description") : null;
+  const title = input ? stringField(input, "title") : null;
+  const cwd = input ? stringField(input, "cwd") : null;
+  const rawInput = input?.rawInput;
   const result = output ?? contentToString(item.result_content);
-  const exitCode = reportedExitCode ?? parseExitCode(result, item.status);
+  const exitCode =
+    reportedExitCode === undefined ? parseExitCode(result, item.status) : reportedExitCode;
   const [showAll, setShowAll] = useState(false);
   const totalLines = countLines(result);
   const tailHidden = totalLines - BASH_TAIL_LINES;
@@ -152,6 +168,22 @@ export function BashToolBody({
             </div>
           )}
           <ToolCopyButton text={command} label="Copy command" />
+        </div>
+      )}
+      {!command && (title || rawInput != null) && (
+        <div className="space-y-1">
+          <div className="text-label text-subtle-foreground">{title || "Shell input"}</div>
+          {rawInput != null && (
+            <ToolCallBlock
+              content={null}
+              text={typeof rawInput === "string" ? rawInput : safeStringify(rawInput)}
+            />
+          )}
+        </div>
+      )}
+      {cwd && (
+        <div className="text-label text-subtle-foreground">
+          Working directory <span className="select-text break-all font-mono">{cwd}</span>
         </div>
       )}
       {result && (
@@ -725,6 +757,21 @@ function rangeLabel(offset: number | null, limit: number | null): string {
   const start = offset ?? 1;
   if (limit == null) return `L${start}+`;
   return `L${start}-${start + limit - 1}`;
+}
+
+function shellContentText(content: unknown): string {
+  const blocks = Array.isArray(content) ? content : [content];
+  return blocks.flatMap((block) => {
+    if (typeof block === "string") return [block];
+    if (
+      isRecord(block) &&
+      (block.type === "text" || block.type === undefined) &&
+      typeof block.text === "string"
+    ) {
+      return [block.text];
+    }
+    return [];
+  }).join("\n");
 }
 
 function contentToString(content: unknown): string {

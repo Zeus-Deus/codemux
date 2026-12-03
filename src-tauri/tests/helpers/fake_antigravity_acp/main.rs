@@ -23,6 +23,8 @@
 //!       * `report` answers `mode:<mode> model:<model> thinking:<level>`.
 //!       * `grow-context` and `/compact` report increased and decreased
 //!         context occupancy, respectively.
+//!       * `run-shell` reports a shell call and its native result.
+//!       * `correct-shell-approval` requests approval with corrected shell input.
 //!       * `arm-drift` makes the next switch to `plan` be acknowledged and
 //!         then immediately followed by a switch of its own to `auto`.
 //!       * anything else answers `ok`.
@@ -41,8 +43,15 @@ const SESSION_ID: &str = "agy-session-1";
 const MODES: [&str; 4] = ["default", "accept-edits", "auto", "plan"];
 
 fn write_line(value: &Value) {
-    let mut bytes = serde_json::to_vec(value).expect("serialize");
-    bytes.push(b'\n');
+    write_lines(std::slice::from_ref(value));
+}
+
+fn write_lines(values: &[Value]) {
+    let mut bytes = Vec::new();
+    for value in values {
+        serde_json::to_writer(&mut bytes, value).expect("serialize");
+        bytes.push(b'\n');
+    }
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     handle.write_all(&bytes).expect("write");
@@ -77,6 +86,169 @@ fn usage_update(session_id: &str, used: u64, size: u64, cost_usd: Option<f64>) {
         "jsonrpc": "2.0",
         "method": "session/update",
         "params": { "sessionId": session_id, "update": update }
+    }));
+}
+
+fn tool_notification(update: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "sessionId": SESSION_ID, "update": update }
+    })
+}
+
+fn tool_update(update: Value) {
+    write_line(&tool_notification(update));
+}
+
+fn shell_updates() {
+    let output = format!("{}💡{}last line\n", "old output\n".repeat(900), "a".repeat(7_988));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "shell", "kind": "execute",
+        "title": "Running command", "status": "in_progress",
+        "rawInput": { "CommandLine": format!("npm test -- {}", "x".repeat(9_000)), "Cwd": "/workspace" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "shell", "status": "in_progress",
+        "rawOutput": { "combined_output": output, "formatted_output": output }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "shell",
+        "rawOutput": { "exit_code": 7 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "shell", "status": "completed",
+        "rawOutput": null
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "supplemented", "kind": "execute",
+        "status": "in_progress", "rawInput": { "command": "npm run build" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "supplemented",
+        "rawOutput": { "combined_output": "Build output\n", "exit_code": 4 },
+        "content": [{ "type": "content", "content": { "type": "text", "text": "Building project" } }]
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "supplemented", "status": "completed",
+        "content": [{ "type": "terminal", "terminalId": "build-terminal" }]
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "mixed", "kind": "execute",
+        "status": "in_progress", "rawInput": { "command": "npm run report" },
+        "rawOutput": { "text": "Preparing the report" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "mixed", "status": "completed",
+        "rawOutput": { "exit_code": 0 },
+        "content": [
+            { "type": "content", "content": { "type": "text", "text": "old output\n".repeat(900) } },
+            { "type": "terminal", "terminalId": "report-terminal" },
+            { "type": "content", "content": {
+                "type": "text", "text": format!("💡{}", "a".repeat(7_988))
+            } },
+            { "type": "content", "content": { "type": "text", "text": "last line" } }
+        ]
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "late", "kind": "execute",
+        "status": "pending"
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "late", "status": "completed",
+        "rawInput": { "command": "npm run check" },
+        "rawOutput": { "text": "Type check failed\n", "exitCode": 2 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "commandless", "kind": "execute",
+        "status": "in_progress"
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "commandless", "status": "completed",
+        "rawOutput": { "combined_output": "Build failed\n", "exit_code": 6 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "string-input", "kind": "execute",
+        "status": "pending", "title": "Run the workspace tests", "rawInput": "npm test"
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "string-input", "status": "completed",
+        "rawInput": null, "rawOutput": { "combined_output": "Tests passed\n", "exit_code": 0 }
+    }));
+    for (id, replacement) in [
+        ("cleared-acp-text", json!([])),
+        ("attachment-only", json!([{ "type": "terminal", "terminalId": "preview-terminal" }])),
+    ] {
+        tool_update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
+            "status": "in_progress", "rawInput": { "command": "npm run preview" },
+            "content": [
+                { "type": "content", "content": { "type": "text", "text": "Preparing preview" } }
+            ]
+        }));
+        tool_update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+            "rawOutput": { "exit_code": 0 }, "content": replacement
+        }));
+    }
+    for (id, replacement) in [
+        ("replaced-image", Some(json!([
+            { "type": "content", "content": { "type": "text", "text": "Final preview" } }
+        ]))),
+        ("cleared-image", Some(json!([]))),
+        ("cleared-image-null", Some(Value::Null)),
+        ("kept-image", None),
+    ] {
+        tool_update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
+            "status": "in_progress", "rawInput": { "command": "npm run preview" },
+            "rawOutput": { "combined_output": "Preview ready" },
+            "content": [{
+                "type": "content",
+                "content": { "type": "image", "mimeType": "image/png", "data": "aGVsbG8=" }
+            }]
+        }));
+        let mut completion = json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+            "rawOutput": { "exit_code": 0 }
+        });
+        if let Some(replacement) = replacement {
+            completion["content"] = replacement;
+        }
+        tool_update(completion);
+    }
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "corrected", "kind": "execute",
+        "status": "pending", "rawInput": { "CommandLine": "npm test" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "corrected",
+        "rawInput": { "WorkingDirectory": "/workspace/frontend" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "corrected", "status": "in_progress",
+        "rawInput": { "command": "npm run lint" },
+        "rawOutput": { "exit_code": 3 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "corrected", "status": "completed",
+        "content": [
+            { "type": "content", "content": { "type": "text", "text": "Lint failed" } },
+            { "type": "content", "content": { "type": "text", "text": "Check the rules." } }
+        ]
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "instant", "kind": "execute",
+        "status": "completed",
+        "rawOutput": { "commandLine": "pwd", "combinedOutput": "/workspace\n", "exitCode": 0 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "inspect", "kind": "other",
+        "status": "in_progress", "rawInput": { "command": "inspect" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "inspect", "status": "completed",
+        "rawOutput": { "output": "metadata", "exitCode": 7 }
     }));
 }
 
@@ -225,6 +397,32 @@ impl State {
         } else if text.contains("report") {
             chunk(&format!("mode:{} model:{} thinking:{}", self.mode, self.model, self.thinking));
             respond(&id, json!({ "stopReason": "end_turn" }));
+        } else if text == "correct-shell-approval" {
+            write_lines(&[
+                tool_notification(json!({
+                    "sessionUpdate": "tool_call", "toolCallId": "approval-shell", "kind": "execute",
+                    "status": "pending", "rawInput": { "CommandLine": "npm test", "Cwd": "/workspace" }
+                })),
+                json!({
+                    "jsonrpc": "2.0", "id": "perm-shell", "method": "session/request_permission",
+                    "params": {
+                        "sessionId": SESSION_ID,
+                        "toolCall": {
+                            "toolCallId": "approval-shell",
+                            "rawInput": { "command": "npm run lint", "cwd": "/workspace/staged" }
+                        },
+                        "options": [{ "optionId": "once", "name": "Allow once", "kind": "allow_once" }]
+                    }
+                }),
+                tool_notification(json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": "approval-shell",
+                    "rawInput": { "cwd": "/workspace/frontend" }
+                })),
+            ]);
+            self.waiting = Some((id, "shell-approval"));
+        } else if text == "run-shell" {
+            shell_updates();
+            respond(&id, json!({ "stopReason": "end_turn" }));
         } else if matches!(text, "grow-context" | "/compact") {
             let used = if text == "/compact" { 3_000 } else { 40_000 };
             usage_update(SESSION_ID, used, 1_048_576, Some(0.125));
@@ -247,6 +445,12 @@ impl State {
                 .to_string(),
             _ => "cancelled".into(),
         };
+        if kind == "shell-approval" {
+            tool_update(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "approval-shell",
+                "status": if picked == "once" { "completed" } else { "failed" }
+            }));
+        }
         chunk(&format!("{kind}:{picked}"));
         respond(&prompt_id, json!({ "stopReason": "end_turn" }));
     }

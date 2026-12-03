@@ -1,14 +1,18 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ToolCallItem } from "@/lib/agent-chat/types";
+import * as clipboard from "@/lib/clipboard";
 
 import { ToolCallBody } from "./ToolCallBodies";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function makeTool(overrides: Partial<ToolCallItem> = {}): ToolCallItem {
   return {
@@ -79,6 +83,72 @@ describe("BashToolBody", () => {
       />,
     );
     expect(screen.getByText(/exit 7/)).toBeInTheDocument();
+  });
+
+  it("uses the reported exit code when shell output mentions a different one", () => {
+    render(
+      <ToolCallBody
+        item={makeTool({
+          input: { command: "npm test" },
+          result_content: { text: "A child reported exit code 1", exitCode: 7 },
+          status: "error",
+        })}
+      />,
+    );
+    expect(screen.getByText("A child reported exit code 1")).toBeInTheDocument();
+    expect(screen.getByLabelText("Exit code 7")).toBeInTheDocument();
+  });
+
+  it("does not infer an exit code from structured shell output with no reported code", () => {
+    render(
+      <ToolCallBody
+        item={makeTool({
+          input: { command: "cat build.log" },
+          result_content: { text: "A child reported exit code 1", exitCode: null },
+        })}
+      />,
+    );
+    expect(screen.getByText("A child reported exit code 1")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Exit code 1")).not.toBeInTheDocument();
+  });
+
+  it("renders shell content blocks alongside the reported exit code", () => {
+    render(
+      <ToolCallBody
+        item={makeTool({
+          input: { command: "npm run lint", cwd: "/workspace/frontend" },
+          result_content: { content: [{ type: "text", text: "Lint failed" }], exitCode: 3 },
+          status: "error",
+        })}
+      />,
+    );
+    expect(screen.getByText("Lint failed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Exit code 3")).toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      text: "Build output\n",
+      content: [{ type: "terminal", terminalId: "build-terminal" }],
+      exitCode: 4,
+    },
+    {
+      content: [
+        { type: "text", text: "Build output\n" },
+        { type: "terminal", terminalId: "build-terminal" },
+      ],
+      exitCode: 4,
+    },
+  ])("displays and copies only shell text when a result includes a terminal reference", async (result) => {
+    const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
+    const { container } = render(
+      <ToolCallBody item={makeTool({ result_content: result, status: "error" })} />,
+    );
+
+    expect(container.querySelector("pre")?.textContent).toBe("Build output\n");
+    expect(screen.getByLabelText("Exit code 4")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Copy output" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith("Build output\n"));
   });
 
   it("does not show an exit badge for clean success", () => {

@@ -30,7 +30,7 @@
 //! fail all pending requests the instant the child died, which could drop a
 //! response whose bytes had already been written (e.g. a sidecar that emits
 //! its final turn result and then exits). The watchdog now waits for the
-//! reader task to reach EOF (bounded by [`PIPE_DRAIN_TIMEOUT`], protecting
+//! reader task to reach EOF (bounded by [`stdout_drain_timeout`], protecting
 //! against a grandchild inheriting the stdout fd and holding the pipe open)
 //! before failing whatever is genuinely still outstanding. This applies to
 //! both the voluntary-exit and graceful-shutdown paths.
@@ -73,11 +73,8 @@ const STDERR_TAIL_CAPACITY: usize = 8 * 1024;
 /// How long `shutdown()` waits for a cooperative exit after closing stdin
 /// before resorting to `kill()`.
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long the watchdog waits for the reader task to drain stdout to EOF
-/// after the child exits, before failing outstanding requests (see the
-/// module-level "Exit-drain guarantee"). Once the child is dead EOF arrives
-/// promptly — the bound only matters when a grandchild process inherited
-/// the stdout fd and is holding the pipe open.
+/// Time allowed to drain a pipe after the child exits, including when a
+/// descendant inherited the pipe and keeps it open.
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long pending requests wait after stdout EOF for the process exit to
 /// be observed before they fail anyway. A child that closes stdout but keeps
@@ -90,6 +87,18 @@ const INCOMING_REQUEST_CHANNEL_CAPACITY: usize = 256;
 /// Depth of the notifications broadcast channel. Lagging subscribers
 /// observe a `Lagged` error rather than blocking the reader task.
 const NOTIFICATION_CHANNEL_CAPACITY: usize = 512;
+/// Bound the time stdout can wait for an ordered consumer to make progress.
+const ORDERED_MESSAGE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn stdout_drain_timeout(ordered: bool) -> Duration {
+    if ordered {
+        // Give a blocked enqueue its own full deadline, plus time to
+        // read the response and EOF once the consumer makes room.
+        ORDERED_MESSAGE_TIMEOUT + PIPE_DRAIN_TIMEOUT
+    } else {
+        PIPE_DRAIN_TIMEOUT
+    }
+}
 /// Shared by the managed sidecar readers. Includes JSON escaping, envelope and LF.
 const MANAGED_MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STRICT_FRAME_BYTES: u64 = 32 * 1024 * 1024;
@@ -102,8 +111,22 @@ pub enum TransportFailure {
     InvalidEnvelope,
     CallbackOverflow,
     CallbackReceiverClosed,
+    OrderedMessageStalled,
+    OrderedMessageReceiverClosed,
+    OrderedMessageDrainTimedOut,
     ReadFailed,
     FrameTooLarge,
+}
+
+impl TransportFailure {
+    fn ordered_message_error(self) -> Option<&'static str> {
+        match self {
+            Self::OrderedMessageStalled => Some("ACP message queue stalled; the stream is incomplete"),
+            Self::OrderedMessageReceiverClosed => Some("ACP message consumer closed; the stream is incomplete"),
+            Self::OrderedMessageDrainTimedOut => Some("ACP stdout did not drain after exit; the stream is incomplete"),
+            _ => None,
+        }
+    }
 }
 
 /// Parameters for spawning a JSON-RPC child process.
@@ -150,6 +173,11 @@ pub struct IncomingRequest {
     pub id: Value,
     pub method: String,
     pub params: Value,
+}
+
+pub(crate) enum ChildMessage {
+    Notification(Notification),
+    Request(IncomingRequest),
 }
 
 /// JSON-RPC error payload as sent over the wire.
@@ -353,13 +381,26 @@ impl Drop for PartialFrame {
             // frame. Quarantine synchronously before releasing the writer;
             // the existing R5 watchdog owns actual kill/wait/reap.
             self.alive.store(false, Ordering::SeqCst);
-            if !self.shutdown_started.swap(true, Ordering::SeqCst) {
-                if let Some(tx) = self.shutdown_tx.lock().ok().and_then(|mut s| s.take()) {
-                    let _ = tx.send(());
-                }
-            }
+            signal_shutdown(&self.shutdown_started, &self.shutdown_tx);
         }
     }
+}
+
+fn signal_shutdown(started: &AtomicBool, sender: &Mutex<Option<oneshot::Sender<()>>>) {
+    if !started.swap(true, Ordering::SeqCst) {
+        if let Some(tx) = sender.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Return whether the watchdog had to abort a pipe task at its deadline.
+async fn drain_pipe(mut task: tokio::task::JoinHandle<()>, timeout: Duration) -> bool {
+    if tokio::time::timeout(timeout, &mut task).await.is_ok() {
+        return false;
+    }
+    task.abort();
+    task.await.is_err_and(|error| error.is_cancelled())
 }
 
 /// Handle to a running JSON-RPC child.
@@ -381,6 +422,7 @@ pub struct JsonRpcChild {
     sequenced_notifications_tx: broadcast::Sender<SequencedNotification>,
     failure_rx: watch::Receiver<Option<TransportFailure>>,
     incoming_rx: Arc<Mutex<Option<mpsc::Receiver<IncomingRequest>>>>,
+    ordered_messages_tx: Arc<Mutex<Option<mpsc::Sender<ChildMessage>>>>,
     alive: Arc<AtomicBool>,
     exit_info: Arc<Mutex<Option<ExitInfo>>>,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
@@ -597,10 +639,13 @@ impl JsonRpcChild {
         let (sequenced_notifications_tx, _) = broadcast::channel(NOTIFICATION_CHANNEL_CAPACITY);
         let (failure_tx, failure_rx) = watch::channel(None);
         let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_REQUEST_CHANNEL_CAPACITY);
+        let ordered_messages_tx = Arc::new(Mutex::new(None));
         let alive = Arc::new(AtomicBool::new(true));
         let exit_info: Arc<Mutex<Option<ExitInfo>>> = Arc::new(Mutex::new(None));
         let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let shutdown_tx = Arc::new(Mutex::new(Some(shutdown_tx)));
+        let shutdown_started = Arc::new(AtomicBool::new(false));
         let (reaped_tx, reaped_rx) = tokio::sync::watch::channel(None);
 
         // Stderr drain task: accumulates the tail buffer and finishes on EOF.
@@ -635,6 +680,9 @@ impl JsonRpcChild {
             let sequenced_notifications_tx_reader = sequenced_notifications_tx.clone();
             let failure_tx_reader = failure_tx.clone();
             let incoming_tx_reader = incoming_tx.clone();
+            let ordered_messages_tx_reader = ordered_messages_tx.clone();
+            let shutdown_tx_reader = Arc::downgrade(&shutdown_tx);
+            let shutdown_started_reader = shutdown_started.clone();
             let alive_reader = Arc::clone(&alive);
             let exit_info_reader = Arc::clone(&exit_info);
             #[cfg(test)]
@@ -672,8 +720,23 @@ impl JsonRpcChild {
                                 strict,
                                 sequence,
                                 &sequenced_notifications_tx_reader,
+                                &ordered_messages_tx_reader,
                             )
                             .await {
+                                if let Some(message) = failure.ordered_message_error() {
+                                    // A later response cannot certify a turn whose
+                                    // earlier state updates could not be delivered.
+                                    failure_tx_reader.send_replace(Some(failure));
+                                    alive_reader.store(false, Ordering::SeqCst);
+                                    let pending = pending_reader.lock().map(|mut map| map.drain()).unwrap_or_default();
+                                    for tx in pending {
+                                        let _ = tx.send(Err(RpcChildError::ProtocolError(message.into())));
+                                    }
+                                    if let Some(shutdown_tx) = shutdown_tx_reader.upgrade() {
+                                        signal_shutdown(&shutdown_started_reader, &shutdown_tx);
+                                    }
+                                    return;
+                                }
                                 if strict {
                                     failure_tx_reader.send_replace(Some(failure));
                                     break;
@@ -725,6 +788,7 @@ impl JsonRpcChild {
             let exit_info_watchdog = Arc::clone(&exit_info);
             let stderr_tail_watchdog = Arc::clone(&stderr_tail);
             let writer_watchdog = Arc::clone(&writer);
+            let ordered_messages_tx_watchdog = Arc::clone(&ordered_messages_tx);
             // We intentionally keep the incoming sender inside the watchdog
             // so that the incoming-request channel does not close until the
             // child has truly gone away.
@@ -816,17 +880,19 @@ impl JsonRpcChild {
                 // Wait for the reader to reach EOF so every buffered message
                 // is routed first; bounded because a grandchild inheriting
                 // the stdout fd can hold the pipe open indefinitely.
-                let reader_abort = reader_handle.abort_handle();
-                let stderr_abort = stderr_handle.abort_handle();
-                let drain = async { tokio::join!(reader_handle, stderr_handle) };
-                tokio::pin!(drain);
-                if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut drain).await.is_err() {
-                    // Retain join!'s per-owner completion state across timeout:
-                    // one pipe may have reached EOF while the other is inherited.
-                    // A fresh join would re-poll the already consumed handle.
-                    reader_abort.abort();
-                    stderr_abort.abort();
-                    let _ = drain.await;
+                let ordered = ordered_messages_tx_watchdog.lock().is_ok_and(|route| route.is_some());
+                let (stdout_aborted, _) = tokio::join!(
+                    drain_pipe(reader_handle, stdout_drain_timeout(ordered)),
+                    drain_pipe(stderr_handle, PIPE_DRAIN_TIMEOUT),
+                );
+                if ordered && stdout_aborted {
+                    failure_tx.send_if_modified(|failure| {
+                        if failure.is_some() {
+                            return false;
+                        }
+                        *failure = Some(TransportFailure::OrderedMessageDrainTimedOut);
+                        true
+                    });
                 }
 
                 // Refresh the stderr tail: the drain window may have let the
@@ -855,11 +921,13 @@ impl JsonRpcChild {
                     .lock()
                     .map(|mut m| m.drain())
                     .unwrap_or_default();
+                let ordered_error = failure_tx.borrow().and_then(TransportFailure::ordered_message_error);
                 for tx in pending_list {
-                    let _ = tx.send(Err(RpcChildError::ChildExited {
-                        code,
-                        stderr_tail: tail_snapshot.clone(),
-                    }));
+                    let error = match ordered_error {
+                        Some(message) => RpcChildError::ProtocolError(message.into()),
+                        None => RpcChildError::ChildExited { code, stderr_tail: tail_snapshot.clone() },
+                    };
+                    let _ = tx.send(Err(error));
                 }
                 // Reference the sender in this closure so it is actually
                 // retained until the owned child and pending requests settle.
@@ -880,10 +948,11 @@ impl JsonRpcChild {
             sequenced_notifications_tx,
             failure_rx,
             incoming_rx: Arc::new(Mutex::new(Some(incoming_rx))),
+            ordered_messages_tx,
             alive,
             exit_info,
-            shutdown_tx: Arc::new(Mutex::new(Some(shutdown_tx))),
-            shutdown_started: Arc::new(AtomicBool::new(false)),
+            shutdown_tx,
+            shutdown_started,
             reaped_rx,
             managed_group,
             #[cfg(test)]
@@ -1053,6 +1122,20 @@ impl JsonRpcChild {
             .and_then(|mut slot| slot.take())
     }
 
+    /// Route requests and notifications to one consumer in stdout order.
+    /// Once selected, the previous receivers contain only messages already
+    /// routed before the switch.
+    pub(crate) fn ordered_messages(&self) -> Option<mpsc::Receiver<ChildMessage>> {
+        let (tx, rx) =
+            mpsc::channel(NOTIFICATION_CHANNEL_CAPACITY + INCOMING_REQUEST_CHANNEL_CAPACITY);
+        let mut slot = self.ordered_messages_tx.lock().ok()?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(tx);
+        Some(rx)
+    }
+
     /// Answer a server-initiated request, mirroring JSON-RPC 2.0's response
     /// shape: either `result` or `error` is populated. The caller provides
     /// the original request id verbatim.
@@ -1093,7 +1176,7 @@ impl JsonRpcChild {
         self.sequenced_notifications_tx.subscribe()
     }
 
-    /// A late subscriber still sees the first strict transport failure.
+    /// A late subscriber still sees a retained transport failure.
     pub fn transport_failures(&self) -> watch::Receiver<Option<TransportFailure>> {
         self.failure_rx.clone()
     }
@@ -1104,16 +1187,11 @@ impl JsonRpcChild {
     /// Idempotent: exactly one caller starts shutdown; concurrent callers
     /// wait for the same actual process-reap and pipe-drain boundary.
     pub async fn shutdown(&self) -> Result<(), RpcChildError> {
-        if !self.shutdown_started.swap(true, Ordering::SeqCst) {
-            // No await between winning initiation and transferring cleanup.
-            // The watchdog, not this cancellable caller, closes/kills/reaps.
-            let tx = self.shutdown_tx.lock().ok().and_then(|mut slot| slot.take());
-            if let Some(tx) = tx {
-                let _ = tx.send(());
-            }
-        }
+        // The watchdog, not this cancellable caller, closes/kills/reaps.
+        signal_shutdown(&self.shutdown_started, &self.shutdown_tx);
         let mut receipt = self.reaped_rx.clone();
-        let timeout = GRACEFUL_SHUTDOWN_TIMEOUT + PIPE_DRAIN_TIMEOUT + Duration::from_secs(1);
+        let ordered = self.ordered_messages_tx.lock().is_ok_and(|route| route.is_some());
+        let timeout = GRACEFUL_SHUTDOWN_TIMEOUT + stdout_drain_timeout(ordered) + Duration::from_secs(1);
         let cleanup = async {
             loop {
                 if let Some(result) = receipt.borrow().clone() {
@@ -1380,6 +1458,9 @@ impl JsonRpcChild {
     /// false: either a real `ChildExited` with diagnostics, or the generic
     /// `AlreadyShutdown` if exit info is not yet populated.
     fn exit_or_shutdown(&self) -> RpcChildError {
+        if let Some(message) = self.failure_rx.borrow().and_then(TransportFailure::ordered_message_error) {
+            return RpcChildError::ProtocolError(message.into());
+        }
         if let Ok(slot) = self.exit_info.lock() {
             if let Some(info) = slot.clone() {
                 return RpcChildError::ChildExited {
@@ -1502,6 +1583,122 @@ fn signal_owned_managed_group(group: u32) -> std::io::Result<()> {
 #[cfg(test)]
 #[path = "../../tests/helpers/custom_acp_python.rs"]
 mod test_python;
+#[cfg(test)]
+mod ordered_message_tests {
+    use super::*;
+    use serde_json::json;
+
+    async fn burst_peer(exit_after_response: bool) -> (JsonRpcChild, mpsc::Receiver<ChildMessage>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+import json, sys
+
+def send(frame):
+    print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
+
+prompt = json.loads(sys.stdin.readline())
+for index in range(int(sys.argv[1])):
+    send({"method": "session/update", "params": {"update": {
+        "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": str(index)}
+    }}})
+send({"method": "session/update", "params": {"update": {
+    "sessionUpdate": "tool_call_update", "toolCallId": "shell", "status": "completed",
+    "rawOutput": {"text": "final shell output", "exitCode": 7}
+}}})
+send({"id": prompt["id"], "result": {"stopReason": "end_turn"}})
+if sys.argv[2] == "stay":
+    sys.stdin.read()
+"#;
+        let child = JsonRpcChild::spawn(SpawnConfig {
+            program: test_python::executable().into(),
+            args: vec![
+                "-I".into(), "-u".into(), "-c".into(), script.into(),
+                (NOTIFICATION_CHANNEL_CAPACITY + INCOMING_REQUEST_CHANNEL_CAPACITY).to_string(),
+                if exit_after_response { "exit" } else { "stay" }.into(),
+            ],
+            env: HashMap::new(),
+            cwd: Some(dir.path().into()),
+            default_timeout: Duration::from_secs(15),
+        }).await.unwrap();
+        let messages = child.ordered_messages().unwrap();
+        (child, messages, dir)
+    }
+
+    async fn assert_burst_delivers_final_result(exit_after_response: bool) {
+        let (child, mut messages, _dir) = burst_peer(exit_after_response).await;
+        let capacity = messages.max_capacity();
+        let prompt = child.request("session/prompt", json!({}));
+        tokio::pin!(prompt);
+        tokio::select! {
+            response = &mut prompt => panic!("response overtook the full message queue: {response:?}"),
+            result = tokio::time::timeout(Duration::from_secs(10), async {
+                while messages.len() < capacity {
+                    tokio::task::yield_now().await;
+                }
+            }) => result.expect("the fixture must fill the queue"),
+        }
+        if exit_after_response {
+            tokio::time::timeout(PIPE_DRAIN_TIMEOUT, async {
+                while child.exit_info.lock().unwrap().is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("the peer must exit after flushing the prompt response");
+            tokio::time::sleep(PIPE_DRAIN_TIMEOUT + Duration::from_millis(250)).await;
+        }
+        assert!(futures_util::poll!(&mut prompt).is_pending());
+        let drain = async {
+            for index in 0..capacity {
+                let Some(ChildMessage::Notification(notification)) = messages.recv().await else {
+                    panic!("expected notification {index}");
+                };
+                assert_eq!(notification.params["update"]["content"]["text"], index.to_string());
+            }
+            let Some(ChildMessage::Notification(terminal)) = messages.recv().await else {
+                panic!("expected terminal shell update");
+            };
+            assert_eq!(terminal.params["update"]["status"], "completed");
+            assert_eq!(terminal.params["update"]["rawOutput"], json!({
+                "text": "final shell output", "exitCode": 7
+            }));
+        };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(prompt, drain)
+        }).await.expect("the reader must resume after the queue drains");
+        assert_eq!(response.unwrap()["stopReason"], "end_turn");
+        child.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordered_message_burst_delivers_terminal_shell_update_before_prompt_response() {
+        assert_burst_delivers_final_result(false).await;
+    }
+
+    #[tokio::test]
+    async fn ordered_message_burst_recovers_after_the_child_exits() {
+        assert_burst_delivers_final_result(true).await;
+    }
+
+    async fn assert_stalled_queue_fails_prompt(exit_after_response: bool) {
+        let (child, messages, _dir) = burst_peer(exit_after_response).await;
+        let error = child.request("session/prompt", json!({})).await.unwrap_err();
+        assert_eq!(messages.len(), messages.max_capacity());
+        assert!(matches!(error, RpcChildError::ProtocolError(message) if message.contains("stream is incomplete")));
+        assert_eq!(*child.transport_failures().borrow(), Some(TransportFailure::OrderedMessageStalled));
+        assert!(!child.is_alive());
+        child.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_ordered_message_queue_fails_the_prompt() {
+        assert_stalled_queue_fails_prompt(false).await;
+    }
+
+    #[tokio::test]
+    async fn stalled_ordered_message_queue_fails_the_prompt_after_exit() {
+        assert_stalled_queue_fails_prompt(true).await;
+    }
+}
+
 #[cfg(test)]
 mod admission_tests {
     use super::*;
@@ -1716,6 +1913,7 @@ async fn route_incoming_line(
     strict: bool,
     sequence: u64,
     sequenced_notifications_tx: &broadcast::Sender<SequencedNotification>,
+    ordered_messages_tx: &Mutex<Option<mpsc::Sender<ChildMessage>>>,
 ) -> Result<(), TransportFailure> {
     let value: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -1751,7 +1949,7 @@ async fn route_incoming_line(
         return Err(TransportFailure::InvalidEnvelope);
     }
 
-    match (id, method) {
+    let message = match (id, method) {
         // Response: has id + (result | error), no method.
         (Some(id_val), None) => {
             let id_u64 = match id_val.as_u64() {
@@ -1782,47 +1980,72 @@ async fn route_incoming_line(
                 Ok((obj.get("result").cloned().unwrap_or(Value::Null), sequence))
             };
             let _ = tx.send(outcome);
+            return Ok(());
         }
         // Server-initiated request: has both id and method.
         (Some(id_val), Some(method_name)) => {
             let params = obj.get("params").cloned().unwrap_or(Value::Null);
-            let req = IncomingRequest {
+            ChildMessage::Request(IncomingRequest {
                 id: id_val,
                 method: method_name,
                 params,
-            };
-            // Best-effort: if the consumer has not asked for incoming
-            // requests yet, we drop rather than block.
-            if let Err(err) = incoming_tx.try_send(req) {
-                match err {
-                    mpsc::error::TrySendError::Full(_) => {
-                        eprintln!("[json_rpc_child] incoming request queue full; dropping");
-                        return Err(TransportFailure::CallbackOverflow);
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {
-                        // No consumer attached — silently drop.
-                        return Err(TransportFailure::CallbackReceiverClosed);
-                    }
-                }
-            }
+            })
         }
         // Notification: has method but no id.
         (None, Some(method_name)) => {
             let params = obj.get("params").cloned().unwrap_or(Value::Null);
-            let notification = Notification {
+            ChildMessage::Notification(Notification {
                 method: method_name,
                 params,
-            };
-            let _ = notifications_tx.send(notification.clone());
-            let _ = sequenced_notifications_tx.send(SequencedNotification { sequence, notification });
+            })
         }
         // No method and no id — unusable.
         (None, None) => {
             eprintln!("[json_rpc_child] dropping message with neither id nor method");
             return Err(TransportFailure::InvalidEnvelope);
         }
+    };
+    let ordered_tx = {
+        // Route startup messages while holding this lock so that switching
+        // to the ordered receiver leaves the old queues ready to drain.
+        let route = ordered_messages_tx.lock().map_err(|_| TransportFailure::OrderedMessageReceiverClosed)?;
+        match route.as_ref() {
+            Some(tx) => tx.clone(),
+            None => {
+                match message {
+                    ChildMessage::Notification(notification) => {
+                        let _ = notifications_tx.send(notification.clone());
+                        let _ = sequenced_notifications_tx.send(SequencedNotification { sequence, notification });
+                    }
+                    ChildMessage::Request(request) => {
+                        match incoming_tx.try_send(request) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                eprintln!("[json_rpc_child] incoming request queue full; dropping");
+                                return Err(TransportFailure::CallbackOverflow);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                return Err(TransportFailure::CallbackReceiverClosed);
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
+    };
+    // The stdout reader must enqueue this frame before reading any later
+    // frame, including a prompt response.
+    match ordered_tx.try_send(message) {
+        Ok(()) => Ok(()),
+        Err(mpsc::error::TrySendError::Full(message)) => {
+            tokio::time::timeout(ORDERED_MESSAGE_TIMEOUT, ordered_tx.send(message))
+                .await
+                .map_err(|_| TransportFailure::OrderedMessageStalled)?
+                .map_err(|_| TransportFailure::OrderedMessageReceiverClosed)
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => Err(TransportFailure::OrderedMessageReceiverClosed),
     }
-    Ok(())
 }
 
 // This fixture probes owned Unix process liveness with kill(pid, 0).

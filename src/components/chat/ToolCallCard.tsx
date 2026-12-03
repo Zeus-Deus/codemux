@@ -82,6 +82,7 @@ export const ToolCallCard = memo(function ToolCallCard({
   onDecide,
 }: Props) {
   const payload = approval?.payload;
+  const provider = useChatProvider();
   const bridgeName =
     item.tool_name === "mcp__codemux__codemux_call_plugin_tool" ||
     item.tool_name === "codemux_call_plugin_tool";
@@ -181,6 +182,23 @@ export const ToolCallCard = memo(function ToolCallCard({
   // ask. Keyed on the request id so a fresh approval remounts the footer and
   // clears the deny textarea / dropdown state.
   if (isPendingApproval && approval) {
+    const requestTool =
+      provider === "antigravity" &&
+      presentedName === "Bash" &&
+      isRecord(payload) &&
+      isRecord(payload.toolCall)
+        ? payload.toolCall
+        : null;
+    const storedTitle = isRecord(displayItem.input) ? displayItem.input.title : null;
+    const requestTitle = nonemptyString(requestTool?.title)
+      ? requestTool.title.trim()
+      : requestTool && nonemptyString(storedTitle) ? storedTitle.trim() : undefined;
+    const approvalInput = requestTool
+      ? antigravityApprovalInput(displayItem.input, requestTool.rawInput)
+      : displayItem.input;
+    const approvalInputText = typeof approvalInput === "string"
+      ? approvalInput
+      : hasRenderableInput(approvalInput) ? safeStringify(approvalInput) : null;
     if (isExactOptionPermission(approval.payload)) {
       return (
         <div data-approval-pending="true">
@@ -188,8 +206,10 @@ export const ToolCallCard = memo(function ToolCallCard({
             key={approval.request_id}
             payload={approval.payload}
             onDecide={onDecide}
-            summary={<ToolCallStatus item={displayItem} />}
+            title={requestTitle}
+            summary={requestTool ? undefined : <ToolCallStatus item={displayItem} />}
             fallbackInput={inputText}
+            inputText={requestTool ? approvalInputText : undefined}
           />
         </div>
       );
@@ -199,11 +219,11 @@ export const ToolCallCard = memo(function ToolCallCard({
         data-approval-pending="true"
         aria-label="Approval request from the agent"
       >
-        <AskTitle>Approval requested: {presentedName}</AskTitle>
+        <AskTitle>Approval requested: {requestTitle || presentedName}</AskTitle>
         <ApprovalFooter
           key={approval.request_id}
           requestId={approval.request_id}
-          inputText={inputText}
+          inputText={requestTool ? approvalInputText : inputText}
           onDecide={onDecide}
           toolName={displayItem.tool_name}
           toolInput={displayItem.input}
@@ -665,6 +685,42 @@ function hasRenderableInput(input: unknown): boolean {
     return Object.keys(input as Record<string, unknown>).length > 0;
   }
   return true;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function antigravityApprovalInput(storedInput: unknown, requestInput: unknown): unknown {
+  if (!hasRenderableInput(requestInput) || (typeof requestInput === "string" && !requestInput.trim())) {
+    return storedInput;
+  }
+  const stored = isRecord(storedInput) ? storedInput : {};
+  if (typeof requestInput === "string") {
+    return nonemptyString(stored.cwd) ? { rawInput: requestInput, cwd: stored.cwd } : requestInput;
+  }
+
+  const details: Record<string, unknown> = isRecord(requestInput)
+    ? { ...requestInput }
+    : { rawInput: requestInput };
+  const suppliesCommand = ["CommandLine", "command_line", "commandLine", "command"]
+    .some((key) => nonemptyString(details[key]));
+  const suppliesCwd = ["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]
+    .some((key) => nonemptyString(details[key]));
+  if (!suppliesCommand) {
+    if (nonemptyString(stored.command)) {
+      details.command = stored.command;
+    } else if (!("rawInput" in details)) {
+      const rawInput = stored.rawInput ?? (typeof storedInput === "string" ? storedInput : null);
+      if (rawInput != null) details.rawInput = rawInput;
+    }
+  }
+  if (!suppliesCwd && nonemptyString(stored.cwd)) details.cwd = stored.cwd;
+  return details;
+}
+
+function nonemptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function safeStringify(v: unknown): string {

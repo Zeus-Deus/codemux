@@ -1,6 +1,7 @@
 //! Google Antigravity provider using the `agy acp` Agent Client Protocol server.
 
 pub mod capabilities;
+pub(crate) mod tool_calls;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -445,6 +446,253 @@ mod tests {
         let (provider, mut events, thread, _root) = started("ask").await;
         let (_, reply) = turn(&provider, &mut events, &thread, "report", None).await;
         assert_eq!(reply, "mode:default model:gemini-flash thinking:minimal");
+        provider.stop_session(thread).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shell_approval_corrections_and_updates_follow_wire_order() {
+        for mode in ["ask", "agent"] {
+            let (provider, mut events, thread, _root) = started(mode).await;
+            provider.send_turn(send(&thread, "correct-shell-approval")).await.unwrap();
+
+            let (inputs, asked, completed) = tokio::time::timeout(Duration::from_secs(20), async {
+                let mut inputs = Vec::new();
+                let mut asked = false;
+                let mut completed = false;
+                let mut pending = None;
+                while let Some(event) = events.next().await {
+                    match event {
+                        ProviderRuntimeEvent::ItemCompleted {
+                            item: CompletedItem::ToolUse { tool_name, tool_use_id, input }, ..
+                        } if tool_use_id == "approval-shell" => {
+                            assert_eq!(tool_name, "Bash");
+                            if input["cwd"] == "/workspace/frontend" && mode == "ask" {
+                                let request_id = pending.take().expect("permission request comes first");
+                                provider.respond_to_request(
+                                    thread.clone(),
+                                    request_id,
+                                    ApprovalDecision::Allow { updated_input: None, updated_permissions: None },
+                                ).await.unwrap();
+                            }
+                            inputs.push(input);
+                        }
+                        ProviderRuntimeEvent::RequestOpened { request_id, tool_use_id, .. } => {
+                            assert_eq!(tool_use_id.as_deref(), Some("approval-shell"));
+                            assert_eq!(inputs.last().unwrap(), &json!({
+                                "command": "npm run lint", "cwd": "/workspace/staged"
+                            }));
+                            asked = true;
+                            pending = Some(request_id);
+                        }
+                        ProviderRuntimeEvent::ItemCompleted {
+                            item: CompletedItem::ToolResult { tool_use_id, is_error, .. }, ..
+                        } if tool_use_id == "approval-shell" => {
+                            assert!(!is_error);
+                            completed = true;
+                        }
+                        ProviderRuntimeEvent::TurnCompleted { .. } => return (inputs, asked, completed),
+                        _ => {}
+                    }
+                }
+                panic!("event stream closed before the turn completed");
+            })
+            .await
+            .expect("turn timed out");
+
+            assert_eq!(asked, mode == "ask");
+            assert!(completed);
+            assert_eq!(inputs, [
+                json!({ "command": "npm test", "cwd": "/workspace" }),
+                json!({ "command": "npm run lint", "cwd": "/workspace/staged" }),
+                json!({ "command": "npm run lint", "cwd": "/workspace/frontend" }),
+            ]);
+            provider.stop_session(thread).await.unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shell_calls_show_command_and_bounded_output_with_exit_status() {
+        let (provider, mut events, thread, _root) = started("ask").await;
+        provider.send_turn(send(&thread, "run-shell")).await.unwrap();
+
+        let items = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut items = Vec::new();
+            while let Some(event) = events.next().await {
+                match event {
+                    ProviderRuntimeEvent::ItemCompleted { item, .. } => items.push(item),
+                    ProviderRuntimeEvent::TurnCompleted { .. } => return items,
+                    _ => {}
+                }
+            }
+            panic!("event stream closed before the turn completed");
+        })
+        .await
+        .expect("turn timed out");
+
+        let mut tools = items.iter().filter(|item| {
+            matches!(item, CompletedItem::ToolUse { .. } | CompletedItem::ToolResult { .. })
+        });
+        for (id, name, input, result, failed) in [
+            (
+                "shell",
+                "Bash",
+                json!({ "command": format!("npm test -- {}", "x".repeat(9_000)), "cwd": "/workspace" }),
+                json!({
+                    "text": format!("[Earlier output truncated]\n\n{}last line\n", "a".repeat(7_988)),
+                    "exitCode": 7
+                }),
+                true,
+            ),
+            (
+                "supplemented",
+                "Bash",
+                json!({ "command": "npm run build" }),
+                json!({
+                    "text": "Build output\n",
+                    "content": [
+                        { "type": "terminal", "terminalId": "build-terminal" }
+                    ],
+                    "exitCode": 4
+                }),
+                true,
+            ),
+            (
+                "mixed",
+                "Bash",
+                json!({ "command": "npm run report" }),
+                json!({
+                    "text": format!("[Earlier output truncated]\n\n{}\nlast line", "a".repeat(7_988)),
+                    "content": [
+                        { "type": "terminal", "terminalId": "report-terminal" }
+                    ],
+                    "exitCode": 0
+                }),
+                false,
+            ),
+            (
+                "late",
+                "Bash",
+                json!({ "command": "npm run check" }),
+                json!({ "text": "Type check failed\n", "exitCode": 2 }),
+                true,
+            ),
+            (
+                "commandless",
+                "Bash",
+                json!({}),
+                json!({ "text": "Build failed\n", "exitCode": 6 }),
+                true,
+            ),
+            (
+                "string-input",
+                "Bash",
+                json!({ "rawInput": "npm test", "title": "Run the workspace tests" }),
+                json!({ "text": "Tests passed\n", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "cleared-acp-text",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "attachment-only",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({
+                    "text": "",
+                    "content": [{ "type": "terminal", "terminalId": "preview-terminal" }],
+                    "exitCode": 0
+                }),
+                false,
+            ),
+            (
+                "replaced-image",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "Final preview", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "cleared-image",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "Preview ready", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "cleared-image-null",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "Preview ready", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "kept-image",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({
+                    "text": "Preview ready",
+                    "content": [{ "type": "image", "mimeType": "image/png", "data": "aGVsbG8=" }],
+                    "exitCode": 0
+                }),
+                false,
+            ),
+            (
+                "corrected",
+                "Bash",
+                json!({ "command": "npm run lint", "cwd": "/workspace/frontend" }),
+                json!({ "text": "Lint failed\nCheck the rules.", "exitCode": 3 }),
+                true,
+            ),
+            (
+                "instant",
+                "Bash",
+                json!({ "command": "pwd" }),
+                json!({ "text": "/workspace\n", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "inspect",
+                "other",
+                json!({ "command": "inspect" }),
+                json!({ "output": "metadata", "exitCode": 7 }),
+                false,
+            ),
+        ] {
+            if id == "late" {
+                assert!(matches!(
+                    tools.next(),
+                    Some(CompletedItem::ToolUse { tool_name, tool_use_id, input })
+                        if tool_name == "Bash" && tool_use_id == id && *input == json!({})
+                ));
+            }
+            if id == "corrected" {
+                for expected in [
+                    json!({ "command": "npm test" }),
+                    json!({ "command": "npm test", "cwd": "/workspace/frontend" }),
+                ] {
+                    assert!(matches!(
+                        tools.next(),
+                        Some(CompletedItem::ToolUse { tool_name, tool_use_id, input })
+                            if tool_name == "Bash" && tool_use_id == id && *input == expected
+                    ));
+                }
+            }
+            assert!(matches!(
+                tools.next(),
+                Some(CompletedItem::ToolUse { tool_name, input: actual, tool_use_id })
+                    if tool_name == name && tool_use_id == id && *actual == input
+            ));
+            assert!(matches!(
+                tools.next(),
+                Some(CompletedItem::ToolResult { tool_use_id, content, is_error })
+                    if tool_use_id == id && *content == result && *is_error == failed
+            ));
+        }
+        assert!(tools.next().is_none());
         provider.stop_session(thread).await.unwrap();
     }
 
