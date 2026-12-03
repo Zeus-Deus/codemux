@@ -530,6 +530,20 @@ describe("ToolCallCard", () => {
     expect(screen.getByRole("button", { name: "Copy output" })).toBeInTheDocument();
   });
 
+  it("shows the recorded working directory when a completed shell call is expanded", () => {
+    render(
+      <ToolCallCard
+        item={makeTool({ input: { command: "npm run lint", cwd: "/workspace/frontend" }, status: "done" })}
+        approval={null}
+        onDecide={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("Working directory")).toHaveTextContent("/workspace/frontend");
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeInTheDocument();
+  });
+
   it("shows Antigravity's own options when it offers no one-time approval", async () => {
     const user = userEvent.setup();
     const onDecide = vi.fn();

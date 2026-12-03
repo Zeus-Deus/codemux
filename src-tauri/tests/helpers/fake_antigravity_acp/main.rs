@@ -43,8 +43,15 @@ const SESSION_ID: &str = "agy-session-1";
 const MODES: [&str; 4] = ["default", "accept-edits", "auto", "plan"];
 
 fn write_line(value: &Value) {
-    let mut bytes = serde_json::to_vec(value).expect("serialize");
-    bytes.push(b'\n');
+    write_lines(std::slice::from_ref(value));
+}
+
+fn write_lines(values: &[Value]) {
+    let mut bytes = Vec::new();
+    for value in values {
+        serde_json::to_writer(&mut bytes, value).expect("serialize");
+        bytes.push(b'\n');
+    }
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     handle.write_all(&bytes).expect("write");
@@ -82,12 +89,16 @@ fn usage_update(session_id: &str, used: u64, size: u64, cost_usd: Option<f64>) {
     }));
 }
 
-fn tool_update(update: Value) {
-    write_line(&json!({
+fn tool_notification(update: Value) -> Value {
+    json!({
         "jsonrpc": "2.0",
         "method": "session/update",
         "params": { "sessionId": SESSION_ID, "update": update }
-    }));
+    })
+}
+
+fn tool_update(update: Value) {
+    write_line(&tool_notification(update));
 }
 
 fn shell_updates() {
@@ -387,18 +398,27 @@ impl State {
             chunk(&format!("mode:{} model:{} thinking:{}", self.mode, self.model, self.thinking));
             respond(&id, json!({ "stopReason": "end_turn" }));
         } else if text == "correct-shell-approval" {
-            tool_update(json!({
-                "sessionUpdate": "tool_call", "toolCallId": "approval-shell", "kind": "execute",
-                "status": "pending", "rawInput": { "CommandLine": "npm test", "Cwd": "/workspace" }
-            }));
-            write_line(&json!({
-                "jsonrpc": "2.0", "id": "perm-shell", "method": "session/request_permission",
-                "params": {
-                    "sessionId": SESSION_ID,
-                    "toolCall": { "toolCallId": "approval-shell", "rawInput": { "command": "npm run lint" } },
-                    "options": [{ "optionId": "once", "name": "Allow once", "kind": "allow_once" }]
-                }
-            }));
+            write_lines(&[
+                tool_notification(json!({
+                    "sessionUpdate": "tool_call", "toolCallId": "approval-shell", "kind": "execute",
+                    "status": "pending", "rawInput": { "CommandLine": "npm test", "Cwd": "/workspace" }
+                })),
+                json!({
+                    "jsonrpc": "2.0", "id": "perm-shell", "method": "session/request_permission",
+                    "params": {
+                        "sessionId": SESSION_ID,
+                        "toolCall": {
+                            "toolCallId": "approval-shell",
+                            "rawInput": { "command": "npm run lint", "cwd": "/workspace/staged" }
+                        },
+                        "options": [{ "optionId": "once", "name": "Allow once", "kind": "allow_once" }]
+                    }
+                }),
+                tool_notification(json!({
+                    "sessionUpdate": "tool_call_update", "toolCallId": "approval-shell",
+                    "rawInput": { "cwd": "/workspace/frontend" }
+                })),
+            ]);
             self.waiting = Some((id, "shell-approval"));
         } else if text == "run-shell" {
             shell_updates();

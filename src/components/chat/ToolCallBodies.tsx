@@ -147,6 +147,7 @@ export function BashToolBody({
   const command = input ? stringField(input, "command") : null;
   const description = input ? stringField(input, "description") : null;
   const title = input ? stringField(input, "title") : null;
+  const cwd = input ? stringField(input, "cwd") : null;
   const rawInput = input?.rawInput;
   const result = output ?? contentToString(item.result_content);
   const exitCode =
@@ -178,6 +179,11 @@ export function BashToolBody({
               text={typeof rawInput === "string" ? rawInput : safeStringify(rawInput)}
             />
           )}
+        </div>
+      )}
+      {cwd && (
+        <div className="text-label text-subtle-foreground">
+          Working directory <span className="select-text break-all font-mono">{cwd}</span>
         </div>
       )}
       {result && (

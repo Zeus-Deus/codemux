@@ -449,8 +449,8 @@ mod tests {
         provider.stop_session(thread).await.unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn shell_approval_corrections_are_recorded_before_status_only_completion() {
+    #[tokio::test]
+    async fn shell_approval_corrections_and_updates_follow_wire_order() {
         for mode in ["ask", "agent"] {
             let (provider, mut events, thread, _root) = started(mode).await;
             provider.send_turn(send(&thread, "correct-shell-approval")).await.unwrap();
@@ -459,23 +459,30 @@ mod tests {
                 let mut inputs = Vec::new();
                 let mut asked = false;
                 let mut completed = false;
+                let mut pending = None;
                 while let Some(event) = events.next().await {
                     match event {
                         ProviderRuntimeEvent::ItemCompleted {
                             item: CompletedItem::ToolUse { tool_name, tool_use_id, input }, ..
                         } if tool_use_id == "approval-shell" => {
                             assert_eq!(tool_name, "Bash");
+                            if input["cwd"] == "/workspace/frontend" && mode == "ask" {
+                                let request_id = pending.take().expect("permission request comes first");
+                                provider.respond_to_request(
+                                    thread.clone(),
+                                    request_id,
+                                    ApprovalDecision::Allow { updated_input: None, updated_permissions: None },
+                                ).await.unwrap();
+                            }
                             inputs.push(input);
                         }
                         ProviderRuntimeEvent::RequestOpened { request_id, tool_use_id, .. } => {
                             assert_eq!(tool_use_id.as_deref(), Some("approval-shell"));
-                            assert_eq!(inputs.last().unwrap()["command"], "npm run lint");
+                            assert_eq!(inputs.last().unwrap(), &json!({
+                                "command": "npm run lint", "cwd": "/workspace/staged"
+                            }));
                             asked = true;
-                            provider.respond_to_request(
-                                thread.clone(),
-                                request_id,
-                                ApprovalDecision::Allow { updated_input: None, updated_permissions: None },
-                            ).await.unwrap();
+                            pending = Some(request_id);
                         }
                         ProviderRuntimeEvent::ItemCompleted {
                             item: CompletedItem::ToolResult { tool_use_id, is_error, .. }, ..
@@ -496,7 +503,8 @@ mod tests {
             assert!(completed);
             assert_eq!(inputs, [
                 json!({ "command": "npm test", "cwd": "/workspace" }),
-                json!({ "command": "npm run lint", "cwd": "/workspace" }),
+                json!({ "command": "npm run lint", "cwd": "/workspace/staged" }),
+                json!({ "command": "npm run lint", "cwd": "/workspace/frontend" }),
             ]);
             provider.stop_session(thread).await.unwrap();
         }

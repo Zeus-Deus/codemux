@@ -58,7 +58,7 @@ impl TestWriteGate {
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -150,6 +150,11 @@ pub struct IncomingRequest {
     pub id: Value,
     pub method: String,
     pub params: Value,
+}
+
+pub(crate) enum ChildMessage {
+    Notification(Notification),
+    Request(IncomingRequest),
 }
 
 /// JSON-RPC error payload as sent over the wire.
@@ -381,6 +386,7 @@ pub struct JsonRpcChild {
     sequenced_notifications_tx: broadcast::Sender<SequencedNotification>,
     failure_rx: watch::Receiver<Option<TransportFailure>>,
     incoming_rx: Arc<Mutex<Option<mpsc::Receiver<IncomingRequest>>>>,
+    ordered_messages_tx: Arc<OnceLock<mpsc::Sender<ChildMessage>>>,
     alive: Arc<AtomicBool>,
     exit_info: Arc<Mutex<Option<ExitInfo>>>,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
@@ -597,6 +603,7 @@ impl JsonRpcChild {
         let (sequenced_notifications_tx, _) = broadcast::channel(NOTIFICATION_CHANNEL_CAPACITY);
         let (failure_tx, failure_rx) = watch::channel(None);
         let (incoming_tx, incoming_rx) = mpsc::channel(INCOMING_REQUEST_CHANNEL_CAPACITY);
+        let ordered_messages_tx = Arc::new(OnceLock::new());
         let alive = Arc::new(AtomicBool::new(true));
         let exit_info: Arc<Mutex<Option<ExitInfo>>> = Arc::new(Mutex::new(None));
         let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
@@ -635,6 +642,7 @@ impl JsonRpcChild {
             let sequenced_notifications_tx_reader = sequenced_notifications_tx.clone();
             let failure_tx_reader = failure_tx.clone();
             let incoming_tx_reader = incoming_tx.clone();
+            let ordered_messages_tx_reader = ordered_messages_tx.clone();
             let alive_reader = Arc::clone(&alive);
             let exit_info_reader = Arc::clone(&exit_info);
             #[cfg(test)]
@@ -672,6 +680,7 @@ impl JsonRpcChild {
                                 strict,
                                 sequence,
                                 &sequenced_notifications_tx_reader,
+                                ordered_messages_tx_reader.get(),
                             )
                             .await {
                                 if strict {
@@ -880,6 +889,7 @@ impl JsonRpcChild {
             sequenced_notifications_tx,
             failure_rx,
             incoming_rx: Arc::new(Mutex::new(Some(incoming_rx))),
+            ordered_messages_tx,
             alive,
             exit_info,
             shutdown_tx: Arc::new(Mutex::new(Some(shutdown_tx))),
@@ -1051,6 +1061,15 @@ impl JsonRpcChild {
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
+    }
+
+    /// Route requests and notifications to one consumer in stdout order.
+    /// Select this before sending any RPCs if a callback can update state
+    /// also carried in notifications.
+    pub(crate) fn ordered_messages(&self) -> Option<mpsc::Receiver<ChildMessage>> {
+        let (tx, rx) =
+            mpsc::channel(NOTIFICATION_CHANNEL_CAPACITY + INCOMING_REQUEST_CHANNEL_CAPACITY);
+        self.ordered_messages_tx.set(tx).ok().map(|()| rx)
     }
 
     /// Answer a server-initiated request, mirroring JSON-RPC 2.0's response
@@ -1716,6 +1735,7 @@ async fn route_incoming_line(
     strict: bool,
     sequence: u64,
     sequenced_notifications_tx: &broadcast::Sender<SequencedNotification>,
+    ordered_messages_tx: Option<&mpsc::Sender<ChildMessage>>,
 ) -> Result<(), TransportFailure> {
     let value: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -1791,6 +1811,18 @@ async fn route_incoming_line(
                 method: method_name,
                 params,
             };
+            if let Some(tx) = ordered_messages_tx {
+                return match tx.try_send(ChildMessage::Request(req)) {
+                    Ok(()) => Ok(()),
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        eprintln!("[json_rpc_child] ordered request queue full; dropping");
+                        Err(TransportFailure::CallbackOverflow)
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        Err(TransportFailure::CallbackReceiverClosed)
+                    }
+                };
+            }
             // Best-effort: if the consumer has not asked for incoming
             // requests yet, we drop rather than block.
             if let Err(err) = incoming_tx.try_send(req) {
@@ -1813,8 +1845,18 @@ async fn route_incoming_line(
                 method: method_name,
                 params,
             };
-            let _ = notifications_tx.send(notification.clone());
-            let _ = sequenced_notifications_tx.send(SequencedNotification { sequence, notification });
+            if let Some(tx) = ordered_messages_tx {
+                // Reserve callback capacity. A notification burst must not
+                // fill the slots normally available for permission requests.
+                if tx.capacity() > INCOMING_REQUEST_CHANNEL_CAPACITY {
+                    let _ = tx.try_send(ChildMessage::Notification(notification));
+                } else {
+                    eprintln!("[json_rpc_child] ordered notification queue full; dropping");
+                }
+            } else {
+                let _ = notifications_tx.send(notification.clone());
+                let _ = sequenced_notifications_tx.send(SequencedNotification { sequence, notification });
+            }
         }
         // No method and no id — unusable.
         (None, None) => {

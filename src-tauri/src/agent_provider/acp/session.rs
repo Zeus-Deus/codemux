@@ -20,7 +20,7 @@ use crate::agent_provider::{
     TurnStatus, TurnUsage,
 };
 use crate::json_rpc_child::{
-    IncomingRequest, JsonRpcChild, Notification, RpcChildError, RpcError, SpawnConfig,
+    ChildMessage, IncomingRequest, JsonRpcChild, Notification, RpcChildError, RpcError, SpawnConfig,
 };
 
 use super::protocol::{
@@ -410,6 +410,11 @@ impl AcpSessionState {
 /// [`AcpSession::await_child_messages_drained`].
 type NotificationBarrier = oneshot::Sender<()>;
 
+enum AcpIncoming {
+    Ordered(mpsc::Receiver<ChildMessage>),
+    Separate(broadcast::Receiver<Notification>, mpsc::Receiver<IncomingRequest>),
+}
+
 /// Whether the composer's `cwd` names this session's folder for command
 /// discovery. A device session's folder is a path on the device, which the
 /// composer may know only by the workspace's local path; the thread already
@@ -437,7 +442,7 @@ pub(crate) struct AcpSession {
     event_tx: broadcast::Sender<ProviderRuntimeEvent>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     queue_cleanup_tasks: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
-    /// Ordering barriers into the two tasks that consume child messages.
+    /// Ordering barriers into the tasks that consume child messages.
     /// See [`AcpSession::await_child_messages_drained`].
     notification_barrier_tx: mpsc::UnboundedSender<NotificationBarrier>,
     request_barrier_tx: mpsc::UnboundedSender<NotificationBarrier>,
@@ -531,15 +536,17 @@ impl AcpSession {
             .map_err(|error| map_spawn_error(error, dialect))?,
         };
         let child = Arc::new(child);
-        let notification_rx = child.notifications();
-        let request_rx = child
-            .incoming_requests()
-            .ok_or_else(|| ProviderError::RpcError {
-                message: format!(
-                    "{} ACP request receiver was already claimed",
-                    dialect.label()
-                ),
-            })?;
+        let receiver_claimed = || ProviderError::RpcError {
+            message: format!("{} ACP message receiver was already claimed", dialect.label()),
+        };
+        let incoming = if dialect.is_antigravity() {
+            AcpIncoming::Ordered(child.ordered_messages().ok_or_else(receiver_claimed)?)
+        } else {
+            AcpIncoming::Separate(
+                child.notifications(),
+                child.incoming_requests().ok_or_else(receiver_claimed)?,
+            )
+        };
 
         let setup = async {
             let initialized = child
@@ -824,8 +831,7 @@ impl AcpSession {
         });
         session
             .start_background_tasks(
-                notification_rx,
-                request_rx,
+                incoming,
                 notification_barrier_rx,
                 request_barrier_rx,
             )
@@ -916,11 +922,34 @@ impl AcpSession {
 
     async fn start_background_tasks(
         self: &Arc<Self>,
-        mut notification_rx: broadcast::Receiver<Notification>,
-        mut request_rx: tokio::sync::mpsc::Receiver<IncomingRequest>,
+        incoming: AcpIncoming,
         mut notification_barrier_rx: mpsc::UnboundedReceiver<NotificationBarrier>,
         mut request_barrier_rx: mpsc::UnboundedReceiver<NotificationBarrier>,
     ) {
+        let (mut notification_rx, mut request_rx) = match incoming {
+            AcpIncoming::Ordered(mut messages) => {
+                let session = Arc::clone(self);
+                let task = tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            received = messages.recv() => match received {
+                                Some(ChildMessage::Notification(notification)) => session.handle_notification(notification).await,
+                                Some(ChildMessage::Request(request)) => session.handle_request(request).await,
+                                None => break,
+                            },
+                            barrier = notification_barrier_rx.recv() => match barrier {
+                                Some(ack) => { let _ = ack.send(()); }
+                                None => break,
+                            },
+                        }
+                    }
+                });
+                self.tasks.lock().await.push(task);
+                return;
+            }
+            AcpIncoming::Separate(notifications, requests) => (notifications, requests),
+        };
         let notifications = Arc::clone(self);
         let notification_task = tokio::spawn(async move {
             loop {
@@ -1061,7 +1090,7 @@ impl AcpSession {
         Ok(turn_id)
     }
 
-    /// Block until both message pumps have applied everything the child
+    /// Block until the message pumps have applied everything the child
     /// wrote before now.
     ///
     /// `session/prompt`'s response is delivered through the transport's
@@ -1076,8 +1105,9 @@ impl AcpSession {
     ///
     /// The transport's reader routes lines in order, so by the time the
     /// response resolves every earlier message is already queued. Both
-    /// pumps answer a barrier only when their channel is empty, so an ack
-    /// from each restores the ordering the transcript depends on.
+    /// pumps answer a barrier only when their channel is empty. Antigravity
+    /// sends both kinds through one pump so permission snapshots and shell
+    /// updates are applied in their wire order.
     async fn await_child_messages_drained(&self) {
         let barriers = [&self.request_barrier_tx, &self.notification_barrier_tx]
             .into_iter()
@@ -2396,12 +2426,6 @@ impl AcpSession {
         let Some(id) = tool.get("toolCallId").and_then(Value::as_str) else {
             return;
         };
-        // The permission request and the preceding tool call arrive on
-        // separate pumps. Apply earlier notifications before the correction.
-        let (ack_tx, ack_rx) = oneshot::channel();
-        if self.notification_barrier_tx.send(ack_tx).is_ok() {
-            let _ = tokio::time::timeout(RPC_TIMEOUT, ack_rx).await;
-        }
         let mut state = self.state.lock().await;
         let Some(turn_id) = state.active_turn.clone() else {
             return;
