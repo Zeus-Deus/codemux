@@ -189,7 +189,10 @@ export const ToolCallCard = memo(function ToolCallCard({
       isRecord(payload.toolCall)
         ? payload.toolCall
         : null;
-    const requestTitle = typeof requestTool?.title === "string" ? requestTool.title.trim() : "";
+    const storedTitle = isRecord(displayItem.input) ? displayItem.input.title : null;
+    const requestTitle = nonemptyString(requestTool?.title)
+      ? requestTool.title.trim()
+      : requestTool && nonemptyString(storedTitle) ? storedTitle.trim() : undefined;
     const approvalInput = requestTool
       ? antigravityApprovalInput(displayItem.input, requestTool.rawInput)
       : displayItem.input;
@@ -203,6 +206,7 @@ export const ToolCallCard = memo(function ToolCallCard({
             key={approval.request_id}
             payload={approval.payload}
             onDecide={onDecide}
+            title={requestTitle}
             summary={requestTool ? undefined : <ToolCallStatus item={displayItem} />}
             fallbackInput={inputText}
             inputText={requestTool ? approvalInputText : undefined}

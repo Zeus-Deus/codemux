@@ -484,6 +484,29 @@ describe("ToolCallCard", () => {
       expect(screen.queryByText(command === "npm test" ? /\/workspace\/root/ : /npm test/)).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: affirmative })).toBeInTheDocument();
     });
+
+    it("shows the recorded operation when a request supplies only a directory", () => {
+      render(
+        <ChatProviderContext.Provider value="antigravity">
+          <ToolCallCard
+            item={makeTool({ input: { title: "Check workspace settings" }, approval_request_id: "req-agy-cwd" })}
+            approval={makePendingApproval({
+              request_id: "req-agy-cwd",
+              payload: {
+                _codemuxExactOptions: exactOptions,
+                toolCall: { toolCallId: "tu-1", rawInput: { cwd: "/workspace/frontend" } },
+                options: [{ optionId: "allow", name: affirmative, kind: exactOptions ? "allow_always" : "allow_once" }],
+              },
+            })}
+            onDecide={vi.fn()}
+          />
+        </ChatProviderContext.Provider>,
+      );
+
+      expect(screen.getByText(/Check workspace settings/)).toBeInTheDocument();
+      expect(screen.getByText(/\/workspace\/frontend/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: affirmative })).toBeInTheDocument();
+    });
   });
 
   it("shows the recorded operation and output on expanded shell history without a confirmed command", () => {

@@ -24,6 +24,7 @@
 //!       * `grow-context` and `/compact` report increased and decreased
 //!         context occupancy, respectively.
 //!       * `run-shell` reports a shell call and its native result.
+//!       * `correct-shell-approval` requests approval with corrected shell input.
 //!       * `arm-drift` makes the next switch to `plan` be acknowledged and
 //!         then immediately followed by a switch of its own to `auto`.
 //!       * anything else answers `ok`.
@@ -161,7 +162,7 @@ fn shell_updates() {
     }));
     tool_update(json!({
         "sessionUpdate": "tool_call_update", "toolCallId": "string-input", "status": "completed",
-        "rawOutput": { "combined_output": "Tests passed\n", "exit_code": 0 }
+        "rawInput": null, "rawOutput": { "combined_output": "Tests passed\n", "exit_code": 0 }
     }));
     for (id, replacement) in [
         ("cleared-acp-text", json!([])),
@@ -385,6 +386,20 @@ impl State {
         } else if text.contains("report") {
             chunk(&format!("mode:{} model:{} thinking:{}", self.mode, self.model, self.thinking));
             respond(&id, json!({ "stopReason": "end_turn" }));
+        } else if text == "correct-shell-approval" {
+            tool_update(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "approval-shell", "kind": "execute",
+                "status": "pending", "rawInput": { "CommandLine": "npm test", "Cwd": "/workspace" }
+            }));
+            write_line(&json!({
+                "jsonrpc": "2.0", "id": "perm-shell", "method": "session/request_permission",
+                "params": {
+                    "sessionId": SESSION_ID,
+                    "toolCall": { "toolCallId": "approval-shell", "rawInput": { "command": "npm run lint" } },
+                    "options": [{ "optionId": "once", "name": "Allow once", "kind": "allow_once" }]
+                }
+            }));
+            self.waiting = Some((id, "shell-approval"));
         } else if text == "run-shell" {
             shell_updates();
             respond(&id, json!({ "stopReason": "end_turn" }));
@@ -410,6 +425,12 @@ impl State {
                 .to_string(),
             _ => "cancelled".into(),
         };
+        if kind == "shell-approval" {
+            tool_update(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "approval-shell",
+                "status": if picked == "once" { "completed" } else { "failed" }
+            }));
+        }
         chunk(&format!("{kind}:{picked}"));
         respond(&prompt_id, json!({ "stopReason": "end_turn" }));
     }

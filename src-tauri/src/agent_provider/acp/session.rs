@@ -2305,6 +2305,9 @@ impl AcpSession {
             if let Some((questions, payload)) = antigravity_question(&request.params) {
                 return self.open_antigravity_question(request, questions, payload).await;
             }
+            if let Some(tool) = request.params.get("toolCall") {
+                self.record_antigravity_permission_tool(tool).await;
+            }
         }
         let options = request
             .params
@@ -2387,6 +2390,42 @@ impl AcpSession {
                 thread_id: self.thread_id.clone(),
                 status: SessionStatus::WaitingApproval { request_id },
             });
+    }
+
+    async fn record_antigravity_permission_tool(&self, tool: &Value) {
+        let Some(id) = tool.get("toolCallId").and_then(Value::as_str) else {
+            return;
+        };
+        // The permission request and the preceding tool call arrive on
+        // separate pumps. Apply earlier notifications before the correction.
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self.notification_barrier_tx.send(ack_tx).is_ok() {
+            let _ = tokio::time::timeout(RPC_TIMEOUT, ack_rx).await;
+        }
+        let mut state = self.state.lock().await;
+        let Some(turn_id) = state.active_turn.clone() else {
+            return;
+        };
+        if let Some(input) = state
+            .antigravity_shell_calls
+            .observe(id, tool, false)
+            .and_then(|shell| shell.input)
+        {
+            self.emit_tool_use(turn_id, id, "Bash", input);
+        }
+    }
+
+    fn emit_tool_use(&self, turn_id: TurnId, id: &str, name: &str, input: Value) {
+        let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
+            thread_id: self.thread_id.clone(),
+            turn_id,
+            item: CompletedItem::ToolUse {
+                tool_name: name.into(),
+                input,
+                tool_use_id: id.into(),
+            },
+            subagent_id: None,
+        });
     }
 
     async fn open_antigravity_question(
@@ -2879,16 +2918,7 @@ impl AcpSession {
                     None => None,
                 };
                 if let Some((name, input)) = tool_use {
-                    let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
-                        thread_id: self.thread_id.clone(),
-                        turn_id: turn_id.clone(),
-                        item: CompletedItem::ToolUse {
-                            tool_name: name.into(),
-                            input,
-                            tool_use_id: id.into(),
-                        },
-                        subagent_id: None,
-                    });
+                    self.emit_tool_use(turn_id.clone(), id, name, input);
                 }
                 if let Some(is_error) = outcome {
                     if kind == "tool_call" && shell.is_none() {

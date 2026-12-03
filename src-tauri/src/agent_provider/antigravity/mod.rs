@@ -450,6 +450,59 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shell_approval_corrections_are_recorded_before_status_only_completion() {
+        for mode in ["ask", "agent"] {
+            let (provider, mut events, thread, _root) = started(mode).await;
+            provider.send_turn(send(&thread, "correct-shell-approval")).await.unwrap();
+
+            let (inputs, asked, completed) = tokio::time::timeout(Duration::from_secs(20), async {
+                let mut inputs = Vec::new();
+                let mut asked = false;
+                let mut completed = false;
+                while let Some(event) = events.next().await {
+                    match event {
+                        ProviderRuntimeEvent::ItemCompleted {
+                            item: CompletedItem::ToolUse { tool_name, tool_use_id, input }, ..
+                        } if tool_use_id == "approval-shell" => {
+                            assert_eq!(tool_name, "Bash");
+                            inputs.push(input);
+                        }
+                        ProviderRuntimeEvent::RequestOpened { request_id, tool_use_id, .. } => {
+                            assert_eq!(tool_use_id.as_deref(), Some("approval-shell"));
+                            assert_eq!(inputs.last().unwrap()["command"], "npm run lint");
+                            asked = true;
+                            provider.respond_to_request(
+                                thread.clone(),
+                                request_id,
+                                ApprovalDecision::Allow { updated_input: None, updated_permissions: None },
+                            ).await.unwrap();
+                        }
+                        ProviderRuntimeEvent::ItemCompleted {
+                            item: CompletedItem::ToolResult { tool_use_id, is_error, .. }, ..
+                        } if tool_use_id == "approval-shell" => {
+                            assert!(!is_error);
+                            completed = true;
+                        }
+                        ProviderRuntimeEvent::TurnCompleted { .. } => return (inputs, asked, completed),
+                        _ => {}
+                    }
+                }
+                panic!("event stream closed before the turn completed");
+            })
+            .await
+            .expect("turn timed out");
+
+            assert_eq!(asked, mode == "ask");
+            assert!(completed);
+            assert_eq!(inputs, [
+                json!({ "command": "npm test", "cwd": "/workspace" }),
+                json!({ "command": "npm run lint", "cwd": "/workspace" }),
+            ]);
+            provider.stop_session(thread).await.unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shell_calls_show_command_and_bounded_output_with_exit_status() {
         let (provider, mut events, thread, _root) = started("ask").await;
         provider.send_turn(send(&thread, "run-shell")).await.unwrap();

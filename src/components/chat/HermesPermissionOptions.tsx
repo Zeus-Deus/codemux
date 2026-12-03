@@ -19,12 +19,14 @@ export function isExactOptionPermission(payload: unknown): boolean {
 export function HermesPermissionOptions({
   payload,
   onDecide,
+  title,
   summary,
   fallbackInput = null,
   inputText,
 }: {
   payload: unknown;
   onDecide: (decision: ApprovalDecision) => void;
+  title?: string;
   /** The transcript's own line for the call ("Ran npm test"). Shown under
    *  the title so a request that names nothing still says what it covers. */
   summary?: ReactNode;
@@ -46,7 +48,7 @@ export function HermesPermissionOptions({
     : inputText;
   const choose = (decision: ApprovalDecision) => { if (submitted.current) return; submitted.current = true; setDisabled(true); onDecide(decision); };
   return <AskSection aria-label="Approval request with the agent's own choices">
-    <AskTitle>{p.toolCall?.title ?? (hermes ? "Hermes requests permission" : "Permission requested")}</AskTitle>
+    <AskTitle>{title ?? p.toolCall?.title ?? (hermes ? "Hermes requests permission" : "Permission requested")}</AskTitle>
     {summary && <p data-testid="permission-tool-summary" className="min-w-0 truncate text-body-sm text-muted-foreground">{summary}</p>}
     {preview && <ToolCallBlock content={null} text={preview} />}
     <AskActions>{(p.options ?? []).filter(o => typeof o.optionId === "string" && typeof o.name === "string").map(o => <Button type="button" variant="outline" size="sm" disabled={disabled} key={o.optionId} onClick={() => choose({ decision: "provider_option", option_id: o.optionId })}>{o.name}</Button>)}<Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={() => choose({ decision: "cancel" })}>Cancel</Button></AskActions>

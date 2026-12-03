@@ -78,27 +78,29 @@ impl ShellCall {
         cwd: Option<&str>,
         first_update: bool,
     ) -> Option<Value> {
-        let command_changed = update_field(&mut self.command, command);
+        let raw_input = update
+            .get("rawInput")
+            .filter(|input| has_raw_operation(input));
+        // A string describes a replacement operation, but ACP does not
+        // identify it as a command that the UI can offer to copy.
+        let command_changed = if command.is_none() && raw_input.is_some_and(Value::is_string) {
+            self.command.take().is_some()
+        } else {
+            update_field(&mut self.command, command)
+        };
         let cwd_changed = update_field(&mut self.cwd, cwd);
+        let title_changed = update_field(&mut self.title, nonempty_field(update, &["title"]));
         let mut fallback_changed = false;
         if self.command.is_none() {
-            fallback_changed = update_field(&mut self.title, nonempty_field(update, &["title"]));
-            if let Some(input) = update.get("rawInput") {
-                let raw_input = match input {
-                    Value::Null => None,
-                    Value::String(text) if text.trim().is_empty() => None,
-                    Value::Object(fields) if fields.is_empty() => None,
-                    Value::Array(values) if values.is_empty() => None,
-                    _ => Some(input),
-                };
-                if self.raw_input.as_ref() != raw_input {
-                    self.raw_input = raw_input.cloned();
+            fallback_changed = title_changed;
+            if let Some(input) = raw_input {
+                if self.raw_input.as_ref() != Some(input) {
+                    self.raw_input = Some(input.clone());
                     fallback_changed = true;
                 }
             }
         } else {
             self.raw_input = None;
-            self.title = None;
         }
         if !first_update && !command_changed && !cwd_changed && !fallback_changed {
             return None;
@@ -197,6 +199,17 @@ impl ShellCall {
             result["content"] = json!(self.acp_blocks);
         }
         Some((result, self.exit_code.is_some_and(|code| code != 0)))
+    }
+}
+
+// Directory corrections have their own field and do not replace the operation.
+fn has_raw_operation(input: &Value) -> bool {
+    match input {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Object(fields) => fields.keys().any(|key| !CWD_FIELDS.contains(&key.as_str())),
+        Value::Array(values) => !values.is_empty(),
+        _ => true,
     }
 }
 
