@@ -108,6 +108,20 @@ describe("BashToolBody", () => {
     expect(screen.queryByLabelText("Exit code 1")).not.toBeInTheDocument();
   });
 
+  it("renders shell content blocks alongside the reported exit code", () => {
+    render(
+      <ToolCallBody
+        item={makeTool({
+          input: { command: "npm run lint", cwd: "/workspace/frontend" },
+          result_content: { content: [{ type: "text", text: "Lint failed" }], exitCode: 3 },
+          status: "error",
+        })}
+      />,
+    );
+    expect(screen.getByText("Lint failed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Exit code 3")).toBeInTheDocument();
+  });
+
   it("does not show an exit badge for clean success", () => {
     render(
       <ToolCallBody

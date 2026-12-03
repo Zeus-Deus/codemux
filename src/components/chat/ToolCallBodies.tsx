@@ -100,13 +100,17 @@ function renderToolBody(
   switch (item.tool_name) {
     case "Bash": {
       const result = item.result_content;
-      const exitCode =
-        isRecord(result) &&
-        typeof result.text === "string" &&
-        (typeof result.exitCode === "number" || result.exitCode === null)
-          ? result.exitCode
-          : undefined;
-      return <BashToolBody item={item} input={input} exitCode={exitCode} />;
+      if (isRecord(result)) {
+        const { text, content, exitCode } = result;
+        if (
+          (typeof text === "string" || "content" in result) &&
+          (typeof exitCode === "number" || exitCode === null)
+        ) {
+          const output = typeof text === "string" ? text : contentToString(content);
+          return <BashToolBody item={item} input={input} output={output} exitCode={exitCode} />;
+        }
+      }
+      return <BashToolBody item={item} input={input} />;
     }
     case "Read":
       return <ReadToolBody item={item} input={input} />;

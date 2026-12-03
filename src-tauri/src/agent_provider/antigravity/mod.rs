@@ -490,6 +490,13 @@ mod tests {
                 true,
             ),
             (
+                "corrected",
+                "Bash",
+                json!({ "command": "npm run lint", "cwd": "/workspace/frontend" }),
+                json!({ "text": "Lint failed\nCheck the rules.", "exitCode": 3 }),
+                true,
+            ),
+            (
                 "instant",
                 "Bash",
                 json!({ "command": "pwd" }),
@@ -510,6 +517,18 @@ mod tests {
                     Some(CompletedItem::ToolUse { tool_name, tool_use_id, .. })
                         if tool_name == "execute" && tool_use_id == id
                 ));
+            }
+            if id == "corrected" {
+                for expected in [
+                    json!({ "command": "npm test" }),
+                    json!({ "command": "npm test", "cwd": "/workspace/frontend" }),
+                ] {
+                    assert!(matches!(
+                        tools.next(),
+                        Some(CompletedItem::ToolUse { tool_name, tool_use_id, input })
+                            if tool_name == "Bash" && tool_use_id == id && *input == expected
+                    ));
+                }
             }
             assert!(matches!(
                 tools.next(),

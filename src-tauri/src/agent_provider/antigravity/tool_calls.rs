@@ -19,8 +19,9 @@ pub(crate) struct ShellCalls(HashMap<String, ShellCall>);
 
 #[derive(Default)]
 struct ShellCall {
-    has_command: bool,
-    output: Option<String>,
+    command: Option<String>,
+    cwd: Option<String>,
+    output: Option<Value>,
     exit_code: Option<i64>,
 }
 
@@ -49,28 +50,38 @@ impl ShellCalls {
 
         let existing = self.0.get_mut(id);
         let is_execute = kind == Some("execute") || existing.is_some();
-        let input = if existing.as_ref().is_some_and(|call| call.has_command) {
-            None
-        } else {
-            shell_input(update, is_execute)
-        };
+        let (command, cwd) = shell_input_fields(update, is_execute);
         let call = match existing {
             Some(call) => call,
-            None if is_execute || input.is_some() => self.0.entry(id.into()).or_default(),
+            None if is_execute || command.is_some() => self.0.entry(id.into()).or_default(),
             None => return None,
         };
-        call.has_command |= input.is_some();
-        call.observe_output(&update["rawOutput"]);
+        let input = call.observe_input(command, cwd);
+        call.observe_output(update);
         Some(ShellUpdate {
             input,
-            has_command: call.has_command,
+            has_command: call.command.is_some(),
             result: if terminal { call.result() } else { None },
         })
     }
 }
 
 impl ShellCall {
-    fn observe_output(&mut self, output: &Value) {
+    fn observe_input(&mut self, command: Option<&str>, cwd: Option<&str>) -> Option<Value> {
+        let command_changed = update_field(&mut self.command, command);
+        let cwd_changed = update_field(&mut self.cwd, cwd);
+        if !command_changed && !cwd_changed {
+            return None;
+        }
+        let mut input = json!({ "command": self.command.as_deref()? });
+        if let Some(cwd) = &self.cwd {
+            input["cwd"] = json!(cwd);
+        }
+        Some(input)
+    }
+
+    fn observe_output(&mut self, update: &Value) {
+        let output = &update["rawOutput"];
         if let Some(exit_code) = output["exitCode"]
             .as_i64()
             .or_else(|| output["exit_code"].as_i64())
@@ -85,8 +96,15 @@ impl ShellCall {
                 )
             })
             .or_else(|| output.as_str());
-        if let Some(text) = text {
-            self.output = Some(bound_output(text));
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            self.output = Some(Value::String(bound_output(text)));
+        } else if let Some(content) = update
+            .get("content")
+            .filter(|content| !content.is_null() && !content.as_array().is_some_and(Vec::is_empty))
+        {
+            self.output = Some(normalize_acp_content(content));
+        } else if self.output.is_none() && text.is_some() {
+            self.output = Some(Value::String(String::new()));
         }
     }
 
@@ -94,16 +112,22 @@ impl ShellCall {
         if self.output.is_none() && self.exit_code.is_none() {
             return None;
         }
-        Some((
-            json!({ "text": self.output.as_deref().unwrap_or_default(), "exitCode": self.exit_code }),
-            self.exit_code.is_some_and(|code| code != 0),
-        ))
+        let result = match &self.output {
+            Some(Value::String(text)) => {
+                json!({ "text": text, "exitCode": self.exit_code })
+            }
+            Some(content) => {
+                json!({ "content": content, "exitCode": self.exit_code })
+            }
+            None => json!({ "text": "", "exitCode": self.exit_code }),
+        };
+        Some((result, self.exit_code.is_some_and(|code| code != 0)))
     }
 }
 
 /// Antigravity's shell tool uses native argument names rather than ACP's
 /// generic title. Map it to the shared shell card.
-fn shell_input(update: &Value, is_execute: bool) -> Option<Value> {
+fn shell_input_fields(update: &Value, is_execute: bool) -> (Option<&str>, Option<&str>) {
     let input = &update["rawInput"];
     let output = &update["rawOutput"];
     let command = nonempty_field(input, COMMAND_FIELDS)
@@ -111,14 +135,43 @@ fn shell_input(update: &Value, is_execute: bool) -> Option<Value> {
         .or_else(|| {
             nonempty_field(output, COMMAND_FIELDS)
                 .filter(|_| is_execute || string_field(output, COMBINED_OUTPUT_FIELDS).is_some())
-        })?;
-    let mut normalized = json!({ "command": command });
-    if let Some(cwd) =
-        nonempty_field(input, CWD_FIELDS).or_else(|| nonempty_field(output, CWD_FIELDS))
-    {
-        normalized["cwd"] = json!(cwd);
+        });
+    let cwd = nonempty_field(input, CWD_FIELDS).or_else(|| nonempty_field(output, CWD_FIELDS));
+    (command, cwd)
+}
+
+fn update_field(field: &mut Option<String>, value: Option<&str>) -> bool {
+    let Some(value) = value.filter(|value| field.as_deref() != Some(*value)) else {
+        return false;
+    };
+    *field = Some(value.to_owned());
+    true
+}
+
+fn normalize_acp_content(content: &Value) -> Value {
+    if let Some(text) = content.as_str() {
+        return Value::String(bound_output(text));
     }
-    Some(normalized)
+    let Some(blocks) = content.as_array() else {
+        return content.clone();
+    };
+    let blocks: Vec<_> = blocks
+        .iter()
+        .map(
+            |block| match (block["type"].as_str(), block.get("content")) {
+                (Some("content"), Some(content)) => content,
+                _ => block,
+            },
+        )
+        .collect();
+    let text = blocks
+        .iter()
+        .map(|block| block.as_str().or_else(|| block["text"].as_str()))
+        .collect::<Option<Vec<_>>>();
+    match text {
+        Some(lines) => Value::String(bound_output(&lines.join("\n"))),
+        None => Value::Array(blocks.into_iter().cloned().collect()),
+    }
 }
 
 fn bound_output(text: &str) -> String {

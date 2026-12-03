@@ -118,6 +118,26 @@ fn shell_updates() {
         "rawOutput": { "text": "Type check failed\n", "exitCode": 2 }
     }));
     tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "corrected", "kind": "execute",
+        "status": "pending", "rawInput": { "CommandLine": "npm test" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "corrected",
+        "rawInput": { "WorkingDirectory": "/workspace/frontend" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "corrected", "status": "in_progress",
+        "rawInput": { "command": "npm run lint" },
+        "rawOutput": { "exit_code": 3 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "corrected", "status": "completed",
+        "content": [
+            { "type": "content", "content": { "type": "text", "text": "Lint failed" } },
+            { "type": "content", "content": { "type": "text", "text": "Check the rules." } }
+        ]
+    }));
+    tool_update(json!({
         "sessionUpdate": "tool_call", "toolCallId": "instant", "kind": "execute",
         "status": "completed",
         "rawOutput": { "commandLine": "pwd", "combinedOutput": "/workspace\n", "exitCode": 0 }
