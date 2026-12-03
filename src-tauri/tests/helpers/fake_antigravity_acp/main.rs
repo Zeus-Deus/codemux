@@ -23,6 +23,7 @@
 //!       * `report` answers `mode:<mode> model:<model> thinking:<level>`.
 //!       * `grow-context` and `/compact` report increased and decreased
 //!         context occupancy, respectively.
+//!       * `run-shell` reports a shell call and its native result.
 //!       * `arm-drift` makes the next switch to `plan` be acknowledged and
 //!         then immediately followed by a switch of its own to `auto`.
 //!       * anything else answers `ok`.
@@ -77,6 +78,40 @@ fn usage_update(session_id: &str, used: u64, size: u64, cost_usd: Option<f64>) {
         "jsonrpc": "2.0",
         "method": "session/update",
         "params": { "sessionId": session_id, "update": update }
+    }));
+}
+
+fn tool_update(update: Value) {
+    write_line(&json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "sessionId": SESSION_ID, "update": update }
+    }));
+}
+
+fn shell_updates() {
+    let output = format!("{}💡{}last line\n", "old output\n".repeat(900), "a".repeat(7_988));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "shell", "kind": "execute",
+        "title": "Running command", "status": "in_progress",
+        "rawInput": { "CommandLine": "npm test", "Cwd": "/workspace" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "shell", "status": "completed",
+        "rawOutput": { "combined_output": output, "formatted_output": output, "exit_code": 7 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "instant", "kind": "execute",
+        "status": "completed",
+        "rawOutput": { "commandLine": "pwd", "combinedOutput": "/workspace\n", "exitCode": 0 }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "inspect", "kind": "other",
+        "status": "in_progress", "rawInput": { "command": "inspect" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "inspect", "status": "completed",
+        "rawOutput": { "output": "metadata", "exitCode": 7 }
     }));
 }
 
@@ -224,6 +259,9 @@ impl State {
             respond(&id, json!({ "stopReason": "end_turn" }));
         } else if text.contains("report") {
             chunk(&format!("mode:{} model:{} thinking:{}", self.mode, self.model, self.thinking));
+            respond(&id, json!({ "stopReason": "end_turn" }));
+        } else if text == "run-shell" {
+            shell_updates();
             respond(&id, json!({ "stopReason": "end_turn" }));
         } else if matches!(text, "grow-context" | "/compact") {
             let used = if text == "/compact" { 3_000 } else { 40_000 };

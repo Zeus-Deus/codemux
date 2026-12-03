@@ -1,6 +1,6 @@
 //! One ACP subprocess and session per Codemux thread.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::agent_provider::antigravity::tool_calls as antigravity_tools;
 use crate::agent_provider::{
     pricing, ApprovalDecision, CompletedItem, ContentDelta, ContextUsageTracker, CostSource,
     ProviderError, ProviderKind, ProviderRuntimeEvent, ProviderSessionId, RequestId, SendOutcome,
@@ -344,6 +345,8 @@ pub(crate) struct AcpSessionState {
     /// Bumped by every native mode report, so a mode Codemux set never
     /// replaces a report that arrived while that request was in flight.
     antigravity_native_revision: u64,
+    /// Shell call IDs announced this turn. Terminal updates can omit their kind.
+    antigravity_shell_calls: HashSet<String>,
 }
 
 // Authority rejection is local to an undispatched input, not a provider failure.
@@ -365,6 +368,7 @@ impl AcpSessionState {
     /// but every claim must come through here so interrupt targeting
     /// stays accurate.
     fn claim_turn(&mut self) -> u64 {
+        self.antigravity_shell_calls.clear();
         self.turn_generation = self.turn_generation.wrapping_add(1);
         self.turn_generation
     }
@@ -800,6 +804,7 @@ impl AcpSession {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 antigravity_native_revision: 0,
+                antigravity_shell_calls: HashSet::new(),
             }),
             cwd,
             on_device: remote.is_some(),
@@ -2843,51 +2848,73 @@ impl AcpSession {
                     });
                 }
             }
-            "tool_call" => {
+            "tool_call" | "tool_call_update" => {
                 let id = update
                     .get("toolCallId")
                     .and_then(Value::as_str)
                     .unwrap_or("acp-tool");
-                let name = update
-                    .get("kind")
-                    .or_else(|| update.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool");
-                let input = update
-                    .get("rawInput")
-                    .cloned()
-                    .unwrap_or_else(|| update.clone());
-                let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
-                    thread_id: self.thread_id.clone(),
-                    turn_id,
-                    item: CompletedItem::ToolUse {
-                        tool_name: name.into(),
-                        input,
-                        tool_use_id: id.into(),
-                    },
-                    subagent_id: None,
-                });
-            }
-            "tool_call_update" => {
+                let shell = if self.dialect.is_antigravity() {
+                    antigravity_tools::shell_input(update)
+                } else {
+                    None
+                };
+                let discovered_shell = shell.is_some()
+                    && self.state.lock().await.antigravity_shell_calls.insert(id.into());
+                if kind == "tool_call" || discovered_shell {
+                    let (name, input) = shell.map_or_else(
+                        || {
+                            let name = update
+                                .get("kind")
+                                .or_else(|| update.get("title"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool");
+                            let input = update
+                                .get("rawInput")
+                                .cloned()
+                                .unwrap_or_else(|| update.clone());
+                            (name, input)
+                        },
+                        |input| ("Bash", input),
+                    );
+                    let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
+                        thread_id: self.thread_id.clone(),
+                        turn_id: turn_id.clone(),
+                        item: CompletedItem::ToolUse {
+                            tool_name: name.into(),
+                            input,
+                            tool_use_id: id.into(),
+                        },
+                        subagent_id: None,
+                    });
+                }
                 if let Some(is_error) =
                     tool_call_outcome(update.get("status").and_then(Value::as_str))
                 {
-                    let id = update
-                        .get("toolCallId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("acp-tool");
-                    let content = update
+                    let shell = self.dialect.is_antigravity()
+                        && self.state.lock().await.antigravity_shell_calls.contains(id);
+                    if kind == "tool_call" && !shell {
+                        return;
+                    }
+                    let raw_output = update
                         .get("rawOutput")
-                        .or_else(|| update.get("content"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
+                        .filter(|value| !shell || !value.is_null());
+                    let (content, command_failed) = raw_output
+                        .filter(|_| shell)
+                        .and_then(antigravity_tools::shell_result)
+                        .unwrap_or_else(|| {
+                            let content = raw_output
+                                .or_else(|| update.get("content"))
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            (content, false)
+                        });
                     let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
                         thread_id: self.thread_id.clone(),
                         turn_id,
                         item: CompletedItem::ToolResult {
                             tool_use_id: id.into(),
                             content,
-                            is_error,
+                            is_error: is_error || command_failed,
                         },
                         subagent_id: None,
                     });
@@ -5409,6 +5436,7 @@ mod tests {
             grok_effort: None,
             antigravity_native_mode: None,
             antigravity_native_revision: 0,
+            antigravity_shell_calls: HashSet::new(),
         }
     }
 

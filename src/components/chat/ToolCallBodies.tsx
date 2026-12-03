@@ -87,7 +87,7 @@ function renderToolBody(
             item={item}
             input={{ command: native.command }}
             output={native.output ?? ""}
-            exitCode={native.exitCode}
+            exitCode={native.exitCode ?? undefined}
           />
         );
       case "file_change":
@@ -98,8 +98,16 @@ function renderToolBody(
     }
   }
   switch (item.tool_name) {
-    case "Bash":
-      return <BashToolBody item={item} input={input} />;
+    case "Bash": {
+      const result = item.result_content;
+      const exitCode =
+        isRecord(result) &&
+        typeof result.text === "string" &&
+        (typeof result.exitCode === "number" || result.exitCode === null)
+          ? result.exitCode
+          : undefined;
+      return <BashToolBody item={item} input={input} exitCode={exitCode} />;
+    }
     case "Read":
       return <ReadToolBody item={item} input={input} />;
     case "Grep":
@@ -129,13 +137,14 @@ export function BashToolBody({
   /** Output already extracted from a provider envelope; defaults to the
    *  stringified `result_content`. */
   output?: string;
-  /** Exit code the provider reported, when it reported one. */
+  /** Structured result metadata. Undefined lets the legacy text parser run. */
   exitCode?: number | null;
 }) {
   const command = input ? stringField(input, "command") : null;
   const description = input ? stringField(input, "description") : null;
   const result = output ?? contentToString(item.result_content);
-  const exitCode = reportedExitCode ?? parseExitCode(result, item.status);
+  const exitCode =
+    reportedExitCode === undefined ? parseExitCode(result, item.status) : reportedExitCode;
   const [showAll, setShowAll] = useState(false);
   const totalLines = countLines(result);
   const tailHidden = totalLines - BASH_TAIL_LINES;

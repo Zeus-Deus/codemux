@@ -1,6 +1,7 @@
 //! Google Antigravity provider using the `agy acp` Agent Client Protocol server.
 
 pub mod capabilities;
+pub(crate) mod tool_calls;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -445,6 +446,69 @@ mod tests {
         let (provider, mut events, thread, _root) = started("ask").await;
         let (_, reply) = turn(&provider, &mut events, &thread, "report", None).await;
         assert_eq!(reply, "mode:default model:gemini-flash thinking:minimal");
+        provider.stop_session(thread).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shell_calls_show_command_and_bounded_output_with_exit_status() {
+        let (provider, mut events, thread, _root) = started("ask").await;
+        provider.send_turn(send(&thread, "run-shell")).await.unwrap();
+
+        let items = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut items = Vec::new();
+            while let Some(event) = events.next().await {
+                match event {
+                    ProviderRuntimeEvent::ItemCompleted { item, .. } => items.push(item),
+                    ProviderRuntimeEvent::TurnCompleted { .. } => return items,
+                    _ => {}
+                }
+            }
+            panic!("event stream closed before the turn completed");
+        })
+        .await
+        .expect("turn timed out");
+
+        let mut tools = items.iter().filter(|item| {
+            matches!(item, CompletedItem::ToolUse { .. } | CompletedItem::ToolResult { .. })
+        });
+        for (id, name, input, result, failed) in [
+            (
+                "shell",
+                "Bash",
+                json!({ "command": "npm test", "cwd": "/workspace" }),
+                json!({
+                    "text": format!("[Earlier output truncated]\n\n{}last line\n", "a".repeat(7_988)),
+                    "exitCode": 7
+                }),
+                true,
+            ),
+            (
+                "instant",
+                "Bash",
+                json!({ "command": "pwd" }),
+                json!({ "text": "/workspace\n", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "inspect",
+                "other",
+                json!({ "command": "inspect" }),
+                json!({ "output": "metadata", "exitCode": 7 }),
+                false,
+            ),
+        ] {
+            assert!(matches!(
+                tools.next(),
+                Some(CompletedItem::ToolUse { tool_name, input: actual, tool_use_id })
+                    if tool_name == name && tool_use_id == id && *actual == input
+            ));
+            assert!(matches!(
+                tools.next(),
+                Some(CompletedItem::ToolResult { tool_use_id, content, is_error })
+                    if tool_use_id == id && *content == result && *is_error == failed
+            ));
+        }
+        assert!(tools.next().is_none());
         provider.stop_session(thread).await.unwrap();
     }
 

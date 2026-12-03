@@ -81,6 +81,33 @@ describe("BashToolBody", () => {
     expect(screen.getByText(/exit 7/)).toBeInTheDocument();
   });
 
+  it("uses the reported exit code when shell output mentions a different one", () => {
+    render(
+      <ToolCallBody
+        item={makeTool({
+          input: { command: "npm test" },
+          result_content: { text: "A child reported exit code 1", exitCode: 7 },
+          status: "error",
+        })}
+      />,
+    );
+    expect(screen.getByText("A child reported exit code 1")).toBeInTheDocument();
+    expect(screen.getByLabelText("Exit code 7")).toBeInTheDocument();
+  });
+
+  it("does not infer an exit code from structured shell output with no reported code", () => {
+    render(
+      <ToolCallBody
+        item={makeTool({
+          input: { command: "cat build.log" },
+          result_content: { text: "A child reported exit code 1", exitCode: null },
+        })}
+      />,
+    );
+    expect(screen.getByText("A child reported exit code 1")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Exit code 1")).not.toBeInTheDocument();
+  });
+
   it("does not show an exit badge for clean success", () => {
     render(
       <ToolCallBody
