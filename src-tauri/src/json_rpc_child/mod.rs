@@ -30,7 +30,7 @@
 //! fail all pending requests the instant the child died, which could drop a
 //! response whose bytes had already been written (e.g. a sidecar that emits
 //! its final turn result and then exits). The watchdog now waits for the
-//! reader task to reach EOF (bounded by [`PIPE_DRAIN_TIMEOUT`], protecting
+//! reader task to reach EOF (bounded by [`stdout_drain_timeout`], protecting
 //! against a grandchild inheriting the stdout fd and holding the pipe open)
 //! before failing whatever is genuinely still outstanding. This applies to
 //! both the voluntary-exit and graceful-shutdown paths.
@@ -73,11 +73,8 @@ const STDERR_TAIL_CAPACITY: usize = 8 * 1024;
 /// How long `shutdown()` waits for a cooperative exit after closing stdin
 /// before resorting to `kill()`.
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long the watchdog waits for the reader task to drain stdout to EOF
-/// after the child exits, before failing outstanding requests (see the
-/// module-level "Exit-drain guarantee"). Once the child is dead EOF arrives
-/// promptly — the bound only matters when a grandchild process inherited
-/// the stdout fd and is holding the pipe open.
+/// Time allowed to drain a pipe after the child exits, including when a
+/// descendant inherited the pipe and keeps it open.
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long pending requests wait after stdout EOF for the process exit to
 /// be observed before they fail anyway. A child that closes stdout but keeps
@@ -92,6 +89,16 @@ const INCOMING_REQUEST_CHANNEL_CAPACITY: usize = 256;
 const NOTIFICATION_CHANNEL_CAPACITY: usize = 512;
 /// Bound the time stdout can wait for an ordered consumer to make progress.
 const ORDERED_MESSAGE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn stdout_drain_timeout(ordered: bool) -> Duration {
+    if ordered {
+        // Give a blocked enqueue its own full deadline, plus time to
+        // read the response and EOF once the consumer makes room.
+        ORDERED_MESSAGE_TIMEOUT + PIPE_DRAIN_TIMEOUT
+    } else {
+        PIPE_DRAIN_TIMEOUT
+    }
+}
 /// Shared by the managed sidecar readers. Includes JSON escaping, envelope and LF.
 const MANAGED_MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STRICT_FRAME_BYTES: u64 = 32 * 1024 * 1024;
@@ -106,6 +113,7 @@ pub enum TransportFailure {
     CallbackReceiverClosed,
     OrderedMessageStalled,
     OrderedMessageReceiverClosed,
+    OrderedMessageDrainTimedOut,
     ReadFailed,
     FrameTooLarge,
 }
@@ -115,6 +123,7 @@ impl TransportFailure {
         match self {
             Self::OrderedMessageStalled => Some("ACP message queue stalled; the stream is incomplete"),
             Self::OrderedMessageReceiverClosed => Some("ACP message consumer closed; the stream is incomplete"),
+            Self::OrderedMessageDrainTimedOut => Some("ACP stdout did not drain after exit; the stream is incomplete"),
             _ => None,
         }
     }
@@ -383,6 +392,15 @@ fn signal_shutdown(started: &AtomicBool, sender: &Mutex<Option<oneshot::Sender<(
             let _ = tx.send(());
         }
     }
+}
+
+/// Return whether the watchdog had to abort a pipe task at its deadline.
+async fn drain_pipe(mut task: tokio::task::JoinHandle<()>, timeout: Duration) -> bool {
+    if tokio::time::timeout(timeout, &mut task).await.is_ok() {
+        return false;
+    }
+    task.abort();
+    task.await.is_err_and(|error| error.is_cancelled())
 }
 
 /// Handle to a running JSON-RPC child.
@@ -770,6 +788,7 @@ impl JsonRpcChild {
             let exit_info_watchdog = Arc::clone(&exit_info);
             let stderr_tail_watchdog = Arc::clone(&stderr_tail);
             let writer_watchdog = Arc::clone(&writer);
+            let ordered_messages_tx_watchdog = Arc::clone(&ordered_messages_tx);
             // We intentionally keep the incoming sender inside the watchdog
             // so that the incoming-request channel does not close until the
             // child has truly gone away.
@@ -861,17 +880,19 @@ impl JsonRpcChild {
                 // Wait for the reader to reach EOF so every buffered message
                 // is routed first; bounded because a grandchild inheriting
                 // the stdout fd can hold the pipe open indefinitely.
-                let reader_abort = reader_handle.abort_handle();
-                let stderr_abort = stderr_handle.abort_handle();
-                let drain = async { tokio::join!(reader_handle, stderr_handle) };
-                tokio::pin!(drain);
-                if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut drain).await.is_err() {
-                    // Retain join!'s per-owner completion state across timeout:
-                    // one pipe may have reached EOF while the other is inherited.
-                    // A fresh join would re-poll the already consumed handle.
-                    reader_abort.abort();
-                    stderr_abort.abort();
-                    let _ = drain.await;
+                let ordered = ordered_messages_tx_watchdog.lock().is_ok_and(|route| route.is_some());
+                let (stdout_aborted, _) = tokio::join!(
+                    drain_pipe(reader_handle, stdout_drain_timeout(ordered)),
+                    drain_pipe(stderr_handle, PIPE_DRAIN_TIMEOUT),
+                );
+                if ordered && stdout_aborted {
+                    failure_tx.send_if_modified(|failure| {
+                        if failure.is_some() {
+                            return false;
+                        }
+                        *failure = Some(TransportFailure::OrderedMessageDrainTimedOut);
+                        true
+                    });
                 }
 
                 // Refresh the stderr tail: the drain window may have let the
@@ -900,11 +921,13 @@ impl JsonRpcChild {
                     .lock()
                     .map(|mut m| m.drain())
                     .unwrap_or_default();
+                let ordered_error = failure_tx.borrow().and_then(TransportFailure::ordered_message_error);
                 for tx in pending_list {
-                    let _ = tx.send(Err(RpcChildError::ChildExited {
-                        code,
-                        stderr_tail: tail_snapshot.clone(),
-                    }));
+                    let error = match ordered_error {
+                        Some(message) => RpcChildError::ProtocolError(message.into()),
+                        None => RpcChildError::ChildExited { code, stderr_tail: tail_snapshot.clone() },
+                    };
+                    let _ = tx.send(Err(error));
                 }
                 // Reference the sender in this closure so it is actually
                 // retained until the owned child and pending requests settle.
@@ -1167,7 +1190,8 @@ impl JsonRpcChild {
         // The watchdog, not this cancellable caller, closes/kills/reaps.
         signal_shutdown(&self.shutdown_started, &self.shutdown_tx);
         let mut receipt = self.reaped_rx.clone();
-        let timeout = GRACEFUL_SHUTDOWN_TIMEOUT + PIPE_DRAIN_TIMEOUT + Duration::from_secs(1);
+        let ordered = self.ordered_messages_tx.lock().is_ok_and(|route| route.is_some());
+        let timeout = GRACEFUL_SHUTDOWN_TIMEOUT + stdout_drain_timeout(ordered) + Duration::from_secs(1);
         let cleanup = async {
             loop {
                 if let Some(result) = receipt.borrow().clone() {
@@ -1564,7 +1588,7 @@ mod ordered_message_tests {
     use super::*;
     use serde_json::json;
 
-    async fn burst_peer() -> (JsonRpcChild, mpsc::Receiver<ChildMessage>, tempfile::TempDir) {
+    async fn burst_peer(exit_after_response: bool) -> (JsonRpcChild, mpsc::Receiver<ChildMessage>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let script = r#"
 import json, sys
@@ -1582,13 +1606,15 @@ send({"method": "session/update", "params": {"update": {
     "rawOutput": {"text": "final shell output", "exitCode": 7}
 }}})
 send({"id": prompt["id"], "result": {"stopReason": "end_turn"}})
-sys.stdin.read()
+if sys.argv[2] == "stay":
+    sys.stdin.read()
 "#;
         let child = JsonRpcChild::spawn(SpawnConfig {
             program: test_python::executable().into(),
             args: vec![
                 "-I".into(), "-u".into(), "-c".into(), script.into(),
                 (NOTIFICATION_CHANNEL_CAPACITY + INCOMING_REQUEST_CHANNEL_CAPACITY).to_string(),
+                if exit_after_response { "exit" } else { "stay" }.into(),
             ],
             env: HashMap::new(),
             cwd: Some(dir.path().into()),
@@ -1598,9 +1624,8 @@ sys.stdin.read()
         (child, messages, dir)
     }
 
-    #[tokio::test]
-    async fn ordered_message_burst_delivers_terminal_shell_update_before_prompt_response() {
-        let (child, mut messages, _dir) = burst_peer().await;
+    async fn assert_burst_delivers_final_result(exit_after_response: bool) {
+        let (child, mut messages, _dir) = burst_peer(exit_after_response).await;
         let capacity = messages.max_capacity();
         let prompt = child.request("session/prompt", json!({}));
         tokio::pin!(prompt);
@@ -1611,6 +1636,14 @@ sys.stdin.read()
                     tokio::task::yield_now().await;
                 }
             }) => result.expect("the fixture must fill the queue"),
+        }
+        if exit_after_response {
+            tokio::time::timeout(PIPE_DRAIN_TIMEOUT, async {
+                while child.exit_info.lock().unwrap().is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("the peer must exit after flushing the prompt response");
+            tokio::time::sleep(PIPE_DRAIN_TIMEOUT + Duration::from_millis(250)).await;
         }
         assert!(futures_util::poll!(&mut prompt).is_pending());
         let drain = async {
@@ -1636,14 +1669,33 @@ sys.stdin.read()
     }
 
     #[tokio::test]
-    async fn stalled_ordered_message_queue_fails_the_prompt() {
-        let (child, messages, _dir) = burst_peer().await;
+    async fn ordered_message_burst_delivers_terminal_shell_update_before_prompt_response() {
+        assert_burst_delivers_final_result(false).await;
+    }
+
+    #[tokio::test]
+    async fn ordered_message_burst_recovers_after_the_child_exits() {
+        assert_burst_delivers_final_result(true).await;
+    }
+
+    async fn assert_stalled_queue_fails_prompt(exit_after_response: bool) {
+        let (child, messages, _dir) = burst_peer(exit_after_response).await;
         let error = child.request("session/prompt", json!({})).await.unwrap_err();
         assert_eq!(messages.len(), messages.max_capacity());
         assert!(matches!(error, RpcChildError::ProtocolError(message) if message.contains("stream is incomplete")));
         assert_eq!(*child.transport_failures().borrow(), Some(TransportFailure::OrderedMessageStalled));
         assert!(!child.is_alive());
         child.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_ordered_message_queue_fails_the_prompt() {
+        assert_stalled_queue_fails_prompt(false).await;
+    }
+
+    #[tokio::test]
+    async fn stalled_ordered_message_queue_fails_the_prompt_after_exit() {
+        assert_stalled_queue_fails_prompt(true).await;
     }
 }
 
