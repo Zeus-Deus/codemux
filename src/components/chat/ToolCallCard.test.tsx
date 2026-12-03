@@ -445,6 +445,68 @@ describe("ToolCallCard", () => {
     expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
   });
 
+  describe.each([
+    { mode: "one-time approval", exactOptions: false, affirmative: "Allow" },
+    { mode: "provider-supplied options", exactOptions: true, affirmative: "Allow always" },
+  ])("Antigravity shell $mode", ({ exactOptions, affirmative }) => {
+    it.each([
+      {
+        update: "directory-only input",
+        rawInput: { cwd: "/workspace/frontend" },
+        command: "npm test",
+        cwd: "/workspace/frontend",
+      },
+      {
+        update: "an explicit native command",
+        rawInput: { CommandLine: "npm run lint" },
+        command: "npm run lint",
+        cwd: "/workspace/root",
+      },
+    ])("merges $update into the approval preview", ({ rawInput, command, cwd }) => {
+      render(
+        <ChatProviderContext.Provider value="antigravity">
+          <ToolCallCard
+            item={makeTool({ input: { command: "npm test", cwd: "/workspace/root" }, approval_request_id: "req-agy-merge" })}
+            approval={makePendingApproval({
+              request_id: "req-agy-merge",
+              payload: {
+                _codemuxExactOptions: exactOptions,
+                toolCall: { toolCallId: "tu-1", title: "Run workspace checks", rawInput },
+                options: [{ optionId: "allow", name: affirmative, kind: exactOptions ? "allow_always" : "allow_once" }],
+              },
+            })}
+            onDecide={vi.fn()}
+          />
+        </ChatProviderContext.Provider>,
+      );
+
+      expect(screen.getByText((text) => text.includes(command) && text.includes(cwd))).toBeInTheDocument();
+      expect(screen.queryByText(command === "npm test" ? /\/workspace\/root/ : /npm test/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: affirmative })).toBeInTheDocument();
+    });
+  });
+
+  it("shows the recorded operation and output on expanded shell history without a confirmed command", () => {
+    render(
+      <ToolCallCard
+        item={makeTool({
+          input: { rawInput: "npm test", title: "Run the workspace tests" },
+          result_content: { text: "Tests passed\n", exitCode: 0 },
+          status: "done",
+        })}
+        approval={null}
+        onDecide={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("Run the workspace tests")).toBeInTheDocument();
+    expect(screen.getByText("npm test")).toBeInTheDocument();
+    expect(screen.getByText("Tests passed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy output" })).toBeInTheDocument();
+  });
+
   it("shows Antigravity's own options when it offers no one-time approval", async () => {
     const user = userEvent.setup();
     const onDecide = vi.fn();

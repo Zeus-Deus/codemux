@@ -146,6 +146,8 @@ export function BashToolBody({
 }) {
   const command = input ? stringField(input, "command") : null;
   const description = input ? stringField(input, "description") : null;
+  const title = input ? stringField(input, "title") : null;
+  const rawInput = input?.rawInput;
   const result = output ?? contentToString(item.result_content);
   const exitCode =
     reportedExitCode === undefined ? parseExitCode(result, item.status) : reportedExitCode;
@@ -165,6 +167,17 @@ export function BashToolBody({
             </div>
           )}
           <ToolCopyButton text={command} label="Copy command" />
+        </div>
+      )}
+      {!command && (title || rawInput != null) && (
+        <div className="space-y-1">
+          <div className="text-label text-subtle-foreground">{title || "Shell input"}</div>
+          {rawInput != null && (
+            <ToolCallBlock
+              content={null}
+              text={typeof rawInput === "string" ? rawInput : safeStringify(rawInput)}
+            />
+          )}
         </div>
       )}
       {result && (

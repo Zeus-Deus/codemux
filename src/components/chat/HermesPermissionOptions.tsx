@@ -21,6 +21,7 @@ export function HermesPermissionOptions({
   onDecide,
   summary,
   fallbackInput = null,
+  inputText,
 }: {
   payload: unknown;
   onDecide: (decision: ApprovalDecision) => void;
@@ -30,6 +31,8 @@ export function HermesPermissionOptions({
   /** The call's input as the transcript holds it, shown when the request
    *  itself carries none. */
   fallbackInput?: string | null;
+  /** Resolved input from the linked card, including details from both messages. */
+  inputText?: string | null;
 }) {
   const submitted = useRef(false);
   const [disabled, setDisabled] = useState(false);
@@ -38,13 +41,14 @@ export function HermesPermissionOptions({
   // Outside Hermes these options come from an agent whose "always" choice
   // can be saved in its own settings, beyond this chat.
   const lasting = !hermes && (p.options ?? []).some(o => o.kind === "allow_always");
+  const preview = inputText === undefined
+    ? p.toolCall?.rawInput != null ? JSON.stringify(p.toolCall.rawInput, null, 2) : fallbackInput
+    : inputText;
   const choose = (decision: ApprovalDecision) => { if (submitted.current) return; submitted.current = true; setDisabled(true); onDecide(decision); };
   return <AskSection aria-label="Approval request with the agent's own choices">
     <AskTitle>{p.toolCall?.title ?? (hermes ? "Hermes requests permission" : "Permission requested")}</AskTitle>
     {summary && <p data-testid="permission-tool-summary" className="min-w-0 truncate text-body-sm text-muted-foreground">{summary}</p>}
-    {p.toolCall?.rawInput != null
-      ? <ToolCallBlock content={null} text={JSON.stringify(p.toolCall.rawInput, null, 2)} />
-      : fallbackInput && <ToolCallBlock content={null} text={fallbackInput} />}
+    {preview && <ToolCallBlock content={null} text={preview} />}
     <AskActions>{(p.options ?? []).filter(o => typeof o.optionId === "string" && typeof o.name === "string").map(o => <Button type="button" variant="outline" size="sm" disabled={disabled} key={o.optionId} onClick={() => choose({ decision: "provider_option", option_id: o.optionId })}>{o.name}</Button>)}<Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={() => choose({ decision: "cancel" })}>Cancel</Button></AskActions>
     {lasting && <p className="text-label text-subtle-foreground text-pretty">The agent offers no one-time approval here. An “always” choice can be saved in the agent’s own settings and apply beyond this chat.</p>}
   </AskSection>;

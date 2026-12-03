@@ -182,19 +182,6 @@ export const ToolCallCard = memo(function ToolCallCard({
   // ask. Keyed on the request id so a fresh approval remounts the footer and
   // clears the deny textarea / dropdown state.
   if (isPendingApproval && approval) {
-    if (isExactOptionPermission(approval.payload)) {
-      return (
-        <div data-approval-pending="true">
-          <HermesPermissionOptions
-            key={approval.request_id}
-            payload={approval.payload}
-            onDecide={onDecide}
-            summary={<ToolCallStatus item={displayItem} />}
-            fallbackInput={inputText}
-          />
-        </div>
-      );
-    }
     const requestTool =
       provider === "antigravity" &&
       presentedName === "Bash" &&
@@ -202,11 +189,27 @@ export const ToolCallCard = memo(function ToolCallCard({
       isRecord(payload.toolCall)
         ? payload.toolCall
         : null;
-    const requestInput = requestTool?.rawInput;
     const requestTitle = typeof requestTool?.title === "string" ? requestTool.title.trim() : "";
-    const requestInputText = typeof requestInput === "string"
-      ? requestInput
-      : hasRenderableInput(requestInput) ? safeStringify(requestInput) : "";
+    const approvalInput = requestTool
+      ? antigravityApprovalInput(displayItem.input, requestTool.rawInput)
+      : displayItem.input;
+    const approvalInputText = typeof approvalInput === "string"
+      ? approvalInput
+      : hasRenderableInput(approvalInput) ? safeStringify(approvalInput) : null;
+    if (isExactOptionPermission(approval.payload)) {
+      return (
+        <div data-approval-pending="true">
+          <HermesPermissionOptions
+            key={approval.request_id}
+            payload={approval.payload}
+            onDecide={onDecide}
+            summary={requestTool ? undefined : <ToolCallStatus item={displayItem} />}
+            fallbackInput={inputText}
+            inputText={requestTool ? approvalInputText : undefined}
+          />
+        </div>
+      );
+    }
     return (
       <AskSection
         data-approval-pending="true"
@@ -216,7 +219,7 @@ export const ToolCallCard = memo(function ToolCallCard({
         <ApprovalFooter
           key={approval.request_id}
           requestId={approval.request_id}
-          inputText={requestInputText.trim() ? requestInputText : inputText}
+          inputText={requestTool ? approvalInputText : inputText}
           onDecide={onDecide}
           toolName={displayItem.tool_name}
           toolInput={displayItem.input}
@@ -682,6 +685,38 @@ function hasRenderableInput(input: unknown): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function antigravityApprovalInput(storedInput: unknown, requestInput: unknown): unknown {
+  if (!hasRenderableInput(requestInput) || (typeof requestInput === "string" && !requestInput.trim())) {
+    return storedInput;
+  }
+  const stored = isRecord(storedInput) ? storedInput : {};
+  if (typeof requestInput === "string") {
+    return nonemptyString(stored.cwd) ? { rawInput: requestInput, cwd: stored.cwd } : requestInput;
+  }
+
+  const details: Record<string, unknown> = isRecord(requestInput)
+    ? { ...requestInput }
+    : { rawInput: requestInput };
+  const suppliesCommand = ["CommandLine", "command_line", "commandLine", "command"]
+    .some((key) => nonemptyString(details[key]));
+  const suppliesCwd = ["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]
+    .some((key) => nonemptyString(details[key]));
+  if (!suppliesCommand) {
+    if (nonemptyString(stored.command)) {
+      details.command = stored.command;
+    } else if (!("rawInput" in details)) {
+      const rawInput = stored.rawInput ?? (typeof storedInput === "string" ? storedInput : null);
+      if (rawInput != null) details.rawInput = rawInput;
+    }
+  }
+  if (!suppliesCwd && nonemptyString(stored.cwd)) details.cwd = stored.cwd;
+  return details;
+}
+
+function nonemptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function safeStringify(v: unknown): string {
