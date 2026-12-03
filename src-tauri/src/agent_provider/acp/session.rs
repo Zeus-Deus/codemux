@@ -1,6 +1,6 @@
 //! One ACP subprocess and session per Codemux thread.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use crate::agent_provider::antigravity::tool_calls as antigravity_tools;
+use crate::agent_provider::antigravity::tool_calls::ShellCalls;
 use crate::agent_provider::{
     pricing, ApprovalDecision, CompletedItem, ContentDelta, ContextUsageTracker, CostSource,
     ProviderError, ProviderKind, ProviderRuntimeEvent, ProviderSessionId, RequestId, SendOutcome,
@@ -345,8 +345,7 @@ pub(crate) struct AcpSessionState {
     /// Bumped by every native mode report, so a mode Codemux set never
     /// replaces a report that arrived while that request was in flight.
     antigravity_native_revision: u64,
-    /// Shell call IDs announced this turn. Terminal updates can omit their kind.
-    antigravity_shell_calls: HashSet<String>,
+    antigravity_shell_calls: ShellCalls,
 }
 
 // Authority rejection is local to an undispatched input, not a provider failure.
@@ -804,7 +803,7 @@ impl AcpSession {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 antigravity_native_revision: 0,
-                antigravity_shell_calls: HashSet::new(),
+                antigravity_shell_calls: ShellCalls::default(),
             }),
             cwd,
             on_device: remote.is_some(),
@@ -2853,15 +2852,21 @@ impl AcpSession {
                     .get("toolCallId")
                     .and_then(Value::as_str)
                     .unwrap_or("acp-tool");
-                let shell = if self.dialect.is_antigravity() {
-                    antigravity_tools::shell_input(update)
+                let outcome = tool_call_outcome(update.get("status").and_then(Value::as_str));
+                let mut shell = if self.dialect.is_antigravity() {
+                    let mut state = self.state.lock().await;
+                    if state.active_turn.as_ref() != Some(&turn_id) {
+                        return;
+                    }
+                    state.antigravity_shell_calls.observe(id, update, outcome.is_some())
                 } else {
                     None
                 };
-                let discovered_shell = shell.is_some()
-                    && self.state.lock().await.antigravity_shell_calls.insert(id.into());
-                if kind == "tool_call" || discovered_shell {
-                    let (name, input) = shell.map_or_else(
+                let shell_input = shell.as_mut().and_then(|shell| shell.input.take());
+                if shell_input.is_some()
+                    || (kind == "tool_call" && !shell.as_ref().is_some_and(|shell| shell.has_command))
+                {
+                    let (name, input) = shell_input.map_or_else(
                         || {
                             let name = update
                                 .get("kind")
@@ -2887,20 +2892,15 @@ impl AcpSession {
                         subagent_id: None,
                     });
                 }
-                if let Some(is_error) =
-                    tool_call_outcome(update.get("status").and_then(Value::as_str))
-                {
-                    let shell = self.dialect.is_antigravity()
-                        && self.state.lock().await.antigravity_shell_calls.contains(id);
-                    if kind == "tool_call" && !shell {
+                if let Some(is_error) = outcome {
+                    if kind == "tool_call" && shell.is_none() {
                         return;
                     }
                     let raw_output = update
                         .get("rawOutput")
-                        .filter(|value| !shell || !value.is_null());
-                    let (content, command_failed) = raw_output
-                        .filter(|_| shell)
-                        .and_then(antigravity_tools::shell_result)
+                        .filter(|value| shell.is_none() || !value.is_null());
+                    let (content, command_failed) = shell
+                        .and_then(|shell| shell.result)
                         .unwrap_or_else(|| {
                             let content = raw_output
                                 .or_else(|| update.get("content"))
@@ -5436,7 +5436,7 @@ mod tests {
             grok_effort: None,
             antigravity_native_mode: None,
             antigravity_native_revision: 0,
-            antigravity_shell_calls: HashSet::new(),
+            antigravity_shell_calls: ShellCalls::default(),
         }
     }
 

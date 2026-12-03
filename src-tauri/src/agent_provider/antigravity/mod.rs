@@ -475,11 +475,18 @@ mod tests {
             (
                 "shell",
                 "Bash",
-                json!({ "command": "npm test", "cwd": "/workspace" }),
+                json!({ "command": format!("npm test -- {}", "x".repeat(9_000)), "cwd": "/workspace" }),
                 json!({
                     "text": format!("[Earlier output truncated]\n\n{}last line\n", "a".repeat(7_988)),
                     "exitCode": 7
                 }),
+                true,
+            ),
+            (
+                "late",
+                "Bash",
+                json!({ "command": "npm run check" }),
+                json!({ "text": "Type check failed\n", "exitCode": 2 }),
                 true,
             ),
             (
@@ -497,6 +504,13 @@ mod tests {
                 false,
             ),
         ] {
+            if id == "late" {
+                assert!(matches!(
+                    tools.next(),
+                    Some(CompletedItem::ToolUse { tool_name, tool_use_id, .. })
+                        if tool_name == "execute" && tool_use_id == id
+                ));
+            }
             assert!(matches!(
                 tools.next(),
                 Some(CompletedItem::ToolUse { tool_name, input: actual, tool_use_id })

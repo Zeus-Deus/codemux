@@ -94,11 +94,28 @@ fn shell_updates() {
     tool_update(json!({
         "sessionUpdate": "tool_call", "toolCallId": "shell", "kind": "execute",
         "title": "Running command", "status": "in_progress",
-        "rawInput": { "CommandLine": "npm test", "Cwd": "/workspace" }
+        "rawInput": { "CommandLine": format!("npm test -- {}", "x".repeat(9_000)), "Cwd": "/workspace" }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "shell", "status": "in_progress",
+        "rawOutput": { "combined_output": output, "formatted_output": output }
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "shell",
+        "rawOutput": { "exit_code": 7 }
     }));
     tool_update(json!({
         "sessionUpdate": "tool_call_update", "toolCallId": "shell", "status": "completed",
-        "rawOutput": { "combined_output": output, "formatted_output": output, "exit_code": 7 }
+        "rawOutput": null
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "late", "kind": "execute",
+        "status": "pending"
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "late", "status": "completed",
+        "rawInput": { "command": "npm run check" },
+        "rawOutput": { "text": "Type check failed\n", "exitCode": 2 }
     }));
     tool_update(json!({
         "sessionUpdate": "tool_call", "toolCallId": "instant", "kind": "execute",
