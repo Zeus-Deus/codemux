@@ -410,11 +410,6 @@ impl AcpSessionState {
 /// [`AcpSession::await_child_messages_drained`].
 type NotificationBarrier = oneshot::Sender<()>;
 
-enum AcpIncoming {
-    Ordered(mpsc::Receiver<ChildMessage>),
-    Separate(broadcast::Receiver<Notification>, mpsc::Receiver<IncomingRequest>),
-}
-
 /// Whether the composer's `cwd` names this session's folder for command
 /// discovery. A device session's folder is a path on the device, which the
 /// composer may know only by the workspace's local path; the thread already
@@ -539,14 +534,8 @@ impl AcpSession {
         let receiver_claimed = || ProviderError::RpcError {
             message: format!("{} ACP message receiver was already claimed", dialect.label()),
         };
-        let incoming = if dialect.is_antigravity() {
-            AcpIncoming::Ordered(child.ordered_messages().ok_or_else(receiver_claimed)?)
-        } else {
-            AcpIncoming::Separate(
-                child.notifications(),
-                child.incoming_requests().ok_or_else(receiver_claimed)?,
-            )
-        };
+        let notification_rx = child.notifications();
+        let request_rx = child.incoming_requests().ok_or_else(receiver_claimed)?;
 
         let setup = async {
             let initialized = child
@@ -771,6 +760,13 @@ impl AcpSession {
                 return Err(error);
             }
         };
+        // A load can replay the transcript before its RPC responds. Enable
+        // ordered delivery only when the session is ready to consume it.
+        let ordered_rx = if dialect.is_antigravity() {
+            Some(child.ordered_messages().ok_or_else(receiver_claimed)?)
+        } else {
+            None
+        };
         if let Some(mcp) = &mcp {
             mcp.session.bind_session(&provider_session_id);
         }
@@ -831,7 +827,9 @@ impl AcpSession {
         });
         session
             .start_background_tasks(
-                incoming,
+                notification_rx,
+                request_rx,
+                ordered_rx,
                 notification_barrier_rx,
                 request_barrier_rx,
             )
@@ -922,34 +920,47 @@ impl AcpSession {
 
     async fn start_background_tasks(
         self: &Arc<Self>,
-        incoming: AcpIncoming,
+        mut notification_rx: broadcast::Receiver<Notification>,
+        mut request_rx: mpsc::Receiver<IncomingRequest>,
+        ordered_rx: Option<mpsc::Receiver<ChildMessage>>,
         mut notification_barrier_rx: mpsc::UnboundedReceiver<NotificationBarrier>,
         mut request_barrier_rx: mpsc::UnboundedReceiver<NotificationBarrier>,
     ) {
-        let (mut notification_rx, mut request_rx) = match incoming {
-            AcpIncoming::Ordered(mut messages) => {
-                let session = Arc::clone(self);
-                let task = tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            biased;
-                            received = messages.recv() => match received {
-                                Some(ChildMessage::Notification(notification)) => session.handle_notification(notification).await,
-                                Some(ChildMessage::Request(request)) => session.handle_request(request).await,
-                                None => break,
-                            },
-                            barrier = notification_barrier_rx.recv() => match barrier {
-                                Some(ack) => { let _ = ack.send(()); }
-                                None => break,
-                            },
-                        }
+        if let Some(mut messages) = ordered_rx {
+            let session = Arc::clone(self);
+            let task = tokio::spawn(async move {
+                // Setup messages already routed to the original receivers
+                // precede everything in the ordered stream.
+                loop {
+                    match notification_rx.try_recv() {
+                        Ok(notification) => session.handle_notification(notification).await,
+                        Err(broadcast::error::TryRecvError::Lagged(count)) => session.warn_notification_lag(count),
+                        Err(_) => break,
                     }
-                });
-                self.tasks.lock().await.push(task);
-                return;
-            }
-            AcpIncoming::Separate(notifications, requests) => (notifications, requests),
-        };
+                }
+                while let Ok(request) = request_rx.try_recv() {
+                    session.handle_request(request).await;
+                }
+                drop(notification_rx);
+                drop(request_rx);
+                loop {
+                    tokio::select! {
+                        biased;
+                        received = messages.recv() => match received {
+                            Some(ChildMessage::Notification(notification)) => session.handle_notification(notification).await,
+                            Some(ChildMessage::Request(request)) => session.handle_request(request).await,
+                            None => break,
+                        },
+                        barrier = notification_barrier_rx.recv() => match barrier {
+                            Some(ack) => { let _ = ack.send(()); }
+                            None => break,
+                        },
+                    }
+                }
+            });
+            self.tasks.lock().await.push(task);
+            return;
+        }
         let notifications = Arc::clone(self);
         let notification_task = tokio::spawn(async move {
             loop {
@@ -961,12 +972,7 @@ impl AcpSession {
                     biased;
                     received = notification_rx.recv() => match received {
                         Ok(notification) => notifications.handle_notification(notification).await,
-                        Err(broadcast::error::RecvError::Lagged(count)) => {
-                            notifications.warn(
-                                format!("{} ACP notification stream dropped {count} messages", notifications.dialect.label()),
-                                None,
-                            );
-                        }
+                        Err(broadcast::error::RecvError::Lagged(count)) => notifications.warn_notification_lag(count),
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                     barrier = notification_barrier_rx.recv() => match barrier {
@@ -1000,6 +1006,13 @@ impl AcpSession {
             .lock()
             .await
             .extend([notification_task, request_task]);
+    }
+
+    fn warn_notification_lag(&self, count: u64) {
+        self.warn(
+            format!("{} ACP notification stream dropped {count} messages", self.dialect.label()),
+            None,
+        );
     }
 
     pub async fn enqueue_or_send(
