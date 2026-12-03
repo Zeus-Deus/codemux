@@ -123,7 +123,8 @@ fn shell_updates() {
     }));
     tool_update(json!({
         "sessionUpdate": "tool_call", "toolCallId": "mixed", "kind": "execute",
-        "status": "in_progress", "rawInput": { "command": "npm run report" }
+        "status": "in_progress", "rawInput": { "command": "npm run report" },
+        "rawOutput": { "text": "Preparing the report" }
     }));
     tool_update(json!({
         "sessionUpdate": "tool_call_update", "toolCallId": "mixed", "status": "completed",

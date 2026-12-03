@@ -106,7 +106,7 @@ function renderToolBody(
           (typeof text === "string" || "content" in result) &&
           (typeof exitCode === "number" || exitCode === null)
         ) {
-          const output = typeof text === "string" ? text : contentToString(content);
+          const output = typeof text === "string" ? text : shellContentText(content);
           return <BashToolBody item={item} input={input} output={output} exitCode={exitCode} />;
         }
       }
@@ -738,6 +738,21 @@ function rangeLabel(offset: number | null, limit: number | null): string {
   const start = offset ?? 1;
   if (limit == null) return `L${start}+`;
   return `L${start}-${start + limit - 1}`;
+}
+
+function shellContentText(content: unknown): string {
+  const blocks = Array.isArray(content) ? content : [content];
+  return blocks.flatMap((block) => {
+    if (typeof block === "string") return [block];
+    if (
+      isRecord(block) &&
+      (block.type === "text" || block.type === undefined) &&
+      typeof block.text === "string"
+    ) {
+      return [block.text];
+    }
+    return [];
+  }).join("\n");
 }
 
 function contentToString(content: unknown): string {

@@ -21,8 +21,7 @@ pub(crate) struct ShellCalls(HashMap<String, ShellCall>);
 struct ShellCall {
     command: Option<String>,
     cwd: Option<String>,
-    raw_text: Option<String>,
-    acp_text: Option<String>,
+    output_text: Option<String>,
     acp_blocks: Vec<Value>,
     exit_code: Option<i64>,
 }
@@ -90,23 +89,31 @@ impl ShellCall {
         {
             self.exit_code = Some(exit_code);
         }
-        let text = string_field(output, COMBINED_OUTPUT_FIELDS)
-            .or_else(|| {
-                string_field(
-                    output,
-                    &["output", "text", "formattedOutput", "formatted_output"],
-                )
-            })
-            .or_else(|| output.as_str());
-        if let Some(text) = text.filter(|text| !text.is_empty() || self.raw_text.is_none()) {
-            self.raw_text = Some(bound_output(&[text]));
-        }
-        if let Some(content) = update.get("content") {
-            self.observe_acp_content(content);
+        let mut raw_candidates = COMBINED_OUTPUT_FIELDS
+            .iter()
+            .chain(&["output", "text", "formattedOutput", "formatted_output"])
+            .filter_map(|name| output.get(*name)?.as_str())
+            .chain(output.as_str());
+        let raw_text = raw_candidates
+            .clone()
+            .find(|text| !text.is_empty())
+            .or_else(|| raw_candidates.next());
+        let lines = update
+            .get("content")
+            .map(|content| self.observe_acp_content(content))
+            .unwrap_or_default();
+        // Prefer native text within a frame. A later frame can supply the
+        // actual output through ACP content, after an earlier progress message.
+        if let Some(text) = raw_text.filter(|text| !text.is_empty()) {
+            self.output_text = Some(bound_output(&[text]));
+        } else if lines.iter().any(|line| !line.is_empty()) {
+            self.output_text = Some(bound_output(&lines));
+        } else if self.output_text.is_none() && (raw_text.is_some() || !lines.is_empty()) {
+            self.output_text = Some(String::new());
         }
     }
 
-    fn observe_acp_content(&mut self, content: &Value) {
+    fn observe_acp_content<'a>(&mut self, content: &'a Value) -> Vec<&'a str> {
         let content = match content {
             Value::Array(blocks) => blocks.as_slice(),
             _ => std::slice::from_ref(content),
@@ -128,37 +135,23 @@ impl ShellCall {
                 blocks.push(block.clone());
             }
         }
-        // ACP updates can provide text and attachments in separate frames.
-        if !lines.is_empty()
-            && (self.acp_text.is_none() || lines.iter().any(|line| !line.is_empty()))
-        {
-            self.acp_text = Some(bound_output(&lines));
-        }
         if !blocks.is_empty() {
             self.acp_blocks = blocks;
         }
+        lines
     }
 
     fn result(&self) -> Option<(Value, bool)> {
-        let text = self
-            .raw_text
-            .as_deref()
-            .filter(|text| !text.is_empty())
-            .or(self.acp_text.as_deref())
-            .or(self.raw_text.as_deref());
-        let result = if self.acp_blocks.is_empty() {
-            if text.is_none() && self.exit_code.is_none() {
-                return None;
-            }
-            json!({ "text": text.unwrap_or_default(), "exitCode": self.exit_code })
-        } else {
-            let mut content = Vec::with_capacity(self.acp_blocks.len() + 1);
-            if let Some(text) = text.filter(|text| !text.is_empty()) {
-                content.push(json!({ "type": "text", "text": text }));
-            }
-            content.extend(self.acp_blocks.iter().cloned());
-            json!({ "content": content, "exitCode": self.exit_code })
-        };
+        if self.output_text.is_none() && self.acp_blocks.is_empty() && self.exit_code.is_none() {
+            return None;
+        }
+        let mut result = json!({
+            "text": self.output_text.as_deref().unwrap_or_default(),
+            "exitCode": self.exit_code
+        });
+        if !self.acp_blocks.is_empty() {
+            result["content"] = json!(self.acp_blocks);
+        }
         Some((result, self.exit_code.is_some_and(|code| code != 0)))
     }
 }

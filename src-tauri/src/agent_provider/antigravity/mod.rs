@@ -487,8 +487,8 @@ mod tests {
                 "Bash",
                 json!({ "command": "npm run build" }),
                 json!({
+                    "text": "Build output\n",
                     "content": [
-                        { "type": "text", "text": "Build output\n" },
                         { "type": "terminal", "terminalId": "build-terminal" }
                     ],
                     "exitCode": 4
@@ -500,11 +500,8 @@ mod tests {
                 "Bash",
                 json!({ "command": "npm run report" }),
                 json!({
+                    "text": format!("[Earlier output truncated]\n\n{}\nlast line", "a".repeat(7_988)),
                     "content": [
-                        {
-                            "type": "text",
-                            "text": format!("[Earlier output truncated]\n\n{}\nlast line", "a".repeat(7_988))
-                        },
                         { "type": "terminal", "terminalId": "report-terminal" }
                     ],
                     "exitCode": 0
