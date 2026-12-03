@@ -28,7 +28,6 @@ struct ShellCall {
 
 pub(crate) struct ShellUpdate {
     pub input: Option<Value>,
-    pub has_command: bool,
     pub result: Option<(Value, bool)>,
 }
 
@@ -50,6 +49,7 @@ impl ShellCalls {
         }
 
         let existing = self.0.get_mut(id);
+        let first_update = existing.is_none();
         let is_execute = kind == Some("execute") || existing.is_some();
         let (command, cwd) = shell_input_fields(update, is_execute);
         let call = match existing {
@@ -57,24 +57,31 @@ impl ShellCalls {
             None if is_execute || command.is_some() => self.0.entry(id.into()).or_default(),
             None => return None,
         };
-        let input = call.observe_input(command, cwd);
+        let input = call.observe_input(command, cwd, first_update);
         call.observe_output(update);
         Some(ShellUpdate {
             input,
-            has_command: call.command.is_some(),
             result: if terminal { call.result() } else { None },
         })
     }
 }
 
 impl ShellCall {
-    fn observe_input(&mut self, command: Option<&str>, cwd: Option<&str>) -> Option<Value> {
+    fn observe_input(
+        &mut self,
+        command: Option<&str>,
+        cwd: Option<&str>,
+        first_update: bool,
+    ) -> Option<Value> {
         let command_changed = update_field(&mut self.command, command);
         let cwd_changed = update_field(&mut self.cwd, cwd);
-        if !command_changed && !cwd_changed {
+        if !first_update && !command_changed && !cwd_changed {
             return None;
         }
-        let mut input = json!({ "command": self.command.as_deref()? });
+        let mut input = json!({});
+        if let Some(command) = &self.command {
+            input["command"] = json!(command);
+        }
         if let Some(cwd) = &self.cwd {
             input["cwd"] = json!(cwd);
         }
@@ -135,9 +142,8 @@ impl ShellCall {
                 blocks.push(block.clone());
             }
         }
-        if !blocks.is_empty() {
-            self.acp_blocks = blocks;
-        }
+        // An explicit content update replaces the attachment list.
+        self.acp_blocks = blocks;
         lines
     }
 

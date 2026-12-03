@@ -148,6 +148,40 @@ fn shell_updates() {
         "rawOutput": { "text": "Type check failed\n", "exitCode": 2 }
     }));
     tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "commandless", "kind": "execute",
+        "status": "in_progress"
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "commandless", "status": "completed",
+        "rawOutput": { "combined_output": "Build failed\n", "exit_code": 6 }
+    }));
+    for (id, replacement) in [
+        ("replaced-image", Some(json!([
+            { "type": "content", "content": { "type": "text", "text": "Final preview" } }
+        ]))),
+        ("cleared-image", Some(json!([]))),
+        ("cleared-image-null", Some(Value::Null)),
+        ("kept-image", None),
+    ] {
+        tool_update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
+            "status": "in_progress", "rawInput": { "command": "npm run preview" },
+            "rawOutput": { "combined_output": "Preview ready" },
+            "content": [{
+                "type": "content",
+                "content": { "type": "image", "mimeType": "image/png", "data": "aGVsbG8=" }
+            }]
+        }));
+        let mut completion = json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+            "rawOutput": { "exit_code": 0 }
+        });
+        if let Some(replacement) = replacement {
+            completion["content"] = replacement;
+        }
+        tool_update(completion);
+    }
+    tool_update(json!({
         "sessionUpdate": "tool_call", "toolCallId": "corrected", "kind": "execute",
         "status": "pending", "rawInput": { "CommandLine": "npm test" }
     }));

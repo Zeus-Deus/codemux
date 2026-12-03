@@ -2862,25 +2862,23 @@ impl AcpSession {
                 } else {
                     None
                 };
-                let shell_input = shell.as_mut().and_then(|shell| shell.input.take());
-                if shell_input.is_some()
-                    || (kind == "tool_call" && !shell.as_ref().is_some_and(|shell| shell.has_command))
-                {
-                    let (name, input) = shell_input.map_or_else(
-                        || {
-                            let name = update
-                                .get("kind")
-                                .or_else(|| update.get("title"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("tool");
-                            let input = update
-                                .get("rawInput")
-                                .cloned()
-                                .unwrap_or_else(|| update.clone());
-                            (name, input)
-                        },
-                        |input| ("Bash", input),
-                    );
+                let tool_use = match &mut shell {
+                    Some(shell) => shell.input.take().map(|input| ("Bash", input)),
+                    None if kind == "tool_call" => {
+                        let name = update
+                            .get("kind")
+                            .or_else(|| update.get("title"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let input = update
+                            .get("rawInput")
+                            .cloned()
+                            .unwrap_or_else(|| update.clone());
+                        Some((name, input))
+                    }
+                    None => None,
+                };
+                if let Some((name, input)) = tool_use {
                     let _ = self.event_tx.send(ProviderRuntimeEvent::ItemCompleted {
                         thread_id: self.thread_id.clone(),
                         turn_id: turn_id.clone(),

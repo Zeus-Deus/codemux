@@ -516,6 +516,45 @@ mod tests {
                 true,
             ),
             (
+                "commandless",
+                "Bash",
+                json!({}),
+                json!({ "text": "Build failed\n", "exitCode": 6 }),
+                true,
+            ),
+            (
+                "replaced-image",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "Final preview", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "cleared-image",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "Preview ready", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "cleared-image-null",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "Preview ready", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "kept-image",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({
+                    "text": "Preview ready",
+                    "content": [{ "type": "image", "mimeType": "image/png", "data": "aGVsbG8=" }],
+                    "exitCode": 0
+                }),
+                false,
+            ),
+            (
                 "corrected",
                 "Bash",
                 json!({ "command": "npm run lint", "cwd": "/workspace/frontend" }),
@@ -540,8 +579,8 @@ mod tests {
             if id == "late" {
                 assert!(matches!(
                     tools.next(),
-                    Some(CompletedItem::ToolUse { tool_name, tool_use_id, .. })
-                        if tool_name == "execute" && tool_use_id == id
+                    Some(CompletedItem::ToolUse { tool_name, tool_use_id, input })
+                        if tool_name == "Bash" && tool_use_id == id && *input == json!({})
                 ));
             }
             if id == "corrected" {
