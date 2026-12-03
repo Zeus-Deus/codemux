@@ -155,6 +155,30 @@ fn shell_updates() {
         "sessionUpdate": "tool_call_update", "toolCallId": "commandless", "status": "completed",
         "rawOutput": { "combined_output": "Build failed\n", "exit_code": 6 }
     }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "string-input", "kind": "execute",
+        "status": "pending", "title": "Run the workspace tests", "rawInput": "npm test"
+    }));
+    tool_update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "string-input", "status": "completed",
+        "rawOutput": { "combined_output": "Tests passed\n", "exit_code": 0 }
+    }));
+    for (id, replacement) in [
+        ("cleared-acp-text", json!([])),
+        ("attachment-only", json!([{ "type": "terminal", "terminalId": "preview-terminal" }])),
+    ] {
+        tool_update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
+            "status": "in_progress", "rawInput": { "command": "npm run preview" },
+            "content": [
+                { "type": "content", "content": { "type": "text", "text": "Preparing preview" } }
+            ]
+        }));
+        tool_update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+            "rawOutput": { "exit_code": 0 }, "content": replacement
+        }));
+    }
     for (id, replacement) in [
         ("replaced-image", Some(json!([
             { "type": "content", "content": { "type": "text", "text": "Final preview" } }

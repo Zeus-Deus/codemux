@@ -403,6 +403,48 @@ describe("ToolCallCard", () => {
     expect(screen.getByPlaceholderText("Reason (optional)")).toBeTruthy();
   });
 
+  it("shows the commandless Antigravity shell operation from the approval request before allowing it", () => {
+    const onDecide = vi.fn();
+    render(
+      <ChatProviderContext.Provider value="antigravity">
+        <ToolCallCard
+          item={makeTool({ input: { rawInput: "npm test" }, approval_request_id: "req-agy-input" })}
+          approval={makePendingApproval({
+            request_id: "req-agy-input",
+            payload: { toolCall: { toolCallId: "tu-1", title: "Run the frontend lint check", rawInput: "npm run lint" } },
+          })}
+          onDecide={onDecide}
+        />
+      </ChatProviderContext.Provider>,
+    );
+
+    expect(screen.getByText("Approval requested: Run the frontend lint check")).toBeInTheDocument();
+    expect(screen.getByText("npm run lint")).toBeInTheDocument();
+    expect(screen.queryByText(/npm test/)).not.toBeInTheDocument();
+    expect(onDecide).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith({ decision: "allow" });
+  });
+
+  it("shows the Antigravity tool title and falls back to original input when the request omits input", () => {
+    render(
+      <ChatProviderContext.Provider value="antigravity">
+        <ToolCallCard
+          item={makeTool({ input: { rawInput: "npm test" }, approval_request_id: "req-agy-title" })}
+          approval={makePendingApproval({
+            request_id: "req-agy-title",
+            payload: { toolCall: { toolCallId: "tu-1", title: "Run workspace tests" } },
+          })}
+          onDecide={vi.fn()}
+        />
+      </ChatProviderContext.Provider>,
+    );
+
+    expect(screen.getByText("Approval requested: Run workspace tests")).toBeInTheDocument();
+    expect(screen.getByText(/npm test/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+  });
+
   it("shows Antigravity's own options when it offers no one-time approval", async () => {
     const user = userEvent.setup();
     const onDecide = vi.fn();

@@ -523,6 +523,31 @@ mod tests {
                 true,
             ),
             (
+                "string-input",
+                "Bash",
+                json!({ "rawInput": "npm test", "title": "Run the workspace tests" }),
+                json!({ "text": "Tests passed\n", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "cleared-acp-text",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({ "text": "", "exitCode": 0 }),
+                false,
+            ),
+            (
+                "attachment-only",
+                "Bash",
+                json!({ "command": "npm run preview" }),
+                json!({
+                    "text": "",
+                    "content": [{ "type": "terminal", "terminalId": "preview-terminal" }],
+                    "exitCode": 0
+                }),
+                false,
+            ),
+            (
                 "replaced-image",
                 "Bash",
                 json!({ "command": "npm run preview" }),

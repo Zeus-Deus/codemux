@@ -82,6 +82,7 @@ export const ToolCallCard = memo(function ToolCallCard({
   onDecide,
 }: Props) {
   const payload = approval?.payload;
+  const provider = useChatProvider();
   const bridgeName =
     item.tool_name === "mcp__codemux__codemux_call_plugin_tool" ||
     item.tool_name === "codemux_call_plugin_tool";
@@ -194,16 +195,28 @@ export const ToolCallCard = memo(function ToolCallCard({
         </div>
       );
     }
+    const requestTool =
+      provider === "antigravity" &&
+      presentedName === "Bash" &&
+      isRecord(payload) &&
+      isRecord(payload.toolCall)
+        ? payload.toolCall
+        : null;
+    const requestInput = requestTool?.rawInput;
+    const requestTitle = typeof requestTool?.title === "string" ? requestTool.title.trim() : "";
+    const requestInputText = typeof requestInput === "string"
+      ? requestInput
+      : hasRenderableInput(requestInput) ? safeStringify(requestInput) : "";
     return (
       <AskSection
         data-approval-pending="true"
         aria-label="Approval request from the agent"
       >
-        <AskTitle>Approval requested: {presentedName}</AskTitle>
+        <AskTitle>Approval requested: {requestTitle || presentedName}</AskTitle>
         <ApprovalFooter
           key={approval.request_id}
           requestId={approval.request_id}
-          inputText={inputText}
+          inputText={requestInputText.trim() ? requestInputText : inputText}
           onDecide={onDecide}
           toolName={displayItem.tool_name}
           toolInput={displayItem.input}
@@ -665,6 +678,10 @@ function hasRenderableInput(input: unknown): boolean {
     return Object.keys(input as Record<string, unknown>).length > 0;
   }
   return true;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function safeStringify(v: unknown): string {

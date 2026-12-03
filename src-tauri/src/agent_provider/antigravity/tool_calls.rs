@@ -21,7 +21,11 @@ pub(crate) struct ShellCalls(HashMap<String, ShellCall>);
 struct ShellCall {
     command: Option<String>,
     cwd: Option<String>,
-    output_text: Option<String>,
+    title: Option<String>,
+    raw_input: Option<Value>,
+    raw_text: Option<String>,
+    acp_text: Option<String>,
+    prefer_acp_text: bool,
     acp_blocks: Vec<Value>,
     exit_code: Option<i64>,
 }
@@ -57,7 +61,7 @@ impl ShellCalls {
             None if is_execute || command.is_some() => self.0.entry(id.into()).or_default(),
             None => return None,
         };
-        let input = call.observe_input(command, cwd, first_update);
+        let input = call.observe_input(update, command, cwd, first_update);
         call.observe_output(update);
         Some(ShellUpdate {
             input,
@@ -69,18 +73,46 @@ impl ShellCalls {
 impl ShellCall {
     fn observe_input(
         &mut self,
+        update: &Value,
         command: Option<&str>,
         cwd: Option<&str>,
         first_update: bool,
     ) -> Option<Value> {
         let command_changed = update_field(&mut self.command, command);
         let cwd_changed = update_field(&mut self.cwd, cwd);
-        if !first_update && !command_changed && !cwd_changed {
+        let mut fallback_changed = false;
+        if self.command.is_none() {
+            fallback_changed = update_field(&mut self.title, nonempty_field(update, &["title"]));
+            if let Some(input) = update.get("rawInput") {
+                let raw_input = match input {
+                    Value::Null => None,
+                    Value::String(text) if text.trim().is_empty() => None,
+                    Value::Object(fields) if fields.is_empty() => None,
+                    Value::Array(values) if values.is_empty() => None,
+                    _ => Some(input),
+                };
+                if self.raw_input.as_ref() != raw_input {
+                    self.raw_input = raw_input.cloned();
+                    fallback_changed = true;
+                }
+            }
+        } else {
+            self.raw_input = None;
+            self.title = None;
+        }
+        if !first_update && !command_changed && !cwd_changed && !fallback_changed {
             return None;
         }
         let mut input = json!({});
         if let Some(command) = &self.command {
             input["command"] = json!(command);
+        } else {
+            if let Some(raw_input) = &self.raw_input {
+                input["rawInput"] = raw_input.clone();
+            }
+            if let Some(title) = &self.title {
+                input["title"] = json!(title);
+            }
         }
         if let Some(cwd) = &self.cwd {
             input["cwd"] = json!(cwd);
@@ -105,22 +137,20 @@ impl ShellCall {
             .clone()
             .find(|text| !text.is_empty())
             .or_else(|| raw_candidates.next());
-        let lines = update
-            .get("content")
-            .map(|content| self.observe_acp_content(content))
-            .unwrap_or_default();
+        if let Some(content) = update.get("content") {
+            self.observe_acp_content(content);
+        }
         // Prefer native text within a frame. A later frame can supply the
         // actual output through ACP content, after an earlier progress message.
         if let Some(text) = raw_text.filter(|text| !text.is_empty()) {
-            self.output_text = Some(bound_output(&[text]));
-        } else if lines.iter().any(|line| !line.is_empty()) {
-            self.output_text = Some(bound_output(&lines));
-        } else if self.output_text.is_none() && (raw_text.is_some() || !lines.is_empty()) {
-            self.output_text = Some(String::new());
+            self.raw_text = Some(bound_output(&[text]));
+            self.prefer_acp_text = false;
+        } else if self.raw_text.is_none() && raw_text.is_some() {
+            self.raw_text = Some(String::new());
         }
     }
 
-    fn observe_acp_content<'a>(&mut self, content: &'a Value) -> Vec<&'a str> {
+    fn observe_acp_content(&mut self, content: &Value) {
         let content = match content {
             Value::Array(blocks) => blocks.as_slice(),
             _ => std::slice::from_ref(content),
@@ -142,17 +172,25 @@ impl ShellCall {
                 blocks.push(block.clone());
             }
         }
-        // An explicit content update replaces the attachment list.
+        // The entire ACP content is replaced, independently of native output.
         self.acp_blocks = blocks;
-        lines
+        self.acp_text = (!lines.is_empty()).then(|| bound_output(&lines));
+        self.prefer_acp_text = self.acp_text.as_ref().is_some_and(|text| !text.is_empty());
     }
 
     fn result(&self) -> Option<(Value, bool)> {
-        if self.output_text.is_none() && self.acp_blocks.is_empty() && self.exit_code.is_none() {
+        let raw_text = self.raw_text.as_deref();
+        let acp_text = self.acp_text.as_deref();
+        let text = if self.prefer_acp_text || raw_text.is_none_or(str::is_empty) {
+            acp_text.or(raw_text)
+        } else {
+            raw_text
+        };
+        if text.is_none() && self.acp_blocks.is_empty() && self.exit_code.is_none() {
             return None;
         }
         let mut result = json!({
-            "text": self.output_text.as_deref().unwrap_or_default(),
+            "text": text.unwrap_or_default(),
             "exitCode": self.exit_code
         });
         if !self.acp_blocks.is_empty() {
