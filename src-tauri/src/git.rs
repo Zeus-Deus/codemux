@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -182,11 +183,84 @@ pub(crate) fn source_control_cli_command(program: &str) -> Command {
 #[path = "git_command_tests.rs"]
 mod command_tests;
 
+/// Deadline for git that only reads or writes the local repository. Healthy
+/// commands finish in well under a second even on large checkouts; this only
+/// stops git that is stuck on something it ran, such as a hung
+/// `core.fsmonitor` or textconv driver.
+const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Deadline for git that talks to a remote or runs repository hooks (a
+/// pre-commit or post-checkout hook may run a whole test suite or install).
+/// Generous enough for a slow first push; it only bounds a hang.
+const GIT_LONG_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Global options before the subcommand that take their value as the next
+/// argument.
+const GIT_GLOBAL_OPTIONS_WITH_VALUE: &[&str] =
+    &["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"];
+
+/// The subcommand of a git command line, skipping global options, and the
+/// argument after it.
+fn git_subcommand(cmd: &Command) -> (Option<String>, Option<String>) {
+    let mut args = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned());
+    while let Some(arg) = args.next() {
+        if GIT_GLOBAL_OPTIONS_WITH_VALUE.contains(&arg.as_str()) {
+            args.next();
+        } else if !arg.starts_with('-') {
+            return (Some(arg), args.next());
+        }
+    }
+    (None, None)
+}
+
+/// Picks the deadline for a fully configured git command from its subcommand.
+fn git_timeout(cmd: &Command) -> Duration {
+    let long = match git_subcommand(cmd) {
+        (Some(sub), next) => match sub.as_str() {
+            "clone" | "fetch" | "pull" | "push" | "ls-remote" | "remote" | "submodule" | "commit"
+            | "merge" | "rebase" | "cherry-pick" | "revert" | "am" | "checkout" | "switch"
+            | "stash" | "gc" | "maintenance" => true,
+            "worktree" => next.as_deref() == Some("add"),
+            _ => false,
+        },
+        (None, _) => false,
+    };
+    if long { GIT_LONG_TIMEOUT } else { GIT_LOCAL_TIMEOUT }
+}
+
+/// Runs a fully configured git command like `Command::output`, but with
+/// stdin closed and a deadline chosen by [`git_timeout`]. Git still running
+/// at the deadline is killed and reported as timed out.
+fn git_output(cmd: Command) -> Result<std::process::Output, String> {
+    let timeout = git_timeout(&cmd);
+    git_output_within(cmd, timeout)
+}
+
+fn git_output_within(cmd: Command, timeout: Duration) -> Result<std::process::Output, String> {
+    use crate::git_provider::exec::{output_timed, TimedFailure};
+    let subcommand = git_subcommand(&cmd).0.unwrap_or_default();
+    output_timed(cmd, timeout).map_err(|failure| match failure {
+        TimedFailure::Spawn(e) | TimedFailure::Wait(e) => format!("Failed to run git: {e}"),
+        TimedFailure::Timeout => format!(
+            "git {subcommand} did not finish within {} and was stopped",
+            describe_duration(timeout)
+        ),
+        // `output_timed` keeps all output, so it never reports this.
+        TimedFailure::OutputTooLarge { stream, .. } => format!("git {subcommand} {stream} was too large"),
+    })
+}
+
+fn describe_duration(duration: Duration) -> String {
+    match duration.as_secs() {
+        secs if secs >= 60 && secs % 60 == 0 => format!("{} minutes", secs / 60),
+        0 => format!("{}ms", duration.as_millis()),
+        secs => format!("{secs}s"),
+    }
+}
+
 fn run_git(repo_path: &Path, args: &[&str]) -> Result<String, String> {
-    let output = git_command_with_args(args)
-        .current_dir(repo_path)
-        .output()
-        .map_err(|e| format!("Failed to run git: {e}"))?;
+    let mut cmd = git_command_with_args(args);
+    cmd.current_dir(repo_path);
+    let output = git_output(cmd)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -202,10 +276,9 @@ fn run_git(repo_path: &Path, args: &[&str]) -> Result<String, String> {
 
 /// Run git and return stdout even on non-zero exit (for commands where failure is expected).
 fn run_git_permissive(repo_path: &Path, args: &[&str]) -> String {
-    git_command()
-        .args(args)
-        .current_dir(repo_path)
-        .output()
+    let mut cmd = git_command();
+    cmd.args(args).current_dir(repo_path);
+    git_output(cmd)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
@@ -270,11 +343,17 @@ pub fn git_clone(remote_url: &str, target_dir: &Path) -> Result<String, String> 
     // Use `--no-checkout` so the worktree-add we'll do next chooses
     // the right branch — clone's default checkout of the remote's
     // HEAD branch is wasted work for our flow.
-    let output = git_command()
-        .args(["clone", "--no-checkout", "--", remote_url, &target_str])
-        .current_dir(parent)
-        .output()
-        .map_err(|e| format!("git_clone: failed to spawn git: {e}"))?;
+    let mut cmd = git_command();
+    cmd.args(["clone", "--no-checkout", "--", remote_url, &target_str])
+        .current_dir(parent);
+    let output = match git_output(cmd) {
+        Ok(output) => output,
+        Err(e) => {
+            // A clone stopped at its deadline leaves a partial directory.
+            let _ = std::fs::remove_dir_all(target_dir);
+            return Err(format!("git_clone: {e}"));
+        }
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         // Best-effort cleanup so a half-cloned dir doesn't poison
@@ -345,11 +424,9 @@ mod git_clone_input_validation {
 
 /// Run git and return (stdout, stderr, success) regardless of exit code.
 fn run_git_full(repo_path: &Path, args: &[&str]) -> Result<(String, String, bool), String> {
-    let output = git_command()
-        .args(args)
-        .current_dir(repo_path)
-        .output()
-        .map_err(|e| format!("Failed to run git: {e}"))?;
+    let mut cmd = git_command();
+    cmd.args(args).current_dir(repo_path);
+    let output = git_output(cmd)?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim_end().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim_end().to_string();
     Ok((stdout, stderr, output.status.success()))
@@ -766,12 +843,9 @@ fn run_git_with_index(
     index_file: &Path,
     args: &[&str],
 ) -> Result<String, String> {
-    let output = git_command()
-        .args(args)
-        .env("GIT_INDEX_FILE", index_file)
-        .current_dir(repo_path)
-        .output()
-        .map_err(|e| format!("Failed to run git: {e}"))?;
+    let mut cmd = git_command();
+    cmd.args(args).env("GIT_INDEX_FILE", index_file).current_dir(repo_path);
+    let output = git_output(cmd)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
@@ -1873,10 +1947,9 @@ fn worktree_listing(repo_path: &Path) -> Result<(Vec<u8>, u8), String> {
 
 fn read_worktree_listing(command: impl Fn() -> Command) -> Result<(Vec<u8>, u8), String> {
     let run = |args: &[&str]| {
-        command()
-            .args(args)
-            .output()
-            .map_err(|e| format!("Failed to run git: {e}"))
+        let mut cmd = command();
+        cmd.args(args);
+        git_output(cmd)
     };
     let output = run(&["worktree", "list", "--porcelain", "-z"])?;
     if output.status.success() {
@@ -1992,10 +2065,9 @@ fn git_path(dir: &Path, flag: &str) -> Option<PathBuf> {
 /// there may end in a CR — so whitespace, newlines and non-UTF-8 bytes in
 /// a path or ref name survive.
 fn git_line(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = git_command()
-        .args(args)
-        .current_dir(dir)
-        .output()
+    let mut cmd = git_command();
+    cmd.args(args).current_dir(dir);
+    let output = git_output(cmd)
         .ok()
         .filter(|o| o.status.success())?;
     let mut bytes = output.stdout;
@@ -2194,11 +2266,9 @@ fn ensure_checkout_idle(checkout: &Path) -> Result<(), String> {
 
     // Reftable stores these refs in its tables instead of loose files.
     for state in ["CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-        let out = git_command()
-            .current_dir(checkout)
-            .args(["show-ref", "--verify", "--quiet", state])
-            .output()
-            .map_err(|e| e.to_string())?;
+        let mut cmd = git_command();
+        cmd.current_dir(checkout).args(["show-ref", "--verify", "--quiet", state]);
+        let out = git_output(cmd)?;
         match out.status.code() {
             Some(1) if out.stderr.is_empty() => {}
             Some(0) => return Err(format!("finish or abort the operation in this checkout first ({state})")),
@@ -2214,7 +2284,8 @@ fn checkout_config(checkout: &Path, key: &str, boolean: bool) -> Result<Option<S
     if boolean {
         cmd.arg("--type=bool");
     }
-    let out = cmd.args(["--get", key]).output().map_err(|e| e.to_string())?;
+    cmd.args(["--get", key]);
+    let out = git_output(cmd)?;
     match out.status.code() {
         Some(0) => String::from_utf8(out.stdout).map(Some).map_err(|e| format!("invalid {key}: {e}")),
         Some(1) if out.stderr.is_empty() => Ok(None),
@@ -3717,15 +3788,10 @@ pub(crate) fn ensure_worktree_removable(worktree_path: &Path) -> Result<(), Stri
 /// counts, matching the previous suffix behavior for non-origin remotes.
 pub fn git_branch_exists(repo_path: &Path, branch: &str) -> bool {
     // Local branch — exact ref path excludes tags.
-    let local = git_command()
-        .args([
-            "show-ref",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ])
-        .current_dir(repo_path)
-        .output()
+    let mut cmd = git_command();
+    cmd.args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+        .current_dir(repo_path);
+    let local = git_output(cmd)
         .map(|o| o.status.success())
         .unwrap_or(false);
     if local {

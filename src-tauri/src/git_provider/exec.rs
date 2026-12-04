@@ -14,7 +14,7 @@
 //! so each caller keeps the exact message its callers already parse.
 
 use std::io::Read;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -69,18 +69,51 @@ pub(crate) fn run_timed_stdout_prefix(
     run_timed_with_policy(cmd, timeout, true)
 }
 
+/// [`run_timed`] for callers that have always kept a command's whole output
+/// as raw bytes, the way `Command::output` does: no capture cap and no UTF-8
+/// conversion. Local git diffs and logs can pass the 8MB cap, and paths in
+/// its NUL-delimited listings need not be UTF-8.
+pub(crate) fn output_timed(cmd: Command, timeout: Duration) -> Result<Output, TimedFailure> {
+    let (status, stdout, stderr) = run_captured(cmd, timeout, usize::MAX)?;
+    Ok(Output { status, stdout: stdout.bytes, stderr: stderr.bytes })
+}
+
 fn run_timed_with_policy(
-    mut cmd: Command,
+    cmd: Command,
     timeout: Duration,
     allow_successful_stdout_prefix: bool,
 ) -> Result<TimedOutput, TimedFailure> {
+    let (status, stdout, stderr) = run_captured(cmd, timeout, MAX_CAPTURE_BYTES)?;
+    if stderr.exceeded_limit
+        || (stdout.exceeded_limit && (!allow_successful_stdout_prefix || !status.success()))
+    {
+        return Err(TimedFailure::OutputTooLarge {
+            stream: if stderr.exceeded_limit { "stderr" } else { "stdout" },
+            limit_bytes: MAX_CAPTURE_BYTES,
+        });
+    }
+    Ok(TimedOutput {
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
+        stdout_truncated: stdout.exceeded_limit,
+    })
+}
+
+/// Spawn with closed stdin and drained pipes, then wait for the child and
+/// both pipes until `timeout`, keeping at most `limit` bytes per stream.
+fn run_captured(
+    mut cmd: Command,
+    timeout: Duration,
+    limit: usize,
+) -> Result<(ExitStatus, CapturedPipe, CapturedPipe), TimedFailure> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(TimedFailure::Spawn)?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let stdout = drain(child.stdout.take(), limit);
+    let stderr = drain(child.stderr.take(), limit);
     let deadline = Instant::now() + timeout;
 
     match wait_with_deadline(child, deadline) {
@@ -89,20 +122,7 @@ fn run_timed_with_policy(
             // owns a write end. The same deadline must cover both drains.
             let stdout = receive(stdout, deadline)?;
             let stderr = receive(stderr, deadline)?;
-            if stderr.exceeded_limit
-                || (stdout.exceeded_limit && (!allow_successful_stdout_prefix || !status.success()))
-            {
-                return Err(TimedFailure::OutputTooLarge {
-                    stream: if stderr.exceeded_limit { "stderr" } else { "stdout" },
-                    limit_bytes: MAX_CAPTURE_BYTES,
-                });
-            }
-            Ok(TimedOutput {
-                success: status.success(),
-                stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
-                stdout_truncated: stdout.exceeded_limit,
-            })
+            Ok((status, stdout, stderr))
         }
         Err(failure) => {
             // Whichever way the wait failed, the child has been killed and
@@ -227,24 +247,29 @@ fn wait_with_deadline(mut child: Child, deadline: Instant) -> Result<ExitStatus,
 /// the child can exit without blocking on a full OS pipe.
 fn drain<R: Read + Send + 'static>(
     pipe: Option<R>,
+    limit: usize,
 ) -> Option<Receiver<CapturedPipe>> {
     let pipe = pipe?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(capture_pipe(pipe));
+        let _ = tx.send(capture_pipe_limited(pipe, limit));
     });
     Some(rx)
 }
 
 /// Retain at most one stream's budget while consuming the rest to EOF.
-pub(crate) fn capture_pipe<R: Read>(mut pipe: R) -> CapturedPipe {
+pub(crate) fn capture_pipe<R: Read>(pipe: R) -> CapturedPipe {
+    capture_pipe_limited(pipe, MAX_CAPTURE_BYTES)
+}
+
+fn capture_pipe_limited<R: Read>(mut pipe: R, limit: usize) -> CapturedPipe {
     let mut captured = CapturedPipe::default();
     let mut chunk = [0u8; 8192];
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(count) => {
-                let keep = count.min(MAX_CAPTURE_BYTES.saturating_sub(captured.bytes.len()));
+                let keep = count.min(limit.saturating_sub(captured.bytes.len()));
                 captured.bytes.extend_from_slice(&chunk[..keep]);
                 captured.exceeded_limit |= keep < count;
             }
@@ -351,6 +376,25 @@ mod tests {
                 limit_bytes: MAX_CAPTURE_BYTES
             })
         ));
+    }
+
+    #[test]
+    fn output_timed_keeps_raw_output_past_the_cap() {
+        let script = format!("head -c {} /dev/zero; printf '\\377' 1>&2; exit 2", MAX_CAPTURE_BYTES + 200_000);
+        let output = output_timed(sh(&script), Duration::from_secs(20))
+            .ok()
+            .expect("uncapped output must not be rejected");
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout.len(), MAX_CAPTURE_BYTES + 200_000);
+        assert_eq!(output.stderr, [0xff]);
+    }
+
+    #[test]
+    fn output_timed_kills_a_child_past_the_deadline() {
+        let started = Instant::now();
+        let result = output_timed(sh("sleep 30"), Duration::from_millis(300));
+        assert!(matches!(result, Err(TimedFailure::Timeout)));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
