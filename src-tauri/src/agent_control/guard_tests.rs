@@ -2055,3 +2055,67 @@ async fn stop_cancels_native_send_already_waiting_for_activity() {
         1
     );
 }
+
+/// A wedged provider must not trap the user's Stop. Whether the interrupt
+/// fails, is never answered, or is answered while the turn keeps running,
+/// the session is torn down within the bound, and the next send rebuilds it.
+#[tokio::test(start_paused = true)]
+async fn stop_tears_down_a_provider_that_never_stops() {
+    use mock_agent_provider::{InterruptFault, MockCall};
+    let cases = [
+        ("healthy", None, false),
+        ("fail", Some(InterruptFault::Fail("interrupt RPC failed: busy".into())), true),
+        // Stop raced a turn that just ended: the rejection is benign.
+        ("finished", Some(InterruptFault::Fail("no active turn".into())), false),
+        ("hang", Some(InterruptFault::Hang), true),
+        ("running", None, true),
+    ];
+    for (case, fault, wedged) in cases {
+        let thread = format!("wedged-{case}");
+        let provider = Arc::new(mock_agent_provider::MockAgentProvider::new(ProviderKind::Claude));
+        let (app, root, _, pane) = fixture(provider.clone(), &thread).await;
+        agent_chat::agent_chat_start_session(
+            app.handle().clone(),
+            pane,
+            ProviderKind::Claude,
+            start(&thread, root.path()),
+            None,
+        )
+        .await
+        .unwrap();
+        provider.set_turn_active(&thread, wedged);
+        if let Some(fault) = fault {
+            provider.fault_interrupts(fault);
+        }
+        let started = tokio::time::Instant::now();
+        let reached = agent_chat::agent_chat_interrupt_turn(
+            app.handle().clone(),
+            ProviderKind::Claude,
+            ThreadId(thread.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+        let stopped = provider
+            .calls
+            .snapshot()
+            .iter()
+            .any(|call| matches!(call, MockCall::StopSession(t) if t.0 == thread));
+        assert_eq!(reached, !wedged, "{case}: only a settled interrupt reached the session");
+        assert_eq!(stopped, wedged, "{case}: only a wedged provider is torn down");
+        assert!(
+            started.elapsed() <= std::time::Duration::from_secs(11),
+            "{case}: Stop took {:?}",
+            started.elapsed()
+        );
+        if wedged {
+            // A torn-down session reports no turn, and the next send resumes.
+            provider.set_turn_active(&thread, false);
+            assert!(!provider.has_session(&ThreadId(thread.clone())).await, "{case}");
+            agent_chat::send_desktop_turn(app.handle().clone(), ProviderKind::Claude, send(&thread))
+                .await
+                .unwrap();
+            assert_eq!(provider.start_inputs().len(), 2, "{case}: the next send rebuilds the session");
+        }
+    }
+}

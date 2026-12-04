@@ -127,21 +127,31 @@ function canCarrySecrets(baseUrl: string): boolean {
   return protocol === "http:"
     && (hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname));
 }
-/** Silence after which the transport probes the socket. */
-const IDLE_PROBE_MS = 25_000;
+/**
+ * Silence after which the transport probes the socket. Together with
+ * `PROBE_TIMEOUT_MS` and `LIVENESS_TICK_MS` this bounds how long an idle
+ * socket can sit silently dead: at most 5 + 1 + 10 + 1 ≈ 17s after the last
+ * frame, about 15s after it actually died. The cost is one ~60-byte probe and
+ * reply per 5s of silence, which the server answers inline.
+ */
+const IDLE_PROBE_MS = 5_000;
 /** How long a probe may go without any inbound frame before the socket is
- *  declared dead, when nothing else is awaiting a reply. */
+ *  declared dead, when nothing else is awaiting a reply. Kept at 10s so a slow
+ *  mobile link (multi-second RTT, a pushed event ahead of the reply) is not
+ *  mistaken for a dead one. */
 const PROBE_TIMEOUT_MS = 10_000;
 /**
  * The same, while a real invoke is outstanding. Its reply can be one large
  * frame (a saved scrollback, a page of chat history) that a browser socket
  * only delivers once complete, and the probe's reply queues behind it, so a
  * slow link would otherwise be dropped mid-transfer, and the reconnect would
- * re-request the same payload.
+ * re-request the same payload. A browser socket reports no progress inside a
+ * frame, so this can't be shortened without that false positive coming back;
+ * the iroh path reports chunks (`onactivity`) and so sees progress sooner.
  */
 const BUSY_PROBE_TIMEOUT_MS = 120_000;
 /** Cadence of the idle/deadline check while a socket is open. */
-const LIVENESS_TICK_MS = 2_000;
+const LIVENESS_TICK_MS = 1_000;
 /** How long a ws-ticket request may take before the attempt is retried. */
 const TICKET_TIMEOUT_MS = 8_000;
 /** How long a new socket may take to open (over iroh: dial plus the

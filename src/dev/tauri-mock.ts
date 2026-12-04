@@ -4333,6 +4333,17 @@ const OMARCHY_AMBER_THEME: ThemeColors = {
   color12: "#409cff", color13: "#da8fff", color14: "#70d7ff", color15: "#f2f2f7",
 };
 
+// `?mockDisk=low` / `?mockDisk=full` puts the data volume under the warning
+// or critical free-space threshold, for the resource monitor's disk row and
+// its one-time toast.
+const MOCK_DISK_FREE: Record<string, number> = {
+  low: 3.4 * 1024 ** 3,
+  full: 0.6 * 1024 ** 3,
+};
+const mockDiskFree =
+  MOCK_DISK_FREE[new URLSearchParams(location.search).get("mockDisk") ?? ""] ??
+  212 * 1024 ** 3;
+
 function resourceMetrics(): ResourceMetricsSnapshot {
   return {
     app: {
@@ -4351,6 +4362,9 @@ function resourceMetrics(): ResourceMetricsSnapshot {
       cpu_core_count: 16,
       load_average_1m: 1.42,
     },
+    disks: [
+      { role: "app_data", total_bytes: 512 * 1024 ** 3, available_bytes: mockDiskFree },
+    ],
     total_cpu: 3.2,
     total_memory: 412_000_000,
     collected_at: Date.now(),

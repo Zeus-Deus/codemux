@@ -302,7 +302,7 @@ async fn consume_stream(
     attempt: &mut u32,
 ) {
     let mut stream = response.bytes_stream();
-    let mut buffer = Vec::<u8>::new();
+    let mut framer = SseFramer::default();
 
     while let Some(chunk) = stream.next().await {
         let bytes = match chunk {
@@ -312,15 +312,12 @@ async fn consume_stream(
                 return;
             }
         };
-        buffer.extend_from_slice(&bytes);
+        framer.push(&bytes);
         // Walk the buffer for complete events (record terminator is a
         // blank line — `\n\n`). Keep any trailing partial record in
         // the buffer for the next chunk.
-        let mut consumed = 0;
-        while let Some(length) = find_record_end(&buffer[consumed..]) {
-            let end = consumed + length;
-            let record = String::from_utf8_lossy(&buffer[consumed..end]);
-            consumed = end;
+        while let Some(record) = framer.next_record() {
+            let record = String::from_utf8_lossy(record);
             if peer.api == super::api::OpenCodeApi::V2
                 && parse_sse_record(&record)
                     .and_then(|s| serde_json::from_str::<super::v2::Event>(&s).ok())
@@ -341,16 +338,70 @@ async fn consume_stream(
             }
             handle_record(&record, peer, event_tx).await;
         }
-        // Shift a partial trailing record once per network chunk instead of
-        // copying the remaining buffer for every complete event.
-        buffer.drain(..consumed);
+        if framer.unfinished_len() > MAX_SSE_RECORD_BYTES {
+            // The record cannot be delivered intact. Reconnect instead of
+            // buffering without bound; a native reconnect re-snapshots state.
+            let _ = event_tx.send(warn(peer, "opencode_sse_record_too_large".to_string()));
+            return;
+        }
     }
     // Stream closed: drain any final record without a trailing blank
     // line (some upstream tooling forgets that suffix).
-    if !buffer.is_empty() {
-        let record = String::from_utf8_lossy(&buffer);
+    let rest = framer.unfinished();
+    if !rest.is_empty() {
+        let record = String::from_utf8_lossy(rest);
         handle_record(&record, peer, event_tx).await;
-        buffer.clear();
+    }
+}
+
+/// Largest unfinished SSE record retained, matching the strict JSON-RPC frame cap.
+const MAX_SSE_RECORD_BYTES: usize = 32 * 1024 * 1024;
+
+/// Incremental SSE record framing. A record that arrives in many chunks is
+/// scanned once in total rather than from its start on every chunk.
+#[derive(Default)]
+struct SseFramer {
+    buffer: Vec<u8>,
+    /// Start of the first record not yet returned.
+    start: usize,
+    /// Where the next terminator search resumes; bytes before it hold none.
+    scan: usize,
+}
+
+impl SseFramer {
+    fn push(&mut self, bytes: &[u8]) {
+        // Shift returned records out once per network chunk instead of
+        // copying the remaining buffer for every complete event.
+        self.buffer.drain(..self.start);
+        self.scan -= self.start;
+        self.start = 0;
+        self.buffer.extend_from_slice(bytes);
+    }
+
+    fn next_record(&mut self) -> Option<&[u8]> {
+        let from = self.scan.max(self.start);
+        match find_record_end(&self.buffer[from..]) {
+            Some(length) => {
+                let record = self.start..from + length;
+                self.start = record.end;
+                self.scan = record.end;
+                Some(&self.buffer[record])
+            }
+            None => {
+                // A terminator is at most three bytes (`\n\r\n`); back up so
+                // one split across chunks is still found on the next scan.
+                self.scan = self.buffer.len().saturating_sub(2).max(self.start);
+                None
+            }
+        }
+    }
+
+    fn unfinished(&self) -> &[u8] {
+        &self.buffer[self.start..]
+    }
+
+    fn unfinished_len(&self) -> usize {
+        self.buffer.len() - self.start
     }
 }
 
@@ -782,14 +833,10 @@ async fn native_watermark(
         .error_for_status()
         .map_err(|e| e.to_string())?;
     let mut stream = response.bytes_stream();
-    let mut buffer = Vec::new();
+    let mut framer = SseFramer::default();
     while let Some(chunk) = stream.next().await {
-        buffer.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
-        let mut consumed = 0;
-        while let Some(length) = find_record_end(&buffer[consumed..]) {
-            let end = consumed + length;
-            let record = &buffer[consumed..end];
-            consumed = end;
+        framer.push(&chunk.map_err(|e| e.to_string())?);
+        while let Some(record) = framer.next_record() {
             let Some(data) = parse_sse_record(&String::from_utf8_lossy(record)) else {
                 continue;
             };
@@ -807,7 +854,9 @@ async fn native_watermark(
                 .map(|seq| seq.as_u64().ok_or("invalid synced durable sequence".into()))
                 .transpose();
         }
-        buffer.drain(..consumed);
+        if framer.unfinished_len() > MAX_SSE_RECORD_BYTES {
+            return Err("native durable log record exceeds 32 MiB".into());
+        }
     }
     Err("native durable log was missing its synced marker".into())
 }
@@ -5537,6 +5586,72 @@ mod tests {
         );
         let end = find_record_end(&buffer).unwrap();
         assert_eq!(&buffer[..end], b"data: second\r\n\r\n");
+    }
+
+    fn framed(chunks: &[&[u8]]) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let mut framer = SseFramer::default();
+        let mut records = Vec::new();
+        for chunk in chunks {
+            framer.push(chunk);
+            while let Some(record) = framer.next_record() {
+                records.push(record.to_vec());
+            }
+        }
+        (records, framer.unfinished().to_vec())
+    }
+
+    #[test]
+    fn sse_framer_finds_terminators_split_at_every_byte() {
+        for stream in [&b"data: a\n\ndata: b\n\nrest"[..], b"data: a\r\n\r\ndata: b\n\r\nrest"] {
+            let whole = framed(&[stream]);
+            assert_eq!(whole.0.len(), 2);
+            for split in 0..=stream.len() {
+                let (head, tail) = stream.split_at(split);
+                assert_eq!(framed(&[head, tail]), whole, "split at {split}");
+            }
+            let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+            assert_eq!(framed(&bytes), whole);
+        }
+    }
+
+    #[test]
+    fn sse_framer_scans_a_chunked_record_once() {
+        let record = format!("data: {}\n\n", "x".repeat(256 * 1024)).into_bytes();
+        let mut framer = SseFramer::default();
+        let mut delivered = None;
+        for chunk in record.chunks(7) {
+            framer.push(chunk);
+            if let Some(found) = framer.next_record() {
+                delivered = Some(found.to_vec());
+            } else {
+                // The next search starts at most two bytes before new data.
+                assert!(framer.scan + 2 >= framer.buffer.len());
+            }
+        }
+        assert_eq!(delivered.as_deref(), Some(&record[..]));
+        assert_eq!(framer.unfinished_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn consume_stream_drops_an_oversized_record_and_returns() {
+        let mut server = mockito::Server::new_async().await;
+        let body = format!("data: {}", "x".repeat(MAX_SSE_RECORD_BYTES + 1));
+        let feed = server.mock("GET", "/feed")
+            .with_status(200).with_body(body).create_async().await;
+        let response = reqwest::get(format!("{}/feed", server.url())).await.unwrap();
+        let peer = peer("s1");
+        let (tx, mut rx) = broadcast::channel(16);
+        let mut attempt = 0;
+        consume_stream(response, &peer, &tx, &server.url(), "fixture", &mut attempt).await;
+        let warnings: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                ProviderRuntimeEvent::RuntimeWarning { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        // The partial record is discarded, not decoded as a final record.
+        assert_eq!(warnings, ["opencode_sse_record_too_large"]);
+        feed.assert_async().await;
     }
 
     #[tokio::test]

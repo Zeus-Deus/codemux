@@ -101,7 +101,20 @@ fn stdout_drain_timeout(ordered: bool) -> Duration {
 }
 /// Shared by the managed sidecar readers. Includes JSON escaping, envelope and LF.
 const MANAGED_MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
-const MAX_STRICT_FRAME_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest stdout line, counting its trailing newline, accepted from a strict
+/// (custom ACP) child; one longer cannot be framed safely.
+const STRICT_MAX_FRAME_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest stdout line, counting its trailing newline, accepted from a
+/// tolerant child (Claude, Codex). Codex
+/// `thread/resume` and `thread/read` return a whole thread history in one
+/// line, so this cap only stops runaway output; it must not cut off a long
+/// but healthy thread. Tests use a smaller value to keep the fixture cheap.
+const TOLERANT_MAX_FRAME_BYTES: u64 =
+    if cfg!(test) { 40 * 1024 * 1024 } else { 256 * 1024 * 1024 };
+
+fn max_frame_bytes(strict: bool) -> u64 {
+    if strict { STRICT_MAX_FRAME_BYTES } else { TOLERANT_MAX_FRAME_BYTES }
+}
 
 /// Retained transport health, separate from untrusted protocol notifications.
 /// Contains no peer bytes, stderr, credentials or environment values.
@@ -691,21 +704,29 @@ impl JsonRpcChild {
                 let mut reader = BufReader::new(stdout);
                 let mut line = String::new();
                 let mut sequence = 0u64;
+                let frame_limit = max_frame_bytes(strict);
                 loop {
                     line.clear();
-                    let read = if strict {
-                        (&mut reader).take(MAX_STRICT_FRAME_BYTES + 1).read_line(&mut line).await
-                    } else {
-                        reader.read_line(&mut line).await
-                    };
+                    let read = (&mut reader).take(frame_limit + 1).read_line(&mut line).await;
                     match read {
                         Ok(0) => break, // EOF
                         Ok(_) => {
                             #[cfg(test)]
                             let _schedule = reader_gate_reader.lock().await;
-                            if strict && line.len() as u64 > MAX_STRICT_FRAME_BYTES {
+                            if line.len() as u64 > frame_limit {
+                                // The rest of the line would be misread as new
+                                // frames. Fail outstanding work and stop the child.
+                                eprintln!("[json_rpc_child] stdout frame exceeds {frame_limit} bytes; stopping child");
                                 failure_tx_reader.send_replace(Some(TransportFailure::FrameTooLarge));
-                                break;
+                                alive_reader.store(false, Ordering::SeqCst);
+                                let pending = pending_reader.lock().map(|mut map| map.drain()).unwrap_or_default();
+                                for tx in pending {
+                                    let _ = tx.send(Err(RpcChildError::ProtocolError(format!("child stdout frame exceeds {} MiB", frame_limit / (1024 * 1024)))));
+                                }
+                                if let Some(shutdown_tx) = shutdown_tx_reader.upgrade() {
+                                    signal_shutdown(&shutdown_started_reader, &shutdown_tx);
+                                }
+                                return;
                             }
                             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
                             if trimmed.is_empty() {
@@ -1755,6 +1776,31 @@ for line in sys.stdin:
         child.shutdown().await.unwrap();
         reaped(pid);
     }
+    async fn oversized_frame_fails_the_child(strict: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = SpawnConfig {
+            program: test_python::executable().into(),
+            args: vec!["-I".into(), "-u".into(), "-c".into(), format!(r#"import sys
+sys.stdin.readline()
+sys.stdout.write('x'*{}+'\n'+'{{"jsonrpc":"2.0","id":1,"result":{{}}}}\n')
+sys.stdout.flush()
+sys.stdin.read()
+"#, max_frame_bytes(strict) + 1)],
+            cwd: Some(dir.path().to_owned()),
+            env: HashMap::from([("HOME".into(),dir.path().to_string_lossy().into_owned()),("TMPDIR".into(),dir.path().to_string_lossy().into_owned())]),
+            default_timeout: Duration::from_secs(20),
+        };
+        let child = if strict { JsonRpcChild::spawn_strict(config).await } else { JsonRpcChild::spawn(config).await }.unwrap();
+        let result = child.request("big", json!({})).await;
+        assert!(matches!(result, Err(RpcChildError::ProtocolError(ref message)) if message.contains(&format!("{} MiB", max_frame_bytes(strict) / (1024 * 1024)))), "{result:?}");
+        assert_eq!(*child.transport_failures().borrow(), Some(TransportFailure::FrameTooLarge));
+        assert!(!child.is_alive());
+        tokio::time::timeout(Duration::from_secs(10), async { while child.exit_info.lock().unwrap().is_none() { tokio::time::sleep(Duration::from_millis(20)).await; } }).await.expect("oversized frame stops the child");
+    }
+    #[tokio::test]
+    async fn oversized_frame_fails_tolerant_child() { oversized_frame_fails_the_child(false).await; }
+    #[tokio::test]
+    async fn oversized_frame_fails_strict_child() { oversized_frame_fails_the_child(true).await; }
     #[tokio::test]
     async fn renewed_guarded_denial_leaves_tolerant_default_requests_unchanged() { writer_admission(false).await; }
     #[tokio::test]
