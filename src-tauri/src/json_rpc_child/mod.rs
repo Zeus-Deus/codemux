@@ -101,10 +101,11 @@ fn stdout_drain_timeout(ordered: bool) -> Duration {
 }
 /// Shared by the managed sidecar readers. Includes JSON escaping, envelope and LF.
 const MANAGED_MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
-/// Largest stdout line accepted from a strict (custom ACP) child; one longer
-/// cannot be framed safely.
+/// Largest stdout line, counting its trailing newline, accepted from a strict
+/// (custom ACP) child; one longer cannot be framed safely.
 const STRICT_MAX_FRAME_BYTES: u64 = 32 * 1024 * 1024;
-/// Largest stdout line accepted from a tolerant child (Claude, Codex). Codex
+/// Largest stdout line, counting its trailing newline, accepted from a
+/// tolerant child (Claude, Codex). Codex
 /// `thread/resume` and `thread/read` return a whole thread history in one
 /// line, so this cap only stops runaway output; it must not cut off a long
 /// but healthy thread. Tests use a smaller value to keep the fixture cheap.

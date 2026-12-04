@@ -5626,6 +5626,11 @@ async fn interrupt_or_tear_down<R: Runtime>(
 /// Errors from the interrupt are swallowed for the same reason: the user asked
 /// for the monitoring to stop, and the state clear is the part Codemux can
 /// always honour.
+///
+/// This is the user's full Stop, so a turn that is still running and ignores
+/// the interrupt has its session torn down, as with the chat's Stop (see
+/// [`interrupt_or_tear_down`]). That can hold this command for up to the
+/// settle timeout plus teardown; a settled turn returns at once.
 #[tauri::command]
 pub async fn agent_chat_stop_monitoring<R: Runtime>(
     app: AppHandle<R>,

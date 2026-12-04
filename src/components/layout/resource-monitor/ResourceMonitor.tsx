@@ -66,7 +66,12 @@ const NO_DISKS: ResourceDiskMetrics[] = [];
 
 // Module-level so the title bar's several monitor instances, which share one
 // query, announce a low disk once between them.
-const nextLowDiskNotices = createLowDiskNotifier();
+let nextLowDiskNotices = createLowDiskNotifier();
+
+/** Forget which low-disk levels were announced, so tests start clean. */
+export function resetLowDiskNoticesForTests(): void {
+  nextLowDiskNotices = createLowDiskNotifier();
+}
 
 function showLowDiskToast(notice: LowDiskNotice) {
   const free = formatMemory(notice.availableBytes);

@@ -34,7 +34,7 @@ vi.mock("@/lib/toast", () => ({
   },
 }));
 
-import { ResourceMonitor } from "./ResourceMonitor";
+import { ResourceMonitor, resetLowDiskNoticesForTests } from "./ResourceMonitor";
 
 // ── Fixtures ──
 
@@ -107,6 +107,7 @@ function renderMonitor(variant?: "ghost" | "outline" | "toolbar") {
 
 describe("ResourceMonitor", () => {
   beforeEach(() => {
+    resetLowDiskNoticesForTests();
     showResourceMonitor = true;
     getResourceMetricsMock.mockReset();
     activateWorkspaceMock.mockReset();
@@ -197,8 +198,8 @@ describe("ResourceMonitor", () => {
       {
         role: "app_data",
         total_bytes: 500 * 1024 * 1024 * 1024,
-        // Below 1 GB: critical. The toast itself is covered by low-disk.test;
-        // the notifier is module-level, so this file only checks it fires.
+        // Below 1 GB: critical. The notifier's de-duplication is covered by
+        // low-disk.test; this file only checks the toast fires.
         available_bytes: 512 * 1024 * 1024,
       },
     ];
