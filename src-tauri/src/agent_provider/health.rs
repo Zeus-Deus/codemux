@@ -333,6 +333,17 @@ fn codex_report_from_auth(
 
 // ── Cursor ──────────────────────────────────────────────────────────
 
+/// Run a probe to completion or `limit`. The child is killed if the deadline
+/// passes: `timeout` only drops the `output()` future, which would otherwise
+/// leave a hung CLI running after the probe has given up on it.
+async fn probe_output(
+    mut command: tokio::process::Command,
+    limit: Duration,
+) -> Result<std::io::Result<std::process::Output>, tokio::time::error::Elapsed> {
+    command.kill_on_drop(true);
+    tokio::time::timeout(limit, command.output()).await
+}
+
 async fn check_cursor_health() -> ProviderHealthReport {
     let binary = match which::which("cursor-agent") {
         Ok(path) => path,
@@ -344,14 +355,9 @@ async fn check_cursor_health() -> ProviderHealthReport {
             )
         }
     };
-    let version = match tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new(&binary)
-            .arg("--version")
-            .output(),
-    )
-    .await
-    {
+    let mut version_probe = tokio::process::Command::new(&binary);
+    version_probe.arg("--version");
+    let version = match probe_output(version_probe, Duration::from_secs(5)).await {
         Ok(Ok(output)) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
             (!text.is_empty()).then_some(text)
@@ -375,12 +381,9 @@ async fn check_cursor_health() -> ProviderHealthReport {
 
     // `models` is an official, read-only command and exercises both the
     // installation and current login without opening an interactive flow.
-    match tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::process::Command::new(&binary).arg("models").output(),
-    )
-    .await
-    {
+    let mut models_probe = tokio::process::Command::new(&binary);
+    models_probe.arg("models");
+    match probe_output(models_probe, Duration::from_secs(10)).await {
         Ok(Ok(output)) if output.status.success() => {
             ProviderHealthReport::ready(ProviderKind::Cursor, version)
         }
@@ -551,6 +554,31 @@ fn opencode_report_from_availability(
 
 #[cfg(test)]
 mod tests {
+    /// A probe that outlives its deadline is killed, not left running.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn timed_out_probe_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut probe = tokio::process::Command::new("sh");
+        probe.arg("-c").arg(format!("echo $$ > '{}'; exec sleep 30", pid_file.display()));
+        let result = super::probe_output(probe, Duration::from_millis(500)).await;
+        assert!(result.is_err(), "the probe should time out");
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        // Killed means gone or a zombie awaiting tokio's reaper.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().next()).map(str::to_string));
+            if matches!(state.as_deref(), None | Some("Z")) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "probe {pid} still running: {state:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     use super::*;
     use crate::agent_provider::opencode::OpenCodeAvailability;
     #[cfg(unix)]
