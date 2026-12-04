@@ -200,6 +200,39 @@ describe("the embedded diff pane", () => {
     expect(screen.getByRole("status")).toHaveTextContent("");
   });
 
+  it("stops reading git while the window is hidden and catches up when it is shown", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    const visibilitySpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    try {
+      renderPane();
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(mockGetGitStatus).toHaveBeenCalledTimes(1);
+      expect(mockGetGitDiff).toHaveBeenCalledTimes(1);
+
+      visibility = "hidden";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(() => vi.advanceTimersByTimeAsync(20000));
+      expect(mockGetGitStatus).toHaveBeenCalledTimes(1);
+      expect(mockGetGitDiff).toHaveBeenCalledTimes(1);
+
+      mockGetGitDiff.mockImplementation((_cwd: string, path: string) =>
+        Promise.resolve(diffOf(path, "const edited_while_hidden = 1;")),
+      );
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(mockGetGitStatus).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("const edited_while_hidden = 1;")).toBeInTheDocument();
+    } finally {
+      visibilitySpy.mockRestore();
+    }
+  });
+
   it("lets a read slower than the poll land instead of restarting it", async () => {
     vi.useFakeTimers();
     let resolveRead: (read: FileDiff) => void = () => {};
