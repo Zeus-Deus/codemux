@@ -5419,6 +5419,10 @@ fn first_line_title(text: &str) -> Option<String> {
 /// re-animates it. A *rejected* interrupt is deliberately left alone — the
 /// turn may well still be running, and claiming otherwise is the expensive
 /// direction.
+///
+/// The user's blanket Stop never ends there, though: a provider that fails
+/// the interrupt in transport or keeps the turn running past a bound has its
+/// session torn down (see [`interrupt_or_tear_down`]), which reports `false`.
 #[tauri::command]
 pub async fn agent_chat_interrupt_turn<R: Runtime>(
     app: AppHandle<R>,
@@ -5511,18 +5515,70 @@ async fn interrupt_turn_inner<R: Runtime>(
         }
     }
     let stopping_thread=turn_id.is_none();
-    let reached = match impl_.interrupt_turn(thread_id.clone(), turn_id).await {
-        Ok(()) => true,
-        Err(ProviderError::SessionNotFound { .. }) | Err(ProviderError::SessionClosed { .. }) => {
-            false
+    let reached = if stopping_thread && recursive_stop {
+        interrupt_or_tear_down(&app, impl_.as_ref(), &thread_id).await?
+    } else {
+        match impl_.interrupt_turn(thread_id.clone(), turn_id).await {
+            Ok(()) => true,
+            Err(ProviderError::SessionNotFound { .. }) | Err(ProviderError::SessionClosed { .. }) => {
+                false
+            }
+            Err(err) => return Err(provider_err(err)),
         }
-        Err(err) => return Err(provider_err(err)),
     };
     let tracker: State<'_, SubagentTracker> = app.state();
     tracker.settle_interrupted_turn(&thread_id.0);
     crate::agent_control::delivery::changed(&app, &thread_id.0);
     if stopping_thread {super::delegation::stop_confirmed(&app,&thread_id.0);}
     Ok(reached)
+}
+
+/// How long the user's Stop waits for the provider to take the interrupt and
+/// for the turn to settle before the session is torn down instead.
+const STOP_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+const STOP_SETTLE_POLL: Duration = Duration::from_millis(50);
+
+/// The user's Stop must always end the turn. A provider that fails the
+/// interrupt in transport, never answers it, or answers but keeps the turn
+/// running past [`STOP_SETTLE_TIMEOUT`] is torn down through the same path as
+/// a session stop (stop request, then process kill). The thread survives:
+/// the next send rebuilds the session and resumes it. Returns whether a live
+/// session took the interrupt; after a teardown that is `false`, because the
+/// turn's own settlement event is not coming. The caller holds the thread's
+/// activity and dispatch locks, as [`stop_session_locked`] requires.
+async fn interrupt_or_tear_down<R: Runtime>(
+    app: &AppHandle<R>,
+    provider: &dyn AgentProvider,
+    thread_id: &ThreadId,
+) -> Result<bool, String> {
+    let settled = tokio::time::timeout(STOP_SETTLE_TIMEOUT, async {
+        provider.interrupt_turn(thread_id.clone(), None).await?;
+        while provider.turn_active(thread_id).await {
+            tokio::time::sleep(STOP_SETTLE_POLL).await;
+        }
+        Ok::<_, ProviderError>(())
+    })
+    .await;
+    let cause = match settled {
+        Ok(Ok(())) => return Ok(true),
+        Ok(Err(ProviderError::SessionNotFound { .. } | ProviderError::SessionClosed { .. })) => {
+            return Ok(false)
+        }
+        Ok(Err(
+            err @ (ProviderError::RpcError { .. }
+            | ProviderError::ProcessError { .. }
+            | ProviderError::Timeout { .. }),
+        )) => err.to_string(),
+        // Validation and similar rejections say nothing was running to stop.
+        Ok(Err(err)) => return Err(provider_err(err)),
+        Err(_) => format!("turn still running {}s after Stop", STOP_SETTLE_TIMEOUT.as_secs()),
+    };
+    log::warn!(
+        "[codemux::agent_chat] Stop on thread={} escalating to session teardown: {cause}",
+        thread_id.0
+    );
+    stop_session_locked(app, provider, thread_id.clone()).await?;
+    Ok(false)
 }
 
 /// Stop the background watch loops a pane is monitoring with.
