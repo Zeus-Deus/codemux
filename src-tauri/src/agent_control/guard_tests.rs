@@ -2065,6 +2065,8 @@ async fn stop_tears_down_a_provider_that_never_stops() {
     let cases = [
         ("healthy", None, false),
         ("fail", Some(InterruptFault::Fail("interrupt RPC failed: busy".into())), true),
+        // Stop raced a turn that just ended: the rejection is benign.
+        ("finished", Some(InterruptFault::Fail("no active turn".into())), false),
         ("hang", Some(InterruptFault::Hang), true),
         ("running", None, true),
     ];

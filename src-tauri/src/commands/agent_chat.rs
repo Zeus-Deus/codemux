@@ -5568,7 +5568,15 @@ async fn interrupt_or_tear_down<R: Runtime>(
             err @ (ProviderError::RpcError { .. }
             | ProviderError::ProcessError { .. }
             | ProviderError::Timeout { .. }),
-        )) => err.to_string(),
+        )) => {
+            // Stop can race a turn that just finished: the provider rejects
+            // the interrupt because nothing is running. Its settlement event
+            // already reached the pane, so the healthy session stays.
+            if !provider.turn_active(thread_id).await {
+                return Ok(true);
+            }
+            err.to_string()
+        }
         // Validation and similar rejections say nothing was running to stop.
         Ok(Err(err)) => return Err(provider_err(err)),
         Err(_) => format!("turn still running {}s after Stop", STOP_SETTLE_TIMEOUT.as_secs()),
