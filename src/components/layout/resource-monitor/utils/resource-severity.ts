@@ -44,6 +44,22 @@ export function getUsageSeverity(
   return "normal";
 }
 
+/**
+ * Severity of a volume's free space. Under 1 GB is "high": SQLite, git and
+ * worktree writes start failing soon after. "elevated" starts at 5% of the
+ * volume, clamped to 5–20 GB, so a small disk still warns with 5 GB left
+ * and a multi-terabyte one doesn't warn with 100 GB free.
+ */
+export function getDiskSeverity(
+  availableBytes: number,
+  totalBytes: number,
+): UsageSeverity {
+  if (!(totalBytes > 0) || !Number.isFinite(availableBytes)) return "normal";
+  if (availableBytes < 1 * GB) return "high";
+  const warnBelow = Math.min(20 * GB, Math.max(5 * GB, totalBytes * 0.05));
+  return availableBytes < warnBelow ? "elevated" : "normal";
+}
+
 /** Severity of Codemux's share of total system RAM. */
 export function getTrackedHostMemorySeverity(
   trackedMemorySharePercent: number,

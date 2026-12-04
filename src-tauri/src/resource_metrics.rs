@@ -6,7 +6,8 @@
 //! - the Codemux app's own process tree (split into main / web view / other),
 //! - every live terminal session grouped by workspace and project, with each
 //!   session's CPU + memory summed across its entire process subtree, and
-//! - host totals (system RAM, CPU core count, load average).
+//! - host totals (system RAM, CPU core count, load average), and
+//! - free space on the volumes Codemux writes to (app data, active workspace).
 //!
 //! ## How the numbers are produced
 //!
@@ -21,6 +22,7 @@
 //! reports `0.0` CPU for everything; every call after that is accurate.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -97,12 +99,35 @@ pub struct HostMetrics {
     pub load_average_1m: f64,
 }
 
+/// Which volume a [`DiskMetrics`] entry describes.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskRole {
+    /// The volume holding Codemux's SQLite database and settings.
+    AppData,
+    /// The active workspace's checkout, when it lives on another volume.
+    Workspace,
+}
+
+/// Free space on one volume. A full disk otherwise surfaces later as
+/// unrelated SQLite, git or worktree errors.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DiskMetrics {
+    pub role: DiskRole,
+    pub total_bytes: u64,
+    /// Space an unprivileged process can still write.
+    pub available_bytes: u64,
+}
+
 /// The full snapshot returned to the renderer.
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceMetricsSnapshot {
     pub app: AppMetrics,
     pub workspaces: Vec<WorkspaceMetrics>,
     pub host: HostMetrics,
+    /// Free space per watched volume, app data first. Empty when it cannot
+    /// be read (unsupported platform, path gone).
+    pub disks: Vec<DiskMetrics>,
     pub total_cpu: f32,
     pub total_memory: u64,
     /// Unix epoch milliseconds the snapshot was collected.
@@ -534,6 +559,8 @@ fn collect_snapshot(
         app,
         workspaces,
         host: collect_host_metrics(system),
+        // Filled in by the command, which reads it on every poll.
+        disks: Vec::new(),
         collected_at: unix_millis(),
     }
 }
@@ -605,6 +632,82 @@ fn collect_host_metrics(system: &System) -> HostMetrics {
     }
 }
 
+// ── Disk space ──
+
+/// Total and available bytes on the volume holding `path`.
+#[cfg(unix)]
+// `fsblkcnt_t` / `c_ulong` are already `u64` on Linux but narrower on macOS.
+#[allow(clippy::unnecessary_cast)]
+fn volume_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c_path` is NUL-terminated and `stat` is a valid out-pointer;
+    // it is only read after statvfs reports success.
+    let stat = unsafe {
+        if libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    let block = stat.f_frsize as u64;
+    Some((
+        (stat.f_blocks as u64).saturating_mul(block),
+        (stat.f_bavail as u64).saturating_mul(block),
+    ))
+}
+
+#[cfg(not(unix))]
+fn volume_space(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Device id, used to skip a workspace that shares the app-data volume.
+#[cfg(unix)]
+fn volume_device(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| m.dev())
+}
+
+#[cfg(not(unix))]
+fn volume_device(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// One `statvfs` per distinct volume; a workspace on the app-data volume is
+/// reported once, as app data.
+fn collect_disk_metrics(app_data: Option<&Path>, workspace: Option<&Path>) -> Vec<DiskMetrics> {
+    let mut disks = Vec::new();
+    let mut seen_devices = Vec::new();
+    for (role, path) in [(DiskRole::AppData, app_data), (DiskRole::Workspace, workspace)] {
+        let Some(path) = path else { continue };
+        if let Some(device) = volume_device(path) {
+            if seen_devices.contains(&device) {
+                continue;
+            }
+            seen_devices.push(device);
+        }
+        if let Some((total_bytes, available_bytes)) = volume_space(path) {
+            disks.push(DiskMetrics { role, total_bytes, available_bytes });
+        }
+    }
+    disks
+}
+
+/// The volumes worth watching: the database's directory (or its nearest
+/// existing ancestor before first launch creates it) and the active
+/// workspace's checkout.
+fn disk_targets(app_state: &AppStateStore) -> (Option<PathBuf>, Option<PathBuf>) {
+    let app_data = crate::database::database_dir()
+        .and_then(|dir| dir.ancestors().find(|p| p.exists()).map(Path::to_path_buf));
+    let workspace = app_state
+        .active_workspace_cwd()
+        .map(|(_, cwd)| PathBuf::from(cwd))
+        .filter(|p| p.exists());
+    (app_data, workspace)
+}
+
 // ── Summary path (monitor closed) ──
 
 /// How stale a cached detailed snapshot may get before the summary path pays
@@ -666,15 +769,26 @@ pub fn get_resource_metrics(
         .lock()
         .map_err(|_| "resource monitor state poisoned".to_string())?;
 
+    // Disk space is a couple of cheap syscalls, so both paths refresh it on
+    // every poll rather than replaying a stale cached value.
+    let (app_data, workspace) = disk_targets(&app_state);
+    let disks = collect_disk_metrics(app_data.as_deref(), workspace.as_deref());
+
     if !detail.unwrap_or(true) {
         if let Some(cached) = last_detailed.as_ref() {
             if !summary_needs_detail(Some(cached.collected_at), unix_millis()) {
-                return Ok(collect_summary(&mut system, cached));
+                return Ok(ResourceMetricsSnapshot {
+                    disks,
+                    ..collect_summary(&mut system, cached)
+                });
             }
         }
     }
 
-    let snapshot = collect_snapshot(&mut system, &pty_state, &app_state);
+    let snapshot = ResourceMetricsSnapshot {
+        disks,
+        ..collect_snapshot(&mut system, &pty_state, &app_state)
+    };
     *last_detailed = Some(snapshot.clone());
     Ok(snapshot)
 }
@@ -1045,8 +1159,40 @@ Shared_Clean:      16384 kB
             },
             total_cpu: 15.5,
             total_memory: 500,
+            disks: Vec::new(),
             collected_at,
         }
+    }
+
+    // ── Disk space ──
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_disk_metrics_reads_the_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = collect_disk_metrics(Some(dir.path()), None);
+        assert_eq!(disks.len(), 1);
+        assert_eq!(disks[0].role, DiskRole::AppData);
+        assert!(disks[0].total_bytes > 0);
+        assert!(disks[0].available_bytes <= disks[0].total_bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_disk_metrics_reports_a_shared_volume_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("workspace");
+        std::fs::create_dir(&nested).unwrap();
+        let disks = collect_disk_metrics(Some(dir.path()), Some(&nested));
+        assert_eq!(disks.len(), 1, "same device must not be listed twice");
+        assert_eq!(disks[0].role, DiskRole::AppData);
+    }
+
+    #[test]
+    fn collect_disk_metrics_skips_missing_paths() {
+        assert!(collect_disk_metrics(None, None).is_empty());
+        let gone = Path::new("/definitely/not/a/real/codemux/path");
+        assert!(collect_disk_metrics(Some(gone), Some(gone)).is_empty());
     }
 
     #[test]

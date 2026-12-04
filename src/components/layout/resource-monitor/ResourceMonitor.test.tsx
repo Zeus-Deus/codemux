@@ -24,6 +24,16 @@ vi.mock("@/tauri/commands", () => ({
   activateTerminalSession: (id: string) => activateTerminalSessionMock(id),
 }));
 
+const toastWarningMock = vi.fn();
+const toastErrorMock = vi.fn();
+
+vi.mock("@/lib/toast", () => ({
+  toast: {
+    warning: (...args: unknown[]) => toastWarningMock(...args),
+    error: (...args: unknown[]) => toastErrorMock(...args),
+  },
+}));
+
 import { ResourceMonitor } from "./ResourceMonitor";
 
 // ── Fixtures ──
@@ -65,6 +75,13 @@ function makeSnapshot(): ResourceMetricsSnapshot {
       cpu_core_count: 8,
       load_average_1m: 1.5,
     },
+    disks: [
+      {
+        role: "app_data",
+        total_bytes: 500 * 1024 * 1024 * 1024,
+        available_bytes: 200 * 1024 * 1024 * 1024,
+      },
+    ],
     total_cpu: 42.5,
     total_memory: 1080 * 1024 * 1024,
     collected_at: 1_700_000_000_000,
@@ -161,6 +178,45 @@ describe("ResourceMonitor", () => {
     const sessionRow = await screen.findByText("dev server");
     fireEvent.click(sessionRow);
     expect(activateTerminalSessionMock).toHaveBeenCalledWith("sess-abc12345");
+  });
+
+  it("shows free disk space without a warning when there is room", async () => {
+    renderMonitor();
+    fireEvent.click(screen.getByRole("button", { name: "Resource monitor" }));
+
+    const row = await screen.findByTestId("resource-disk-app_data");
+    expect(row).toHaveTextContent("Codemux data disk");
+    expect(row).toHaveTextContent("200.00 GB free of 500.00 GB");
+    expect(screen.queryByTestId("resource-monitor-disk-dot")).toBeNull();
+    expect(toastWarningMock).not.toHaveBeenCalled();
+  });
+
+  it("flags a low disk on the trigger and in the popover", async () => {
+    const snapshot = makeSnapshot();
+    snapshot.disks = [
+      {
+        role: "app_data",
+        total_bytes: 500 * 1024 * 1024 * 1024,
+        // Below 1 GB: critical. The toast itself is covered by low-disk.test;
+        // the notifier is module-level, so this file only checks it fires.
+        available_bytes: 512 * 1024 * 1024,
+      },
+    ];
+    getResourceMetricsMock.mockResolvedValue(snapshot);
+
+    renderMonitor();
+    expect(
+      await screen.findByTestId("resource-monitor-disk-dot"),
+    ).toHaveClass("bg-bad");
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      "Disk is almost full",
+      expect.objectContaining({ id: "low-disk-app_data" }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Resource monitor" }));
+    expect(
+      await screen.findByRole("img", { name: "Disk almost full" }),
+    ).toBeInTheDocument();
   });
 
   it("shows an empty state when there are no terminal sessions", async () => {

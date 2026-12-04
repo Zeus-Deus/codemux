@@ -766,6 +766,12 @@ fn database_path() -> Option<PathBuf> {
     Some(config.join(crate::APP_DIR_NAME).join("codemux.db"))
 }
 
+/// Directory holding `codemux.db`. The resource monitor checks free space on
+/// this volume, since a full disk breaks every SQLite write.
+pub(crate) fn database_dir() -> Option<PathBuf> {
+    database_path()?.parent().map(Path::to_path_buf)
+}
+
 /// Keep the persisted conversations, auth token and other account data out of
 /// reach of other local users. SQLite creates the database and its WAL files
 /// with the process umask, which is commonly 022. Tighten the directory first
