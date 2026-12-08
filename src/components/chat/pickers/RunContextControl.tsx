@@ -25,6 +25,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useHosts } from "@/stores/hosts-store";
 
+import { COMPOSER_STRIP_SURFACE } from "../composer-surface";
 import { focusCmdkOnOpen } from "./focus-cmdk-root";
 
 type CheckoutMode = "current" | "worktree";
@@ -33,6 +34,7 @@ const WORKTREE_VALUE = "checkout-worktree";
 
 /** A quiet "label value ⌄" text button, as the scope row draws them. */
 export const SCOPE_TRIGGER =
+  `${COMPOSER_STRIP_SURFACE} ` +
   "group/run inline-flex h-6.5 min-w-0 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label text-subtle-foreground transition-[color,background-color] duration-100 hover:bg-sel focus-visible:bg-sel data-[state=open]:bg-sel disabled:cursor-not-allowed disabled:text-subtle-foreground";
 
 export interface RunContextControlProps {
