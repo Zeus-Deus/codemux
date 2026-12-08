@@ -32,10 +32,13 @@ type CheckoutMode = "current" | "worktree";
 
 const WORKTREE_VALUE = "checkout-worktree";
 
-/** A quiet "label value ⌄" text button, as the scope row draws them. */
+/** A quiet "label value ⌄" text button, as the scope row draws them. It
+ *  carries its own opaque fill (the row has none), so the translucent
+ *  selection tint is layered on as an image over that fill instead of
+ *  replacing it, which would let the landing art show through. */
 export const SCOPE_TRIGGER =
   `${COMPOSER_STRIP_SURFACE} ` +
-  "group/run inline-flex h-6.5 min-w-0 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label text-subtle-foreground transition-[color,background-color] duration-100 hover:bg-sel focus-visible:bg-sel data-[state=open]:bg-sel disabled:cursor-not-allowed disabled:text-subtle-foreground";
+  "group/run inline-flex h-6.5 min-w-0 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label text-subtle-foreground transition-[color] duration-100 hover:bg-[image:linear-gradient(var(--color-sel),var(--color-sel))] focus-visible:bg-[image:linear-gradient(var(--color-sel),var(--color-sel))] data-[state=open]:bg-[image:linear-gradient(var(--color-sel),var(--color-sel))] disabled:cursor-not-allowed disabled:text-subtle-foreground";
 
 export interface RunContextControlProps {
   /** Device the thread runs on (`HostView.id`); `null` = this device. */

@@ -95,7 +95,7 @@ function PullRequestChip() {
       }}
       title={`${provider.nounTitle} ${ref} — ${humanizePrState(workspace.pr_state) ?? ""}`}
       className={cn(
-        "inline-flex h-6.5 shrink-0 items-center gap-1 rounded-sm px-1.5 font-mono text-label font-medium transition-[background-color] duration-100 hover:enabled:bg-sel",
+        "inline-flex h-6.5 shrink-0 items-center gap-1 rounded-sm px-1.5 font-mono text-label font-medium hover:enabled:bg-[image:linear-gradient(var(--color-sel),var(--color-sel))]",
         COMPOSER_STRIP_SURFACE,
         prStatusTextClass(prState),
       )}
