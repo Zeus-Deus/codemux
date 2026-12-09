@@ -74,7 +74,7 @@ export function EngravedPlate({
       <div className="absolute inset-0" style={plate} />
       <div className="absolute inset-0 opacity-[0.06] mix-blend-overlay" style={{ backgroundImage: GRAIN }} />
       {caption && (
-        <div className="absolute right-5 bottom-3 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground/40">
+        <div className="absolute right-5 bottom-3 font-mono text-[10px] uppercase tracking-[0.14em] text-subtle-foreground">
           {caption}
         </div>
       )}

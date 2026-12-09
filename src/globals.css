@@ -1709,10 +1709,18 @@ html.cm-backdrop [data-slot="sidebar-inner"] {
 }
 /* At the live edge the transcript has already dissolved before the docked
  * controls, so the composer region drops its base plate and strips. Reading
- * back keeps the plate: history scrolls under the composer there. */
-html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]:not([data-reading-back])) .composer-overlay-card,
-html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]:not([data-reading-back])) .composer-overlay-card .bg-background {
-  background-color: transparent;
+ * back restores the plate: history scrolls under the composer there. The
+ * pane owns that switch through `--cm-composer-plate`, so the card's opaque
+ * reading-back contract (composer-overlay.test.ts) stays intact. */
+html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) {
+  --cm-composer-plate: transparent;
+}
+html.cm-backdrop [data-agent-chat-pane][data-reading-back] {
+  --cm-composer-plate: var(--background);
+}
+html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) .composer-overlay-card,
+html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) .composer-overlay-card .bg-background {
+  background-color: var(--cm-composer-plate);
 }
 
 /* The website's voice: a serif italic turn inside an otherwise sans line. */

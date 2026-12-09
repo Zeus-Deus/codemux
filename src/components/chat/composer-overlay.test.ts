@@ -60,6 +60,10 @@ describe("COMPOSER_OVERLAY_CARD", () => {
     expect(cardRule).toContain("background-color: var(--background)");
     expect(stylesheet).not.toMatch(/\[data-reading-back\][^{]*\.composer-overlay-card/);
   });
+  it("restores the plate while reading history when the app backdrop clears it", () => {
+    const restore = stylesheet.match(/html\.cm-backdrop \[data-agent-chat-pane\]\[data-reading-back\]\s*\{([^}]+)\}/)?.[1];
+    expect(restore).toContain("--cm-composer-plate: var(--background)");
+  });
   // The dim/restore rules are hand-written CSS in `globals.css` keyed off
   // this class under `[data-reading-back]`. Utilities cannot express it:
   // Tailwind wraps group selectors in `:where()`, which contributes no
