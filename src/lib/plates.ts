@@ -92,6 +92,10 @@ export const PLATES: PlateEntry[] = [
   },
 ];
 
+/** Plates of Briareus. The app backdrop is the hundred-handed too, so while it
+ *  is on, the sidebar draws one of the other subjects beside it. */
+export const BRIAREUS_PLATE_SRCS: ReadonlySet<string> = new Set([bustUrl, titanUrl]);
+
 /** localStorage key holding the index of the plate the sidebar last drew. */
 export const LAST_PLATE_KEY = "codemux.sidebar.emptyPlate";
 

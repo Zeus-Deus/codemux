@@ -1,3 +1,5 @@
+import "@fontsource/instrument-serif/latin-400.css";
+import "@fontsource/instrument-serif/latin-400-italic.css";
 import { useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
@@ -31,7 +33,13 @@ export function ChatGptWelcome({ enterWorkbench }: { enterWorkbench: boolean }) 
       onEscapeKeyDown={(event) => { event.preventDefault(); void dismiss(); }} onPointerDownOutside={(event) => event.preventDefault()}>
       <ProviderLogo provider="codex" className="size-6" />
       <DialogHeader>
-        <DialogTitle>You're using your ChatGPT plan</DialogTitle>
+        {/* A first-run moment, so it takes the sign-in screen's serif voice. */}
+        <DialogTitle
+          style={{ fontFamily: "'Instrument Serif', Georgia, serif" }}
+          className="text-[1.75rem] font-normal leading-tight tracking-[-0.01em]"
+        >
+          You're using your <i>ChatGPT plan</i>
+        </DialogTitle>
         <DialogDescription className="text-body-sm leading-relaxed">
           Codex in Codemux now runs on your ChatGPT plan and its usage limits. No API key needed, and it doesn't sign you in to Codemux sync.
         </DialogDescription>

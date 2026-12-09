@@ -1,3 +1,4 @@
+import "@fontsource/instrument-serif/latin-400-italic.css";
 import { useState, type ReactNode } from "react";
 import { Grid2x2Plus } from "lucide-react";
 import { ChatGptConnectionErrors } from "@/components/auth/chatgpt-connection";
@@ -33,8 +34,10 @@ export function ConnectAgentCard({ agents }: { agents: FirstRunAgents }) {
     // surface of their own to read against.
     <div className={cn(CHAT_COLUMN, "flex flex-col gap-7")} data-testid="connect-agent" data-backdrop-calm>
       <div className="flex flex-col gap-2">
-        <h1 className="text-title font-semibold leading-tight tracking-tight text-foreground">
-          Connect an agent to start
+        {/* Only a fresh machine sees this card, so it is also the welcome. */}
+        <p className="cm-eyebrow mb-1">Welcome to Codemux</p>
+        <h1 className="text-[2rem] font-medium leading-tight tracking-[-0.025em] text-foreground">
+          Connect an agent <i className="cm-serif-accent">to start</i>
         </h1>
         <p className="text-body text-pretty text-muted-foreground">
           Codemux runs the coding agents you already use. Set up one, and add more any time.

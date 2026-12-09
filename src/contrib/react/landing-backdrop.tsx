@@ -102,7 +102,9 @@ export function LandingBackdropHost({ children }: { children: ReactNode }) {
         }
       }}
     >
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+      {/* Opaque: a plugin's backdrop replaces the app's engraved backdrop
+          on the landing rather than printing over it. */}
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden bg-background">
         {items.map((c) =>
           c.render ? (
             <ContribBoundary id={c.id} key={`${c.source ?? "core"}:${c.id}`} variant="silent">

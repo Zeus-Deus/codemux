@@ -6,7 +6,7 @@ const meta: BundledPluginMeta = {
   description:
     "An engraving typed out in faint monospace behind a new thread. Animates once when the thread opens and when you click empty space, then sits still.",
   version: "1.0.0",
-  defaultEnabled: true,
+  defaultEnabled: false,
 };
 
 export default meta;

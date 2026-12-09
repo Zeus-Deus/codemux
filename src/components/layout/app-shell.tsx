@@ -27,6 +27,7 @@ import { EmptyState } from "./empty-state";
 import { BootSplash } from "./boot-splash";
 import { cn } from "@/lib/utils";
 import { NeedsYouAnnouncer } from "./needs-you-announcer";
+import { AppBackdrop } from "./app-backdrop";
 import { useWorktreeIncludeToast } from "@/hooks/use-worktree-include-toast";
 import { useMountedOnceOpen } from "@/hooks/use-mounted-once-open";
 import { LazyBoundary } from "@/components/ui/lazy-boundary";
@@ -313,9 +314,12 @@ function AppShellContent({ onFirstPaint }: { onFirstPaint?: () => void } = {}) {
   // Full-screen settings — replaces entire app including sidebar
   if (showSettings) {
     return (
-      <LazyBoundary label="Settings" className="h-screen">
-        <SettingsView />
-      </LazyBoundary>
+      <>
+        <AppBackdrop />
+        <LazyBoundary label="Settings" className="h-screen">
+          <SettingsView />
+        </LazyBoundary>
+      </>
     );
   }
 
@@ -329,6 +333,7 @@ function AppShellContent({ onFirstPaint }: { onFirstPaint?: () => void } = {}) {
       <UtilityPageStandaloneContext.Provider value={true}>
         {/* LazyBoundary's className only styles its loading and error
             states, so the entrance lives on a wrapper around the page. */}
+        <AppBackdrop />
         <div className={cn("h-screen", UTILITY_PAGE_ENTER)}>
           <LazyBoundary label={utilityPageLabel(utilityPage)} className="h-full">
             <UtilityPageContent page={utilityPage} />
@@ -370,6 +375,7 @@ function AppShellContent({ onFirstPaint }: { onFirstPaint?: () => void } = {}) {
         onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
       />
       <NeedsYouAnnouncer />
+      <AppBackdrop />
       <SidebarProvider
         open={sidebarOpen}
         onOpenChange={setSidebarOpen}
@@ -391,6 +397,7 @@ function AppShellContent({ onFirstPaint }: { onFirstPaint?: () => void } = {}) {
           </div>
           {utilityPage && (
             <div
+              data-utility-page=""
               className={cn(
                 "absolute inset-0 z-20 flex flex-col bg-background",
                 UTILITY_PAGE_ENTER,

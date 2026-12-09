@@ -550,8 +550,8 @@ describe("DraftChatSurface", () => {
     it("renders the home-landing wrapper + composer when a draft is active", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { container, getByText } = renderSurface();
-      expect(getByText("What should we work on?")).toBeInTheDocument();
+      const { container, getByRole } = renderSurface();
+      expect(getByRole("heading", { name: "What should we work on?" })).toBeInTheDocument();
       expect(container.querySelector("textarea")).not.toBeNull();
     });
 
@@ -580,10 +580,10 @@ describe("DraftChatSurface", () => {
       try {
         const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
         useChatDraftStore.getState().setActiveDraft(draft.draftId);
-        const { queryByTestId, getByText } = renderSurface();
+        const { queryByTestId, getByRole } = renderSurface();
         expect(queryByTestId("draft-surface-header")).toBeNull();
         // The landing itself still renders.
-        expect(getByText("What should we work on?")).toBeInTheDocument();
+        expect(getByRole("heading", { name: "What should we work on?" })).toBeInTheDocument();
       } finally {
         useFeatureFlags.setState({ enableAgentChat: false });
       }

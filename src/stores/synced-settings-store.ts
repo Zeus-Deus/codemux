@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { shareStructural } from "@/lib/structural-share";
-import type { UserSettings } from "@/tauri/types";
+import type { AppBackdropChoice, UserSettings } from "@/tauri/types";
 import {
   getSyncedSettings,
   updateSyncedSettings,
@@ -23,6 +23,7 @@ const DEFAULT_SETTINGS: UserSettings = {
     terminal_font_family: null,
     terminal_font_size: 13,
     show_resource_monitor: true,
+    backdrop: "titan",
   },
   editor: { default_ide: null },
   terminal: { scrollback_limit: 10_000, cursor_style: "bar" },
@@ -418,6 +419,11 @@ export const selectShowHiddenFiles = (s: SyncedSettingsState): boolean =>
 
 export const selectShowResourceMonitor = (s: SyncedSettingsState): boolean =>
   s.settings.appearance.show_resource_monitor;
+
+/** The backdrop to draw; anything unrecognised (a newer client's choice)
+ *  falls back to the default rather than to nothing. */
+export const selectBackdrop = (s: SyncedSettingsState): AppBackdropChoice =>
+  s.settings.appearance.backdrop === "none" ? "none" : "titan";
 
 export const selectBackgroundBrowserDesktopViewport = (s: SyncedSettingsState): boolean =>
   s.settings.agent_chat?.background_browser_desktop_viewport ?? true;

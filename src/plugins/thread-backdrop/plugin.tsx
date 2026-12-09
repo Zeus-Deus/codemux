@@ -1,8 +1,9 @@
 /**
  * Thread backdrop: one of the sidebar's engravings, rebuilt from monospace
  * type behind the new-thread landing (both a fresh draft and an existing
- * thread with no messages). Official, on by default; turning it off removes
- * it completely and the landing is exactly the plain one.
+ * thread with no messages). Official, off by default since the app-wide
+ * engraved backdrop (Appearance → Backdrop) took its place; turned on, it
+ * replaces that backdrop on the landing, and turned off it is gone entirely.
  */
 import { definePlugin, LANDING_BACKDROP_AREA, type LandingBackdropProps } from "@codemux/sdk";
 import { Backdrop } from "./Backdrop";

@@ -108,7 +108,12 @@ export interface AppearanceSettings {
   terminal_font_family?: string | null;
   terminal_font_size: number;
   show_resource_monitor: boolean;
+  /** Engraved backdrop behind the workspace. Absent from settings written
+   *  before it existed, which read as the default. */
+  backdrop?: AppBackdropChoice;
 }
+
+export type AppBackdropChoice = "titan" | "none";
 
 export interface EditorSettings {
   default_ide: string | null;

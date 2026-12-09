@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Eye, EyeOff, Github, Mail } from "lucide-react";
 import "@fontsource/instrument-serif/latin-400.css";
+import "@fontsource/instrument-serif/latin-400-italic.css";
 import { ChatGptConnectButton, ChatGptConnectionCard, ChatGptConnectionNotes } from "./chatgpt-connection";
 import { useChatGptStore } from "@/stores/chatgpt-store";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,11 @@ import { useAuthStore } from "@/stores/auth-store";
 import { forgotPassword, resendVerificationEmail } from "@/tauri/commands";
 import { Spinner } from "@/components/ui/spinner";
 import wordmark from "@/assets/codemux-wordmark.svg";
+import deskUrl from "@/assets/backdrops/desk.webp";
+import { EngravedPlate } from "@/components/layout/engraved-plate";
+
+/** The desk plate thins out toward the left, where the sign-in column sits. */
+const DESK_FADE = "linear-gradient(to right, transparent 22%, #000 52%)";
 
 type View = "signin" | "signup" | "forgot-password" | "verify-email";
 
@@ -347,21 +353,30 @@ export function LoginScreen() {
   }
 
   return (
-    <div className="relative flex h-screen w-screen flex-col bg-sidebar">
+    // The website's hero: the sign-in column on the left, the hundred-handed
+    // titan at his desk on the right, inked in the theme's colours.
+    <div className="relative isolate flex h-screen w-screen flex-col bg-background">
+      <EngravedPlate
+        src={deskUrl}
+        fade={DESK_FADE}
+        washAt="74% 62%"
+        caption="Fig. 00 — Many hands, one desk"
+        className="cm-hero-plate absolute inset-0 -z-10 max-[900px]:opacity-35"
+      />
       <WindowChrome />
       {/* Top spacer reserves room for the WindowChrome strip overlay so the
-          centered content doesn't visually collide with the controls. */}
+          content doesn't visually collide with the controls. */}
       <div className="h-8 w-full shrink-0" />
 
-      <div className="flex flex-1 items-center justify-center overflow-y-auto py-6">
-        <div className="flex flex-col items-center w-full max-w-md px-6">
-          <Wordmark className="mb-8" />
+      <div className="flex flex-1 items-center overflow-y-auto py-6">
+        <div className="mx-auto flex w-full max-w-md flex-col items-center px-6 min-[900px]:mx-0 min-[900px]:ml-[clamp(2rem,9vw,9rem)] min-[900px]:items-start">
+          <Wordmark className="mb-10" />
           {/* Keyed so each view change replays the entrance instead of
               hard-cutting the layout. */}
           <div
             key={oauthPending ? "oauth" : view}
             data-testid="login-view"
-            className="flex w-full flex-col items-center motion-safe:animate-in fade-in-0 slide-in-from-bottom-1 duration-150"
+            className="flex w-full flex-col items-center min-[900px]:items-start motion-safe:animate-in fade-in-0 slide-in-from-bottom-1 duration-150"
           >
             {!oauthPending && (view === "signin" || view === "signup") && (
               <Headline
@@ -385,16 +400,16 @@ export function LoginScreen() {
 
 function Headline({ subline }: { subline: string }) {
   return (
-    <div className="mb-8 flex flex-col items-center gap-2 text-center">
+    <div className="mb-9 flex flex-col items-center gap-3 text-center min-[900px]:items-start min-[900px]:text-left">
       <h1
-        // The sidebar's serif voice, upright here, at display size in rem so
-        // it still follows the interface size.
+        // The sidebar's serif voice at display size, in rem so it still
+        // follows the interface size; the turn into italic is the website's.
         style={{ fontFamily: "'Instrument Serif', Georgia, serif" }}
-        className="text-[2.375rem] font-normal leading-[1.05] tracking-[-0.01em] text-foreground"
+        className="text-[3.25rem] font-normal leading-[0.98] tracking-[-0.015em] text-foreground"
       >
-        Many agents, one desk.
+        Many agents, <i>one desk.</i>
       </h1>
-      <p className="text-body text-balance text-muted-foreground">{subline}</p>
+      <p className="max-w-[44ch] text-body text-balance text-muted-foreground">{subline}</p>
     </div>
   );
 }
@@ -402,7 +417,8 @@ function Headline({ subline }: { subline: string }) {
 /** The wordmark asset has a fixed light fill. Using it as a mask lets the
  *  theme's foreground paint it, so it stays legible on light themes. */
 function Wordmark({ className }: { className?: string }) {
-  const mask = `url("${wordmark}") center / contain no-repeat`;
+  // Left-anchored so it lines up with the headline in the left-hand column.
+  const mask = `url("${wordmark}") left center / contain no-repeat`;
   return (
     <div
       role="img"

@@ -1472,6 +1472,8 @@ const SYNCED_SETTINGS: UserSettings = {
     terminal_font_family: null,
     terminal_font_size: 13,
     show_resource_monitor: true,
+    // `?mockBackdrop=none` for screenshots without the engraved backdrop.
+    backdrop: new URLSearchParams(location.search).get("mockBackdrop") === "none" ? "none" : "titan",
   },
   editor: { default_ide: null },
   terminal: { scrollback_limit: 10_000, cursor_style: "bar" },
