@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use crate::json_rpc_child::{JsonRpcChild, RpcChildError, SpawnConfig};
 
 use super::http_client::{HttpMcpClient, HttpRequestAdmission};
-use super::{McpConfigSource, McpServerConfig, McpTransport};
+use super::{McpServerConfig, McpTransport};
 
 /// The revision this client offers in `initialize`. A server answers with it
 /// or with another revision it supports; Codemux's own `codemux mcp` accepts
@@ -636,17 +636,10 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-// ── Helper: resolve a non-Codemux source name to a stable id key for
-//    the prefix. We use the user-facing alias (e.g. "github") so the
-//    SDK's persisted approval rules remain readable.
-pub fn server_alias_for_prefix(config: &McpServerConfig) -> &str {
-    let _ = McpConfigSource::Codemux; // silence unused-import lint when sources change
-    &config.name
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::McpConfigSource;
 
     fn make_config(id: &str, name: &str, transport: McpTransport) -> McpServerConfig {
         McpServerConfig {

@@ -2096,11 +2096,11 @@ async fn dispatch_socket_request<R: Runtime>(
             // Resolve the CLI session name to use for agent-browser commands.
             let cli_session_name = if !workspace_id.is_empty() {
                 // Allocate the stream port keyed by `cli_session_name`
-                // directly, not by `workspace_id` plus an `ensure_port` alias.
+                // directly, not by `workspace_id` plus an alias.
                 //
                 // The old flow allocated against `workspace_id`, then
                 // mirrored the port into the manager under
-                // `cli_session_name` via `ensure_port`. That left two
+                // `cli_session_name`. That left two
                 // HashMap entries pinning the same port, which `close()`
                 // could not fully reap (it only removed the key it was
                 // passed) — every workspace churn leaked a phantom slot

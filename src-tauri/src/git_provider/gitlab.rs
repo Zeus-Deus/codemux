@@ -7,7 +7,7 @@
 //!
 //! - every read is gated on "CLI installed + authenticated" and returns
 //!   `Err` when it cannot answer, so the pollers' preserve-vs-clear
-//!   matrix (`github::branch_pr_outcome`) keeps working: only a
+//!   matrix (`github::workspace_prs_outcome`) keeps working: only a
 //!   successful *empty* result may clear a stored association;
 //! - results are mapped onto the same structs the UI already speaks
 //!   (`PullRequestInfo`, `GitHubIssue`, …) with the same vocabulary for

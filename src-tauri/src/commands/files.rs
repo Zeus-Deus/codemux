@@ -468,34 +468,6 @@ fn search_with_fd(path: &Path, query: &str, limit: u32) -> Result<Vec<String>, S
     Ok(relative_filename_matches(path, &output.stdout, limit))
 }
 
-// `async fn` so the `which` + `xdg-open` subprocesses run on the blocking
-// pool instead of the GTK main thread (see note at top of file).
-#[tauri::command]
-pub async fn reveal_in_file_manager(path: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        if Command::new("which")
-            .arg("xdg-open")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            == false
-        {
-            return Err(
-                "xdg-open not found — cannot open file manager. Install xdg-utils.".to_string(),
-            );
-        }
-        Command::new("xdg-open")
-            .arg(&path)
-            .spawn()
-            .map_err(|e| format!("Failed to open file manager: {e}"))?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("reveal_in_file_manager task join failed: {e}"))?
-}
-
 fn search_with_find(path: &Path, query: &str, limit: u32) -> Result<Vec<String>, String> {
     let output = Command::new("find")
         .arg(path)
@@ -653,15 +625,12 @@ fn clipboard_image_extension(mime: &str) -> &'static str {
     }
 }
 
-/// Shared write logic for clipboard image payloads.
+/// Validation and disk-write logic for clipboard image payloads.
 ///
-/// Splits out from `save_clipboard_image_bytes` so the
-/// `paste_clipboard_image_to_file` command can reuse the validation
-/// and disk-write path without going through Tauri's IPC. The
-/// clipboard-paste flow reads the OS clipboard server-side, encodes
-/// PNG bytes in Rust, and calls this helper directly — avoiding the
-/// (slow!) round-trip of shipping the image bytes through the JS
-/// boundary just to ship them back.
+/// The `paste_clipboard_image_to_file` command reads the OS clipboard
+/// server-side, encodes PNG bytes in Rust, and calls this helper
+/// directly — avoiding the (slow!) round-trip of shipping the image
+/// bytes through the JS boundary just to ship them back.
 fn write_clipboard_image_to_disk(bytes: &[u8], mime: &str) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("Clipboard image payload is empty".into());
@@ -695,24 +664,6 @@ fn write_clipboard_image_to_disk(bytes: &[u8], mime: &str) -> Result<String, Str
     }
 
     Ok(path.to_string_lossy().to_string())
-}
-
-/// Persist a caller-supplied clipboard image payload to a private file.
-///
-/// Kept as a stable IPC entry point for callers that already have
-/// encoded bytes in hand (and as a unit-testable surface for the
-/// validation + write logic). The hot path for the new-workspace
-/// dialog's paste flow is `paste_clipboard_image_to_file`, which
-/// reads the OS clipboard server-side and bypasses the JS round
-/// trip entirely.
-///
-/// `async fn` so the temp-dir create + file write run on the blocking
-/// pool instead of the GTK main thread (see note at top of file).
-#[tauri::command]
-pub async fn save_clipboard_image_bytes(bytes: Vec<u8>, mime: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || write_clipboard_image_to_disk(&bytes, &mime))
-        .await
-        .map_err(|e| format!("save_clipboard_image_bytes task join failed: {e}"))?
 }
 
 /// Encode a raw RGBA pixel buffer (8 bits per channel) as PNG.
@@ -751,8 +702,7 @@ fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, S
 }
 
 /// Read the OS clipboard as an image, encode it as PNG, write it to
-/// the same temp directory `save_clipboard_image_bytes` uses, and
-/// return the absolute path.
+/// the private clipboard image directory, and return the absolute path.
 ///
 /// Doing this on the Rust side has two motivations:
 ///   1. **Speed.** WebKit2GTK serialises `Vec<u8>` across IPC as a
@@ -943,8 +893,8 @@ pub async fn grep_count_pattern(cwd: String, pattern: String) -> Result<usize, S
 mod tests {
     use super::{
         build_clipboard_image_payload, clipboard_image_extension, encode_rgba_to_png, file_exists,
-        file_signature, grep_count_pattern, list_directory, read_file, save_clipboard_image_bytes,
-        search_error_message, search_in_files, write_file, MAX_CLIPBOARD_IMAGE_BYTES,
+        file_signature, grep_count_pattern, list_directory, read_file, search_error_message,
+        search_in_files, write_clipboard_image_to_disk, write_file, MAX_CLIPBOARD_IMAGE_BYTES,
     };
     use std::fs;
 
@@ -1100,10 +1050,10 @@ mod tests {
         assert!(err.contains("not a directory") || err.contains("does not exist"));
     }
 
-    // ── save_clipboard_image_bytes ──────────────────────────────
+    // ── write_clipboard_image_to_disk ───────────────────────────
 
-    /// Helper: clean up any file save_clipboard_image_bytes might
-    /// leave behind in the shared temp directory. The command writes
+    /// Helper: clean up any file write_clipboard_image_to_disk might
+    /// leave behind in the shared temp directory. The helper writes
     /// to a stable per-app subdir (so multiple paste-cycles share
     /// it), which means tests can't rely on tempdir isolation — they
     /// must clean up their own artifacts.
@@ -1140,12 +1090,11 @@ mod tests {
         assert_eq!(clipboard_image_extension("image/x-icon"), "bin");
     }
 
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_writes_png_and_returns_path() {
+    #[test]
+    fn write_clipboard_image_to_disk_writes_png_and_returns_path() {
         // Minimal PNG signature — enough to verify the bytes round-trip.
         let payload: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-        let path = save_clipboard_image_bytes(payload.clone(), "image/png".into())
-            .await
+        let path = write_clipboard_image_to_disk(&payload, "image/png")
             .expect("png write should succeed");
 
         assert!(path.ends_with(".png"), "expected .png extension, got {path}");
@@ -1160,11 +1109,11 @@ mod tests {
         cleanup_clipboard_temp(&path);
     }
 
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_uses_correct_extension_per_mime() {
+    #[test]
+    fn write_clipboard_image_to_disk_uses_correct_extension_per_mime() {
         // Spot-check that the filename extension follows the MIME.
         // Doesn't re-test every mapping (clipboard_image_extension
-        // covers that) — just verifies the command actually wires
+        // covers that) — just verifies the write path actually wires
         // the helper into the path.
         let cases = [
             ("image/jpeg", ".jpg"),
@@ -1172,8 +1121,7 @@ mod tests {
             ("image/webp", ".webp"),
         ];
         for (mime, expected_ext) in cases {
-            let path = save_clipboard_image_bytes(vec![0xff, 0xd8, 0xff], mime.into())
-                .await
+            let path = write_clipboard_image_to_disk(&[0xff, 0xd8, 0xff], mime)
                 .expect("write should succeed");
             assert!(
                 path.ends_with(expected_ext),
@@ -1183,29 +1131,26 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_generates_unique_filenames() {
+    #[test]
+    fn write_clipboard_image_to_disk_generates_unique_filenames() {
         // Two paste-cycles in a row must not clobber each other —
         // the UUID in the filename guarantees this. Regression
         // guard: if someone "simplifies" the naming and a user
         // pastes twice quickly, the second image would silently
         // overwrite the first attachment.
         let bytes = vec![0x89, 0x50, 0x4e, 0x47];
-        let a = save_clipboard_image_bytes(bytes.clone(), "image/png".into())
-            .await
+        let a = write_clipboard_image_to_disk(&bytes, "image/png")
             .unwrap();
-        let b = save_clipboard_image_bytes(bytes, "image/png".into())
-            .await
+        let b = write_clipboard_image_to_disk(&bytes, "image/png")
             .unwrap();
         assert_ne!(a, b, "consecutive saves must yield distinct paths");
         cleanup_clipboard_temp(&a);
         cleanup_clipboard_temp(&b);
     }
 
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_rejects_empty_payload() {
-        let err = save_clipboard_image_bytes(vec![], "image/png".into())
-            .await
+    #[test]
+    fn write_clipboard_image_to_disk_rejects_empty_payload() {
+        let err = write_clipboard_image_to_disk(&[], "image/png")
             .unwrap_err();
         assert!(
             err.to_lowercase().contains("empty"),
@@ -1213,23 +1158,18 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_rejects_non_image_mime() {
-        // The frontend already filters for image/* before invoking
-        // this command, but the IPC boundary must not trust the
-        // caller — a misbehaving (or compromised) frontend mustn't
-        // be able to write arbitrary blobs to the temp directory
-        // via this command.
-        let err = save_clipboard_image_bytes(vec![1, 2, 3], "text/plain".into())
-            .await
+    #[test]
+    fn write_clipboard_image_to_disk_rejects_non_image_mime() {
+        // The write path must not trust its caller — nothing may
+        // write arbitrary blobs to the clipboard image directory.
+        let err = write_clipboard_image_to_disk(&[1, 2, 3], "text/plain")
             .unwrap_err();
         assert!(
             err.contains("Unsupported"),
             "expected unsupported-mime error, got: {err}",
         );
 
-        let err = save_clipboard_image_bytes(vec![1, 2, 3], "application/pdf".into())
-            .await
+        let err = write_clipboard_image_to_disk(&[1, 2, 3], "application/pdf")
             .unwrap_err();
         assert!(
             err.contains("Unsupported"),
@@ -1237,15 +1177,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_rejects_oversize_payload() {
+    #[test]
+    fn write_clipboard_image_to_disk_rejects_oversize_payload() {
         // Use a payload exactly one byte over the cap. Allocating
         // 25 MB + 1 in a test is cheap (Vec::with_capacity is a
         // single allocation) and exercises the exact boundary
         // condition.
         let oversize = vec![0u8; MAX_CLIPBOARD_IMAGE_BYTES + 1];
-        let err = save_clipboard_image_bytes(oversize, "image/png".into())
-            .await
+        let err = write_clipboard_image_to_disk(&oversize, "image/png")
             .unwrap_err();
         assert!(
             err.contains("too large"),
@@ -1253,14 +1192,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_writes_under_codemux_clipboard_dir() {
+    #[test]
+    fn write_clipboard_image_to_disk_writes_under_codemux_clipboard_dir() {
         // The artifacts must land under a clearly-named subdir so
         // operators can wipe the cache without grepping through
         // every UUID beside them. Lock the directory name as part of
         // the contract.
-        let path = save_clipboard_image_bytes(vec![0x89, 0x50, 0x4e, 0x47], "image/png".into())
-            .await
+        let path = write_clipboard_image_to_disk(&[0x89, 0x50, 0x4e, 0x47], "image/png")
             .unwrap();
         assert!(
             path.contains("codemux-clipboard-images"),
@@ -1270,11 +1208,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_is_owner_only_outside_shared_temp() {
+    #[test]
+    fn write_clipboard_image_to_disk_is_owner_only_outside_shared_temp() {
         use std::os::unix::fs::PermissionsExt;
-        let path = save_clipboard_image_bytes(vec![0x89, 0x50, 0x4e, 0x47], "image/png".into())
-            .await
+        let path = write_clipboard_image_to_disk(&[0x89, 0x50, 0x4e, 0x47], "image/png")
             .unwrap();
         let file = std::path::Path::new(&path);
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;

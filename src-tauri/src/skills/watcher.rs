@@ -137,15 +137,6 @@ impl SkillsWatcherState {
         Ok(watched)
     }
 
-    /// Drop the watcher. Safe to call when not started.
-    pub fn stop(&self) -> Result<(), String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|e| format!("lock poisoned: {e}"))?;
-        inner.watcher = None;
-        Ok(())
-    }
 }
 
 fn collect_paths(project_root: Option<&std::path::Path>, include_plugins: bool) -> Vec<PathBuf> {

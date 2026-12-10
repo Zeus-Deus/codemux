@@ -512,7 +512,7 @@ fn redact_remote_mcp_config(row: &mut Value) {
 fn remote_mcp_response(command: &str, body: InvokeResponseBody) -> InvokeResponseBody {
     if matches!(
         command,
-        "list_mcp_servers" | "get_mcp_runtime_status" | "prime_mcp_runtime" | "list_mcp_tools"
+        "list_mcp_servers" | "get_mcp_runtime_status" | "prime_mcp_runtime"
     ) {
         if let InvokeResponseBody::Json(ref text) = body {
             if let Ok(mut rows) = serde_json::from_str::<Vec<Value>>(text) {
@@ -1037,7 +1037,6 @@ mod plugins_boundary_tests {
             "list_mcp_servers",
             "get_mcp_runtime_status",
             "prime_mcp_runtime",
-            "list_mcp_tools",
         ] {
             let body = InvokeResponseBody::Json(json!([{"id":"user"},{"id":"plugin:demo:private"},{"serverId":"plugin:demo:private"}]).to_string());
             let InvokeResponseBody::Json(body) = remote_mcp_response(command, body) else {

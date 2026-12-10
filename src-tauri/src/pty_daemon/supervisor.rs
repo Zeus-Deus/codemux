@@ -20,7 +20,7 @@
 //! evict that socket for reconnection.
 
 use crate::pty_daemon::client::{PtyDaemonClient, PtyDaemonError};
-use crate::pty_daemon::manifest::{manifest_path, read_manifest, socket_dir};
+use crate::pty_daemon::manifest::{read_manifest, socket_dir};
 use crate::pty_daemon::protocol::PROTOCOL_VERSION;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -406,12 +406,6 @@ async fn wait_for_socket(path: &PathBuf, deadline: Duration) -> Result<(), PtyDa
         "daemon socket {:?} did not appear within {:?}",
         path, deadline
     )))
-}
-
-/// Returns the manifest path for diagnostics surfaces (settings panel,
-/// debug commands). Returns `None` if the data dir can't be located.
-pub fn diagnostics_manifest_path() -> Option<PathBuf> {
-    manifest_path()
 }
 
 #[cfg(test)]

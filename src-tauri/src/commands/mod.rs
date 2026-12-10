@@ -16,7 +16,6 @@ pub mod git;
 pub mod github;
 pub mod hosts;
 pub mod mcp;
-pub mod opencode;
 pub mod package_detect;
 pub mod permissions;
 pub mod presets;
@@ -62,7 +61,6 @@ pub use git::*;
 pub use github::*;
 pub use hosts::*;
 pub use mcp::*;
-pub use opencode::*;
 pub use package_detect::*;
 pub use permissions::*;
 pub use usage::*;
@@ -88,17 +86,6 @@ use crate::indexing::{
     ProjectIndexStatus,
     ProjectIndexStore,
 };
-use crate::memory::{
-    add_memory_entry,
-    generate_handoff_packet,
-    get_project_memory,
-    update_project_memory,
-    HandoffPacket,
-    MemoryEntryKind,
-    MemorySource,
-    ProjectMemorySnapshot,
-    ProjectMemoryUpdate,
-};
 use crate::observability::{
     FeatureFlags,
     LogLevel,
@@ -106,47 +93,6 @@ use crate::observability::{
     ObservabilityStore,
 };
 use tauri::{Runtime, State};
-
-#[tauri::command]
-pub fn get_project_memory_snapshot(
-    project_root: Option<String>,
-) -> Result<ProjectMemorySnapshot, String> {
-    get_project_memory(project_root)
-}
-
-#[tauri::command]
-pub fn update_project_memory_snapshot(
-    project_root: Option<String>,
-    update: ProjectMemoryUpdate,
-) -> Result<ProjectMemorySnapshot, String> {
-    update_project_memory(project_root, update)
-}
-
-#[tauri::command]
-pub fn add_project_memory_entry(
-    project_root: Option<String>,
-    kind: MemoryEntryKind,
-    source: MemorySource,
-    content: String,
-    tags: Vec<String>,
-    tool_name: Option<String>,
-    session_label: Option<String>,
-) -> Result<ProjectMemorySnapshot, String> {
-    add_memory_entry(
-        project_root,
-        kind,
-        source,
-        content,
-        tags,
-        tool_name,
-        session_label,
-    )
-}
-
-#[tauri::command]
-pub fn generate_project_handoff(project_root: Option<String>) -> Result<HandoffPacket, String> {
-    generate_handoff_packet(project_root)
-}
 
 #[tauri::command]
 pub fn rebuild_project_index(
@@ -179,11 +125,6 @@ pub fn get_observability_snapshot(
     store: State<'_, ObservabilityStore>,
 ) -> Result<ObservabilitySnapshot, String> {
     Ok(store.snapshot())
-}
-
-#[tauri::command]
-pub fn debug_log(message: String) {
-    eprintln!("{message}");
 }
 
 #[tauri::command]

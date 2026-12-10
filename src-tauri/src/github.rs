@@ -2520,9 +2520,10 @@ fn promote_primary_pr(prs: &mut [SourcedPr]) {
     }
 }
 
-/// What a workspace-wide PR lookup should do to the stored set. Mirrors
-/// [`BranchPrOutcome`] arm for arm, for the same reason: an unanswerable
-/// lookup must never be mistaken for an authoritative empty set.
+/// What a workspace-wide PR lookup should do to the stored set. The three
+/// arms are load-bearing: an unanswerable lookup must never be mistaken for
+/// an authoritative empty set, or a dropped network / expired `gh` token
+/// would wipe every badge in the sidebar.
 #[derive(Debug, Clone)]
 pub enum WorkspacePrsOutcome {
     Write(Vec<SourcedPr>),
@@ -2549,7 +2550,7 @@ pub fn workspace_prs_outcome(lookup: Result<Vec<SourcedPr>, String>) -> Workspac
 /// work. The fallback badges **open PRs only**, so a `gh pr checkout` of
 /// somebody's merged PR cannot leave its badge behind.
 ///
-/// The three-way [`BranchPrOutcome`] contract is preserved exactly: an
+/// The three-way [`WorkspacePrsOutcome`] contract is preserved exactly: an
 /// unanswerable *current-branch* lookup is still `Err` (preserve the badge),
 /// while a failure inside the fallback collapses to `Ok(None)` — the current
 /// branch already answered "no PR" authoritatively, and a missing bonus badge
@@ -2563,33 +2564,6 @@ pub fn get_workspace_pr(repo_path: &Path) -> Result<Option<PullRequestInfo>, Str
         return Ok(None);
     }
     Ok(get_side_branch_pr(repo_path, &lookup).unwrap_or(None))
-}
-
-/// What a branch-PR lookup should do to a workspace's stored association.
-///
-/// The three arms are load-bearing and deliberately not collapsible: an
-/// unanswerable lookup must not be mistaken for an authoritative "no PR", or a
-/// dropped network / expired `gh` token would wipe every badge in the sidebar.
-#[derive(Debug, Clone)]
-pub enum BranchPrOutcome {
-    /// A PR is associated with the branch — store it.
-    Write(PullRequestInfo),
-    /// The lookup succeeded and the branch genuinely has no PR — clear any
-    /// stored association, including a merged/closed one.
-    Clear,
-    /// The lookup could not answer (gh failed or timed out, detached HEAD) —
-    /// keep whatever is already stored.
-    Preserve,
-}
-
-/// Single decision point shared by `refresh_workspace_pr` and both background
-/// pollers, so the match/empty/error matrix can't drift between them.
-pub fn branch_pr_outcome(lookup: Result<Option<PullRequestInfo>, String>) -> BranchPrOutcome {
-    match lookup {
-        Ok(Some(pr)) => BranchPrOutcome::Write(pr),
-        Ok(None) => BranchPrOutcome::Clear,
-        Err(_) => BranchPrOutcome::Preserve,
-    }
 }
 
 pub fn create_pull_request(
@@ -4920,24 +4894,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
         let succeeded = gh_exit_result("pr", true, "[]\n".to_string(), "");
         assert_eq!(succeeded, Ok("[]".to_string()));
-    }
-
-    #[test]
-    fn test_branch_pr_outcome_matrix() {
-        // match → write, successful empty → clear, error → preserve.
-        let pr = branch_pr(70, "MERGED", "feature/popup", "2026-08-01T10:00:00Z", None);
-        assert!(matches!(
-            branch_pr_outcome(Ok(Some(pr))),
-            BranchPrOutcome::Write(written) if written.number == 70
-        ));
-        assert!(matches!(
-            branch_pr_outcome(Ok(None)),
-            BranchPrOutcome::Clear
-        ));
-        assert!(matches!(
-            branch_pr_outcome(Err("gh pr failed: network unreachable".to_string())),
-            BranchPrOutcome::Preserve
-        ));
     }
 
     #[test]

@@ -132,20 +132,6 @@ pub fn sanitize_gui_env_std_keep_dbus(cmd: &mut std::process::Command) {
     }
 }
 
-/// Tokio equivalent of [`sanitize_gui_env_std_keep_dbus`].
-pub fn sanitize_gui_env_tokio_keep_dbus(cmd: &mut tokio::process::Command) {
-    for key in gui_env_keys() {
-        if *key != "DBUS_SESSION_BUS_ADDRESS" {
-            cmd.env_remove(key);
-        }
-    }
-    for (key, value) in gui_env_overrides() {
-        if *key != "DBUS_SESSION_BUS_ADDRESS" {
-            cmd.env(key, value);
-        }
-    }
-}
-
 // ── AppImage environment hygiene ────────────────────────────────────────
 //
 // When Codemux runs from an AppImage, `AppRun` rewrites a batch of loader and

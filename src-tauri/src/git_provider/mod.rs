@@ -39,4 +39,3 @@ pub use registry::{
     github_provider, provider_for_detection, provider_for_detection_or_default, provider_for_path,
     provider_for_path_or_default, provider_kind_field, repo_has_supported_provider,
 };
-pub use unsupported::UnsupportedProvider;

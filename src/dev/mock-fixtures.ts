@@ -53,7 +53,7 @@ import type {
 } from "@/tauri/types";
 import { STRESS_THREAD_PREFIX, getStressFixture } from "./stress-fixture";
 
-/** Authenticated user reported by the mock `check_auth`. Bypasses the
+/** Authenticated user reported by the mock auth commands. Bypasses the
  *  login screen so the real app shell renders immediately. */
 export const MOCK_USER: AuthUser = {
   id: "dev-mock-user",

@@ -362,23 +362,6 @@ impl AdapterState {
             .map(|s| (s.adapter_id.clone(), s.captures.clone()))
     }
 
-    /// Remove the scanner for a session (e.g. when the session is closed).
-    pub fn remove_scanner(&self, session_id: &str) {
-        self.scanners.lock().unwrap().remove(session_id);
-    }
-
-    /// Build a resume command from an adapter's resume_args template and captured values.
-    pub fn build_resume_command(
-        &self,
-        adapter_id: &str,
-        captures: &HashMap<String, String>,
-    ) -> Option<String> {
-        let config = self.config.lock().unwrap();
-        let adapter = config.adapters.get(adapter_id)?;
-        let template = adapter.resume_args.as_ref()?;
-        Some(substitute_placeholders(template, captures))
-    }
-
     /// Get adapter match info for a restored pane, using saved metadata.
     /// If `resume_args` has unresolved `{key}` placeholders after substitution,
     /// falls back to `fallback_resume_args`.
@@ -693,26 +676,6 @@ mod tests {
 
         let result = substitute_placeholders("--resume {session_id} --run {run_id}", &captures);
         assert_eq!(result, "--resume abc-123 --run run-456");
-    }
-
-    #[test]
-    fn build_resume_command_works() {
-        let state = AdapterState {
-            scanners: Arc::new(Mutex::new(HashMap::new())),
-            config: Arc::new(Mutex::new(default_config())),
-        };
-
-        // With session ID captured → uses --resume
-        let mut caps = HashMap::new();
-        caps.insert("claude_session_id".into(), "abc-123".into());
-        let cmd = state.build_resume_command("claude-code", &caps).unwrap();
-        assert_eq!(cmd, "--resume abc-123");
-
-        // Without session ID → raw template (fallback handled by get_adapter_match)
-        let cmd = state
-            .build_resume_command("claude-code", &HashMap::new())
-            .unwrap();
-        assert_eq!(cmd, "--resume {claude_session_id}");
     }
 
     #[test]

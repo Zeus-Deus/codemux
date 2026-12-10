@@ -34,7 +34,7 @@ pub mod derivation;
 // only meant for use inside this crate's Tauri commands and
 // intentionally don't leak to consumers linking against codemux_lib.
 pub(crate) use api::{login_email_api, signup_email_api, AuthApiError};
-pub use derivation::{derive_auth_secret, derive_login_credentials, AuthSecret, EncryptionKey};
+pub use derivation::{derive_auth_secret, AuthSecret};
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -177,10 +177,9 @@ pub struct AuthState {
     /// changes could briefly skew CSRF token validity — acceptable for a
     /// 10-minute OAuth state token.
     csrf_states: Mutex<HashMap<String, (SystemTime, OAuthLaunch)>>,
-    callback_port: Mutex<Option<u16>>,
     /// Tracks which signin path produced the current session —
     /// `"email"` after email/password, `"github"` after OAuth, or
-    /// `None` after a cold-start `check_auth` (the path is not
+    /// `None` after a cold-start `refresh_session` (the path is not
     /// persisted on disk; the frontend infers from sync state).
     /// Cleared on `sign_out`. Mirrors Vexis's `AuthStatus.authMethod`
     /// which drives the Settings → Sync section's UI fork.
@@ -197,7 +196,6 @@ impl Default for AuthState {
     fn default() -> Self {
         Self {
             csrf_states: Mutex::new(HashMap::new()),
-            callback_port: Mutex::new(None),
             auth_method: Mutex::new(None),
             session_generation: Mutex::new(0),
             #[cfg(test)]
@@ -269,14 +267,6 @@ impl AuthState {
             }
             Ok(record)
         })
-    }
-
-    pub fn set_callback_port(&self, port: u16) {
-        *self.callback_port.lock().unwrap() = Some(port);
-    }
-
-    pub fn take_callback_port(&self) -> Option<u16> {
-        self.callback_port.lock().unwrap().take()
     }
 
     pub fn set_auth_method(&self, method: Option<&str>) {
@@ -711,7 +701,7 @@ pub(crate) fn load_auth_record(db: &DatabaseStore) -> Option<AuthRecord> {
 /// there, dormant unless `CODEMUX_DEV_OFFLINE_LOGIN=1` is set — so it can never
 /// affect a shipped release. It writes a cached local user via the normal
 /// [`save_auth`] path; combined with pointing `CODEMUX_API_URL` at an
-/// unreachable endpoint, `check_auth` returns this user through its existing
+/// unreachable endpoint, `refresh_session` returns this user through its existing
 /// offline/network-error fallback branch (`Ok(load_cached_user(..))`). No-ops
 /// when a real session is already stored so it never clobbers a genuine login.
 #[cfg(debug_assertions)]
@@ -1575,7 +1565,7 @@ mod tests {
     #[test]
     fn auth_method_persists_across_load() {
         // Setup-state bug regression: an OAuth callback persists
-        // auth_method="github" so a cold-start `check_auth` can
+        // auth_method="github" so a cold-start `refresh_session` can
         // restore it. Without persistence, `Settings → Sync` falls
         // through to ProvidePasswordForm for a brand-new OAuth user
         // who has never set up sync.

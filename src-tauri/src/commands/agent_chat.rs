@@ -1342,8 +1342,8 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
     let config_for_persist = AgentChatSessionConfig {
         // A session start carries the complete launch configuration, so
         // NULL means "use this provider/model's default" and must clear a
-        // value left by the previous provider. `keep_or_set` was unsafe for
-        // an in-place Claude -> Codex/OpenCode handoff because it preserved
+        // value left by the previous provider. Keep-on-`None` semantics were
+        // unsafe for an in-place Claude -> Codex/OpenCode handoff because it preserved
         // Claude-only effort/context/permission columns on the new session.
         // ACP projects its acknowledged binding after this row is created.
         // Other providers retain complete nullable launch-selection persistence.
@@ -3780,22 +3780,6 @@ pub async fn send_turn_with_origin<R: Runtime>(
     origin: TurnOrigin,
 ) -> Result<crate::agent_provider::TurnStartResult, String> {
     send_turn_with_context(app, provider, input, crate::agent_control::delivery::SendContext::new(origin)).await
-}
-
-/// [`send_turn_with_origin`] for an app-owned sender that must know whether
-/// a failed send could have reached the provider. On `Err`, `reached` says
-/// whether the provider dispatch was attempted: `false` is a definite
-/// rejection the caller may retry without risking a duplicate turn.
-pub async fn send_turn_reporting_dispatch<R: Runtime>(
-    app: AppHandle<R>,
-    provider: ProviderKind,
-    input: SendTurnCommandInput,
-    origin: TurnOrigin,
-) -> Result<crate::agent_provider::TurnStartResult, (String, bool)> {
-    let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    send_turn_context_reporting(app, provider, input, crate::agent_control::delivery::SendContext::new(origin), Some(reached.clone()))
-        .await
-        .map_err(|error| (error, reached.load(Ordering::SeqCst)))
 }
 
 pub async fn send_turn_with_control<R: Runtime>(
@@ -7628,9 +7612,8 @@ pub async fn agent_chat_update_session_config<R: Runtime>(
     Ok(())
 }
 
-/// Rename a persisted chat session. Used by the dropdown's per-row
-/// "Rename" affordance.
-#[tauri::command]
+/// Rename a persisted chat session. Used by the agent-control
+/// `thread_rename` tool.
 pub async fn agent_chat_rename_session<R: Runtime>(
     app: AppHandle<R>,
     db: State<'_, DatabaseStore>,

@@ -41,9 +41,7 @@ pub mod tunnel;
 mod tunnel_paths;
 pub mod tunnel_supervisor;
 
-pub use bootstrap::{bootstrap_remote, BootstrapResult};
 pub use opencode_db_sync::{pull_opencode_session, sync_opencode_session};
-pub use probe::{probe_host, ProbeOutcome};
 pub use push::{
     claude_project_dir_name, conventional_remote_path,
     conventional_remote_path_keyed, pull_workspace_back, push_workspace,
@@ -52,5 +50,3 @@ pub use push::{
 pub use registry::{
     client_for_workspace, forget_workspace_client, shutdown_all, shutdown_supervisor,
 };
-pub use tunnel::{spawn_ssh_tunnel, TunnelHandle};
-pub use tunnel_supervisor::{TunnelStatus, TunnelSupervisor};

@@ -36,7 +36,7 @@ mod platform_acceptance_tests;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub use paths::{valid_id, PluginPathError};
+pub use paths::valid_id;
 
 /// Largest plugin source the renderer will evaluate. A file above this is
 /// refused rather than truncated: half a module can still parse.

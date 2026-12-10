@@ -4318,15 +4318,6 @@ pub fn write_to_pty_by_session(
     write_pty_input_sync(&pty_state.sessions, session_id, data.as_bytes())
 }
 
-/// Write data to a PTY by session ID using a PtyState directly (for spawned threads).
-pub fn write_to_pty_by_session_direct(
-    pty_state: &PtyState,
-    session_id: &str,
-    data: &str,
-) -> Result<(), String> {
-    write_pty_input_sync(&pty_state.sessions, session_id, data.as_bytes())
-}
-
 /// Hard cap on `lines` that `read_terminal_output` will return. Guards against
 /// an MCP client asking for the entire 256 MiB pending-output buffer in one
 /// shot, which would (a) be useless to the agent and (b) bloat the JSON-RPC

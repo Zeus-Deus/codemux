@@ -142,13 +142,6 @@ impl EncryptionKey {
         &self.0
     }
 
-    /// Public escape hatch for the Stage 1 `skills_smoke` example
-    /// binary, which needs the raw bytes to feed
-    /// `crate::encryption::encrypt`. Verbose name keeps the
-    /// callsites greppable.
-    pub fn expose_for_smoke_test(&self) -> &[u8; ENCRYPTION_KEY_LEN] {
-        &self.0
-    }
 }
 
 impl Drop for EncryptionKey {

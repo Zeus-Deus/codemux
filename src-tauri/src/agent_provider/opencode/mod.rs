@@ -17,13 +17,10 @@
 //!   missing binary; that's a normal "not installed" signal that the UI
 //!   later in the project will render as an empty-state.
 //! * HTTP client scaffolding — a `reqwest::Client`-backed wrapper with a
-//!   `ping()` and a `list_models()` helper plus the response shapes the
+//!   `list_models()` helper plus the response shapes the
 //!   live harvest in Stage 2 will populate. No request is wired into
 //!   the production runtime path yet; the surface exists so Stage 2 can
 //!   land without churning the public module shape.
-//! * Per-instance shim — see [`instance`](crate::agent_provider::instance)
-//!   for the `instance_id === driver` forward-compat hook used by every
-//!   serialized payload that Stage 1 introduces.
 //!
 //! # What is NOT here yet
 //!
@@ -69,9 +66,8 @@ pub mod translate;
 pub mod v2;
 
 pub use agent::{OpenCodeAgentProvider, OpenCodeProviderConfig};
-pub use capabilities::opencode_stage1_placeholder;
-pub use client::{OpenCodeClient, OpenCodeClientConfig, OpenCodeModel, OpenCodeProviderEntry};
-pub use discovery::{check_opencode_availability, OpenCodeAvailability, MINIMUM_OPENCODE_VERSION};
-pub use manager::{OpenCodeServerHandle, OpenCodeServerManager};
+pub use client::{OpenCodeClient, OpenCodeClientConfig};
+pub use discovery::{check_opencode_availability, OpenCodeAvailability};
+pub use manager::OpenCodeServerManager;
 pub use server::OpenCodeServer;
 pub use session::OpenCodeSession;

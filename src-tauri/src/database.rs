@@ -644,14 +644,6 @@ impl AgentChatSessionConfig {
         Some(Some(value.into()))
     }
 
-    /// Map a plain `Option<String>` (the shape most internal callers
-    /// hold) into the tri-state with "leave untouched on `None`"
-    /// semantics: `Some(v)` → set to `v`, `None` → leave the column
-    /// unchanged. Use for session-start / auto-resume snapshots that
-    /// should never clear a column they simply don't know about.
-    pub fn keep_or_set(value: Option<String>) -> Option<Option<String>> {
-        value.map(Some)
-    }
 }
 
 /// Persisted bookkeeping for the run-start rollback checkpoint
