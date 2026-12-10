@@ -823,6 +823,8 @@ env_key = "CODEMUX_PROXY_READINESS_TEST_KEY"
         assert_eq!(report.status, ProviderHealthStatus::Error);
         assert!(!report.installed);
         assert!(report.message.as_deref().unwrap().contains("unavailable"));
+        // Only signed-out reports carry a login command.
+        assert!(report.login_command.is_none());
     }
 
     #[test]
@@ -864,6 +866,9 @@ env_key = "CODEMUX_PROXY_READINESS_TEST_KEY"
             }),
             None,
         );
+        // An auth probe failure alone is only a warning.
+        assert_eq!(auth.status, ProviderHealthStatus::Warning);
+        assert!(auth.installed);
         let report = claude_unresponsive_report(auth);
         assert_eq!(report.status, ProviderHealthStatus::Warning);
         assert!(report.installed);
@@ -893,31 +898,7 @@ env_key = "CODEMUX_PROXY_READINESS_TEST_KEY"
             assert!(provider_install_command(provider).is_some(), "{provider:?}");
         }
         assert!(provider_install_command(ProviderKind::Hermes).is_none());
-    }
-
-    #[test]
-    fn only_signed_out_reports_carry_a_login_command() {
-        let missing = claude_probe_failure_report(&ProviderError::NotInstalled {
-            provider: ProviderKind::Claude,
-            hint: "sidecar binary not found".into(),
-        });
-        assert!(missing.login_command.is_none());
-        let ready = claude_report_from_auth(Ok(claude::auth::AuthStatus::Authenticated { auth_label: None }), None);
-        assert!(ready.login_command.is_none());
         assert!(provider_login_command(ProviderKind::Hermes).is_none());
-    }
-
-    #[test]
-    fn claude_auth_probe_failure_is_only_a_warning() {
-        let report = claude_report_from_auth(
-            Err(ProviderError::Timeout {
-                operation: "probe-authenticated".into(),
-                elapsed_ms: 10_000,
-            }),
-            None,
-        );
-        assert_eq!(report.status, ProviderHealthStatus::Warning);
-        assert!(report.installed);
     }
 
     #[test]
@@ -926,6 +907,7 @@ env_key = "CODEMUX_PROXY_READINESS_TEST_KEY"
             claude_report_from_auth(Ok(claude::auth::AuthStatus::Authenticated { auth_label: None }), Some("2.1.0".into()));
         assert_eq!(report.status, ProviderHealthStatus::Ready);
         assert!(report.message.is_none());
+        assert!(report.login_command.is_none());
     }
 
     #[test]

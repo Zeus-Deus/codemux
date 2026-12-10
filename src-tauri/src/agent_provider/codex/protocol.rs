@@ -1461,33 +1461,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn account_with_openai_auth_required_is_logged_in() {
-        let response: AccountReadResponse = serde_json::from_value(json!({
-            "account": {"type": "chatgpt", "planType": "pro"},
-            "requiresOpenaiAuth": true
-        }))
-        .unwrap();
-        assert!(!response.needs_login());
-    }
-
-    #[test]
-    fn missing_account_with_openai_auth_required_needs_login() {
-        let response: AccountReadResponse = serde_json::from_value(json!({
-            "account": null,
-            "requiresOpenaiAuth": true
-        }))
-        .unwrap();
-        assert!(response.needs_login());
-    }
-
-    #[test]
-    fn provider_without_openai_auth_can_run_without_account() {
-        let response: AccountReadResponse = serde_json::from_value(json!({
-            "account": null,
-            "requiresOpenaiAuth": false
-        }))
-        .unwrap();
-        assert!(!response.needs_login());
+    fn needs_login_only_when_openai_auth_is_required_without_an_account() {
+        for (account, requires, expected) in [
+            (json!({"type": "chatgpt", "planType": "pro"}), true, false),
+            (json!(null), true, true),
+            // A provider without OpenAI auth can run without an account.
+            (json!(null), false, false),
+        ] {
+            let response: AccountReadResponse = serde_json::from_value(json!({
+                "account": account,
+                "requiresOpenaiAuth": requires
+            }))
+            .unwrap();
+            assert_eq!(response.needs_login(), expected, "{account} / {requires}");
+        }
     }
 
     #[test]
@@ -1510,24 +1497,16 @@ mod tests {
     }
 
     #[test]
-    fn thread_start_fast_tier_serializes_as_explicit_override() {
-        let params = ThreadStartParams {
-            service_tier: Some(Some("fast".into())),
-            ..ThreadStartParams::default()
-        };
-        let value = serde_json::to_value(params).unwrap();
-        assert_eq!(value["serviceTier"], "fast");
-    }
-
-    #[test]
-    fn thread_start_standard_tier_serializes_as_explicit_null() {
-        let params = ThreadStartParams {
-            service_tier: Some(None),
-            ..ThreadStartParams::default()
-        };
-        let value = serde_json::to_value(params).unwrap();
-        assert!(value.get("serviceTier").is_some());
-        assert!(value["serviceTier"].is_null());
+    fn thread_start_tier_override_serializes_fast_or_explicit_null() {
+        // `Some(None)` (standard tier) must still send the key, as `null`.
+        for (tier, expected) in [(Some("fast".to_string()), json!("fast")), (None, json!(null))] {
+            let params = ThreadStartParams {
+                service_tier: Some(tier),
+                ..ThreadStartParams::default()
+            };
+            let value = serde_json::to_value(params).unwrap();
+            assert_eq!(value.get("serviceTier"), Some(&expected));
+        }
     }
 
     #[test]
@@ -1548,37 +1527,27 @@ mod tests {
     }
 
     #[test]
-    fn turn_input_text_serializes_with_type_tag() {
-        let item = TurnInputItem::Text {
-            text: "hello".into(),
-            text_elements: vec![],
-        };
-        let v = serde_json::to_value(&item).unwrap();
-        assert_eq!(v["type"], "text");
-        assert_eq!(v["text"], "hello");
-        assert!(v["text_elements"].is_array());
-    }
-
-    #[test]
-    fn turn_input_image_serializes_with_type_tag() {
-        let item = TurnInputItem::Image {
-            url: "data:image/png;base64,xxx".into(),
-        };
-        let v = serde_json::to_value(&item).unwrap();
-        assert_eq!(v["type"], "image");
-        assert_eq!(v["url"], "data:image/png;base64,xxx");
-    }
-
-    #[test]
-    fn turn_input_skill_serializes_with_exact_path() {
-        let item = TurnInputItem::Skill {
-            name: "deploy".into(),
-            path: "/skills/deploy/SKILL.md".into(),
-        };
-        let value = serde_json::to_value(item).unwrap();
-        assert_eq!(value["type"], "skill");
-        assert_eq!(value["name"], "deploy");
-        assert_eq!(value["path"], "/skills/deploy/SKILL.md");
+    fn turn_input_items_serialize_with_type_tags() {
+        let cases = [
+            (
+                TurnInputItem::Text { text: "hello".into(), text_elements: vec![] },
+                json!({"type": "text", "text": "hello", "text_elements": []}),
+            ),
+            (
+                TurnInputItem::Image { url: "data:image/png;base64,xxx".into() },
+                json!({"type": "image", "url": "data:image/png;base64,xxx"}),
+            ),
+            (
+                TurnInputItem::Skill {
+                    name: "deploy".into(),
+                    path: "/skills/deploy/SKILL.md".into(),
+                },
+                json!({"type": "skill", "name": "deploy", "path": "/skills/deploy/SKILL.md"}),
+            ),
+        ];
+        for (item, expected) in cases {
+            assert_eq!(serde_json::to_value(&item).unwrap(), expected);
+        }
     }
 
     // Stage 6 — full TurnStartParams round-trip with images. Lives
@@ -1811,33 +1780,20 @@ mod tests {
     }
 
     #[test]
-    fn notification_from_raw_thread_started() {
-        let m = NotificationMessage::from_raw(
-            "thread/started",
-            json!({"threadId": "thr-1"}),
-        );
-        match m {
-            NotificationMessage::ThreadStarted(p) => assert_eq!(p.thread_id, "thr-1"),
-            _ => panic!("expected ThreadStarted"),
-        }
-    }
-
-    #[test]
     fn notification_from_raw_legacy_tool_call_falls_through_to_unknown() {
         // The pre-Stage-9 adapter pattern-matched on `item/toolCall/*`,
         // a method namespace that does not exist in the SDK manifest.
         // Real Codex emits `item/started` + `item/completed` plus the
         // typed delta methods. Anything still using the legacy name is
         // surfaced as Unknown so it stays diagnosable.
-        let m = NotificationMessage::from_raw(
-            "item/toolCall/started",
-            json!({"anything": true}),
-        );
-        match m {
-            NotificationMessage::Unknown { method, .. } => {
-                assert_eq!(method, "item/toolCall/started")
+        for method in ["item/toolCall/started", "foo/bar"] {
+            match NotificationMessage::from_raw(method, json!({"k": "v"})) {
+                NotificationMessage::Unknown { method: m, params } => {
+                    assert_eq!(m, method);
+                    assert_eq!(params, json!({"k": "v"}));
+                }
+                _ => panic!("{method}: expected Unknown"),
             }
-            _ => panic!("expected Unknown"),
         }
     }
 
@@ -1877,18 +1833,6 @@ mod tests {
                 assert_eq!(env.item.get("type").and_then(|v| v.as_str()), Some("agentMessage"));
             }
             _ => panic!("expected ItemCompleted"),
-        }
-    }
-
-    #[test]
-    fn notification_from_raw_unknown_method() {
-        let m = NotificationMessage::from_raw("foo/bar", json!({"k": "v"}));
-        match m {
-            NotificationMessage::Unknown { method, params } => {
-                assert_eq!(method, "foo/bar");
-                assert_eq!(params, json!({"k": "v"}));
-            }
-            _ => panic!("expected Unknown"),
         }
     }
 
@@ -1979,108 +1923,57 @@ mod tests {
     // ── Wire-drift tolerance: turn/started ──
 
     #[test]
-    fn turn_started_decodes_legacy_flat_shape() {
-        let m = NotificationMessage::from_raw(
-            "turn/started",
+    fn turn_started_decodes_legacy_flat_and_v2_nested_shapes() {
+        for params in [
             json!({"threadId": "c1", "turnId": "t1"}),
-        );
-        match m {
-            NotificationMessage::TurnStarted(p) => {
-                assert_eq!(p.thread_id, "c1");
-                assert_eq!(p.turn_id, "t1");
-            }
-            _ => panic!("expected TurnStarted"),
-        }
-    }
-
-    #[test]
-    fn turn_started_decodes_v2_nested_shape() {
-        let m = NotificationMessage::from_raw(
-            "turn/started",
             json!({"threadId": "c1", "turn": {"id": "t1", "status": "inProgress", "items": []}}),
-        );
-        match m {
-            NotificationMessage::TurnStarted(p) => {
-                assert_eq!(p.thread_id, "c1");
-                assert_eq!(p.turn_id, "t1");
+        ] {
+            match NotificationMessage::from_raw("turn/started", params.clone()) {
+                NotificationMessage::TurnStarted(p) => {
+                    assert_eq!((p.thread_id.as_str(), p.turn_id.as_str()), ("c1", "t1"), "{params}");
+                }
+                _ => panic!("expected TurnStarted for {params}"),
             }
-            _ => panic!("expected TurnStarted"),
         }
     }
 
     // ── Wire-drift tolerance: turn/completed ──
 
     #[test]
-    fn turn_completed_decodes_legacy_flat_shape() {
-        let m = NotificationMessage::from_raw(
-            "turn/completed",
-            json!({"threadId": "c1", "turnId": "t1", "status": "succeeded"}),
-        );
-        match m {
-            NotificationMessage::TurnCompleted(p) => {
-                assert_eq!(p.thread_id, "c1");
-                assert_eq!(p.turn_id, "t1");
-                assert_eq!(p.status, "succeeded");
-                assert!(p.error.is_none());
-                assert!(p.duration_ms.is_none());
-            }
-            _ => panic!("expected TurnCompleted"),
-        }
-    }
-
-    #[test]
-    fn turn_completed_decodes_legacy_flat_error_string() {
-        let m = NotificationMessage::from_raw(
-            "turn/completed",
-            json!({"threadId": "c1", "turnId": "t1", "status": "failed", "error": "boom"}),
-        );
-        match m {
-            NotificationMessage::TurnCompleted(p) => {
-                assert_eq!(p.status, "failed");
-                assert_eq!(p.error.as_deref(), Some("boom"));
-            }
-            _ => panic!("expected TurnCompleted"),
-        }
-    }
-
-    #[test]
-    fn turn_completed_decodes_v2_nested_shape_with_duration_and_error() {
-        let m = NotificationMessage::from_raw(
-            "turn/completed",
-            json!({
-                "threadId": "c1",
-                "turn": {
-                    "id": "t1",
-                    "status": "failed",
-                    "durationMs": 4321,
-                    "error": {"message": "kaboom", "additionalDetails": null},
-                    "items": []
+    fn turn_completed_decodes_legacy_flat_and_v2_nested_shapes() {
+        let cases = [
+            (
+                json!({"threadId": "c1", "turnId": "t1", "status": "succeeded"}),
+                ("succeeded", None, None),
+            ),
+            (
+                json!({"threadId": "c1", "turnId": "t1", "status": "failed", "error": "boom"}),
+                ("failed", Some("boom"), None),
+            ),
+            (
+                json!({"threadId": "c1", "turn": {
+                    "id": "t1", "status": "failed", "durationMs": 4321,
+                    "error": {"message": "kaboom", "additionalDetails": null}, "items": []
+                }}),
+                ("failed", Some("kaboom"), Some(4321)),
+            ),
+            // v2 vocabulary reports "completed" (not "succeeded"); the raw
+            // string is preserved for the translator to normalize.
+            (
+                json!({"threadId": "c1", "turn": {"id": "t1", "status": "completed", "items": []}}),
+                ("completed", None, None),
+            ),
+        ];
+        for (params, (status, error, duration)) in cases {
+            match NotificationMessage::from_raw("turn/completed", params.clone()) {
+                NotificationMessage::TurnCompleted(p) => {
+                    assert_eq!((p.thread_id.as_str(), p.turn_id.as_str()), ("c1", "t1"), "{params}");
+                    assert_eq!(p.status, status, "{params}");
+                    assert_eq!(p.error.as_deref(), error, "{params}");
+                    assert_eq!(p.duration_ms, duration, "{params}");
                 }
-            }),
-        );
-        match m {
-            NotificationMessage::TurnCompleted(p) => {
-                assert_eq!(p.thread_id, "c1");
-                assert_eq!(p.turn_id, "t1");
-                assert_eq!(p.status, "failed");
-                assert_eq!(p.error.as_deref(), Some("kaboom"));
-                assert_eq!(p.duration_ms, Some(4321));
+                _ => panic!("expected TurnCompleted for {params}"),
             }
-            _ => panic!("expected TurnCompleted"),
-        }
-    }
-
-    #[test]
-    fn turn_completed_v2_nested_completed_status_preserved() {
-        // v2 vocabulary reports "completed" (not "succeeded"); the raw
-        // string is preserved for the translator to normalize.
-        let m = NotificationMessage::from_raw(
-            "turn/completed",
-            json!({"threadId": "c1", "turn": {"id": "t1", "status": "completed", "items": []}}),
-        );
-        match m {
-            NotificationMessage::TurnCompleted(p) => assert_eq!(p.status, "completed"),
-            _ => panic!("expected TurnCompleted"),
         }
     }
 

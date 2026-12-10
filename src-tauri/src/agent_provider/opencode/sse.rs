@@ -5517,62 +5517,31 @@ mod tests {
     }
 
     #[test]
-    fn parse_sse_record_extracts_single_data_line() {
-        let record = "data: {\"hello\":\"world\"}\n\n";
-        assert_eq!(
-            parse_sse_record(record),
-            Some("{\"hello\":\"world\"}".to_string())
-        );
+    fn parse_sse_record_joins_data_lines_and_ignores_the_rest() {
+        for (record, expected) in [
+            ("data: {\"hello\":\"world\"}\n\n", Some("{\"hello\":\"world\"}")),
+            ("data: line1\ndata: line2\n\n", Some("line1\nline2")),
+            ("event: ping\nid: 1\ndata: {\"a\":1}\n\n", Some("{\"a\":1}")),
+            (": heartbeat\ndata: {\"a\":1}\n\n", Some("{\"a\":1}")),
+            (": only-comment\n\n", None),
+            // One leading space is stripped per spec; none is fine too.
+            ("data:nospace\n\n", Some("nospace")),
+            ("data: with-space\n\n", Some("with-space")),
+        ] {
+            assert_eq!(parse_sse_record(record).as_deref(), expected, "{record:?}");
+        }
     }
 
     #[test]
-    fn parse_sse_record_concatenates_multiple_data_lines() {
-        let record = "data: line1\ndata: line2\n\n";
-        assert_eq!(parse_sse_record(record), Some("line1\nline2".to_string()));
-    }
-
-    #[test]
-    fn parse_sse_record_ignores_event_and_id_lines() {
-        let record = "event: ping\nid: 1\ndata: {\"a\":1}\n\n";
-        assert_eq!(parse_sse_record(record), Some("{\"a\":1}".to_string()));
-    }
-
-    #[test]
-    fn parse_sse_record_ignores_comments() {
-        let record = ": heartbeat\ndata: {\"a\":1}\n\n";
-        assert_eq!(parse_sse_record(record), Some("{\"a\":1}".to_string()));
-    }
-
-    #[test]
-    fn parse_sse_record_returns_none_when_no_data() {
-        assert_eq!(parse_sse_record(": only-comment\n\n"), None);
-    }
-
-    #[test]
-    fn parse_sse_record_strips_leading_space_per_spec() {
-        let record = "data:nospace\n\n";
-        assert_eq!(parse_sse_record(record), Some("nospace".to_string()));
-        let record = "data: with-space\n\n";
-        assert_eq!(parse_sse_record(record), Some("with-space".to_string()));
-    }
-
-    #[test]
-    fn find_record_end_returns_none_for_incomplete_buffer() {
+    fn find_record_end_locates_lf_and_crlf_terminators() {
         assert_eq!(find_record_end(b"data: foo\n"), None);
-    }
-
-    #[test]
-    fn find_record_end_locates_lf_lf_terminator() {
-        let buf = b"data: foo\n\nrest";
-        let end = find_record_end(buf).unwrap();
-        assert_eq!(&buf[..end], b"data: foo\n\n");
-    }
-
-    #[test]
-    fn find_record_end_locates_crlf_terminator() {
-        let buf = b"data: foo\r\n\r\nrest";
-        let end = find_record_end(buf).unwrap();
-        assert_eq!(&buf[..end], b"data: foo\r\n\r\n");
+        for (buf, record) in [
+            (&b"data: foo\n\nrest"[..], &b"data: foo\n\n"[..]),
+            (&b"data: foo\r\n\r\nrest"[..], &b"data: foo\r\n\r\n"[..]),
+        ] {
+            let end = find_record_end(buf).unwrap();
+            assert_eq!(&buf[..end], record);
+        }
     }
 
     #[test]
@@ -5816,53 +5785,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handle_record_publishes_translated_event_for_matching_session() {
+    async fn handle_record_publishes_root_and_watched_child_events_only() {
+        use crate::agent_provider::events::ContentDelta;
         let (tx, mut rx) = broadcast::channel(8);
         let peer = peer("s1");
-        let record = "data: {\"type\":\"message.part.delta\",\"properties\":{\"sessionID\":\"s1\",\"messageID\":\"m1\",\"partID\":\"p1\",\"field\":\"text\",\"delta\":\"hi\"}}\n\n";
-        handle_record(record, &peer, &tx).await;
-        let event = rx.try_recv().expect("event published");
-        match event {
-            ProviderRuntimeEvent::ContentDelta {
-                delta, subagent_id, ..
-            } => {
-                use crate::agent_provider::events::ContentDelta;
-                assert!(subagent_id.is_none(), "root delta carries no subagent id");
-                match delta {
-                    ContentDelta::Text { text } => assert_eq!(text, "hi"),
-                    other => panic!("wrong delta: {other:?}"),
-                }
-            }
-            other => panic!("wrong event: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn handle_record_routes_child_delta_with_subagent_id() {
-        let (tx, mut rx) = broadcast::channel(8);
-        let peer = peer("s1");
-        // Announce the child so it becomes watched.
+        let delta = |session: &str| {
+            format!("data: {{\"type\":\"message.part.delta\",\"properties\":{{\"sessionID\":\"{session}\",\"messageID\":\"m1\",\"partID\":\"p1\",\"field\":\"text\",\"delta\":\"hi\"}}}}\n\n")
+        };
+        handle_record(&delta("s1"), &peer, &tx).await;
+        assert!(
+            matches!(
+                rx.try_recv().expect("root event published"),
+                ProviderRuntimeEvent::ContentDelta { delta: ContentDelta::Text { text }, subagent_id: None, .. }
+                    if text == "hi"
+            ),
+            "root delta carries no subagent id"
+        );
+        // Other sessions are filtered: nothing is published.
+        handle_record(&delta("OTHER"), &peer, &tx).await;
+        assert!(rx.try_recv().is_err());
+        // Announce the child so it becomes watched; its events are tagged.
         let created = "data: {\"type\":\"session.created\",\"properties\":{\"info\":{\"id\":\"child\",\"parentID\":\"s1\",\"title\":\"c\"}}}\n\n";
         handle_record(created, &peer, &tx).await;
-        let record = "data: {\"type\":\"message.part.delta\",\"properties\":{\"sessionID\":\"child\",\"messageID\":\"m1\",\"partID\":\"p1\",\"field\":\"text\",\"delta\":\"hi\"}}\n\n";
-        handle_record(record, &peer, &tx).await;
-        let event = rx.try_recv().expect("child event published");
-        match event {
+        handle_record(&delta("child"), &peer, &tx).await;
+        match rx.try_recv().expect("child event published") {
             ProviderRuntimeEvent::ContentDelta { subagent_id, .. } => {
                 assert_eq!(subagent_id.as_deref(), Some("child"));
             }
             other => panic!("wrong event: {other:?}"),
         }
-    }
-
-    #[tokio::test]
-    async fn handle_record_filters_other_session() {
-        let (tx, mut rx) = broadcast::channel(8);
-        let peer = peer("s1");
-        let record = "data: {\"type\":\"message.part.delta\",\"properties\":{\"sessionID\":\"OTHER\",\"messageID\":\"m1\",\"partID\":\"p1\",\"field\":\"text\",\"delta\":\"hi\"}}\n\n";
-        handle_record(record, &peer, &tx).await;
-        // Filtered: nothing is published.
-        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

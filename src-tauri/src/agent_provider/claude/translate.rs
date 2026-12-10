@@ -2466,16 +2466,19 @@ mod tests {
             "turn_id": "t",
             "is_error": true,
             "result": long,
+            "total_cost_usd": 0.002,
             "usage": {},
             "modelUsage": {}
         });
         let events = translate_sdk_message(&tid(), &msg);
-        let Some(ProviderRuntimeEvent::TurnCompleted { status, .. }) = events
+        let Some(ProviderRuntimeEvent::TurnCompleted { status, usage, .. }) = events
             .iter()
             .find(|e| matches!(e, ProviderRuntimeEvent::TurnCompleted { .. }))
         else {
             panic!("expected TurnCompleted");
         };
+        // The failure keeps the turn's usage.
+        assert_eq!(usage.as_ref().unwrap().total_cost_usd, Some(0.002));
         match status {
             TurnStatus::Error { subtype, message } => {
                 assert_eq!(subtype, "api_error");
@@ -2496,94 +2499,27 @@ mod tests {
     }
 
     #[test]
-    fn result_error_during_execution_emits_turn_error() {
-        let msg = json!({
-            "type": "result",
-            "subtype": "error_during_execution",
-            "turn_id": "t",
-            "errors": ["boom"]
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        if let ProviderRuntimeEvent::TurnCompleted { status, .. } = &events[0] {
-            match status {
-                TurnStatus::Error { subtype, message } => {
-                    assert_eq!(subtype, "error_during_execution");
-                    assert_eq!(message, "boom");
+    fn result_terminal_subtypes_map_to_turn_status() {
+        let cases: [(&str, fn(&TurnStatus) -> bool); 4] = [
+            ("error_during_execution", |s| {
+                matches!(s, TurnStatus::Error { subtype, message }
+                    if subtype == "error_during_execution" && message == "boom")
+            }),
+            ("error_max_turns", |s| matches!(s, TurnStatus::MaxTurns)),
+            ("error_max_budget_usd", |s| matches!(s, TurnStatus::MaxBudget)),
+            ("error_max_structured_output_retries", |s| {
+                matches!(s, TurnStatus::Error { subtype, .. }
+                    if subtype == "error_max_structured_output_retries")
+            }),
+        ];
+        for (subtype, expected) in cases {
+            let msg = json!({"type": "result", "subtype": subtype, "turn_id": "t", "errors": ["boom"]});
+            match &translate_sdk_message(&tid(), &msg)[0] {
+                ProviderRuntimeEvent::TurnCompleted { status, .. } => {
+                    assert!(expected(status), "{subtype}: {status:?}")
                 }
-                _ => panic!("expected TurnStatus::Error"),
+                other => panic!("{subtype}: expected TurnCompleted, got {other:?}"),
             }
-        } else {
-            panic!("expected TurnCompleted");
-        }
-    }
-
-    #[test]
-    fn result_success_subtype_with_error_flag_preserves_failure_and_usage() {
-        let msg = json!({
-            "type": "result",
-            "subtype": "success",
-            "is_error": true,
-            "turn_id": "t",
-            "result": "API Error: response exceeded the output token maximum",
-            "total_cost_usd": 0.002,
-            "usage": {},
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        match &events[0] {
-            ProviderRuntimeEvent::TurnCompleted { turn_id, status, usage, .. } => {
-                assert_eq!(turn_id.0, "t");
-                assert!(matches!(status, TurnStatus::Error { subtype, message }
-                    if subtype == "api_error"
-                        && message == "API Error: response exceeded the output token maximum"));
-                assert_eq!(usage.as_ref().unwrap().total_cost_usd, Some(0.002));
-            }
-            _ => panic!("expected failed TurnCompleted"),
-        }
-    }
-
-    #[test]
-    fn result_max_turns_emits_turn_max_turns() {
-        let msg = json!({"type": "result", "subtype": "error_max_turns", "turn_id": "t"});
-        let events = translate_sdk_message(&tid(), &msg);
-        assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::TurnCompleted {
-                status: TurnStatus::MaxTurns,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn result_max_budget_emits_turn_max_budget() {
-        let msg = json!({"type": "result", "subtype": "error_max_budget_usd", "turn_id": "t"});
-        let events = translate_sdk_message(&tid(), &msg);
-        assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::TurnCompleted {
-                status: TurnStatus::MaxBudget,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn result_max_structured_output_retries_emits_turn_error() {
-        let msg = json!({
-            "type": "result",
-            "subtype": "error_max_structured_output_retries",
-            "turn_id": "t"
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        if let ProviderRuntimeEvent::TurnCompleted { status, .. } = &events[0] {
-            match status {
-                TurnStatus::Error { subtype, .. } => {
-                    assert_eq!(subtype, "error_max_structured_output_retries")
-                }
-                _ => panic!("expected Error"),
-            }
-        } else {
-            panic!("expected TurnCompleted");
         }
     }
 
@@ -2642,134 +2578,71 @@ mod tests {
     }
 
     #[test]
-    fn system_hook_started_emits_warning() {
-        let msg = json!({
-            "type": "system",
-            "subtype": "hook_started",
-            "hook_id": "h1",
-            "hook_name": "PreToolUse"
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::RuntimeWarning { .. }
-        ));
-    }
-
-    #[test]
-    fn system_files_persisted_emits_warning() {
-        let msg = json!({
-            "type": "system",
-            "subtype": "files_persisted",
-            "files": []
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::RuntimeWarning { .. }
-        ));
-    }
-
-    #[test]
-    fn system_unknown_subtype_emits_warning_with_payload() {
-        let msg = json!({"type": "system", "subtype": "brand_new_thing"});
-        let events = translate_sdk_message(&tid(), &msg);
-        match &events[0] {
-            ProviderRuntimeEvent::RuntimeWarning {
-                message,
-                original_payload,
-                ..
-            } => {
-                assert!(message.contains("brand_new_thing"));
-                assert!(original_payload.is_some());
-            }
-            _ => panic!("expected RuntimeWarning"),
+    fn informational_payloads_surface_as_runtime_warnings() {
+        for msg in [
+            json!({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "PreToolUse"}),
+            json!({"type": "system", "subtype": "files_persisted", "files": []}),
+            json!({"type": "stream_event", "turn_id": "t", "event": {"type": "message_start"}}),
+            json!({"type": "auth_status", "isAuthenticating": false}),
+            // A rate-limit payload without the expected block falls back to
+            // the old warning rather than reporting an empty quota.
+            json!({"type": "rate_limit_event"}),
+            json!({"no_type": true}),
+        ] {
+            assert!(
+                matches!(
+                    &translate_sdk_message(&tid(), &msg)[0],
+                    ProviderRuntimeEvent::RuntimeWarning { .. }
+                ),
+                "{msg}"
+            );
         }
     }
 
     #[test]
-    fn stream_event_text_delta_emits_content_delta_text() {
-        let msg = json!({
-            "type": "stream_event",
-            "turn_id": "t1",
-            "event": {
-                "type": "content_block_delta",
-                "delta": {"type": "text_delta", "text": "hel"}
-            }
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::Text { text } => assert_eq!(text, "hel"),
-                _ => panic!("expected text delta"),
-            },
-            _ => panic!("expected ContentDelta"),
-        }
-    }
-
-    #[test]
-    fn stream_event_thinking_delta_emits_thinking_delta() {
-        let msg = json!({
-            "type": "stream_event",
-            "turn_id": "t1",
-            "event": {
-                "type": "content_block_delta",
-                "delta": {"type": "thinking_delta", "thinking": "hmm"}
-            }
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::Thinking { text } => assert_eq!(text, "hmm"),
-                _ => panic!("expected thinking delta"),
-            },
-            _ => panic!("expected ContentDelta"),
-        }
-    }
-
-    #[test]
-    fn stream_event_input_json_delta_emits_tool_input_delta() {
-        let msg = json!({
-            "type": "stream_event",
-            "turn_id": "t1",
-            "event": {
-                "type": "content_block_delta",
-                "delta": {"type": "input_json_delta", "partial_json": "{\"cmd\":"}
-            }
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::ToolInput { partial_json, .. } => {
-                    assert_eq!(partial_json, "{\"cmd\":")
+    fn unknown_payloads_warn_with_their_name_and_original_payload() {
+        for (msg, name) in [
+            (json!({"type": "system", "subtype": "brand_new_thing"}), "brand_new_thing"),
+            (json!({"type": "never_seen_this_before", "foo": "bar"}), "never_seen_this_before"),
+        ] {
+            match &translate_sdk_message(&tid(), &msg)[0] {
+                ProviderRuntimeEvent::RuntimeWarning {
+                    message,
+                    original_payload,
+                    ..
+                } => {
+                    assert!(message.contains(name), "{message}");
+                    assert_eq!(original_payload.as_ref(), Some(&msg));
                 }
-                _ => panic!("expected tool input delta"),
-            },
-            _ => panic!("expected ContentDelta"),
+                other => panic!("{name}: expected RuntimeWarning, got {other:?}"),
+            }
         }
     }
 
     #[test]
-    fn stream_event_message_start_emits_warning() {
-        let msg = json!({
-            "type": "stream_event",
-            "turn_id": "t",
-            "event": {"type": "message_start"}
-        });
-        let events = translate_sdk_message(&tid(), &msg);
+    fn stream_event_deltas_emit_content_deltas() {
+        let delta = |d: serde_json::Value| {
+            let msg = json!({
+                "type": "stream_event",
+                "turn_id": "t1",
+                "event": {"type": "content_block_delta", "delta": d}
+            });
+            match translate_sdk_message(&tid(), &msg).remove(0) {
+                ProviderRuntimeEvent::ContentDelta { delta, .. } => delta,
+                other => panic!("expected ContentDelta, got {other:?}"),
+            }
+        };
         assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::RuntimeWarning { .. }
+            delta(json!({"type": "text_delta", "text": "hel"})),
+            ContentDelta::Text { text } if text == "hel"
         ));
-    }
-
-    #[test]
-    fn auth_status_emits_warning() {
-        let msg = json!({"type": "auth_status", "isAuthenticating": false});
-        let events = translate_sdk_message(&tid(), &msg);
         assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::RuntimeWarning { .. }
+            delta(json!({"type": "thinking_delta", "thinking": "hmm"})),
+            ContentDelta::Thinking { text } if text == "hmm"
+        ));
+        assert!(matches!(
+            delta(json!({"type": "input_json_delta", "partial_json": "{\"cmd\":"})),
+            ContentDelta::ToolInput { partial_json, .. } if partial_json == "{\"cmd\":"
         ));
     }
 
@@ -2800,6 +2673,18 @@ mod tests {
             }
             other => panic!("expected PlanUsageUpdated, got {other:?}"),
         }
+        // The rejection still surfaces, with the reset left unknown
+        // rather than guessed.
+        assert!(matches!(
+            &events[1],
+            ProviderRuntimeEvent::UsageLimitReached {
+                resets_at_ms: None,
+                window: None,
+                auto_resume_at_ms: None,
+                auto_resume_blocked_reason: None,
+                ..
+            }
+        ));
     }
 
     /// Regression guard for the "Usage limit reached" transcript notice.
@@ -2840,27 +2725,6 @@ mod tests {
             wire["auto_resume_at_ms"].is_null(),
             "arming is the command layer's decision, never the adapter's"
         );
-    }
-
-    /// A rejection without a reported reset still surfaces, with the reset
-    /// left unknown rather than guessed.
-    #[test]
-    fn rejected_rate_limit_event_without_reset_reports_unknown_reset() {
-        let msg = json!({
-            "type": "rate_limit_event",
-            "rate_limit_info": {"status": "rejected"}
-        });
-        let events = translate_sdk_message(&tid(), &msg);
-        assert!(matches!(
-            &events[1],
-            ProviderRuntimeEvent::UsageLimitReached {
-                resets_at_ms: None,
-                window: None,
-                auto_resume_at_ms: None,
-                auto_resume_blocked_reason: None,
-                ..
-            }
-        ));
     }
 
     /// The mirror case: an informational reading must NOT spam the transcript.
@@ -2976,47 +2840,6 @@ mod tests {
             }
             other => panic!("expected PlanUsageUpdated, got {other:?}"),
         }
-    }
-
-    /// A payload without the block we expect falls back to the old
-    /// warning rather than reporting an empty quota.
-    #[test]
-    fn rate_limit_without_info_block_still_warns() {
-        let msg = json!({"type": "rate_limit_event"});
-        assert!(matches!(
-            &translate_sdk_message(&tid(), &msg)[0],
-            ProviderRuntimeEvent::RuntimeWarning { .. }
-        ));
-    }
-
-    #[test]
-    fn unknown_sdk_type_emits_warning_with_payload() {
-        let msg = json!({"type": "never_seen_this_before", "foo": "bar"});
-        let events = translate_sdk_message(&tid(), &msg);
-        match &events[0] {
-            ProviderRuntimeEvent::RuntimeWarning {
-                message,
-                original_payload,
-                ..
-            } => {
-                assert!(message.contains("never_seen_this_before"));
-                assert_eq!(
-                    original_payload.as_ref().unwrap(),
-                    &json!({"type": "never_seen_this_before", "foo": "bar"})
-                );
-            }
-            _ => panic!("expected RuntimeWarning"),
-        }
-    }
-
-    #[test]
-    fn missing_type_field_emits_warning() {
-        let msg = json!({"no_type": true});
-        let events = translate_sdk_message(&tid(), &msg);
-        assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::RuntimeWarning { .. }
-        ));
     }
 
     // ----------------------- notification-level -------------------------
@@ -3153,34 +2976,31 @@ mod tests {
     }
 
     #[test]
-    fn notification_plan_proposed_emits_plan_request_opened() {
-        let n = SidecarNotification::PlanProposed {
-            thread_id: "t".into(),
-            tool_use_id: Some("tu-1".into()),
-            plan: json!("step one"),
-        };
-        let events = translate_notification(&tid(), n);
-        match &events[0] {
-            ProviderRuntimeEvent::RequestOpened { request_kind, .. } => {
-                assert_eq!(request_kind, "plan")
+    fn notification_plan_and_user_input_open_their_request_kinds() {
+        for (n, kind) in [
+            (
+                SidecarNotification::PlanProposed {
+                    thread_id: "t".into(),
+                    tool_use_id: Some("tu-1".into()),
+                    plan: json!("step one"),
+                },
+                "plan",
+            ),
+            (
+                SidecarNotification::UserInputRequested {
+                    thread_id: "t".into(),
+                    tool_use_id: Some("tu-2".into()),
+                    input: json!({"questions": []}),
+                },
+                "user-input",
+            ),
+        ] {
+            match &translate_notification(&tid(), n)[0] {
+                ProviderRuntimeEvent::RequestOpened { request_kind, .. } => {
+                    assert_eq!(request_kind, kind)
+                }
+                other => panic!("{kind}: expected RequestOpened, got {other:?}"),
             }
-            _ => panic!("expected RequestOpened"),
-        }
-    }
-
-    #[test]
-    fn notification_user_input_requested_emits_user_input_request_opened() {
-        let n = SidecarNotification::UserInputRequested {
-            thread_id: "t".into(),
-            tool_use_id: Some("tu-2".into()),
-            input: json!({"questions": []}),
-        };
-        let events = translate_notification(&tid(), n);
-        match &events[0] {
-            ProviderRuntimeEvent::RequestOpened { request_kind, .. } => {
-                assert_eq!(request_kind, "user-input")
-            }
-            _ => panic!("expected RequestOpened"),
         }
     }
 
@@ -3295,70 +3115,38 @@ mod tests {
     }
 
     #[test]
-    fn notification_request_resolved_allow_emits_canonical_event() {
-        // Stage 1 fix: the sidecar's `request-resolved` notification
-        // is now forwarded as a canonical `RequestResolved` event so
-        // the frontend reducer can flip the UI out of its optimistic
-        // "Submitting decision…" state. Previously suppressed.
-        let n = SidecarNotification::RequestResolved {
-            thread_id: "t".into(),
-            request_id: "r-1".into(),
-            decision: json!({"behavior": "allow"}),
-        };
-        let events = translate_notification(&tid(), n);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::RequestResolved {
-                request_id,
-                decision,
-                ..
-            } => {
-                assert_eq!(request_id.0, "r-1");
-                assert!(matches!(
+    fn notification_request_resolved_classifies_each_decision() {
+        // Stage 1 fix: the sidecar's `request-resolved` notification is
+        // forwarded as a canonical `RequestResolved` event so the frontend
+        // reducer can flip the UI out of its optimistic "Submitting
+        // decision…" state. Previously suppressed.
+        let resolved = |decision| {
+            translate_notification(
+                &tid(),
+                SidecarNotification::RequestResolved {
+                    thread_id: "t".into(),
+                    request_id: "r-1".into(),
                     decision,
-                    crate::agent_provider::ApprovalDecision::Allow { .. }
-                ));
-            }
-            _ => panic!("expected RequestResolved"),
-        }
-    }
-
-    #[test]
-    fn notification_request_resolved_deny_preserves_message() {
-        let n = SidecarNotification::RequestResolved {
-            thread_id: "t".into(),
-            request_id: "r-2".into(),
-            decision: json!({"behavior": "deny", "message": "nope"}),
+                },
+            )
         };
-        let events = translate_notification(&tid(), n);
-        match &events[0] {
-            ProviderRuntimeEvent::RequestResolved { decision, .. } => match decision {
-                crate::agent_provider::ApprovalDecision::Deny { message } => {
-                    assert_eq!(message, "nope");
-                }
-                _ => panic!("expected Deny"),
-            },
-            _ => panic!("expected RequestResolved"),
-        }
-    }
-
-    #[test]
-    fn notification_request_resolved_deny_with_interrupt_becomes_cancel() {
+        use crate::agent_provider::ApprovalDecision as D;
+        assert!(matches!(
+            resolved(json!({"behavior": "allow"})).as_slice(),
+            [ProviderRuntimeEvent::RequestResolved { request_id, decision: D::Allow { .. }, .. }]
+                if request_id.0 == "r-1"
+        ));
+        assert!(matches!(
+            resolved(json!({"behavior": "deny", "message": "nope"})).as_slice(),
+            [ProviderRuntimeEvent::RequestResolved { decision: D::Deny { message }, .. }]
+                if message == "nope"
+        ));
         // The sidecar's Cancel variant round-trips as
         // `{behavior: "deny", interrupt: true}` — classify it back into
         // `ApprovalDecision::Cancel` so the UI renders "Cancelled".
-        let n = SidecarNotification::RequestResolved {
-            thread_id: "t".into(),
-            request_id: "r-3".into(),
-            decision: json!({"behavior": "deny", "interrupt": true}),
-        };
-        let events = translate_notification(&tid(), n);
         assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::RequestResolved {
-                decision: crate::agent_provider::ApprovalDecision::Cancel,
-                ..
-            }
+            resolved(json!({"behavior": "deny", "interrupt": true})).as_slice(),
+            [ProviderRuntimeEvent::RequestResolved { decision: D::Cancel, .. }]
         ));
     }
 
@@ -3422,6 +3210,17 @@ mod tests {
                 "input": input
             }]}
         })
+    }
+
+    /// A demux that has already seen the top-level `toolu_root` launch.
+    fn launched_explore() -> SubagentDemux {
+        let mut demux = SubagentDemux::default();
+        translate_sdk_message_with(
+            &tid(),
+            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
+            &mut demux,
+        );
+        demux
     }
 
     fn only_subagent(events: &[ProviderRuntimeEvent]) -> &SubagentSnapshot {
@@ -3506,11 +3305,14 @@ mod tests {
         });
         let events = translate_sdk_message_with(&tid(), &inner, &mut demux);
         assert_eq!(events.len(), 3);
+        // A registered top-level launch is never background work; shipping
+        // the raw default would classify the row as unreported live work.
         assert!(events.iter().any(|event| matches!(
             event,
             ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
                 if subagent.subagent_id == "toolu_root"
                     && subagent.model.as_deref() == Some("claude-opus-4-8")
+                    && !subagent.background_task
         )));
         for e in events
             .iter()
@@ -3523,87 +3325,6 @@ mod tests {
                 other => panic!("expected ItemCompleted, got {other:?}"),
             }
         }
-    }
-
-    #[test]
-    fn grandchild_assistant_message_does_not_relabel_root_model() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
-        // The root subagent spawns a nested Agent — registered so its own
-        // items flatten into `toolu_root`.
-        translate_sdk_message_with(
-            &tid(),
-            &json!({
-                "type": "assistant",
-                "parent_tool_use_id": "toolu_root",
-                "turn_id": "turn-1",
-                "message": { "model": "claude-opus-4-8", "content": [{
-                    "type": "tool_use",
-                    "id": "toolu_nested",
-                    "name": "Agent",
-                    "input": {"subagent_type": "Explore"}
-                }]}
-            }),
-            &mut demux,
-        );
-        // The grandchild's own assistant envelope reports the grandchild's
-        // model. It flattens into the root transcript, but must NOT restamp
-        // the root row's badge.
-        let grandchild = json!({
-            "type": "assistant",
-            "parent_tool_use_id": "toolu_nested",
-            "turn_id": "turn-1",
-            "message": { "model": "claude-haiku-4-5", "content": [
-                {"type": "text", "text": "nested work"}
-            ]}
-        });
-        let events = translate_sdk_message_with(&tid(), &grandchild, &mut demux);
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, ProviderRuntimeEvent::SubagentUpdated { .. })),
-            "grandchild model must not emit a snapshot: {events:?}"
-        );
-        // …while still routing its transcript under the root.
-        assert!(events.iter().any(|e| matches!(
-            e,
-            ProviderRuntimeEvent::ItemCompleted { subagent_id, .. }
-                if subagent_id.as_deref() == Some("toolu_root")
-        )));
-    }
-
-    #[test]
-    fn assistant_model_snapshot_is_stamped_as_foreground_task() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
-        let inner = json!({
-            "type": "assistant",
-            "parent_tool_use_id": "toolu_root",
-            "turn_id": "turn-1",
-            "message": { "model": "claude-opus-4-8", "content": [
-                {"type": "text", "text": "working on it"}
-            ]}
-        });
-        let events = translate_sdk_message_with(&tid(), &inner, &mut demux);
-        let snap = events
-            .iter()
-            .find_map(|e| match e {
-                ProviderRuntimeEvent::SubagentUpdated { subagent, .. } => Some(subagent),
-                _ => None,
-            })
-            .expect("model snapshot");
-        assert_eq!(snap.model.as_deref(), Some("claude-opus-4-8"));
-        // A registered top-level launch is never background work; shipping
-        // the raw default would classify the row as unreported live work.
-        assert!(!snap.background_task);
     }
 
     #[test]
@@ -3631,12 +3352,7 @@ mod tests {
 
     #[test]
     fn inner_stream_event_delta_routes_to_subagent_id() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let delta = json!({
             "type": "stream_event",
             "parent_tool_use_id": "toolu_root",
@@ -3660,12 +3376,7 @@ mod tests {
     fn subagent_message_delta_is_dropped_for_usage_hygiene() {
         // A subagent's message_delta (carrying usage) must not reach the
         // parent's accounting nor render — drop it silently.
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let md = json!({
             "type": "stream_event",
             "parent_tool_use_id": "toolu_root",
@@ -3697,12 +3408,7 @@ mod tests {
 
     #[test]
     fn task_started_then_progress_then_updated_route_via_task_map() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         // task_started carries both ids — records task_1 → toolu_root.
         let started = json!({
             "type": "system", "subtype": "task_started",
@@ -3821,12 +3527,7 @@ mod tests {
 
     #[test]
     fn task_progress_falls_back_to_last_tool_name_without_summary() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let progress = json!({
             "type": "system", "subtype": "task_progress",
             "task_id": "task_1", "tool_use_id": "toolu_root",
@@ -3839,12 +3540,7 @@ mod tests {
 
     #[test]
     fn foreground_completion_emits_completed_and_suppresses_tool_result() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let done = json!({
             "type": "user",
             "parent_tool_use_id": null,
@@ -3885,12 +3581,7 @@ mod tests {
 
     #[test]
     fn background_async_launched_does_not_complete_until_task_notification() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         // Background launch: tool_result arrives immediately with
         // status async_launched — must NOT mark done, must suppress.
         let launched = json!({
@@ -3934,12 +3625,7 @@ mod tests {
 
     #[test]
     fn task_notification_failed_and_stopped_map_status() {
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let failed = json!({
             "type": "system", "subtype": "task_notification",
             "task_id": "t", "tool_use_id": "toolu_root",
@@ -4007,18 +3693,19 @@ mod tests {
             other => panic!("expected flattened ItemCompleted, got {other:?}"),
         }
         // The grandchild's OWN messages (parent = toolu_child) flatten
-        // into the root's stream too.
+        // into the root's stream too — but its envelope's model is the
+        // grandchild's, so it must NOT restamp the root row's badge.
         let grandchild_msg = json!({
             "type": "assistant",
             "parent_tool_use_id": "toolu_child",
-            "message": { "content": [{"type": "text", "text": "deep work"}]}
+            "message": { "model": "claude-haiku-4-5", "content": [{"type": "text", "text": "deep work"}]}
         });
         let events = translate_sdk_message_with(&tid(), &grandchild_msg, &mut demux);
-        match &events[0] {
-            ProviderRuntimeEvent::ItemCompleted { subagent_id, .. } => {
+        match events.as_slice() {
+            [ProviderRuntimeEvent::ItemCompleted { subagent_id, .. }] => {
                 assert_eq!(subagent_id.as_deref(), Some("toolu_root"));
             }
-            other => panic!("expected ItemCompleted, got {other:?}"),
+            other => panic!("expected one flattened ItemCompleted, got {other:?}"),
         }
     }
 
@@ -4080,12 +3767,7 @@ mod tests {
         // Defensive: a subagent tool_result lacking `tool_use_result`
         // still completes (honouring the error flag) rather than leaking
         // a raw ToolResult item.
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let done = json!({
             "type": "user",
             "parent_tool_use_id": null,
@@ -4302,12 +3984,7 @@ async function run() {
         // Regression guard: outside a workflow run, subagent snapshots
         // must be byte-identical to pre-workflow behavior (no
         // `workflow_id` / `phase` stamped).
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let progress = json!({
             "type": "system", "subtype": "task_progress",
             "task_id": "task_1", "tool_use_id": "toolu_root",
@@ -4440,12 +4117,7 @@ async function run() {
     fn subagent_assistant_usage_does_not_feed_the_parent_meter() {
         // Usage hygiene: a subagent burns its OWN context window, so
         // its tokens must never move the parent's meter.
-        let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(
-            &tid(),
-            &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
-            &mut demux,
-        );
+        let mut demux = launched_explore();
         let inner = json!({
             "type": "assistant",
             "parent_tool_use_id": "toolu_root",

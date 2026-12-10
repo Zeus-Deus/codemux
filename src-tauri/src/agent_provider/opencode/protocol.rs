@@ -777,19 +777,6 @@ mod tests {
     }
 
     #[test]
-    fn prompt_async_request_serializes_variant_when_set() {
-        let req = PromptAsyncRequest {
-            message_id: None,
-            model: None,
-            agent: None,
-            variant: Some("high".into()),
-            parts: vec![PartInput::Text { text: "hi".into() }],
-        };
-        let json = serde_json::to_value(&req).unwrap();
-        assert_eq!(json["variant"], "high");
-    }
-
-    #[test]
     fn permission_respond_request_uses_lowercase_response() {
         let req = PermissionRespondRequest {
             response: PermissionReply::Always,
@@ -1064,59 +1051,6 @@ mod tests {
                 assert_eq!(md.model_id().as_deref(), Some("opencode/big-pickle"));
                 assert_eq!(time.unwrap().start, Some(1783362470235));
                 assert_eq!(input["subagent_type"], "explore");
-            }
-            other => panic!("wrong state: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn task_tool_completed_decodes_envelope_output_and_time() {
-        let raw = serde_json::json!({
-            "type": "message.part.updated",
-            "properties": {
-                "part": {
-                    "id": "prt_1",
-                    "sessionID": "ses_root",
-                    "messageID": "msg_1",
-                    "type": "tool",
-                    "callID": "call_task",
-                    "tool": "task",
-                    "state": {
-                        "status": "completed",
-                        "input": { "subagent_type": "explore" },
-                        "output": "<task id=\"ses_child\" state=\"completed\">\n<task_result>\nDone.\n</task_result>\n</task>",
-                        "metadata": {
-                            "parentSessionId": "ses_root",
-                            "sessionId": "ses_child",
-                            "model": { "modelID": "big-pickle", "providerID": "opencode" },
-                            "truncated": false
-                        },
-                        "title": "List current directory files",
-                        "time": { "start": 1783362470235u64, "end": 1783362691634u64 }
-                    }
-                }
-            }
-        });
-        let event: OpenCodeEvent = serde_json::from_value(raw).unwrap();
-        let OpenCodeEvent::Known(KnownEvent::MessagePartUpdated(MessagePartUpdated {
-            part: PartPayload::Tool(tool),
-        })) = event
-        else {
-            panic!("expected tool part");
-        };
-        match tool.state {
-            ToolStateValue::Completed {
-                output,
-                metadata,
-                time,
-                ..
-            } => {
-                assert!(output.contains("<task_result>"));
-                let md = TaskMetadata::from_value(&metadata);
-                assert_eq!(md.session_id.as_deref(), Some("ses_child"));
-                let t = time.unwrap();
-                assert_eq!(t.start, Some(1783362470235));
-                assert_eq!(t.end, Some(1783362691634));
             }
             other => panic!("wrong state: {other:?}"),
         }

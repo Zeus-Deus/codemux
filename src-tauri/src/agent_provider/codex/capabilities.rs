@@ -486,25 +486,16 @@ mod tests {
     }
 
     #[test]
-    fn build_capabilities_filters_hidden_models() {
-        let caps = build_capabilities(vec![
-            entry("gpt-5.4", false, vec!["text", "image"]),
-            entry("gpt-secret-internal", true, vec!["text"]),
-        ]);
-        assert_eq!(caps.models.len(), 1);
-        assert_eq!(caps.models[0].id, "gpt-5.4");
-    }
-
-    #[test]
-    fn build_capabilities_extracts_image_support_from_modalities() {
+    fn build_capabilities_filters_hidden_models_and_reads_image_modality() {
         let caps = build_capabilities(vec![
             entry("multimodal", false, vec!["text", "image"]),
+            entry("gpt-secret-internal", true, vec!["text"]),
             entry("text-only", false, vec!["text"]),
         ]);
-        let by_id: HashMap<_, _> =
-            caps.models.iter().map(|m| (m.id.as_str(), m)).collect();
-        assert!(by_id["multimodal"].supports_images);
-        assert!(!by_id["text-only"].supports_images);
+        let ids: Vec<_> = caps.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["multimodal", "text-only"]);
+        assert!(caps.models[0].supports_images);
+        assert!(!caps.models[1].supports_images);
     }
 
     #[test]
@@ -539,20 +530,10 @@ mod tests {
     }
 
     #[test]
-    fn build_capabilities_carries_fast_mode_flag() {
+    fn capabilities_advertise_three_permission_modes_with_full_access_default() {
         let caps = build_capabilities(vec![entry("m", false, vec!["text"])]);
         assert!(caps.models[0].supports_fast_mode);
-    }
-
-    #[test]
-    fn capabilities_keep_per_turn_effort_granularity() {
-        let caps = build_capabilities(vec![entry("m", false, vec!["text"])]);
         assert_eq!(caps.effort_granularity, EffortGranularity::PerTurn);
-    }
-
-    #[test]
-    fn capabilities_advertise_three_permission_modes_with_full_access_default() {
-        let caps = build_capabilities(vec![]);
         assert_eq!(caps.permission_modes.len(), 3);
         let default = caps
             .permission_modes
@@ -582,24 +563,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn capability_cache_returns_same_value_on_second_call() {
+    async fn capability_cache_serves_cached_value_until_invalidated() {
         let cache = CodexCapabilityCache::new();
         // Manually pre-populate so we don't depend on a live binary.
-        {
-            let mut guard = cache.inner.lock().await;
-            *guard = Some(build_capabilities(vec![entry(
-                "test",
-                false,
-                vec!["text"],
-            )]));
-        }
+        *cache.inner.lock().await = Some(build_capabilities(vec![entry("test", false, vec!["text"])]));
         // Pass a guaranteed-bogus path; if the cache works, it never
         // gets touched.
-        let result = cache
-            .get_or_harvest(std::path::Path::new("/no/such/codex"), None)
-            .await
-            .expect("cached value returned");
+        let bogus = std::path::Path::new("/no/such/codex");
+        let result = cache.get_or_harvest(bogus, None).await.expect("cached value returned");
         assert_eq!(result.models.len(), 1);
+        cache.invalidate().await;
+        assert!(cache.inner.lock().await.is_none());
     }
 
     #[tokio::test]
@@ -633,22 +607,6 @@ mod tests {
         // So does signing that home in again (another login, another plan).
         std::fs::write(home.join("auth.json"), "{\"another\":\"login\"}").unwrap();
         assert!(cache.get_or_harvest_account(bogus, "work", home, false).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn capability_cache_invalidate_clears_value() {
-        let cache = CodexCapabilityCache::new();
-        {
-            let mut guard = cache.inner.lock().await;
-            *guard = Some(build_capabilities(vec![entry(
-                "test",
-                false,
-                vec!["text"],
-            )]));
-        }
-        cache.invalidate().await;
-        let guard = cache.inner.lock().await;
-        assert!(guard.is_none());
     }
 
     // ── Effort labels & descriptions ──

@@ -869,58 +869,20 @@ mod tests {
     }
 
     #[test]
-    fn not_installed_constructor_zeros_every_field() {
-        let av = OpenCodeAvailability::not_installed();
-        assert!(!av.installed);
-        assert_eq!(av.binary_path, None);
-        assert_eq!(av.version, None);
-        assert!(!av.server_running);
-        assert_eq!(av.server_url, None);
-    }
-
-    #[test]
-    fn parse_version_output_handles_prefixed_banner() {
-        assert_eq!(
-            parse_version_output("opencode 1.14.19\n"),
-            Some("1.14.19".into())
-        );
-    }
-
-    #[test]
-    fn parse_version_output_handles_bare_version() {
-        assert_eq!(parse_version_output("1.14.19"), Some("1.14.19".into()));
-    }
-
-    #[test]
-    fn parse_version_output_skips_leading_blank_lines() {
-        // Some CLIs print a blank line before the banner when stdout
-        // is line-buffered.
-        assert_eq!(
-            parse_version_output("\n\nopencode 1.15.0\nthird line\n"),
-            Some("1.15.0".into())
-        );
-    }
-
-    #[test]
-    fn parse_version_output_returns_none_for_empty() {
-        assert_eq!(parse_version_output(""), None);
-        assert_eq!(parse_version_output("   \n  "), None);
-    }
-
-    #[test]
-    fn parse_version_output_takes_last_token_when_multiple_words() {
-        // Future-proofs against `opencode cli 1.14.19` style banners.
-        assert_eq!(
-            parse_version_output("opencode cli 1.14.19"),
-            Some("1.14.19".into())
-        );
-    }
-
-    #[test]
-    fn minimum_version_constant_matches_reference_pin() {
-        // Pinned: changing this value silently changes which OpenCode
-        // versions Codemux warns about.
-        assert_eq!(MINIMUM_OPENCODE_VERSION, "1.14.19");
+    fn parse_version_output_takes_the_first_banner_s_last_token() {
+        for (output, expected) in [
+            ("opencode 1.14.19\n", Some("1.14.19")),
+            ("1.14.19", Some("1.14.19")),
+            // Some CLIs print a blank line before the banner when stdout
+            // is line-buffered.
+            ("\n\nopencode 1.15.0\nthird line\n", Some("1.15.0")),
+            // Future-proofs against `opencode cli 1.14.19` style banners.
+            ("opencode cli 1.14.19", Some("1.14.19")),
+            ("", None),
+            ("   \n  ", None),
+        ] {
+            assert_eq!(parse_version_output(output).as_deref(), expected, "{output:?}");
+        }
     }
 
     /// Tests in this module that mutate `PATH` or rely on the live

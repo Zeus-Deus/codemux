@@ -2858,60 +2858,40 @@ mod tests {
         }
     }
 
-    #[test]
-    fn promote_queued_to_front_unknown_id_is_noop() {
-        let mut q: VecDeque<QueuedTurn> = [queued("a"), queued("b")].into();
-        assert_eq!(promote_queued_to_front(&mut q, "missing"), None);
-        // Order unchanged.
-        let ids: Vec<_> = q.iter().map(|t| t.queued_id.as_str()).collect();
-        assert_eq!(ids, ["a", "b"]);
+    fn ids(q: &VecDeque<QueuedTurn>) -> Vec<&str> {
+        q.iter().map(|t| t.queued_id.as_str()).collect()
     }
 
     #[test]
-    fn promote_queued_to_front_moves_mid_queue_item() {
-        let mut q: VecDeque<QueuedTurn> = [queued("a"), queued("b"), queued("c")].into();
-        // Returns the item's original index so the reorder can be undone.
-        assert_eq!(promote_queued_to_front(&mut q, "c"), Some(2));
-        let ids: Vec<_> = q.iter().map(|t| t.queued_id.as_str()).collect();
-        assert_eq!(ids, ["c", "a", "b"]);
-    }
-
-    #[test]
-    fn promote_queued_to_front_head_item_stays_put() {
-        let mut q: VecDeque<QueuedTurn> = [queued("a"), queued("b")].into();
-        assert_eq!(promote_queued_to_front(&mut q, "a"), Some(0));
-        let ids: Vec<_> = q.iter().map(|t| t.queued_id.as_str()).collect();
-        assert_eq!(ids, ["a", "b"]);
+    fn promote_queued_to_front_reports_the_original_index() {
+        for (target, expected_index, expected_order) in [
+            ("missing", None, ["a", "b", "c"]),
+            ("c", Some(2), ["c", "a", "b"]),
+            ("a", Some(0), ["a", "b", "c"]),
+        ] {
+            let mut q: VecDeque<QueuedTurn> = [queued("a"), queued("b"), queued("c")].into();
+            assert_eq!(promote_queued_to_front(&mut q, target), expected_index, "{target}");
+            assert_eq!(ids(&q), expected_order, "{target}");
+        }
     }
 
     #[test]
     fn restore_queued_position_undoes_a_promotion() {
         let mut q: VecDeque<QueuedTurn> = [queued("a"), queued("b"), queued("c")].into();
         let idx = promote_queued_to_front(&mut q, "c").unwrap();
-        assert_eq!(idx, 2);
         restore_queued_position(&mut q, "c", idx);
-        let ids: Vec<_> = q.iter().map(|t| t.queued_id.as_str()).collect();
-        assert_eq!(ids, ["a", "b", "c"]);
-    }
+        assert_eq!(ids(&q), ["a", "b", "c"]);
 
-    #[test]
-    fn restore_queued_position_already_dispatched_is_noop() {
         // The item was promoted then removed (dispatched/cancelled)
         // before restore ran — restoring is a harmless no-op.
-        let mut q: VecDeque<QueuedTurn> = [queued("a"), queued("b")].into();
         restore_queued_position(&mut q, "gone", 1);
-        let ids: Vec<_> = q.iter().map(|t| t.queued_id.as_str()).collect();
-        assert_eq!(ids, ["a", "b"]);
-    }
+        assert_eq!(ids(&q), ["a", "b", "c"]);
 
-    #[test]
-    fn restore_queued_position_clamps_out_of_range_index() {
         // A stale original index past the current end clamps to the tail
         // rather than panicking.
         let mut q: VecDeque<QueuedTurn> = [queued("c"), queued("a")].into();
         restore_queued_position(&mut q, "c", 9);
-        let ids: Vec<_> = q.iter().map(|t| t.queued_id.as_str()).collect();
-        assert_eq!(ids, ["a", "c"]);
+        assert_eq!(ids(&q), ["a", "c"]);
     }
 
     fn test_caller() -> crate::mcp::registry::HostCaller {

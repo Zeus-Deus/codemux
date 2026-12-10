@@ -647,21 +647,14 @@ mod tests {
             Arc::new(OpenCodeServerManager::new()),
             OpenCodeProviderConfig::default(),
         );
+        assert_eq!(provider.kind(), ProviderKind::OpenCode);
+        assert!(provider.list_sessions().await.unwrap().is_empty());
         let caps = provider.capabilities();
         assert!(caps.supports_mid_session_model_change);
         assert!(caps.supports_mid_session_permission_change);
         assert!(caps.supports_synchronous_tool_approval);
         assert!(caps.supports_interrupt);
         assert!(caps.supports_session_resume);
-    }
-
-    #[tokio::test]
-    async fn kind_returns_opencode() {
-        let provider = OpenCodeAgentProvider::new(
-            Arc::new(OpenCodeServerManager::new()),
-            OpenCodeProviderConfig::default(),
-        );
-        assert_eq!(provider.kind(), ProviderKind::OpenCode);
     }
 
     #[tokio::test]
@@ -724,14 +717,5 @@ mod tests {
             super::super::session::resume_session_id_from_cursor(&cursor),
             Some("ses_abc".to_string())
         );
-    }
-
-    #[tokio::test]
-    async fn list_sessions_returns_empty_on_fresh_provider() {
-        let provider = OpenCodeAgentProvider::new(
-            Arc::new(OpenCodeServerManager::new()),
-            OpenCodeProviderConfig::default(),
-        );
-        assert!(provider.list_sessions().await.unwrap().is_empty());
     }
 }

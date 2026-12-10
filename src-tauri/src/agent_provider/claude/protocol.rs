@@ -632,143 +632,74 @@ mod tests {
     }
 
     #[test]
-    fn decision_allow_passes_updated_input_through() {
-        let d: SidecarDecision = ApprovalDecision::Allow {
-            updated_input: Some(json!({"edited": true})),
-            updated_permissions: None,
-        }
-        .into();
-        assert_eq!(d.behavior, "allow");
-        assert_eq!(d.updated_input, Some(json!({"edited": true})));
-        assert!(d.message.is_none());
-        assert!(d.updated_permissions.is_none());
-    }
-
-    #[test]
-    fn decision_allow_forwards_updated_permissions_as_array() {
-        // "Allow always" flows through `updated_permissions` — an opaque
-        // `PermissionUpdate[]` per the SDK — wrapped back into a JSON
-        // array on the wire.
-        let rule = json!({
-            "type": "addRules",
-            "rules": [{"toolName": "Bash"}],
-            "behavior": "allow",
-            "destination": "localSettings"
-        });
-        let d: SidecarDecision = ApprovalDecision::Allow {
-            updated_input: None,
-            updated_permissions: Some(vec![rule.clone()]),
-        }
-        .into();
-        assert_eq!(d.behavior, "allow");
-        assert_eq!(d.updated_permissions, Some(json!([rule])));
-    }
-
-    #[test]
-    fn decision_allow_for_session_emits_empty_updated_permissions() {
-        let d: SidecarDecision = ApprovalDecision::AllowForSession.into();
-        assert_eq!(d.behavior, "allow");
-        assert_eq!(d.updated_permissions, Some(json!([])));
-    }
-
-    #[test]
-    fn decision_deny_carries_message() {
-        let d: SidecarDecision = ApprovalDecision::Deny {
-            message: "nope".into(),
-        }
-        .into();
-        assert_eq!(d.behavior, "deny");
-        assert_eq!(d.message.as_deref(), Some("nope"));
-    }
-
-    #[test]
-    fn decision_cancel_sets_interrupt() {
-        let d: SidecarDecision = ApprovalDecision::Cancel.into();
-        assert_eq!(d.behavior, "deny");
-        assert_eq!(d.interrupt, Some(true));
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // Stage 5 wire contract — the inner `SidecarDecision` tests
-    // above prove the From<> impl forwards the field, but they do
-    // NOT prove the field survives JSON serialization of the
-    // wrapping `RespondToRequestParams` (which is what actually
-    // hits the sidecar's stdin). These tests lock the outer shape.
-    // ─────────────────────────────────────────────────────────────
-
-    #[test]
-    fn respond_to_request_params_serialize_with_nested_updated_permissions() {
+    fn respond_to_request_params_serialize_each_decision_wire_shape() {
+        // Locks what actually hits the sidecar's stdin: the outer
+        // camelCase wrapper plus each decision's nested shape. Absent
+        // keys matter — `skip_serializing_if` keeps "not provided" from
+        // becoming `null` (the SDK falls back to the original toolInput
+        // when `updatedInput` is omitted), and the SDK distinguishes
+        // `updatedPermissions: []` (allow for session) from omission
+        // (allow once). "Allow always" forwards the opaque
+        // `PermissionUpdate[]` back as a JSON array.
         let rule = json!({
             "type": "addRules",
             "rules": [{"toolName": "Bash"}],
             "behavior": "allow",
             "destination": "localSettings",
         });
-        let params = RespondToRequestParams {
-            thread_id: "t-1".into(),
-            request_id: "r-1".into(),
-            decision: ApprovalDecision::Allow {
-                updated_input: None,
-                updated_permissions: Some(vec![rule.clone()]),
-            }
-            .into(),
-        };
-
-        let v = serde_json::to_value(&params).expect("serialize");
-
-        // Outer keys are camelCase per `#[serde(rename_all = ...)]`
-        // on the struct — confirms the wrapping survives.
-        assert_eq!(v["threadId"], json!("t-1"));
-        assert_eq!(v["requestId"], json!("r-1"));
-        // Nested decision carries the array intact, camelCased.
-        assert_eq!(v["decision"]["behavior"], json!("allow"));
-        assert_eq!(v["decision"]["updatedPermissions"], json!([rule]));
-        // `updatedInput` and `message` are absent thanks to
-        // `skip_serializing_if = "Option::is_none"` — important
-        // because the SDK distinguishes "not provided" from `null`
-        // for `updatedInput` (falls back to the original toolInput).
-        assert!(v["decision"].get("updatedInput").is_none());
-        assert!(v["decision"].get("message").is_none());
-        assert!(v["decision"].get("interrupt").is_none());
-    }
-
-    #[test]
-    fn respond_to_request_params_omit_updated_permissions_for_one_shot_allow() {
-        // Stage 5 "Allow once" → `updated_permissions: None`. The
-        // wrapping struct must NOT emit `updatedPermissions: null`
-        // either; the field is just absent.
-        let params = RespondToRequestParams {
-            thread_id: "t-1".into(),
-            request_id: "r-1".into(),
-            decision: ApprovalDecision::Allow {
-                updated_input: None,
-                updated_permissions: None,
-            }
-            .into(),
-        };
-
-        let v = serde_json::to_value(&params).expect("serialize");
-
-        assert_eq!(v["decision"]["behavior"], json!("allow"));
-        assert!(v["decision"].get("updatedPermissions").is_none());
-    }
-
-    #[test]
-    fn respond_to_request_params_emit_empty_array_for_allow_for_session() {
-        // The legacy `AllowForSession` variant emits an explicit
-        // empty `updatedPermissions: []` (per the existing inner
-        // test at `decision_allow_for_session_emits_empty_updated_permissions`).
-        // Lock that the empty-array form survives the wrapping
-        // struct too — the SDK distinguishes `[]` from omission.
-        let params = RespondToRequestParams {
-            thread_id: "t-1".into(),
-            request_id: "r-1".into(),
-            decision: ApprovalDecision::AllowForSession.into(),
-        };
-
-        let v = serde_json::to_value(&params).expect("serialize");
-
-        assert_eq!(v["decision"]["updatedPermissions"], json!([]));
+        let cases = [
+            (
+                "allow with edited input",
+                ApprovalDecision::Allow {
+                    updated_input: Some(json!({"edited": true})),
+                    updated_permissions: None,
+                },
+                json!({"behavior": "allow", "updatedInput": {"edited": true}}),
+            ),
+            (
+                "allow once",
+                ApprovalDecision::Allow { updated_input: None, updated_permissions: None },
+                json!({"behavior": "allow"}),
+            ),
+            (
+                "allow always",
+                ApprovalDecision::Allow {
+                    updated_input: None,
+                    updated_permissions: Some(vec![rule.clone()]),
+                },
+                json!({"behavior": "allow", "updatedPermissions": [rule]}),
+            ),
+            (
+                "allow for session",
+                ApprovalDecision::AllowForSession,
+                json!({"behavior": "allow", "updatedPermissions": []}),
+            ),
+            (
+                "deny",
+                ApprovalDecision::Deny { message: "nope".into() },
+                json!({"behavior": "deny", "message": "nope"}),
+            ),
+            (
+                "cancel",
+                ApprovalDecision::Cancel,
+                json!({
+                    "behavior": "deny",
+                    "message": "User cancelled tool execution.",
+                    "interrupt": true,
+                }),
+            ),
+        ];
+        for (name, decision, expected) in cases {
+            let params = RespondToRequestParams {
+                thread_id: "t-1".into(),
+                request_id: "r-1".into(),
+                decision: decision.into(),
+            };
+            let v = serde_json::to_value(&params).expect("serialize");
+            assert_eq!(v["threadId"], json!("t-1"), "{name}");
+            assert_eq!(v["requestId"], json!("r-1"), "{name}");
+            assert_eq!(v["decision"], expected, "{name}");
+        }
     }
 
     #[test]
@@ -828,37 +759,22 @@ mod tests {
 
     #[test]
     fn notification_from_method_classifies_resume_fallback() {
-        let n = SidecarNotification::from_method_params(
-            "resume-fallback",
-            json!({"threadId": "t", "staleSessionId": "uuid-stale"}),
-        );
-        match n {
-            SidecarNotification::ResumeFallback {
-                thread_id,
-                stale_session_id,
-            } => {
-                assert_eq!(thread_id, "t");
-                assert_eq!(stale_session_id.as_deref(), Some("uuid-stale"));
-            }
-            _ => panic!("expected ResumeFallback"),
-        }
-    }
-
-    #[test]
-    fn notification_resume_fallback_allows_null_stale_session_id() {
         // The sidecar may not know the stale id (e.g. it was never
-        // observed). `staleSessionId` absent / null → `None`.
-        let n =
-            SidecarNotification::from_method_params("resume-fallback", json!({"threadId": "t"}));
-        match n {
-            SidecarNotification::ResumeFallback {
-                thread_id,
-                stale_session_id,
-            } => {
-                assert_eq!(thread_id, "t");
-                assert_eq!(stale_session_id, None);
+        // observed). `staleSessionId` absent → `None`.
+        for (params, expected) in [
+            (json!({"threadId": "t", "staleSessionId": "uuid-stale"}), Some("uuid-stale")),
+            (json!({"threadId": "t"}), None),
+        ] {
+            match SidecarNotification::from_method_params("resume-fallback", params) {
+                SidecarNotification::ResumeFallback {
+                    thread_id,
+                    stale_session_id,
+                } => {
+                    assert_eq!(thread_id, "t");
+                    assert_eq!(stale_session_id.as_deref(), expected);
+                }
+                _ => panic!("expected ResumeFallback"),
             }
-            _ => panic!("expected ResumeFallback"),
         }
     }
 

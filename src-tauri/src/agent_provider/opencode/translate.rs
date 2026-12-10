@@ -1449,17 +1449,13 @@ mod tests {
     }
 
     #[test]
-    fn split_model_id_extracts_pair() {
+    fn split_model_id_requires_both_halves() {
         let r = split_model_id("openai/gpt-5").unwrap();
         assert_eq!(r.provider_id, "openai");
         assert_eq!(r.model_id, "gpt-5");
-    }
-
-    #[test]
-    fn split_model_id_rejects_missing_separator() {
-        assert!(split_model_id("gpt-5").is_none());
-        assert!(split_model_id("/gpt-5").is_none());
-        assert!(split_model_id("openai/").is_none());
+        for bad in ["gpt-5", "/gpt-5", "openai/"] {
+            assert!(split_model_id(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]
@@ -1488,30 +1484,15 @@ mod tests {
     #[test]
     fn build_prompt_async_request_carries_the_reasoning_variant() {
         // A picked reasoning level rides on `variant` (OpenCode's
-        // per-prompt effort selector) and serializes into the body.
-        let req = build_prompt_async_request(
-            "hi".into(),
-            Some("anthropic/claude-sonnet-4-5"),
-            Some("high"),
-            &[],
-        )
-        .unwrap();
-        assert_eq!(req.variant.as_deref(), Some("high"));
-        let json = serde_json::to_value(&req).unwrap();
-        assert_eq!(json["variant"], "high");
-    }
-
-    #[test]
-    fn build_prompt_async_request_normalizes_blank_variant_to_none() {
-        // A cleared picker (empty/whitespace) must not send `variant: ""`.
-        let req = build_prompt_async_request("hi".into(), Some("openai/gpt-5"), Some("   "), &[])
-            .unwrap();
-        assert_eq!(req.variant, None);
-        let json = serde_json::to_value(&req).unwrap();
-        assert!(
-            json.get("variant").is_none(),
-            "blank variant must be omitted"
-        );
+        // per-prompt effort selector) and serializes into the body; a
+        // cleared picker (empty/whitespace) must not send `variant: ""`.
+        for (variant, expected) in [(Some("high"), Some("high")), (Some("   "), None)] {
+            let req = build_prompt_async_request("hi".into(), Some("openai/gpt-5"), variant, &[])
+                .unwrap();
+            assert_eq!(req.variant.as_deref(), expected, "{variant:?}");
+            let json = serde_json::to_value(&req).unwrap();
+            assert_eq!(json.get("variant").and_then(|v| v.as_str()), expected, "{variant:?}");
+        }
     }
 
     #[test]
@@ -1545,98 +1526,98 @@ mod tests {
         );
     }
 
-    #[test]
-    fn translate_session_idle_emits_turn_completed_success() {
-        let event = OpenCodeEvent::Known(KnownEvent::SessionIdle(
-            super::super::protocol::SessionIdle {
-                session_id: "s1".into(),
-            },
-        ));
-        let out = opencode_event_to_runtime(event, &ctx(), None);
-        assert_eq!(out.len(), 1);
-        match &out[0] {
-            ProviderRuntimeEvent::TurnCompleted { status, .. } => {
-                assert!(matches!(status, TurnStatus::Success));
-            }
-            other => panic!("wrong event: {other:?}"),
-        }
+    fn idle_event(session: &str) -> OpenCodeEvent {
+        OpenCodeEvent::Known(KnownEvent::SessionIdle(super::super::protocol::SessionIdle {
+            session_id: session.into(),
+        }))
     }
 
-    #[test]
-    fn translate_part_delta_emits_content_delta_text() {
-        let event = OpenCodeEvent::Known(KnownEvent::MessagePartDelta(
+    fn delta_event(session: &str, field: &str, delta: &str) -> OpenCodeEvent {
+        OpenCodeEvent::Known(KnownEvent::MessagePartDelta(
             super::super::protocol::MessagePartDelta {
-                session_id: "s1".into(),
+                session_id: session.into(),
                 message_id: "m1".into(),
                 part_id: "p1".into(),
-                field: "text".into(),
-                delta: "hi".into(),
+                field: field.into(),
+                delta: delta.into(),
             },
-        ));
-        let out = opencode_event_to_runtime(event, &ctx(), None);
-        assert_eq!(out.len(), 1);
-        match &out[0] {
-            ProviderRuntimeEvent::ContentDelta {
-                delta: ContentDelta::Text { text },
-                ..
-            } => assert_eq!(text, "hi"),
-            other => panic!("wrong event: {other:?}"),
-        }
+        ))
     }
 
-    #[test]
-    fn translate_part_delta_skips_non_text_field() {
-        let event = OpenCodeEvent::Known(KnownEvent::MessagePartDelta(
-            super::super::protocol::MessagePartDelta {
-                session_id: "s1".into(),
-                message_id: "m1".into(),
-                part_id: "p1".into(),
-                field: "title".into(),
-                delta: "filename.rs".into(),
-            },
-        ));
-        let out = opencode_event_to_runtime(event, &ctx(), None);
-        assert!(out.is_empty());
-    }
-
-    #[test]
-    fn translate_text_part_updated_emits_assistant_text() {
-        let event = OpenCodeEvent::Known(KnownEvent::MessagePartUpdated(
+    fn text_part_event(session: &str, text: &str, synthetic: Option<bool>) -> OpenCodeEvent {
+        OpenCodeEvent::Known(KnownEvent::MessagePartUpdated(
             super::super::protocol::MessagePartUpdated {
                 part: PartPayload::Text(super::super::protocol::TextPart {
                     id: "p1".into(),
-                    session_id: "s1".into(),
+                    session_id: session.into(),
                     message_id: "m1".into(),
-                    text: "Hello, world.".into(),
-                    synthetic: None,
+                    text: text.into(),
+                    synthetic,
                 }),
             },
-        ));
-        let out = opencode_event_to_runtime(event, &ctx(), None);
-        assert_eq!(out.len(), 1);
-        match &out[0] {
-            ProviderRuntimeEvent::ItemCompleted {
-                item: CompletedItem::AssistantText { text },
-                ..
-            } => assert_eq!(text, "Hello, world."),
-            other => panic!("wrong event: {other:?}"),
-        }
+        ))
     }
 
     #[test]
-    fn translate_synthetic_text_part_drops_event() {
-        let event = OpenCodeEvent::Known(KnownEvent::MessagePartUpdated(
-            super::super::protocol::MessagePartUpdated {
-                part: PartPayload::Text(super::super::protocol::TextPart {
-                    id: "p1".into(),
-                    session_id: "s1".into(),
-                    message_id: "m1".into(),
-                    text: "synthetic".into(),
-                    synthetic: Some(true),
-                }),
-            },
-        ));
-        assert!(opencode_event_to_runtime(event, &ctx(), None).is_empty());
+    fn session_idle_completes_only_the_parent_turn() {
+        let out = opencode_event_to_runtime(idle_event("s1"), &ctx(), None);
+        assert!(
+            matches!(
+                out.as_slice(),
+                [ProviderRuntimeEvent::TurnCompleted { status: TurnStatus::Success, .. }]
+            ),
+            "{out:?}"
+        );
+        assert!(
+            opencode_event_to_runtime(idle_event("ses_child"), &ctx(), Some("ses_child"))
+                .is_empty(),
+            "child idle must not emit TurnCompleted"
+        );
+    }
+
+    #[test]
+    fn part_delta_streams_text_fields_tagged_by_session() {
+        for subagent in [None, Some("ses_child")] {
+            let out = opencode_event_to_runtime(delta_event("s1", "text", "hi"), &ctx(), subagent);
+            assert!(
+                matches!(
+                    out.as_slice(),
+                    [ProviderRuntimeEvent::ContentDelta { delta: ContentDelta::Text { text }, subagent_id, .. }]
+                        if text == "hi" && subagent_id.as_deref() == subagent
+                ),
+                "{subagent:?}: {out:?}"
+            );
+        }
+        // Non-text fields (e.g. a tool title) are not transcript text.
+        assert!(
+            opencode_event_to_runtime(delta_event("s1", "title", "filename.rs"), &ctx(), None)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn text_part_updated_emits_assistant_text_tagged_by_session() {
+        for subagent in [None, Some("ses_child")] {
+            let out = opencode_event_to_runtime(
+                text_part_event("s1", "Hello, world.", None),
+                &ctx(),
+                subagent,
+            );
+            assert!(
+                matches!(
+                    out.as_slice(),
+                    [ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::AssistantText { text }, subagent_id, .. }]
+                        if text == "Hello, world." && subagent_id.as_deref() == subagent
+                ),
+                "{subagent:?}: {out:?}"
+            );
+        }
+        assert!(opencode_event_to_runtime(
+            text_part_event("s1", "synthetic", Some(true)),
+            &ctx(),
+            None
+        )
+        .is_empty());
     }
 
     #[test]
@@ -1713,14 +1694,13 @@ mod tests {
             },
         ));
         let out = opencode_event_to_runtime(event, &ctx(), None);
-        assert_eq!(out.len(), 2);
-        match &out[1] {
-            ProviderRuntimeEvent::ItemCompleted {
-                item: CompletedItem::ToolResult { is_error, .. },
-                ..
-            } => assert!(*is_error),
-            other => panic!("wrong: {other:?}"),
-        }
+        assert!(matches!(
+            out.as_slice(),
+            [
+                ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { .. }, .. },
+                ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolResult { is_error: true, .. }, .. },
+            ]
+        ), "{out:?}");
     }
 
     #[test]
@@ -1908,6 +1888,8 @@ mod tests {
         }
     }
 
+    // Also pins that even on completion the `task` tool produces only the
+    // subagent card, never generic ToolUse/ToolResult items.
     #[test]
     fn task_completed_parses_result_envelope_and_duration() {
         let event = task_part_event(serde_json::json!({
@@ -1977,25 +1959,6 @@ mod tests {
     }
 
     #[test]
-    fn task_tool_never_emits_generic_tool_card() {
-        // Even on completion the `task` tool must not produce
-        // ToolUse/ToolResult items — only the subagent card.
-        let event = task_part_event(serde_json::json!({
-            "status": "completed",
-            "input": {},
-            "output": "<task id=\"ses_child\" state=\"completed\"><task_result>ok</task_result></task>",
-            "metadata": { "sessionId": "ses_child" },
-            "time": { "start": 1, "end": 2 }
-        }));
-        let out = opencode_event_to_runtime(event, &ctx(), None);
-        assert!(
-            out.iter()
-                .all(|e| matches!(e, ProviderRuntimeEvent::SubagentUpdated { .. })),
-            "task tool must not emit generic ItemCompleted cards"
-        );
-    }
-
-    #[test]
     fn parse_task_envelope_extracts_result_and_error_bodies() {
         let ok = parse_task_envelope(
             "<task id=\"ses_x\" state=\"completed\">\n<task_result>\nhello\n</task_result>\n</task>",
@@ -2016,54 +1979,6 @@ mod tests {
     }
 
     // ── Child-session routing ───────────────────────────────────────
-
-    #[test]
-    fn child_text_part_routes_with_subagent_id() {
-        let event = OpenCodeEvent::Known(KnownEvent::MessagePartUpdated(
-            super::super::protocol::MessagePartUpdated {
-                part: PartPayload::Text(super::super::protocol::TextPart {
-                    id: "p1".into(),
-                    session_id: "ses_child".into(),
-                    message_id: "m1".into(),
-                    text: "child reply".into(),
-                    synthetic: None,
-                }),
-            },
-        ));
-        let out = opencode_event_to_runtime(event, &ctx(), Some("ses_child"));
-        assert_eq!(out.len(), 1);
-        match &out[0] {
-            ProviderRuntimeEvent::ItemCompleted {
-                subagent_id,
-                item: CompletedItem::AssistantText { text },
-                ..
-            } => {
-                assert_eq!(subagent_id.as_deref(), Some("ses_child"));
-                assert_eq!(text, "child reply");
-            }
-            other => panic!("wrong event: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn child_delta_routes_with_subagent_id() {
-        let event = OpenCodeEvent::Known(KnownEvent::MessagePartDelta(
-            super::super::protocol::MessagePartDelta {
-                session_id: "ses_child".into(),
-                message_id: "m1".into(),
-                part_id: "p1".into(),
-                field: "text".into(),
-                delta: "hi".into(),
-            },
-        ));
-        let out = opencode_event_to_runtime(event, &ctx(), Some("ses_child"));
-        match &out[0] {
-            ProviderRuntimeEvent::ContentDelta { subagent_id, .. } => {
-                assert_eq!(subagent_id.as_deref(), Some("ses_child"));
-            }
-            other => panic!("wrong event: {other:?}"),
-        }
-    }
 
     #[test]
     fn child_tool_part_routes_with_subagent_id() {
@@ -2092,30 +2007,6 @@ mod tests {
             }
         }))
         .unwrap()
-    }
-
-    #[test]
-    fn child_session_idle_does_not_complete_parent_turn() {
-        let event = OpenCodeEvent::Known(KnownEvent::SessionIdle(
-            super::super::protocol::SessionIdle {
-                session_id: "ses_child".into(),
-            },
-        ));
-        assert!(
-            opencode_event_to_runtime(event, &ctx(), Some("ses_child")).is_empty(),
-            "child idle must not emit TurnCompleted"
-        );
-    }
-
-    #[test]
-    fn parent_session_idle_completes_turn() {
-        let event = OpenCodeEvent::Known(KnownEvent::SessionIdle(
-            super::super::protocol::SessionIdle {
-                session_id: "ses_root".into(),
-            },
-        ));
-        let out = opencode_event_to_runtime(event, &ctx(), None);
-        assert!(matches!(out[0], ProviderRuntimeEvent::TurnCompleted { .. }));
     }
 
     #[test]

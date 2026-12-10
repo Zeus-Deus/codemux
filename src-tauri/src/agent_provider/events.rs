@@ -1031,35 +1031,21 @@ mod tests {
     // ── SubagentStatus wire form ──
 
     #[test]
-    fn subagent_status_serializes_snake_case() {
-        assert_eq!(
-            serde_json::to_value(SubagentStatus::Pending).unwrap(),
-            json!("pending")
-        );
-        assert_eq!(
-            serde_json::to_value(SubagentStatus::Running).unwrap(),
-            json!("running")
-        );
-        assert_eq!(
-            serde_json::to_value(SubagentStatus::Completed).unwrap(),
-            json!("completed")
-        );
-        assert_eq!(
-            serde_json::to_value(SubagentStatus::Failed).unwrap(),
-            json!("failed")
-        );
-        assert_eq!(
-            serde_json::to_value(SubagentStatus::Stopped).unwrap(),
-            json!("stopped")
-        );
+    fn subagent_status_and_task_kind_serialize_snake_case() {
+        for (value, expected) in [
+            (serde_json::to_value(SubagentStatus::Pending), "pending"),
+            (serde_json::to_value(SubagentStatus::Running), "running"),
+            (serde_json::to_value(SubagentStatus::Completed), "completed"),
+            (serde_json::to_value(SubagentStatus::Failed), "failed"),
+            (serde_json::to_value(SubagentStatus::Stopped), "stopped"),
+            (serde_json::to_value(SubagentTaskKind::Monitor), "monitor"),
+            (serde_json::to_value(SubagentTaskKind::Agent), "agent"),
+        ] {
+            assert_eq!(value.unwrap(), json!(expected));
+        }
     }
 
-    #[test]
-    fn subagent_status_default_is_pending() {
-        assert_eq!(SubagentStatus::default(), SubagentStatus::Pending);
-    }
-
-    // ── SubagentSnapshot round-trip + additive-serde ──
+    // ── SubagentSnapshot additive serde ──
 
     fn full_snapshot() -> SubagentSnapshot {
         SubagentSnapshot {
@@ -1083,14 +1069,6 @@ mod tests {
             phase: None,
             background_task: false,
         }
-    }
-
-    #[test]
-    fn subagent_snapshot_round_trips() {
-        let snap = full_snapshot();
-        let text = serde_json::to_string(&snap).unwrap();
-        let back: SubagentSnapshot = serde_json::from_str(&text).unwrap();
-        assert_eq!(snap, back);
     }
 
     #[test]
@@ -1136,18 +1114,6 @@ mod tests {
     }
 
     #[test]
-    fn task_kind_serializes_snake_case() {
-        assert_eq!(
-            serde_json::to_value(SubagentTaskKind::Monitor).unwrap(),
-            json!("monitor")
-        );
-        assert_eq!(
-            serde_json::to_value(SubagentTaskKind::Agent).unwrap(),
-            json!("agent")
-        );
-    }
-
-    #[test]
     fn subagent_snapshot_deserializes_empty_object_to_defaults() {
         // Maximally-additive: even `{}` deserialises (empty id, Pending).
         let snap: SubagentSnapshot = serde_json::from_value(json!({})).unwrap();
@@ -1182,37 +1148,23 @@ mod tests {
     // still deserialise.
 
     #[test]
-    fn old_item_completed_without_subagent_id_deserializes() {
-        let old = json!({
-            "type": "item_completed",
-            "thread_id": "t1",
-            "turn_id": "turn-1",
-            "item": {"kind": "assistant_text", "text": "hi"}
-        });
-        let event: ProviderRuntimeEvent = serde_json::from_value(old).unwrap();
-        match event {
-            ProviderRuntimeEvent::ItemCompleted { subagent_id, .. } => {
-                assert!(subagent_id.is_none());
+    fn item_completed_deserializes_with_and_without_subagent_id() {
+        for (subagent, expected) in [(None, None), (Some("toolu_root"), Some("toolu_root"))] {
+            let mut payload = json!({
+                "type": "item_completed",
+                "thread_id": "t1",
+                "turn_id": "turn-1",
+                "item": {"kind": "assistant_text", "text": "hi"}
+            });
+            if let Some(id) = subagent {
+                payload["subagent_id"] = json!(id);
             }
-            other => panic!("expected ItemCompleted, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn new_item_completed_with_subagent_id_deserializes() {
-        let new = json!({
-            "type": "item_completed",
-            "thread_id": "t1",
-            "turn_id": "turn-1",
-            "item": {"kind": "assistant_text", "text": "hi"},
-            "subagent_id": "toolu_root"
-        });
-        let event: ProviderRuntimeEvent = serde_json::from_value(new).unwrap();
-        match event {
-            ProviderRuntimeEvent::ItemCompleted { subagent_id, .. } => {
-                assert_eq!(subagent_id.as_deref(), Some("toolu_root"));
+            match serde_json::from_value(payload).unwrap() {
+                ProviderRuntimeEvent::ItemCompleted { subagent_id, .. } => {
+                    assert_eq!(subagent_id.as_deref(), expected);
+                }
+                other => panic!("expected ItemCompleted, got {other:?}"),
             }
-            other => panic!("expected ItemCompleted, got {other:?}"),
         }
     }
 

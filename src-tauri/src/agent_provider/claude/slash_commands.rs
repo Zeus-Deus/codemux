@@ -255,25 +255,20 @@ mod tests {
     }
 
     #[test]
-    fn drops_double_underscore_internal_commands() {
+    fn drops_internal_and_cli_hidden_commands_the_sdk_still_reports() {
+        // Every plain name here is `isHidden` in the deployed CLI registry
+        // but comes back from the SDK's command list regardless; `__`
+        // names are internal. The filter is case-insensitive and
+        // slash-tolerant.
         let out = dedupe_commands(vec![
-            sdk("compact", "Compact the conversation", ""),
             sdk(
                 "__remote-workflow",
                 "Run the workflow script delivered in this session environment",
                 "",
             ),
-        ]);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].name, "compact");
-    }
-
-    #[test]
-    fn drops_cli_hidden_commands_the_sdk_still_reports() {
-        // Every name here is `isHidden` in the deployed CLI registry
-        // but comes back from the SDK's command list regardless.
-        let out = dedupe_commands(vec![
-            sdk("heapdump", "Dump the JS heap to ~/Desktop", ""),
+            // Not a duplicate of any other row, so only the hidden filter
+            // can drop it.
+            sdk("/HeapDump", "Dump the JS heap to ~/Desktop", ""),
             sdk("workflow-launch-exec", "Execute a handoff", ""),
             sdk("design-consent", "Grant access", ""),
             sdk("design-revoke", "Revoke access", ""),
@@ -282,12 +277,6 @@ mod tests {
         ]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "usage-credits");
-    }
-
-    #[test]
-    fn hidden_filter_is_case_insensitive_and_slash_tolerant() {
-        let out = dedupe_commands(vec![sdk("/HeapDump", "shouting", "")]);
-        assert!(out.is_empty());
     }
 
     #[test]

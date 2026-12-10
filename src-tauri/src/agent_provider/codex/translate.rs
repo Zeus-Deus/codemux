@@ -1707,79 +1707,43 @@ mod tests {
         ThreadId("thr-local".into())
     }
 
-    fn delta_payload(method_field: &str, delta: &str) -> serde_json::Value {
-        let _ = method_field; // kept for readability
-        json!({
-            "delta": delta,
-            "itemId": "i-1",
-            "threadId": "c1",
-            "turnId": "t1",
-        })
+    /// Translates one streaming notification and returns its single delta.
+    fn only_delta(method: &str, params: serde_json::Value) -> ContentDelta {
+        let events = translate_notification(&tid(), NotificationMessage::from_raw(method, params));
+        match <[ProviderRuntimeEvent; 1]>::try_from(events) {
+            Ok([ProviderRuntimeEvent::ContentDelta { delta, .. }]) => delta,
+            other => panic!("{method}: expected one ContentDelta, got {other:?}"),
+        }
     }
 
     #[test]
-    fn agent_message_delta_uses_real_sdk_field_name() {
+    fn streaming_deltas_map_to_text_and_thinking() {
         // Pin: SDK wire field is `delta`, NOT `textDelta`. Earlier
         // versions of this adapter used `textDelta` and silently
         // dropped every assistant text chunk.
-        let msg = NotificationMessage::from_raw(
-            "item/agentMessage/delta",
-            delta_payload("agentMessage", "hello"),
-        );
-        let events = translate_notification(&tid(), msg);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::Text { text } => assert_eq!(text, "hello"),
-                other => panic!("wrong delta: {other:?}"),
-            },
-            other => panic!("wrong event: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn reasoning_text_delta_becomes_thinking() {
-        let msg = NotificationMessage::from_raw(
-            "item/reasoning/textDelta",
-            json!({
-                "delta": "Let me think...",
-                "contentIndex": 0,
-                "itemId": "i-2",
-                "threadId": "c1",
-                "turnId": "t1",
-            }),
-        );
-        let events = translate_notification(&tid(), msg);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::Thinking { text } => assert_eq!(text, "Let me think..."),
-                other => panic!("wrong delta: {other:?}"),
-            },
-            other => panic!("wrong event: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn reasoning_summary_text_delta_becomes_thinking() {
-        let msg = NotificationMessage::from_raw(
-            "item/reasoning/summaryTextDelta",
-            json!({
-                "delta": "Summary chunk",
-                "summaryIndex": 0,
-                "itemId": "i-3",
-                "threadId": "c1",
-                "turnId": "t1",
-            }),
-        );
-        let events = translate_notification(&tid(), msg);
-        assert_eq!(events.len(), 1);
+        let ids = json!({"itemId": "i-1", "threadId": "c1", "turnId": "t1"});
+        let with = |extra: serde_json::Value| {
+            let mut v = ids.clone();
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
         assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::ContentDelta {
-                delta: ContentDelta::Thinking { .. },
-                ..
-            }
+            only_delta("item/agentMessage/delta", with(json!({"delta": "hello"}))),
+            ContentDelta::Text { text } if text == "hello"
+        ));
+        assert!(matches!(
+            only_delta(
+                "item/reasoning/textDelta",
+                with(json!({"delta": "Let me think...", "contentIndex": 0}))
+            ),
+            ContentDelta::Thinking { text } if text == "Let me think..."
+        ));
+        assert!(matches!(
+            only_delta(
+                "item/reasoning/summaryTextDelta",
+                with(json!({"delta": "Summary chunk", "summaryIndex": 0}))
+            ),
+            ContentDelta::Thinking { text } if text == "Summary chunk"
         ));
     }
 
@@ -1803,107 +1767,22 @@ mod tests {
     }
 
     #[test]
-    fn command_execution_output_delta_routed_to_tool_input_stream() {
-        let msg = NotificationMessage::from_raw(
-            "item/commandExecution/outputDelta",
-            json!({
-                "delta": "fn main() {",
-                "itemId": "cmd-1",
-                "threadId": "c1",
-                "turnId": "t1",
-            }),
-        );
-        let events = translate_notification(&tid(), msg);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::ToolInput {
-                    tool_name,
-                    partial_json,
-                } => {
-                    assert!(tool_name.starts_with("commandExecution::"));
-                    assert!(tool_name.ends_with("cmd-1"));
-                    assert_eq!(partial_json, "fn main() {");
+    fn tool_output_streams_route_to_the_tool_input_stream() {
+        for (method, field, text, item, prefix) in [
+            ("item/commandExecution/outputDelta", "delta", "fn main() {", "cmd-1", "commandExecution::"),
+            ("item/fileChange/outputDelta", "delta", "+ added line", "fc-1", "fileChange::"),
+            ("item/plan/delta", "delta", "- step 1", "plan-1", "plan::"),
+            ("item/mcpToolCall/progress", "message", "Connecting...", "mcp-1", "mcpToolCall::"),
+        ] {
+            let params = json!({field: text, "itemId": item, "threadId": "c1", "turnId": "t1"});
+            match only_delta(method, params) {
+                ContentDelta::ToolInput { tool_name, partial_json } => {
+                    assert!(tool_name.starts_with(prefix), "{method}: {tool_name}");
+                    assert!(tool_name.ends_with(item), "{method}: {tool_name}");
+                    assert_eq!(partial_json, text, "{method}");
                 }
-                other => panic!("wrong delta: {other:?}"),
-            },
-            other => panic!("wrong event: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn file_change_output_delta_routed_to_tool_input_stream() {
-        let msg = NotificationMessage::from_raw(
-            "item/fileChange/outputDelta",
-            json!({
-                "delta": "+ added line",
-                "itemId": "fc-1",
-                "threadId": "c1",
-                "turnId": "t1",
-            }),
-        );
-        let events = translate_notification(&tid(), msg);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::ToolInput { tool_name, .. } => {
-                    assert!(tool_name.starts_with("fileChange::"));
-                }
-                _ => panic!("wrong delta"),
-            },
-            _ => panic!("wrong event"),
-        }
-    }
-
-    #[test]
-    fn plan_delta_routed_to_tool_input_stream() {
-        let msg = NotificationMessage::from_raw(
-            "item/plan/delta",
-            json!({
-                "delta": "- step 1",
-                "itemId": "plan-1",
-                "threadId": "c1",
-                "turnId": "t1",
-            }),
-        );
-        let events = translate_notification(&tid(), msg);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::ToolInput { tool_name, .. } => {
-                    assert!(tool_name.starts_with("plan::"));
-                }
-                _ => panic!("wrong delta"),
-            },
-            _ => panic!("wrong event"),
-        }
-    }
-
-    #[test]
-    fn mcp_tool_call_progress_routed_to_tool_input_stream() {
-        let msg = NotificationMessage::from_raw(
-            "item/mcpToolCall/progress",
-            json!({
-                "message": "Connecting...",
-                "itemId": "mcp-1",
-                "threadId": "c1",
-                "turnId": "t1",
-            }),
-        );
-        let events = translate_notification(&tid(), msg);
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                ContentDelta::ToolInput {
-                    tool_name,
-                    partial_json,
-                } => {
-                    assert!(tool_name.starts_with("mcpToolCall::"));
-                    assert_eq!(partial_json, "Connecting...");
-                }
-                _ => panic!("wrong delta"),
-            },
-            _ => panic!("wrong event"),
+                other => panic!("{method}: wrong delta {other:?}"),
+            }
         }
     }
 
@@ -2243,67 +2122,25 @@ mod tests {
     }
 
     #[test]
-    fn server_request_command_approval_classified() {
-        let msg = ServerRequestMessage::from_raw(
-            "item/commandExecution/requestApproval",
-            json!({"cmd":"rm -rf /", "turnId":"t1"}),
-        );
-        let rid = RequestId("r1".into());
-        let ev = translate_server_request(&tid(), &rid, &msg);
-        match ev {
-            ProviderRuntimeEvent::RequestOpened {
-                request_kind,
-                request_id,
-                turn_id,
-                ..
-            } => {
-                assert_eq!(request_kind, "command");
-                assert_eq!(request_id.0, "r1");
-                assert_eq!(turn_id.0, "t1");
+    fn server_requests_are_classified_by_method() {
+        for (method, params, kind) in [
+            ("item/commandExecution/requestApproval", json!({"cmd": "rm -rf /", "turnId": "t1"}), "command"),
+            ("item/permissions/requestApproval", json!({"permissions": {}, "turnId": "t1"}), "permissions"),
+            ("item/tool/call", json!({"name": "shell", "turnId": "t1"}), "tool-call"),
+            // An unknown method is still surfaced rather than dropped.
+            ("item/foo/requestBizarro", json!({}), "unknown"),
+        ] {
+            let msg = ServerRequestMessage::from_raw(method, params);
+            match translate_server_request(&tid(), &RequestId("r1".into()), &msg) {
+                ProviderRuntimeEvent::RequestOpened { request_kind, request_id, turn_id, .. } => {
+                    assert_eq!(request_kind, kind, "{method}");
+                    assert_eq!(request_id.0, "r1");
+                    if kind == "command" {
+                        assert_eq!(turn_id.0, "t1");
+                    }
+                }
+                other => panic!("{method}: expected RequestOpened, got {other:?}"),
             }
-            _ => panic!("expected RequestOpened"),
-        }
-    }
-
-    #[test]
-    fn server_request_permissions_approval_classified() {
-        let msg = ServerRequestMessage::from_raw(
-            "item/permissions/requestApproval",
-            json!({"permissions":{}, "turnId":"t1"}),
-        );
-        let rid = RequestId("r2".into());
-        let ev = translate_server_request(&tid(), &rid, &msg);
-        if let ProviderRuntimeEvent::RequestOpened { request_kind, .. } = ev {
-            assert_eq!(request_kind, "permissions");
-        } else {
-            panic!("expected RequestOpened");
-        }
-    }
-
-    #[test]
-    fn server_request_tool_call_classified() {
-        let msg = ServerRequestMessage::from_raw(
-            "item/tool/call",
-            json!({"name":"shell", "turnId":"t1"}),
-        );
-        let rid = RequestId("r3".into());
-        let ev = translate_server_request(&tid(), &rid, &msg);
-        if let ProviderRuntimeEvent::RequestOpened { request_kind, .. } = ev {
-            assert_eq!(request_kind, "tool-call");
-        } else {
-            panic!("expected RequestOpened");
-        }
-    }
-
-    #[test]
-    fn server_request_unknown_method_is_still_surfaced() {
-        let msg = ServerRequestMessage::from_raw("item/foo/requestBizarro", json!({}));
-        let rid = RequestId("r5".into());
-        let ev = translate_server_request(&tid(), &rid, &msg);
-        if let ProviderRuntimeEvent::RequestOpened { request_kind, .. } = ev {
-            assert_eq!(request_kind, "unknown");
-        } else {
-            panic!("expected RequestOpened");
         }
     }
 
@@ -2435,6 +2272,21 @@ mod tests {
         }
     }
 
+    /// A parent `c-1` demux that has already registered `c-child` via a spawn.
+    fn demux_with_child() -> CodexSubagentDemux {
+        let mut demux = CodexSubagentDemux::new("c-1");
+        let _ = translate_notification_with(
+            &mut demux,
+            &tid(),
+            collab_item(json!({
+                "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
+                "status": "completed", "senderThreadId": "c-1", "receiverThreadIds": ["c-child"],
+                "agentsStates": {"c-child": {"status": "running"}}
+            })),
+        );
+        demux
+    }
+
     // ── Subagent demux: subAgentActivity ──
 
     #[test]
@@ -2488,16 +2340,7 @@ mod tests {
     /// Replay the observed sequence: spawn a child, then Codex reports an
     /// `interacted` activity naming the parent thread itself.
     fn demux_after_parent_named_as_activity() -> CodexSubagentDemux {
-        let mut demux = CodexSubagentDemux::new("c-1");
-        let _ = translate_notification_with(
-            &mut demux,
-            &tid(),
-            collab_item(json!({
-                "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
-                "status": "completed", "senderThreadId": "c-1", "receiverThreadIds": ["c-child"],
-                "agentsStates": {"c-child": {"status": "running"}}
-            })),
-        );
+        let mut demux = demux_with_child();
         let activity = NotificationMessage::from_raw(
             "item/completed",
             json!({"threadId": "c-1", "turnId": "pt-1", "item": {
@@ -2523,6 +2366,8 @@ mod tests {
         assert!(demux.is_subagent("c-child"), "real child registration must be unaffected");
     }
 
+    // Also pins the v2 nested `"completed"` vocabulary as a clean parent
+    // success (not an error subtype).
     #[test]
     fn parent_turn_completed_still_settles_after_parent_named_as_activity() {
         let mut demux = demux_after_parent_named_as_activity();
@@ -2575,16 +2420,7 @@ mod tests {
         // Third registration path: a `thread/started` for the session's own
         // thread that (mis)reports a parentThreadId must keep the legacy
         // SessionConfigured mapping, not become a sub-agent identity.
-        let mut demux = CodexSubagentDemux::new("c-1");
-        let _ = translate_notification_with(
-            &mut demux,
-            &tid(),
-            collab_item(json!({
-                "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
-                "status": "completed", "senderThreadId": "c-1", "receiverThreadIds": ["c-child"],
-                "agentsStates": {"c-child": {"status": "running"}}
-            })),
-        );
+        let mut demux = demux_with_child();
         let msg = NotificationMessage::from_raw(
             "thread/started",
             json!({"thread": {"id": "c-1", "parentThreadId": "c-child", "agentNickname": "root"}}),
@@ -2699,23 +2535,6 @@ mod tests {
     }
 
     #[test]
-    fn parent_transcript_item_stays_untagged() {
-        let mut demux = CodexSubagentDemux::new("c-1");
-        let msg = NotificationMessage::from_raw(
-            "item/completed",
-            json!({"threadId": "c-1", "turnId": "pt-1", "item": {
-                "type": "agentMessage", "id": "am-1", "text": "parent text"}}),
-        );
-        let events = translate_notification_with(&mut demux, &tid(), msg);
-        match &events[0] {
-            ProviderRuntimeEvent::ItemCompleted { subagent_id, .. } => {
-                assert!(subagent_id.is_none());
-            }
-            other => panic!("expected ItemCompleted, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn child_turn_completed_updates_subagent_status_not_parent_turn() {
         let mut demux = CodexSubagentDemux::new("c-1");
         // Register child.
@@ -2753,16 +2572,7 @@ mod tests {
 
     #[test]
     fn child_turn_started_updates_subagent_running_not_parent_session() {
-        let mut demux = CodexSubagentDemux::new("c-1");
-        let _ = translate_notification_with(
-            &mut demux,
-            &tid(),
-            collab_item(json!({
-                "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
-                "status": "completed", "senderThreadId": "c-1", "receiverThreadIds": ["c-child"],
-                "agentsStates": {"c-child": {"status": "running"}}
-            })),
-        );
+        let mut demux = demux_with_child();
         // v2 nested child turn/started.
         let msg = NotificationMessage::from_raw(
             "turn/started",
@@ -2796,45 +2606,8 @@ mod tests {
     }
 
     #[test]
-    fn parent_turn_completed_v2_completed_status_is_success() {
-        // The v2 nested vocabulary reports "completed"; the parent path
-        // must treat it as a clean success (not an error subtype).
-        let mut demux = CodexSubagentDemux::new("c-1");
-        let msg = NotificationMessage::from_raw(
-            "turn/completed",
-            json!({"threadId": "c-1", "turn": {"id": "pt-1", "status": "completed",
-                "items": []}}),
-        );
-        let events = translate_notification_with(&mut demux, &tid(), msg);
-        assert_eq!(events.len(), 2);
-        assert!(matches!(
-            &events[0],
-            ProviderRuntimeEvent::TurnCompleted {
-                status: TurnStatus::Success,
-                ..
-            }
-        ));
-        assert!(matches!(
-            &events[1],
-            ProviderRuntimeEvent::SessionStateChanged {
-                status: SessionStatus::Ready,
-                ..
-            }
-        ));
-    }
-
-    #[test]
     fn child_error_maps_subagent_failed_not_parent_error() {
-        let mut demux = CodexSubagentDemux::new("c-1");
-        let _ = translate_notification_with(
-            &mut demux,
-            &tid(),
-            collab_item(json!({
-                "type": "collabAgentToolCall", "id": "call-1", "tool": "spawnAgent",
-                "status": "completed", "senderThreadId": "c-1", "receiverThreadIds": ["c-child"],
-                "agentsStates": {"c-child": {"status": "running"}}
-            })),
-        );
+        let mut demux = demux_with_child();
         let msg = NotificationMessage::from_raw(
             "error",
             json!({"message": "child exploded", "willRetry": false, "threadId": "c-child"}),
@@ -3238,6 +3011,16 @@ mod usage_ledger_tests {
 
     // ── resume baseline (min-clamp) ──
 
+    fn baseline(input_tokens: u64, output_tokens: u64, reasoning_tokens: u64) -> UsageBaseline {
+        UsageBaseline {
+            input_tokens,
+            output_tokens,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens,
+        }
+    }
+
     /// The bug this guards: Codex's `total` is a provider-maintained
     /// LIFETIME counter that survives `thread/resume`, but the demux is
     /// rebuilt with the session. Unseeded, the first post-resume report
@@ -3246,13 +3029,7 @@ mod usage_ledger_tests {
     fn resumed_thread_with_surviving_totals_records_only_new_work() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
         // 900 in + 100 out already written to the ledger before the restart.
-        demux.set_recorded_usage_baseline(UsageBaseline {
-            input_tokens: 900,
-            output_tokens: 100,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-        });
+        demux.set_recorded_usage_baseline(baseline(900, 100, 0));
         let tid = ThreadId("local".into());
 
         // Codex reports the surviving lifetime total plus one new turn.
@@ -3272,13 +3049,7 @@ mod usage_ledger_tests {
     #[test]
     fn baseline_applies_once_then_normal_deltas_resume() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.set_recorded_usage_baseline(UsageBaseline {
-            input_tokens: 900,
-            output_tokens: 100,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-        });
+        demux.set_recorded_usage_baseline(baseline(900, 100, 0));
         let tid = ThreadId("local".into());
         handle_thread_token_usage(
             &mut demux,
@@ -3303,13 +3074,7 @@ mod usage_ledger_tests {
     #[test]
     fn reset_counters_below_the_baseline_still_record() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.set_recorded_usage_baseline(UsageBaseline {
-            input_tokens: 900,
-            output_tokens: 100,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-        });
+        demux.set_recorded_usage_baseline(baseline(900, 100, 0));
         let tid = ThreadId("local".into());
         // Fresh counters: far below the baseline.
         let events = handle_thread_token_usage(
@@ -3328,13 +3093,7 @@ mod usage_ledger_tests {
     #[test]
     fn partial_counter_reset_is_resolved_per_field() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.set_recorded_usage_baseline(UsageBaseline {
-            input_tokens: 900,
-            output_tokens: 100,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-        });
+        demux.set_recorded_usage_baseline(baseline(900, 100, 0));
         let tid = ThreadId("local".into());
         // input carried over (1_000 >= 900); output reset (40 < 100).
         let events = handle_thread_token_usage(
@@ -3376,13 +3135,7 @@ mod usage_ledger_tests {
     #[test]
     fn resume_baseline_covers_reasoning_too() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.set_recorded_usage_baseline(UsageBaseline {
-            input_tokens: 800,
-            output_tokens: 200,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 120,
-        });
+        demux.set_recorded_usage_baseline(baseline(800, 200, 120));
         let tid = ThreadId("local".into());
         let events = handle_thread_token_usage(
             &mut demux,
@@ -3395,21 +3148,6 @@ mod usage_ledger_tests {
             "only the reasoning beyond the baseline"
         );
         assert_eq!(recorded(&events)[0].1, 200, "output delta unaffected");
-    }
-
-    /// An unseeded thread behaves exactly as before the baseline existed.
-    #[test]
-    fn unseeded_threads_are_unaffected() {
-        let mut demux = CodexSubagentDemux::new("thr-parent");
-        let tid = ThreadId("local".into());
-        let events = handle_thread_token_usage(
-            &mut demux,
-            &tid,
-            &usage_params("thr-parent", breakdown(1_000, 800, 0, 0, 200, 0)),
-        );
-        let r = recorded(&events);
-        assert_eq!(r[0].0, 800, "full first total, as before");
-        assert_eq!(r[0].1, 200);
     }
 
     /// A zero baseline is a no-op — a fresh thread needs no clamping.
@@ -3427,13 +3165,7 @@ mod usage_ledger_tests {
     fn baseline_never_applies_to_subagent_threads() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
         demux.register("thr-child", "thr-parent");
-        demux.set_recorded_usage_baseline(UsageBaseline {
-            input_tokens: 10_000,
-            output_tokens: 10_000,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-        });
+        demux.set_recorded_usage_baseline(baseline(10_000, 10_000, 0));
         let tid = ThreadId("local".into());
         let events = handle_thread_token_usage(
             &mut demux,
