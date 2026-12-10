@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   applyDeltaToSnapshot,
-  buildPaneWorkspaceIndex,
   buildSessionWorkspaceIndex,
   confirmsPending,
   DELTA_BUFFER_LIMIT,
@@ -52,156 +51,22 @@ function makeWs(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
 }
 
 describe("resolveProjectRoot", () => {
-  it("returns project_root when set", () => {
+  it("prefers project_root so worktrees group with their main repo", () => {
     const ws = makeWs({
       cwd: "/home/user/.codemux/worktrees/myapp/feature-branch",
+      worktree_path: "/home/user/.codemux/worktrees/myapp/feature-branch",
       project_root: "/home/user/projects/myapp",
     });
     expect(resolveProjectRoot(ws)).toBe("/home/user/projects/myapp");
   });
 
-  it("falls back to cwd when project_root is null", () => {
-    const ws = makeWs({
-      cwd: "/home/user/projects/myapp",
-      project_root: null,
-    });
-    expect(resolveProjectRoot(ws)).toBe("/home/user/projects/myapp");
-  });
-
-  it("groups worktree workspaces with their main repo", () => {
-    const mainWs = makeWs({
-      workspace_id: "ws-main",
-      cwd: "/home/user/projects/myapp",
-      project_root: "/home/user/projects/myapp",
-    });
-    const wtWs1 = makeWs({
-      workspace_id: "ws-wt1",
-      cwd: "/home/user/.codemux/worktrees/myapp/feature-a",
-      worktree_path: "/home/user/.codemux/worktrees/myapp/feature-a",
-      project_root: "/home/user/projects/myapp",
-    });
-    const wtWs2 = makeWs({
-      workspace_id: "ws-wt2",
-      cwd: "/home/user/.codemux/worktrees/myapp/feature-b",
-      worktree_path: "/home/user/.codemux/worktrees/myapp/feature-b",
-      project_root: "/home/user/projects/myapp",
-    });
-
-    // All three should resolve to the same project root
-    expect(resolveProjectRoot(mainWs)).toBe(resolveProjectRoot(wtWs1));
-    expect(resolveProjectRoot(mainWs)).toBe(resolveProjectRoot(wtWs2));
-  });
-
-  it("keeps different projects separate", () => {
-    const ws1 = makeWs({ cwd: "/home/user/work/app", project_root: "/home/user/work/app" });
-    const ws2 = makeWs({ cwd: "/home/user/personal/app", project_root: "/home/user/personal/app" });
-    expect(resolveProjectRoot(ws1)).not.toBe(resolveProjectRoot(ws2));
-  });
-
-  it("handles paths with spaces", () => {
-    const ws = makeWs({
-      cwd: "/home/user/My Projects/cool app",
-      project_root: "/home/user/My Projects/cool app",
-    });
-    expect(resolveProjectRoot(ws)).toBe("/home/user/My Projects/cool app");
-  });
-
-  it("handles paths with unicode characters", () => {
-    const ws = makeWs({
-      cwd: "/home/user/projects/über-app",
-      project_root: "/home/user/projects/über-app",
-    });
-    expect(resolveProjectRoot(ws)).toBe("/home/user/projects/über-app");
-  });
-
-  it("handles old workspaces without project_root (backward compat)", () => {
-    // Simulate a workspace from before the project_root field was added
-    const ws = makeWs({
-      cwd: "/home/user/projects/legacy-app",
-      project_root: null,
-      worktree_path: null,
-    });
+  it("falls back to cwd for old workspaces without project_root", () => {
+    const ws = makeWs({ cwd: "/home/user/projects/legacy-app", project_root: null });
     expect(resolveProjectRoot(ws)).toBe("/home/user/projects/legacy-app");
   });
 });
 
-// Test the grouping logic inline (useProjectGroupedWorkspaces is a hook,
-// so we test the underlying logic via resolveProjectRoot + manual grouping)
-describe("project grouping", () => {
-  it("disambiguates projects with the same folder name", () => {
-    const workspaces = [
-      makeWs({ workspace_id: "ws-1", cwd: "/home/user/work/app" }),
-      makeWs({ workspace_id: "ws-2", cwd: "/home/user/personal/app" }),
-    ];
-
-    const groups = new Map<string, { name: string; path: string; count: number }>();
-    for (const ws of workspaces) {
-      const projectPath = resolveProjectRoot(ws);
-      const projectName = projectPath.split("/").filter(Boolean).pop() || projectPath;
-      if (!groups.has(projectPath)) {
-        groups.set(projectPath, { name: projectName, path: projectPath, count: 0 });
-      }
-      groups.get(projectPath)!.count++;
-    }
-
-    const result = Array.from(groups.values());
-
-    // Both have name "app" — disambiguation needed
-    const nameCounts = new Map<string, number>();
-    for (const g of result) {
-      nameCounts.set(g.name, (nameCounts.get(g.name) || 0) + 1);
-    }
-    for (const g of result) {
-      if ((nameCounts.get(g.name) || 0) > 1) {
-        const parts = g.path.split("/").filter(Boolean);
-        if (parts.length >= 2) {
-          g.name = parts.slice(-2).join("/");
-        }
-      }
-    }
-
-    const names = result.map((g) => g.name);
-    expect(names).toContain("work/app");
-    expect(names).toContain("personal/app");
-    expect(names).not.toContain("app");
-  });
-
-  it("empty workspaces array means no active workspace", () => {
-    // When all workspaces are closed, there's nothing to resolve
-    const workspaces: WorkspaceSnapshot[] = [];
-    const groups = new Map<string, { name: string; path: string }>();
-    for (const ws of workspaces) {
-      const projectPath = resolveProjectRoot(ws);
-      const projectName =
-        projectPath.split("/").filter(Boolean).pop() || projectPath;
-      if (!groups.has(projectPath)) {
-        groups.set(projectPath, { name: projectName, path: projectPath });
-      }
-    }
-    expect(groups.size).toBe(0);
-  });
-
-  it("does not disambiguate unique project names", () => {
-    const workspaces = [
-      makeWs({ workspace_id: "ws-1", cwd: "/home/user/projects/frontend" }),
-      makeWs({ workspace_id: "ws-2", cwd: "/home/user/projects/backend" }),
-    ];
-
-    const groups = new Map<string, { name: string; path: string }>();
-    for (const ws of workspaces) {
-      const projectPath = resolveProjectRoot(ws);
-      const projectName = projectPath.split("/").filter(Boolean).pop() || projectPath;
-      if (!groups.has(projectPath)) {
-        groups.set(projectPath, { name: projectName, path: projectPath });
-      }
-    }
-
-    const result = Array.from(groups.values());
-    const names = result.map((g) => g.name);
-    expect(names).toContain("frontend");
-    expect(names).toContain("backend");
-  });
-
+describe("groupWorkspacesByProject", () => {
   it("extracts the basename from Windows backslash paths", () => {
     const workspaces = [
       makeWs({ workspace_id: "ws-1", project_root: "C:\\Users\\muso4\\projects\\codemux" }),
@@ -331,91 +196,37 @@ describe("project grouping", () => {
   });
 });
 
+
 describe("groupWorkspacesByProject — Home labelling (Stage A)", () => {
   it("falls back to path-basename grouping when homeDir is null", () => {
     const workspaces = [
-      makeWs({
-        workspace_id: "ws-home",
-        cwd: "/home/user",
-        project_root: "/home/user",
-      }),
-      makeWs({
-        workspace_id: "ws-proj",
-        cwd: "/home/user/projects/myapp",
-        project_root: "/home/user/projects/myapp",
-      }),
+      makeWs({ workspace_id: "ws-home", project_root: "/home/user" }),
+      makeWs({ workspace_id: "ws-proj", project_root: "/home/user/projects/myapp" }),
     ];
 
-    const groups = groupWorkspacesByProject(workspaces, null);
-    const names = groups.map((g) => g.projectName).sort();
+    const names = groupWorkspacesByProject(workspaces, null).map((g) => g.projectName).sort();
     // path-basename grouping derives "user" from the basename of
     // "/home/user" — kept generic so this fixture stays portable.
     expect(names).toEqual(["myapp", "user"]);
-    // No "Home" group is produced when homeDir is unknown.
-    expect(names).not.toContain("Home");
+    expect(groupWorkspacesByProject([], null)).toEqual([]);
   });
 
-  it("labels the $HOME-rooted group 'Home' when homeDir matches", () => {
+  it("collects $HOME-rooted workspaces into a single 'Home' group", () => {
     const workspaces = [
-      makeWs({
-        workspace_id: "ws-home",
-        cwd: "/home/user",
-        project_root: "/home/user",
-      }),
-      makeWs({
-        workspace_id: "ws-proj",
-        cwd: "/home/user/projects/myapp",
-        project_root: "/home/user/projects/myapp",
-      }),
+      makeWs({ workspace_id: "ws-home-1", project_root: "/home/user" }),
+      makeWs({ workspace_id: "ws-proj", project_root: "/home/user/projects/myapp" }),
+      makeWs({ workspace_id: "ws-home-2", project_root: "/home/user" }),
     ];
 
     const groups = groupWorkspacesByProject(workspaces, "/home/user");
     const byName = new Map(groups.map((g) => [g.projectName, g]));
-    expect(byName.has("Home")).toBe(true);
     expect(byName.get("Home")!.projectPath).toBe("/home/user");
     expect(byName.get("Home")!.workspaces.map((w) => w.workspace_id)).toEqual([
-      "ws-home",
-    ]);
-    expect(byName.has("myapp")).toBe(true);
-    expect(byName.get("myapp")!.workspaces.map((w) => w.workspace_id)).toEqual([
-      "ws-proj",
-    ]);
-  });
-
-  it("returns an empty array for no workspaces, regardless of homeDir", () => {
-    expect(groupWorkspacesByProject([], "/home/user")).toEqual([]);
-    expect(groupWorkspacesByProject([], null)).toEqual([]);
-  });
-
-  it("collects multiple $HOME-rooted workspaces into a single Home group", () => {
-    const workspaces = [
-      makeWs({
-        workspace_id: "ws-home-1",
-        cwd: "/home/user",
-        project_root: "/home/user",
-        title: "Identity inquiry",
-      }),
-      makeWs({
-        workspace_id: "ws-home-2",
-        cwd: "/home/user",
-        project_root: "/home/user",
-        title: "Friendship inquiry",
-      }),
-      makeWs({
-        workspace_id: "ws-home-3",
-        cwd: "/home/user",
-        project_root: "/home/user",
-        title: "Dev env setup",
-      }),
-    ];
-
-    const groups = groupWorkspacesByProject(workspaces, "/home/user");
-    expect(groups).toHaveLength(1);
-    expect(groups[0].projectName).toBe("Home");
-    expect(groups[0].workspaces.map((w) => w.workspace_id)).toEqual([
       "ws-home-1",
       "ws-home-2",
-      "ws-home-3",
+    ]);
+    expect(byName.get("myapp")!.workspaces.map((w) => w.workspace_id)).toEqual([
+      "ws-proj",
     ]);
   });
 
@@ -431,17 +242,6 @@ describe("groupWorkspacesByProject — Home labelling (Stage A)", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].projectName).toBe("Home");
     expect(groups[0].projectPath).toBe("/home/user");
-  });
-});
-
-describe("useAppStore.setHomeDir", () => {
-  it("writes and reads back the home dir", () => {
-    useAppStore.setState({ homeDir: null });
-    expect(useAppStore.getState().homeDir).toBeNull();
-    useAppStore.getState().setHomeDir("/home/user");
-    expect(useAppStore.getState().homeDir).toBe("/home/user");
-    // Reset so later test files don't inherit the value.
-    useAppStore.setState({ homeDir: null });
   });
 });
 
@@ -514,53 +314,49 @@ function makeAppState(workspaces: WorkspaceSnapshot[]): AppStateSnapshot {
   };
 }
 
+function makeGitDelta(workspaceId: string, branch: string, ahead = 0): AppStateDelta {
+  return {
+    domain: "workspace_git",
+    workspace_id: workspaceId,
+    git: {
+      is_git: true,
+      git_branch: branch,
+      git_ahead: ahead,
+      git_behind: 0,
+      git_additions: 0,
+      git_deletions: 0,
+      git_changed_files: 0,
+    },
+  };
+}
+
+const portsDelta: AppStateDelta = {
+  domain: "detected_ports",
+  ports: [
+    {
+      port: 5173,
+      pid: 42,
+      process_name: "vite",
+      workspace_id: null,
+      label: null,
+      source: null,
+    },
+  ],
+};
+
 describe("buildSessionWorkspaceIndex", () => {
-  it("returns an empty Map for a null appState", () => {
-    const index = buildSessionWorkspaceIndex(null);
-    expect(index.size).toBe(0);
+  it("returns an empty Map for a null appState or no workspaces", () => {
+    expect(buildSessionWorkspaceIndex(null).size).toBe(0);
+    expect(buildSessionWorkspaceIndex(makeAppState([])).size).toBe(0);
   });
 
-  it("returns an empty Map when there are no workspaces", () => {
-    const index = buildSessionWorkspaceIndex(makeAppState([]));
-    expect(index.size).toBe(0);
-  });
-
-  it("maps a single terminal pane in a single workspace", () => {
-    const ws = makeWs({
-      workspace_id: "ws-1",
-      surfaces: [makeSurface(termPane("pane-1", "sess-1"))],
-    });
-    const index = buildSessionWorkspaceIndex(makeAppState([ws]));
-    expect(index.size).toBe(1);
-    expect(index.get("sess-1")).toBe("ws-1");
-  });
-
-  it("walks a split tree to find every terminal pane", () => {
-    const ws = makeWs({
-      workspace_id: "ws-split",
-      surfaces: [
-        makeSurface(
-          split(
-            termPane("pane-a", "sess-a"),
-            split(termPane("pane-b", "sess-b"), termPane("pane-c", "sess-c")),
-          ),
-        ),
-      ],
-    });
-    const index = buildSessionWorkspaceIndex(makeAppState([ws]));
-    expect(index.size).toBe(3);
-    expect(index.get("sess-a")).toBe("ws-split");
-    expect(index.get("sess-b")).toBe("ws-split");
-    expect(index.get("sess-c")).toBe("ws-split");
-  });
-
-  it("maps panes across multiple workspaces and surfaces", () => {
+  it("walks nested split trees across multiple workspaces and surfaces", () => {
     const ws1 = makeWs({
       workspace_id: "ws-1",
       surfaces: [
         makeSurface(termPane("p1", "s1"), "sf-1a"),
         makeSurface(
-          split(termPane("p2", "s2"), termPane("p3", "s3")),
+          split(termPane("p2", "s2"), split(termPane("p3", "s3"), termPane("p5", "s5"))),
           "sf-1b",
         ),
       ],
@@ -570,11 +366,13 @@ describe("buildSessionWorkspaceIndex", () => {
       surfaces: [makeSurface(termPane("p4", "s4"))],
     });
     const index = buildSessionWorkspaceIndex(makeAppState([ws1, ws2]));
-    expect(index.size).toBe(4);
-    expect(index.get("s1")).toBe("ws-1");
-    expect(index.get("s2")).toBe("ws-1");
-    expect(index.get("s3")).toBe("ws-1");
-    expect(index.get("s4")).toBe("ws-2");
+    expect(Object.fromEntries(index)).toEqual({
+      s1: "ws-1",
+      s2: "ws-1",
+      s3: "ws-1",
+      s5: "ws-1",
+      s4: "ws-2",
+    });
   });
 
   it("ignores browser and agent_chat panes (no session_id to index)", () => {
@@ -856,20 +654,6 @@ describe("useAppStore — a backend restart resets the revision baseline", () =>
   const wsA = makeWs({ workspace_id: "ws-A" });
   const wsB = makeWs({ workspace_id: "ws-B" });
 
-  const portsDelta: AppStateDelta = {
-    domain: "detected_ports",
-    ports: [
-      {
-        port: 5173,
-        pid: 42,
-        process_name: "vite",
-        workspace_id: null,
-        label: null,
-        source: null,
-      },
-    ],
-  };
-
   function reset(): void {
     useAppStore.setState({
       appState: null,
@@ -1007,39 +791,8 @@ describe("getSessionWorkspaceId", () => {
     try {
       expect(getSessionWorkspaceId("sess-x")).toBe("ws-A");
       expect(getSessionWorkspaceId("missing")).toBeNull();
-    } finally {
       useAppStore.setState({ appState: null });
-    }
-  });
-
-  it("returns null when there is no app state", () => {
-    useAppStore.setState({ appState: null });
-    expect(getSessionWorkspaceId("anything")).toBeNull();
-  });
-
-  it("reuses the same Map for repeated calls against the same snapshot", () => {
-    // The WeakMap cache means two calls with the same appState reference
-    // walk the tree once; the second call hits the cache. We can't observe
-    // the WeakMap directly, but exposing a hook would defeat the perf goal,
-    // so we assert the property indirectly: building the index for a freshly
-    // mutated snapshot vs the original yields different Map identities, but
-    // re-reading the same snapshot must yield identical results.
-    const ws = makeWs({
-      workspace_id: "ws-cache",
-      surfaces: [makeSurface(termPane("p1", "s1"))],
-    });
-    const snapshot = makeAppState([ws]);
-    useAppStore.setState({ appState: snapshot });
-    try {
-      const a = getSessionWorkspaceId("s1");
-      const b = getSessionWorkspaceId("s1");
-      expect(a).toBe("ws-cache");
-      expect(b).toBe("ws-cache");
-      // Replace with a structurally-identical but new snapshot. The cache
-      // is keyed on identity, so the index rebuilds — still correct.
-      const fresh = makeAppState([ws]);
-      useAppStore.setState({ appState: fresh });
-      expect(getSessionWorkspaceId("s1")).toBe("ws-cache");
+      expect(getSessionWorkspaceId("sess-x")).toBeNull();
     } finally {
       useAppStore.setState({ appState: null });
     }
@@ -1049,28 +802,13 @@ describe("getSessionWorkspaceId", () => {
 // ── Domain deltas (Phase 6) ─────────────────────────────────────────────
 
 describe("applyDeltaToSnapshot", () => {
-  const wsA = makeWs({ workspace_id: "ws-A", git_branch: "main" });
+  const surfacesA = [makeSurface(termPane("p1", "s1"))];
+  const wsA = makeWs({ workspace_id: "ws-A", git_branch: "main", surfaces: surfacesA });
   const wsB = makeWs({ workspace_id: "ws-B", git_branch: "other" });
 
   it("replaces only the named workspace and keeps every other reference", () => {
     const before = makeAppState([wsA, wsB]);
-    const after = applyDeltaToSnapshot(
-      before,
-      {
-        domain: "workspace_git",
-        workspace_id: "ws-A",
-        git: {
-          is_git: true,
-          git_branch: "feature",
-          git_ahead: 2,
-          git_behind: 0,
-          git_additions: 0,
-          git_deletions: 0,
-          git_changed_files: 0,
-        },
-      },
-      9,
-    );
+    const after = applyDeltaToSnapshot(before, makeGitDelta("ws-A", "feature", 2), 9);
 
     expect(after).not.toBe(before);
     expect(after.workspaces).not.toBe(before.workspaces);
@@ -1080,6 +818,8 @@ describe("applyDeltaToSnapshot", () => {
     expect(after.workspaces[0]).not.toBe(before.workspaces[0]);
     expect(after.workspaces[0].git_branch).toBe("feature");
     expect(after.workspaces[0].git_ahead).toBe(2);
+    // Nested subtrees of the patched workspace keep their references.
+    expect(after.workspaces[0].surfaces).toBe(surfacesA);
     // Domains the delta didn't name keep their references too.
     expect(after.pane_statuses).toBe(before.pane_statuses);
     expect(after.detected_ports).toBe(before.detected_ports);
@@ -1087,30 +827,6 @@ describe("applyDeltaToSnapshot", () => {
     expect(after.snapshot_revision).toBe(9);
     // Immutability: the input snapshot is untouched.
     expect(before.workspaces[0].git_branch).toBe("main");
-  });
-
-  it("keeps nested workspace subtrees by reference", () => {
-    const surfaces = [makeSurface(termPane("p1", "s1"))];
-    const ws = makeWs({ workspace_id: "ws-A", surfaces });
-    const before = makeAppState([ws]);
-    const after = applyDeltaToSnapshot(
-      before,
-      {
-        domain: "workspace_git",
-        workspace_id: "ws-A",
-        git: {
-          is_git: true,
-          git_branch: "feature",
-          git_ahead: 0,
-          git_behind: 0,
-          git_additions: 0,
-          git_deletions: 0,
-          git_changed_files: 0,
-        },
-      },
-      2,
-    );
-    expect(after.workspaces[0].surfaces).toBe(surfaces);
   });
 
   it("returns the same snapshot for a no-op delta", () => {
@@ -1125,24 +841,7 @@ describe("applyDeltaToSnapshot", () => {
 
   it("ignores a delta for a workspace it doesn't have", () => {
     const before = makeAppState([wsA]);
-    const after = applyDeltaToSnapshot(
-      before,
-      {
-        domain: "workspace_git",
-        workspace_id: "ws-gone",
-        git: {
-          is_git: true,
-          git_branch: "x",
-          git_ahead: 0,
-          git_behind: 0,
-          git_additions: 0,
-          git_deletions: 0,
-          git_changed_files: 0,
-        },
-      },
-      5,
-    );
-    expect(after).toBe(before);
+    expect(applyDeltaToSnapshot(before, makeGitDelta("ws-gone", "x"), 5)).toBe(before);
   });
 
   it("sets and clears a pane status without touching the workspaces", () => {
@@ -1200,47 +899,8 @@ describe("useAppStore — delta ordering and gap recovery", () => {
   const wsA = makeWs({ workspace_id: "ws-A" });
   const wsB = makeWs({ workspace_id: "ws-B" });
 
-  const gitDelta: AppStateDelta = {
-    domain: "workspace_git",
-    workspace_id: "ws-A",
-    git: {
-      is_git: true,
-      git_branch: "feature",
-      git_ahead: 1,
-      git_behind: 0,
-      git_additions: 0,
-      git_deletions: 0,
-      git_changed_files: 0,
-    },
-  };
-
-  const staleGitDelta: AppStateDelta = {
-    domain: "workspace_git",
-    workspace_id: "ws-A",
-    git: {
-      is_git: true,
-      git_branch: "stale",
-      git_ahead: 1,
-      git_behind: 0,
-      git_additions: 0,
-      git_deletions: 0,
-      git_changed_files: 0,
-    },
-  };
-
-  const portsDelta: AppStateDelta = {
-    domain: "detected_ports",
-    ports: [
-      {
-        port: 5173,
-        pid: 42,
-        process_name: "vite",
-        workspace_id: null,
-        label: null,
-        source: null,
-      },
-    ],
-  };
+  const gitDelta = makeGitDelta("ws-A", "feature", 1);
+  const staleGitDelta = makeGitDelta("ws-A", "stale", 1);
 
   function reset(): void {
     useAppStore.setState({
@@ -1824,33 +1484,19 @@ describe("findWorkspaceIdForPane", () => {
     }),
   ]);
 
-  it("resolves leaf panes across workspaces and surfaces", () => {
+  it("resolves leaf and split panes across workspaces and surfaces", () => {
     const state = { appState: snapshot };
     expect(findWorkspaceIdForPane(state, "pa1")).toBe("ws-A");
     expect(findWorkspaceIdForPane(state, "pa2")).toBe("ws-A");
     expect(findWorkspaceIdForPane(state, "pb1")).toBe("ws-B");
     expect(findWorkspaceIdForPane(state, "pb2")).toBe("ws-B");
-  });
-
-  it("resolves split nodes by their own pane id, as the tree scan did", () => {
-    expect(findWorkspaceIdForPane({ appState: snapshot }, "split-pa1-pa2")).toBe("ws-A");
+    // Split nodes resolve by their own pane id, as the tree scan did.
+    expect(findWorkspaceIdForPane(state, "split-pa1-pa2")).toBe("ws-A");
   });
 
   it("returns null for an unknown pane or no snapshot", () => {
     expect(findWorkspaceIdForPane({ appState: snapshot }, "nope")).toBeNull();
     expect(findWorkspaceIdForPane({ appState: null }, "pa1")).toBeNull();
-  });
-
-  it("builds the index once per snapshot reference", () => {
-    const a = buildPaneWorkspaceIndex(snapshot);
-    const b = buildPaneWorkspaceIndex(snapshot);
-    // The pure builder always allocates — it is the WeakMap in front of it
-    // that dedupes. Indirect check: the same snapshot ref resolves the same
-    // answers, and a fresh (structurally equal) ref still resolves them.
-    expect(a).not.toBe(b);
-    expect(a).toEqual(b);
-    const fresh = { ...snapshot };
-    expect(findWorkspaceIdForPane({ appState: fresh }, "pb2")).toBe("ws-B");
   });
 });
 

@@ -25,39 +25,29 @@ function settled(
 }
 
 describe("preferredAutomationAgent", () => {
-  it("waits until every probe has answered", () => {
-    const health: AutomationAgentHealth = {
-      claude: settled("claude", "error", false),
-      codex: { report: null, pending: true },
-    };
-    expect(preferredAutomationAgent(health)).toBeNull();
-  });
-
-  it("keeps Claude Code when it is ready", () => {
-    expect(
-      preferredAutomationAgent({
-        claude: settled("claude", "ready"),
-        codex: settled("codex", "ready"),
-      }),
-    ).toBe("claude");
-  });
-
-  it("moves to Codex when only Codex is ready", () => {
-    expect(
-      preferredAutomationAgent({
-        claude: settled("claude", "error", true, "Run `claude login`."),
-        codex: settled("codex", "ready"),
-      }),
-    ).toBe("codex");
-  });
-
-  it("falls back to Claude Code when nothing is ready or the probe failed", () => {
-    expect(
-      preferredAutomationAgent({
-        claude: { report: null, pending: false },
-        codex: settled("codex", "error", false),
-      }),
-    ).toBe("claude");
+  it.each<[string, AutomationAgentHealth, "claude" | "codex" | null]>([
+    [
+      "waits until every probe has answered",
+      { claude: settled("claude", "error", false), codex: { report: null, pending: true } },
+      null,
+    ],
+    [
+      "keeps Claude Code when it is ready",
+      { claude: settled("claude", "ready"), codex: settled("codex", "ready") },
+      "claude",
+    ],
+    [
+      "moves to Codex when only Codex is ready",
+      { claude: settled("claude", "error", true, "Run `claude login`."), codex: settled("codex", "ready") },
+      "codex",
+    ],
+    [
+      "falls back to Claude Code when nothing is ready or the probe failed",
+      { claude: { report: null, pending: false }, codex: settled("codex", "error", false) },
+      "claude",
+    ],
+  ])("%s", (_name, health, expected) => {
+    expect(preferredAutomationAgent(health)).toBe(expected);
   });
 });
 

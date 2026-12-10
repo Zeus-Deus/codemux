@@ -49,42 +49,15 @@ describe("fetchSnapshot", () => {
     expect(f.calls[0].init.credentials).toBe("include");
   });
 
-  it("returns null on a non-2xx response (e.g. 401)", async () => {
-    const f = snapshotFetch({ ok: false, status: 401 });
+  it.each([
+    ["a non-2xx response (e.g. 401)", { ok: false, status: 401 }],
+    ["a mismatched api_version", { ok: true, body: { api_version: 2, app_state: { schema_version: 9 } } }],
+    ["a malformed body (missing app_state)", { ok: true, body: { api_version: 1 } }],
+    ["a network error", { throws: true }],
+  ] as [string, Parameters<typeof snapshotFetch>[0]][])("returns null on %s", async (_name, response) => {
+    const f = snapshotFetch(response);
     expect(
-      await fetchSnapshot("http://desk.local:4377", () => "tok", {
-        fetchImpl: f.fetchImpl,
-      }),
-    ).toBeNull();
-  });
-
-  it("returns null on a mismatched api_version", async () => {
-    const f = snapshotFetch({
-      ok: true,
-      body: { api_version: 2, app_state: { schema_version: 9 } },
-    });
-    expect(
-      await fetchSnapshot("http://desk.local:4377", () => null, {
-        fetchImpl: f.fetchImpl,
-      }),
-    ).toBeNull();
-  });
-
-  it("returns null on a malformed body (missing app_state)", async () => {
-    const f = snapshotFetch({ ok: true, body: { api_version: 1 } });
-    expect(
-      await fetchSnapshot("http://desk.local:4377", () => null, {
-        fetchImpl: f.fetchImpl,
-      }),
-    ).toBeNull();
-  });
-
-  it("returns null when fetch throws (network error)", async () => {
-    const f = snapshotFetch({ throws: true });
-    expect(
-      await fetchSnapshot("http://desk.local:4377", () => "tok", {
-        fetchImpl: f.fetchImpl,
-      }),
+      await fetchSnapshot("http://desk.local:4377", () => "tok", { fetchImpl: f.fetchImpl }),
     ).toBeNull();
   });
 });

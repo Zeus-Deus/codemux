@@ -51,28 +51,13 @@ describe("contextNearlyFull", () => {
 });
 
 describe("ContextUsageMeter (the composer's nearly-full warning)", () => {
-  it("renders nothing without a usage snapshot", () => {
-    const { container } = render(
-      <ContextUsageMeter {...baseProps({ usage: null })} />,
-    );
-    expect(container).toBeEmptyDOMElement();
-    expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
-  });
-
-  it("renders nothing while the window has room: the details card has the meter", () => {
-    // Exactly 90% is not yet a warning.
-    const { container } = render(
-      <ContextUsageMeter {...baseProps({ usage: snapshot({ used_tokens: 180_000 }) })} />,
-    );
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("never warns against an unknown window", () => {
-    const { container } = render(
-      <ContextUsageMeter
-        {...baseProps({ usage: snapshot({ max_tokens: null }), seedMaxTokens: null })}
-      />,
-    );
+  // Below 90% the details card has the meter; exactly 90% is not yet a warning.
+  it.each([
+    ["without a usage snapshot", baseProps({ usage: null })],
+    ["while the window has room", baseProps({ usage: snapshot({ used_tokens: 180_000 }) })],
+    ["against an unknown window", baseProps({ usage: snapshot({ max_tokens: null }), seedMaxTokens: null })],
+  ])("renders nothing %s", (_, props) => {
+    const { container } = render(<ContextUsageMeter {...props} />);
     expect(container).toBeEmptyDOMElement();
   });
 
@@ -115,35 +100,20 @@ describe("ContextUsageMeter (the composer's nearly-full warning)", () => {
     expect(row).toHaveTextContent("391k");
   });
 
-  it("hides the total-processed row when it does not exceed live usage", () => {
-    open(baseProps({ usage: snapshot({ total_processed_tokens: 188_000 }) }));
+  it.each([
+    ["does not exceed live usage", snapshot({ total_processed_tokens: 188_000 })],
+    ["is omitted", snapshot()],
+  ])("hides the total-processed row when it %s", (_, usage) => {
+    open(baseProps({ usage }));
     expect(screen.queryByTestId("context-usage-total-processed")).toBeNull();
   });
 
-  it("hides the total-processed row when the provider omits it", () => {
-    open(baseProps());
-    expect(screen.queryByTestId("context-usage-total-processed")).toBeNull();
-  });
-
-  it("notes auto-compaction with the provider's name when flagged", () => {
-    open(
-      baseProps({
-        usage: snapshot({ compacts_automatically: true }),
-        providerLabel: "Claude",
-      }),
-    );
-    expect(
-      screen.getByText(/Claude automatically compacts its context when needed/),
-    ).toBeInTheDocument();
-  });
-
-  it("falls back to a generic subject when the provider is unknown", () => {
-    open(baseProps({ usage: snapshot({ compacts_automatically: true }) }));
-    expect(
-      screen.getByText(
-        /The agent automatically compacts its context when needed/,
-      ),
-    ).toBeInTheDocument();
+  it.each([
+    ["Claude", /Claude automatically compacts its context when needed/],
+    [undefined, /The agent automatically compacts its context when needed/],
+  ])("notes auto-compaction when flagged (provider: %s)", (providerLabel, note) => {
+    open(baseProps({ usage: snapshot({ compacts_automatically: true }), providerLabel }));
+    expect(screen.getByText(note)).toBeInTheDocument();
   });
 
   it("omits the compaction note unless the flag is set", () => {

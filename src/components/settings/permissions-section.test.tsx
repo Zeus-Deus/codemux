@@ -57,17 +57,7 @@ describe("PermissionsSection", () => {
     vi.mocked(toast.error).mockReset();
   });
 
-  it("renders the CLI-sharing banner", async () => {
-    vi.mocked(listToolPermissions).mockResolvedValue({ rules: [], scope_errors: [] });
-    render(<PermissionsSection projectRoot="/work/proj" />);
-    await waitFor(() =>
-      expect(
-        screen.getByText(/also used by the Claude CLI/i),
-      ).toBeInTheDocument(),
-    );
-  });
-
-  it("groups rules by scope and shows tool name + rule content", async () => {
+  it("groups rules by scope, shows tool name + rule content, and says the CLI shares them", async () => {
     vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
     render(<PermissionsSection projectRoot="/work/proj" />);
 
@@ -85,6 +75,7 @@ describe("PermissionsSection", () => {
     expect(screen.getByText("Read")).toBeInTheDocument();
     expect(screen.getByText("(src/**)")).toBeInTheDocument();
     expect(screen.getByText("WebFetch")).toBeInTheDocument();
+    expect(screen.getByText(/also used by the Claude CLI/i)).toBeInTheDocument();
   });
 
   it("keeps other scopes visible when the project settings cannot be loaded", async () => {
@@ -136,32 +127,31 @@ describe("PermissionsSection", () => {
     expect(screen.queryByText("This project (shared)")).not.toBeInTheDocument();
   });
 
-  it("removes a rule via the confirm dialog and refetches", async () => {
+  it("removes a rule only after confirming, then refetches from disk", async () => {
     vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
     vi.mocked(removeToolPermission).mockResolvedValue();
     const user = userEvent.setup();
 
     render(<PermissionsSection projectRoot="/work/proj" />);
     await waitFor(() => expect(screen.getByText("Bash")).toBeInTheDocument());
+    expect(listToolPermissions).toHaveBeenCalledTimes(1);
 
-    // Click the Remove button on the Bash row. There are three remove
-    // buttons rendered (one per rule); the first one corresponds to
-    // the first user-wide rule, which is Bash.
-    const removeButtons = screen.getAllByLabelText("Remove rule");
-    await user.click(removeButtons[0]!);
+    // The first remove button belongs to the first user-wide rule, Bash.
+    await user.click(screen.getAllByLabelText("Remove rule")[0]!);
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    );
+    expect(removeToolPermission).not.toHaveBeenCalled();
+    expect(screen.getByText("Bash")).toBeInTheDocument();
 
-    expect(
-      await screen.findByRole("alertdialog"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Remove this permission rule\?/i),
-    ).toBeInTheDocument();
-
+    await user.click(screen.getAllByLabelText("Remove rule")[0]!);
+    expect(await screen.findByText(/Remove this permission rule\?/i)).toBeInTheDocument();
     vi.mocked(listToolPermissions).mockResolvedValueOnce({
       rules: RULES.filter((r) => !(r.tool_name === "Bash" && r.scope === "user")),
       scope_errors: [],
     });
-
     await user.click(screen.getByRole("button", { name: /^Remove rule$/i }));
 
     await waitFor(() =>
@@ -171,9 +161,16 @@ describe("PermissionsSection", () => {
       ),
     );
     expect(toast.success).toHaveBeenCalled();
+    // The post-remove refresh fires regardless of the optimistic local
+    // update so we stay in sync with disk.
+    await waitFor(() => expect(listToolPermissions).toHaveBeenCalledTimes(2));
+    expect(listToolPermissions).toHaveBeenLastCalledWith("/work/proj");
   });
 
-  it("shows a toast and keeps the rule when removal fails", async () => {
+  it("toasts, keeps the rule and closes the dialog when removal fails", async () => {
+    // I2 regression: prior behavior left the dialog open with no inline
+    // error feedback, and the user typically tried again and hit a
+    // confusing "rule not found" on the second attempt.
     vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
     vi.mocked(removeToolPermission).mockRejectedValue("disk full");
     const user = userEvent.setup();
@@ -181,16 +178,17 @@ describe("PermissionsSection", () => {
     render(<PermissionsSection projectRoot="/work/proj" />);
     await waitFor(() => expect(screen.getByText("Bash")).toBeInTheDocument());
 
-    const removeButtons = screen.getAllByLabelText("Remove rule");
-    await user.click(removeButtons[0]!);
-
-    await user.click(screen.getByRole("button", { name: /^Remove rule$/i }));
+    await user.click(screen.getAllByLabelText("Remove rule")[0]!);
+    await user.click(await screen.findByRole("button", { name: /^Remove rule$/i }));
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
         expect.stringMatching(/Failed to remove rule/i),
         expect.anything(),
       ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
     );
     expect(screen.getByText("Bash")).toBeInTheDocument();
   });
@@ -232,51 +230,6 @@ describe("PermissionsSection", () => {
     expect(screen.queryByText("Mystery")).not.toBeInTheDocument();
   });
 
-  it("cancelling the confirm dialog does not call removeToolPermission", async () => {
-    vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
-    vi.mocked(removeToolPermission).mockResolvedValue();
-    const user = userEvent.setup();
-
-    render(<PermissionsSection projectRoot="/work/proj" />);
-    await waitFor(() => expect(screen.getByText("Bash")).toBeInTheDocument());
-
-    const removeButtons = screen.getAllByLabelText("Remove rule");
-    await user.click(removeButtons[0]!);
-    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: /^Cancel$/i }));
-
-    // Wait a tick; the dialog should close and no removal should fire.
-    await waitFor(() =>
-      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
-    );
-    expect(removeToolPermission).not.toHaveBeenCalled();
-    // Rule is still listed.
-    expect(screen.getByText("Bash")).toBeInTheDocument();
-  });
-
-  it("after a successful remove, refresh() refetches the rule list (mock invoked twice)", async () => {
-    vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
-    vi.mocked(removeToolPermission).mockResolvedValue();
-    const user = userEvent.setup();
-
-    render(<PermissionsSection projectRoot="/work/proj" />);
-    await waitFor(() => expect(screen.getByText("Bash")).toBeInTheDocument());
-    // First call was the initial mount.
-    expect(listToolPermissions).toHaveBeenCalledTimes(1);
-
-    const removeButtons = screen.getAllByLabelText("Remove rule");
-    await user.click(removeButtons[0]!);
-    await user.click(screen.getByRole("button", { name: /^Remove rule$/i }));
-
-    // Second call is the post-remove refresh, fired regardless of the
-    // optimistic local update so we stay in sync with disk.
-    await waitFor(() =>
-      expect(listToolPermissions).toHaveBeenCalledTimes(2),
-    );
-    expect(listToolPermissions).toHaveBeenLastCalledWith("/work/proj");
-  });
-
   it("trash button is reachable by keyboard (N8 fix — focus-visible reveals it)", async () => {
     vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
     render(<PermissionsSection projectRoot="/work/proj" />);
@@ -297,29 +250,7 @@ describe("PermissionsSection", () => {
     expect(trash).toHaveFocus();
   });
 
-  it("dialog closes (pendingRemoval cleared) when removal fails", async () => {
-    // I2 regression: prior behavior left the dialog open with no
-    // inline error feedback, and the user typically tried again and
-    // hit a confusing "rule not found" on the second attempt.
-    vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
-    vi.mocked(removeToolPermission).mockRejectedValue("disk full");
-    const user = userEvent.setup();
-
-    render(<PermissionsSection projectRoot="/work/proj" />);
-    await waitFor(() => expect(screen.getByText("Bash")).toBeInTheDocument());
-
-    await user.click(screen.getAllByLabelText("Remove rule")[0]!);
-    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /^Remove rule$/i }));
-
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    // Dialog must be gone — that's the I2 fix.
-    await waitFor(() =>
-      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
-    );
-  });
-
-  it("switching projectRoot mid-dialog closes the dialog (I3 fix)", async () => {
+  it("switching projectRoot closes an open dialog and re-fetches with the new root", async () => {
     // I3 regression: a user who opened the confirm dialog and then
     // switched workspaces would otherwise commit the removal against
     // the new project's path with the old rule's `scope`, which
@@ -331,6 +262,7 @@ describe("PermissionsSection", () => {
       <PermissionsSection projectRoot="/work/proj" />,
     );
     await waitFor(() => expect(screen.getByText("Bash")).toBeInTheDocument());
+    expect(listToolPermissions).toHaveBeenCalledWith("/work/proj");
 
     await user.click(screen.getAllByLabelText("Remove rule")[0]!);
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
@@ -340,24 +272,9 @@ describe("PermissionsSection", () => {
     await waitFor(() =>
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
     );
-  });
-
-  it("changing projectRoot triggers a re-fetch with the new root", async () => {
-    vi.mocked(listToolPermissions).mockResolvedValue({ rules: RULES, scope_errors: [] });
-    const { rerender } = render(
-      <PermissionsSection projectRoot="/work/proj" />,
-    );
-    await waitFor(() =>
-      expect(listToolPermissions).toHaveBeenCalledWith("/work/proj"),
-    );
-    expect(listToolPermissions).toHaveBeenCalledTimes(1);
-
-    rerender(<PermissionsSection projectRoot="/other/proj" />);
     await waitFor(() =>
       expect(listToolPermissions).toHaveBeenCalledWith("/other/proj"),
     );
-    // Total calls should now be 2 — once for the original root, once
-    // for the changed root.
     expect(listToolPermissions).toHaveBeenCalledTimes(2);
   });
 

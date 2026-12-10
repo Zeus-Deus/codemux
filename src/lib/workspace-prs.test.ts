@@ -47,6 +47,9 @@ function stackOfNine(states: string[]): WorkspacePrRef[] {
   );
 }
 
+/** Four of nine merged, five still open. */
+const PARTLY_MERGED = [...Array(4).fill("MERGED"), ...Array(5).fill("OPEN")];
+
 type PrFields = Pick<
   WorkspaceSnapshot,
   "prs" | "pr_number" | "pr_state" | "pr_url" | "pr_head_branch"
@@ -95,41 +98,13 @@ describe("workspacePrs", () => {
 });
 
 describe("prSetSummary", () => {
-  it("counts each state across the set", () => {
-    const summary = prSetSummary(
-      stackOfNine([
-        "MERGED",
-        "MERGED",
-        "MERGED",
-        "MERGED",
-        "OPEN",
-        "OPEN",
-        "OPEN",
-        "OPEN",
-        "OPEN",
-      ]),
-    );
+  it("counts each state and reads a partly merged stack as open, not merged", () => {
+    // The bug this exists to prevent: reporting the set by its earliest PR
+    // settles the card out of the sidebar with five reviews still to come.
+    const summary = prSetSummary(stackOfNine(PARTLY_MERGED));
     expect(summary.total).toBe(9);
     expect(summary.merged).toBe(4);
     expect(summary.open).toBe(5);
-  });
-
-  it("reads a partly merged stack as open, not merged", () => {
-    // The bug this exists to prevent: reporting the set by its earliest PR
-    // settles the card out of the sidebar with five reviews still to come.
-    const summary = prSetSummary(
-      stackOfNine([
-        "MERGED",
-        "MERGED",
-        "MERGED",
-        "MERGED",
-        "OPEN",
-        "OPEN",
-        "OPEN",
-        "OPEN",
-        "OPEN",
-      ]),
-    );
     expect(summary.state).toBe("open");
     expect(summary.allSettled).toBe(false);
   });
@@ -247,17 +222,7 @@ describe("prSetLabel", () => {
   });
 
   it("reads out the composition of a set", () => {
-    const prs = stackOfNine([
-      "MERGED",
-      "MERGED",
-      "MERGED",
-      "MERGED",
-      "OPEN",
-      "OPEN",
-      "OPEN",
-      "OPEN",
-      "OPEN",
-    ]);
+    const prs = stackOfNine(PARTLY_MERGED);
     expect(prSetLabel(github, prs, prSetSummary(prs))).toBe(
       "Stack of 9 pull requests — 5 open, 4 merged. Opens #372",
     );
@@ -296,7 +261,6 @@ describe("stackOrder", () => {
     expect(stackOrder(prs).map((p) => p.number).sort()).toEqual([1, 2]);
   });
 });
-
 
 describe("stackGroups", () => {
   it("keeps a chain together, bottom first", () => {

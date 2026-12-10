@@ -89,13 +89,17 @@ function sourceFiles(directory: string): string[] {
 }
 
 const root = resolve(process.cwd());
-const files = sourceFiles(resolve(root, "src"));
+// Read and scan the tree once; every category matches against the same literals.
+const sources = sourceFiles(resolve(root, "src")).map((file) => ({
+  file,
+  literals: stringLiterals(readFileSync(file, "utf8")),
+}));
 
 describe("UI token drift", () => {
   it.each(CATEGORIES)("stays within budget: $label", (category) => {
     const offenders: string[] = [];
-    for (const file of files) {
-      for (const chunk of stringLiterals(readFileSync(file, "utf8"))) {
+    for (const { file, literals } of sources) {
+      for (const chunk of literals) {
         for (const match of chunk.matchAll(category.pattern)) {
           offenders.push(`${relative(root, file)}: ${match[0]}`);
         }

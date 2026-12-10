@@ -167,16 +167,14 @@ describe("UsageTrendChart", () => {
     expect(codex.style.opacity).toBe("1");
   });
 
-  it("draws a crosshair with a point on each line for the hovered bucket", () => {
-    const { container } = renderChart({ hovered: 0 });
+  it.each([
+    [0, 2],
+    [null, 0],
+  ])("draws a crosshair with a point per line only for a hovered bucket (hovered: %s)", (hovered, points) => {
+    const { container } = renderChart({ hovered });
     const crosshair = container.querySelector("[data-crosshair]");
-    expect(crosshair).not.toBeNull();
-    expect(crosshair!.querySelectorAll("circle")).toHaveLength(2);
-  });
-
-  it("draws no crosshair while nothing is hovered", () => {
-    const { container } = renderChart();
-    expect(container.querySelector("[data-crosshair]")).toBeNull();
+    expect(crosshair === null).toBe(hovered === null);
+    expect(crosshair?.querySelectorAll("circle").length ?? 0).toBe(points);
   });
 
   it("draws one model's trace as a dashed line only when given", () => {

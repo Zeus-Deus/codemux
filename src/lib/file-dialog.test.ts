@@ -44,15 +44,13 @@ afterEach(() => {
 });
 
 describe("pickFolder", () => {
-  it("passes through a selected path", async () => {
+  it("passes through a selected path or a cancel (null) from the native dialog", async () => {
     mockPickFolderDialog.mockResolvedValue("/home/user/project");
     await expect(pickFolder("Open project")).resolves.toBe(
       "/home/user/project",
     );
-    expect(mockToastError).not.toHaveBeenCalled();
-  });
-
-  it("passes through a cancel (null) without toasting", async () => {
+    // On desktop the remote path browser is never involved.
+    expect(mockOpenRemotePathPicker).not.toHaveBeenCalled();
     mockPickFolderDialog.mockResolvedValue(null);
     await expect(pickFolder("Open project")).resolves.toBeNull();
     expect(mockToastError).not.toHaveBeenCalled();
@@ -127,19 +125,13 @@ describe("remote client routing", () => {
     expect(mockPickFolderDialog).not.toHaveBeenCalled();
   });
 
-  it("pickFolder maps a cancel (null) from the path browser to null", async () => {
+  it("pickFolder maps a cancel (null) or an empty selection to null", async () => {
     setRemote(true);
     mockOpenRemotePathPicker.mockResolvedValue(null);
-
+    await expect(pickFolder("Open project")).resolves.toBeNull();
+    mockOpenRemotePathPicker.mockResolvedValue([]);
     await expect(pickFolder("Open project")).resolves.toBeNull();
     expect(mockPickFolderDialog).not.toHaveBeenCalled();
-  });
-
-  it("pickFolder maps an empty selection to null", async () => {
-    setRemote(true);
-    mockOpenRemotePathPicker.mockResolvedValue([]);
-
-    await expect(pickFolder("Open project")).resolves.toBeNull();
   });
 
   it("pickFiles uses the path browser in multi-file mode", async () => {
@@ -158,31 +150,15 @@ describe("remote client routing", () => {
     expect(mockPickFilesDialog).not.toHaveBeenCalled();
   });
 
-  it("pickFiles maps a cancel (null) to an empty list", async () => {
+  it("pickFiles maps a cancel (null) to an empty list and has a default title", async () => {
     setRemote(true);
     mockOpenRemotePathPicker.mockResolvedValue(null);
 
-    await expect(pickFiles("Attach files")).resolves.toEqual([]);
-    expect(mockPickFilesDialog).not.toHaveBeenCalled();
-  });
-
-  it("pickFiles falls back to a default title when none is given", async () => {
-    setRemote(true);
-    mockOpenRemotePathPicker.mockResolvedValue([]);
-
-    await pickFiles();
-
+    await expect(pickFiles()).resolves.toEqual([]);
     expect(mockOpenRemotePathPicker).toHaveBeenCalledWith(
       "files",
       "Select files",
     );
-  });
-
-  it("desktop (flag off) still calls the native command, never the picker", async () => {
-    // Default beforeEach leaves the flag off.
-    mockPickFolderDialog.mockResolvedValue("/native/path");
-
-    await expect(pickFolder("Open project")).resolves.toBe("/native/path");
-    expect(mockOpenRemotePathPicker).not.toHaveBeenCalled();
+    expect(mockPickFilesDialog).not.toHaveBeenCalled();
   });
 });

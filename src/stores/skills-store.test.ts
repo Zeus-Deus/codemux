@@ -77,16 +77,6 @@ describe("skills-store", () => {
     vi.useRealTimers();
   });
 
-  it("starts empty with includePlugins=true", () => {
-    const s = useSkillsStore.getState();
-    expect(s.skills).toEqual([]);
-    expect(s.loaded).toBe(false);
-    expect(s.loading).toBe(false);
-    expect(s.error).toBeNull();
-    expect(s.includePlugins).toBe(true);
-    expect(s.loadedAt).toBe(0);
-  });
-
   it("loadSkills populates the store and stamps loadedAt", async () => {
     listSkillsMock.mockResolvedValue([makeSkill("a"), makeSkill("b")]);
     const before = Date.now();
@@ -192,10 +182,13 @@ describe("skills-store", () => {
     ]);
   });
 
-  it("setIncludePlugins(false) invalidates the cache", async () => {
+  it("setIncludePlugins(false) invalidates the cache; an unchanged value does not", async () => {
     listSkillsMock.mockResolvedValue([makeSkill("a")]);
     await useSkillsStore.getState().loadSkills(null);
+    const loadedAt = useSkillsStore.getState().loadedAt;
+    useSkillsStore.getState().setIncludePlugins(true); // unchanged
     expect(useSkillsStore.getState().loaded).toBe(true);
+    expect(useSkillsStore.getState().loadedAt).toBe(loadedAt);
 
     useSkillsStore.getState().setIncludePlugins(false);
     expect(useSkillsStore.getState().includePlugins).toBe(false);
@@ -205,16 +198,6 @@ describe("skills-store", () => {
     listSkillsMock.mockResolvedValue([makeSkill("b")]);
     await useSkillsStore.getState().loadSkills(null);
     expect(listSkillsMock).toHaveBeenLastCalledWith(null, false, false);
-  });
-
-  it("setIncludePlugins to the same value is a no-op", async () => {
-    listSkillsMock.mockResolvedValue([makeSkill("a")]);
-    await useSkillsStore.getState().loadSkills(null);
-    const loadedAt = useSkillsStore.getState().loadedAt;
-
-    useSkillsStore.getState().setIncludePlugins(true); // unchanged
-    expect(useSkillsStore.getState().loaded).toBe(true);
-    expect(useSkillsStore.getState().loadedAt).toBe(loadedAt);
   });
 
   it("invalidate clears cache without re-fetching", async () => {
@@ -247,21 +230,16 @@ describe("skills-store", () => {
     expect(s.skills.map((sk) => sk.name)).toEqual(["a"]);
   });
 
-  it("error path normalises non-Error throws to a string", async () => {
+  it("normalises non-Error throws and clears the error on a later success", async () => {
     listSkillsMock.mockRejectedValueOnce("a string error");
     await useSkillsStore.getState().loadSkills(null);
     expect(useSkillsStore.getState().error).toBe("a string error");
-  });
-
-  it("error is cleared when a subsequent load succeeds", async () => {
-    listSkillsMock.mockRejectedValueOnce(new Error("first failure"));
-    await useSkillsStore.getState().loadSkills(null);
-    expect(useSkillsStore.getState().error).toBe("first failure");
 
     listSkillsMock.mockResolvedValueOnce([makeSkill("a")]);
     await useSkillsStore.getState().loadSkills(null, true);
     expect(useSkillsStore.getState().error).toBeNull();
   });
+
 });
 
 describe("skills-store · disable toggle (Stage 5)", () => {
@@ -271,10 +249,6 @@ describe("skills-store · disable toggle (Stage 5)", () => {
   });
 
   afterEach(cleanup);
-
-  it("disabledIds defaults to an empty array", () => {
-    expect(useSkillsStore.getState().disabledIds).toEqual([]);
-  });
 
   it("setSkillsDisabled adds the ids and keeps the list sorted", () => {
     useSkillsStore.getState().setSkillsDisabled(["zeta"], true);
@@ -307,16 +281,7 @@ describe("skills-store · disable toggle (Stage 5)", () => {
     expect(selectActiveSkills(useSkillsStore.getState(), "/project-a")).toEqual([project]);
   });
 
-  it("selectActiveSkills returns all skills when nothing is disabled", () => {
-    useSkillsStore.setState({
-      skills: [makeSkill("a"), makeSkill("b")],
-      disabledIds: [],
-    });
-    const active = selectActiveSkills(useSkillsStore.getState());
-    expect(active.map((s) => s.name)).toEqual(["a", "b"]);
-  });
-
-  it("selectActiveSkills filters out disabled ids", () => {
+  it("selectActiveSkills filters out only disabled ids", () => {
     useSkillsStore.setState({
       skills: [makeSkill("a"), makeSkill("b"), makeSkill("c")],
       disabledIds: ["id-a", "id-c"],

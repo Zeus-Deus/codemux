@@ -22,16 +22,18 @@ describe("StatusIndicator", () => {
     expect(statusKind("failed")).toBe("failed");
   });
 
-  it("draws a distinct symbol for every status, never a bare dot", () => {
-    const glyphs = KINDS.map((kind) => symbolOf(kind).innerHTML);
+  it("draws a distinct symbol for every status, never a bare dot, and turns only the working one", () => {
+    const glyphs = KINDS.map((kind) => {
+      const symbol = symbolOf(kind);
+      expect(symbol.classList.contains("cm-status-spin")).toBe(kind === "working");
+      const glyph = symbol.innerHTML;
+      cleanup();
+      return glyph;
+    });
     expect(new Set(glyphs).size).toBe(KINDS.length);
-    cleanup();
     const { container } = render(<StatusIndicator status="permission" withTooltip={false} />);
     expect(container.querySelector(".rounded-full")).toBeNull();
-  });
-
-  it("names a symbol shown without its word", () => {
-    render(<StatusIndicator status="permission" withTooltip={false} />);
+    // A symbol shown without its word is named.
     expect(screen.getByRole("img", { name: "Needs you" })).toBeInTheDocument();
   });
 
@@ -57,13 +59,5 @@ describe("StatusIndicator", () => {
     cleanup();
     render(<StatusIndicator status="working" showLabel />);
     expect(screen.getByText("Working")).toHaveClass("font-medium");
-  });
-
-  it("turns only the working symbol", () => {
-    for (const kind of KINDS) {
-      const symbol = symbolOf(kind);
-      expect(symbol.classList.contains("cm-status-spin")).toBe(kind === "working");
-      cleanup();
-    }
   });
 });

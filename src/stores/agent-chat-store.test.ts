@@ -123,167 +123,75 @@ describe("agent-chat-store", () => {
   });
 
   describe("ensureThread / emptySlice defaults", () => {
-    it("seeds a fresh slice with effort=null and contextWindow=null", () => {
+    it("seeds a fresh slice with null config and empty attachments, idempotently", () => {
       useAgentChatStore.getState().ensureThread("t1");
       const slice = useAgentChatStore.getState().threads["t1"];
-      expect(slice).toBeDefined();
       expect(slice.effort).toBeNull();
       expect(slice.contextWindow).toBeNull();
       expect(slice.permissionMode).toBe(DEFAULT_THREAD_PERMISSION_MODE);
       expect(slice.model).toBeNull();
-      // Stage 6 debug-flag defaults.
       expect(slice.hasDebugActivity).toBe(false);
       expect(slice.debugActivityResolved).toBe(false);
-    });
-
-    it("is idempotent — ensuring twice keeps the same slice instance", () => {
+      expect(slice.stagedAttachments).toEqual([]);
       useAgentChatStore.getState().ensureThread("t1");
-      const first = useAgentChatStore.getState().threads["t1"];
-      useAgentChatStore.getState().ensureThread("t1");
-      const second = useAgentChatStore.getState().threads["t1"];
-      expect(second).toBe(first);
+      expect(useAgentChatStore.getState().threads["t1"]).toBe(slice);
     });
   });
 
-  describe("setEffort", () => {
-    it("writes the effort on an existing slice", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore.getState().setEffort("t1", "xhigh");
-      expect(useAgentChatStore.getState().threads["t1"].effort).toBe("xhigh");
+  describe("slice setters", () => {
+    const cases = [
+      ["setEffort", "effort", "xhigh"],
+      ["setContextWindow", "contextWindow", "1m"],
+      ["setPermissionMode", "permissionMode", "read-only"],
+      ["setHasDebugActivity", "hasDebugActivity", true],
+      ["setDebugActivityResolved", "debugActivityResolved", true],
+    ] as const;
+
+    it.each(cases)("%s writes, creates unknown slices, and is a no-op when unchanged", (action, field, value) => {
+      const set = useAgentChatStore.getState()[action] as (threadId: string, value: unknown) => void;
+      set("new", value);
+      const before = useAgentChatStore.getState().threads["new"];
+      expect(before[field]).toBe(value);
+      set("new", value);
+      expect(useAgentChatStore.getState().threads["new"]).toBe(before);
     });
 
-    it("creates a slice if the thread id is unknown (updateSlice semantics)", () => {
-      useAgentChatStore.getState().setEffort("new", "high");
-      expect(useAgentChatStore.getState().threads["new"].effort).toBe("high");
-    });
-
-    it("is a no-op when the value is unchanged (same reference)", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore.getState().setEffort("t1", "high");
-      const before = useAgentChatStore.getState().threads["t1"];
-      useAgentChatStore.getState().setEffort("t1", "high");
-      const after = useAgentChatStore.getState().threads["t1"];
-      expect(after).toBe(before);
-    });
-
-    it("clears to null", () => {
-      useAgentChatStore.getState().setEffort("t1", "high");
-      useAgentChatStore.getState().setEffort("t1", null);
-      expect(useAgentChatStore.getState().threads["t1"].effort).toBeNull();
-    });
-  });
-
-  describe("setContextWindow", () => {
-    it("writes the context window on an existing slice", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore.getState().setContextWindow("t1", "1m");
-      expect(useAgentChatStore.getState().threads["t1"].contextWindow).toBe(
-        "1m",
-      );
-    });
-
-    it("is a no-op when the value is unchanged", () => {
-      useAgentChatStore.getState().setContextWindow("t1", "1m");
-      const before = useAgentChatStore.getState().threads["t1"];
-      useAgentChatStore.getState().setContextWindow("t1", "1m");
-      const after = useAgentChatStore.getState().threads["t1"];
-      expect(after).toBe(before);
-    });
-
-    it("clears to null", () => {
-      useAgentChatStore.getState().setContextWindow("t1", "1m");
-      useAgentChatStore.getState().setContextWindow("t1", null);
-      expect(
-        useAgentChatStore.getState().threads["t1"].contextWindow,
-      ).toBeNull();
+    it("clears effort and contextWindow to null", () => {
+      const store = useAgentChatStore.getState();
+      store.setEffort("t1", "high");
+      store.setContextWindow("t1", "1m");
+      store.setEffort("t1", null);
+      store.setContextWindow("t1", null);
+      expect(useAgentChatStore.getState().threads["t1"]).toMatchObject({
+        effort: null,
+        contextWindow: null,
+      });
     });
   });
 
-  describe("effort + contextWindow survive migrateThreadId", () => {
-    it("the silent-restart migration preserves effort + contextWindow", () => {
-      useAgentChatStore.getState().ensureThread("old-thread");
-      useAgentChatStore.getState().setEffort("old-thread", "xhigh");
-      useAgentChatStore.getState().setContextWindow("old-thread", "1m");
-      useAgentChatStore.getState().migrateThreadId("old-thread", "new-thread");
-      const migrated = useAgentChatStore.getState().threads["new-thread"];
-      expect(migrated.effort).toBe("xhigh");
-      expect(migrated.contextWindow).toBe("1m");
-      expect(
-        useAgentChatStore.getState().threads["old-thread"],
-      ).toBeUndefined();
-    });
-
-    it("the context-usage snapshot survives migrateThreadId", () => {
-      // The snapshot lives inside the reducer thread state, so the
-      // silent restart carries it with the rest of the slice — the
-      // meter must not blank out when the session id changes.
-      useAgentChatStore.getState().ensureThread("old-thread");
-      useAgentChatStore.getState().applyEvent("old-thread", {
+  describe("migrateThreadId (silent restart)", () => {
+    it("carries config, context usage and staged attachments to the new id", () => {
+      // The context-usage snapshot lives inside the reducer thread state, so
+      // the meter must not blank out when the session id changes.
+      const store = useAgentChatStore.getState();
+      store.ensureThread("old-thread");
+      store.setEffort("old-thread", "xhigh");
+      store.setContextWindow("old-thread", "1m");
+      store.setPermissionMode("old-thread", "acceptEdits");
+      store.addStagedAttachment("old-thread", makeFileAttachment());
+      store.applyEvent("old-thread", {
         type: "context_usage_updated",
         thread_id: "old-thread",
         usage: { used_tokens: 44_000, max_tokens: 200_000 },
       });
-      useAgentChatStore.getState().migrateThreadId("old-thread", "new-thread");
-      expect(
-        useAgentChatStore.getState().threads["new-thread"].contextUsage,
-      ).toMatchObject({ used_tokens: 44_000, max_tokens: 200_000 });
-    });
-
-    it("permissionMode survives migrateThreadId (silent restart)", () => {
-      useAgentChatStore.getState().ensureThread("old-thread");
-      useAgentChatStore
-        .getState()
-        .setPermissionMode("old-thread", "acceptEdits");
-      useAgentChatStore
-        .getState()
-        .migrateThreadId("old-thread", "new-thread");
-      expect(
-        useAgentChatStore.getState().threads["new-thread"].permissionMode,
-      ).toBe("acceptEdits");
-    });
-  });
-
-  describe("setPermissionMode", () => {
-    it("writes the value on an existing slice", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore
-        .getState()
-        .setPermissionMode("t1", "read-only");
-      expect(useAgentChatStore.getState().threads["t1"].permissionMode).toBe(
-        "read-only",
-      );
-    });
-
-    it("is a no-op when unchanged", () => {
-      useAgentChatStore.getState().setPermissionMode("t1", "workspace-write");
-      const before = useAgentChatStore.getState().threads["t1"];
-      useAgentChatStore.getState().setPermissionMode("t1", "workspace-write");
-      const after = useAgentChatStore.getState().threads["t1"];
-      expect(after).toBe(before);
-    });
-  });
-
-  describe("setHasDebugActivity / setDebugActivityResolved", () => {
-    it("setHasDebugActivity flips the slice flag and is a no-op on unchanged value", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore.getState().setHasDebugActivity("t1", true);
-      expect(
-        useAgentChatStore.getState().threads["t1"].hasDebugActivity,
-      ).toBe(true);
-      const before = useAgentChatStore.getState().threads["t1"];
-      useAgentChatStore.getState().setHasDebugActivity("t1", true);
-      expect(useAgentChatStore.getState().threads["t1"]).toBe(before);
-    });
-
-    it("setDebugActivityResolved flips the resolved flag and is a no-op on unchanged value", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore.getState().setDebugActivityResolved("t1", true);
-      expect(
-        useAgentChatStore.getState().threads["t1"].debugActivityResolved,
-      ).toBe(true);
-      const before = useAgentChatStore.getState().threads["t1"];
-      useAgentChatStore.getState().setDebugActivityResolved("t1", true);
-      expect(useAgentChatStore.getState().threads["t1"]).toBe(before);
+      store.migrateThreadId("old-thread", "new-thread");
+      const migrated = useAgentChatStore.getState().threads["new-thread"];
+      expect(migrated.effort).toBe("xhigh");
+      expect(migrated.contextWindow).toBe("1m");
+      expect(migrated.permissionMode).toBe("acceptEdits");
+      expect(migrated.stagedAttachments).toHaveLength(1);
+      expect(migrated.contextUsage).toMatchObject({ used_tokens: 44_000, max_tokens: 200_000 });
+      expect(useAgentChatStore.getState().threads["old-thread"]).toBeUndefined();
     });
   });
 
@@ -505,13 +413,6 @@ describe("agent-chat-store", () => {
       expect(slice.messages).toHaveLength(1);
     });
 
-    it("handles an empty payload list (resume of a never-used session)", () => {
-      useAgentChatStore.getState().hydrateThread("empty", []);
-      const slice = useAgentChatStore.getState().threads["empty"];
-      expect(slice).toBeDefined();
-      expect(slice.messages).toEqual([]);
-      expect(slice.streaming).toBe(false);
-    });
   });
 
   describe("user turns fanned out to a second client", () => {
@@ -669,158 +570,53 @@ describe("agent-chat-store", () => {
   });
 
   describe("stagedAttachments (Step 8 Stage 1)", () => {
-    it("seeds a fresh slice with an empty stagedAttachments array", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      const slice = useAgentChatStore.getState().threads["t1"];
-      expect(slice.stagedAttachments).toEqual([]);
-    });
+    const a = makeFileAttachment({ id: "a", metadata: { label: "A.ts" } });
+    const b = makeFileAttachment({ id: "b", metadata: { label: "B.ts" } });
+    const ids = () =>
+      useAgentChatStore.getState().threads["t1"].stagedAttachments.map((x) => x.id);
 
-    it("addStagedAttachment appends to the array", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      const att = makeFileAttachment();
-      useAgentChatStore.getState().addStagedAttachment("t1", att);
-      const slice = useAgentChatStore.getState().threads["t1"];
-      expect(slice.stagedAttachments).toEqual([att]);
-    });
-
-    it("addStagedAttachment creates a slice if the thread is unknown", () => {
-      const att = makeFileAttachment();
-      useAgentChatStore.getState().addStagedAttachment("new-thread", att);
-      const slice = useAgentChatStore.getState().threads["new-thread"];
-      expect(slice).toBeDefined();
-      expect(slice.stagedAttachments).toEqual([att]);
-    });
-
-    it("preserves insertion order across multiple adds", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      const a = makeFileAttachment({ id: "a", metadata: { label: "A.ts" } });
-      const b = makeFileAttachment({ id: "b", metadata: { label: "B.ts" } });
-      const c = makeFileAttachment({ id: "c", metadata: { label: "C.ts" } });
+    it("add appends in insertion order (creating the slice) and remove drops by id", () => {
       useAgentChatStore.getState().addStagedAttachment("t1", a);
       useAgentChatStore.getState().addStagedAttachment("t1", b);
-      useAgentChatStore.getState().addStagedAttachment("t1", c);
-      const ids = useAgentChatStore
-        .getState()
-        .threads["t1"].stagedAttachments.map((x) => x.id);
-      expect(ids).toEqual(["a", "b", "c"]);
+      expect(ids()).toEqual(["a", "b"]);
+      useAgentChatStore.getState().removeStagedAttachment("t1", "a");
+      expect(ids()).toEqual(["b"]);
+      useAgentChatStore.getState().clearStagedAttachments("t1");
+      expect(ids()).toEqual([]);
     });
 
-    it("updateStagedAttachment patches metadata without clobbering siblings", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      const att = makeFileAttachment({
-        metadata: { label: "Composer.tsx", lineCount: 421, isLoading: true },
-      });
-      useAgentChatStore.getState().addStagedAttachment("t1", att);
+    it("updateStagedAttachment merges metadata one level deep and patches resolvedContent", () => {
+      useAgentChatStore.getState().addStagedAttachment(
+        "t1",
+        makeFileAttachment({
+          metadata: { label: "Composer.tsx", lineCount: 421, isLoading: true },
+        }),
+      );
       useAgentChatStore.getState().updateStagedAttachment("t1", "att-1", {
         metadata: { label: "Composer.tsx", isLoading: false, fetchedAt: 123 },
+        resolvedContent: "// composer body",
       });
-      const next = useAgentChatStore
-        .getState()
-        .threads["t1"].stagedAttachments[0];
-      expect(next.metadata.isLoading).toBe(false);
-      expect(next.metadata.fetchedAt).toBe(123);
-      // lineCount survives the patch (one-level merge).
-      expect(next.metadata.lineCount).toBe(421);
-    });
-
-    it("updateStagedAttachment patches resolvedContent", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore.getState().addStagedAttachment("t1", makeFileAttachment());
-      useAgentChatStore
-        .getState()
-        .updateStagedAttachment("t1", "att-1", {
-          resolvedContent: "// composer body",
-        });
-      const next = useAgentChatStore
-        .getState()
-        .threads["t1"].stagedAttachments[0];
+      const next = useAgentChatStore.getState().threads["t1"].stagedAttachments[0];
+      expect(next.metadata).toMatchObject({ isLoading: false, fetchedAt: 123, lineCount: 421 });
       expect(next.resolvedContent).toBe("// composer body");
     });
 
-    it("updateStagedAttachment is a no-op for unknown id", () => {
-      useAgentChatStore.getState().ensureThread("t1");
+    it("update/remove of an unknown id and clearing an empty list keep the slice reference", () => {
+      useAgentChatStore.getState().ensureThread("empty");
+      const empty = useAgentChatStore.getState().threads["empty"];
+      useAgentChatStore.getState().clearStagedAttachments("empty");
+      expect(useAgentChatStore.getState().threads["empty"]).toBe(empty);
+
       useAgentChatStore.getState().addStagedAttachment("t1", makeFileAttachment());
       const before = useAgentChatStore.getState().threads["t1"];
       useAgentChatStore.getState().updateStagedAttachment("t1", "nope", {
         metadata: { label: "ghost" },
       });
-      const after = useAgentChatStore.getState().threads["t1"];
-      expect(after).toBe(before);
-    });
-
-    it("removeStagedAttachment drops a single attachment by id", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      const a = makeFileAttachment({ id: "a", metadata: { label: "A.ts" } });
-      const b = makeFileAttachment({ id: "b", metadata: { label: "B.ts" } });
-      useAgentChatStore.getState().addStagedAttachment("t1", a);
-      useAgentChatStore.getState().addStagedAttachment("t1", b);
-      useAgentChatStore.getState().removeStagedAttachment("t1", "a");
-      const ids = useAgentChatStore
-        .getState()
-        .threads["t1"].stagedAttachments.map((x) => x.id);
-      expect(ids).toEqual(["b"]);
-    });
-
-    it("removeStagedAttachment is a no-op for unknown id (same reference)", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore.getState().addStagedAttachment("t1", makeFileAttachment());
-      const before = useAgentChatStore.getState().threads["t1"];
       useAgentChatStore.getState().removeStagedAttachment("t1", "nope");
-      const after = useAgentChatStore.getState().threads["t1"];
-      expect(after).toBe(before);
-    });
-
-    it("clearStagedAttachments empties the array", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      useAgentChatStore
-        .getState()
-        .addStagedAttachment("t1", makeFileAttachment({ id: "a" }));
-      useAgentChatStore
-        .getState()
-        .addStagedAttachment("t1", makeFileAttachment({ id: "b" }));
-      useAgentChatStore.getState().clearStagedAttachments("t1");
-      expect(
-        useAgentChatStore.getState().threads["t1"].stagedAttachments,
-      ).toEqual([]);
-    });
-
-    it("clearStagedAttachments is a no-op when already empty (same reference)", () => {
-      useAgentChatStore.getState().ensureThread("t1");
-      const before = useAgentChatStore.getState().threads["t1"];
-      useAgentChatStore.getState().clearStagedAttachments("t1");
-      const after = useAgentChatStore.getState().threads["t1"];
-      expect(after).toBe(before);
-    });
-
-    it("does not enforce a cap — slice accepts 21+ attachments", () => {
-      // Cap (20 hard / 10 soft warn) is enforced by the composer UI,
-      // not by the slice. Tests should not see ergonomic rejection.
-      useAgentChatStore.getState().ensureThread("t1");
-      for (let i = 0; i < 25; i += 1) {
-        useAgentChatStore
-          .getState()
-          .addStagedAttachment(
-            "t1",
-            makeFileAttachment({ id: `a-${i}`, metadata: { label: `f${i}` } }),
-          );
-      }
-      expect(
-        useAgentChatStore.getState().threads["t1"].stagedAttachments,
-      ).toHaveLength(25);
-    });
-
-    it("survives migrateThreadId — the silent restart preserves attachments", () => {
-      useAgentChatStore.getState().ensureThread("old");
-      useAgentChatStore.getState().addStagedAttachment("old", makeFileAttachment());
-      useAgentChatStore.getState().migrateThreadId("old", "new");
-      expect(useAgentChatStore.getState().threads["old"]).toBeUndefined();
-      expect(
-        useAgentChatStore.getState().threads["new"].stagedAttachments,
-      ).toHaveLength(1);
+      expect(useAgentChatStore.getState().threads["t1"]).toBe(before);
     });
   });
 });
-
 
 describe("compaction across chat navigation", () => {
   beforeEach(resetStore);

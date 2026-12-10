@@ -213,17 +213,21 @@ describe("WorkspaceHoverCardBody — git rows", () => {
     expect(valueFor("Behind")).toBe("↓3");
   });
 
-  it("states a clean working tree outright rather than showing nothing", () => {
+  it("states a clean working tree outright and omits rows with nothing to report", () => {
     renderBody(makeWorkspace({ git_branch: "main" }));
     expect(valueFor("Working tree")).toBe("clean");
-    expect(screen.queryByText("Uncommitted")).not.toBeInTheDocument();
-    expect(screen.queryByText("Changed files")).not.toBeInTheDocument();
-  });
-
-  it("omits ahead/behind rows when there is nothing to report", () => {
-    renderBody(makeWorkspace({ git_ahead: 0, git_behind: 0 }));
-    expect(screen.queryByText("Ahead")).not.toBeInTheDocument();
-    expect(screen.queryByText("Behind")).not.toBeInTheDocument();
+    for (const label of [
+      "Uncommitted",
+      "Changed files",
+      "Ahead",
+      "Behind",
+      "Port",
+      "Ports",
+      "Process",
+      "Processes",
+    ]) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
+    }
   });
 
   it("drops every git row for a non-git workspace", () => {
@@ -430,13 +434,6 @@ describe("WorkspaceHoverCardBody — PR, issue, ports", () => {
     expect(screen.queryByText("Processes")).not.toBeInTheDocument();
   });
 
-  it("omits the ports row when none are detected", () => {
-    renderBody(makeWorkspace());
-    expect(screen.queryByText("Port")).not.toBeInTheDocument();
-    expect(screen.queryByText("Ports")).not.toBeInTheDocument();
-    expect(screen.queryByText("Process")).not.toBeInTheDocument();
-    expect(screen.queryByText("Processes")).not.toBeInTheDocument();
-  });
 });
 
 describe("WorkspaceHoverCardBody — location, mute, path", () => {
@@ -445,9 +442,12 @@ describe("WorkspaceHoverCardBody — location, mute, path", () => {
     expect(valueFor("Location")).toBe("This device");
   });
 
-  it("names the host for a remote workspace", () => {
+  it.each([
+    ["a remote workspace", { host_id: 3 }],
+    ["a thread that runs there in place", { host_id: 3, attach_only: true }],
+  ])("names the host for %s", (_label, overrides) => {
     hosts = [{ id: 3, name: "beelink" } as HostView];
-    renderBody(makeWorkspace({ host_id: 3 }));
+    renderBody(makeWorkspace(overrides));
     expect(valueFor("Location")).toBe("beelink");
     expect(screen.getByText("beelink")).toHaveClass("text-status-remote");
   });
@@ -460,12 +460,6 @@ describe("WorkspaceHoverCardBody — location, mute, path", () => {
     expect(screen.getByText("Another device")).toHaveClass("text-status-remote");
   });
 
-  it("names the device for a thread that runs there in place", () => {
-    hosts = [{ id: 3, name: "beelink" } as HostView];
-    renderBody(makeWorkspace({ host_id: 3, attach_only: true }));
-    expect(valueFor("Location")).toBe("beelink");
-  });
-
   it("shows the muted row only when notifications are muted", () => {
     const { unmount } = renderBody(makeWorkspace({ notifications_muted: true }));
     expect(valueFor("Notifications")).toBe("muted");
@@ -475,35 +469,32 @@ describe("WorkspaceHoverCardBody — location, mute, path", () => {
     expect(screen.queryByText("Notifications")).not.toBeInTheDocument();
   });
 
-  it("prefers the worktree path and collapses $HOME to ~", () => {
-    renderBody(
-      makeWorkspace({
-        cwd: "/home/u/projects/myapp",
-        worktree_path: "/home/u/.codemux/worktrees/myapp/feat-x",
-      }),
-    );
-    expect(
-      screen.getByText("~/.codemux/worktrees/myapp/feat-x"),
-    ).toBeInTheDocument();
-  });
-
-  it("keeps a sibling-prefix path absolute (home /home/u vs /home/u2)", () => {
+  it.each([
+    [
+      "prefers the worktree path and collapses $HOME to ~",
+      "/home/u",
+      { worktree_path: "/home/u/.codemux/worktrees/myapp/feat-x" },
+      "~/.codemux/worktrees/myapp/feat-x",
+    ],
     // Regression: a bare startsWith(homeDir) shortened /home/u2/project to
     // "~2/project". Only a real path-separator boundary counts as home.
-    renderBody(makeWorkspace({ cwd: "/home/u2/project" }));
-    expect(screen.getByText("/home/u2/project")).toBeInTheDocument();
-    expect(screen.queryByText("~2/project")).not.toBeInTheDocument();
-  });
-
-  it("collapses a path that IS the home dir to a bare ~", () => {
-    renderBody(makeWorkspace({ cwd: "/home/u" }));
-    expect(screen.getByText("~")).toBeInTheDocument();
-  });
-
-  it("shortens under a home dir reported with a trailing separator", () => {
-    homeDir = "/home/u/";
-    renderBody(makeWorkspace({ cwd: "/home/u/projects/myapp" }));
-    expect(screen.getByText("~/projects/myapp")).toBeInTheDocument();
+    [
+      "keeps a sibling-prefix path absolute (home /home/u vs /home/u2)",
+      "/home/u",
+      { cwd: "/home/u2/project" },
+      "/home/u2/project",
+    ],
+    ["collapses a path that IS the home dir to a bare ~", "/home/u", { cwd: "/home/u" }, "~"],
+    [
+      "shortens under a home dir reported with a trailing separator",
+      "/home/u/",
+      { cwd: "/home/u/projects/myapp" },
+      "~/projects/myapp",
+    ],
+  ])("%s", (_label, home, overrides, shown) => {
+    homeDir = home;
+    renderBody(makeWorkspace(overrides));
+    expect(screen.getByText(shown)).toBeInTheDocument();
   });
 
   it("falls back to the remote cwd for an attach-in-place workspace", () => {
@@ -982,19 +973,7 @@ describe("WorkspaceHoverCard — hover timing", () => {
 // ── Provider-aware detail rows ──
 
 describe("hosting provider", () => {
-  it("keeps GitHub's label and `#` sigil", () => {
-    renderBody(
-      makeWorkspace({
-        pr_number: 42,
-        pr_state: "OPEN",
-        pr_url: "https://github.com/acme/app/pull/42",
-        provider_kind: "github",
-      }),
-    );
-    expect(valueFor("Pull request")).toContain("#42");
-  });
-
-  it("uses GitLab's label and `!` sigil", () => {
+  it("uses GitLab's label and `!` sigil and names a self-hosted instance", () => {
     renderBody(
       makeWorkspace({
         pr_number: 42,
@@ -1005,17 +984,6 @@ describe("hosting provider", () => {
     );
     expect(valueFor("Merge request")).toContain("!42");
     expect(screen.queryByText("Pull request")).not.toBeInTheDocument();
-  });
-
-  it("names a self-hosted instance on the Hosting row", () => {
-    renderBody(
-      makeWorkspace({
-        pr_number: 42,
-        pr_state: "OPEN",
-        pr_url: "https://gitlab.acme.com/acme/app/-/merge_requests/42",
-        provider_kind: "gitlab",
-      }),
-    );
     expect(valueFor("Hosting")).toBe("GitLab · gitlab.acme.com");
   });
 

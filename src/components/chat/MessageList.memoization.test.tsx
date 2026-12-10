@@ -10,6 +10,9 @@ import type {
   AssistantMessageItem,
   ChatViewItem,
 } from "@/lib/agent-chat/types";
+import * as references from "@/lib/agent-chat/reference-cwd";
+import * as transcript from "./transcript-slots";
+import * as controls from "./always-render-keys";
 
 const { listPropsLog } = vi.hoisted(() => ({
   listPropsLog: { entries: [] as Record<string, any>[] },
@@ -38,6 +41,7 @@ const { MessageList } = await import("./MessageList");
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   listPropsLog.entries = [];
 });
 
@@ -80,7 +84,7 @@ describe("MessageList prop stability", () => {
     }
   });
 
-  it("keeps the list header element stable while its own input is unchanged", () => {
+  it("keeps the list header element stable until the session start actually moves", () => {
     const messages: ChatViewItem[] = [assistantMsg(0, "a")];
     const { rerender } = render(
       <MessageList
@@ -101,20 +105,6 @@ describe("MessageList prop stability", () => {
     for (const props of rest) {
       expect(props.ListHeaderComponent).toBe(first.ListHeaderComponent);
     }
-  });
-
-  it("rebuilds the list header when the session start actually moves", () => {
-    const messages: ChatViewItem[] = [assistantMsg(0, "a")];
-    const { rerender } = render(
-      <MessageList
-        messages={messages}
-        sessionStartedAt={1700000000000}
-        {...noopHandlers}
-      />,
-    );
-    const lastProps = () =>
-      listPropsLog.entries[listPropsLog.entries.length - 1];
-    const before = lastProps().ListHeaderComponent;
     rerender(
       <MessageList
         messages={messages}
@@ -122,7 +112,8 @@ describe("MessageList prop stability", () => {
         {...noopHandlers}
       />,
     );
-    expect(lastProps().ListHeaderComponent).not.toBe(before);
+    const last = listPropsLog.entries[listPropsLog.entries.length - 1];
+    expect(last.ListHeaderComponent).not.toBe(first.ListHeaderComponent);
   });
 
   it("skips entirely when every prop is unchanged (memo boundary)", () => {
@@ -132,5 +123,50 @@ describe("MessageList prop stability", () => {
     const renders = listPropsLog.entries.length;
     rerender(<MessageList messages={messages} {...noopHandlers} />);
     expect(listPropsLog.entries.length).toBe(renders);
+  });
+});
+
+describe("MessageList derivation cache", () => {
+  it("remounts an unchanged snapshot without sorting or rebuilding history derivations", () => {
+    const messages: ChatViewItem[] = [
+      { kind: "assistant_message", id: "a", seq: 2, text: "done", streaming: false, turn_id: "t" },
+      { kind: "user_message", id: "u", seq: 1, text: "go" },
+    ];
+    const slice = vi.spyOn(messages, "slice");
+    const builders = [
+      vi.spyOn(transcript, "buildTranscriptSlots"),
+      vi.spyOn(transcript, "reuseTranscriptSlots"),
+      vi.spyOn(references, "assistantReferenceCwds"),
+      vi.spyOn(references, "assistantReferencePaths"),
+      vi.spyOn(controls, "deriveAlwaysRenderKeys"),
+    ];
+    const first = render(<MessageList messages={messages} {...noopHandlers} />);
+    const data = listPropsLog.entries[listPropsLog.entries.length - 1].data;
+    expect(data.map((slot: transcript.TranscriptSlot) => slot.messageId)).toEqual(["u", "a"]);
+    const calls = builders.map((builder) => builder.mock.calls.length);
+    const sorts = slice.mock.calls.length;
+    first.unmount();
+    render(<MessageList messages={messages} {...noopHandlers} />);
+    expect(builders.map((builder) => builder.mock.calls.length)).toEqual(calls);
+    expect(slice).toHaveBeenCalledTimes(sorts);
+    expect(listPropsLog.entries[listPropsLog.entries.length - 1].data).toBe(data);
+  });
+
+  it("does not cache provider, workspace, cwd or action closures with the shared data", () => {
+    const messages: ChatViewItem[] = [
+      { kind: "assistant_message", id: "a", seq: 1, text: "done", streaming: false, turn_id: "t" },
+    ];
+    const first = render(<MessageList messages={messages} provider="claude" workspaceId="one" cwd="/one" {...noopHandlers} />);
+    const data = listPropsLog.entries[listPropsLog.entries.length - 1].data;
+    first.unmount();
+    const onAcceptPlan = vi.fn();
+    const next = render(<MessageList messages={messages} provider="codex" workspaceId="two" cwd="/two" {...noopHandlers} onAcceptPlan={onAcceptPlan} />);
+    const props = listPropsLog.entries[listPropsLog.entries.length - 1];
+    expect(props.data).toBe(data);
+    expect(next.container.querySelector("[data-provider]")?.getAttribute("data-provider")).toBe("codex");
+    const rowProps = props.renderItem({ item: data[0] }).props.children.props;
+    expect(rowProps.workspaceId).toBe("two");
+    expect(rowProps.cwd).toBe("/two");
+    expect(rowProps.onAcceptPlan).toBe(onAcceptPlan);
   });
 });

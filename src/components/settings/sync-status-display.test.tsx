@@ -39,19 +39,13 @@ afterEach(() => {
 });
 
 describe("SyncStateIcon", () => {
-  it("renders the success icon with an aria-label for state=idle", () => {
-    render(<SyncStateIcon state="idle" />);
-    expect(screen.getByLabelText("Sync ready")).toBeInTheDocument();
-  });
-
-  it("renders the spinner with an aria-label for state=syncing", () => {
-    render(<SyncStateIcon state="syncing" />);
-    expect(screen.getByLabelText("Syncing")).toBeInTheDocument();
-  });
-
-  it("renders the error icon with an aria-label for state=error", () => {
-    render(<SyncStateIcon state="error" />);
-    expect(screen.getByLabelText("Sync error")).toBeInTheDocument();
+  it.each([
+    ["idle", "Sync ready"],
+    ["syncing", "Syncing"],
+    ["error", "Sync error"],
+  ] as const)("labels state=%s as %s", (state, label) => {
+    render(<SyncStateIcon state={state} />);
+    expect(screen.getByLabelText(label)).toBeInTheDocument();
   });
 });
 
@@ -62,32 +56,20 @@ describe("SyncStatusDisplay", () => {
     expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
   });
 
-  it("idle with no last sync hides the relative-time line but shows the label", async () => {
-    vi.mocked(skillsSyncStatus).mockResolvedValue({
-      state: "idle",
-      lastSyncAtMillis: null,
-    });
+  // Older backends emitted snake_case variant fields, so the camelCase
+  // key could arrive missing rather than null.
+  it.each([
+    ["null", { state: "idle", lastSyncAtMillis: null }],
+    ["missing", { state: "idle" }],
+  ])("idle with a %s last sync shows the label, no time line and no Invalid Date", async (_label, status) => {
+    vi.mocked(skillsSyncStatus).mockResolvedValue(
+      status as Awaited<ReturnType<typeof skillsSyncStatus>>,
+    );
     render(<SyncStatusDisplay />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Sync ready")).toBeInTheDocument();
-    });
-    expect(screen.queryByText(/Last synced/)).toBeNull();
-    expect(screen.getByRole("button", { name: /sync now/i })).toBeEnabled();
-  });
-
-  it("idle without a last-sync field never renders Invalid Date", async () => {
-    // Older backends emitted snake_case variant fields, so the camelCase
-    // key arrived missing rather than null.
-    vi.mocked(skillsSyncStatus).mockResolvedValue({
-      state: "idle",
-    } as unknown as Awaited<ReturnType<typeof skillsSyncStatus>>);
-    render(<SyncStatusDisplay />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Sync ready")).toBeInTheDocument();
-    });
+    expect(await screen.findByText("Sync ready")).toBeInTheDocument();
     expect(screen.queryByText(/Invalid Date|Last synced/)).toBeNull();
+    expect(screen.getByRole("button", { name: /sync now/i })).toBeEnabled();
   });
 
   it("idle with a recent last sync renders the relative-time line", async () => {

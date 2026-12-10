@@ -1,4 +1,4 @@
-import { beforeAll, expect, it } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { listen } from "@tauri-apps/api/event";
 import type { AppStateSnapshot } from "@/tauri/types";
 import type { HostStatusView, HostTestResult, HostView } from "@/tauri/commands";
@@ -9,20 +9,29 @@ beforeAll(async () => {
   await import("./tauri-mock");
   invoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__.invoke;
 });
+afterEach(() => { vi.useRealTimers(); });
+
+/** Run a mock command past its simulated SSH latency without waiting for it. */
+async function settled(command: string, args?: Record<string, unknown>): Promise<unknown> {
+  const result = invoke(command, args);
+  await vi.advanceTimersByTimeAsync(2_000);
+  return result;
+}
 
 it("walks a new device through add, install and remove", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
   const host = await invoke("hosts_add", { name: "homelab", sshTarget: "homelab" }) as HostView;
   expect((await invoke("hosts_list") as HostView[]).map((h) => h.name)).toContain("homelab");
 
-  const probe = await invoke("hosts_test_connection", { id: host.id }) as HostTestResult;
+  const probe = await settled("hosts_test_connection", { id: host.id }) as HostTestResult;
   expect(probe).toMatchObject({ ok: false, needs_install: true, uname: "Linux x86_64" });
 
   const pushed: HostStatusView[][] = [];
   const unlisten = await listen<HostStatusView[]>("hosts-status-changed", (e) => pushed.push(e.payload));
-  await invoke("hosts_bootstrap_install", { id: host.id, uname: probe.uname });
+  await settled("hosts_bootstrap_install", { id: host.id, uname: probe.uname });
   unlisten();
   expect(pushed[pushed.length - 1]?.find((s) => s.host_id === host.id)?.last_error).toBeNull();
-  expect(await invoke("hosts_test_connection", { id: host.id })).toMatchObject({ ok: true, needs_install: false });
+  expect(await settled("hosts_test_connection", { id: host.id })).toMatchObject({ ok: true, needs_install: false });
 
   const renamed = await invoke("hosts_update", { id: host.id, name: "lab", sshTarget: "homelab" }) as HostView;
   expect(renamed.name).toBe("lab");

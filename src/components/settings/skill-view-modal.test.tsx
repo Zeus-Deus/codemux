@@ -36,60 +36,38 @@ describe("SkillViewModal", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders the skill name and provider · scope metadata", () => {
+  it("renders a plain skill: name, metadata, monospace path, markdown body and frontmatter, no warnings", () => {
     render(<SkillViewModal skill={makeSkill()} onClose={vi.fn()} />);
     expect(screen.getByText("demo-skill")).toBeInTheDocument();
     expect(screen.getByText(/claude · user/)).toBeInTheDocument();
-  });
-
-  it("renders the file path in monospace", () => {
-    render(<SkillViewModal skill={makeSkill()} onClose={vi.fn()} />);
     const fp = screen.getByTestId("skill-modal-filepath");
-    expect(fp).toHaveTextContent(
-      "/home/user/.claude/skills/demo/SKILL.md",
-    );
+    expect(fp).toHaveTextContent("/home/user/.claude/skills/demo/SKILL.md");
     expect(fp.className).toContain("font-mono");
+    const body = screen.getByTestId("skill-modal-body");
+    expect(body).toHaveTextContent("Heading");
+    expect(body).toHaveTextContent("Body text with bold.");
+    expect(screen.getByText("Advanced metadata")).toBeInTheDocument();
+    expect(screen.queryByTestId("skill-modal-compat-warning")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("skill-modal-symlink")).not.toBeInTheDocument();
   });
 
-  it("appends the plugin slug to the metadata when present", () => {
+  it("renders a symlinked plugin skill with no body or frontmatter", () => {
     render(
       <SkillViewModal
         skill={makeSkill({
           scope: "plugin",
           pluginSlug: "frontend-design",
+          body: "",
+          rawFrontmatter: {},
+          symlinked: true,
         })}
         onClose={vi.fn()}
       />,
     );
-    expect(
-      screen.getByText(/claude · plugin · frontend-design/),
-    ).toBeInTheDocument();
-  });
-
-  it("renders the markdown body via ChatMarkdown", () => {
-    render(<SkillViewModal skill={makeSkill()} onClose={vi.fn()} />);
-    const body = screen.getByTestId("skill-modal-body");
-    expect(body).toHaveTextContent("Heading");
-    expect(body).toHaveTextContent("Body text with bold.");
-  });
-
-  it("shows an italic placeholder when the skill has no body", () => {
-    render(
-      <SkillViewModal
-        skill={makeSkill({ body: "" })}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(
-      screen.getByText(/this skill has no body content/i),
-    ).toBeInTheDocument();
-  });
-
-  it("hides the compatibility warning when compatibility is 'compatible'", () => {
-    render(<SkillViewModal skill={makeSkill()} onClose={vi.fn()} />);
-    expect(
-      screen.queryByTestId("skill-modal-compat-warning"),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText(/claude · plugin · frontend-design/)).toBeInTheDocument();
+    expect(screen.getByText(/this skill has no body content/i)).toBeInTheDocument();
+    expect(screen.queryByText("Advanced metadata")).not.toBeInTheDocument();
+    expect(screen.getByTestId("skill-modal-symlink")).toBeInTheDocument();
   });
 
   it("renders the compat warning + signals list for soft-warn", () => {
@@ -136,31 +114,6 @@ describe("SkillViewModal", () => {
     const pre = screen.getByTestId("skill-modal-frontmatter");
     expect(pre.textContent).toContain("allowed-tools");
     expect(pre.textContent).toContain("Bash");
-  });
-
-  it("hides the frontmatter section when frontmatter is empty", () => {
-    render(
-      <SkillViewModal
-        skill={makeSkill({ rawFrontmatter: {} })}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.queryByText("Advanced metadata")).not.toBeInTheDocument();
-  });
-
-  it("renders the symlink banner only when the skill is symlinked", () => {
-    const { rerender } = render(
-      <SkillViewModal skill={makeSkill()} onClose={vi.fn()} />,
-    );
-    expect(screen.queryByTestId("skill-modal-symlink")).not.toBeInTheDocument();
-
-    rerender(
-      <SkillViewModal
-        skill={makeSkill({ symlinked: true })}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.getByTestId("skill-modal-symlink")).toBeInTheDocument();
   });
 
   it("explicit Close button calls onClose", () => {

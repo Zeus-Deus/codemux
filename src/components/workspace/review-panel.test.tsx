@@ -232,32 +232,11 @@ describe("review polling", () => {
   });
 });
 
-describe("auto-fetch on mount", () => {
-  it("calls getBranchPullRequest when PR exists on mount", async () => {
-    mockGetBranchPullRequest.mockResolvedValue(mockPr);
-
-    renderPanel(<ReviewPanel workspace={makeWorkspace({ pr_number: 42, pr_state: "OPEN" })} />);
-    await flushPromises();
-
-    expect(mockGetBranchPullRequest).toHaveBeenCalledWith("/home/user/project");
-  });
-});
-
 // ── Bug 2: Cache TTL expiry ──
 
 describe("cache TTL", () => {
   // The auth cache's own TTL and never-cache-a-failure rules are covered
   // where it lives, in `src/lib/provider-auth.test.ts`.
-
-  it("repoCheckCache expires after TTL", () => {
-    vi.useFakeTimers();
-    setCachedRepoCheck("/path/a", true);
-
-    expect(getCachedRepoCheck("/path/a")).toBe(true);
-
-    vi.advanceTimersByTime(CACHE_TTL_MS + 1);
-    expect(getCachedRepoCheck("/path/a")).toBeUndefined();
-  });
 
   it("repoCheckCache entries are independent per cwd", () => {
     vi.useFakeTimers();
@@ -266,7 +245,9 @@ describe("cache TTL", () => {
     vi.advanceTimersByTime(CACHE_TTL_MS / 2);
     setCachedRepoCheck("/path/b", true);
 
-    // Expire only the first entry
+    // Expire only the first entry; false values are never cached.
+    setCachedRepoCheck("/path/x", false);
+    expect(getCachedRepoCheck("/path/x")).toBeUndefined();
     vi.advanceTimersByTime(CACHE_TTL_MS / 2 + 1);
     expect(getCachedRepoCheck("/path/a")).toBeUndefined();
     expect(getCachedRepoCheck("/path/b")).toBe(true);
@@ -293,6 +274,8 @@ describe("cache TTL", () => {
   it("does not reuse one checkout's auth verdict for another path", async () => {
     const { unmount } = renderPanel(<ReviewPanel workspace={makeWorkspace()} />);
     await flushPromises();
+    // The probe asks about the checkout in front of it, not a global login.
+    expect(mockCheckProviderAuth).toHaveBeenCalledWith("/home/user/project");
     unmount();
     vi.clearAllMocks();
 
@@ -326,13 +309,6 @@ describe("cache TTL", () => {
     expect(screen.queryByTestId("empty-unsupported")).not.toBeInTheDocument();
   });
 
-  it("setCachedRepoCheck drops false values", () => {
-    setCachedRepoCheck("/path/x", false);
-    expect(getCachedRepoCheck("/path/x")).toBeUndefined();
-
-    setCachedRepoCheck("/path/x", true);
-    expect(getCachedRepoCheck("/path/x")).toBe(true);
-  });
 });
 
 // ── Bug 3: Error state display ──
@@ -351,17 +327,6 @@ describe("error state", () => {
     });
   });
 
-  it("shows NoPrView (not error) when genuinely no PR", async () => {
-    renderPanel(<ReviewPanel workspace={makeWorkspace()} />);
-    await flushPromises();
-
-    await waitFor(() => {
-      expect(screen.getByTestId("empty-no-pr")).toBeInTheDocument();
-    });
-    // No error banner should be present
-    expect(screen.queryByText(/Failed/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/error/i)).not.toBeInTheDocument();
-  });
 });
 
 // ── Base branch detection → IncomingPrsView ──
@@ -378,36 +343,22 @@ describe("incoming PRs on base branch", () => {
     expect(screen.queryByTestId("empty-no-pr")).not.toBeInTheDocument();
   });
 
-  it("renders NoPrView when on feature branch (not default)", async () => {
-    mockGetDefaultBranch.mockResolvedValue("main");
-    renderPanel(<ReviewPanel workspace={makeWorkspace({ git_branch: "feat/my-feature" })} />);
+  it.each([
+    ["on a feature branch", { git_branch: "feat/my-feature" }, false],
+    ["on a detached HEAD", { git_branch: null }, false],
+    ["when the default branch is unknown", { git_branch: "main" }, true],
+  ])("renders NoPrView %s", async (_label, workspace, defaultBranchFails) => {
+    if (defaultBranchFails) mockGetDefaultBranch.mockRejectedValue(new Error("git error"));
+    renderPanel(<ReviewPanel workspace={makeWorkspace(workspace)} />);
     await flushPromises();
 
     await waitFor(() => {
       expect(screen.getByTestId("empty-no-pr")).toBeInTheDocument();
     });
     expect(screen.queryByTestId("incoming-prs-view")).not.toBeInTheDocument();
-  });
-
-  it("renders NoPrView when git_branch is null (detached HEAD)", async () => {
-    mockGetDefaultBranch.mockResolvedValue("main");
-    renderPanel(<ReviewPanel workspace={makeWorkspace({ git_branch: null })} />);
-    await flushPromises();
-
-    await waitFor(() => {
-      expect(screen.getByTestId("empty-no-pr")).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId("incoming-prs-view")).not.toBeInTheDocument();
-  });
-
-  it("renders NoPrView when getDefaultBranch fails", async () => {
-    mockGetDefaultBranch.mockRejectedValue(new Error("git error"));
-    renderPanel(<ReviewPanel workspace={makeWorkspace({ git_branch: "main" })} />);
-    await flushPromises();
-
-    await waitFor(() => {
-      expect(screen.getByTestId("empty-no-pr")).toBeInTheDocument();
-    });
+    // No error banner on a genuine no-PR state.
+    expect(screen.queryByText(/Failed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/error/i)).not.toBeInTheDocument();
   });
 
   it("still renders PrView when on default branch with existing PR", async () => {
@@ -419,6 +370,7 @@ describe("incoming PRs on base branch", () => {
     await waitFor(() => {
       expect(screen.getByTestId("pr-header")).toBeInTheDocument();
     });
+    expect(mockGetBranchPullRequest).toHaveBeenCalledWith("/home/user/project");
     expect(screen.queryByTestId("incoming-prs-view")).not.toBeInTheDocument();
   });
 });
@@ -445,34 +397,6 @@ describe("provider-aware copy", () => {
   beforeEach(() => {
     _resetCaches();
     mockCheckProviderAuth.mockResolvedValue(auth());
-  });
-
-  /// The whole point of the host-scoped probe: the panel asks about the
-  /// checkout in front of it, not about `gh`'s global login and not by
-  /// sweeping every CLI on the machine.
-  it("probes the workspace path rather than a product-wide login", async () => {
-    renderPanel(<ReviewPanel workspace={makeWorkspace({ provider_kind: "gitlab" })} />);
-    await flushPromises();
-    expect(mockCheckProviderAuth).toHaveBeenCalledWith("/home/user/project");
-  });
-
-  it("does not let one product's cached auth answer for another", async () => {
-    mockCheckProviderAuth.mockResolvedValue(auth({ kind: "gitlab" }));
-    renderPanel(<ReviewPanel workspace={makeWorkspace({ provider_kind: "gitlab" })} />);
-    await flushPromises();
-    expect(mockCheckProviderAuth).toHaveBeenCalled();
-    mockCheckProviderAuth.mockClear();
-    cleanup();
-
-    // A different workspace on a different product re-probes rather than
-    // reusing the warm slot.
-    renderPanel(
-      <ReviewPanel
-        workspace={makeWorkspace({ provider_kind: "github", cwd: "/home/user/other" })}
-      />,
-    );
-    await flushPromises();
-    expect(mockCheckProviderAuth).toHaveBeenCalledWith("/home/user/other");
   });
 
   it("names glab in the not-installed and signed-out states", async () => {
@@ -516,28 +440,16 @@ describe("provider-aware copy", () => {
     expect(screen.getByText("gh auth login")).toBeInTheDocument();
   });
 
-  it("says merge request, not pull request, on the GitLab create affordance", async () => {
-    mockCheckGithubRepo.mockResolvedValue(true);
-    renderPanel(<ReviewPanel workspace={makeWorkspace({ provider_kind: "gitlab" })} />);
+  it.each([
+    ["gitlab", "No merge request yet", "Open a merge request"],
+    ["github", "No pull request yet", "Open a pull request"],
+  ] as const)("names the %s create affordance in its own words", async (kind, heading, button) => {
+    renderPanel(<ReviewPanel workspace={makeWorkspace({ provider_kind: kind })} />);
     await flushPromises();
     await waitFor(() => {
-      expect(screen.getByText("No merge request yet")).toBeInTheDocument();
+      expect(screen.getByText(heading)).toBeInTheDocument();
     });
-    expect(
-      screen.getByRole("button", { name: "Open a merge request" }),
-    ).toBeInTheDocument();
-  });
-
-  it("keeps the GitHub create affordance in title case", async () => {
-    mockCheckGithubRepo.mockResolvedValue(true);
-    renderPanel(<ReviewPanel workspace={makeWorkspace()} />);
-    await flushPromises();
-    await waitFor(() => {
-      expect(screen.getByText("No pull request yet")).toBeInTheDocument();
-    });
-    expect(
-      screen.getByRole("button", { name: "Open a pull request" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
   });
 
   /// A host Codemux cannot serve is not a missing-CLI problem: `gh` may

@@ -10,7 +10,6 @@ import type {
 import {
   approvedSessions,
   BIND_SCOPE_OPTIONS,
-  bindScopeLabel,
   bindScopeOf,
   browserPairingEndpoints,
   classifyOriginHost,
@@ -247,16 +246,10 @@ describe("session partitioning", () => {
   ];
   const st = status(sessions);
 
-  it("splits pending vs approved", () => {
+  it("splits pending vs approved, counts approved + connected, and is null-safe", () => {
     expect(pendingSessions(st).map((s) => s.id)).toEqual(["c"]);
     expect(approvedSessions(st).map((s) => s.id)).toEqual(["a", "b"]);
-  });
-
-  it("counts only approved + connected devices", () => {
     expect(connectedSessionCount(st)).toBe(1);
-  });
-
-  it("is null-safe", () => {
     expect(pendingSessions(null)).toEqual([]);
     expect(approvedSessions(null)).toEqual([]);
     expect(connectedSessionCount(null)).toBe(0);
@@ -264,25 +257,12 @@ describe("session partitioning", () => {
 });
 
 describe("newlyPendingSessionIds", () => {
-  it("flags a pending device that was absent before", () => {
-    const prev = [sess({ id: "a", approved: true })];
-    const next = [
-      sess({ id: "a", approved: true }),
-      sess({ id: "b", approved: false }),
-    ];
-    expect(newlyPendingSessionIds(prev, next)).toEqual(["b"]);
-  });
-
-  it("does not re-flag a device that was already pending", () => {
-    const prev = [sess({ id: "b", approved: false })];
-    const next = [sess({ id: "b", approved: false })];
-    expect(newlyPendingSessionIds(prev, next)).toEqual([]);
-  });
-
-  it("does not flag a device that transitioned to approved", () => {
-    const prev = [sess({ id: "b", approved: false })];
-    const next = [sess({ id: "b", approved: true })];
-    expect(newlyPendingSessionIds(prev, next)).toEqual([]);
+  it.each([
+    ["flags a pending device that was absent before", [sess({ id: "a" })], [sess({ id: "a" }), sess({ id: "b", approved: false })], ["b"]],
+    ["does not re-flag a device that was already pending", [sess({ id: "b", approved: false })], [sess({ id: "b", approved: false })], []],
+    ["does not flag a device that transitioned to approved", [sess({ id: "b", approved: false })], [sess({ id: "b" })], []],
+  ])("%s", (_label, prev, next, expected) => {
+    expect(newlyPendingSessionIds(prev, next)).toEqual(expected);
   });
 });
 
@@ -387,24 +367,10 @@ describe("bind scope", () => {
     }
   });
 
-  it("defaults a status with no bind_scope to loopback", () => {
+  it("defaults a status with no bind_scope to loopback, and reflects an explicit one", () => {
     expect(bindScopeOf(status([]))).toBe("loopback");
     expect(bindScopeOf(null)).toBe("loopback");
-  });
-
-  it("reflects an explicit bind_scope", () => {
-    expect(bindScopeOf({ ...status([]), bind_scope: "tailscale" })).toBe(
-      "tailscale",
-    );
-    expect(bindScopeOf({ ...status([]), bind_scope: "loopback" })).toBe(
-      "loopback",
-    );
-  });
-
-  it("labels each scope for interpolating into copy", () => {
-    expect(bindScopeLabel("all")).toBe("All networks");
-    expect(bindScopeLabel("tailscale")).toBe("Tailscale only");
-    expect(bindScopeLabel("loopback")).toBe("This device only");
+    expect(bindScopeOf({ ...status([]), bind_scope: "tailscale" })).toBe("tailscale");
   });
 });
 

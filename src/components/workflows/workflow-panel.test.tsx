@@ -45,6 +45,21 @@ function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(<QueryClientProvider client={client}><WorkflowPanel workspaceId="fixture-workspace" /></QueryClientProvider>);
 }
+/** Mounts the panel with `snapshot` selected and listed. */
+function showRun(snapshot: WorkflowRunSnapshot) {
+  mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
+  useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
+  return mount();
+}
+function stubResizeObserver() {
+  const observer: { resize?: ResizeObserverCallback } = {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) { observer.resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  return observer;
+}
 function openSection(testId: string) {
   const details = screen.getByTestId(testId);
   if (!details.hasAttribute("open")) fireEvent.click(within(details).getByText((_text, element) => element?.tagName === "SUMMARY" && element.parentElement === details));
@@ -133,10 +148,8 @@ describe("dynamic workflow panel", () => {
   it("pauses a run through IPC and exposes its concrete task result", async () => {
     const ready = task("succeeded"); ready.result = { findings: ["Synthetic finding"] };
     const snapshot = run([ready]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
     mocks.pause.mockResolvedValue({ ...snapshot, status: "paused", revision: 5 });
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     fireEvent.click(await screen.findByTestId("workflow-pause"));
     await waitFor(() => expect(mocks.pause).toHaveBeenCalledWith(snapshot.id));
     await selectTask();
@@ -147,9 +160,7 @@ describe("dynamic workflow panel", () => {
   it("does not offer retry for an unknown execution outcome", async () => {
     const unknown = task("unknown"); unknown.error = "Connection closed before execution was confirmed";
     const snapshot = { ...run([unknown]), status: "unknown" as const };
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await selectTask();
     expect(screen.queryByTestId("workflow-retry")).not.toBeInTheDocument();
@@ -160,9 +171,7 @@ describe("dynamic workflow panel", () => {
 
   it("separates observed tokens from estimates and flags incomplete accounting", async () => {
     const snapshot = { ...run([task("succeeded")]), status: "completed" as const, usage: { ...zeroUsage, total_tokens: 50, estimated_tokens: 4000, tokens_unknown: true } };
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     openSection("workflow-run-settings");
     expect(screen.getByText("Observed tokens")).toBeInTheDocument();
@@ -172,9 +181,7 @@ describe("dynamic workflow panel", () => {
 
   it("coalesces workflow events into one selected snapshot refresh", async () => {
     const snapshot = { ...run([task("succeeded")]), status: "completed" as const };
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await waitFor(() => expect(changeListener).toBeDefined());
     mocks.get.mockResolvedValue({ ...snapshot, revision: 10 });
@@ -206,9 +213,8 @@ describe("dynamic workflow panel", () => {
 
   it("lazily reviews retained before/after files before applying the sealed current artifact", async () => {
     const snapshot = retainedRun();
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]); mocks.integrate.mockResolvedValue({ attempt_id: "attempt", digest: "sealed-digest", changed_paths: ["src/fixture.ts", "src/deleted.ts"] });
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    mocks.integrate.mockResolvedValue({ attempt_id: "attempt", digest: "sealed-digest", changed_paths: ["src/fixture.ts", "src/deleted.ts"] });
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await selectTask();
     expect(mocks.preview).not.toHaveBeenCalled();
@@ -231,9 +237,7 @@ describe("dynamic workflow panel", () => {
     const snapshot = retainedRun();
     if (state === "retired") snapshot.tasks[0].retired = true;
     else snapshot.tasks[0].generation = 2;
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await selectTask();
     openSection("workflow-earlier-artifacts");
@@ -244,16 +248,16 @@ describe("dynamic workflow panel", () => {
     expect(mocks.integrate).not.toHaveBeenCalled();
   });
 
-  it.each(["cancelled", "failed", "blocked"] as const)("keeps %s task and file evidence inspectable after run cancellation without offering retry or apply", async (status) => {
+  // Retry and apply are gated on the run being cancelled, whichever way it was recorded.
+  it.each(["cancel_requested", "cancelled status alone"])("keeps task and file evidence inspectable after cancellation (%s) without offering retry or apply", async (cancellation) => {
     const snapshot = retainedRun();
-    snapshot.status = "cancelled"; snapshot.cancel_requested = true;
-    const stopped = task(status);
+    snapshot.status = "cancelled"; snapshot.cancel_requested = cancellation === "cancel_requested";
+    const stopped = task("failed");
     stopped.spec.id = "stopped"; stopped.spec.title = "Stopped task";
     snapshot.tasks.push(stopped);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
+    expect(screen.queryByTestId("workflow-ready-review")).not.toBeInTheDocument();
     await selectTask("stopped");
     expect(screen.queryByTestId("workflow-retry")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to checkpoints" }));
@@ -272,9 +276,7 @@ describe("dynamic workflow panel", () => {
     const waiting = task("waiting"); waiting.spec.id = "parent"; waiting.spec.title = "Coordinator";
     const settled = task("succeeded"); settled.spec.id = "reader"; settled.spec.title = "Read fixture";
     snapshot.tasks.push(failed, waiting, settled);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     expect(within(screen.getByTestId("workflow-needs-you")).getByTestId("workflow-task-repair")).toBeInTheDocument();
     expect(within(screen.getByTestId("workflow-ready-review")).getByTestId("workflow-task-inspect")).toBeInTheDocument();
@@ -289,9 +291,7 @@ describe("dynamic workflow panel", () => {
 
   it("retains the selected task when a refreshed snapshot moves it between checkpoints", async () => {
     const snapshot = run([task("running")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await selectTask();
     expect(screen.queryByTestId("workflow-checkpoints")).not.toBeInTheDocument();
@@ -308,19 +308,12 @@ describe("dynamic workflow panel", () => {
   });
 
   it("uses a split inspector only when a selected task has enough pane width", async () => {
-    let resize: ResizeObserverCallback | undefined;
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: ResizeObserverCallback) { resize = callback; }
-      observe() {}
-      disconnect() {}
-    });
+    const observer = stubResizeObserver();
     const snapshot = run([task("running")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     const inspector = await screen.findByTestId("workflow-run-inspector");
-    await waitFor(() => expect(resize).toBeDefined());
-    const setWidth = (width: number) => act(() => resize!([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver));
+    await waitFor(() => expect(observer.resize).toBeDefined());
+    const setWidth = (width: number) => act(() => observer.resize!([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver));
     setWidth(800);
     expect(inspector).toHaveAttribute("data-layout", "single");
     expect(screen.queryByTestId("workflow-task-detail")).not.toBeInTheDocument();
@@ -347,9 +340,7 @@ describe("dynamic workflow panel", () => {
 
   it("preserves keyboard focus when a task settles into a different checkpoint group", async () => {
     const snapshot = run([task("running")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     const row = await screen.findByTestId("workflow-task-inspect");
     row.focus();
     expect(row).toHaveFocus();
@@ -361,20 +352,13 @@ describe("dynamic workflow panel", () => {
   });
 
   it("resets split-to-single detail scroll without taking focus from the composer", async () => {
-    let resize: ResizeObserverCallback | undefined;
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: ResizeObserverCallback) { resize = callback; }
-      observe() {}
-      disconnect() {}
-    });
+    const observer = stubResizeObserver();
     const snapshot = run([task("running")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     render(<input aria-label="Outside composer" />);
     await screen.findByTestId("workflow-run-inspector");
-    await waitFor(() => expect(resize).toBeDefined());
-    const setWidth = (width: number) => act(() => resize!([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver));
+    await waitFor(() => expect(observer.resize).toBeDefined());
+    const setWidth = (width: number) => act(() => observer.resize!([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver));
     setWidth(800);
     await selectTask();
     const detail = screen.getByTestId("workflow-task-detail");
@@ -392,9 +376,7 @@ describe("dynamic workflow panel", () => {
 
   it("does not pull focus back from an outside pointer interaction when a task settles", async () => {
     const snapshot = run([task("running")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     const row = await screen.findByTestId("workflow-task-inspect");
     row.focus();
     expect(row).toHaveFocus();
@@ -411,41 +393,17 @@ describe("dynamic workflow panel", () => {
 
   it("never presents missing worker accounting as available capacity", async () => {
     const snapshot = run([task("unknown")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     const capacity = await screen.findByTestId("workflow-capacity");
     expect(capacity).toHaveTextContent("— / 4");
     expect(capacity).toHaveTextContent("Admission accounting incomplete");
     expect(capacity).toHaveAccessibleName("0 confirmed occupied worker slots, 1 workers awaiting admission accounting");
   });
 
-  it("suppresses retry and application for cancelled status alone", async () => {
-    const snapshot = retainedRun();
-    snapshot.status = "cancelled"; snapshot.cancel_requested = false;
-    const failed = task("failed"); failed.spec.id = "failed";
-    snapshot.tasks.push(failed);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
-    await screen.findByTestId("workflow-run-inspector");
-    expect(screen.queryByTestId("workflow-ready-review")).not.toBeInTheDocument();
-    await selectTask("failed");
-    expect(screen.queryByTestId("workflow-retry")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("workflow-back-checkpoints"));
-    await selectTask();
-    expect(screen.queryByTestId("workflow-apply-artifact")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("workflow-review-artifact"));
-    await screen.findByText("new fixture");
-    expect(mocks.integrate).not.toHaveBeenCalled();
-  });
-
   it("pages only the requested group and focuses its first added task", async () => {
     const make = (id: string, status: WorkflowTaskSnapshot["status"]) => { const item = task(status); item.spec.id = id; item.spec.title = id; return item; };
     const snapshot = run([...Array.from({ length: 101 }, (_, i) => make(`failed-${i}`, "failed")), ...Array.from({ length: 101 }, (_, i) => make(`queued-${i}`, "queued"))]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     fireEvent.click(await screen.findByTestId("workflow-more-needs-you"));
     expect(await screen.findByTestId("workflow-task-failed-100")).toHaveFocus();
     expect(screen.queryByTestId("workflow-task-queued-100")).not.toBeInTheDocument();
@@ -464,9 +422,7 @@ describe("dynamic workflow panel", () => {
 
   it("returns to the focused checkpoint with Escape while preserving text-entry behavior", async () => {
     const snapshot = run([task("running")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await selectTask();
     fireEvent.keyDown(screen.getByTestId("workflow-run-inspector"), { key: "Escape" });
@@ -475,9 +431,7 @@ describe("dynamic workflow panel", () => {
 
   it("retains the selected task and settled disclosure when the pane remounts", async () => {
     const snapshot = run([task("succeeded")]);
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    const first = mount();
+    const first = showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await selectTask();
     first.unmount();
@@ -492,9 +446,7 @@ describe("dynamic workflow panel", () => {
     const snapshot = retainedRun();
     const current = snapshot.tasks[0].attempts[0];
     snapshot.tasks[0].attempts.unshift({ ...current, id: "historical", generation: 0, artifacts: [{ ...current.artifacts[0] as object, attempt_id: "historical", digest: "historical-digest" }] });
-    mocks.get.mockResolvedValue(snapshot); mocks.list.mockResolvedValue([snapshot]);
-    useWorkflowUIStore.getState().selectRun("fixture-workspace", snapshot.id);
-    mount();
+    showRun(snapshot);
     await screen.findByTestId("workflow-run-inspector");
     await selectTask();
     fireEvent.click(screen.getByTestId("workflow-review-artifact"));

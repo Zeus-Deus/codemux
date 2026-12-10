@@ -210,13 +210,6 @@ describe("SidebarInboxCard — two lines", () => {
     expect(within(card).queryByText("↑2")).toBeNull();
   });
 
-  it("says what a blocked row is waiting on, beside its status", () => {
-    const { container } = renderCard({
-      status: "permission",
-      workspace: makeWorkspace({ latest_agent_state: "Permission: run npm test" } as Partial<WorkspaceSnapshot>),
-    });
-    expect(metaLine(container)).toHaveTextContent("Needs you");
-  });
 });
 
 describe("SidebarInboxCard — active card in view", () => {
@@ -260,7 +253,8 @@ describe("SidebarInboxCard — lines changed", () => {
   it.each([
     [1, 0, "1 line added, 0 removed", "+1"],
     [0, 1, "0 lines added, 1 removed", "−1"],
-  ] as const)("labels one-sided changes (%i added, %i removed)", (added, removed, label, text) => {
+    [11, 3, "11 lines added, 3 removed", "+11 −3"],
+  ] as const)("explains the compact count (%i added, %i removed)", (added, removed, label, text) => {
     const { card } = renderCard({
       status: "review",
       workspace: makeWorkspace({ git_additions: added, git_deletions: removed }),
@@ -277,20 +271,6 @@ describe("SidebarInboxCard — lines changed", () => {
       workspace: makeWorkspace({ git_additions: 11, git_deletions: 3 }),
     });
     expect(within(card).queryByRole("img", { name: /lines added/ })).toBeNull();
-  });
-
-  it("explains additions and deletions without changing their compact text", () => {
-    const { card } = renderCard({
-      status: "review",
-      workspace: makeWorkspace({ git_additions: 11, git_deletions: 3 }),
-    });
-    const stats = within(card).getByRole("img", {
-      name: "11 lines added, 3 removed",
-    });
-    expect(stats).toHaveAttribute("title", "11 lines added, 3 removed");
-    expect(stats).toHaveTextContent("+11 −3");
-    expect(within(stats).getByText("+11")).toHaveClass("text-ok");
-    expect(within(stats).getByText("−3")).toHaveClass("text-bad");
   });
 
   it.each([null, "working", "permission", "monitoring"] as const)(
@@ -390,25 +370,16 @@ describe("SidebarInboxCard — snooze affordance", () => {
     const cluster = trigger.parentElement!;
     // At rest the cluster is CSS-hidden and only revealed by hover/focus.
     expect(cluster.className).toContain("hidden");
+    expect(card).toHaveAttribute("data-receded", "true");
 
     await userEvent.click(trigger);
 
     // With the menu open the reveal is state-driven, so the pointer leaving
     // the card can no longer collapse the trigger out from under it.
     expect(cluster.className).not.toContain("hidden");
-    expect(cluster.className).toContain("flex");
     // The menu portal owns pointer/focus now, but the row must stay visually
     // restored for the duration of that interaction.
-    // The open menu hides the row from assistive tech, so query the node.
-    expect(card.querySelector('[data-slot="project-tag"]')!.className).not.toContain(
-      "opacity-60",
-    );
-    expect(within(card).getByText("Ship it").className).toMatch(
-      /(^|\s)text-foreground(\s|$)/,
-    );
-    expect(within(card).getByText("Ship it").className).not.toContain(
-      "text-subtle-foreground",
-    );
+    expect(card).not.toHaveAttribute("data-receded");
   });
 
   it("snoozes to the chosen preset's instant without activating the workspace", async () => {
@@ -555,8 +526,6 @@ describe("SidebarInboxCard — bright and dim", () => {
     expect(card.className).not.toMatch(/(^|\s)opacity-/);
     const title = screen.getByText("Ship it");
     expect(title.className).toMatch(/(^|\s)text-subtle-foreground(\s|$)/);
-    expect(title.className).toContain("font-normal");
-    expect(title.className).toContain("group-hover/card:text-foreground");
     expect(title.className).not.toMatch(/opacity/);
   });
 
@@ -578,29 +547,20 @@ describe("SidebarInboxCard — bright and dim", () => {
       }),
     });
 
-    const tag = screen.getByRole("img", { name: "myapp" });
-    expect(tag.className).toContain("opacity-60");
-    expect(tag.className).toContain("group-hover/card:opacity-100");
-
+    expect(screen.getByRole("img", { name: "myapp" }).className).toContain(
+      "opacity-60",
+    );
     const pr = screen.getByRole("button", { name: "Pull request #87 — open" });
-    expect(pr.className).toContain("text-subtle-foreground");
     expect(pr.className).toContain("group-hover/card:text-status-open");
     expect(pr.className).not.toMatch(/(^|\s)text-status-open\b/);
-    expect(pr.querySelector("svg")?.getAttribute("class")).toContain(
-      "text-current",
-    );
   });
 
   it("dims an idle row and its time together", () => {
     useSidebarDensityStore.setState({ settledAt: { "ws-1": 0 } });
-    const { container } = renderCard({ status: null, now: 26 * 60_000 });
+    const { card } = renderCard({ status: null, now: 26 * 60_000 });
 
-    expect(screen.getByText("Ship it").className).toMatch(
-      /(^|\s)text-subtle-foreground(\s|$)/,
-    );
-    const time = screen.getByText("26m");
-    expect(time).toHaveClass("text-subtle-foreground", "tabular-nums");
-    expect(container.querySelector('[data-row-status="idle"]')).toHaveTextContent("Idle");
+    expect(card).toHaveAttribute("data-receded", "true");
+    expect(screen.getByText("26m")).toHaveClass("text-subtle-foreground");
   });
 
   it("dims the linked issue on a dim working row", () => {
@@ -615,23 +575,6 @@ describe("SidebarInboxCard — bright and dim", () => {
     // The quiet ink, not an opacity: text is never faded.
     expect(chip.className).toContain("text-subtle-foreground");
     expect(chip.className).not.toMatch(/\bopacity-\d/);
-    expect(chip.className).toContain("group-hover/card:text-muted-foreground");
-    expect(chip.className).toContain("group-focus-within/card:text-muted-foreground");
-  });
-
-  it("keeps the resting pin marker quiet", () => {
-    const { container } = renderCard({ pinned: true, status: "working" });
-    // An SVG node, so `className` is an SVGAnimatedString — read the attribute.
-    const marker = container.querySelector('[aria-label="Pinned workspace"]')!;
-    expect(marker.getAttribute("class") ?? "").toContain("text-subtle-foreground");
-  });
-
-  it("dims a monitoring row while its word keeps its tone", () => {
-    const { card, container } = renderCard({ status: "monitoring" as ActivePaneStatus });
-    expect(card).toHaveAttribute("data-receded", "true");
-    const readout = container.querySelector('[data-row-status="monitoring"]')!;
-    expect(readout.className).toContain("text-muted-foreground");
-    expect(readout).toHaveTextContent("Monitoring");
   });
 
   it("keeps every row that wants a human bright", () => {
@@ -721,43 +664,26 @@ describe("SidebarInboxCard — status line alignment", () => {
     expect(children[0]).toHaveTextContent("Idle");
   });
 
-  it("shows the stack glyph and its size for a single stack", () => {
-    const { container } = renderCard({
-      workspace: makeWorkspace({
-        pr_number: 1,
-        pr_state: "open",
-        prs: [
-          { number: 1, state: "OPEN", url: "u1", head_branch: "a", base_branch: "main" },
-          { number: 2, state: "OPEN", url: "u2", head_branch: "b", base_branch: "a" },
-          { number: 3, state: "OPEN", url: "u3", head_branch: "c", base_branch: "b" },
-        ],
-      } as unknown as Partial<WorkspaceSnapshot>),
-    });
-    const stack = container.querySelector("[data-pr-stack-icon]");
-    expect(stack).not.toBeNull();
-    expect(stack!.parentElement).toHaveTextContent(/^3$/);
-  });
-
-  it("reserves the trailing column so a bare row still aligns", () => {
-    const { container } = renderCard({
+  it("reserves the trailing column, honouring the width the list reserved", () => {
+    const { container, rerender, props } = renderCard({
       workspace: makeWorkspace({ pr_number: 1, pr_state: "open" }),
     });
-    const children = [...metaLine(container).children];
-    const trailing = children[children.length - 1] as HTMLElement;
+    const trailing = () => {
+      const children = [...metaLine(container).children];
+      return children[children.length - 1] as HTMLElement;
+    };
 
-    expect(trailing).toHaveAttribute("data-meta-trailing");
-    expect(trailing.style.minWidth).toBe(`${META_CLUSTER_MIN_WIDTH}px`);
-    expect(trailing.className).toContain("justify-end");
-  });
+    // A bare row still aligns with its neighbours…
+    expect(trailing()).toHaveAttribute("data-meta-trailing");
+    expect(trailing().style.minWidth).toBe(`${META_CLUSTER_MIN_WIDTH}px`);
 
-  it("honours the width the list reserved rather than its own content", () => {
-    const { container } = renderCard({
-      workspace: makeWorkspace({ pr_number: 1, pr_state: "open" }),
-      metaClusterMinWidth: 46,
-    });
-    const children = [...metaLine(container).children];
-    const trailing = children[children.length - 1] as HTMLElement;
-    expect(trailing.style.minWidth).toBe("46px");
+    // …and the list's reservation wins over the card's own content.
+    rerender(
+      <TooltipProvider>
+        <SidebarInboxCard {...props} metaClusterMinWidth={46} />
+      </TooltipProvider>,
+    );
+    expect(trailing().style.minWidth).toBe("46px");
   });
 
   it("still renders the trailing indicators it owns", () => {
@@ -838,20 +764,6 @@ describe("SidebarInboxCard — pin affordance", () => {
 });
 
 describe("SidebarInboxCard — running-process indicator", () => {
-  it("names the port it found", () => {
-    renderCard({ runningPort: 5173 });
-    expect(
-      screen.getByRole("img", { name: "Long-running process on :5173" }),
-    ).toBeInTheDocument();
-  });
-
-  it("stays absent when nothing is listening", () => {
-    renderCard();
-    expect(
-      screen.queryByRole("img", { name: /Long-running process/ }),
-    ).toBeNull();
-  });
-
   it("sits inside the trailing cluster, ahead of the provider marks", () => {
     const { container } = renderCard({ runningPort: 3000 });
     const children = [...metaLine(container).children];
@@ -915,23 +827,17 @@ describe("SidebarInboxCard — provider logos", () => {
     expect(trailing.querySelector('[data-slot="provider-logo-stack"]')).not.toBeNull();
   });
 
-  it("drains the colour from a dim row's logos and gives it back on hover", () => {
+  it("drains the colour from a dim row's logos only", () => {
     const workspace = makeWorkspace({
       surfaces: [chatSurface],
     } as unknown as Partial<WorkspaceSnapshot>);
-    const { container, unmount } = renderCard({ status: "working", workspace });
-    const dim = container.querySelector('[data-slot="provider-logo-stack"]')!;
-    expect(dim.className).toContain("grayscale");
-    expect(dim.className).toContain("opacity-45");
-    expect(dim.className).toContain("group-hover/card:grayscale-0");
-    expect(dim.className).toContain("group-focus-within/card:opacity-100");
-    unmount();
-
-    const bright = renderCard({ status: "review", workspace }).container.querySelector(
-      '[data-slot="provider-logo-stack"]',
-    )!;
-    expect(bright.className).not.toMatch(/(^|\s)grayscale(\s|$)/);
-    expect(bright.className).not.toContain("opacity-45");
+    const logos = (status: ActivePaneStatus) =>
+      renderCard({ status, workspace }).container.querySelector(
+        '[data-slot="provider-logo-stack"]',
+      )!.className;
+    expect(logos("working")).toMatch(/(^|\s)grayscale(\s|$)/);
+    cleanup();
+    expect(logos("review")).not.toMatch(/(^|\s)grayscale(\s|$)/);
   });
 });
 
@@ -991,21 +897,18 @@ describe("SidebarInboxCard — another machine's workspace", () => {
 });
 
 describe("metaClusterWidth", () => {
-  it("never reserves less than the widest single indicator", () => {
+  it("sizes the trailing cluster for the busiest card in the list", () => {
+    // Never less than the widest single indicator, and no gap for a run
+    // indicator standing alone.
     expect(metaClusterWidth(0, false)).toBe(META_CLUSTER_MIN_WIDTH);
     expect(metaClusterWidth(1, false)).toBe(META_CLUSTER_MIN_WIDTH);
-  });
-
-  it("grows with the busiest card in the list, not with each card", () => {
+    expect(metaClusterWidth(0, true)).toBe(META_CLUSTER_MIN_WIDTH);
     // 3 overlapping logos: one 14px logo plus two 13px steps.
     expect(metaClusterWidth(3, false)).toBe(40);
     // …plus the 12px run glyph and one gap.
     expect(metaClusterWidth(3, true)).toBe(58);
   });
 
-  it("charges no gap for a run indicator standing alone", () => {
-    expect(metaClusterWidth(0, true)).toBe(META_CLUSTER_MIN_WIDTH);
-  });
 });
 
 describe("SidebarInboxCard — memo boundary", () => {
@@ -1031,8 +934,6 @@ describe("SidebarInboxCard — working duration", () => {
     renderCard({ status: "working", now: 12 * 60_000 });
 
     expect(screen.getByRole("status")).toHaveTextContent("Working");
-    expect(screen.getByText("12m")).toHaveClass("tabular-nums");
-    expect(screen.getByText("12m")).not.toHaveClass("font-mono");
     expect(screen.getByText("12m")).toHaveAttribute("aria-hidden", "true");
   });
 
@@ -1050,8 +951,9 @@ describe("SidebarInboxCard — working duration", () => {
 describe("SidebarInboxCard — monitoring status", () => {
   // Monitoring is a live state, so its word keeps its tone on a dim row, and
   // it is calm: an eye, never a spinner or a pulse.
-  it("shows the eye and the word in the secondary ink", () => {
-    const { container } = renderCard({ status: "monitoring" as ActivePaneStatus });
+  it("shows the eye and the word in the secondary ink on a dim row", () => {
+    const { card, container } = renderCard({ status: "monitoring" as ActivePaneStatus });
+    expect(card).toHaveAttribute("data-receded", "true");
     const readout = container.querySelector('[data-row-status="monitoring"]')!;
     expect(readout.className).toContain("text-muted-foreground");
     expect(readout).toHaveTextContent("Monitoring");

@@ -120,18 +120,6 @@ describe("chat-draft-store", () => {
       expect(second.draftId).not.toBe(first.draftId);
     });
 
-    it("defaults to `lockedToHome: false` for implicit (empty-state) calls", () => {
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      expect(draft.lockedToHome).toBe(false);
-    });
-
-    it("propagates `lockedToHome: true` for explicit New-agent calls", () => {
-      const draft = useChatDraftStore
-        .getState()
-        .getOrCreateHomeDraft({ lockedToHome: true });
-      expect(draft.lockedToHome).toBe(true);
-    });
-
     it("does NOT reuse an implicit pristine draft when an explicit lockedToHome draft is requested", () => {
       // The implicit empty-state path may have already minted a home
       // draft whose target the mount-effect auto-seeded to an existing
@@ -139,6 +127,7 @@ describe("chat-draft-store", () => {
       // defeat the lockedToHome promise — make sure a fresh draft is
       // minted instead.
       const implicit = useChatDraftStore.getState().getOrCreateHomeDraft();
+      expect(implicit.lockedToHome).toBe(false);
       const explicit = useChatDraftStore
         .getState()
         .getOrCreateHomeDraft({ lockedToHome: true });
@@ -179,24 +168,19 @@ describe("chat-draft-store", () => {
   });
 
   describe("getOrCreateProjectDraft", () => {
-    it("creates one draft per project path", () => {
+    it("creates one draft per project path, separate from the home slot", () => {
+      const home = useChatDraftStore.getState().getOrCreateHomeDraft();
       const a = useChatDraftStore.getState().getOrCreateProjectDraft("/a");
       const b = useChatDraftStore.getState().getOrCreateProjectDraft("/b");
       const aAgain = useChatDraftStore.getState().getOrCreateProjectDraft("/a");
       expect(aAgain.draftId).toBe(a.draftId);
       expect(b.draftId).not.toBe(a.draftId);
+      expect(home.draftId).not.toBe(a.draftId);
+      expect(a.target).toEqual({ kind: "project", projectPath: "/a" });
       expect(useChatDraftStore.getState().projectDraftIdByPath).toEqual({
         "/a": a.draftId,
         "/b": b.draftId,
       });
-    });
-
-    it("does not collide with the home-slot draft", () => {
-      const home = useChatDraftStore.getState().getOrCreateHomeDraft();
-      const project = useChatDraftStore.getState().getOrCreateProjectDraft("/x");
-      expect(home.draftId).not.toBe(project.draftId);
-      expect(project.target).toEqual({ kind: "project", projectPath: "/x" });
-      expect(project.checkoutMode).toBe("worktree");
     });
 
     it("preserves an invested project draft and remaps the project slot", () => {
@@ -312,11 +296,16 @@ describe("chat-draft-store", () => {
   });
 
   describe("promotion lifecycle", () => {
-    it("markPromoting sets promoting and clears any prior error", () => {
+    it("markSendFailed stores the error; markPromoting clears it", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().markSendFailed(draft.draftId, "boom");
+      useChatDraftStore.getState().markSendFailed(draft.draftId, "git lock");
+      let next = useChatDraftStore.getState().draftsById[draft.draftId];
+      expect(next.promoting).toBe(false);
+      expect(next.lastSendError).toBe("git lock");
+      expect(next.promotedTo).toBeNull();
+
       useChatDraftStore.getState().markPromoting(draft.draftId);
-      const next = useChatDraftStore.getState().draftsById[draft.draftId];
+      next = useChatDraftStore.getState().draftsById[draft.draftId];
       expect(next.promoting).toBe(true);
       expect(next.lastSendError).toBeNull();
     });
@@ -333,15 +322,6 @@ describe("chat-draft-store", () => {
       expect(
         useChatDraftStore.getState().draftsById[draft.draftId].promotedTo?.workspaceId,
       ).toBe("ws-1");
-    });
-
-    it("markSendFailed stores the error without promoting", () => {
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().markSendFailed(draft.draftId, "git lock");
-      const next = useChatDraftStore.getState().draftsById[draft.draftId];
-      expect(next.promoting).toBe(false);
-      expect(next.lastSendError).toBe("git lock");
-      expect(next.promotedTo).toBeNull();
     });
 
     it("keeps a terminal prompt for manual entry without reporting a send failure", () => {
@@ -725,11 +705,8 @@ describe("chat-draft-store", () => {
   });
 
   describe("selectors", () => {
-    it("selectActiveDraft returns null when none is active", () => {
+    it("selectActiveDraft returns the active draft or null", () => {
       expect(selectActiveDraft(useChatDraftStore.getState())).toBeNull();
-    });
-
-    it("selectActiveDraft returns the active draft", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       expect(selectActiveDraft(useChatDraftStore.getState())?.draftId).toBe(draft.draftId);

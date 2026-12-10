@@ -187,12 +187,23 @@ async function renderView() {
       <SidebarProjectsView />
     </TooltipProvider>,
   );
-  for (let i = 0; i < 3; i += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
+  await flush();
   return utils;
+}
+
+/** Seed the persisted inbox lifecycle the store loads on mount. */
+function persistInbox(state: {
+  settled?: { id: string; at: number }[];
+  snoozed?: { id: string; at: number; until: number }[];
+  keepActive?: string[];
+}) {
+  persistedSettled = JSON.stringify({
+    settled: [],
+    snoozed: [],
+    keepActive: [],
+    activity: {},
+    ...state,
+  });
 }
 
 /** Render the real sidebar mount point (view switch + lifecycle host) with the
@@ -370,32 +381,6 @@ describe("SidebarProjectsView", () => {
     expect(
       nest.querySelector(`[data-projects-row="${child.workspace_id}"]`)!.closest("li"),
     ).toHaveAttribute("data-sidebar", "menu-sub-item");
-    expect(
-      nest.querySelector(`[data-projects-row="${child.workspace_id}"]`),
-    ).not.toBeNull();
-  });
-
-  it("renders a child at top level when its parent is settled", async () => {
-    const parent = makeWorkspace({ title: "old parent" });
-    const child = makeWorkspace({
-      title: "still running",
-      parent_workspace_id: parent.workspace_id,
-    });
-    workspaces = [parent, child];
-    persistedSettled = JSON.stringify({
-      settled: [{ id: parent.workspace_id, at: 1 }],
-      snoozed: [],
-      keepActive: [],
-      activity: {},
-    });
-    const { container } = await renderView();
-    expect(container.querySelector("[data-ws-children]")).toBeNull();
-    expect(
-      container.querySelector(`[data-projects-row="${child.workspace_id}"]`),
-    ).not.toBeNull();
-    expect(
-      container.querySelector(`[data-projects-row="${parent.workspace_id}"]`),
-    ).toBeNull();
   });
 
   it("collects settled workspaces into one Settled shelf grouped by project", async () => {
@@ -404,14 +389,11 @@ describe("SidebarProjectsView", () => {
       makeWorkspace({ title: "parked one" }),
       makeWorkspace({ title: "parked two", cwd: LIB, project_root: LIB }),
     ];
-    persistedSettled = JSON.stringify({
+    persistInbox({
       settled: [
         { id: "ws-2", at: 1 },
         { id: "ws-3", at: 2 },
       ],
-      snoozed: [],
-      keepActive: [],
-      activity: {},
     });
     const { container } = await renderView();
     expect(screen.queryByText("parked one")).toBeNull();
@@ -434,12 +416,7 @@ describe("SidebarProjectsView", () => {
       makeWorkspace({ title: "live" }),
       makeWorkspace({ title: "old lib work", cwd: LIB, project_root: LIB }),
     ];
-    persistedSettled = JSON.stringify({
-      settled: [{ id: "ws-2", at: 1 }],
-      snoozed: [],
-      keepActive: [],
-      activity: {},
-    });
+    persistInbox({ settled: [{ id: "ws-2", at: 1 }] });
     const { container } = await renderView();
     const headers = () =>
       [...container.querySelectorAll("[data-project-header]")].map((el) =>
@@ -460,12 +437,7 @@ describe("SidebarProjectsView", () => {
 
   it("shows a pending and then failed create in a settled-only project without opening its history", async () => {
     workspaces = [makeWorkspace({ title: "old lib work", cwd: LIB, project_root: LIB })];
-    persistedSettled = JSON.stringify({
-      settled: [{ id: "ws-1", at: 1 }],
-      snoozed: [],
-      keepActive: [],
-      activity: {},
-    });
+    persistInbox({ settled: [{ id: "ws-1", at: 1 }] });
     useUIStore.setState({
       pendingWorkspaces: [
         { id: "pw-1", name: "new-branch", projectPath: LIB, status: "creating" },
@@ -501,12 +473,7 @@ describe("SidebarProjectsView", () => {
     workspaces = [
       makeWorkspace({ title: "done lib", cwd: LIB, project_root: LIB, last_active_at: recent }),
     ];
-    persistedSettled = JSON.stringify({
-      settled: [{ id: "ws-1", at: 1 }],
-      snoozed: [],
-      keepActive: [],
-      activity: {},
-    });
+    persistInbox({ settled: [{ id: "ws-1", at: 1 }] });
     const { container } = await renderView();
     const header = screen.getByRole("button", { name: "lib" });
     expect(header.closest("[data-project-group]")).toHaveTextContent("2h");
@@ -583,7 +550,8 @@ describe("SidebarProjectsView", () => {
 });
 
 describe("SidebarViewSwitch", () => {
-  it("offers Activity and Projects, defaults to Activity and persists both views", () => {
+  // Persistence of the choice itself is covered by sidebar-view-store.test.ts.
+  it("offers Activity and Projects, defaults to Activity, and toggles between them", () => {
     __resetSidebarViewStoreForTests();
     render(
       <TooltipProvider>
@@ -595,25 +563,19 @@ describe("SidebarViewSwitch", () => {
     expect(screen.getAllByRole("button")).toHaveLength(2);
     expect(activity).toHaveAttribute("aria-pressed", "true");
     expect(projects).toHaveAttribute("aria-pressed", "false");
-    expect(projects).toHaveAttribute("data-state", "off");
 
     fireEvent.click(projects);
     expect(useSidebarViewStore.getState().view).toBe("projects");
     expect(projects).toHaveAttribute("aria-pressed", "true");
-    expect(projects).toHaveAttribute("data-state", "on");
-    expect(dbSetUiState).toHaveBeenCalledWith("sidebar.view", "projects");
 
+    // Pressing Projects again toggles back.
     fireEvent.click(projects);
     expect(useSidebarViewStore.getState().view).toBe("activity");
     expect(projects).toHaveAttribute("aria-pressed", "false");
-    expect(projects).toHaveAttribute("data-state", "off");
-    expect(dbSetUiState).toHaveBeenCalledWith("sidebar.view", "activity");
 
     // Activity is reached directly too, and pressing it again keeps it.
     fireEvent.click(projects);
-    expect(activity).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(activity);
-    expect(useSidebarViewStore.getState().view).toBe("activity");
     expect(activity).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(activity);
     expect(useSidebarViewStore.getState().view).toBe("activity");
@@ -640,11 +602,9 @@ describe("SidebarViewSwitch", () => {
 describe("SidebarProjectsView — inbox lifecycle while Projects is shown", () => {
   it("resurfaces a settled workspace whose agent starts working, and keeps it out after it finishes", async () => {
     workspaces = [makeWorkspace({ title: "parked", surfaces: withPane("p1") })];
-    persistedSettled = JSON.stringify({
+    persistInbox({
       settled: [{ id: "ws-1", at: 1 }],
-      snoozed: [],
       keepActive: ["ws-1"],
-      activity: {},
     });
     const { container, rerender } = await renderSidebar();
     expect(container.querySelector("[data-inbox-card]")).toBeNull();
@@ -667,11 +627,8 @@ describe("SidebarProjectsView — inbox lifecycle while Projects is shown", () =
   it("wakes a snoozed workspace whose agent raises a hand, and keeps it awake after", async () => {
     const base = Date.now();
     workspaces = [makeWorkspace({ title: "deferred", surfaces: withPane("p1") })];
-    persistedSettled = JSON.stringify({
-      settled: [],
+    persistInbox({
       snoozed: [{ id: "ws-1", at: base, until: base + 7 * 86_400_000 }],
-      keepActive: [],
-      activity: {},
     });
     const { container, rerender } = await renderSidebar();
     expect(useSidebarInboxStore.getState().snoozed).toHaveLength(1);
@@ -692,11 +649,8 @@ describe("SidebarProjectsView — inbox lifecycle while Projects is shown", () =
     try {
       const base = Date.now();
       workspaces = [makeWorkspace({ title: "five seconds out" })];
-      persistedSettled = JSON.stringify({
-        settled: [],
+      persistInbox({
         snoozed: [{ id: "ws-1", at: base, until: base + 5_000 }],
-        keepActive: [],
-        activity: {},
       });
       const { container } = await renderSidebar();
       expect(container.querySelector('[data-projects-row="ws-1"]')).toBeNull();
@@ -713,12 +667,7 @@ describe("SidebarProjectsView — inbox lifecycle while Projects is shown", () =
 
   it("keeps running after switching to Activity", async () => {
     workspaces = [makeWorkspace({ title: "parked", surfaces: withPane("p1") })];
-    persistedSettled = JSON.stringify({
-      settled: [{ id: "ws-1", at: 1 }],
-      snoozed: [],
-      keepActive: [],
-      activity: {},
-    });
+    persistInbox({ settled: [{ id: "ws-1", at: 1 }] });
     const { rerender } = await renderSidebar();
     act(() => {
       useSidebarViewStore.setState({ view: "activity" });

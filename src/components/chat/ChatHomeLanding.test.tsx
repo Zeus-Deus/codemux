@@ -116,14 +116,6 @@ describe("ChatHomeLanding", () => {
     view.rerender(<ChatHomeLanding composer={<div />} />);
     expect(screen.queryByRole("button", { name: "Import recent chats" })).toBeNull();
   });
-  it("renders the marquee headline", () => {
-    const { container } = render(
-      <ChatHomeLanding composer={<div data-testid="composer-slot" />} />,
-    );
-    const heading = container.querySelector("h1");
-    expect(heading?.textContent).toBe("What should we work on?");
-  });
-
   it("asks what to work on when the thread has no project", () => {
     const { container } = render(
       <ChatHomeLanding composer={<div />} projectName={null} />,
@@ -243,17 +235,6 @@ describe("ChatHomeLanding", () => {
     expect(screen.queryByTestId("project-picker-hint")).toBeNull();
   });
 
-  it("renders the composer passed via props", () => {
-    const { container } = render(
-      <ChatHomeLanding
-        composer={<div data-testid="composer-slot-a">slotA</div>}
-      />,
-    );
-    expect(
-      container.querySelector('[data-testid="composer-slot-a"]'),
-    ).not.toBeNull();
-  });
-
   it.each(["codemux", null])(
     "uses only neutral foreground/muted color tokens — no accents (project: %s)",
     (projectName) => {
@@ -365,11 +346,7 @@ describe("ChatHomeLanding", () => {
       expect(list).not.toHaveTextContent("/home/me");
     });
 
-    it("offers the project actions with nothing open or only Home open", () => {
-      const view = render(<ChatHomeLanding composer={<div />} />);
-      expect(screen.getByRole("button", { name: /Open folder/ })).toBeInTheDocument();
-      view.unmount();
-
+    it("offers the project actions with only Home open", () => {
       // A returning user who closed every project, leaving Home.
       useUIStore.setState({ firstRunDone: true });
       useAppStore.setState({

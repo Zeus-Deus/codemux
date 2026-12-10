@@ -26,37 +26,18 @@ function rank(query: string): string[] {
 }
 
 describe("fuzzyMatch", () => {
-  it("matches an exact string", () => {
-    expect(fuzzyMatch("codemux", "codemux")).toBe(true);
-  });
-
-  it("matches a prefix", () => {
-    expect(fuzzyMatch("codemux", "cod")).toBe(true);
-  });
-
-  it("matches a scattered subsequence", () => {
-    expect(fuzzyMatch("codemux", "cdx")).toBe(true);
-  });
-
-  it("is case-insensitive both ways", () => {
-    expect(fuzzyMatch("Home directory (~)", "HOME")).toBe(true);
-    expect(fuzzyMatch("CODEMUX", "cdx")).toBe(true);
-  });
-
-  it("rejects out-of-order characters", () => {
-    expect(fuzzyMatch("codemux", "xoc")).toBe(false);
-  });
-
-  it("rejects characters that are not present", () => {
-    expect(fuzzyMatch("codemux", "codez")).toBe(false);
-  });
-
-  it("rejects a query longer than the text", () => {
-    expect(fuzzyMatch("cod", "codemux")).toBe(false);
-  });
-
-  it("matches everything on an empty query", () => {
-    expect(fuzzyMatch("codemux", "")).toBe(true);
+  it.each([
+    ["an exact string", "codemux", "codemux", true],
+    ["a prefix", "codemux", "cod", true],
+    ["a scattered subsequence", "codemux", "cdx", true],
+    ["an upper-case query", "Home directory (~)", "HOME", true],
+    ["an upper-case text", "CODEMUX", "cdx", true],
+    ["an empty query", "codemux", "", true],
+    ["out-of-order characters", "codemux", "xoc", false],
+    ["characters that are not present", "codemux", "codez", false],
+    ["a query longer than the text", "cod", "codemux", false],
+  ])("%s: %j / %j → %s", (_name, text, query, expected) => {
+    expect(fuzzyMatch(text, query)).toBe(expected);
   });
 });
 

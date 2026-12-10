@@ -64,12 +64,16 @@ describe("AboutSection", () => {
     remoteClient = false;
   });
 
-  it("shows the running version and opens its release notes", async () => {
+  it("shows the running version, opens its release notes and reveals the log file", async () => {
     render(<AboutSection />);
     expect(await screen.findByText(/Codemux v0\.23\.1/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Release notes/ }));
     // Vitest runs with DEV set, where the notes link is the release list.
     expect(openUrl).toHaveBeenCalledWith("https://github.com/Zeus-Deus/codemux/releases");
+    fireEvent.click(screen.getByRole("button", { name: "Show log file" }));
+    await waitFor(() =>
+      expect(revealItemInDir).toHaveBeenCalledWith("/data/com.codemux.app/logs/codemux.log"),
+    );
   });
 
   it("checks for updates on demand and only then claims the build is current", () => {
@@ -117,14 +121,6 @@ describe("AboutSection", () => {
     render(<AboutSection />);
     fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
     expect(installAndRestart).toHaveBeenCalledTimes(1);
-  });
-
-  it("reveals the log file", async () => {
-    render(<AboutSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Show log file" }));
-    await waitFor(() =>
-      expect(revealItemInDir).toHaveBeenCalledWith("/data/com.codemux.app/logs/codemux.log"),
-    );
   });
 
   it("resets synced settings only after confirming", async () => {

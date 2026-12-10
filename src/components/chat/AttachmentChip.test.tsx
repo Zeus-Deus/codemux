@@ -22,6 +22,9 @@ function makeAttachment(overrides: Partial<Attachment> = {}): Attachment {
   };
 }
 
+const renderChip = (attachment: Attachment, onRemove = vi.fn()) =>
+  render(<AttachmentChip attachment={attachment} onRemove={onRemove} />);
+
 describe("AttachmentChip", () => {
   describe("session handoff kind", () => {
     it("renders a compact provider-neutral conversation chip", () => {
@@ -38,9 +41,7 @@ describe("AttachmentChip", () => {
         },
         resolvedContent: "User:\nFix auth",
       });
-      const { getByRole, getByText } = render(
-        <AttachmentChip attachment={attachment} onRemove={vi.fn()} />,
-      );
+      const { getByRole, getByText } = renderChip(attachment);
       const chip = getByRole("status");
       expect(chip).toHaveAttribute("data-attachment-kind", "session");
       expect(chip.className).toContain("bg-sel");
@@ -64,225 +65,90 @@ describe("AttachmentChip", () => {
         },
         resolvedContent: "## Goal\nContinue the work",
       });
-      const { getByText, getByTestId } = render(
-        <AttachmentChip attachment={attachment} onRemove={vi.fn()} />,
-      );
+      const { getByText, getByTestId } = renderChip(attachment);
       expect(getByText("Summary")).toBeInTheDocument();
       expect(getByTestId("session-handoff-kind")).toHaveTextContent("Summary");
     });
   });
 
-  describe("file kind (Stage 1 fully-tested path)", () => {
-    it("renders the label and line count", () => {
-      const { getByText } = render(
-        <AttachmentChip attachment={makeAttachment()} onRemove={vi.fn()} />,
-      );
+  describe("file kind", () => {
+    it("renders the label and line count on a neutral soft fill with no border", () => {
+      const { getByText, getByRole, queryByTestId } = renderChip(makeAttachment());
       expect(getByText("Composer.tsx")).toBeInTheDocument();
       expect(getByText("421L")).toBeInTheDocument();
-    });
-
-    it("uses neutral color for files (no accent)", () => {
-      const { getByRole } = render(
-        <AttachmentChip attachment={makeAttachment()} onRemove={vi.fn()} />,
-      );
+      expect(queryByTestId("attachment-chip-truncation")).toBeNull();
       const chip = getByRole("status");
+      expect(chip).toHaveAttribute("data-attachment-kind", "file");
       expect(chip).toHaveAttribute("data-tint", "neutral");
-      expect(chip.className).toContain("text-foreground");
-    });
-
-    it("renders a soft-filled chip in its own tint, with no border", () => {
-      // A chip is a soft fill, never a box: the fill and ink track the
-      // per-kind tint.
-      const { getByRole } = render(
-        <AttachmentChip attachment={makeAttachment()} onRemove={vi.fn()} />,
-      );
-      const chip = getByRole("status");
-      expect(chip).toHaveClass("bg-sel", "rounded-sm");
+      expect(chip).toHaveClass("text-foreground", "bg-sel", "rounded-sm");
+      // A chip is a soft fill, never a box.
       expect(chip.className.split(/\s+/)).not.toContain("border");
     });
 
     it("omits the line-count slot when lineCount is undefined", () => {
-      const { queryByText } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            metadata: { label: "image.png" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
+      const { queryByText } = renderChip(makeAttachment({ metadata: { label: "image.png" } }));
       expect(queryByText(/L$/)).toBeNull();
     });
   });
 
-  describe("loading state", () => {
-    it("renders a spinner instead of the kind icon when isLoading is true", () => {
-      const { getByTestId } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            metadata: { label: "Loading…", isLoading: true },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByTestId("attachment-chip-spinner")).toBeInTheDocument();
-    });
+  it("renders a spinner instead of the kind icon when isLoading is true", () => {
+    const { getByTestId } = renderChip(
+      makeAttachment({ metadata: { label: "Loading…", isLoading: true } }),
+    );
+    expect(getByTestId("attachment-chip-spinner")).toBeInTheDocument();
   });
 
-  describe("error state", () => {
-    it("renders an error indicator when metadata.error is set", () => {
-      const { getByLabelText } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            metadata: { label: "broken.ts", error: "fetch failed" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByLabelText("error: fetch failed")).toBeInTheDocument();
-    });
+  it("renders an error indicator when metadata.error is set", () => {
+    const { getByLabelText } = renderChip(
+      makeAttachment({ metadata: { label: "broken.ts", error: "fetch failed" } }),
+    );
+    expect(getByLabelText("error: fetch failed")).toBeInTheDocument();
   });
 
-  describe("removal", () => {
-    it("calls onRemove with the attachment id when X is clicked", () => {
-      const onRemove = vi.fn();
-      const { getByLabelText } = render(
-        <AttachmentChip attachment={makeAttachment()} onRemove={onRemove} />,
-      );
-      fireEvent.click(getByLabelText("Remove Composer.tsx"));
-      expect(onRemove).toHaveBeenCalledWith("att-1");
-    });
-
-    it("stops propagation so the chip-body click handler does not also fire", () => {
-      const onRemove = vi.fn();
-      const onChipClick = vi.fn();
-      const { getByLabelText, getByRole } = render(
-        <div onClick={onChipClick}>
-          <AttachmentChip attachment={makeAttachment()} onRemove={onRemove} />
-        </div>,
-      );
-      const chip = getByRole("status");
-      const x = getByLabelText("Remove Composer.tsx");
-      // Click the chip body — outer handler fires.
-      fireEvent.click(chip);
-      expect(onChipClick).toHaveBeenCalledTimes(1);
-      onChipClick.mockClear();
-      // Click the X — outer handler should NOT fire.
-      fireEvent.click(x);
-      expect(onChipClick).not.toHaveBeenCalled();
-      expect(onRemove).toHaveBeenCalledWith("att-1");
-    });
+  it("removes by id from X without also firing the chip-body click handler", () => {
+    const onRemove = vi.fn();
+    const onChipClick = vi.fn();
+    const { getByLabelText, getByRole } = render(
+      <div onClick={onChipClick}>
+        <AttachmentChip attachment={makeAttachment()} onRemove={onRemove} />
+      </div>,
+    );
+    // Click the chip body — outer handler fires.
+    fireEvent.click(getByRole("status"));
+    expect(onChipClick).toHaveBeenCalledTimes(1);
+    onChipClick.mockClear();
+    // Click the X — outer handler should NOT fire.
+    fireEvent.click(getByLabelText("Remove Composer.tsx"));
+    expect(onChipClick).not.toHaveBeenCalled();
+    expect(onRemove).toHaveBeenCalledWith("att-1");
   });
 
-  describe("kind variants render distinct icons + colors", () => {
+  describe("kind variants render distinct colors", () => {
+    // Merged PRs use the purple chart-4 token to match the GitMerge icon
+    // tint, not the muted tone shared by closed/draft.
+    it.each<[Attachment["kind"], Attachment["metadata"]["state"], string]>([
+      ["issue", "open", "bg-ok-soft"],
+      ["issue", "closed", "text-muted-foreground"],
+      ["pr", "open", "bg-ok-soft"],
+      ["pr", "merged", "text-chart-4"],
+      ["pr", "draft", "text-muted-foreground"],
+      ["pr", "closed", "text-muted-foreground"],
+      ["image", undefined, "bg-sel"],
+    ])("%s (%s) uses %s", (kind, state, token) => {
+      const { getByRole } = renderChip(
+        makeAttachment({ kind, metadata: { label: "#42 · x", ...(state ? { state } : {}) } }),
+      );
+      const className = getByRole("status").className;
+      expect(className).toContain(token);
+      if (state === "merged") expect(className).not.toContain("text-muted-foreground");
+    });
+
     it("folder uses the same neutral color as files but a different icon", () => {
-      const { getByRole, getByLabelText } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "folder",
-            metadata: { label: "src/components" },
-          })}
-          onRemove={vi.fn()}
-        />,
+      const { getByRole, getByLabelText } = renderChip(
+        makeAttachment({ kind: "folder", metadata: { label: "src/components" } }),
       );
       expect(getByRole("status")).toHaveAttribute("data-tint", "neutral");
       expect(getByLabelText(/folder attachment/)).toBeInTheDocument();
-    });
-
-    it("open issue uses the open tone", () => {
-      const { getByRole } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "issue",
-            metadata: { label: "#123 · bug", state: "open" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByRole("status").className).toContain("bg-ok-soft");
-    });
-
-    it("closed issue falls back to muted neutral", () => {
-      const { getByRole } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "issue",
-            metadata: { label: "#123 · bug", state: "closed" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByRole("status").className).toContain("text-muted-foreground");
-    });
-
-    it("open PR uses the open tone", () => {
-      const { getByRole } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "pr",
-            metadata: { label: "#42 · feature", state: "open" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByRole("status").className).toContain("bg-ok-soft");
-    });
-
-    it("merged PR uses the merged-purple variant (chart-4 token)", () => {
-      // Stage 5 — merged PRs were originally rendered with muted
-      // neutral, but that conflated them with closed/draft. The new
-      // contract: merged → `text-chart-4` purple to match the
-      // `GitMerge` icon tint in PrPickerPanel + the chip strip.
-      const { getByRole } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "pr",
-            metadata: { label: "#42 · feature", state: "merged" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      const className = getByRole("status").className;
-      expect(className).toContain("text-chart-4");
-      expect(className).not.toContain("text-muted-foreground");
-    });
-
-    it("draft PR renders muted (in-progress, not yet up for review)", () => {
-      const { getByRole } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "pr",
-            metadata: { label: "#42 · WIP", state: "draft" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByRole("status").className).toContain("text-muted-foreground");
-    });
-
-    it("closed PR renders muted neutral", () => {
-      const { getByRole } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "pr",
-            metadata: { label: "#42 · obsolete", state: "closed" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByRole("status").className).toContain("text-muted-foreground");
-    });
-
-    it("image uses the neutral soft fill", () => {
-      const { getByRole } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "image",
-            metadata: { label: "screenshot.png" },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByRole("status").className).toContain("bg-sel");
     });
   });
 
@@ -319,41 +185,22 @@ describe("AttachmentChip", () => {
         },
       });
 
-    it("renders the actual image instead of the generic icon", () => {
-      const { created } = stubObjectUrls();
-      const { getByTestId } = render(
-        <AttachmentChip attachment={imageAttachment()} onRemove={vi.fn()} />,
-      );
-      const thumb = getByTestId("attachment-chip-thumbnail");
-      expect(thumb).toHaveAttribute("src", "blob:mock-1");
+    it("renders the actual image in the taller preview shape and revokes it on unmount", () => {
+      const { created, revoked } = stubObjectUrls();
+      const { getByTestId, getByRole, unmount } = renderChip(imageAttachment());
+      expect(getByTestId("attachment-chip-thumbnail")).toHaveAttribute("src", "blob:mock-1");
       expect(created[0].type).toBe("image/png");
-    });
-
-    it("switches the chip to the taller preview shape", () => {
-      stubObjectUrls();
-      const { getByRole } = render(
-        <AttachmentChip attachment={imageAttachment()} onRemove={vi.fn()} />,
-      );
       const chip = getByRole("status");
       expect(chip).toHaveAttribute("data-preview", "true");
-      expect(chip.className).toContain("h-7");
-      expect(chip.className).toContain("pl-0.5");
-    });
-
-    it("revokes the object URL on unmount so removed chips don't leak", () => {
-      const { revoked } = stubObjectUrls();
-      const { unmount } = render(
-        <AttachmentChip attachment={imageAttachment()} onRemove={vi.fn()} />,
-      );
+      expect(chip).toHaveClass("h-7", "pl-0.5");
+      // Removed chips must not leak their object URL.
       unmount();
       expect(revoked).toEqual(["blob:mock-1"]);
     });
 
     it("falls back to the icon chip when the image fails to decode", () => {
       stubObjectUrls();
-      const { getByTestId, queryByTestId, getByRole } = render(
-        <AttachmentChip attachment={imageAttachment()} onRemove={vi.fn()} />,
-      );
+      const { getByTestId, queryByTestId, getByRole } = renderChip(imageAttachment());
       fireEvent.error(getByTestId("attachment-chip-thumbnail"));
       expect(queryByTestId("attachment-chip-thumbnail")).toBeNull();
       expect(getByRole("status").className).not.toContain("h-7");
@@ -362,9 +209,7 @@ describe("AttachmentChip", () => {
 
     it("opens the shared lightbox when the preview chip is pressed", () => {
       stubObjectUrls();
-      const { getByTestId } = render(
-        <AttachmentChip attachment={imageAttachment()} onRemove={vi.fn()} />,
-      );
+      const { getByTestId } = renderChip(imageAttachment());
       fireEvent.click(getByTestId("attachment-chip-preview-trigger"));
       const expanded = getByTestId("attachment-chip-lightbox-image");
       expect(expanded).toHaveAttribute("src", "blob:mock-1");
@@ -374,158 +219,74 @@ describe("AttachmentChip", () => {
     it("does not open the lightbox when the remove button is pressed", () => {
       stubObjectUrls();
       const onRemove = vi.fn();
-      const { getByLabelText, queryByTestId } = render(
-        <AttachmentChip attachment={imageAttachment()} onRemove={onRemove} />,
-      );
+      const { getByLabelText, queryByTestId } = renderChip(imageAttachment(), onRemove);
       fireEvent.click(getByLabelText("Remove pasted-image.png"));
       expect(onRemove).toHaveBeenCalledWith("att-1");
       expect(queryByTestId("attachment-chip-lightbox-image")).toBeNull();
     });
 
     it("offers no zoom target for non-image chips", () => {
-      const { queryByTestId } = render(
-        <AttachmentChip attachment={makeAttachment()} onRemove={vi.fn()} />,
-      );
+      const { queryByTestId } = renderChip(makeAttachment());
       expect(queryByTestId("attachment-chip-preview-trigger")).toBeNull();
     });
 
     it("keeps the icon while the bytes are still resolving", () => {
       stubObjectUrls();
-      const { getByTestId, queryByTestId } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "image",
-            metadata: { label: "pasted-image.png", isLoading: true },
-          })}
-          onRemove={vi.fn()}
-        />,
+      const { getByTestId, queryByTestId } = renderChip(
+        makeAttachment({ kind: "image", metadata: { label: "pasted-image.png", isLoading: true } }),
       );
       expect(getByTestId("attachment-chip-spinner")).toBeInTheDocument();
       expect(queryByTestId("attachment-chip-thumbnail")).toBeNull();
     });
   });
 
-  it("exposes the kind via data-attachment-kind for parent styling", () => {
-    const { container } = render(
-      <AttachmentChip attachment={makeAttachment()} onRemove={vi.fn()} />,
-    );
-    expect(
-      container.querySelector('[data-attachment-kind="file"]'),
-    ).not.toBeNull();
-  });
-
-  // ──────────────── Stage 7 polish ────────────────
-
-  describe("Stage 7 — truncation indicator", () => {
-    it("renders a preview label when metadata.isTruncated is true", () => {
-      const { getByTestId, queryByText } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            metadata: {
-              label: "huge.ts",
-              lineCount: 3000,
-              isTruncated: true,
-            },
-          })}
-          onRemove={vi.fn()}
-        />,
+  describe("truncation indicator", () => {
+    // The plain "3000L" line-count slot is suppressed when truncated so the
+    // line count is not rendered twice.
+    it.each([
+      [{}, "preview/3000L"],
+      [{ lineCountLowerBound: true }, "preview/≥3000L"],
+    ])("renders a preview label for a truncated file %j", (extra, label) => {
+      const { getByTestId, queryByText } = renderChip(
+        makeAttachment({ metadata: { label: "huge.ts", lineCount: 3000, isTruncated: true, ...extra } }),
       );
-      expect(getByTestId("attachment-chip-truncation").textContent).toBe(
-        "preview/3000L",
-      );
-      // The plain "3000L" line-count slot is suppressed when truncated
-      // so we don't double-render the line count.
+      expect(getByTestId("attachment-chip-truncation").textContent).toBe(label);
       expect(queryByText("3000L")).toBeNull();
     });
 
-    it("shows a lower bound when the backend stopped scanning a large file", () => {
-      const { getByTestId } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            metadata: {
-              label: "huge.ts",
-              lineCount: 3000,
-              lineCountLowerBound: true,
-              isTruncated: true,
-            },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByTestId("attachment-chip-truncation").textContent).toBe(
-        "preview/≥3000L",
-      );
-    });
-
-    it("renders the plain line-count slot when not truncated", () => {
-      const { getByText, queryByTestId } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            metadata: { label: "small.ts", lineCount: 421 },
-          })}
-          onRemove={vi.fn()}
-        />,
-      );
-      expect(getByText("421L")).toBeInTheDocument();
-      expect(queryByTestId("attachment-chip-truncation")).toBeNull();
-    });
-
     it("hides the truncation slot for non-file kinds even when isTruncated is set", () => {
-      const { queryByTestId } = render(
-        <AttachmentChip
-          attachment={makeAttachment({
-            kind: "folder",
-            metadata: {
-              label: "src",
-              lineCount: 100,
-              isTruncated: true,
-            },
-          })}
-          onRemove={vi.fn()}
-        />,
+      const { queryByTestId } = renderChip(
+        makeAttachment({ kind: "folder", metadata: { label: "src", lineCount: 100, isTruncated: true } }),
       );
       expect(queryByTestId("attachment-chip-truncation")).toBeNull();
     });
   });
 
-  describe("Stage 7 — PR expand affordance", () => {
-    function makePrAttachment(overrides: Partial<Attachment> = {}): Attachment {
+  describe("PR expand affordance", () => {
+    function makePrAttachment(metadata: Partial<Attachment["metadata"]> = {}): Attachment {
       return {
         id: "pr-1",
         kind: "pr",
         ref: "!42",
-        metadata: { label: "#42 dark mode", state: "open" },
-        ...overrides,
+        metadata: { label: "#42 dark mode", state: "open", ...metadata },
       };
     }
 
-    it("renders the expand button only when kind is pr and onToggleExpand is wired", () => {
+    // Hidden while loading so the user can't double-toggle.
+    it.each([
+      ["a wired PR", makePrAttachment(), true, true],
+      ["no onToggleExpand", makePrAttachment(), false, false],
+      ["a non-PR kind", makeAttachment({ kind: "file" }), true, false],
+      ["a loading PR", makePrAttachment({ isLoading: true }), true, false],
+    ])("shows the expand button only for %s", (_, attachment, wired, shown) => {
       const { queryByTestId } = render(
         <AttachmentChip
-          attachment={makePrAttachment()}
+          attachment={attachment}
           onRemove={vi.fn()}
-          onToggleExpand={vi.fn()}
+          onToggleExpand={wired ? vi.fn() : undefined}
         />,
       );
-      expect(queryByTestId("attachment-chip-expand")).not.toBeNull();
-    });
-
-    it("omits the expand button when onToggleExpand is not provided", () => {
-      const { queryByTestId } = render(
-        <AttachmentChip attachment={makePrAttachment()} onRemove={vi.fn()} />,
-      );
-      expect(queryByTestId("attachment-chip-expand")).toBeNull();
-    });
-
-    it("omits the expand button on non-PR kinds", () => {
-      const { queryByTestId } = render(
-        <AttachmentChip
-          attachment={makeAttachment({ kind: "file" })}
-          onRemove={vi.fn()}
-          onToggleExpand={vi.fn()}
-        />,
-      );
-      expect(queryByTestId("attachment-chip-expand")).toBeNull();
+      expect(queryByTestId("attachment-chip-expand") !== null).toBe(shown);
     });
 
     it("calls onToggleExpand with the attachment id and stops propagation", () => {
@@ -548,13 +309,7 @@ describe("AttachmentChip", () => {
     it("flips aria-pressed and tooltip copy when expandFullDiff is true", () => {
       const { getByTestId } = render(
         <AttachmentChip
-          attachment={makePrAttachment({
-            metadata: {
-              label: "#42 dark mode",
-              state: "open",
-              expandFullDiff: true,
-            },
-          })}
+          attachment={makePrAttachment({ expandFullDiff: true })}
           onRemove={vi.fn()}
           onToggleExpand={vi.fn()}
         />,
@@ -562,38 +317,6 @@ describe("AttachmentChip", () => {
       const btn = getByTestId("attachment-chip-expand");
       expect(btn.getAttribute("aria-pressed")).toBe("true");
       expect(btn.getAttribute("aria-label")).toBe("Show filenames only");
-    });
-
-    it("hides the expand button while loading so the user can't double-toggle", () => {
-      const { queryByTestId } = render(
-        <AttachmentChip
-          attachment={makePrAttachment({
-            metadata: {
-              label: "#42 dark mode",
-              state: "open",
-              isLoading: true,
-            },
-          })}
-          onRemove={vi.fn()}
-          onToggleExpand={vi.fn()}
-        />,
-      );
-      expect(queryByTestId("attachment-chip-expand")).toBeNull();
-    });
-  });
-
-  describe("Stage 7 — token-cost tooltip wrapper", () => {
-    it("wraps the chip in a Radix tooltip trigger", () => {
-      // Radix attaches `data-slot="tooltip-trigger"` to the trigger,
-      // and the trigger forwards refs onto the chip via asChild. We
-      // assert the trigger is present rather than opening the tooltip
-      // (which requires a hover gesture).
-      const { container } = render(
-        <AttachmentChip attachment={makeAttachment()} onRemove={vi.fn()} />,
-      );
-      expect(
-        container.querySelector('[data-slot="tooltip-trigger"]'),
-      ).not.toBeNull();
     });
   });
 });

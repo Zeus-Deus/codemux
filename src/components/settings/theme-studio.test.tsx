@@ -54,17 +54,17 @@ function openStudio(request: ThemeStudioRequest) {
   act(() => useUIStore.getState().openThemeStudio(request));
 }
 
+afterEach(cleanup);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.settings.appearance.theme = "default";
+  mocks.settings.appearance.custom_themes = [];
+  useUIStore.getState().closeThemeStudio();
+  document.documentElement.removeAttribute("data-theme-id");
+});
+
 describe("ThemeStudio", () => {
-  afterEach(cleanup);
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.settings.appearance.theme = "default";
-    mocks.settings.appearance.custom_themes = [];
-    useUIStore.getState().closeThemeStudio();
-    document.documentElement.removeAttribute("data-theme-id");
-  });
-
   it("saves the custom payload and selected id in one atomic settings write", async () => {
     openStudio({ mode: "generate" });
 
@@ -133,16 +133,6 @@ describe("ThemeStudio", () => {
 });
 
 describe("ThemeStudio — custom theme lifecycle", () => {
-  afterEach(cleanup);
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.settings.appearance.theme = "default";
-    mocks.settings.appearance.custom_themes = [];
-    useUIStore.getState().closeThemeStudio();
-    document.documentElement.removeAttribute("data-theme-id");
-  });
-
   function savedTheme() {
     const theme = createGeneratedTheme("Saved Signal", "#11161a", "#e8956a", "custom-saved");
     mocks.settings.appearance.theme = theme.id;
@@ -150,9 +140,8 @@ describe("ThemeStudio — custom theme lifecycle", () => {
     return theme;
   }
 
-  it("offers export and delete only once the theme exists on disk", () => {
-    render(<ThemeStudio />);
-    act(() => useUIStore.getState().openThemeStudio({ mode: "generate" }));
+  it("offers export and delete only once the theme exists; deleting the applied one falls back to Graphite", async () => {
+    openStudio({ mode: "generate" });
     // A draft has nothing to export and nothing to remove.
     expect(screen.queryByRole("button", { name: "Export" })).toBeNull();
 
@@ -160,13 +149,6 @@ describe("ThemeStudio — custom theme lifecycle", () => {
     savedTheme();
     openStudio({ editThemeId: "custom-saved" });
     expect(screen.getByRole("button", { name: "Export" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Delete Saved Signal/ })).toBeInTheDocument();
-  });
-
-  it("deleting the applied custom theme drops it and falls back to Graphite", async () => {
-    savedTheme();
-    openStudio({ editThemeId: "custom-saved" });
-
     fireEvent.click(screen.getByRole("button", { name: /Delete Saved Signal/ }));
 
     await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledTimes(1));
@@ -180,16 +162,6 @@ describe("ThemeStudio — custom theme lifecycle", () => {
 });
 
 describe("ThemeStudio — turn 4 modal", () => {
-  afterEach(cleanup);
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.settings.appearance.theme = "default";
-    mocks.settings.appearance.custom_themes = [];
-    useUIStore.getState().closeThemeStudio();
-    document.documentElement.removeAttribute("data-theme-id");
-  });
-
   it("leaves the running app alone — the preview is a panel, not the root", () => {
     applyTheme(BUILT_IN_THEMES[0]!, { animate: false, persist: false });
     openStudio({ mode: "generate" });
@@ -224,7 +196,7 @@ describe("ThemeStudio — turn 4 modal", () => {
     expect(document.documentElement.dataset.themeScheme).toBe("light");
   });
 
-  it("parses on paste — there is no Parse button", async () => {
+  it("parses on paste — there is no Parse button — and names the roles it had to invent", async () => {
     openStudio({ mode: "import" });
     // VS Code is reached by name, so its source shows the Marketplace search.
     // The paste box belongs to the two sources you actually paste.
@@ -240,18 +212,8 @@ describe("ThemeStudio — turn 4 modal", () => {
     );
     expect(screen.getByText("shadcn")).toBeInTheDocument();
     expect(screen.getByText(/roles mapped/)).toBeInTheDocument();
-  });
-
-  it("names the roles it had to invent rather than only counting them", async () => {
-    openStudio({ mode: "import" });
-    fireEvent.click(screen.getByRole("radio", { name: "shadcn / Tailwind" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Theme source" }), {
-      target: { value: ".dark { --background: #11161a; --primary: #e8956a; }" },
-    });
-
-    await waitFor(() =>
-      expect(screen.getByText(/roles? filled in for you/)).toBeInTheDocument(),
-    );
+    // Invented roles are named, not only counted.
+    expect(screen.getByText(/roles? filled in for you/)).toBeInTheDocument();
     expect(screen.getAllByText("derived").length).toBeGreaterThan(0);
   });
 

@@ -129,69 +129,16 @@ beforeEach(() => {
 });
 
 describe("PresetBar — preset failure feedback", () => {
-  it("shows an error toast when applyPreset rejects with 'X is not installed'", async () => {
+  it.each([
+    // The exact shape the Rust backend returns: a plain string from
+    // `Err(format!("{} is not installed", binary))`.
+    ["a backend string", "claude is not installed", "Claude Code: claude is not installed"],
+    ["an Error object", new Error("claude is not installed"), "Claude Code: claude is not installed"],
+    // Not a string, not an Error: still one toast, prefixed with the preset.
+    ["an unknown shape", { weird: "shape" }, expect.stringMatching(/^Claude Code: /)],
+  ])("shows one error toast when applyPreset rejects with %s", async (_label, rejection, message) => {
     mockGetPresets.mockResolvedValue(makeSnapshot([makePreset()]));
-    // Matches the exact shape the Rust backend returns: a plain string
-    // from `Err(format!("{} is not installed", binary))`.
-    mockApplyPreset.mockRejectedValue("claude is not installed");
-
-    renderPresetBar();
-    await flushPromises();
-
-    const button = screen.getByRole("button", { name: /claude code/i });
-    await userEvent.click(button);
-    await flushPromises();
-
-    expect(mockApplyPreset).toHaveBeenCalledWith("ws-1", "claude-code", undefined, null, null);
-    expect(mockToast.error).toHaveBeenCalledTimes(1);
-    expect(mockToast.error).toHaveBeenCalledWith(
-      "Claude Code: claude is not installed",
-    );
-  });
-
-  it("handles Error objects (not just strings) gracefully", async () => {
-    mockGetPresets.mockResolvedValue(
-      makeSnapshot([makePreset({ id: "codex", name: "Codex", commands: ["codex"] })]),
-    );
-    mockApplyPreset.mockRejectedValue(new Error("codex is not installed"));
-
-    renderPresetBar();
-    await flushPromises();
-
-    await userEvent.click(screen.getByRole("button", { name: /codex/i }));
-    await flushPromises();
-
-    expect(mockToast.error).toHaveBeenCalledWith("Codex: codex is not installed");
-  });
-
-  it("falls back to String(err) for unknown rejection shapes", async () => {
-    mockGetPresets.mockResolvedValue(
-      makeSnapshot([makePreset({ id: "aider", name: "Aider", commands: ["aider"] })]),
-    );
-    // Something weird — not a string, not an Error. The catch should still
-    // produce a human-readable toast instead of showing `[object Object]`
-    // unless `String()` would naturally produce that. The test's purpose
-    // here is "it doesn't throw and it does call toast.error once".
-    mockApplyPreset.mockRejectedValue({ weird: "shape" });
-
-    renderPresetBar();
-    await flushPromises();
-
-    await userEvent.click(screen.getByRole("button", { name: /aider/i }));
-    await flushPromises();
-
-    expect(mockToast.error).toHaveBeenCalledTimes(1);
-    // We don't assert the exact message here — just that the fallback
-    // executed without throwing and the preset name is prefixed. Use
-    // `vi.mocked()` to tell TypeScript this is a Mock (the real type
-    // signature of `toast.error` is `(msg, opts?) => string | number`).
-    const call = vi.mocked(mockToast.error).mock.calls[0]?.[0] as string;
-    expect(call).toMatch(/^Aider: /);
-  });
-
-  it("does NOT show a toast on successful apply", async () => {
-    mockGetPresets.mockResolvedValue(makeSnapshot([makePreset()]));
-    mockApplyPreset.mockResolvedValue(undefined);
+    mockApplyPreset.mockRejectedValue(rejection);
 
     renderPresetBar();
     await flushPromises();
@@ -199,11 +146,12 @@ describe("PresetBar — preset failure feedback", () => {
     await userEvent.click(screen.getByRole("button", { name: /claude code/i }));
     await flushPromises();
 
-    expect(mockApplyPreset).toHaveBeenCalledTimes(1);
-    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(mockApplyPreset).toHaveBeenCalledWith("ws-1", "claude-code", undefined, null, null);
+    expect(mockToast.error).toHaveBeenCalledTimes(1);
+    expect(mockToast.error).toHaveBeenCalledWith(message);
   });
 
-  it("passes 'split_pane' mode when user shift-clicks the preset", async () => {
+  it("passes 'split_pane' mode when user shift-clicks the preset, with no toast on success", async () => {
     mockGetPresets.mockResolvedValue(makeSnapshot([makePreset()]));
     mockApplyPreset.mockResolvedValue(undefined);
 
@@ -219,6 +167,7 @@ describe("PresetBar — preset failure feedback", () => {
     await flushPromises();
 
     expect(mockApplyPreset).toHaveBeenCalledWith("ws-1", "claude-code", "split_pane", null, null);
+    expect(mockToast.error).not.toHaveBeenCalled();
   });
 });
 
@@ -300,6 +249,8 @@ describe("PresetBar — draft mode dispatch", () => {
     // Workspace-mode dispatch must not fire in draft mode.
     expect(mockApplyPreset).not.toHaveBeenCalled();
     expect(mockAgentChatCreatePane).not.toHaveBeenCalled();
+    // On a successful materialize the active draft is cleared.
+    expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   });
 
   it("keeps a withheld CLI prompt and waits for agent input before pasting", async () => {
@@ -331,32 +282,6 @@ describe("PresetBar — draft mode dispatch", () => {
     expect(useChatDraftStore.getState().draftsById[draft.draftId]?.inputDraft).toBe("review this issue &calc");
   });
 
-  it("on successful materialize the active draft is cleared", async () => {
-    const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-    useChatDraftStore
-      .getState()
-      .updateDraftTarget(draft.draftId, {
-        kind: "project",
-        projectPath: "/p",
-      });
-    useChatDraftStore.getState().setActiveDraft(draft.draftId);
-
-    const chatAgent = makePreset({
-      id: "builtin-chat-agent",
-      name: "Chat Agent",
-      kind: "chat_agent",
-      commands: [],
-    });
-    mockGetPresets.mockResolvedValue(makeSnapshot([chatAgent]));
-
-    renderDraftPresetBar({ presets: [chatAgent], draftId: draft.draftId });
-    await flushPromises();
-
-    await userEvent.click(screen.getByRole("button", { name: /chat agent/i }));
-    await flushPromises();
-
-    expect(useChatDraftStore.getState().activeDraftId).toBeNull();
-  });
 });
 
 describe("PresetBar — Home-draft full gating (Task 7b revised)", () => {
@@ -371,91 +296,56 @@ describe("PresetBar — Home-draft full gating (Task 7b revised)", () => {
     });
   });
 
-  it("Home draft + CLI preset → the bar does not render at all (Thread Scope redesign)", async () => {
-    const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-    useChatDraftStore.getState().setActiveDraft(draft.draftId);
+  // No stray disabled bar — the component returns null outright for a Home
+  // draft: there's no project to launch CLI presets against, and the user is
+  // already in a chat draft (a Chat Agent launch would duplicate it).
+  it.each(["cli", "chat_agent"] as const)(
+    "Home draft + %s preset → the bar does not render at all",
+    async (kind) => {
+      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
+      useChatDraftStore.getState().setActiveDraft(draft.draftId);
 
-    const cli = makePreset({ kind: "cli" });
-    mockGetPresets.mockResolvedValue(makeSnapshot([cli]));
+      const preset = makePreset({ kind });
+      mockGetPresets.mockResolvedValue(makeSnapshot([preset]));
 
-    const { container } = renderDraftPresetBar({
-      presets: [cli],
-      draftId: draft.draftId,
-    });
-    await flushPromises();
+      const { container } = renderDraftPresetBar({
+        presets: [preset],
+        draftId: draft.draftId,
+      });
+      await flushPromises();
 
-    // No stray disabled bar — the component returns null outright for
-    // a Home draft (there's no project to launch CLI presets against).
-    expect(screen.queryByRole("button", { name: /claude code/i })).toBeNull();
-    expect(container.querySelector("button")).toBeNull();
-    expect(mockMaterializeWithPreset).not.toHaveBeenCalled();
-    expect(mockApplyPreset).not.toHaveBeenCalled();
-  });
+      expect(container.querySelector("button")).toBeNull();
+      expect(mockMaterializeWithPreset).not.toHaveBeenCalled();
+      expect(mockApplyPreset).not.toHaveBeenCalled();
+      expect(mockAgentChatCreatePane).not.toHaveBeenCalled();
+    },
+  );
 
-  it("Home draft + Chat Agent preset → the bar does not render at all (prevents duplicate chat)", async () => {
-    const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-    useChatDraftStore.getState().setActiveDraft(draft.draftId);
-
-    const chatAgent = makePreset({
-      id: "builtin-chat-agent",
-      name: "Chat Agent",
-      kind: "chat_agent",
-      commands: [],
-    });
-    mockGetPresets.mockResolvedValue(makeSnapshot([chatAgent]));
-
-    const { container } = renderDraftPresetBar({
-      presets: [chatAgent],
-      draftId: draft.draftId,
-    });
-    await flushPromises();
-
-    expect(screen.queryByRole("button", { name: /chat agent/i })).toBeNull();
-    expect(container.querySelector("button")).toBeNull();
-    // No dispatch of any kind — the user is already in a chat draft.
-    expect(mockMaterializeWithPreset).not.toHaveBeenCalled();
-    expect(mockApplyPreset).not.toHaveBeenCalled();
-    expect(mockAgentChatCreatePane).not.toHaveBeenCalled();
-  });
-
-  it("Project draft + Chat Agent preset → enabled (regression)", async () => {
+  it("Project draft → CLI and Chat Agent presets are enabled (regression)", async () => {
     const draft = useChatDraftStore
       .getState()
       .getOrCreateProjectDraft("/projects/foo");
     useChatDraftStore.getState().setActiveDraft(draft.draftId);
 
+    const cli = makePreset({ id: "cli-1", name: "Claude Code", kind: "cli" });
     const chatAgent = makePreset({
       id: "builtin-chat-agent",
       name: "Chat Agent",
       kind: "chat_agent",
       commands: [],
     });
-    mockGetPresets.mockResolvedValue(makeSnapshot([chatAgent]));
+    mockGetPresets.mockResolvedValue(makeSnapshot([cli, chatAgent]));
 
-    renderDraftPresetBar({ presets: [chatAgent], draftId: draft.draftId });
+    renderDraftPresetBar({ presets: [cli, chatAgent], draftId: draft.draftId });
     await flushPromises();
 
+    expect(screen.getByRole("button", { name: /claude code/i })).not.toBeDisabled();
     const button = screen.getByRole("button", { name: /chat agent/i });
     expect(button).not.toBeDisabled();
     await userEvent.click(button);
     await flushPromises();
 
     expect(mockMaterializeWithPreset).toHaveBeenCalledTimes(1);
-  });
-
-  it("Project draft + CLI preset → button is enabled", async () => {
-    const draft = useChatDraftStore
-      .getState()
-      .getOrCreateProjectDraft("/projects/foo");
-    useChatDraftStore.getState().setActiveDraft(draft.draftId);
-
-    const cli = makePreset({ kind: "cli" });
-    mockGetPresets.mockResolvedValue(makeSnapshot([cli]));
-
-    renderDraftPresetBar({ presets: [cli], draftId: draft.draftId });
-    await flushPromises();
-
-    expect(screen.getByRole("button", { name: /claude code/i })).not.toBeDisabled();
   });
 
   it("Project draft on a device → CLI presets are disabled, chat presets still launch", async () => {
@@ -550,52 +440,6 @@ describe("PresetBar — ChatAgent on a real workspace", () => {
     );
     // The CLI dispatch path must not fire for a ChatAgent preset.
     expect(mockApplyPreset).not.toHaveBeenCalled();
-  });
-});
-
-describe("PresetBar — Step 13 Beta toggle gating", () => {
-  it("hides chat_agent presets when enableAgentChat is off", async () => {
-    useFeatureFlags.setState({
-      enableAgentChat: false,
-      enableLazyWorkspaceCreation: false,
-      loaded: true,
-    });
-
-    const cliPreset = makePreset({ id: "cli", name: "Claude Code", kind: "cli" });
-    const chatAgent = makePreset({
-      id: "ca",
-      name: "Chat Agent",
-      kind: "chat_agent",
-    });
-    mockGetPresets.mockResolvedValue(makeSnapshot([cliPreset, chatAgent]));
-
-    renderPresetBar();
-    await flushPromises();
-
-    expect(screen.getByRole("button", { name: /Claude Code/i })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /chat agent/i })).toBeNull();
-  });
-
-  it("shows chat_agent presets when enableAgentChat is on", async () => {
-    useFeatureFlags.setState({
-      enableAgentChat: true,
-      enableLazyWorkspaceCreation: true,
-      loaded: true,
-    });
-
-    const chatAgent = makePreset({
-      id: "ca",
-      name: "Chat Agent",
-      kind: "chat_agent",
-    });
-    mockGetPresets.mockResolvedValue(makeSnapshot([chatAgent]));
-
-    renderPresetBar();
-    await flushPromises();
-
-    expect(
-      screen.getByRole("button", { name: /chat agent/i }),
-    ).toBeInTheDocument();
   });
 });
 

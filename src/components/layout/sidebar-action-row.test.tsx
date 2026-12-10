@@ -60,13 +60,14 @@ import { SidebarActionRow, SidebarHeaderActions } from "./sidebar-action-row";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
 import { useDraftComposerFocusStore } from "@/stores/draft-composer-focus-store";
 
-function renderRow() {
+/** Expanded renders `SidebarHeaderActions` too: Search + New agent live in
+ *  the inbox's header row. `collapsed` renders the icon-rail variant. */
+function renderRow(collapsed = false) {
   const utils = render(
     <TooltipProvider>
-      <SidebarProvider>
+      <SidebarProvider defaultOpen={!collapsed}>
         <SidebarActionRow />
-        {/* Expanded, Search + New agent render in the inbox's header row. */}
-        <SidebarHeaderActions />
+        {!collapsed && <SidebarHeaderActions />}
       </SidebarProvider>
     </TooltipProvider>,
   );
@@ -79,84 +80,55 @@ function renderRow() {
   return { ...utils, newAgent, search };
 }
 
-// SidebarProvider defaults to expanded; `defaultOpen={false}` renders the
-// collapsed icon-rail variant of the header.
-function renderCollapsedRow() {
-  const utils = render(
-    <TooltipProvider>
-      <SidebarProvider defaultOpen={false}>
-        <SidebarActionRow />
-      </SidebarProvider>
-    </TooltipProvider>,
-  );
-  const newAgent = utils.container.querySelector(
-    'button[aria-label="New agent"]',
-  ) as HTMLElement;
-  const search = utils.container.querySelector(
-    'button[aria-label="Search"]',
-  ) as HTMLElement;
-  return { ...utils, newAgent, search };
-}
+beforeEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  enableAgentChatFlag = false;
+  enableLazyFlag = false;
+  useChatDraftStore.setState({
+    draftsById: {},
+    activeHomeDraftId: null,
+    projectDraftIdByPath: {},
+    activeDraftId: null,
+  });
+});
 
 describe("SidebarActionRow — New agent button", () => {
-  beforeEach(() => {
-    setShowDialogMock.mockClear();
-    openProjectMock.mockClear();
-    enableAgentChatFlag = false;
-    enableLazyFlag = false;
-    useChatDraftStore.setState({
-      draftsById: {},
-      activeHomeDraftId: null,
-      projectDraftIdByPath: {},
-      activeDraftId: null,
-    });
-  });
-
-  it("agent_chat OFF + plain click → opens NewWorkspaceDialog", () => {
-    enableAgentChatFlag = false;
+  // Home singleton retired: without lazy creation every press opens the
+  // dialog, and Shift always does regardless of the lazy flag.
+  it.each([
+    { agentChat: false, lazy: false, shiftKey: false },
+    { agentChat: false, lazy: false, shiftKey: true },
+    { agentChat: true, lazy: false, shiftKey: false },
+    { agentChat: true, lazy: true, shiftKey: true },
+  ])("opens NewWorkspaceDialog (agent_chat=$agentChat lazy=$lazy shift=$shiftKey)", ({ agentChat, lazy, shiftKey }) => {
+    enableAgentChatFlag = agentChat;
+    enableLazyFlag = lazy;
     const { newAgent } = renderRow();
-    fireEvent.click(newAgent);
-    expect(setShowDialogMock).toHaveBeenCalledWith(true);
-  });
-
-  it("agent_chat OFF + Shift+click → opens NewWorkspaceDialog", () => {
-    enableAgentChatFlag = false;
-    const { newAgent } = renderRow();
-    fireEvent.click(newAgent, { shiftKey: true });
-    expect(setShowDialogMock).toHaveBeenCalledWith(true);
-  });
-
-  it("agent_chat ON + lazy OFF + plain click → opens NewWorkspaceDialog (Home singleton retired)", () => {
-    enableAgentChatFlag = true;
-    enableLazyFlag = false;
-    const { newAgent } = renderRow();
-    fireEvent.click(newAgent);
-    expect(setShowDialogMock).toHaveBeenCalledWith(true);
-    expect(useChatDraftStore.getState().activeDraftId).toBeNull();
-  });
-
-  it("agent_chat ON + Shift+click → opens NewWorkspaceDialog (regardless of lazy flag)", () => {
-    enableAgentChatFlag = true;
-    enableLazyFlag = true;
-    const { newAgent } = renderRow();
-    fireEvent.click(newAgent, { shiftKey: true });
+    fireEvent.click(newAgent, { shiftKey });
     expect(setShowDialogMock).toHaveBeenCalledWith(true);
     expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   });
 
   describe("lazy workspace creation", () => {
-    it("lazy ON + plain click → creates home draft, sets it active, no dialog", () => {
+    beforeEach(() => {
       enableAgentChatFlag = true;
       enableLazyFlag = true;
+    });
+
+    it("plain click creates a home draft once, reuses it on a second click, no dialog", () => {
       const { newAgent } = renderRow();
       fireEvent.click(newAgent);
 
       const state = useChatDraftStore.getState();
       expect(state.activeHomeDraftId).not.toBeNull();
       expect(state.activeDraftId).toBe(state.activeHomeDraftId);
-      const draft = state.draftsById[state.activeHomeDraftId!];
-      expect(draft.target).toEqual({ kind: "home" });
+      expect(state.draftsById[state.activeHomeDraftId!].target).toEqual({ kind: "home" });
       expect(setShowDialogMock).not.toHaveBeenCalled();
+
+      fireEvent.click(newAgent);
+      expect(useChatDraftStore.getState().activeHomeDraftId).toBe(state.activeHomeDraftId);
+      expect(Object.keys(useChatDraftStore.getState().draftsById)).toHaveLength(1);
     });
 
     // The remote web client is served over plain http — an insecure
@@ -164,8 +136,6 @@ describe("SidebarActionRow — New agent button", () => {
     // draft id used to throw inside this click handler, so the button
     // did nothing at all.
     it("opens a Home draft even when crypto.randomUUID is unavailable (insecure context)", () => {
-      enableAgentChatFlag = true;
-      enableLazyFlag = true;
       const original = Object.getOwnPropertyDescriptor(
         globalThis.crypto,
         "randomUUID",
@@ -192,24 +162,9 @@ describe("SidebarActionRow — New agent button", () => {
       }
     });
 
-    it("lazy ON + plain click reuses the existing home draft on a second click", () => {
-      enableAgentChatFlag = true;
-      enableLazyFlag = true;
-      const { newAgent } = renderRow();
-      fireEvent.click(newAgent);
-      const firstId = useChatDraftStore.getState().activeHomeDraftId;
-      fireEvent.click(newAgent);
-      expect(useChatDraftStore.getState().activeHomeDraftId).toBe(firstId);
-      expect(
-        Object.keys(useChatDraftStore.getState().draftsById),
-      ).toHaveLength(1);
-    });
-
     // A repeat press lands on the draft already on screen, so the only
     // visible response is the caret moving into its composer.
     it("asks for composer focus on every press, including a repeat", () => {
-      enableAgentChatFlag = true;
-      enableLazyFlag = true;
       useDraftComposerFocusStore.setState({ request: null });
       const { newAgent } = renderRow();
       fireEvent.click(newAgent);
@@ -226,87 +181,38 @@ describe("SidebarActionRow — New agent button", () => {
   });
 });
 
-describe("SidebarActionRow — Search affordance", () => {
-  beforeEach(() => {
-    setShowCommandPaletteMock.mockClear();
-  });
-
-  it("renders a search button that opens the command palette", () => {
-    const { search } = renderRow();
-    expect(search).not.toBeNull();
+describe.each([
+  { label: "expanded", collapsed: false },
+  { label: "collapsed icon rail", collapsed: true },
+])("SidebarActionRow — $label", ({ collapsed }) => {
+  it("Search opens the command palette and New agent still creates a workspace", () => {
+    const { search, newAgent } = renderRow(collapsed);
     fireEvent.click(search);
     expect(setShowCommandPaletteMock).toHaveBeenCalledWith(true);
+    fireEvent.click(newAgent);
+    expect(setShowDialogMock).toHaveBeenCalledWith(true);
   });
 });
 
 describe("SidebarActionRow — collapsed icon rail", () => {
-  beforeEach(() => {
-    setShowDialogMock.mockClear();
-    setShowCommandPaletteMock.mockClear();
-    enableAgentChatFlag = false;
-    enableLazyFlag = false;
-    cleanup();
-  });
-
-  it("shows only New agent + Search, centered", () => {
-    const { newAgent, search } = renderCollapsedRow();
-    expect(newAgent).not.toBeNull();
-    expect(search).not.toBeNull();
-  });
-
-  it("Search opens the command palette", () => {
-    const { search } = renderCollapsedRow();
-    fireEvent.click(search);
-    expect(setShowCommandPaletteMock).toHaveBeenCalledWith(true);
-  });
-
-  it("New agent still creates a workspace (agent_chat OFF → dialog)", () => {
-    const { newAgent } = renderCollapsedRow();
-    fireEvent.click(newAgent);
-    expect(setShowDialogMock).toHaveBeenCalledWith(true);
-  });
-
   it("drops the retired Add repository / Automations / Workspaces buttons", () => {
-    const { container } = renderCollapsedRow();
-    expect(
-      container.querySelector('button[aria-label="Add repository"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('button[aria-label="Automations"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('button[aria-label="Workspaces"]'),
-    ).toBeNull();
+    const { container } = renderRow(true);
+    for (const label of ["Add repository", "Automations", "Workspaces"]) {
+      expect(container.querySelector(`button[aria-label="${label}"]`)).toBeNull();
+    }
   });
 });
 
-describe("SidebarActionRow — floating-titlebar clearance", () => {
-  beforeEach(() => {
-    cleanup();
-    enableAgentChatFlag = false;
-    enableLazyFlag = false;
-    useChatDraftStore.setState({
-      draftsById: {},
-      activeHomeDraftId: null,
-      projectDraftIdByPath: {},
-      activeDraftId: null,
-    });
-  });
-
+describe.each([
+  { variant: "expanded", collapsed: false, legacy: "pt-3" },
+  { variant: "collapsed", collapsed: true, legacy: "pt-2" },
+])("SidebarActionRow ($variant) — floating-titlebar clearance", ({ variant, collapsed, legacy }) => {
   // Regression: the clearance shipped ungated, so with the GUI flag off —
   // where `TitleBar` renders the in-flow `h-9` bar and nothing floats over
   // the sidebar — the search row sat under ~32px of dead padding.
   it("keeps the legacy inset while the title bar renders in normal flow", () => {
-    const { getByTestId } = renderRow();
-    const row = getByTestId("sidebar-action-row-expanded");
-    expect(row).toHaveClass("pt-3");
-    expect(row).not.toHaveClass("pt-11");
-  });
-
-  it("keeps the collapsed rail's legacy inset with legacy chrome", () => {
-    const { getByTestId } = renderCollapsedRow();
-    const row = getByTestId("sidebar-action-row-collapsed");
-    expect(row).toHaveClass("pt-2");
+    const row = renderRow(collapsed).getByTestId(`sidebar-action-row-${variant}`);
+    expect(row).toHaveClass(legacy);
     expect(row).not.toHaveClass("pt-11");
   });
 
@@ -318,19 +224,7 @@ describe("SidebarActionRow — floating-titlebar clearance", () => {
       .getOrCreateHomeDraft({ lockedToHome: true });
     useChatDraftStore.getState().setActiveDraft(draft.draftId);
 
-    const { getByTestId } = renderRow();
-    expect(getByTestId("sidebar-action-row-expanded")).toHaveClass("pt-11");
-  });
-
-  it("reserves the collision zone on the collapsed rail too", () => {
-    enableAgentChatFlag = true;
-    enableLazyFlag = true;
-    const draft = useChatDraftStore
-      .getState()
-      .getOrCreateHomeDraft({ lockedToHome: true });
-    useChatDraftStore.getState().setActiveDraft(draft.draftId);
-
-    const { getByTestId } = renderCollapsedRow();
-    expect(getByTestId("sidebar-action-row-collapsed")).toHaveClass("pt-11");
+    const row = renderRow(collapsed).getByTestId(`sidebar-action-row-${variant}`);
+    expect(row).toHaveClass("pt-11");
   });
 });

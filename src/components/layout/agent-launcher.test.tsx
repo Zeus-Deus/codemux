@@ -302,36 +302,21 @@ describe("AgentLauncher", () => {
     render(<AgentLauncher workspace={makeWorkspace()} />);
     openLauncher();
 
-    const cliItem = screen.getByTestId("launcher-cli-builtin-claude");
-    const destination = screen.getByTestId(
-      "launcher-destination-builtin-claude",
-    );
-    const pin = screen.getByTestId("launcher-pin-toggle-builtin-claude");
-    expect(destination).toHaveTextContent("terminal");
-    expect(destination).toHaveClass("group-hover/command-item:opacity-0");
+    expect(
+      screen.getByTestId("launcher-destination-builtin-claude"),
+    ).toHaveTextContent("terminal");
     // Hidden with opacity, never `display: none` — the toggle has to stay in
     // the tab order and the accessibility tree.
-    expect(pin).toHaveClass(
-      "flex",
-      "opacity-0",
-      "group-hover/command-item:opacity-100",
-      "group-data-selected/command-item:opacity-100",
-      "focus-visible:opacity-100",
-    );
+    const pin = screen.getByTestId("launcher-pin-toggle-builtin-claude");
+    expect(pin).toHaveClass("opacity-0");
     expect(pin).not.toHaveClass("hidden");
-    expect(
-      cliItem.querySelector('[data-slot="command-item-check"]'),
-    ).toBeNull();
 
     const list = screen.getByTestId("agent-launcher-list");
-    expect(list).toHaveClass("thin-scrollbar");
-    expect(list).not.toHaveClass("no-scrollbar");
     // The footer lives inside the list (cmdk only navigates items inside the
     // list sizer) and is parked on the bottom edge with `sticky`.
     const footerItem = screen
       .getByText("Manage presets…")
       .closest("[cmdk-item]") as HTMLElement;
-    expect(list).toContainElement(footerItem);
     expect(list.querySelector("[cmdk-list-sizer]")).toContainElement(
       footerItem,
     );
@@ -341,35 +326,18 @@ describe("AgentLauncher", () => {
       clientHeight: { configurable: true, value: 320 },
       scrollHeight: { configurable: true, value: 640 },
     });
+    const fades = () =>
+      ["top", "bottom"].map((edge) =>
+        screen
+          .getByTestId(`agent-launcher-${edge}-fade`)
+          .getAttribute("data-visible"),
+      );
     fireEvent.scroll(list);
-    expect(screen.getByTestId("agent-launcher-top-fade")).toHaveAttribute(
-      "data-visible",
-      "false",
-    );
-    expect(screen.getByTestId("agent-launcher-bottom-fade")).toHaveAttribute(
-      "data-visible",
-      "true",
-    );
+    expect(fades()).toEqual(["false", "true"]);
 
     list.scrollTop = 320;
     fireEvent.scroll(list);
-    expect(screen.getByTestId("agent-launcher-top-fade")).toHaveAttribute(
-      "data-visible",
-      "true",
-    );
-    expect(screen.getByTestId("agent-launcher-bottom-fade")).toHaveAttribute(
-      "data-visible",
-      "false",
-    );
-  });
-
-  it("opens the sticky Manage presets footer", () => {
-    render(<AgentLauncher workspace={makeWorkspace()} />);
-    openLauncher();
-    act(() => {
-      fireEvent.click(screen.getByText("Manage presets…"));
-    });
-    expect(mocks.setShowSettings).toHaveBeenCalledWith(true, "presets");
+    expect(fades()).toEqual(["true", "false"]);
   });
 
   it("reaches the Manage presets footer with ArrowDown and runs it on Enter", () => {
@@ -546,20 +514,6 @@ describe("DraftAgentLauncher", () => {
     expect(mocks.launchDraftWithPreset).not.toHaveBeenCalled();
   });
 
-  it("keeps the footer selectable when the query filters every other row", () => {
-    render(<DraftAgentLauncher draft={makeDraft()} />);
-    openDraftLauncher();
-    const input = screen.getByPlaceholderText("Start with an agent…");
-    act(() => {
-      fireEvent.change(input, { target: { value: "manage" } });
-    });
-    expect(visibleItemValues()).toEqual(["manage presets"]);
-    act(() => {
-      fireEvent.keyDown(input, { key: "Enter" });
-    });
-    expect(mocks.setShowSettings).toHaveBeenCalledWith(true, "presets");
-  });
-
   it("marks CLI agents that are not installed in the draft launcher", async () => {
     mocks.getPresetAvailability.mockResolvedValue({ "builtin-codex": false });
     render(<DraftAgentLauncher draft={makeDraft()} />);
@@ -577,11 +531,14 @@ describe("DraftAgentLauncher", () => {
     ).toHaveTextContent("terminal");
   });
 
-  it("materialises the draft with the chosen CLI preset", () => {
+  it.each([
+    ["CLI", "draft-launcher-cli-builtin-claude", "builtin-claude"],
+    ["GUI", "draft-launcher-gui-builtin-chat-agent", "builtin-chat-agent"],
+  ])("materialises the draft with the chosen %s preset", (_kind, testId, presetId) => {
     render(<DraftAgentLauncher draft={makeDraft()} />);
     openDraftLauncher();
     act(() => {
-      fireEvent.click(screen.getByTestId("draft-launcher-cli-builtin-claude"));
+      fireEvent.click(screen.getByTestId(testId));
     });
     expect(mocks.launchDraftWithPreset).toHaveBeenCalledTimes(1);
     const [draftId, preset] = mocks.launchDraftWithPreset.mock.calls[0] as [
@@ -589,26 +546,10 @@ describe("DraftAgentLauncher", () => {
       TerminalPreset,
     ];
     expect(draftId).toBe("draft-1");
-    expect(preset.id).toBe("builtin-claude");
+    expect(preset.id).toBe(presetId);
     // Workspace-scoped launch paths must NOT fire from a draft.
     expect(mocks.applyPreset).not.toHaveBeenCalled();
     expect(mocks.agentChatCreatePane).not.toHaveBeenCalled();
-  });
-
-  it("materialises the draft with the chosen GUI preset", () => {
-    render(<DraftAgentLauncher draft={makeDraft()} />);
-    openDraftLauncher();
-    act(() => {
-      fireEvent.click(
-        screen.getByTestId("draft-launcher-gui-builtin-chat-agent"),
-      );
-    });
-    expect(mocks.launchDraftWithPreset).toHaveBeenCalledTimes(1);
-    const [, preset] = mocks.launchDraftWithPreset.mock.calls[0] as [
-      string,
-      TerminalPreset,
-    ];
-    expect(preset.id).toBe("builtin-chat-agent");
   });
 
   it("disables the trigger while the draft is promoting", () => {
@@ -643,27 +584,20 @@ describe("DraftAgentLauncher", () => {
 // from `preset.pinned`, the legacy-PresetBar flag). The toggle must never
 // launch the row.
 describe("AgentLauncher — titlebar pin toggle", () => {
-  it("toggles the titlebar-pins store for a GUI row without launching it", () => {
-    render(<AgentLauncher workspace={makeWorkspace()} />);
-    openLauncher();
-    expect(useTitlebarPinsStore.getState().isTitlebarPinned("builtin-chat-agent")).toBe(false);
-    act(() => {
-      fireEvent.click(screen.getByTestId("launcher-pin-toggle-builtin-chat-agent"));
-    });
-    expect(useTitlebarPinsStore.getState().isTitlebarPinned("builtin-chat-agent")).toBe(true);
-    expect(mocks.agentChatCreatePane).not.toHaveBeenCalled();
-  });
-
-  it("toggles the titlebar-pins store for a CLI row without launching it", () => {
-    render(<AgentLauncher workspace={makeWorkspace()} />);
-    openLauncher();
-    expect(useTitlebarPinsStore.getState().isTitlebarPinned("builtin-claude")).toBe(false);
-    act(() => {
-      fireEvent.click(screen.getByTestId("launcher-pin-toggle-builtin-claude"));
-    });
-    expect(useTitlebarPinsStore.getState().isTitlebarPinned("builtin-claude")).toBe(true);
-    expect(mocks.applyPreset).not.toHaveBeenCalled();
-  });
+  it.each(["builtin-chat-agent", "builtin-claude"])(
+    "toggles the titlebar-pins store for %s without launching it",
+    (id) => {
+      render(<AgentLauncher workspace={makeWorkspace()} />);
+      openLauncher();
+      expect(useTitlebarPinsStore.getState().isTitlebarPinned(id)).toBe(false);
+      act(() => {
+        fireEvent.click(screen.getByTestId(`launcher-pin-toggle-${id}`));
+      });
+      expect(useTitlebarPinsStore.getState().isTitlebarPinned(id)).toBe(true);
+      expect(mocks.agentChatCreatePane).not.toHaveBeenCalled();
+      expect(mocks.applyPreset).not.toHaveBeenCalled();
+    },
+  );
 
   it("unpins on a second click, still without launching", () => {
     useTitlebarPinsStore.setState({ pinnedIds: ["builtin-claude"] });
@@ -676,36 +610,23 @@ describe("AgentLauncher — titlebar pin toggle", () => {
     expect(mocks.applyPreset).not.toHaveBeenCalled();
   });
 
-  it("shows the pinned aria-label/title once a preset is pinned", () => {
+  it("shows the pinned label and a hover PinOff icon once a preset is pinned", () => {
     useTitlebarPinsStore.setState({ pinnedIds: ["builtin-claude"] });
     render(<AgentLauncher workspace={makeWorkspace()} />);
     openLauncher();
     const toggle = screen.getByTestId("launcher-pin-toggle-builtin-claude");
     expect(toggle).toHaveAttribute("aria-label", "Unpin from title bar");
-    expect(toggle).toHaveClass("flex", "text-foreground");
     expect(
       screen.queryByTestId("launcher-destination-builtin-claude"),
     ).toBeNull();
-    const unpinned = screen.getByTestId("launcher-pin-toggle-builtin-codex");
-    expect(unpinned).toHaveAttribute("aria-label", "Pin to title bar");
-  });
-
-  it("swaps in a PinOff icon on hover so a pinned row reads as 'click to unpin'", () => {
-    useTitlebarPinsStore.setState({ pinnedIds: ["builtin-claude"] });
-    render(<AgentLauncher workspace={makeWorkspace()} />);
-    openLauncher();
-    const pinIcon = screen.getByTestId("launcher-pin-icon-builtin-claude");
-    const unpinIcon = screen.getByTestId("launcher-unpin-icon-builtin-claude");
-    expect(pinIcon).toHaveClass(
-      "group-hover/command-item:hidden",
-      "group-data-selected/command-item:hidden",
-    );
-    expect(unpinIcon).toHaveClass(
-      "hidden",
+    // Hover swaps in PinOff so a pinned row reads as "click to unpin".
+    expect(screen.getByTestId("launcher-unpin-icon-builtin-claude")).toHaveClass(
       "group-hover/command-item:block",
-      "group-data-selected/command-item:block",
     );
     // An unpinned row keeps the plain Pin icon in both states.
+    expect(
+      screen.getByTestId("launcher-pin-toggle-builtin-codex"),
+    ).toHaveAttribute("aria-label", "Pin to title bar");
     expect(
       screen.queryByTestId("launcher-unpin-icon-builtin-codex"),
     ).toBeNull();

@@ -82,13 +82,32 @@ afterEach(() => {
 });
 
 describe("provider diagnostics", () => {
-  it("marks an installed + signed-in product ready and shows its version", async () => {
+  it("marks a ready product with its masked account, renders unsupported products inert, and re-probes on Rescan", async () => {
     render(<SourceControlSection />);
     const row = await screen.findByTestId("source-control-row-github");
     expect(row).toHaveAttribute("data-status", "ready");
     expect(row).toHaveTextContent("GitHub");
     expect(row).toHaveTextContent("Ready");
     expect(row).toHaveTextContent("gh version 2.63.2");
+
+    for (const kind of ["bitbucket", "azure_devops"]) {
+      const inert = screen.getByTestId(`source-control-row-${kind}`);
+      expect(inert).toHaveAttribute("data-status", "inert");
+      expect(inert).toHaveTextContent("Not yet supported");
+    }
+    expect(screen.getByTestId("source-control-row-azure_devops")).toHaveTextContent("Azure DevOps");
+
+    // The account stays masked until clicked.
+    const reveal = screen.getByRole("button", { name: /reveal account name/i });
+    expect(reveal).not.toHaveTextContent("octo-dev");
+    fireEvent.click(reveal);
+    expect(
+      screen.getByRole("button", { name: /hide account name/i }),
+    ).toHaveTextContent("octo-dev");
+
+    expect(discoverMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /rescan/i }));
+    await waitFor(() => expect(discoverMock).toHaveBeenCalledTimes(2));
   });
 
   it("distinguishes a missing CLI from a signed-out one, with the matching fix", async () => {
@@ -120,37 +139,6 @@ describe("provider diagnostics", () => {
     expect(row).toHaveTextContent("glab auth login");
   });
 
-  it("renders products with no adapter as inert rows", async () => {
-    render(<SourceControlSection />);
-    for (const kind of ["bitbucket", "azure_devops"]) {
-      const row = await screen.findByTestId(`source-control-row-${kind}`);
-      expect(row).toHaveAttribute("data-status", "inert");
-      expect(row).toHaveTextContent("Not yet supported");
-    }
-    expect(
-      await screen.findByTestId("source-control-row-azure_devops"),
-    ).toHaveTextContent("Azure DevOps");
-  });
-
-  it("masks the account until it is clicked", async () => {
-    render(<SourceControlSection />);
-    await screen.findByTestId("source-control-row-github");
-    const reveal = screen.getByRole("button", { name: /reveal account name/i });
-    expect(reveal).not.toHaveTextContent("octo-dev");
-    fireEvent.click(reveal);
-    expect(
-      screen.getByRole("button", { name: /hide account name/i }),
-    ).toHaveTextContent("octo-dev");
-  });
-
-  it("re-probes on Rescan", async () => {
-    render(<SourceControlSection />);
-    await screen.findByTestId("source-control-row-github");
-    expect(discoverMock).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: /rescan/i }));
-    await waitFor(() => expect(discoverMock).toHaveBeenCalledTimes(2));
-  });
-
   it("still lists every product when the backend returns a short list", async () => {
     // A partial answer must not silently drop a product — the user
     // would read the absence as "Codemux doesn't support GitLab".
@@ -176,22 +164,13 @@ describe("provider diagnostics", () => {
 });
 
 describe("custom hosts editor", () => {
-  it("lists a configured self-hosted mapping", async () => {
-    useSyncedSettingsStore.setState({
-      settings: {
-        ...useSyncedSettingsStore.getState().settings,
-        source_control: { custom_hosts: { "git.acme.internal": "gitlab" } },
-      },
-    } as never);
-    render(<SourceControlSection />);
-    expect(
-      await screen.findByTestId("custom-host-git.acme.internal"),
-    ).toHaveTextContent("git.acme.internal");
-  });
-
-  it("writes a new mapping through the synced-settings store", async () => {
+  it("rejects empty input, then writes a new mapping through the synced-settings store", async () => {
     render(<SourceControlSection />);
     fireEvent.click(await screen.findByRole("button", { name: /add self-hosted server/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^add$/i }));
+    expect(screen.getByText(/enter a hostname/i)).toBeInTheDocument();
+    expect(updateSettingSpy).not.toHaveBeenCalled();
+
     fireEvent.change(screen.getByLabelText(/hostname/i), {
       target: { value: "git.acme.internal" },
     });
@@ -203,15 +182,7 @@ describe("custom hosts editor", () => {
     );
   });
 
-  it("rejects empty input instead of writing a blank key", async () => {
-    render(<SourceControlSection />);
-    fireEvent.click(await screen.findByRole("button", { name: /add self-hosted server/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^add$/i }));
-    expect(screen.getByText(/enter a hostname/i)).toBeInTheDocument();
-    expect(updateSettingSpy).not.toHaveBeenCalled();
-  });
-
-  it("removes a mapping", async () => {
+  it("lists configured mappings and removes one", async () => {
     useSyncedSettingsStore.setState({
       settings: {
         ...useSyncedSettingsStore.getState().settings,
@@ -221,8 +192,11 @@ describe("custom hosts editor", () => {
       },
     } as never);
     render(<SourceControlSection />);
+    expect(
+      await screen.findByTestId("custom-host-git.acme.internal"),
+    ).toHaveTextContent("git.acme.internal");
     fireEvent.click(
-      await screen.findByRole("button", { name: /remove git\.acme\.internal/i }),
+      screen.getByRole("button", { name: /remove git\.acme\.internal/i }),
     );
     await waitFor(() =>
       expect(updateSettingSpy).toHaveBeenCalledWith("source_control", "custom_hosts", {

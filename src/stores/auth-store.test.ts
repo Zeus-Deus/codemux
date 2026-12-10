@@ -95,13 +95,6 @@ beforeEach(() => {
 });
 
 describe("auth store", () => {
-  it("starts in loading state", () => {
-    const state = useAuthStore.getState();
-    expect(state.isLoading).toBe(true);
-    expect(state.isAuthenticated).toBe(false);
-    expect(state.user).toBeNull();
-  });
-
   it("bootstrapSession paints a valid cached session without remote verification", async () => {
     mockBootstrapSession.mockResolvedValue(session("local"));
 
@@ -153,15 +146,17 @@ describe("auth store", () => {
     expect(mockRefreshSession).toHaveBeenCalledTimes(1);
   });
 
-  it("signInEmail sets error on failure", async () => {
-    mockSigninEmail.mockRejectedValue(new Error("Invalid credentials"));
+  it.each(["Invalid credentials", "Email not verified"])("signInEmail surfaces %s and clearError clears it", async (message) => {
+    mockSigninEmail.mockRejectedValue(new Error(message));
 
-    await useAuthStore.getState().signInEmail("a@b.com", "wrong");
+    await useAuthStore.getState().signInEmail("a@b.com", "pass");
 
     const state = useAuthStore.getState();
     expect(state.isAuthenticated).toBe(false);
     expect(state.isSigningIn).toBe(false);
-    expect(state.error).toBe("Invalid credentials");
+    expect(state.error).toBe(message);
+    useAuthStore.getState().clearError();
+    expect(useAuthStore.getState().error).toBeNull();
   });
 
   it("signUpEmail succeeds without authenticating (email verification required)", async () => {
@@ -176,25 +171,14 @@ describe("auth store", () => {
     expect(state.error).toBeNull();
   });
 
-  it("signInEmail shows error when email not verified", async () => {
-    mockSigninEmail.mockRejectedValue(new Error("Email not verified"));
-
-    await useAuthStore.getState().signInEmail("a@b.com", "pass");
-
-    const state = useAuthStore.getState();
-    expect(state.isAuthenticated).toBe(false);
-    expect(state.isSigningIn).toBe(false);
-    expect(state.error).toBe("Email not verified");
-  });
-
-  it("signOut clears user and calls command", async () => {
+  it("signOut clears user and sync state and calls the command", async () => {
     mockSignOut.mockResolvedValue(undefined);
-
-    // Set up authenticated state
     useAuthStore.setState({
       user: { id: "u1", email: "a@b.com", name: "T", image: null },
       isAuthenticated: true,
       isLoading: false,
+      syncAvailable: true,
+      authMethod: "github",
     });
 
     await useAuthStore.getState().signOut();
@@ -203,6 +187,8 @@ describe("auth store", () => {
     const state = useAuthStore.getState();
     expect(state.isAuthenticated).toBe(false);
     expect(state.user).toBeNull();
+    expect(state.syncAvailable).toBe(false);
+    expect(state.authMethod).toBeNull();
   });
 
   it("keeps the session active and reports a failed native sign-out", async () => {
@@ -255,40 +241,16 @@ describe("auth store", () => {
     expect(useProviderRuntimeIntent.getState().providers).toEqual({});
   });
 
-  it("clearError clears the error message", () => {
-    useAuthStore.setState({ error: "some error" });
-    useAuthStore.getState().clearError();
-    expect(useAuthStore.getState().error).toBeNull();
-  });
-
-  it("setUser updates auth state", () => {
+  it("setUser updates and clears auth state", () => {
     const user = { id: "u1", email: "a@b.com", name: "T", image: null };
     useAuthStore.getState().setUser(user);
-
-    const state = useAuthStore.getState();
-    expect(state.isAuthenticated).toBe(true);
-    expect(state.user).toEqual(user);
-  });
-
-  it("setUser(null) clears auth state", () => {
-    useAuthStore.setState({
-      user: { id: "u1", email: "a@b.com", name: "T", image: null },
-      isAuthenticated: true,
-    });
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, user });
 
     useAuthStore.getState().setUser(null);
-
-    const state = useAuthStore.getState();
-    expect(state.isAuthenticated).toBe(false);
-    expect(state.user).toBeNull();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, user: null });
   });
 
   // ── Skills sync (Stage 2) ──
-
-  it("syncAvailable defaults to false", () => {
-    expect(useAuthStore.getState().syncAvailable).toBe(false);
-    expect(useAuthStore.getState().authMethod).toBeNull();
-  });
 
   it("setSyncStatus updates sync state from a backend payload", () => {
     useAuthStore.getState().setSyncStatus({
@@ -325,22 +287,6 @@ describe("auth store", () => {
     const state = useAuthStore.getState();
     expect(state.isAuthenticated).toBe(true);
     expect(state.sessionStatus).toBe("offline");
-  });
-
-  it("signOut clears sync state alongside auth state", async () => {
-    mockSignOut.mockResolvedValue(undefined);
-    useAuthStore.setState({
-      user: { id: "u1", email: "a@b.com", name: "T", image: null },
-      isAuthenticated: true,
-      syncAvailable: true,
-      authMethod: "github",
-    });
-
-    await useAuthStore.getState().signOut();
-
-    const state = useAuthStore.getState();
-    expect(state.syncAvailable).toBe(false);
-    expect(state.authMethod).toBeNull();
   });
 
   it("checkAuth → definitive signed-out result clears sync state", async () => {

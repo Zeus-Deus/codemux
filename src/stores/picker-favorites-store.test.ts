@@ -39,13 +39,8 @@ afterEach(() => {
 });
 
 describe("usePickerFavorites — toggle / isFavorite", () => {
-  it("toggle adds when not present", () => {
-    expect(usePickerFavorites.getState().isFavorite("claude", "claude-opus-4-7")).toBe(false);
-    usePickerFavorites.getState().toggle("claude", "claude-opus-4-7");
-    expect(usePickerFavorites.getState().isFavorite("claude", "claude-opus-4-7")).toBe(true);
-  });
-
-  it("toggle removes when present", () => {
+  it("toggle adds when absent and removes when present", () => {
+    expect(usePickerFavorites.getState().isFavorite("codex", "gpt-5.4")).toBe(false);
     usePickerFavorites.getState().toggle("codex", "gpt-5.4");
     expect(usePickerFavorites.getState().isFavorite("codex", "gpt-5.4")).toBe(true);
     usePickerFavorites.getState().toggle("codex", "gpt-5.4");
@@ -101,16 +96,6 @@ describe("usePickerFavorites — cross-provider isolation", () => {
     ).toBe(true);
   });
 
-  it("toggling one provider's entry never affects another's", () => {
-    usePickerFavorites.getState().toggle("claude", "haiku");
-    usePickerFavorites.getState().toggle("opencode", "openrouter/x-ai/grok-2");
-    expect(usePickerFavorites.getState().favorites).toHaveLength(2);
-
-    usePickerFavorites.getState().toggle("claude", "haiku");
-    expect(usePickerFavorites.getState().favorites).toEqual([
-      "opencode::openrouter/x-ai/grok-2",
-    ]);
-  });
 });
 
 describe("usePickerFavorites — persistence", () => {

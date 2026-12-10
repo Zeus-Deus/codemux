@@ -131,114 +131,50 @@ describe("planEffortChange", () => {
     expect(plan).toBeNull();
   });
 
-  it("ultrathink into an empty draft seeds the prefix", () => {
-    const plan = planEffortChange({
-      nextEffort: "ultrathink",
-      model: OPUS_4_7,
-      currentDraft: "",
-      provider: "claude",
-    });
-    expect(plan).not.toBeNull();
-    expect(plan!.updateDraft).toEqual({
-      kind: "prepend",
-      nextDraft: "Ultrathink:\n",
-    });
-    expect(plan!.setEffort).toBeNull();
-    expect(plan!.restart).toBe(false);
-  });
-
-  it("ultrathink into a non-empty draft prepends the prefix", () => {
-    const plan = planEffortChange({
-      nextEffort: "ultrathink",
-      model: OPUS_4_7,
-      currentDraft: "Find the bug",
-      provider: "claude",
-    });
-    expect(plan!.updateDraft).toEqual({
-      kind: "prepend",
-      nextDraft: "Ultrathink:\nFind the bug",
-    });
-    expect(plan!.setEffort).toBeNull();
-    expect(plan!.restart).toBe(false);
-  });
-
-  it("ultrathink is idempotent when the prefix is already present", () => {
-    const plan = planEffortChange({
-      nextEffort: "ultrathink",
-      model: OPUS_4_7,
-      currentDraft: "Ultrathink:\nAlready set",
-      provider: "claude",
-    });
-    expect(plan!.updateDraft).toEqual({
-      kind: "prepend",
-      nextDraft: "Ultrathink:\nAlready set",
-    });
-  });
-
-  it("normal effort, draft has prefix → strip + set effort + restart (Claude)", () => {
-    const plan = planEffortChange({
-      nextEffort: "high",
-      model: OPUS_4_7,
-      currentDraft: "Ultrathink:\nWork harder",
-      provider: "claude",
-    });
-    expect(plan!.updateDraft).toEqual({
-      kind: "strip",
-      nextDraft: "Work harder",
-    });
-    expect(plan!.setEffort).toBe("high");
-    expect(plan!.restart).toBe(true);
-  });
-
-  it("normal effort, draft has no prefix → set effort + restart (Claude)", () => {
-    const plan = planEffortChange({
-      nextEffort: "xhigh",
-      model: OPUS_4_7,
-      currentDraft: "Regular prompt",
-      provider: "claude",
-    });
-    expect(plan!.updateDraft).toBeNull();
-    expect(plan!.setEffort).toBe("xhigh");
-    expect(plan!.restart).toBe(true);
-  });
-
-  it("normal effort on Codex → set effort, NO restart (per-turn)", () => {
-    const plan = planEffortChange({
-      nextEffort: "high",
-      model: GPT_54,
-      currentDraft: "Do it",
-      provider: "codex",
-    });
-    expect(plan!.setEffort).toBe("high");
-    expect(plan!.restart).toBe(false);
-  });
-
-  it("strip-and-set on Codex skips the restart", () => {
-    const plan = planEffortChange({
-      nextEffort: "medium",
-      model: GPT_54,
-      currentDraft: "Ultrathink:\nCodex ignores this",
-      provider: "codex",
-    });
-    expect(plan!.updateDraft).toEqual({
-      kind: "strip",
-      nextDraft: "Codex ignores this",
-    });
-    expect(plan!.setEffort).toBe("medium");
-    expect(plan!.restart).toBe(false);
-  });
-
-  it("case-insensitive prefix strip", () => {
-    const plan = planEffortChange({
-      nextEffort: "low",
-      model: OPUS_4_7,
-      currentDraft: "ultrathink:   do stuff",
-      provider: "claude",
-    });
-    expect(plan!.updateDraft).toEqual({
-      kind: "strip",
-      nextDraft: "do stuff",
-    });
+  it.each([
+    {
+      name: "ultrathink into an empty draft seeds the prefix",
+      provider: "claude", model: OPUS_4_7, nextEffort: "ultrathink", draft: "",
+      updateDraft: { kind: "prepend", nextDraft: "Ultrathink:\n" }, setEffort: null, restart: false,
+    },
+    {
+      name: "ultrathink into a non-empty draft prepends the prefix",
+      provider: "claude", model: OPUS_4_7, nextEffort: "ultrathink", draft: "Find the bug",
+      updateDraft: { kind: "prepend", nextDraft: "Ultrathink:\nFind the bug" }, setEffort: null, restart: false,
+    },
+    {
+      name: "ultrathink is idempotent when the prefix is already present",
+      provider: "claude", model: OPUS_4_7, nextEffort: "ultrathink", draft: "Ultrathink:\nAlready set",
+      updateDraft: { kind: "prepend", nextDraft: "Ultrathink:\nAlready set" }, setEffort: null, restart: false,
+    },
+    {
+      name: "normal effort, draft has prefix → strip + set effort + restart (Claude)",
+      provider: "claude", model: OPUS_4_7, nextEffort: "high", draft: "Ultrathink:\nWork harder",
+      updateDraft: { kind: "strip", nextDraft: "Work harder" }, setEffort: "high", restart: true,
+    },
+    {
+      name: "case-insensitive prefix strip",
+      provider: "claude", model: OPUS_4_7, nextEffort: "low", draft: "ultrathink:   do stuff",
+      updateDraft: { kind: "strip", nextDraft: "do stuff" }, setEffort: "low", restart: true,
+    },
+    {
+      name: "normal effort, draft has no prefix → set effort + restart (Claude)",
+      provider: "claude", model: OPUS_4_7, nextEffort: "xhigh", draft: "Regular prompt",
+      updateDraft: null, setEffort: "xhigh", restart: true,
+    },
+    {
+      name: "normal effort on Codex → set effort, NO restart (per-turn)",
+      provider: "codex", model: GPT_54, nextEffort: "high", draft: "Do it",
+      updateDraft: null, setEffort: "high", restart: false,
+    },
+    {
+      name: "strip-and-set on Codex skips the restart",
+      provider: "codex", model: GPT_54, nextEffort: "medium", draft: "Ultrathink:\nCodex ignores this",
+      updateDraft: { kind: "strip", nextDraft: "Codex ignores this" }, setEffort: "medium", restart: false,
+    },
+  ] as const)("$name", ({ provider, model, nextEffort, draft, updateDraft, setEffort, restart }) => {
+    const plan = planEffortChange({ nextEffort, model, currentDraft: draft, provider });
+    expect(plan).toEqual(expect.objectContaining({ updateDraft, setEffort, restart }));
   });
 });
 
@@ -320,74 +256,20 @@ describe("planModelChange", () => {
 // ─── planSubmit ───
 
 describe("planSubmit", () => {
-  it("Claude non-ultrathink passes text through unchanged", () => {
-    const plan = planSubmit({
-      rawText: "hello",
-      provider: "claude",
-      effort: "high",
-    });
-    expect(plan.text).toBe("hello");
-    expect(plan.effortOverride).toBeNull();
-  });
-
-  it("Claude + ultrathink prepends the prefix (belt-and-braces)", () => {
-    const plan = planSubmit({
-      rawText: "investigate",
-      provider: "claude",
-      effort: "ultrathink",
-    });
-    expect(plan.text).toBe("Ultrathink:\ninvestigate");
-    expect(plan.effortOverride).toBeNull();
-  });
-
-  it("Claude + ultrathink is idempotent when text already has the prefix", () => {
-    const plan = planSubmit({
-      rawText: "Ultrathink:\ninvestigate",
-      provider: "claude",
-      effort: "ultrathink",
-    });
-    expect(plan.text).toBe("Ultrathink:\ninvestigate");
-  });
-
-  it("Codex passes the effort as effort_override (per-turn)", () => {
-    const plan = planSubmit({
-      rawText: "build it",
-      provider: "codex",
-      effort: "high",
-    });
-    expect(plan.text).toBe("build it");
-    expect(plan.effortOverride).toBe("high");
-  });
-
-  it("Codex with null effort passes null effort_override", () => {
-    const plan = planSubmit({
-      rawText: "ship",
-      provider: "codex",
-      effort: null,
-    });
-    expect(plan.effortOverride).toBeNull();
-  });
-
-  it("Grok passes dynamically advertised effort per turn", () => {
-    const plan = planSubmit({
-      rawText: "build it",
-      provider: "grok",
-      effort: "future-effort",
-    });
-    expect(plan.text).toBe("build it");
-    expect(plan.effortOverride).toBe("future-effort");
-  });
-
-  it("Codex never prepends ultrathink even when effort is 'ultrathink'", () => {
+  it.each([
+    { name: "Claude non-ultrathink passes text through unchanged", provider: "claude", effort: "high", rawText: "hello", text: "hello", effortOverride: null },
+    { name: "Claude + ultrathink prepends the prefix (belt-and-braces)", provider: "claude", effort: "ultrathink", rawText: "investigate", text: "Ultrathink:\ninvestigate", effortOverride: null },
+    { name: "Claude + ultrathink is idempotent when text already has the prefix", provider: "claude", effort: "ultrathink", rawText: "Ultrathink:\ninvestigate", text: "Ultrathink:\ninvestigate", effortOverride: null },
+    { name: "Codex passes the effort as effort_override (per-turn)", provider: "codex", effort: "high", rawText: "build it", text: "build it", effortOverride: "high" },
+    { name: "Codex with null effort passes null effort_override", provider: "codex", effort: null, rawText: "ship", text: "ship", effortOverride: null },
+    { name: "Grok passes dynamically advertised effort per turn", provider: "grok", effort: "future-effort", rawText: "build it", text: "build it", effortOverride: "future-effort" },
     // Shouldn't happen in practice (Codex has no ultrathink), but the
     // submit plan should NOT mutate text for the Codex branch.
-    const plan = planSubmit({
-      rawText: "hi",
-      provider: "codex",
-      effort: "ultrathink",
-    });
-    expect(plan.text).toBe("hi");
-    expect(plan.effortOverride).toBe("ultrathink");
+    { name: "Codex never prepends ultrathink even when effort is 'ultrathink'", provider: "codex", effort: "ultrathink", rawText: "hi", text: "hi", effortOverride: "ultrathink" },
+  ] as const)("$name", ({ provider, effort, rawText, text, effortOverride }) => {
+    const plan = planSubmit({ rawText, provider, effort });
+    expect(plan.text).toBe(text);
+    expect(plan.effortOverride).toBe(effortOverride);
   });
 });
 

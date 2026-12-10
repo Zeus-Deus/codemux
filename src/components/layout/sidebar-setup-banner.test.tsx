@@ -69,79 +69,13 @@ beforeEach(() => {
   };
 });
 
+function setWorkspace(ws: { workspace_id?: string; project_root: string | null; worktree_path: string | null }) {
+  const workspace = { workspace_id: "ws-1", ...ws };
+  mockAppState = { active_workspace_id: workspace.workspace_id, workspaces: [workspace] };
+}
+
 describe("SidebarSetupBanner", () => {
-  it("shows banner when no scripts configured and has worktrees", async () => {
-    render(<SidebarSetupBanner />);
-    await flushPromises();
-    // One quiet row: the whole label is the Configure button, with the
-    // dismiss × beside it in the same row.
-    const configure = screen.getByRole("button", {
-      name: "Add setup scripts for myapp",
-    });
-    expect(configure).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Dismiss setup tip" }).parentElement)
-      .toBe(configure.parentElement);
-    expect(configure).toHaveAttribute(
-      "title",
-      expect.stringMatching(/Automate workspace setup/),
-    );
-  });
-
-  it("shows banner for non-worktree workspaces with matching project", async () => {
-    mockAppState = {
-      active_workspace_id: "ws-1",
-      workspaces: [
-        {
-          workspace_id: "ws-1",
-          project_root: "/home/user/myapp",
-          worktree_path: null,
-        },
-      ],
-    };
-    render(<SidebarSetupBanner />);
-    await flushPromises();
-    expect(screen.getByText("Add setup scripts for myapp")).toBeInTheDocument();
-  });
-
-  it("hides when no project root", async () => {
-    mockAppState = {
-      active_workspace_id: "ws-1",
-      workspaces: [
-        {
-          workspace_id: "ws-1",
-          project_root: null,
-          worktree_path: "/tmp/wt-1",
-        },
-      ],
-    };
-    render(<SidebarSetupBanner />);
-    await flushPromises();
-    expect(screen.queryByText(/Add setup scripts/)).not.toBeInTheDocument();
-  });
-
-  it("hides for home-rooted workspaces (project_root === $HOME)", async () => {
-    // A "New agent" chat that materialises in the home dir creates a
-    // workspace whose project_root IS the home dir. The setup-scripts
-    // affordance is project-specific, so the banner must not render.
-    // Without the homeDir guard, the banner would treat $HOME as a
-    // project literally named after the user's home folder.
-    mockHomeDir = "/home/user";
-    mockAppState = {
-      active_workspace_id: "ws-home",
-      workspaces: [
-        {
-          workspace_id: "ws-home",
-          project_root: "/home/user",
-          worktree_path: null,
-        },
-      ],
-    };
-    render(<SidebarSetupBanner />);
-    await flushPromises();
-    expect(screen.queryByText(/Add setup scripts/)).not.toBeInTheDocument();
-  });
-
-  it("calls correct APIs with project root", async () => {
+  it("shows for a worktree without scripts, reads the project's state, and opens settings", async () => {
     render(<SidebarSetupBanner />);
     await flushPromises();
     expect(mockDbGetUiState).toHaveBeenCalledWith(
@@ -149,30 +83,52 @@ describe("SidebarSetupBanner", () => {
     );
     expect(mockGetProjectScripts).toHaveBeenCalledWith("/home/user/myapp");
     expect(mockGetWorkspaceConfig).toHaveBeenCalledWith("/home/user/myapp");
-  });
 
-  it("configure button opens settings to projects section", async () => {
-    render(<SidebarSetupBanner />);
-    await flushPromises();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Add setup scripts for myapp" }),
+    // One quiet row: the whole label is the Configure button, with the
+    // dismiss × beside it in the same row.
+    const configure = screen.getByRole("button", {
+      name: "Add setup scripts for myapp",
+    });
+    expect(screen.getByRole("button", { name: "Dismiss setup tip" }).parentElement)
+      .toBe(configure.parentElement);
+    expect(configure).toHaveAttribute(
+      "title",
+      expect.stringMatching(/Automate workspace setup/),
     );
+
+    await userEvent.click(configure);
     expect(mockSetShowSettings).toHaveBeenCalledWith(true, "projects");
   });
 
-  it("dismiss calls dbSetUiState with correct key", async () => {
+  it("shows banner for non-worktree workspaces with matching project", async () => {
+    setWorkspace({ project_root: "/home/user/myapp", worktree_path: null });
     render(<SidebarSetupBanner />);
     await flushPromises();
-    // Find X dismiss buttons
-    const dismissBtns = screen
-      .getAllByRole("button")
-      .filter((b) => b.querySelector("svg.lucide-x"));
-    if (dismissBtns.length > 0) {
-      await userEvent.click(dismissBtns[0]);
-      expect(mockDbSetUiState).toHaveBeenCalledWith(
-        "setup-banner-dismissed:/home/user/myapp",
-        "true",
-      );
-    }
+    expect(screen.getByText("Add setup scripts for myapp")).toBeInTheDocument();
+  });
+
+  // A "New agent" chat that materialises in the home dir creates a workspace
+  // whose project_root IS the home dir. The setup-scripts affordance is
+  // project-specific, so without the homeDir guard the banner would treat
+  // $HOME as a project literally named after the user's home folder.
+  it.each([
+    { name: "no project root", ws: { project_root: null, worktree_path: "/tmp/wt-1" } },
+    { name: "a home-rooted workspace (project_root === $HOME)", ws: { workspace_id: "ws-home", project_root: "/home/user", worktree_path: null } },
+  ])("hides for $name", async ({ ws }) => {
+    mockHomeDir = "/home/user";
+    setWorkspace(ws);
+    render(<SidebarSetupBanner />);
+    await flushPromises();
+    expect(screen.queryByText(/Add setup scripts/)).not.toBeInTheDocument();
+  });
+
+  it("dismiss persists under the project's key", async () => {
+    render(<SidebarSetupBanner />);
+    await flushPromises();
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss setup tip" }));
+    expect(mockDbSetUiState).toHaveBeenCalledWith(
+      "setup-banner-dismissed:/home/user/myapp",
+      "true",
+    );
   });
 });

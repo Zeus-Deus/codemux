@@ -320,20 +320,19 @@ describe("buildModeCommands", () => {
     expect(onActivate).toHaveBeenCalledWith("plan");
   });
 
-  it("hides the active mode from the list", () => {
+  it.each([
+    // The active mode is hidden from the list.
+    { activeMode: "plan", deactivate: false, ids: ["mode:ask", "mode:debug"] },
+    { activeMode: "ask", deactivate: false, ids: ["mode:plan", "mode:debug"] },
+    // /default only appears while a non-default mode is active.
+    { activeMode: "default", deactivate: true, ids: ["mode:plan", "mode:ask", "mode:debug"] },
+  ] as const)("lists $ids for active mode $activeMode", ({ activeMode, deactivate, ids }) => {
     const items = buildModeCommands({
-      activeMode: "plan",
+      activeMode,
       onActivate: vi.fn(),
+      ...(deactivate ? { onDeactivate: vi.fn() } : {}),
     });
-    expect(items.map((i) => i.id)).toEqual(["mode:ask", "mode:debug"]);
-  });
-
-  it("hides ask when ask is active", () => {
-    const items = buildModeCommands({
-      activeMode: "ask",
-      onActivate: vi.fn(),
-    });
-    expect(items.map((i) => i.id)).toEqual(["mode:plan", "mode:debug"]);
+    expect(items.map((i) => i.id)).toEqual(ids);
   });
 
   it("adds /default when a mode is active and onDeactivate is wired", () => {
@@ -352,19 +351,6 @@ describe("buildModeCommands", () => {
     expect(def.command).toBe("/default");
     def.onSelect();
     expect(onDeactivate).toHaveBeenCalledTimes(1);
-  });
-
-  it("omits /default when default mode is already active", () => {
-    const items = buildModeCommands({
-      activeMode: "default",
-      onActivate: vi.fn(),
-      onDeactivate: vi.fn(),
-    });
-    expect(items.map((i) => i.id)).toEqual([
-      "mode:plan",
-      "mode:ask",
-      "mode:debug",
-    ]);
   });
 });
 

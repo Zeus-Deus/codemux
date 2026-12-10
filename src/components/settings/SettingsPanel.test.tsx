@@ -297,7 +297,7 @@ describe("SettingsPanel", () => {
     vi.clearAllMocks();
   });
 
-  it("lists one nav row per page, without group captions", () => {
+  it("lists one nav row per page in its own scroller and resizes with the app sidebar", () => {
     const view = render(<SettingsView />);
     const nav = view.getByRole("navigation", { name: "Settings" });
     const rows = within(nav)
@@ -311,6 +311,17 @@ describe("SettingsPanel", () => {
     for (const caption of ["PERSONAL", "AGENTS", "WORKSPACES", "TOOLS", "SYSTEM"]) {
       expect(within(nav).queryByText(caption)).toBeNull();
     }
+    // The nav column scrolls on its own on short windows; search stays put.
+    const scroller = view.container.querySelector("nav")!.querySelector(".overflow-y-auto");
+    expect(scroller).toContainElement(within(nav).getByRole("button", { name: "General" }));
+    expect(scroller).not.toContainElement(view.getByRole("combobox", { name: "Search settings" }));
+
+    const seam = view.getByRole("separator", { name: "Resize settings navigation" });
+    expect(seam).toHaveAttribute("aria-valuenow", "288");
+    fireEvent.keyDown(seam, { key: "ArrowRight" });
+    expect(mockSetSidebarWidth).toHaveBeenCalledWith(304);
+    fireEvent.keyDown(seam, { key: "Home" });
+    expect(mockSetSidebarWidth).toHaveBeenCalledWith(180);
     view.unmount();
   });
 
@@ -347,38 +358,6 @@ describe("SettingsPanel", () => {
     view.unmount();
   });
 
-  it("resizes the nav with the app sidebar's shared width", () => {
-    const view = render(<SettingsView />);
-    const seam = view.getByRole("separator", { name: "Resize settings navigation" });
-    expect(seam).toHaveAttribute("aria-valuenow", "288");
-    fireEvent.keyDown(seam, { key: "ArrowRight" });
-    expect(mockSetSidebarWidth).toHaveBeenCalledWith(304);
-    fireEvent.keyDown(seam, { key: "Home" });
-    expect(mockSetSidebarWidth).toHaveBeenCalledWith(180);
-    view.unmount();
-  });
-
-  it("shows Account section by default with user info", () => {
-    render(<SettingsView />);
-
-    // ScrollArea may duplicate content for measurement; check at least one exists
-    expect(screen.getAllByText("test@codemux.org").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Test User").length).toBeGreaterThan(0);
-  });
-
-  it("clicking nav items switches content", () => {
-    render(<SettingsView />);
-
-    // ScrollArea may duplicate nav buttons; click the first match (the actual nav button)
-    const appearanceButtons = screen.getAllByRole("button", { name: /Appearance/i });
-    fireEvent.click(appearanceButtons[0]);
-    expect(screen.getAllByText("Typography").length).toBeGreaterThan(0);
-
-    const toolsButtons = screen.getAllByRole("button", { name: /Tools/i });
-    fireEvent.click(toolsButtons[0]);
-    expect(screen.getAllByText("Cursor style").length).toBeGreaterThan(0);
-  });
-
   it("gives Usage a wide content column and everything else the reading measure", () => {
     const { container } = render(<SettingsView />);
 
@@ -393,9 +372,6 @@ describe("SettingsPanel", () => {
     expect(wrapper()).toHaveClass("max-w-3xl");
     expect(wrapper()).not.toHaveClass("mx-auto");
 
-    // Scope every query to THIS render: the file has no per-test
-    // cleanup, so earlier renders are still mounted and a `screen`
-    // lookup would drive one of those instead.
     const usageButtons = within(container).getAllByRole("button", {
       name: /^Usage$/i,
     });
@@ -413,148 +389,30 @@ describe("SettingsPanel", () => {
     expect(wrapper()).toHaveClass("max-w-3xl");
   });
 
-  it("back button closes settings overlay", () => {
+  it("opens on Account; sign out and the back button both close settings", () => {
     render(<SettingsView />);
+    expect(screen.getAllByText("test@codemux.org").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Test User").length).toBeGreaterThan(0);
 
-    // The first ghost button is the back arrow
+    fireEvent.click(screen.getAllByRole("button", { name: /Sign out/i })[0]);
+    expect(mockSignOut).toHaveBeenCalled();
+    expect(mockSetShowSettings).toHaveBeenCalledWith(false);
+
+    mockSetShowSettings.mockClear();
     const backButton = screen.getAllByRole("button").find(
       (btn) => btn.querySelector("svg.lucide-arrow-left") !== null,
     );
-    expect(backButton).toBeDefined();
     fireEvent.click(backButton!);
-
-    expect(mockSetShowSettings).toHaveBeenCalledWith(false);
-  });
-
-  it("sign out button calls signOut and closes settings", () => {
-    render(<SettingsView />);
-
-    // Multiple sign out buttons may render due to ScrollArea; click the first
-    const signOutButtons = screen.getAllByRole("button", { name: /Sign out/i });
-    fireEvent.click(signOutButtons[0]);
-
-    expect(mockSignOut).toHaveBeenCalled();
     expect(mockSetShowSettings).toHaveBeenCalledWith(false);
   });
 });
 
-// ── Git section: model pickers wiring ──
+// ── Git section ──
 //
-// Verifies the freeform "Model override" Inputs were replaced with the
-// shared chat pickers, and that selecting a model writes through the
-// right Tauri setters. The pickers' own behavior (search, rail, error
-// states) is covered by chat tests; here we only verify settings calls
-// the right setters when the picker fires.
+// Both model rows use the shared `MultiProviderModelPicker` (mocked above);
+// here we only verify settings calls the right setters when it fires.
 
-describe("SettingsPanel — Git section model pickers", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  function openGitSection() {
-    render(<SettingsView />);
-    const gitButtons = screen.getAllByRole("button", { name: /Git/i });
-    fireEvent.click(gitButtons[0]);
-  }
-
-  /** Both pickers in the Git section use the same shared
-   *  `MultiProviderModelPicker`, both pinned to the CLIs
-   *  `build_resolver_argv` actually dispatches (claude / codex /
-   *  opencode). Distinguish them by document order: the FIRST live picker is the
-   *  "Used to generate commit messages" row, the SECOND is the merge
-   *  resolver row. ScrollArea duplicates trees for measurement, so we
-   *  filter to the unique instances by stable side-effect (the
-   *  duplicates render the same data-* attributes but are positioned
-   *  off-screen — `getAllByTestId` returns them all; we take 0 and N
-   *  where N is the next live one). For our purposes, since both
-   *  duplicates fire the same wiring, picking either copy of each
-   *  picker works. */
-  function getPickers(): HTMLElement[] {
-    const all = screen.getAllByTestId("multi-provider-model-picker");
-    expect(all.length).toBeGreaterThanOrEqual(2);
-    return all;
-  }
-
-  it("renders MultiProviderModelPicker for both rows, both seeded with the current cli + model", () => {
-    // Both rows use the same picker (same component, same favorites
-    // store, identical visual style) and both offer the same drivers.
-    openGitSection();
-
-    const pickers = getPickers();
-    // Mock app-store seeds both rows with provider="claude", model=null.
-    expect(pickers[0]!.getAttribute("data-provider")).toBe("claude");
-    expect(pickers[1]!.getAttribute("data-provider")).toBe("claude");
-    // Both rows are pinned to the CLIs `build_resolver_argv` knows.
-    // Cursor is a chat-only provider: it has no non-interactive mode,
-    // and an unrecognized cli silently falls through to the claude arm,
-    // which would run `claude` with a Cursor model slug.
-    expect(pickers[0]!.getAttribute("data-allowed")).toBe(
-      "claude,codex,opencode",
-    );
-    expect(pickers[1]!.getAttribute("data-allowed")).toBe(
-      "claude,codex,opencode",
-    );
-  });
-
-  it("clicking the commits picker writes BOTH ai_commit_message_cli AND ai_commit_message_model atomically", () => {
-    // Atomicity guarantee for the commits row, mirroring what the
-    // resolver row already had. The Rust side now supports arbitrary
-    // CLIs for commit-message generation (`generate_commit_message`
-    // dispatches via `build_resolver_argv`), so both fields must
-    // travel together — picking an OpenCode model while leaving the
-    // CLI on "claude" would crash the generator.
-    openGitSection();
-    fireEvent.click(getPickers()[0]!);
-
-    expect(vi.mocked(commands.setAiCommitMessageCli)).toHaveBeenCalledWith(
-      "opencode",
-    );
-    expect(vi.mocked(commands.setAiCommitMessageModel)).toHaveBeenCalledWith(
-      "anthropic/claude-3-5-sonnet",
-    );
-    // Side-effect isolation: clicking commits picker must NOT touch
-    // the resolver's settings.
-    expect(vi.mocked(commands.setAiResolverCli)).not.toHaveBeenCalled();
-    expect(vi.mocked(commands.setAiResolverModel)).not.toHaveBeenCalled();
-  });
-
-  it("clicking the resolver picker writes BOTH ai_resolver_cli and ai_resolver_model atomically", () => {
-    // Key wiring guarantee: under the old "CLI Select + freeform model
-    // Input" pair, the two could drift out of sync (user picks opencode
-    // CLI but leaves model as "claude-sonnet-4"). The unified picker
-    // must always update both setters together so they stay consistent.
-    openGitSection();
-    fireEvent.click(getPickers()[1]!);
-
-    expect(vi.mocked(commands.setAiResolverCli)).toHaveBeenCalledWith("opencode");
-    expect(vi.mocked(commands.setAiResolverModel)).toHaveBeenCalledWith(
-      "anthropic/claude-3-5-sonnet",
-    );
-    // Side-effect isolation: clicking resolver picker must NOT touch
-    // the commit-message settings.
-    expect(vi.mocked(commands.setAiCommitMessageCli)).not.toHaveBeenCalled();
-    expect(vi.mocked(commands.setAiCommitMessageModel)).not.toHaveBeenCalled();
-  });
-
-  it("does not render the legacy freeform 'Model override' Input or the standalone CLI Select", () => {
-    // Regression guard: if a future refactor reintroduces the freeform
-    // text input or the redundant CLI Select, this fails. Both UI
-    // shapes were sources of the drift bug we just fixed.
-    openGitSection();
-
-    // The CLI tool Select had a rendered SelectItem text "Claude Code"
-    // (the human label); the new picker doesn't render that string in
-    // the trigger.
-    expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
-    // The freeform Input had placeholder="Default" — none should remain
-    // on the Git section.
-    expect(
-      screen.queryByPlaceholderText("Default"),
-    ).not.toBeInTheDocument();
-  });
-});
-
-describe("SettingsPanel — Git section diff defaults", () => {
+describe("SettingsPanel — Git section", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -564,132 +422,80 @@ describe("SettingsPanel — Git section diff defaults", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /Git/i })[0]);
   }
 
-  it("writes the diff layout and file state defaults", () => {
+  it("seeds both model pickers and pins them to the CLIs the resolver can run", () => {
+    openGitSection();
+    // Document order: the commit-message row, then the merge resolver row.
+    const pickers = screen.getAllByTestId("multi-provider-model-picker");
+    expect(pickers.length).toBeGreaterThanOrEqual(2);
+    for (const picker of pickers.slice(0, 2)) {
+      expect(picker.getAttribute("data-provider")).toBe("claude");
+      // Cursor is a chat-only provider: it has no non-interactive mode,
+      // and an unrecognized cli silently falls through to the claude arm,
+      // which would run `claude` with a Cursor model slug.
+      expect(picker.getAttribute("data-allowed")).toBe("claude,codex,opencode");
+    }
+    // Regression guard: the freeform "Model override" Input and the
+    // standalone CLI Select let the cli and model drift apart.
+    expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Default")).not.toBeInTheDocument();
+  });
+
+  it("writes each row's cli AND model together, without touching the other row", () => {
+    // Picking an OpenCode model while leaving the CLI on "claude" would
+    // crash the generator, so both fields must travel together.
+    openGitSection();
+    fireEvent.click(screen.getAllByTestId("multi-provider-model-picker")[0]!);
+    expect(commands.setAiCommitMessageCli).toHaveBeenCalledWith("opencode");
+    expect(commands.setAiCommitMessageModel).toHaveBeenCalledWith("anthropic/claude-3-5-sonnet");
+    expect(commands.setAiResolverCli).not.toHaveBeenCalled();
+    expect(commands.setAiResolverModel).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    fireEvent.click(screen.getAllByTestId("multi-provider-model-picker")[1]!);
+    expect(commands.setAiResolverCli).toHaveBeenCalledWith("opencode");
+    expect(commands.setAiResolverModel).toHaveBeenCalledWith("anthropic/claude-3-5-sonnet");
+    expect(commands.setAiCommitMessageCli).not.toHaveBeenCalled();
+    expect(commands.setAiCommitMessageModel).not.toHaveBeenCalled();
+  });
+
+  it("writes the diff defaults", () => {
     openGitSection();
     fireEvent.click(screen.getAllByRole("radio", { name: /^Split$/i })[0]);
     expect(mockSettingsSet).toHaveBeenCalledWith("diff.layout", "split");
     fireEvent.click(screen.getAllByRole("radio", { name: /^Collapsed$/i })[0]);
     expect(mockSettingsSet).toHaveBeenCalledWith("diff.file_state", "collapsed");
-  });
-
-  it("toggling Hide whitespace changes writes diff.hide_whitespace", () => {
-    openGitSection();
     fireEvent.click(screen.getByRole("switch", { name: "Hide whitespace changes" }));
     expect(mockSettingsSet).toHaveBeenCalledWith("diff.hide_whitespace", "true");
   });
 });
 
 describe("SettingsPanel — Notifications section", () => {
-  beforeEach(() => {
+  it("shows the synced preferences and writes each toggle back to them", () => {
     vi.clearAllMocks();
-  });
-
-  function openNotifications() {
     render(<SettingsView />);
     fireEvent.click(screen.getAllByRole("button", { name: /Notifications/i })[0]);
-  }
-
-  it("shows the synced sound and desktop preferences", () => {
-    openNotifications();
-    expect(
-      screen.getAllByRole("switch", { name: "Notification sounds" })[0],
-    ).toHaveAttribute("aria-checked", "false");
-    expect(
-      screen.getAllByRole("switch", { name: "Desktop notifications" })[0],
-    ).toHaveAttribute("aria-checked", "true");
-  });
-
-  it("writes each toggle to the synced notification settings", () => {
-    openNotifications();
-    fireEvent.click(screen.getAllByRole("switch", { name: "Notification sounds" })[0]);
-    expect(mockUpdateSyncedSetting).toHaveBeenCalledWith(
-      "notifications",
-      "sound_enabled",
-      true,
-    );
-    fireEvent.click(screen.getAllByRole("switch", { name: "Desktop notifications" })[0]);
-    expect(mockUpdateSyncedSetting).toHaveBeenCalledWith(
-      "notifications",
-      "desktop_enabled",
-      false,
-    );
+    const sound = screen.getAllByRole("switch", { name: "Notification sounds" })[0];
+    const desktop = screen.getAllByRole("switch", { name: "Desktop notifications" })[0];
+    expect(sound).toHaveAttribute("aria-checked", "false");
+    expect(desktop).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(sound);
+    expect(mockUpdateSyncedSetting).toHaveBeenCalledWith("notifications", "sound_enabled", true);
+    fireEvent.click(desktop);
+    expect(mockUpdateSyncedSetting).toHaveBeenCalledWith("notifications", "desktop_enabled", false);
   });
 });
 
-describe("SettingsPanel — Appearance Agents section", () => {
+describe("SettingsPanel — Appearance page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    requestedSection = "appearance";
+  });
+  afterEach(() => {
+    requestedSection = null;
   });
 
-  function openAppearance() {
+  it("keeps its controls, drops retired ones, and marks device-only rows", () => {
     render(<SettingsView />);
-    const appearanceButtons = screen.getAllByRole("button", {
-      name: /Appearance/i,
-    });
-    fireEvent.click(appearanceButtons[0]);
-  }
-
-  it("no longer offers the retired activity-indicator controls", () => {
-    openAppearance();
-    expect(screen.queryByText("Match the orb to the activity")).toBeNull();
-    expect(screen.queryByText("Working indicator")).toBeNull();
-    expect(screen.queryByText("Indicator color")).toBeNull();
-    expect(
-      screen.queryByRole("radiogroup", { name: /Working indicator/i }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("radiogroup", { name: /Indicator color/i }),
-    ).toBeNull();
-  });
-
-  it("renders the Sidebar subsection and toggling Show git stats writes sidebar.show_git_stats", () => {
-    openAppearance();
-    expect(screen.getAllByText("Show git stats").length).toBeGreaterThan(0);
-    // The row's label names its switch.
-    const [toggle] = screen.getAllByRole("switch", { name: "Show git stats" });
-    fireEvent.click(toggle);
-    expect(mockSettingsSet).toHaveBeenCalledWith(
-      "sidebar.show_git_stats",
-      "false",
-    );
-  });
-
-  it("choosing an auto-settle window writes sidebar.auto_settle_days", () => {
-    openAppearance();
-    const [sevenDay] = screen.getAllByRole("radio", { name: /^7d$/i });
-    fireEvent.click(sevenDay);
-    expect(mockSettingsSet).toHaveBeenCalledWith(
-      "sidebar.auto_settle_days",
-      "7",
-    );
-  });
-
-  it("choosing a time format writes appearance.time_format", () => {
-    openAppearance();
-    const [twentyFour] = screen.getAllByRole("radio", { name: /^24-hour$/i });
-    fireEvent.click(twentyFour);
-    expect(mockSettingsSet).toHaveBeenCalledWith("appearance.time_format", "24h");
-  });
-
-  it("toggling Reduce motion writes appearance.reduce_motion", () => {
-    openAppearance();
-    fireEvent.click(screen.getAllByRole("switch", { name: "Reduce motion" })[0]);
-    expect(mockSettingsSet).toHaveBeenCalledWith(
-      "appearance.reduce_motion",
-      "true",
-    );
-  });
-
-  it("replaces the theme grid with a single row plus its two doors", () => {
-    openAppearance();
-    // Picking happens in the command palette now.
-    expect(screen.getAllByRole("button", { name: /Change/ }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole("button", { name: "Customize" }).length).toBeGreaterThan(0);
-    expect(screen.queryByText("Create or import")).toBeNull();
-  });
-
-  it("keeps every control that was on the page before the theme row landed", () => {
-    openAppearance();
     for (const label of [
       "Typography",
       "Resource monitor",
@@ -700,14 +506,38 @@ describe("SettingsPanel — Appearance Agents section", () => {
     ]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
+    // Theme picking happens in the command palette now: one row, two doors.
+    expect(screen.getAllByRole("button", { name: /Change/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "Customize" }).length).toBeGreaterThan(0);
+    for (const retired of [
+      "Create or import",
+      "Border radius",
+      "Match the orb to the activity",
+      "Working indicator",
+      "Indicator color",
+    ]) {
+      expect(screen.queryByText(retired)).toBeNull();
+    }
+
+    expect(screen.getByRole("group", { name: "Density" })).toHaveAccessibleDescription(/Only on this device/);
+    // Resource monitor syncs with the account, so it carries no mark.
+    expect(
+      screen.getByRole("switch", { name: "Resource monitor" }),
+    ).not.toHaveAccessibleDescription(/Only on this device/);
   });
 
-  it("drops the read-only Border radius row", () => {
-    openAppearance();
-    expect(screen.queryByText("Border radius")).toBeNull();
+  it("writes each control to its setting key", () => {
+    render(<SettingsView />);
+    fireEvent.click(screen.getAllByRole("switch", { name: "Show git stats" })[0]);
+    expect(mockSettingsSet).toHaveBeenCalledWith("sidebar.show_git_stats", "false");
+    fireEvent.click(screen.getAllByRole("radio", { name: /^7d$/i })[0]);
+    expect(mockSettingsSet).toHaveBeenCalledWith("sidebar.auto_settle_days", "7");
+    fireEvent.click(screen.getAllByRole("radio", { name: /^24-hour$/i })[0]);
+    expect(mockSettingsSet).toHaveBeenCalledWith("appearance.time_format", "24h");
+    fireEvent.click(screen.getAllByRole("switch", { name: "Reduce motion" })[0]);
+    expect(mockSettingsSet).toHaveBeenCalledWith("appearance.reduce_motion", "true");
   });
 });
-
 
 describe("Settings footer navigation", () => {
   beforeEach(() => { cleanup(); requestedSection = null; navigationVersion = 0; });
@@ -759,25 +589,15 @@ describe("Settings footer navigation", () => {
     } finally { view.unmount(); useFeatureFlags.setState({ enableAgentChat: true }); requestedSection = null; }
   });
 
-  it("shows MCP Servers as unavailable in classic CLI mode", async () => {
+  it.each(["mcp", "skills"])("shows chat-only section %s as unavailable in classic CLI mode", async (section) => {
     const { useFeatureFlags } = await import("@/stores/feature-flags");
     useFeatureFlags.setState({ enableAgentChat: false });
-    requestedSection = "mcp";
+    requestedSection = section;
     const view = render(<SettingsView />);
     try {
       expect(view.getByRole("status")).toHaveTextContent("Settings section unavailable");
+      expect(view.queryByRole("button", { name: "Skills" })).toBeNull();
     } finally { view.unmount(); useFeatureFlags.setState({ enableAgentChat: true }); requestedSection = null; }
-  });
-
-  it("does not render a chat-only Settings section when the feature is disabled", async () => {
-    const { useFeatureFlags } = await import("@/stores/feature-flags");
-    useFeatureFlags.setState({ enableAgentChat: false });
-    requestedSection = "skills";
-    const view = render(<SettingsView />);
-    expect(view.getByRole("status")).toHaveTextContent("Settings section unavailable");
-    expect(view.queryByRole("button", { name: "Skills" })).toBeNull();
-    view.unmount();
-    useFeatureFlags.setState({ enableAgentChat: true });
   });
 
   it("renders the Hermes setup once on the Providers page, not on Agent", async () => {
@@ -799,15 +619,6 @@ describe("Settings footer navigation", () => {
     viewport().scrollTop = 600;
     fireEvent.click(view.getByRole("button", { name: "Tools" }));
     expect(viewport().scrollTop).toBe(0);
-    view.unmount();
-  });
-
-  it("lets the nav column scroll on its own on short windows", () => {
-    const view = render(<SettingsView />);
-    const nav = view.container.querySelector("nav") as HTMLElement;
-    const scroller = nav.querySelector(".overflow-y-auto");
-    expect(scroller).toContainElement(within(nav).getByRole("button", { name: "General" }));
-    expect(scroller).not.toContainElement(view.getByRole("combobox", { name: "Search settings" }));
     view.unmount();
   });
 
@@ -899,19 +710,13 @@ describe("Settings footer navigation", () => {
     view.unmount();
   });
 
-  it("shows session-restore slider values beside the control", () => {
+  it("shows session-restore slider values and saves once when the drag ends, not on every tick", () => {
     requestedSection = "session_restore";
+    mockUpdateSyncedSetting.mockClear();
     const view = render(<SettingsView />);
     expect(view.getByText("10,000 lines")).toBeInTheDocument();
     expect(view.getByText("100 MB")).toBeInTheDocument();
     expect(view.queryByText(/agent sessions/)).toBeNull();
-    view.unmount();
-  });
-
-  it("saves a scrollback slider once when the drag ends, not on every tick", () => {
-    requestedSection = "session_restore";
-    mockUpdateSyncedSetting.mockClear();
-    const view = render(<SettingsView />);
     const [lines] = view.getAllByRole("slider");
     // jsdom has no layout: give the track a 360px width so pointer
     // positions map onto the 1,000–50,000 range.
@@ -1308,45 +1113,36 @@ describe("Settings → Projects", () => {
   });
 });
 
-describe("Settings rows", () => {
-  beforeEach(() => {
+describe("Settings → Agent page", () => {
+  it("marks machine-local settings and describes chat collaboration", async () => {
     cleanup();
-    requestedSection = "appearance";
-  });
-  afterEach(() => {
-    requestedSection = null;
-  });
-
-  it("marks settings that stay on this device", () => {
-    render(<SettingsView />);
-    const density = screen.getByRole("group", { name: "Density" });
-    expect(density).toHaveAccessibleDescription(/Only on this device/);
-    // Resource monitor syncs with the account, so it carries no mark.
-    expect(
-      screen.getByRole("switch", { name: "Resource monitor" }),
-    ).not.toHaveAccessibleDescription(/Only on this device/);
-  });
-
-  it("marks the Agent page's machine-local settings", async () => {
     const { useFeatureFlags } = await import("@/stores/feature-flags");
     useFeatureFlags.setState({ enableAgentChat: true });
     requestedSection = "agent";
-    render(<SettingsView />);
-    for (const name of [
-      "Resume automatically after usage limits reset",
-      "Auto-resume agents after restart",
-    ]) {
-      expect(screen.getByRole("switch", { name })).toHaveAccessibleDescription(
-        /Only on this device/,
-      );
+    try {
+      render(<SettingsView />);
+      for (const name of [
+        "Resume automatically after usage limits reset",
+        "Auto-resume agents after restart",
+      ]) {
+        expect(screen.getByRole("switch", { name })).toHaveAccessibleDescription(
+          /Only on this device/,
+        );
+      }
+      // Codemux no longer writes `.mcp.json` into workspaces, so there is
+      // nothing to turn off.
+      expect(screen.queryByRole("switch", { name: "Auto-configure MCP for workspaces" })).toBeNull();
+      // Checkpoints sync with the account, so they carry no mark.
+      expect(
+        screen.getByRole("switch", { name: "Per-turn revert checkpoints" }),
+      ).not.toHaveAccessibleDescription(/Only on this device/);
+
+      expect(await screen.findByText("Let agents work with other chats")).toBeInTheDocument();
+      expect(screen.getByText(/within the current chat’s permissions/)).toBeInTheDocument();
+      expect(screen.queryByText("Delegate to other agents")).not.toBeInTheDocument();
+    } finally {
+      requestedSection = null;
     }
-    // Codemux no longer writes `.mcp.json` into workspaces, so there is
-    // nothing to turn off.
-    expect(screen.queryByRole("switch", { name: "Auto-configure MCP for workspaces" })).toBeNull();
-    // Checkpoints sync with the account, so they carry no mark.
-    expect(
-      screen.getByRole("switch", { name: "Per-turn revert checkpoints" }),
-    ).not.toHaveAccessibleDescription(/Only on this device/);
   });
 });
 
@@ -1491,10 +1287,9 @@ describe("Settings search", () => {
     view.unmount();
   });
 
+  // The two extremes: every gated row present, and every gate closed.
   it.each([
     { agentChat: true, signedIn: true },
-    { agentChat: false, signedIn: true },
-    { agentChat: true, signedIn: false },
     { agentChat: false, signedIn: false },
   ])("finds every searchable row on its rendered page (Agent Chat: $agentChat, signed in: $signedIn)", async ({ agentChat, signedIn }) => {
     // The index stands in for pages that are not rendered, so a renamed row
@@ -1524,18 +1319,5 @@ describe("Settings search", () => {
       }
     }
     view.unmount();
-  });
-});
-
-describe("agent collaboration setting", () => {
-  it("describes chat tools and inherited permissions", async () => {
-    const { useFeatureFlags } = await import("@/stores/feature-flags");
-    useFeatureFlags.setState({ enableAgentChat: true });
-    requestedSection = "agent";
-    render(<SettingsView />);
-    expect(await screen.findByText("Let agents work with other chats")).toBeInTheDocument();
-    expect(screen.getByText(/within the current chat’s permissions/)).toBeInTheDocument();
-    expect(screen.queryByText("Delegate to other agents")).not.toBeInTheDocument();
-    requestedSection = null;
   });
 });

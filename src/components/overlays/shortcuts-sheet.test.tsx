@@ -114,22 +114,23 @@ describe("ShortcutsSheet", () => {
     expect(screen.queryByTestId("shortcuts-sheet")).toBeNull();
   });
 
-  it("filters as you type", () => {
+  it("pins near the top of the mobile shell, filters as you type, and gives a lone group the full width", () => {
     render(<ShortcutsSheet />);
-    fireEvent.change(screen.getByLabelText("Filter shortcuts"), {
-      target: { value: "zzz-nothing" },
-    });
-    expect(screen.getByText(/No shortcuts match/)).toBeInTheDocument();
-  });
+    const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
+    expect(dialog).toHaveClass("in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]!");
+    expect(dialog).toHaveClass("in-[[data-mobile]]:p-0!");
 
-  it("gives a lone group the full width instead of half of two columns", () => {
-    render(<ShortcutsSheet />);
     const layout = () => screen.getByRole("region", { name: "Panes" }).parentElement!;
     expect(layout()).toHaveClass("sm:columns-2");
     fireEvent.change(screen.getByLabelText("Filter shortcuts"), {
       target: { value: "split" },
     });
     expect(layout()).not.toHaveClass("sm:columns-2");
+
+    fireEvent.change(screen.getByLabelText("Filter shortcuts"), {
+      target: { value: "zzz-nothing" },
+    });
+    expect(screen.getByText(/No shortcuts match/)).toBeInTheDocument();
   });
 
   it("names the bound close key in the footer and hides it when unbound", () => {
@@ -144,13 +145,6 @@ describe("ShortcutsSheet", () => {
     });
     render(<ShortcutsSheet />);
     expect(screen.queryByText(/to close$/)).toBeNull();
-  });
-
-  it("pins the sheet near the top of the mobile shell", () => {
-    render(<ShortcutsSheet />);
-    const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
-    expect(dialog).toHaveClass("in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]!");
-    expect(dialog).toHaveClass("in-[[data-mobile]]:p-0!");
   });
 
   it("hands off to Settings ▸ Shortcuts for rebinding", () => {

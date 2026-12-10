@@ -24,10 +24,16 @@ afterEach(() => {
 });
 
 describe("NeedsYouAnnouncer", () => {
-  it("stays quiet about workspaces already blocked when the app loads", () => {
+  it("stays quiet about workspaces already blocked at load, but stamps when they started waiting", () => {
+    // A blocker in a folded project never mounts a row, so its per-row
+    // `observeStatus` never runs; the jump-to-needs-you order relies on this.
+    useSidebarDensityStore.setState({ statusSince: {}, settledAt: {}, lastSeenAt: {} });
     setStatuses({ pa: "permission" });
     render(<NeedsYouAnnouncer />);
     expect(screen.getByRole("status")).toHaveTextContent("");
+    const mark = useSidebarDensityStore.getState().statusSince["ws-a"];
+    expect(mark?.status).toBe("permission");
+    expect(typeof mark?.at).toBe("number");
   });
 
   it("announces a workspace once when its agent becomes blocked", () => {
@@ -56,30 +62,7 @@ describe("NeedsYouAnnouncer", () => {
     expect(second).not.toBe(first);
   });
 
-  it("stamps when a blocked workspace started waiting, without a mounted row", () => {
-    // A blocker in a folded project never mounts a row, so its per-row
-    // `observeStatus` never runs; the jump-to-needs-you order relies on this.
-    useSidebarDensityStore.setState({ statusSince: {}, settledAt: {}, lastSeenAt: {} });
-    setStatuses({ pa: "permission" });
-    render(<NeedsYouAnnouncer />);
-    const mark = useSidebarDensityStore.getState().statusSince["ws-a"];
-    expect(mark?.status).toBe("permission");
-    expect(typeof mark?.at).toBe("number");
-  });
-
-  it("does not reset a blocker's stamp that a row already made", () => {
-    const stampedAt = Date.now() - 20 * 60_000;
-    useSidebarDensityStore.setState({
-      statusSince: { "ws-a": { status: "permission", at: stampedAt } },
-      settledAt: {},
-      lastSeenAt: {},
-    });
-    setStatuses({ pa: "permission" });
-    render(<NeedsYouAnnouncer />);
-    expect(useSidebarDensityStore.getState().statusSince["ws-a"]?.at).toBe(stampedAt);
-  });
-
-  it("gives a hidden workspace that blocks again a new place in the queue", () => {
+  it("keeps a row's existing blocker stamp, but re-queues a hidden workspace that blocks again", () => {
     const firstBlockedAt = Date.now() - 20 * 60_000;
     useSidebarDensityStore.setState({
       statusSince: { "ws-a": { status: "permission", at: firstBlockedAt } },
@@ -88,6 +71,7 @@ describe("NeedsYouAnnouncer", () => {
     });
     setStatuses({ pa: "permission" });
     render(<NeedsYouAnnouncer />);
+    expect(useSidebarDensityStore.getState().statusSince["ws-a"]?.at).toBe(firstBlockedAt);
 
     // It unblocks with no row mounted to record that, then blocks again.
     setStatuses({ pa: "working" });

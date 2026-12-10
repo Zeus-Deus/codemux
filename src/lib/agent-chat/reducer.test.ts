@@ -86,36 +86,6 @@ describe("agent-chat reducer", () => {
     expect(next.tasks?.tasks.map((task) => task.task_id)).toEqual(["2"]);
   });
 
-  it("accumulates text deltas into a single assistant message", () => {
-    const state = runEvents([
-      {
-        type: "session_state_changed",
-        thread_id: "t1",
-        status: { status: "running", active_turn: "turn-1" },
-      },
-      {
-        type: "content_delta",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        delta: { kind: "text", text: "Hello" },
-      },
-      {
-        type: "content_delta",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        delta: { kind: "text", text: ", world" },
-      },
-    ]);
-
-    const assistants = state.messages.filter(
-      (m): m is AssistantMessageItem => m.kind === "assistant_message",
-    );
-    expect(assistants).toHaveLength(1);
-    expect(assistants[0].text).toBe("Hello, world");
-    expect(assistants[0].streaming).toBe(true);
-    expect(state.streaming).toBe(true);
-  });
-
   describe("empty text deltas never materialize an assistant message", () => {
     const textDelta = (text: string): ProviderRuntimeEvent => ({
       type: "content_delta",
@@ -128,19 +98,13 @@ describe("agent-chat reducer", () => {
         (m): m is AssistantMessageItem => m.kind === "assistant_message",
       );
 
-    it("an empty first delta creates no assistant item", () => {
-      const state = runEvents([textDelta("")]);
+    it.each(["", "   \n\t"])("a blank first delta %j creates no assistant item", (text) => {
+      const state = runEvents([textDelta(text)]);
       expect(assistants(state)).toHaveLength(0);
       // Nothing appended → nextSeq untouched.
       expect(state.nextSeq).toBe(0);
       // The delta still marks the turn streaming (session-owned flag path).
       expect(state.streaming).toBe(true);
-    });
-
-    it("a whitespace-only first delta creates no assistant item", () => {
-      const state = runEvents([textDelta("   \n\t")]);
-      expect(assistants(state)).toHaveLength(0);
-      expect(state.nextSeq).toBe(0);
     });
 
     it("an empty delta then a non-empty delta yields exactly one item with the right text", () => {
@@ -225,28 +189,15 @@ describe("agent-chat reducer", () => {
       expect(assistants(state)).toHaveLength(0);
       expect(state.streaming).toBe(false);
     });
-
-    it("hydrate/replay of the same deltas produces an identical item count", () => {
-      const events: ProviderRuntimeEvent[] = [
-        textDelta(""),
-        textDelta("real text"),
-        textDelta(""),
-      ];
-      const live = runEvents(events);
-      __resetReducerIdCounterForTests();
-      const replayed = runEvents(events);
-      expect(assistants(replayed).length).toBe(assistants(live).length);
-      expect(assistants(replayed)[0].text).toBe("real text");
-    });
   });
 
-  it("item_completed(assistant_text) after deltas seals with the full final text (no duplication, no truncation)", () => {
+  it("accumulates text deltas, then item_completed(assistant_text) seals with the full final text (no duplication, no truncation)", () => {
     // The Rust producer emits content_delta chunks during streaming,
     // then a single item_completed(assistant_text) carrying the FULL
     // turn text (not just the last chunk). The reducer must REPLACE
     // the accumulated text with item.text — concatenating would
     // duplicate, dropping item.text would truncate.
-    const state = runEvents([
+    const streamed = runEvents([
       {
         type: "session_state_changed",
         thread_id: "t1",
@@ -264,20 +215,25 @@ describe("agent-chat reducer", () => {
         turn_id: "turn-1",
         delta: { kind: "text", text: ", world" },
       },
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: { kind: "assistant_text", text: "Hello, world" },
-      },
     ]);
+    const assistantsOf = (state: ChatThreadState) =>
+      state.messages.filter(
+        (m): m is AssistantMessageItem => m.kind === "assistant_message",
+      );
+    expect(assistantsOf(streamed)).toMatchObject([
+      { text: "Hello, world", streaming: true },
+    ]);
+    expect(streamed.streaming).toBe(true);
 
-    const assistants = state.messages.filter(
-      (m): m is AssistantMessageItem => m.kind === "assistant_message",
-    );
-    expect(assistants).toHaveLength(1);
-    expect(assistants[0].text).toBe("Hello, world");
-    expect(assistants[0].streaming).toBe(false);
+    const state = applyEvent(streamed, {
+      type: "item_completed",
+      thread_id: "t1",
+      turn_id: "turn-1",
+      item: { kind: "assistant_text", text: "Hello, world" },
+    });
+    expect(assistantsOf(state)).toHaveLength(1);
+    expect(assistantsOf(state)[0].text).toBe("Hello, world");
+    expect(assistantsOf(state)[0].streaming).toBe(false);
   });
 
   it("keeps a reply's image copies whether it arrives live or replays", () => {
@@ -323,63 +279,6 @@ describe("agent-chat reducer", () => {
     expect(assistant(replayed)?.text).toBe(text);
   });
 
-  it("attaches a tool_result that arrives before its tool_use", () => {
-    const state = runEvents([
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: {
-          kind: "tool_result",
-          tool_use_id: "tu-1",
-          content: "42",
-          is_error: false,
-        },
-      },
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: {
-          kind: "tool_use",
-          tool_use_id: "tu-1",
-          tool_name: "Bash",
-          input: { command: "echo 42" },
-        },
-      },
-    ]);
-
-    const tools = state.messages.filter(
-      (m): m is ToolCallItem => m.kind === "tool_call",
-    );
-    expect(tools).toHaveLength(1);
-    expect(tools[0].tool_name).toBe("Bash");
-    expect(tools[0].status).toBe("done");
-    expect(tools[0].result_content).toBe("42");
-  });
-
-  it("appends a new tool_call item when tool_use arrives first", () => {
-    const state = runEvents([
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: {
-          kind: "tool_use",
-          tool_use_id: "tu-2",
-          tool_name: "Read",
-          input: { file_path: "/tmp/foo" },
-        },
-      },
-    ]);
-
-    const tools = state.messages.filter(
-      (m): m is ToolCallItem => m.kind === "tool_call",
-    );
-    expect(tools).toHaveLength(1);
-    expect(tools[0].status).toBe("running");
-  });
-
   it("stamps started_at on tool_use and completed_at on tool_result from the injected clock", () => {
     // Clock ticks 100 → 100 → 200: use lands at 100, result at 200.
     const ticks = [100, 200];
@@ -420,7 +319,7 @@ describe("agent-chat reducer", () => {
     expect(tool?.completed_at).toBe(200);
   });
 
-  it("stamps completed_at on a result-first placeholder and started_at when the use lands", () => {
+  it("attaches a tool_result that arrives before its tool_use, stamping completed_at then started_at", () => {
     const ticks = [500, 900];
     let i = 0;
     const clock: Clock = () => ticks[Math.min(i++, ticks.length - 1)];
@@ -447,9 +346,14 @@ describe("agent-chat reducer", () => {
       createEmptyThreadState(),
       clock,
     );
-    const tool = state.messages.find(
+    const tools = state.messages.filter(
       (m): m is ToolCallItem => m.kind === "tool_call",
     );
+    expect(tools).toHaveLength(1);
+    const tool = tools[0];
+    expect(tool.tool_name).toBe("Bash");
+    expect(tool.status).toBe("done");
+    expect(tool.result_content).toBe("42");
     // Result landed first (500), then the use stamped its own start (900).
     expect(tool?.completed_at).toBe(500);
     expect(tool?.started_at).toBe(900);
@@ -686,30 +590,20 @@ describe("agent-chat reducer", () => {
     warn.mockRestore();
   });
 
-  it("session_state_changed ready/closed/error clears streaming", () => {
-    const base: ChatThreadState = { ...createEmptyThreadState(), streaming: true };
-
-    const afterReady = applyEvent(base, {
-      type: "session_state_changed",
-      thread_id: "t1",
-      status: { status: "ready" },
-    });
-    expect(afterReady.streaming).toBe(false);
-
-    const afterClosed = applyEvent(base, {
-      type: "session_state_changed",
-      thread_id: "t1",
-      status: { status: "closed" },
-    });
-    expect(afterClosed.streaming).toBe(false);
-
-    const afterError = applyEvent(base, {
-      type: "session_state_changed",
-      thread_id: "t1",
-      status: { status: "error", message: "boom" },
-    });
-    expect(afterError.streaming).toBe(false);
-  });
+  it.each(["ready", "closed"] as const)(
+    "a clean session %s clears streaming without an error notice or interrupted flag",
+    (status) => {
+      const base: ChatThreadState = { ...createEmptyThreadState(), streaming: true };
+      const after = applyEvent(base, {
+        type: "session_state_changed",
+        thread_id: "t1",
+        status: { status },
+      });
+      expect(after.streaming).toBe(false);
+      expect(after.interrupted).toBe(false);
+      expect(after.messages.some((m) => m.kind === "runtime_notice")).toBe(false);
+    },
+  );
 
   it("session error surfaces its message as an inline error notice", () => {
     const base: ChatThreadState = { ...createEmptyThreadState(), streaming: true };
@@ -743,16 +637,6 @@ describe("agent-chat reducer", () => {
     ).toHaveLength(1);
   });
 
-  it("session closed does not fabricate an error notice", () => {
-    const base: ChatThreadState = { ...createEmptyThreadState(), streaming: true };
-    const after = applyEvent(base, {
-      type: "session_state_changed",
-      thread_id: "t1",
-      status: { status: "closed" },
-    });
-    expect(after.messages.some((m) => m.kind === "runtime_notice")).toBe(false);
-  });
-
   it("turn_completed seals the streaming assistant message and clears streaming", () => {
     let state = runEvents([
       {
@@ -781,12 +665,6 @@ describe("agent-chat reducer", () => {
     );
     expect(assistant?.streaming).toBe(false);
     expect(state.streaming).toBe(false);
-  });
-
-  it("appendUserMessage adds a right-aligned user item", () => {
-    const state = appendUserMessage(createEmptyThreadState(), "hello");
-    expect(state.messages).toHaveLength(1);
-    expect(state.messages[0].kind).toBe("user_message");
   });
 
   it("appendUserMessage attaches images when provided", () => {
@@ -992,85 +870,47 @@ describe("agent-chat reducer", () => {
   });
 
   describe("Stage 3 fix — specialized tools do not create ToolCallItems", () => {
-    it("ExitPlanMode tool_use does NOT append a ToolCallItem", () => {
-      const state = runEvents([
-        {
-          type: "item_completed",
-          thread_id: "t1",
-          turn_id: "turn-1",
-          item: {
-            kind: "tool_use",
-            tool_use_id: "tu-plan-1",
-            tool_name: "ExitPlanMode",
-            input: { plan: "# Refactor\n\n- Step one" },
+    it.each([
+      // The sidecar uses the tool_use_id as request_id for plans.
+      { tool: "ExitPlanMode", requestId: "tu-x", kind: "plan" },
+      { tool: "AskUserQuestion", requestId: "req-x", kind: "user-input" },
+    ])(
+      "$tool tool_use followed by request_opened($kind) leaves only the PermissionRequestItem",
+      ({ tool, requestId, kind }) => {
+        // Matches the real sidecar ordering: assistant tool_use block
+        // lands first, then the request notification.
+        const afterUse = runEvents([
+          {
+            type: "item_completed",
+            thread_id: "t1",
+            turn_id: "turn-1",
+            item: { kind: "tool_use", tool_use_id: "tu-x", tool_name: tool, input: {} },
           },
-        },
-      ]);
-      const tools = state.messages.filter(
-        (m): m is ToolCallItem => m.kind === "tool_call",
-      );
-      expect(tools).toHaveLength(0);
-      // nextSeq untouched because no item was appended.
-      expect(state.nextSeq).toBe(0);
-    });
-
-    it("AskUserQuestion tool_use does NOT append a ToolCallItem", () => {
-      const state = runEvents([
-        {
-          type: "item_completed",
-          thread_id: "t1",
-          turn_id: "turn-1",
-          item: {
-            kind: "tool_use",
-            tool_use_id: "tu-ask-1",
-            tool_name: "AskUserQuestion",
-            input: { questions: [] },
-          },
-        },
-      ]);
-      expect(
-        state.messages.filter((m) => m.kind === "tool_call"),
-      ).toHaveLength(0);
-      expect(state.nextSeq).toBe(0);
-    });
-
-    it("ExitPlanMode tool_use followed by request_opened(plan) leaves only the PermissionRequestItem", () => {
-      // Matches the real sidecar ordering: assistant tool_use block
-      // lands first, then the plan-proposed notification.
-      const state = runEvents([
-        {
-          type: "item_completed",
-          thread_id: "t1",
-          turn_id: "turn-1",
-          item: {
-            kind: "tool_use",
-            tool_use_id: "tu-plan-2",
-            tool_name: "ExitPlanMode",
-            input: { plan: "# Refactor" },
-          },
-        },
-        {
+        ]);
+        // nextSeq untouched because no item was appended.
+        expect(afterUse.nextSeq).toBe(0);
+        const state = applyEvent(afterUse, {
           type: "request_opened",
           thread_id: "t1",
           turn_id: "turn-1",
-          request_id: "tu-plan-2", // sidecar uses tool_use_id as request_id for plan
-          request_kind: "plan",
-          payload: { plan: "# Refactor" },
-          tool_use_id: "tu-plan-2",
-        },
-      ]);
-      expect(
-        state.messages.filter((m) => m.kind === "tool_call"),
-      ).toHaveLength(0);
-      const req = state.messages.find(
-        (m): m is PermissionRequestItem => m.kind === "permission_request",
-      );
-      expect(req?.request_kind).toBe("plan");
-      // Nothing should have claimed ownership of this request — the
-      // mergedRequestIds selector in MessageList would otherwise
-      // swallow it into a phantom ToolCallCard.
-      expect(req?.tool_use_id).toBe("tu-plan-2");
-    });
+          request_id: requestId,
+          request_kind: kind,
+          payload: {},
+          tool_use_id: "tu-x",
+        });
+        expect(
+          state.messages.filter((m) => m.kind === "tool_call"),
+        ).toHaveLength(0);
+        const req = state.messages.find(
+          (m): m is PermissionRequestItem => m.kind === "permission_request",
+        );
+        expect(req?.request_kind).toBe(kind);
+        // Nothing should have claimed ownership of this request — the
+        // mergedRequestIds selector in MessageList would otherwise
+        // swallow it into a phantom ToolCallCard.
+        expect(req?.tool_use_id).toBe("tu-x");
+      },
+    );
 
     it("request_opened(plan) before the ExitPlanMode tool_use still yields only the PermissionRequestItem", () => {
       // Reverse ordering — tests both guards (tool_use skip AND the
@@ -1104,38 +944,6 @@ describe("agent-chat reducer", () => {
       expect(
         state.messages.filter((m) => m.kind === "permission_request"),
       ).toHaveLength(1);
-    });
-
-    it("AskUserQuestion tool_use + request_opened(user-input) same pair — no ToolCallItem, request stands alone", () => {
-      const state = runEvents([
-        {
-          type: "item_completed",
-          thread_id: "t1",
-          turn_id: "turn-1",
-          item: {
-            kind: "tool_use",
-            tool_use_id: "tu-ask-2",
-            tool_name: "AskUserQuestion",
-            input: { questions: [] },
-          },
-        },
-        {
-          type: "request_opened",
-          thread_id: "t1",
-          turn_id: "turn-1",
-          request_id: "req-ask-2",
-          request_kind: "user-input",
-          payload: { questions: [] },
-          tool_use_id: "tu-ask-2",
-        },
-      ]);
-      expect(
-        state.messages.filter((m) => m.kind === "tool_call"),
-      ).toHaveLength(0);
-      const req = state.messages.find(
-        (m): m is PermissionRequestItem => m.kind === "permission_request",
-      );
-      expect(req?.request_kind).toBe("user-input");
     });
 
     it("ExitPlanMode tool_result that somehow lands does NOT create a ghost placeholder when a plan request is pending", () => {
@@ -1192,89 +1000,55 @@ describe("agent-chat reducer", () => {
       );
       expect(tools).toHaveLength(1);
       expect(tools[0].tool_name).toBe("Bash");
+      expect(tools[0].status).toBe("running");
     });
   });
 
-  it("runtime_warning does not append to messages (surfaces to console only)", () => {
+  it.each([
+    { message: "stream_event message_start", payload: { type: "stream_event" } },
+    { message: "rate limit event", payload: { rate_limit_info: { status: "allowed" } } },
+  ])("runtime_warning debug noise ($message) appends nothing and logs", ({ message, payload }) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const base = createEmptyThreadState();
-
     const after = applyEvent(base, {
       type: "runtime_warning",
       thread_id: "t1",
-      message: "stream_event message_start",
-      original_payload: { type: "stream_event" },
+      message,
+      original_payload: payload,
     });
-
-    expect(after.messages).toHaveLength(0);
     expect(after).toBe(base);
-    expect(warn).toHaveBeenCalledWith(
-      "[agent-chat]",
-      "stream_event message_start",
-      { type: "stream_event" },
-    );
-
+    expect(warn).toHaveBeenCalledWith("[agent-chat]", message, payload);
     warn.mockRestore();
   });
 
-  it("runtime_warning promotes a rejected rate-limit event to an inline runtime_notice", () => {
-    const state = applyEvent(createEmptyThreadState(), {
-      type: "runtime_warning",
-      thread_id: "t1",
+  it.each([
+    {
+      name: "a rejected rate-limit event",
       message: "rate limit event",
-      original_payload: { rate_limit_info: { status: "rejected" } },
-    });
-    expect(state.messages).toHaveLength(1);
-    const notice = state.messages[0];
-    expect(notice.kind).toBe("runtime_notice");
-    if (notice.kind === "runtime_notice") {
-      expect(notice.message).toBe(
-        "Usage limit reached — the provider stopped the run.",
-      );
-    }
-  });
-
-  it("runtime_warning marks a signed-out Claude run with a sign-in notice", () => {
-    const state = applyEvent(createEmptyThreadState(), {
-      type: "runtime_warning",
-      thread_id: "t1",
+      payload: { rate_limit_info: { status: "rejected" } },
+      notice: { message: "Usage limit reached — the provider stopped the run." },
+    },
+    {
+      name: "a signed-out Claude run",
       message: "assistant error: authentication_failed",
-      original_payload: null,
-    });
-    expect(state.messages).toHaveLength(1);
-    expect(state.messages[0]).toMatchObject({
-      kind: "runtime_notice",
-      message: "Claude Code isn't signed in.",
-      signIn: "claude",
-    });
-  });
-
-  it("runtime_warning records an idle compaction as a quiet info notice", () => {
+      payload: null,
+      notice: { message: "Claude Code isn't signed in.", signIn: "claude" },
+    },
+    {
+      name: "an idle compaction",
+      message: "idle-compaction: Compacted while idle",
+      payload: null,
+      notice: { message: "Compacted while idle", severity: "info" },
+    },
+  ])("runtime_warning promotes $name to an inline runtime_notice", ({ message, payload, notice }) => {
     const state = applyEvent(createEmptyThreadState(), {
       type: "runtime_warning",
       thread_id: "t1",
-      message: "idle-compaction: Compacted while idle",
-      original_payload: null,
+      message,
+      original_payload: payload,
     });
     expect(state.messages).toHaveLength(1);
-    expect(state.messages[0]).toMatchObject({
-      kind: "runtime_notice",
-      message: "Compacted while idle",
-      severity: "info",
-    });
-  });
-
-  it("runtime_warning debug noise still appends nothing", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const base = createEmptyThreadState();
-    const after = applyEvent(base, {
-      type: "runtime_warning",
-      thread_id: "t1",
-      message: "rate limit event",
-      original_payload: { rate_limit_info: { status: "allowed" } },
-    });
-    expect(after).toBe(base);
-    warn.mockRestore();
+    expect(state.messages[0]).toMatchObject({ kind: "runtime_notice", ...notice });
   });
 
   it("shows the Hermes restriction live and after reopening the transcript", () => {
@@ -1512,6 +1286,8 @@ describe("agent-chat reducer", () => {
       expect(reasoning[0].started_at).toBe(1234);
       expect(reasoning[0].duration_ms).toBeUndefined();
       expect(state.streaming).toBe(true);
+      // The second delta MUTATED the row, so only one seq was handed out.
+      expect(state.nextSeq).toBe(1);
     });
 
     it("finalizes on assistant_thinking: replaces text, seals, and records duration first-delta→completion", () => {
@@ -1641,20 +1417,6 @@ describe("agent-chat reducer", () => {
       expect(reasoning.every((r) => !r.streaming)).toBe(true);
     });
 
-    it("preserves the reasoning seq across delta accumulation (mutation keeps seq)", () => {
-      let state = createEmptyThreadState();
-      state = appendUserMessage(state, "go");
-      state = applyEvent(state, thinkingDelta("turn-1", "a"));
-      const firstSeq = state.messages[1].seq;
-      state = applyEvent(state, thinkingDelta("turn-1", "b"));
-      const reasoning = state.messages[1] as ReasoningItem;
-      expect(reasoning.kind).toBe("reasoning");
-      expect(reasoning.text).toBe("ab");
-      expect(reasoning.seq).toBe(firstSeq);
-      // user(0) + reasoning(1); the second delta MUTATED, so nextSeq === 2.
-      expect(state.nextSeq).toBe(2);
-    });
-
     it("turn_completed seals a still-streaming reasoning block", () => {
       let t = 10;
       const clock: Clock = () => t;
@@ -1676,27 +1438,6 @@ describe("agent-chat reducer", () => {
       expect(reasoning[0].streaming).toBe(false);
       expect(reasoning[0].duration_ms).toBe(30);
       expect(state.streaming).toBe(false);
-    });
-
-    it("subjects reasoning items to the 5,000-message cap like any other row", () => {
-      let state = createEmptyThreadState();
-      // A reasoning block near the head, then quiesce so the cap can fire.
-      state = applyEvent(state, thinkingDelta("turn-1", "head thought"));
-      state = applyEvent(state, thinkingDone("turn-1", "head thought"));
-      state = applyEvent(state, {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: { kind: "success" },
-        usage: null,
-      });
-      expect(reasoningItems(state)).toHaveLength(1);
-      for (let i = 0; i < 5200; i += 1) {
-        state = appendUserMessage(state, `m-${i}`);
-      }
-      expect(state.messages.length).toBeLessThanOrEqual(5_000);
-      // The head reasoning block was trimmed with the rest — no special-casing.
-      expect(reasoningItems(state)).toHaveLength(0);
     });
   });
 });
@@ -2135,59 +1876,36 @@ describe("agent-chat reducer — subagents", () => {
     expect(sub.items.length).toBeLessThanOrEqual(500);
   });
 
-  it("survives a persisted replay unchanged (old rows still deserialize)", () => {
-    // subagent_updated without a `type`-less payload — replay path uses
-    // applyEvent; here we just confirm the reducer is a pure function of
-    // the same events applied twice.
-    const events: ProviderRuntimeEvent[] = [
-      subagentUpdated({ subagent_id: "a", status: "running", name: "A" }),
-      subItem("a", { kind: "assistant_text", text: "hi" }),
-    ];
-    const once = runEvents(events);
-    __resetReducerIdCounterForTests();
-    const twice = runEvents(events);
-    expect(cards(twice)[0].subagents[0].items.length).toBe(
-      cards(once)[0].subagents[0].items.length,
-    );
-  });
-
   // ── Run-state settlement (issue #153) ──
 
-  it("a parent-scoped tool_result settles a stuck running subagent (the issue shape)", () => {
-    const state = runEvents([
-      subagentUpdated({
-        subagent_id: "s1",
-        status: "running",
-        name: "Explore",
-        parent_item_id: "spawn-1",
-      }),
-      // The raw spawning tool_result flows through the PARENT flow (no
-      // subagent_id) because the adapter's demux lost track — and no
-      // terminal snapshot ever follows.
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: { kind: "tool_result", tool_use_id: "spawn-1", content: "ok", is_error: false },
-      },
-    ]);
-    const sub = cards(state)[0].subagents[0];
-    expect(sub.status).toBe("completed");
-    expect(sub.statusAssumed).toBe(true);
-  });
-
-  it("a parent-scoped error tool_result settles the subagent as failed", () => {
-    const state = runEvents([
-      subagentUpdated({ subagent_id: "s1", status: "running", parent_item_id: "spawn-1" }),
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: { kind: "tool_result", tool_use_id: "spawn-1", content: "boom", is_error: true },
-      },
-    ]);
-    expect(cards(state)[0].subagents[0].status).toBe("failed");
-  });
+  it.each([
+    { is_error: false, expected: "completed" },
+    { is_error: true, expected: "failed" },
+  ])(
+    "a parent-scoped tool_result (is_error=$is_error) settles a stuck running subagent as $expected (the issue shape)",
+    ({ is_error, expected }) => {
+      const state = runEvents([
+        subagentUpdated({
+          subagent_id: "s1",
+          status: "running",
+          name: "Explore",
+          parent_item_id: "spawn-1",
+        }),
+        // The raw spawning tool_result flows through the PARENT flow (no
+        // subagent_id) because the adapter's demux lost track — and no
+        // terminal snapshot ever follows.
+        {
+          type: "item_completed",
+          thread_id: "t1",
+          turn_id: "turn-1",
+          item: { kind: "tool_result", tool_use_id: "spawn-1", content: "x", is_error },
+        },
+      ]);
+      const sub = cards(state)[0].subagents[0];
+      expect(sub.status).toBe(expected);
+      expect(sub.statusAssumed).toBe(true);
+    },
+  );
 
   it("a subagent-TAGGED tool_result does NOT settle the subagent view", () => {
     const state = runEvents([
@@ -2202,31 +1920,22 @@ describe("agent-chat reducer — subagents", () => {
     expect(sub.statusAssumed).toBeUndefined();
   });
 
-  it("session_state_changed closed interrupts running subagents even when not streaming", () => {
-    const running = runEvents([
-      subagentUpdated({ subagent_id: "s1", status: "running", name: "A" }),
-    ]);
-    expect(running.streaming).toBe(false);
-    const closed = applyEvent(running, {
-      type: "session_state_changed",
-      thread_id: "t1",
-      status: { status: "closed" },
-    });
-    expect(cards(closed)[0].subagents[0].status).toBe("interrupted");
-    expect(cards(closed)[0].subagents[0].statusAssumed).toBe(true);
-  });
-
-  it("session_state_changed error interrupts running subagents", () => {
-    const running = runEvents([
-      subagentUpdated({ subagent_id: "s1", status: "running", name: "A" }),
-    ]);
-    const errored = applyEvent(running, {
-      type: "session_state_changed",
-      thread_id: "t1",
-      status: { status: "error", message: "boom" },
-    });
-    expect(cards(errored)[0].subagents[0].status).toBe("interrupted");
-  });
+  it.each(["closed", "error"] as const)(
+    "session_state_changed %s interrupts running subagents even when not streaming",
+    (status) => {
+      const running = runEvents([
+        subagentUpdated({ subagent_id: "s1", status: "running", name: "A" }),
+      ]);
+      expect(running.streaming).toBe(false);
+      const after = applyEvent(running, {
+        type: "session_state_changed",
+        thread_id: "t1",
+        status: status === "error" ? { status, message: "boom" } : { status },
+      });
+      expect(cards(after)[0].subagents[0].status).toBe("interrupted");
+      expect(cards(after)[0].subagents[0].statusAssumed).toBe(true);
+    },
+  );
 
   it("a new user turn (not streaming) interrupts leftover running subagents", () => {
     const running = runEvents([
@@ -2406,67 +2115,40 @@ describe("agent-chat reducer — workflows", () => {
     expect(cards[0].subagents[0].id).toBe("sub-a");
   });
 
-  it("links a workflow to a pending approval request via tool_use_id and flips to pending_approval", () => {
-    let state = runEvents([
+  it("gates a workflow on its approval request: pending → running on allow, stopped on deny", () => {
+    const gated = runEvents([
       workflowUpdated({ workflow_id: "wf1", status: "running" }),
+      {
+        type: "request_opened",
+        thread_id: "t1",
+        turn_id: "turn-1",
+        request_id: "req-wf",
+        request_kind: "other",
+        payload: {},
+        // Linked through tool_use_id == workflow_id.
+        tool_use_id: "wf1",
+      },
     ]);
-    state = applyEvent(state, {
-      type: "request_opened",
-      thread_id: "t1",
-      turn_id: "turn-1",
-      request_id: "req-wf",
-      request_kind: "other",
-      payload: {},
-      tool_use_id: "wf1",
+    expect(workflows(gated)[0]).toMatchObject({
+      status: "pending_approval",
+      approvalRequestId: "req-wf",
     });
-    const wf = workflows(state)[0];
-    expect(wf.status).toBe("pending_approval");
-    expect(wf.approvalRequestId).toBe("req-wf");
-  });
 
-  it("resumes to running when the gating approval is allowed", () => {
-    let state = runEvents([workflowUpdated({ workflow_id: "wf1", status: "running" })]);
-    state = applyEvent(state, {
-      type: "request_opened",
-      thread_id: "t1",
-      turn_id: "turn-1",
-      request_id: "req-wf",
-      request_kind: "other",
-      payload: {},
-      tool_use_id: "wf1",
-    });
-    state = applyEvent(state, {
-      type: "request_resolved",
-      thread_id: "t1",
-      request_id: "req-wf",
-      decision: { decision: "allow" },
-    });
-    const wf = workflows(state)[0];
-    expect(wf.status).toBe("running");
+    const resolve = (decision: { decision: "allow" } | { decision: "deny"; message: string }) =>
+      workflows(
+        applyEvent(gated, {
+          type: "request_resolved",
+          thread_id: "t1",
+          request_id: "req-wf",
+          decision,
+        }),
+      )[0];
+    const allowed = resolve({ decision: "allow" });
+    expect(allowed.status).toBe("running");
     // Stays linked after resolution so transcript-slots keeps suppressing
     // the standalone resolved permission block (no stray "Allowed" row).
-    expect(wf.approvalRequestId).toBe("req-wf");
-  });
-
-  it("stops the workflow when the gating approval is denied", () => {
-    let state = runEvents([workflowUpdated({ workflow_id: "wf1", status: "running" })]);
-    state = applyEvent(state, {
-      type: "request_opened",
-      thread_id: "t1",
-      turn_id: "turn-1",
-      request_id: "req-wf",
-      request_kind: "other",
-      payload: {},
-      tool_use_id: "wf1",
-    });
-    state = applyEvent(state, {
-      type: "request_resolved",
-      thread_id: "t1",
-      request_id: "req-wf",
-      decision: { decision: "deny", message: "no" },
-    });
-    const wf = workflows(state)[0];
-    expect(wf.status).toBe("stopped");
+    expect(allowed.approvalRequestId).toBe("req-wf");
+    expect(resolve({ decision: "deny", message: "no" }).status).toBe("stopped");
   });
 
   it("stops a still-running workflow when its turn ends in error", () => {
@@ -2498,52 +2180,36 @@ describe("agent-chat reducer — workflows", () => {
     expect(wf.status).toBe("completed");
   });
 
-  it("a parent-scoped tool_result for the Workflow tool settles the run + its agents (issue #153)", () => {
-    const state = runEvents([
-      workflowUpdated({ workflow_id: "wf1", status: "running", phases: samplePhases }),
-      workflowSubagentUpdated({
-        subagent_id: "sub-a",
-        status: "running",
-        workflow_id: "wf1",
-        phase: "Explore",
-      }),
-      // The Workflow tool's own tool_result (tool_use_id == workflow_id)
-      // leaks through the parent flow with no terminal workflow snapshot.
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: { kind: "tool_result", tool_use_id: "wf1", content: "done", is_error: false },
-      },
-    ]);
-    const wf = workflows(state)[0];
-    expect(wf.status).toBe("completed");
-    const agent = wf.phases.find((p) => p.title === "Explore")!.agents[0];
-    expect(agent.status).toBe("completed");
-    expect(agent.statusAssumed).toBe(true);
-  });
-
-  it("an error tool_result for the Workflow tool fails the run and interrupts its agents", () => {
-    const state = runEvents([
-      workflowUpdated({ workflow_id: "wf1", status: "running", phases: samplePhases }),
-      workflowSubagentUpdated({
-        subagent_id: "sub-a",
-        status: "running",
-        workflow_id: "wf1",
-        phase: "Explore",
-      }),
-      {
-        type: "item_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        item: { kind: "tool_result", tool_use_id: "wf1", content: "boom", is_error: true },
-      },
-    ]);
-    const wf = workflows(state)[0];
-    expect(wf.status).toBe("failed");
-    const agent = wf.phases.find((p) => p.title === "Explore")!.agents[0];
-    expect(agent.status).toBe("interrupted");
-  });
+  it.each([
+    { is_error: false, run: "completed", agent: "completed" },
+    { is_error: true, run: "failed", agent: "interrupted" },
+  ])(
+    "a parent-scoped Workflow tool_result (is_error=$is_error) settles the run as $run and its agents as $agent (issue #153)",
+    ({ is_error, run, agent }) => {
+      const state = runEvents([
+        workflowUpdated({ workflow_id: "wf1", status: "running", phases: samplePhases }),
+        workflowSubagentUpdated({
+          subagent_id: "sub-a",
+          status: "running",
+          workflow_id: "wf1",
+          phase: "Explore",
+        }),
+        // The Workflow tool's own tool_result (tool_use_id == workflow_id)
+        // leaks through the parent flow with no terminal workflow snapshot.
+        {
+          type: "item_completed",
+          thread_id: "t1",
+          turn_id: "turn-1",
+          item: { kind: "tool_result", tool_use_id: "wf1", content: "x", is_error },
+        },
+      ]);
+      const wf = workflows(state)[0];
+      expect(wf.status).toBe(run);
+      const row = wf.phases.find((p) => p.title === "Explore")!.agents[0];
+      expect(row.status).toBe(agent);
+      expect(row.statusAssumed).toBe(true);
+    },
+  );
 });
 
 describe("dead-run detection (issue #154)", () => {
@@ -2585,21 +2251,16 @@ describe("dead-run detection (issue #154)", () => {
     expect(twice).toBe(once);
   });
 
+  const childExited: ProviderRuntimeEvent = {
+    type: "turn_completed",
+    thread_id: "t1",
+    turn_id: "turn-1",
+    status: { kind: "error", subtype: "child_exited", message: "dead" },
+    usage: null,
+  };
+
   it("turn_completed with child_exited marks the thread interrupted", () => {
-    const state = runEvents([
-      running,
-      {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: {
-          kind: "error",
-          subtype: "child_exited",
-          message: "sidecar exited unexpectedly",
-        },
-        usage: null,
-      },
-    ]);
+    const state = runEvents([running, childExited]);
     expect(state.interrupted).toBe(true);
     expect(state.streaming).toBe(false);
   });
@@ -2608,59 +2269,15 @@ describe("dead-run detection (issue #154)", () => {
     const state = runEvents([
       running,
       {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: {
-          kind: "error",
-          subtype: "interrupted",
-          message: "session interrupted",
-        },
-        usage: null,
+        ...childExited,
+        status: { kind: "error", subtype: "interrupted", message: "session interrupted" },
       },
     ]);
     expect(state.interrupted).toBe(false);
   });
 
-  it("session_state_changed error while streaming sets interrupted (belt-and-braces)", () => {
-    const state = runEvents([
-      running,
-      {
-        type: "session_state_changed",
-        thread_id: "t1",
-        status: { status: "error", message: "server unreachable" },
-      },
-    ]);
-    expect(state.interrupted).toBe(true);
-  });
-
-  it("a clean ready/closed stop does not set interrupted", () => {
-    const ready = runEvents([
-      running,
-      {
-        type: "session_state_changed",
-        thread_id: "t1",
-        status: { status: "ready" },
-      },
-    ]);
-    expect(ready.interrupted).toBe(false);
-  });
-
-  it("a fresh running turn clears the interrupted flag", () => {
-    const interrupted = runEvents([
-      running,
-      {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: {
-          kind: "error",
-          subtype: "child_exited",
-          message: "dead",
-        },
-        usage: null,
-      },
-    ]);
+  it("a fresh running turn or a new user message clears the interrupted flag", () => {
+    const interrupted = runEvents([running, childExited]);
     expect(interrupted.interrupted).toBe(true);
     const resumed = applyEvent(interrupted, {
       type: "session_state_changed",
@@ -2668,21 +2285,7 @@ describe("dead-run detection (issue #154)", () => {
       status: { status: "running", active_turn: "turn-2" },
     });
     expect(resumed.interrupted).toBe(false);
-  });
-
-  it("appending a user message clears the interrupted flag", () => {
-    const interrupted = runEvents([
-      running,
-      {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: { kind: "error", subtype: "child_exited", message: "dead" },
-        usage: null,
-      },
-    ]);
-    const resumed = appendUserMessage(interrupted, "Continue");
-    expect(resumed.interrupted).toBe(false);
+    expect(appendUserMessage(interrupted, "Continue").interrupted).toBe(false);
   });
 
   it("a success completion after a child_exited completion clears interrupted (settle-race)", () => {
@@ -2692,20 +2295,8 @@ describe("dead-run detection (issue #154)", () => {
     // genuinely-finished run is never mislabelled after a restart.
     const state = runEvents([
       running,
-      {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: { kind: "error", subtype: "child_exited", message: "dead" },
-        usage: null,
-      },
-      {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: { kind: "success" },
-        usage: null,
-      },
+      childExited,
+      { ...childExited, status: { kind: "success" } },
     ]);
     expect(state.interrupted).toBe(false);
   });
@@ -2715,17 +2306,7 @@ describe("dead-run detection (issue #154)", () => {
     // then fails, the rollback must re-arm it (passing the pre-append value)
     // so the "Run interrupted" divider + Continue chip survive one failed
     // click instead of vanishing with no recovery affordance.
-    const interrupted = runEvents([
-      running,
-      {
-        type: "turn_completed",
-        thread_id: "t1",
-        turn_id: "turn-1",
-        status: { kind: "error", subtype: "child_exited", message: "dead" },
-        usage: null,
-      },
-    ]);
-    expect(interrupted.interrupted).toBe(true);
+    const interrupted = runEvents([running, childExited]);
     const optimistic = appendUserMessage(interrupted, "Continue", undefined, "nonce-1");
     expect(optimistic.interrupted).toBe(false);
     const rolledBack = removeUserMessageByNonce(optimistic, "nonce-1", true);

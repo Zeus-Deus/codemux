@@ -1,5 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { Activity } from "react";
+import { Activity, type ComponentProps } from "react";
 import { MotionConfig } from "motion/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
@@ -31,7 +31,6 @@ import {
   resetTranscriptFadeCacheForTests,
   setRendererMode,
 } from "./transcript-fade";
-import { USER_INPUT_SKIPPED_MESSAGE } from "./ComposerPendingInputPanel";
 import { MessageList } from "./MessageList";
 import { TranscriptTopInsetContext } from "./transcript-top-inset";
 
@@ -674,27 +673,8 @@ describe("MessageList dispatch", () => {
     expect(screen.queryByText(/answer above the composer/)).toBeNull();
   });
 
-  it("echoes the user's answer as a reply once a user-input request resolves", () => {
-    renderList([
-      askReq({
-        resolution: {
-          state: "resolved",
-          decision: {
-            decision: "allow",
-            updated_input: {
-              questions: [],
-              answers: { "Framework?": "React" },
-            },
-          },
-        },
-      }),
-    ]);
-    // The chosen option is now visible in the transcript...
-    expect(screen.getByText("React")).toBeInTheDocument();
-    // ...instead of the old opaque "Answered" marker.
-    expect(screen.queryByText("Answered")).toBeNull();
-  });
-
+  // Skipped / Not answered / single-answer echo are UserInputAnswer's own
+  // tests; this proves the resolved request reaches it with every answer.
   it("labels each answer by its question header when several were asked", () => {
     renderList([
       askReq({
@@ -719,27 +699,6 @@ describe("MessageList dispatch", () => {
     expect(screen.getByText("Tailwind")).toBeInTheDocument();
     expect(screen.getByText("Framework")).toBeInTheDocument();
     expect(screen.getByText("Styling")).toBeInTheDocument();
-  });
-
-  it("falls back to a plain marker when a user-input was cancelled without an answer", () => {
-    renderList([
-      askReq({
-        resolution: { state: "resolved", decision: { decision: "cancel" } },
-      }),
-    ]);
-    expect(screen.getByText("Not answered")).toBeInTheDocument();
-  });
-
-  it("marks a skipped user-input prompt as skipped, not answered", () => {
-    renderList([
-      askReq({
-        resolution: {
-          state: "resolved",
-          decision: { decision: "deny", message: USER_INPUT_SKIPPED_MESSAGE },
-        },
-      }),
-    ]);
-    expect(screen.getByText("Skipped")).toBeInTheDocument();
     expect(screen.queryByText("Answered")).toBeNull();
   });
 
@@ -790,6 +749,8 @@ describe("MessageList dispatch", () => {
   });
 });
 
+// Pure grouping rules (lone calls, run breaks) live in transcript-slots.test.ts,
+// and the one-line log / live line in ActivityBlock.test.tsx.
 describe("MessageList activity blocks", () => {
   it("settles a completed turn to one fold plus its final answer", () => {
     renderList([
@@ -1042,76 +1003,6 @@ describe("MessageList activity blocks", () => {
     expect(screen.queryByText("/c")).toBeNull();
   });
 
-  it("shows only the newest completed tool call until earlier work is requested", () => {
-    const messages: ChatViewItem[] = [
-      readCall(0, "/a"),
-      readCall(1, "/b"),
-      readCall(2, "/c"),
-    ];
-    renderList(messages);
-    expect(screen.getByText("/c")).toBeInTheDocument();
-    expect(screen.getByText("3 tools")).toBeInTheDocument();
-    expect(screen.queryByText("/a")).toBeNull();
-
-    fireEvent.click(screen.getByText("/c"));
-    expect(screen.getByText("/a")).toBeInTheDocument();
-    expect(screen.getByText("/c")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /\/b/ })).toBeInTheDocument();
-  });
-
-  it("keeps a lone successful observational call silent", () => {
-    renderList([readCall(0, "/only")]);
-    expect(screen.queryByText("1 tool")).toBeNull();
-    expect(screen.queryByText("Details")).toBeNull();
-    expect(screen.queryByText("read")).toBeNull();
-    expect(screen.queryByText("/only")).toBeNull();
-  });
-
-  it("names the newest running action on the live line", () => {
-    const messages: ChatViewItem[] = [
-      readCall(0, "/a"),
-      {
-        kind: "tool_call",
-        id: "tc-run",
-        seq: 1,
-        tool_use_id: "tu-run",
-        tool_name: "Bash",
-        input: { command: "cargo test" },
-        status: "running",
-        result_content: null,
-        approval_request_id: null,
-      },
-    ];
-    const { container } = renderList(messages, {
-      streaming: true,
-      showThinking: false,
-    });
-    expect(
-      container.querySelector('[data-slot="trace-line"][data-status="running"]'),
-    ).toHaveTextContent("Running cargo test");
-    expect(screen.getByRole("button", { name: /Running cargo test/ })).toBeInTheDocument();
-  });
-
-  it("a non-tool row breaks the run into two independent activity blocks", () => {
-    const messages: ChatViewItem[] = [
-      readCall(0, "/x0"),
-      readCall(1, "/x1"),
-      {
-        kind: "assistant_message",
-        id: "am-1",
-        seq: 2,
-        turn_id: "t1",
-        text: "between bursts",
-        streaming: false,
-      },
-      readCall(3, "/y0"),
-      readCall(4, "/y1"),
-    ];
-    renderList(messages);
-    expect(screen.getAllByText("2 tools")).toHaveLength(2);
-    expect(screen.getByText("between bursts")).toBeInTheDocument();
-  });
-
   it("never swallows a pending-approval tool call into an activity block", () => {
     const pending: ToolCallItem = {
       kind: "tool_call",
@@ -1186,61 +1077,35 @@ describe("MessageList provider identity", () => {
   ];
 
   it("keeps provider identity on the transcript without adding an avatar rail", () => {
-    const { container } = render(
+    const { container, rerender } = render(
       <MessageList messages={assistantTurn} provider="codex" {...noopHandlers} />,
     );
     expect(container.querySelector('[data-provider="codex"]')).not.toBeNull();
     expect(container.querySelector("img[data-provider]")).toBeNull();
-  });
-
-  it("omits provider metadata when no provider is passed", () => {
-    const { container } = render(
-      <MessageList messages={assistantTurn} {...noopHandlers} />,
-    );
+    rerender(<MessageList messages={assistantTurn} {...noopHandlers} />);
     expect(container.querySelector("[data-provider]")).toBeNull();
   });
 });
 
 describe("MessageList chrome", () => {
-  it("renders a session-start divider (plain label without a timestamp)", () => {
-    renderList([readCall(0, "/a")]);
+  it("renders a plain session-start divider, dated once sessionStartedAt is known", () => {
+    const view = renderList([readCall(0, "/a")]);
     expect(screen.getByText("Session started")).toBeInTheDocument();
-  });
-
-  it("renders a dated session-start marker when sessionStartedAt is provided", () => {
-    renderList([readCall(0, "/a")], {
-      sessionStartedAt: new Date().getTime(),
-    });
+    view.rerender(
+      <MessageList messages={[readCall(0, "/a")]} sessionStartedAt={Date.now()} {...noopHandlers} />,
+    );
     expect(screen.queryByText("Session started")).toBeNull();
     expect(screen.getByText(/Today ·/)).toBeInTheDocument();
   });
 
-  it("keeps the jump-to-latest control out of the way until the reader leaves", () => {
-    // Presence of the control is covered by "MessageList jump-to-latest
-    // pill" below; a bare mount must not show it, because the list reports
-    // isAtEnd=false while `initialScrollAtEnd` is still settling.
-    renderList([readCall(0, "/a")]);
-    expect(screen.queryByText("Jump to latest")).toBeNull();
-  });
-
-  it("renders the streaming marker as a row when showThinking is set", () => {
-    renderList(
-      [
-        {
-          kind: "user_message",
-          id: "um-1",
-          seq: 0,
-          text: "do the thing",
-        },
-      ],
-      { showThinking: true },
-    );
+  it("renders the streaming marker as a row only when showThinking is set", () => {
+    const messages: ChatViewItem[] = [
+      { kind: "user_message", id: "um-1", seq: 0, text: "do the thing" },
+    ];
+    const view = renderList(messages, { showThinking: true });
     expect(screen.getByRole("status", { name: "Agent is working" })).toBeInTheDocument();
     expect(screen.getByText("Thinking…")).toBeInTheDocument();
-  });
-
-  it("does not render the streaming marker when showThinking is unset", () => {
-    renderList([readCall(0, "/a")]);
+    view.rerender(<MessageList messages={messages} {...noopHandlers} />);
     expect(screen.queryByRole("status", { name: "Agent is working" })).toBeNull();
   });
 });
@@ -1283,22 +1148,11 @@ describe("MessageList workflow_run dispatch", () => {
     expect(screen.getByText(/Approval requested/)).toBeInTheDocument();
   });
 
+  // Per-status rendering (running / completed / failed) is WorkflowRunCard's.
   it("routes a running workflow to the inline progress row", () => {
     renderList([workflowRunItem({ status: "running", approvalRequestId: null })]);
     expect(screen.getByTestId("workflow-run-card")).toBeInTheDocument();
     expect(screen.getByText("Workflow running")).toBeInTheDocument();
-  });
-
-  it("routes a completed workflow to the summary row", () => {
-    renderList([
-      workflowRunItem({
-        status: "completed",
-        approvalRequestId: null,
-        agentCount: 3,
-        durationMs: 5000,
-      }),
-    ]);
-    expect(screen.getByText(/Workflow complete/)).toBeInTheDocument();
   });
 });
 
@@ -1408,26 +1262,13 @@ describe("MessageList dead-run detection (issue #154)", () => {
   };
 
   describe("stall notice", () => {
-    it("renders the amber notice with floored minutes while stalled mid-turn", () => {
-      renderList([userTurn], {
-        streaming: true,
-        stalled: { silentForSecs: 700 },
-      });
-      const notice = screen.getByTestId("run-stalled-notice");
-      // 700s / 60 = 11.67 → floors to 11.
-      expect(notice).toHaveTextContent(
-        "No activity for 11m — the agent may have stopped.",
-      );
-    });
-
-    it("clamps sub-minute silences up to 1m (never '0m')", () => {
-      renderList([userTurn], {
-        streaming: true,
-        stalled: { silentForSecs: 30 },
-      });
-      expect(screen.getByTestId("run-stalled-notice")).toHaveTextContent(
-        "No activity for 1m",
-      );
+    // 700s floors to 11m; a sub-minute silence clamps up to 1m, never "0m".
+    it.each([
+      [700, "No activity for 11m — the agent may have stopped."],
+      [30, "No activity for 1m — the agent may have stopped."],
+    ])("renders the amber notice for %is of silence mid-turn", (silentForSecs, text) => {
+      renderList([userTurn], { streaming: true, stalled: { silentForSecs } });
+      expect(screen.getByTestId("run-stalled-notice")).toHaveTextContent(text);
     });
 
     it("offers Stop, wired to the turn's stop handler", () => {
@@ -1498,22 +1339,14 @@ describe("MessageList dead-run detection (issue #154)", () => {
     });
   });
 
-  describe("run-interrupted divider", () => {
-    it("renders the divider with its label when interrupted and not streaming", () => {
-      renderList([userTurn], { interrupted: true, streaming: false });
-      const divider = screen.getByTestId("run-interrupted-divider");
-      expect(divider).toHaveTextContent("Run interrupted");
-    });
-
-    it("does not render while streaming (a live turn owns the tail)", () => {
-      renderList([userTurn], { interrupted: true, streaming: true });
-      expect(screen.queryByTestId("run-interrupted-divider")).toBeNull();
-    });
-
-    it("does not render when the thread is not interrupted", () => {
-      renderList([userTurn], { interrupted: false, streaming: false });
-      expect(screen.queryByTestId("run-interrupted-divider")).toBeNull();
-    });
+  it("shows the run-interrupted divider only when interrupted and not streaming", () => {
+    const view = renderList([userTurn], { interrupted: true, streaming: false });
+    expect(screen.getByTestId("run-interrupted-divider")).toHaveTextContent("Run interrupted");
+    // A live turn owns the tail.
+    view.rerender(<MessageList messages={[userTurn]} interrupted streaming {...noopHandlers} />);
+    expect(screen.queryByTestId("run-interrupted-divider")).toBeNull();
+    view.rerender(<MessageList messages={[userTurn]} {...noopHandlers} />);
+    expect(screen.queryByTestId("run-interrupted-divider")).toBeNull();
   });
 });
 
@@ -1749,6 +1582,27 @@ describe("MessageList new-turn scroll contract", () => {
   }
 
   const anchor = (nonce: number) => ({ clientNonce: "nonce-send", nonce });
+  const anchored = (
+    messages: ChatViewItem[] = [userTurn, sentTurn],
+    extra: Partial<ComponentProps<typeof MessageList>> = {},
+  ) => <MessageList messages={messages} sendAnchor={anchor(1)} {...extra} {...noopHandlers} />;
+  /** LegendList reports the anchored row measured and its end space sized. */
+  const fireReady = () =>
+    act(() => {
+      lastListProps.current?.anchoredEndSpace?.onReady?.({ anchorIndex: 1, anchorKey: "um-2", size: 400 });
+    });
+  const resizeSpacer = (size: number) =>
+    act(() => {
+      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(size);
+    });
+  /** The anchored turn grown past the viewport: 8 rows x 100px = 800 of
+   *  content against a 500px viewport, so the reveal target is
+   *  800 - (500 - 16) = 316. */
+  const grownTurn = (): ChatViewItem[] => [
+    userTurn,
+    sentTurn,
+    ...Array.from({ length: 6 }, (_, i) => ({ ...answer, id: `am-${i}`, seq: 3 + i })),
+  ];
 
   it("reserves no end space until a send names a row", () => {
     render(<MessageList messages={[userTurn]} {...noopHandlers} />);
@@ -1757,13 +1611,7 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("anchors the exact prompt the send named, not the last row", () => {
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn, queuedAfter]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
+    render(anchored([userTurn, sentTurn, queuedAfter]));
     // Slot order is header-less: userTurn, sentTurn, queuedAfter.
     expect(lastListProps.current?.anchoredEndSpace).toMatchObject({
       anchorIndex: 1,
@@ -1788,21 +1636,9 @@ describe("MessageList new-turn scroll contract", () => {
     });
 
   it("glides the measured row to 16px below the transcript top", async () => {
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
+    render(anchored());
     // LegendList reports the row measured and the end space sized.
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    fireReady();
     await flushFrames();
 
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
@@ -1836,18 +1672,10 @@ describe("MessageList new-turn scroll contract", () => {
     viewport().appendChild(toggle);
     act(() => toggle.click());
     // A prepared follow-up goes out before the toggle settles.
-    view.rerender(
-      <MessageList messages={[userTurn, sentTurn]} sendAnchor={anchor(1)} {...noopHandlers} />,
-    );
+    view.rerender(anchored());
     await act(() => new Promise<void>((r) => setTimeout(r, 450)));
     await flushFrames(2);
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    fireReady();
     await flushFrames();
     // The stale hold neither revoked the send's claim nor cleared its anchor.
     expect(scrollToIndexSpy).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
@@ -1862,20 +1690,8 @@ describe("MessageList new-turn scroll contract", () => {
       removeEventListener: () => {},
     })) as unknown as typeof window.matchMedia;
     try {
-      render(
-        <MessageList
-          messages={[userTurn, sentTurn]}
-          sendAnchor={anchor(1)}
-          {...noopHandlers}
-        />,
-      );
-      act(() => {
-        lastListProps.current?.anchoredEndSpace?.onReady?.({
-          anchorIndex: 1,
-          anchorKey: "um-2",
-          size: 400,
-        });
-      });
+      render(anchored());
+      fireReady();
       await flushFrames();
 
       expect(scrollToIndexSpy).toHaveBeenCalledWith({
@@ -1890,32 +1706,12 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("positions once per send, not on every re-measure", async () => {
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    const fire = () =>
-      act(() => {
-        lastListProps.current?.anchoredEndSpace?.onReady?.({
-          anchorIndex: 1,
-          anchorKey: "um-2",
-          size: 400,
-        });
-      });
-    fire();
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
     // Streaming content re-sizes the reserved space and re-fires onReady.
-    rerender(
-      <MessageList
-        messages={[userTurn, sentTurn, answer]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    fire();
+    rerender(anchored([userTurn, sentTurn, answer]));
+    fireReady();
     await flushFrames();
 
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
@@ -1923,20 +1719,8 @@ describe("MessageList new-turn scroll contract", () => {
 
   it("keeps the prompt parked while the turn still fits the viewport", async () => {
     // 3 rows x 100px against a 500px viewport: nothing below the fold.
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    render(anchored());
+    fireReady();
     await flushFrames();
     scrollToOffsetSpy.mockClear();
     await flushFrames();
@@ -1945,20 +1729,8 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("advances only enough to reveal the tail once the turn overflows", async () => {
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
     settleGlide();
     scrollToOffsetSpy.mockClear();
@@ -1966,13 +1738,7 @@ describe("MessageList new-turn scroll contract", () => {
     // The answer grows past the viewport: 8 rows x 100px = 800 content.
     listState.rowHeight = 100;
     listState.scroll = 84;
-    const grown: ChatViewItem[] = [userTurn, sentTurn];
-    for (let i = 0; i < 6; i++) {
-      grown.push({ ...answer, id: `am-${i}`, seq: 3 + i });
-    }
-    rerender(
-      <MessageList messages={grown} sendAnchor={anchor(1)} {...noopHandlers} />,
-    );
+    rerender(anchored(grownTurn()));
     await flushFrames();
 
     // lastBottom 800 - usable (500 - 16) = 316 target, from scroll 84.
@@ -2010,20 +1776,8 @@ describe("MessageList new-turn scroll contract", () => {
     // starting a text selection all land on a descendant of the scroller.
     // While an anchor is mounted the built-in end pin is off, so treating
     // those as navigation would freeze the viewport for the rest of the run.
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
     settleGlide();
     scrollToOffsetSpy.mockClear();
@@ -2034,13 +1788,7 @@ describe("MessageList new-turn scroll contract", () => {
     });
 
     listState.scroll = 84;
-    const grown: ChatViewItem[] = [userTurn, sentTurn];
-    for (let i = 0; i < 6; i++) {
-      grown.push({ ...answer, id: `am-${i}`, seq: 3 + i });
-    }
-    rerender(
-      <MessageList messages={grown} sendAnchor={anchor(1)} {...noopHandlers} />,
-    );
+    rerender(anchored(grownTurn()));
     await flushFrames();
 
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
@@ -2051,20 +1799,8 @@ describe("MessageList new-turn scroll contract", () => {
 
   it("releases follow for a press on the scroll container itself", async () => {
     // A scrollbar drag targets the scroller, not a row — that IS navigation.
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
     scrollToOffsetSpy.mockClear();
 
@@ -2073,13 +1809,7 @@ describe("MessageList new-turn scroll contract", () => {
     });
 
     listState.scroll = 84;
-    const grown: ChatViewItem[] = [userTurn, sentTurn];
-    for (let i = 0; i < 6; i++) {
-      grown.push({ ...answer, id: `am-${i}`, seq: 3 + i });
-    }
-    rerender(
-      <MessageList messages={grown} sendAnchor={anchor(1)} {...noopHandlers} />,
-    );
+    rerender(anchored(grownTurn()));
     await flushFrames();
 
     expect(scrollToOffsetSpy).not.toHaveBeenCalled();
@@ -2088,20 +1818,8 @@ describe("MessageList new-turn scroll contract", () => {
   it("keeps following through a press in the empty left gutter", async () => {
     // The gutter reserved on the left has no scrollbar, but a press there
     // still targets the scroller itself.
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
     settleGlide();
     scrollToOffsetSpy.mockClear();
@@ -2111,13 +1829,7 @@ describe("MessageList new-turn scroll contract", () => {
     });
 
     listState.scroll = 84;
-    const grown: ChatViewItem[] = [userTurn, sentTurn];
-    for (let i = 0; i < 6; i++) {
-      grown.push({ ...answer, id: `am-${i}`, seq: 3 + i });
-    }
-    rerender(
-      <MessageList messages={grown} sendAnchor={anchor(1)} {...noopHandlers} />,
-    );
+    rerender(anchored(grownTurn()));
     await flushFrames();
 
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
@@ -2127,13 +1839,7 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("restores the built-in end pin when the anchor is dropped", () => {
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
+    const { rerender } = render(anchored());
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
     // The pane cleared the anchor (a rollback, or a thread switch handing
@@ -2160,20 +1866,8 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("does not steal the viewport back when the anchor clears mid-history-read", async () => {
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
 
     // The reader scrolls off into history mid-turn and gets their way back.
@@ -2210,13 +1904,7 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("releases the reserved end space when a failed send rolls the anchor back", () => {
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
+    const { rerender } = render(anchored());
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
@@ -2238,58 +1926,21 @@ describe("MessageList new-turn scroll contract", () => {
     // what tells the fresh mount the prompt was already parked: the reserved
     // space comes back, the scroll does not.
     const positioned = { current: null as number | null };
-    const { unmount } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        positionedNonceRef={positioned}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { unmount } = render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
+    fireReady();
     await flushFrames();
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
     expect(positioned.current).toBe(1);
     unmount();
 
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        positionedNonceRef={positioned}
-        {...noopHandlers}
-      />,
-    );
+    render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
     // The space is reserved again…
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    fireReady();
     await flushFrames();
     // …but the prompt is not re-parked.
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
   });
-
-  /** The anchored turn grown past the viewport: 8 rows x 100px = 800 of
-   *  content against a 500px viewport, so the reveal target is
-   *  800 - (500 - 16) = 316. */
-  const grownTurn = (): ChatViewItem[] => {
-    const grown: ChatViewItem[] = [userTurn, sentTurn];
-    for (let i = 0; i < 6; i++) {
-      grown.push({ ...answer, id: `am-${i}`, seq: 3 + i });
-    }
-    return grown;
-  };
 
   it("still advances the stream after a remount under a still-live anchor", async () => {
     // Regression guard. "Positioned" is pane-owned but "settled" is
@@ -2298,36 +1949,14 @@ describe("MessageList new-turn scroll contract", () => {
     // the settle mark, then blocked every advance for the rest of the turn.
     // The reply streamed on with the viewport frozen.
     const positioned = { current: null as number | null };
-    const fireReady = () =>
-      act(() => {
-        lastListProps.current?.anchoredEndSpace?.onReady?.({
-          anchorIndex: 1,
-          anchorKey: "um-2",
-          size: 400,
-        });
-      });
 
-    const first = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        positionedNonceRef={positioned}
-        {...noopHandlers}
-      />,
-    );
+    const first = render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
     fireReady();
     await flushFrames();
     settleGlide();
     first.unmount();
 
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        positionedNonceRef={positioned}
-        {...noopHandlers}
-      />,
-    );
+    const { rerender } = render(anchored([userTurn, sentTurn], { positionedNonceRef: positioned }));
     fireReady();
     await flushFrames();
     // Still exactly one positioning scroll across both mounts.
@@ -2336,14 +1965,7 @@ describe("MessageList new-turn scroll contract", () => {
 
     // The answer keeps streaming into the remounted list.
     listState.scroll = 84;
-    rerender(
-      <MessageList
-        messages={grownTurn()}
-        sendAnchor={anchor(1)}
-        positionedNonceRef={positioned}
-        {...noopHandlers}
-      />,
-    );
+    rerender(anchored(grownTurn(), { positionedNonceRef: positioned }));
     await flushFrames();
 
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
@@ -2353,20 +1975,8 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("holds still for a token that lands mid-glide, and resumes once it settles", async () => {
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
     expect(scrollToIndexSpy).toHaveBeenCalledTimes(1);
     scrollToOffsetSpy.mockClear();
@@ -2374,13 +1984,7 @@ describe("MessageList new-turn scroll contract", () => {
     // The first token arrives while the glide is still travelling. Advancing
     // here would cut the animation to wherever it happened to be.
     listState.scroll = 40;
-    rerender(
-      <MessageList
-        messages={grownTurn()}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
+    rerender(anchored(grownTurn()));
     await flushFrames();
     expect(scrollToOffsetSpy).not.toHaveBeenCalled();
 
@@ -2388,9 +1992,7 @@ describe("MessageList new-turn scroll contract", () => {
     // armed again.
     settleGlide();
     scrollToOffsetSpy.mockClear();
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(120);
-    });
+    resizeSpacer(120);
     await flushFrames();
 
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
@@ -2404,33 +2006,15 @@ describe("MessageList new-turn scroll contract", () => {
     // partway through the glide. Promoting that to `following-end` would hand
     // the next token the follow branch, whose instant `scrollToEnd` is a
     // harder cut than an early anchored advance.
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    const { rerender } = render(anchored());
+    fireReady();
     await flushFrames();
     scrollToEndSpy.mockClear();
     scrollToOffsetSpy.mockClear();
 
     // The reply grows to 800px of content against the 500px viewport while
     // the glide is still travelling.
-    rerender(
-      <MessageList
-        messages={grownTurn()}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
+    rerender(anchored(grownTurn()));
     await flushFrames();
     expect(scrollToOffsetSpy).not.toHaveBeenCalled();
 
@@ -2442,9 +2026,7 @@ describe("MessageList new-turn scroll contract", () => {
     expect(listState.isNearEnd).toBe(true);
 
     // The next token must still find the viewport under the glide's control.
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(120);
-    });
+    resizeSpacer(120);
     await flushFrames();
     expect(scrollToEndSpy).not.toHaveBeenCalled();
     expect(scrollToOffsetSpy).not.toHaveBeenCalled();
@@ -2453,9 +2035,7 @@ describe("MessageList new-turn scroll contract", () => {
     // the settle advances by the measured delta, it does not snap to the end.
     settleGlide();
     scrollToOffsetSpy.mockClear();
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(120);
-    });
+    resizeSpacer(120);
     await flushFrames();
     expect(scrollToEndSpy).not.toHaveBeenCalled();
     expect(scrollToOffsetSpy).toHaveBeenCalledWith({
@@ -2471,20 +2051,8 @@ describe("MessageList new-turn scroll contract", () => {
     // point; the contract's placement has to be re-issued instead.
     vi.useFakeTimers();
     try {
-      render(
-        <MessageList
-          messages={[userTurn, sentTurn]}
-          sendAnchor={anchor(1)}
-          {...noopHandlers}
-        />,
-      );
-      act(() => {
-        lastListProps.current?.anchoredEndSpace?.onReady?.({
-          anchorIndex: 1,
-          anchorKey: "um-2",
-          size: 400,
-        });
-      });
+      render(anchored());
+      fireReady();
       await act(async () => {
         vi.advanceTimersByTime(100);
       });
@@ -2515,9 +2083,7 @@ describe("MessageList new-turn scroll contract", () => {
       scrollToOffsetSpy.mockClear();
       listState.scroll = 84;
       listState.data = new Array(8);
-      act(() => {
-        lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(120);
-      });
+      resizeSpacer(120);
       await act(async () => {
         vi.advanceTimersByTime(100);
       });
@@ -2533,22 +2099,10 @@ describe("MessageList new-turn scroll contract", () => {
   it("tears down its settle listener and fallback timer on unmount", async () => {
     vi.useFakeTimers();
     try {
-      const { unmount } = render(
-        <MessageList
-          messages={[userTurn, sentTurn]}
-          sendAnchor={anchor(1)}
-          {...noopHandlers}
-        />,
-      );
+      const { unmount } = render(anchored());
       const node = viewport();
       const removeListener = vi.spyOn(node, "removeEventListener");
-      act(() => {
-        lastListProps.current?.anchoredEndSpace?.onReady?.({
-          anchorIndex: 1,
-          anchorKey: "um-2",
-          size: 400,
-        });
-      });
+      fireReady();
       await act(async () => {
         vi.advanceTimersByTime(100);
       });
@@ -2582,36 +2136,20 @@ describe("MessageList new-turn scroll contract", () => {
     // would otherwise be permanent: once the reply outgrows the reserved
     // space LegendList clamps the spacer at 0 and stops calling back, and
     // late layout growth would never reveal the tail again.
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    render(anchored());
+    fireReady();
     await flushFrames();
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
     // Settled, but the spacer is still holding room below the prompt: the pin
     // must stay off, or re-engaging it would yank the parked prompt.
     settleGlide();
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(120);
-    });
+    resizeSpacer(120);
     await flushFrames();
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
 
     // The reply has eaten the whole spacer — nothing left to yank.
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(0);
-    });
+    resizeSpacer(0);
     await flushFrames();
     expect(lastListProps.current?.maintainScrollAtEnd).toMatchObject({
       animated: false,
@@ -2621,26 +2159,11 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("follows footer-only growth once the eased follower holds a spent anchor", async () => {
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn, answer]}
-        sendAnchor={anchor(1)}
-        streaming
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    render(anchored([userTurn, sentTurn, answer], { streaming: true }));
+    fireReady();
     await flushFrames();
     settleGlide();
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(0);
-    });
+    resizeSpacer(0);
     await flushFrames();
     // Spent anchor, but the streaming turn keeps the eased follower in
     // place of the built-in pin.
@@ -2659,20 +2182,8 @@ describe("MessageList new-turn scroll contract", () => {
     // anchor is mounted the built-in end pin is off, so the spacer's resize
     // callback is the only signal left that the tail may have sunk below
     // the fold.
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onReady?.({
-        anchorIndex: 1,
-        anchorKey: "um-2",
-        size: 400,
-      });
-    });
+    render(anchored());
+    fireReady();
     await flushFrames();
     settleGlide();
     scrollToOffsetSpy.mockClear();
@@ -2681,9 +2192,7 @@ describe("MessageList new-turn scroll contract", () => {
     // viewport, scroll still at 84.
     listState.rowHeight = 400;
     listState.scroll = 84;
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(0);
-    });
+    resizeSpacer(0);
     await flushFrames();
 
     // lastBottom 800 - usable (500 - 16) = 316 target, from scroll 84.
@@ -2694,22 +2203,14 @@ describe("MessageList new-turn scroll contract", () => {
   });
 
   it("restores a hairline scroll drift from a spacer resize while free-scrolling", async () => {
-    render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        {...noopHandlers}
-      />,
-    );
+    render(anchored());
     await flushFrames(2);
     // The reader has gestured away — the resize must be imperceptible.
     act(() => {
       fireEvent.wheel(viewport());
     });
     listState.scroll = 100;
-    act(() => {
-      lastListProps.current?.anchoredEndSpace?.onSizeChanged?.(120);
-    });
+    resizeSpacer(120);
     // The browser drifted the offset by a hair while the spacer resized.
     listState.scroll = 101;
     await flushFrames();
@@ -2723,23 +2224,9 @@ describe("MessageList new-turn scroll contract", () => {
   it("keeps the anchor mounted after the turn settles", () => {
     // Settling is invisible to this component now: the pane simply keeps
     // the same anchor props, so the reserved space stays and nothing scrolls.
-    const { rerender } = render(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        streaming
-        {...noopHandlers}
-      />,
-    );
+    const { rerender } = render(anchored([userTurn, sentTurn], { streaming: true }));
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
-    rerender(
-      <MessageList
-        messages={[userTurn, sentTurn]}
-        sendAnchor={anchor(1)}
-        streaming={false}
-        {...noopHandlers}
-      />,
-    );
+    rerender(anchored([userTurn, sentTurn], { streaming: false }));
     expect(lastListProps.current?.anchoredEndSpace).toBeDefined();
     expect(lastListProps.current?.maintainScrollAtEnd).toBe(false);
     expect(scrollToEndSpy).not.toHaveBeenCalled();
@@ -2798,6 +2285,17 @@ describe("MessageList jump-to-latest pill", () => {
     }
   }
   const pill = () => screen.queryByRole("button", { name: /jump to latest/i });
+  const viewport = () =>
+    document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
+  /** A real reader gesture leaving the tail is what shows the pill. */
+  async function showPill() {
+    await flushFrames(2);
+    act(() => {
+      fireEvent.wheel(viewport());
+      emitIsAtEnd(false);
+    });
+    await waitFor(() => expect(pill()).not.toBeNull());
+  }
 
   it("stays hidden through mount and layout settling", async () => {
     render(<MessageList messages={[userTurn]} {...noopHandlers} />);
@@ -2807,30 +2305,11 @@ describe("MessageList jump-to-latest pill", () => {
     expect(pill()).toBeNull();
   });
 
-  it("appears only after a real reader gesture leaves the tail", async () => {
-    render(<MessageList messages={[userTurn]} {...noopHandlers} />);
-    await flushFrames(2);
-    act(() => {
-      fireEvent.wheel(
-        document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!,
-      );
-      emitIsAtEnd(false);
-    });
-    await waitFor(() => expect(pill()).not.toBeNull());
-  });
-
   it("is absent during programmatic anchoring after a send", async () => {
     const { rerender } = render(
       <MessageList messages={[userTurn]} {...noopHandlers} />,
     );
-    await flushFrames(2);
-    act(() => {
-      fireEvent.wheel(
-        document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!,
-      );
-      emitIsAtEnd(false);
-    });
-    await waitFor(() => expect(pill()).not.toBeNull());
+    await showPill();
 
     // Sending from deep in history hides the pill in the same commit as the
     // optimistic bubble, and anchoring keeps it hidden while the viewport
@@ -2911,14 +2390,7 @@ describe("MessageList jump-to-latest pill", () => {
 
   it("glides back to the live edge when used", async () => {
     render(<MessageList messages={[userTurn]} {...noopHandlers} />);
-    await flushFrames(2);
-    act(() => {
-      fireEvent.wheel(
-        document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!,
-      );
-      emitIsAtEnd(false);
-    });
-    await waitFor(() => expect(pill()).not.toBeNull());
+    await showPill();
 
     const node = viewport();
     Object.defineProperty(node, "scrollHeight", { configurable: true, value: 800 });
@@ -2932,20 +2404,6 @@ describe("MessageList jump-to-latest pill", () => {
     await waitFor(() => expect(node.scrollTop).toBe(300));
     expect(scrollToEndSpy).not.toHaveBeenCalled();
   });
-
-  const viewport = () =>
-    document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!;
-
-  async function showPill() {
-    await flushFrames(2);
-    act(() => {
-      fireEvent.wheel(
-        document.querySelector<HTMLElement>('[data-slot="transcript-list"]')!,
-      );
-      emitIsAtEnd(false);
-    });
-    await waitFor(() => expect(pill()).not.toBeNull());
-  }
 
   it("cuts a long return to the last viewport, then glides", async () => {
     render(<MessageList messages={[userTurn]} {...noopHandlers} />);
@@ -3000,10 +2458,26 @@ describe("MessageList viewport edge fade", () => {
     render(<MessageList messages={[message]} messageJumpRequest={{ itemId: message.id, nonce: 1 }} {...noopHandlers} />);
     expect(scrollToIndexSpy).toHaveBeenCalledWith({ index: 0, animated: true, viewPosition: 0, viewOffset: 28 });
   });
-  it("dissolves text above the measured composer and floating title band", () => {
+  // A mask composites the element's whole rendering, and a scroll container
+  // renders its own scrollbar — so a single full-width fade dissolved the
+  // scrollbar's end stop along with the content, and a fully-scrolled
+  // transcript still looked like it had somewhere left to go. The fade must
+  // stop short of the bar's column and leave that strip opaque.
+  it("dissolves text above the measured composer and title band, off the scrollbar's column", () => {
     render(<MessageList messages={[readCall(0, "/a")]} {...noopHandlers} />);
     const style = lastListProps.current?.style as Record<string, string>;
+    for (const key of ["maskSize", "WebkitMaskSize"] as const) {
+      // The fade is inset by the measured bar width; the strip covers it.
+      expect(style[key]).toBe(
+        "calc(100% - var(--transcript-sbw, 0px)) 100%, var(--transcript-sbw, 0px) 100%",
+      );
+    }
+    for (const key of ["maskPosition", "WebkitMaskPosition"] as const) {
+      expect(style[key]).toBe("left top, right top");
+    }
     for (const key of ["maskImage", "WebkitMaskImage"] as const) {
+      // Two layers: the vertical fade, then an opaque strip.
+      expect(style[key]).toContain("linear-gradient(#000, #000)");
       // An optional clear zone (set under the titlebar) before the fade, so
       // text is gone before it reaches the titlebar's controls.
       expect(style[key]).toContain(
@@ -3058,31 +2532,6 @@ describe("MessageList viewport edge fade", () => {
     );
     expect(scrollToIndexSpy).toHaveBeenCalledWith({ index: 0, animated: true, viewPosition: 0, viewOffset: 68 });
     expect(lastListProps.current?.ListHeaderComponent.props.style).toEqual({ paddingTop: 66 });
-  });
-
-  // A mask composites the element's whole rendering, and a scroll container
-  // renders its own scrollbar — so a single full-width fade dissolved the
-  // scrollbar's end stop along with the content, and a fully-scrolled
-  // transcript still looked like it had somewhere left to go. The fade must
-  // stop short of the bar's column and leave that strip opaque.
-  it("holds the edge fade off the scrollbar's own column", () => {
-    render(<MessageList messages={[readCall(0, "/a")]} {...noopHandlers} />);
-    const style = lastListProps.current?.style as Record<string, string>;
-    expect(style).toBeDefined();
-
-    for (const key of ["maskImage", "WebkitMaskImage"] as const) {
-      // Two layers: the vertical fade, then an opaque strip.
-      expect(style[key]).toContain("linear-gradient(#000, #000)");
-    }
-    for (const key of ["maskSize", "WebkitMaskSize"] as const) {
-      // The fade is inset by the measured bar width; the strip covers it.
-      expect(style[key]).toBe(
-        "calc(100% - var(--transcript-sbw, 0px)) 100%, var(--transcript-sbw, 0px) 100%",
-      );
-    }
-    for (const key of ["maskPosition", "WebkitMaskPosition"] as const) {
-      expect(style[key]).toBe("left top, right top");
-    }
   });
 
   it.each(["accelerated", "compatibility"] as const)(

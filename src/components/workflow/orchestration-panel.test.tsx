@@ -49,10 +49,10 @@ afterEach(() => {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { OrchestrationPanel } from "./orchestration-panel";
 
-function renderPanel(props: React.ComponentProps<typeof OrchestrationPanel>) {
+function renderPanel(run: WorkflowRunItem = makeRun()) {
   return render(
     <TooltipProvider>
-      <OrchestrationPanel {...props} />
+      <OrchestrationPanel workspace={makeWorkspace()} run={run} threadId="thread-1" />
     </TooltipProvider>,
   );
 }
@@ -114,7 +114,7 @@ function run(overrides: Partial<WorkflowRunItem> = {}): WorkflowRunItem {
   };
 }
 
-function makeWorkspace(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
+function makeWorkspace(): WorkspaceSnapshot {
   return {
     workspace_id: "ws-1",
     title: "demo",
@@ -139,7 +139,6 @@ function makeWorkspace(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSna
     active_tab_id: "tab-1",
     active_surface_id: "surface-1",
     surfaces: [],
-    ...overrides,
   };
 }
 
@@ -207,7 +206,7 @@ afterEach(() => {
 
 describe("OrchestrationPanel — phases level", () => {
   it("renders one phase row per phase with agent counts and mono stats", () => {
-    renderPanel({ workspace: makeWorkspace(), run: makeRun(), threadId: "thread-1" });
+    renderPanel();
 
     const rows = screen.getAllByTestId("workflow-phase-row");
     expect(rows).toHaveLength(2);
@@ -223,7 +222,7 @@ describe("OrchestrationPanel — phases level", () => {
   });
 
   it("filters the open phase's agents by the status chips", () => {
-    renderPanel({ workspace: makeWorkspace(), run: makeRun(), threadId: "thread-1" });
+    renderPanel();
     const row = screen.getAllByTestId("workflow-phase-row")[1];
 
     fireEvent.click(within(row).getByText("issues"));
@@ -239,7 +238,7 @@ describe("OrchestrationPanel — phases level", () => {
   });
 
   it("shows a muted empty state when a filter matches nothing", () => {
-    renderPanel({ workspace: makeWorkspace(), run: makeRun(), threadId: "thread-1" });
+    renderPanel();
     const cleanPhaseRow = screen.getAllByTestId("workflow-phase-row")[0];
 
     // Phase A ("Discover route files") is collapsed by default (only the
@@ -253,7 +252,7 @@ describe("OrchestrationPanel — phases level", () => {
 
 describe("OrchestrationPanel — agent detail drill-in", () => {
   it("shows the prompt, recent tool calls, and result on row click", () => {
-    renderPanel({ workspace: makeWorkspace(), run: makeRun(), threadId: "thread-1" });
+    renderPanel();
     const row = screen.getAllByTestId("workflow-phase-row")[1];
     fireEvent.click(within(row).getByText("routes/billing.ts"));
 
@@ -269,10 +268,11 @@ describe("OrchestrationPanel — agent detail drill-in", () => {
     ).toBeInTheDocument();
     // Phases level is gone while drilled in.
     expect(screen.queryByTestId("workflow-phase-row")).toBeNull();
+    expect(screen.getByRole("button", { name: "Restart agent" })).toBeDisabled();
   });
 
   it("shows the live activity line instead of a result while the agent is running", () => {
-    renderPanel({ workspace: makeWorkspace(), run: makeRun(), threadId: "thread-1" });
+    renderPanel();
     const row = screen.getAllByTestId("workflow-phase-row")[1];
     fireEvent.click(within(row).getByText("routes/orders.ts"));
 
@@ -283,9 +283,8 @@ describe("OrchestrationPanel — agent detail drill-in", () => {
 
 describe("OrchestrationPanel — stopped run", () => {
   it("never shows a check on a phase that did not finish its work", () => {
-    renderPanel({
-      workspace: makeWorkspace(),
-      run: run({
+    renderPanel(
+      run({
         status: "stopped",
         plannedPhases: [
           { title: "Discover", detail: null },
@@ -298,8 +297,9 @@ describe("OrchestrationPanel — stopped run", () => {
           phase({ title: "Verify", detail: "~1 agent", agents: [] }),
         ],
       }),
-      threadId: "thread-1",
-    });
+    );
+    // A finished run has nothing to stop.
+    expect(screen.queryByTestId("workflow-stop")).toBeNull();
     const statuses = screen
       .getAllByTestId("workflow-phase-status")
       .map((el) => el.getAttribute("data-status"));
@@ -313,9 +313,8 @@ describe("OrchestrationPanel — stopped run", () => {
   });
 
   it("gives an interrupted agent's drill-in header a dash, not a check", () => {
-    renderPanel({
-      workspace: makeWorkspace(),
-      run: run({
+    renderPanel(
+      run({
         status: "stopped",
         phases: [
           phase({
@@ -324,8 +323,7 @@ describe("OrchestrationPanel — stopped run", () => {
           }),
         ],
       }),
-      threadId: "thread-1",
-    });
+    );
     const row = screen.getAllByTestId("workflow-phase-row")[0];
     // A finished run opens no phase; expand this one first.
     fireEvent.click(within(row).getAllByRole("button")[0]);
@@ -338,7 +336,7 @@ describe("OrchestrationPanel — stopped run", () => {
 
 describe("OrchestrationPanel — controls", () => {
   it("offers no dead Pause control and calls the interrupt command from Stop while running", () => {
-    renderPanel({ workspace: makeWorkspace(), run: makeRun(), threadId: "thread-1" });
+    renderPanel();
     expect(screen.queryByTestId("workflow-pause")).toBeNull();
 
     const stop = screen.getByTestId("workflow-stop");
@@ -349,7 +347,7 @@ describe("OrchestrationPanel — controls", () => {
 
   it("answers a pending approval from the panel", async () => {
     const pending = run({ status: "pending_approval", approvalRequestId: "req-wf" });
-    renderPanel({ workspace: makeWorkspace(), run: pending, threadId: "thread-1" });
+    renderPanel(pending);
     expect(screen.queryByTestId("workflow-stop")).toBeNull();
 
     fireEvent.click(screen.getByTestId("workflow-approve"));
@@ -366,7 +364,7 @@ describe("OrchestrationPanel — controls", () => {
   it("restores the approval controls when the decision fails to send", async () => {
     mocks.respondToRequest.mockRejectedValueOnce(new Error("offline"));
     const pending = run({ status: "pending_approval", approvalRequestId: "req-wf" });
-    renderPanel({ workspace: makeWorkspace(), run: pending, threadId: "thread-1" });
+    renderPanel(pending);
     fireEvent.click(screen.getByTestId("workflow-deny"));
     expect(mocks.respondToRequest).toHaveBeenLastCalledWith(
       "claude",
@@ -397,7 +395,7 @@ describe("OrchestrationPanel — controls", () => {
       },
     };
     const pending = run({ status: "pending_approval", approvalRequestId: "req-wf" });
-    renderPanel({ workspace: makeWorkspace(), run: pending, threadId: "thread-1" });
+    renderPanel(pending);
     expect(screen.getByTestId("workflow-approve")).toBeDisabled();
     expect(screen.getByTestId("workflow-deny")).toBeDisabled();
     mocks.respondToRequest.mockClear();
@@ -405,19 +403,4 @@ describe("OrchestrationPanel — controls", () => {
     expect(mocks.respondToRequest).not.toHaveBeenCalled();
   });
 
-  it("shows no Stop control once the run is terminal", () => {
-    renderPanel({
-      workspace: makeWorkspace(),
-      run: run({ status: "completed", phases: [] }),
-      threadId: "thread-1",
-    });
-    expect(screen.queryByTestId("workflow-stop")).toBeNull();
-  });
-
-  it("disables Restart agent in the drill-in", () => {
-    renderPanel({ workspace: makeWorkspace(), run: makeRun(), threadId: "thread-1" });
-    const row = screen.getAllByTestId("workflow-phase-row")[1];
-    fireEvent.click(within(row).getByText("routes/billing.ts"));
-    expect(screen.getByRole("button", { name: "Restart agent" })).toBeDisabled();
-  });
 });

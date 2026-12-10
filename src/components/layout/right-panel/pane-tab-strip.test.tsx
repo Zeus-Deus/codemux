@@ -147,21 +147,19 @@ function stubLayout(widths: {
 
 afterEach(cleanup);
 
+/** Press on `el` at `fromX`, optionally move to `toX`, and release there. */
+function drag(el: HTMLElement, fromX: number, toX = fromX) {
+  fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: fromX, clientY: 14 });
+  if (toX !== fromX) {
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: toX, clientY: 14 });
+  }
+  fireEvent.pointerUp(document, { pointerId: 1, button: 0, clientX: toX, clientY: 14 });
+}
+
 describe("PaneTabStrip — drag-to-reorder", () => {
   it("selects on a plain click and never reorders", () => {
     const { chip, onSelect, onReorder } = renderStrip();
-    fireEvent.pointerDown(chip("changes"), {
-      pointerId: 1,
-      button: 0,
-      clientX: 150,
-      clientY: 14,
-    });
-    fireEvent.pointerUp(document, {
-      pointerId: 1,
-      button: 0,
-      clientX: 150,
-      clientY: 14,
-    });
+    drag(chip("changes"), 150);
     fireEvent.click(screen.getByText("Changes"));
     expect(onSelect).toHaveBeenCalledWith("changes");
     expect(onReorder).not.toHaveBeenCalled();
@@ -193,18 +191,7 @@ describe("PaneTabStrip — drag-to-reorder", () => {
 
   it("swallows the click a real drag leaves behind", () => {
     const { chip, onSelect } = renderStrip();
-    fireEvent.pointerDown(chip("changes"), {
-      pointerId: 1,
-      button: 0,
-      clientX: 150,
-      clientY: 14,
-    });
-    fireEvent.pointerMove(document, {
-      pointerId: 1,
-      clientX: 260,
-      clientY: 14,
-    });
-    fireEvent.pointerUp(document, { pointerId: 1, clientX: 260, clientY: 14 });
+    drag(chip("changes"), 150, 260);
     fireEvent.click(screen.getByText("Changes"));
     expect(onSelect).not.toHaveBeenCalled();
   });
@@ -212,27 +199,21 @@ describe("PaneTabStrip — drag-to-reorder", () => {
   it("never starts a drag from the close button, which still closes", () => {
     const { onClose, onReorder } = renderStrip();
     const close = screen.getByLabelText("Close Files");
-    fireEvent.pointerDown(close, {
-      pointerId: 1,
-      button: 0,
-      clientX: 90,
-      clientY: 14,
-    });
-    fireEvent.pointerMove(document, {
-      pointerId: 1,
-      clientX: 260,
-      clientY: 14,
-    });
-    fireEvent.pointerUp(document, { pointerId: 1, clientX: 260, clientY: 14 });
+    drag(close, 90, 260);
     fireEvent.click(close);
     expect(onReorder).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledWith("files");
   });
 
+  // The close button sits over the tab's trailing edge, after the label, so
+  // it never pushes the label or the neighbours when it appears — and it
+  // stays inert until it shows.
   it("keeps the close button off the label, and inert until it shows", () => {
     renderStrip();
     const close = screen.getByLabelText("Close Files");
     const label = close.previousElementSibling as HTMLElement;
+    expect(label).toHaveTextContent("Files");
+    expect(close).toHaveClass("absolute");
     // The label reserves the close button's width instead of sitting under it.
     expect(label.className).toMatch(/(^|\s)pr-6(\s|$)/);
     expect(close.className).toMatch(/(^|\s)pointer-events-none(\s|$)/);
@@ -275,21 +256,6 @@ describe("PaneTabStrip — overflow", () => {
     expect(scroller.scrollLeft).toBe(120);
   });
 
-  // Tabs are plain text: a row too narrow for them scrolls and lists them,
-  // it never drops a label.
-  it("keeps every label and close button when the row overflows", () => {
-    const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
-    try {
-      renderStrip();
-      for (const label of ["Files", "Changes", "README.md"]) {
-        expect(screen.getByText(label)).toBeInTheDocument();
-        expect(screen.getByLabelText(`Close ${label}`)).toBeInTheDocument();
-      }
-    } finally {
-      restore();
-    }
-  });
-
   it("marks the selected tab with the soft fill and weight, the rest muted", () => {
     renderStrip({ activeTab: "changes" });
     const active = screen.getByTestId("changes-tab");
@@ -323,17 +289,6 @@ describe("PaneTabStrip — overflow", () => {
     },
   );
 
-  // A badge can be a count plus a status symbol (Review); the two sit in
-  // one row instead of stacking out of the chip.
-  it("lays a badge's count and symbol out in a row, in quiet ink", () => {
-    renderStrip();
-    expect(screen.getByText("4")).toHaveClass(
-      "inline-flex",
-      "items-center",
-      "text-subtle-foreground",
-    );
-  });
-
   describe("tab list while tabs are out of view", () => {
     const listRow = (list: HTMLElement, label: string) =>
       within(list).getByText(label).closest("button") as HTMLButtonElement;
@@ -348,10 +303,16 @@ describe("PaneTabStrip — overflow", () => {
       }
     });
 
-    it("lists every open tab and selects a hidden one", async () => {
+    // Tabs are plain text: a row too narrow for them scrolls and lists them,
+    // it never drops a label.
+    it("keeps every label, lists every open tab and selects a hidden one", async () => {
       const restore = stubLayout({ header: 600, tabs: 700, scroller: 100 });
       try {
         const { onSelect } = renderStrip();
+        for (const label of ["Files", "Changes", "README.md"]) {
+          expect(screen.getByText(label)).toBeInTheDocument();
+          expect(screen.getByLabelText(`Close ${label}`)).toBeInTheDocument();
+        }
         fireEvent.click(screen.getByLabelText("Open tabs"));
         const popover = await screen.findByTestId(
           "right-panel-tabs-overflow-popover",
@@ -566,17 +527,5 @@ describe("PaneTabStrip — overflow", () => {
     } finally {
       restore();
     }
-  });
-
-  // The close button sits over the tab's trailing edge, so it never pushes
-  // the label or the neighbours when it appears.
-  it("puts the close affordance after the label, over the tab's trailing edge", () => {
-    renderStrip();
-    const close = screen.getByLabelText("Close Changes");
-    const label = screen.getByText("Changes");
-    expect(
-      label.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(close).toHaveClass("absolute");
   });
 });

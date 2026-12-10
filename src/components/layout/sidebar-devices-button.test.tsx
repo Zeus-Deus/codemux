@@ -88,80 +88,56 @@ describe("SidebarDevicesButton", () => {
     expect(screen.queryByTestId("sidebar-devices-dot")).toBeNull();
   });
 
-  it("shows a green dot and counts online devices in the tooltip", async () => {
-    hosts = [host(1, "zeus"), host(2, "pandora")];
-    statuses = { 1: status(1, { reachable: true }), 2: status(2, { reachable: true }) };
+  it.each([
+    {
+      name: "a green dot counting online devices",
+      tone: "green",
+      tooltip: "Devices · 2 online",
+      arrange: () => {
+        hosts = [host(1, "zeus"), host(2, "pandora")];
+        statuses = { 1: status(1, { reachable: true }), 2: status(2, { reachable: true }) };
+      },
+    },
+    {
+      name: "amber naming the branch and device when a branch diverged",
+      tone: "amber",
+      tooltip: "Devices · bypass-share-limit-owner diverged on zeus",
+      arrange: () => {
+        hosts = [host(1, "zeus")];
+        statuses = { 1: status(1, { reachable: true }) };
+        rows = [
+          syncRow({ id: 10, git_branch: "bypass-share-limit-owner", git_head_sha: "aaa", host_server_id: null }),
+          syncRow({ id: 11, git_branch: "bypass-share-limit-owner", git_head_sha: "bbb", host_server_id: "srv-zeus" }),
+        ];
+      },
+    },
+    {
+      name: "amber repeating a degraded device's note",
+      tone: "amber",
+      tooltip: "Devices · nas: codemux-remote is not installed",
+      arrange: () => {
+        hosts = [host(3, "nas")];
+        statuses = {
+          3: status(3, { reachable: true, last_error: "codemux-remote is not installed" }),
+        };
+      },
+    },
+    {
+      name: "amber for a failed transfer recorded in the app store",
+      tone: "amber",
+      tooltip: "Devices · Pull failed: partpilot",
+      arrange: () => {
+        hosts = [host(1, "zeus")];
+        statuses = { 1: status(1, { reachable: true }) };
+        useAppStore.getState().setWorkspacePushPullError("Pull failed: partpilot");
+      },
+    },
+  ])("shows $name", async ({ arrange, tone, tooltip }) => {
+    arrange();
     renderButton();
 
-    expect(screen.getByTestId("sidebar-devices-dot")).toHaveAttribute(
-      "data-tone",
-      "green",
-    );
+    expect(screen.getByTestId("sidebar-devices-dot")).toHaveAttribute("data-tone", tone);
     await userEvent.hover(screen.getByTestId("sidebar-devices"));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "Devices · 2 online",
-    );
-  });
-
-  it("turns amber and names the branch and device when a branch diverged", async () => {
-    hosts = [host(1, "zeus")];
-    statuses = { 1: status(1, { reachable: true }) };
-    rows = [
-      syncRow({
-        id: 10,
-        git_branch: "bypass-share-limit-owner",
-        git_head_sha: "aaa",
-        host_server_id: null,
-      }),
-      syncRow({
-        id: 11,
-        git_branch: "bypass-share-limit-owner",
-        git_head_sha: "bbb",
-        host_server_id: "srv-zeus",
-      }),
-    ];
-    renderButton();
-
-    expect(screen.getByTestId("sidebar-devices-dot")).toHaveAttribute(
-      "data-tone",
-      "amber",
-    );
-    await userEvent.hover(screen.getByTestId("sidebar-devices"));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "Devices · bypass-share-limit-owner diverged on zeus",
-    );
-  });
-
-  it("turns amber for a degraded device and repeats its note", async () => {
-    hosts = [host(3, "nas")];
-    statuses = {
-      3: status(3, { reachable: true, last_error: "codemux-remote is not installed" }),
-    };
-    renderButton();
-
-    expect(screen.getByTestId("sidebar-devices-dot")).toHaveAttribute(
-      "data-tone",
-      "amber",
-    );
-    await userEvent.hover(screen.getByTestId("sidebar-devices"));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "Devices · nas: codemux-remote is not installed",
-    );
-  });
-
-  it("turns amber for a failed transfer recorded in the app store", async () => {
-    hosts = [host(1, "zeus")];
-    statuses = { 1: status(1, { reachable: true }) };
-    useAppStore.getState().setWorkspacePushPullError("Pull failed: partpilot");
-    renderButton();
-
-    expect(screen.getByTestId("sidebar-devices-dot")).toHaveAttribute(
-      "data-tone",
-      "amber",
-    );
-    await userEvent.hover(screen.getByTestId("sidebar-devices"));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "Devices · Pull failed: partpilot",
-    );
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(tooltip);
   });
 });

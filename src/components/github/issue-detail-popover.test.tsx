@@ -69,7 +69,7 @@ describe("IssueDetailPopover", () => {
     expect(skeletons.length).toBeGreaterThan(0);
   });
 
-  it("renders full issue content after fetch", async () => {
+  it("renders full issue content after fetch and opens it on GitHub via openUrl", async () => {
     const { view } = renderPopover();
     clickTrigger(view);
     await flush();
@@ -77,22 +77,16 @@ describe("IssueDetailPopover", () => {
     const popover = getPopover()!;
     expect(popover.textContent).toContain("Add dark mode");
     expect(popover.textContent).toContain("#104");
-    expect(popover.textContent).toContain("enhancement");
-    expect(popover.textContent).toContain("ui");
     expect(popover.textContent).toContain("zeus, alice");
     expect(popover.textContent).toContain("We need dark mode support.");
-  });
-
-  it("renders labels as badges", async () => {
-    const { view } = renderPopover();
-    clickTrigger(view);
-    await flush();
-
-    const popover = getPopover()!;
-    const badges = popover.querySelectorAll("[data-slot='badge']");
-    const badgeTexts = Array.from(badges).map((b) => b.textContent);
+    const badgeTexts = Array.from(popover.querySelectorAll("[data-slot='badge']")).map((b) => b.textContent);
     expect(badgeTexts).toContain("enhancement");
     expect(badgeTexts).toContain("ui");
+
+    fireEvent.click(within(popover).getByText("Open on GitHub"));
+    expect(mockOpenUrl).toHaveBeenCalledWith(
+      "https://github.com/org/repo/issues/104",
+    );
   });
 
   it("shows 'No description provided.' when body is null", async () => {
@@ -121,20 +115,6 @@ describe("IssueDetailPopover", () => {
     await flush();
 
     expect(popover.textContent).toContain("Add dark mode");
-  });
-
-  it("opens GitHub URL via openUrl", async () => {
-    const { view } = renderPopover();
-    clickTrigger(view);
-    await flush();
-
-    const popover = getPopover()!;
-    const openBtn = within(popover).getByText("Open on GitHub");
-    fireEvent.click(openBtn);
-
-    expect(mockOpenUrl).toHaveBeenCalledWith(
-      "https://github.com/org/repo/issues/104",
-    );
   });
 
   it("click on chip does NOT propagate to parent", async () => {

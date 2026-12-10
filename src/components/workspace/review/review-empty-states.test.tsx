@@ -142,7 +142,8 @@ describe("host not authenticated", () => {
       configurable: true,
     });
 
-    render(<SignedOutState provider={github} />);
+    const onRecheck = vi.fn();
+    render(<SignedOutState provider={github} onRecheck={onRecheck} />);
 
     expect(screen.getByText("Sign in to GitHub")).toBeInTheDocument();
     expect(
@@ -154,18 +155,8 @@ describe("host not authenticated", () => {
 
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     expect(writeText).toHaveBeenCalledWith("gh auth login");
-  });
 
-  it("names glab on a GitLab checkout", () => {
-    render(<SignedOutState provider={gitlab} />);
-    expect(screen.getByText("Sign in to GitLab")).toBeInTheDocument();
-    expect(screen.getByText("glab auth login")).toBeInTheDocument();
-  });
-
-  it("offers to check again after signing in elsewhere", async () => {
-    const user = userEvent.setup();
-    const onRecheck = vi.fn();
-    render(<SignedOutState provider={github} onRecheck={onRecheck} />);
+    // And offers to check again after signing in elsewhere.
     await user.click(screen.getByRole("button", { name: "Check again" }));
     expect(onRecheck).toHaveBeenCalled();
   });

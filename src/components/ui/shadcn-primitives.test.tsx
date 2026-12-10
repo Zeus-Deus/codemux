@@ -22,13 +22,10 @@ import { NativeSelect } from "./native-select";
 afterEach(() => cleanup());
 
 describe("splitKeyCombo / KbdKeys", () => {
-  it("splits a combo into one cap per key", () => {
+  it("splits a combo into one cap per key, keeping a plus key", () => {
     expect(splitKeyCombo("Ctrl+Shift+P")).toEqual(["Ctrl", "Shift", "P"]);
     expect(splitKeyCombo("Escape")).toEqual(["Escape"]);
     expect(splitKeyCombo("+")).toEqual(["+"]);
-  });
-
-  it("keeps a plus key at the end of a combo", () => {
     expect(splitKeyCombo("Ctrl++")).toEqual(["Ctrl", "+"]);
   });
 

@@ -292,21 +292,18 @@ describe("resolveDetailsCardPlacement", () => {
     ).toBeNull();
   });
 
-  it("pins beside the chat in a 1440px window with the sidebar open", () => {
+  it.each([
     // 1440 − 288 sidebar: the chat lane gives up the card's width.
-    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 1152 })).not.toBeNull();
-  });
-
-  it("falls back to the popover when the card would crowd the chat", () => {
+    ["pins beside the chat in a 1440px window with the sidebar open", 1152, 900, true],
     // 900 − 4 − 280 = 616px, short of the 39rem (624px) lane.
-    expect(resolveDetailsCardPlacement({ ...base, columnWidth: 900 })).toBeNull();
+    ["falls back to the popover when the card would crowd the chat", 900, 900, false],
+    ["falls back to the popover in a window too short for the card", 1600, 200, false],
+  ])("%s", (_label, columnWidth, viewportHeight, pins) => {
+    expect(
+      resolveDetailsCardPlacement({ ...base, columnWidth, viewportHeight }) !== null,
+    ).toBe(pins);
   });
 
-  it("falls back to the popover in a window too short for the card", () => {
-    expect(
-      resolveDetailsCardPlacement({ ...base, columnWidth: 1600, viewportHeight: 200 }),
-    ).toBeNull();
-  });
 });
 
 describe("WorkspaceDetailsToggle — pinned", () => {
@@ -376,30 +373,21 @@ describe("WorkspaceDetailsToggle — pinned", () => {
     expect(screen.queryByText(/Open in/)).toBeNull();
   });
 
-  it("pushes from the primary git action on a clean tree that is ahead", async () => {
+  it.each([
+    ["pushes from the primary git action on a clean tree that is ahead", true, 2, "Push 2", false],
+    ["publishes a branch that has no upstream yet", false, 0, "Publish branch", true],
+  ])("%s", async (_label, hasUpstream, ahead, label, publish) => {
+    mocks.hasUpstream = hasUpstream;
     mocks.workspace = makeWorkspace({
       git_changed_files: 0,
       git_additions: 0,
       git_deletions: 0,
-      git_ahead: 2,
+      git_ahead: ahead,
     });
     renderToggle();
     await flush();
-    await userEvent.click(screen.getByText("Push 2"));
-    expect(mocks.gitPushChanges).toHaveBeenCalledWith("/p/.worktrees/feat-x", false);
-  });
-
-  it("publishes a branch that has no upstream yet", async () => {
-    mocks.hasUpstream = false;
-    mocks.workspace = makeWorkspace({
-      git_changed_files: 0,
-      git_additions: 0,
-      git_deletions: 0,
-    });
-    renderToggle();
-    await flush();
-    await userEvent.click(screen.getByText("Publish branch"));
-    expect(mocks.gitPushChanges).toHaveBeenCalledWith("/p/.worktrees/feat-x", true);
+    await userEvent.click(screen.getByText(label));
+    expect(mocks.gitPushChanges).toHaveBeenCalledWith("/p/.worktrees/feat-x", publish);
   });
 
   it("offers Initialize Git for a project folder that is not a repository", () => {
@@ -452,9 +440,14 @@ describe("WorkspaceDetailsToggle — popover (narrow column)", () => {
 });
 
 describe("WorkspaceDetailsToggle — non-chat surfaces", () => {
-  it("does not pin over a terminal surface, however wide the column", async () => {
-    mocks.workspace = makeWorkspace({ surfaces: [TERMINAL_SURFACE] });
-    renderToggle({ columnWidth: 2400 });
+  it.each([
+    ["a terminal surface, however wide the column", { surfaces: [TERMINAL_SURFACE] }, 2400],
+    // Regression: selecting an editor/diff tab leaves `active_surface_id` on
+    // the chat.
+    ["an editor tab selected after a chat tab", { active_tab_id: "tab-editor" }, 1600],
+  ])("does not pin over %s", async (_label, overrides, columnWidth) => {
+    mocks.workspace = makeWorkspace(overrides);
+    renderToggle({ columnWidth });
     await flush();
     expect(useUIStore.getState().workspaceDetailsMode).toBe("popover");
     expect(screen.queryByTestId("workspace-details-card")).toBeNull();
@@ -616,17 +609,11 @@ describe("WorkspaceDetailsToggle — round-2 regressions", () => {
 });
 
 describe("WorkspaceDetailsToggle — Mario review regressions", () => {
-  it("does not pin over an editor tab selected after a chat tab", async () => {
-    // Selecting an editor/diff tab leaves `active_surface_id` on the chat.
-    mocks.workspace = makeWorkspace({ active_tab_id: "tab-editor" });
-    renderToggle();
-    await flush();
-    expect(useUIStore.getState().workspaceDetailsMode).toBe("popover");
-    expect(screen.queryByTestId("workspace-details-card")).toBeNull();
-  });
-
-  it("offers no local git actions for a workspace that lives on another device", async () => {
-    mocks.workspace = makeWorkspace({ host_id: 7 } as Partial<WorkspaceSnapshot>);
+  it.each([
+    ["a workspace that lives on another device", { host_id: 7 }],
+    ["an attach-in-place workspace", { attach_only: true }],
+  ])("offers no local git actions for %s", async (_label, overrides) => {
+    mocks.workspace = makeWorkspace(overrides as Partial<WorkspaceSnapshot>);
     renderToggle();
     await flush();
     expect(screen.queryByRole("button", { name: "Git actions" })).toBeNull();
@@ -636,12 +623,6 @@ describe("WorkspaceDetailsToggle — Mario review regressions", () => {
     expect(screen.getByRole("button", { name: /Changes/ })).toBeInTheDocument();
   });
 
-  it("offers no local git actions for an attach-in-place workspace", async () => {
-    mocks.workspace = makeWorkspace({ attach_only: true } as Partial<WorkspaceSnapshot>);
-    renderToggle();
-    await flush();
-    expect(screen.queryByRole("button", { name: "Git actions" })).toBeNull();
-  });
 });
 
 describe("WorkspaceDetailsToggle — issue and live rows", () => {

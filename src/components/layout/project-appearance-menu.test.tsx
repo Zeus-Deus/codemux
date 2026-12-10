@@ -109,16 +109,14 @@ afterEach(() => {
 });
 
 describe("ProjectAppearanceMenu", () => {
-  it("names the project it will affect, so the menu is unambiguous", async () => {
-    renderMenu();
+  it("names the project and offers 'Set image…', which opens the dialog rather than saving inline", async () => {
+    const onRequest = vi.fn();
+    renderMenu(onRequest);
     await flushLoad();
     expect(screen.getByText(/codemux/)).toBeInTheDocument();
-  });
-
-  it("offers 'Set image…' when the project has no image yet", async () => {
-    renderMenu();
-    await flushLoad();
-    expect(screen.getByRole("menuitem", { name: /Set image/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Set image/ }));
+    expect(onRequest).toHaveBeenCalledTimes(1);
+    expect(dbSetUiState).not.toHaveBeenCalled();
   });
 
   it("offers 'Change image…' once an image is stored", async () => {
@@ -128,22 +126,6 @@ describe("ProjectAppearanceMenu", () => {
     expect(
       screen.getByRole("menuitem", { name: /Change image/ }),
     ).toBeInTheDocument();
-  });
-
-  it("opens the image dialog rather than saving inline", async () => {
-    const onRequest = vi.fn();
-    renderMenu(onRequest);
-    await flushLoad();
-    fireEvent.click(screen.getByRole("menuitem", { name: /Set image/ }));
-    expect(onRequest).toHaveBeenCalledTimes(1);
-    expect(dbSetUiState).not.toHaveBeenCalled();
-  });
-
-  it("persists a picked color under the project's color key", async () => {
-    renderMenu();
-    await flushLoad();
-    fireEvent.click(screen.getByRole("menuitem", { name: /Teal/ }));
-    expect(dbSetUiState).toHaveBeenCalledWith(`project.color:${PATH}`, "#14b8a6");
   });
 
   it("clears the color by writing an empty value, not deleting the key", async () => {
@@ -174,7 +156,7 @@ describe("ProjectAppearanceMenu", () => {
 });
 
 describe("project appearance propagation", () => {
-  it("repaints every surface of the same project on a color write", async () => {
+  it("persists a picked color and repaints every surface of the same project", async () => {
     render(
       <>
         <AppearanceProbe testId="card" />
@@ -197,6 +179,7 @@ describe("project appearance propagation", () => {
     // per-component hook had: a write only showed up on the next remount.
     expect(screen.getByTestId("card")).toHaveAttribute("data-color", "#a855f7");
     expect(screen.getByTestId("rail")).toHaveAttribute("data-color", "#a855f7");
+    expect(dbSetUiState).toHaveBeenCalledWith(`project.color:${PATH}`, "#a855f7");
   });
 
   it("reads a project's persisted appearance only once across many avatars", async () => {
@@ -253,24 +236,11 @@ describe("project appearance propagation", () => {
     expect(dbSetUiState).toHaveBeenCalledWith(`project.image.v:${PATH}`, "");
   });
 
-  it("does not let a slow load clobber a color the user just picked", async () => {
-    // Store holds a stale value; the user picks a new one before the read
-    // resolves. The in-flight read must not win.
-    persisted[`project.color:${PATH}`] = "#ef4444";
-    render(<AppearanceProbe testId="card" />);
-
-    act(() => {
-      useProjectAppearanceStore.getState().setColor(PATH, "#3b82f6");
-    });
-    await flushLoad();
-
-    expect(screen.getByTestId("card")).toHaveAttribute("data-color", "#3b82f6");
-  });
-
-  it("keeps the persisted image when a color pick races the initial load", async () => {
-    // Only the color was written while the read was in flight — the untouched
-    // persisted image (and its cache-bust token) must still come through, not
-    // be dropped because "an entry already exists".
+  it("keeps a color picked during the initial load, and the persisted image", async () => {
+    // The in-flight read must not clobber the user's pick. Only the color
+    // was written while the read was in flight — the untouched persisted
+    // image (and its cache-bust token) must still come through, not be
+    // dropped because "an entry already exists".
     persisted[`project.color:${PATH}`] = "#ef4444";
     persisted[`project.image:${PATH}`] = "codemux.com";
     persisted[`project.image.v:${PATH}`] = "123";

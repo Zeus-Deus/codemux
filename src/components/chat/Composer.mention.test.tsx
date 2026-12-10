@@ -186,14 +186,18 @@ function typeIntoTextarea(value: string, cursor?: number): HTMLTextAreaElement {
 }
 
 describe("Composer @ mention popup (Step 8 Stage 2)", () => {
-  it("fetches files via listProjectFiles when the user types @<query>", async () => {
-    listProjectFilesMock.mockResolvedValue([makeMatch()]);
-    const onDraftChange = vi.fn();
-    renderComposer({ draft: "", onDraftChange });
+  it("fetches files via listProjectFiles when the user types @<query> and renders them as rows", async () => {
+    listProjectFilesMock.mockResolvedValue([
+      makeMatch({ path: "src/components/chat/Composer.tsx" }),
+      makeMatch({
+        path: "src/components/chat/ComposerFooter.tsx",
+        absolute_path: "/repo/src/components/chat/ComposerFooter.tsx",
+      }),
+    ]);
+    const { findByText } = renderComposer();
     typeIntoTextarea("@composer");
-    await waitFor(() => {
-      expect(listProjectFilesMock).toHaveBeenCalled();
-    });
+    expect(await findByText("src/components/chat/Composer.tsx")).toBeInTheDocument();
+    expect(await findByText("src/components/chat/ComposerFooter.tsx")).toBeInTheDocument();
     const [cwdArg, queryArg, limitArg] = listProjectFilesMock.mock.calls[0]!;
     expect(cwdArg).toBe("/repo");
     expect(queryArg).toBe("composer");
@@ -211,68 +215,24 @@ describe("Composer @ mention popup (Step 8 Stage 2)", () => {
     expect(queryArg).toBeNull();
   });
 
-  it("renders fetched matches as picker rows", async () => {
-    listProjectFilesMock.mockResolvedValue([
-      makeMatch({ path: "src/components/chat/Composer.tsx" }),
-      makeMatch({
-        path: "src/components/chat/ComposerFooter.tsx",
-        absolute_path: "/repo/src/components/chat/ComposerFooter.tsx",
-      }),
-    ]);
-    const { findByText } = renderComposer();
-    typeIntoTextarea("@comp");
-    expect(
-      await findByText("src/components/chat/Composer.tsx"),
-    ).toBeInTheDocument();
-    expect(
-      await findByText("src/components/chat/ComposerFooter.tsx"),
-    ).toBeInTheDocument();
-  });
-
-  it("calls onAttachFile and inserts an @<basename> token in the textarea", async () => {
-    // Stage 2.1 — inline-chip model: picking a file replaces the
-    // typed `@<query>` with `@<basename> ` so the token stays in the
-    // textarea and the mirror renders it as an inline chip.
-    const match = makeMatch();
+  // Stage 2.1 — inline-chip model: picking a file replaces the typed
+  // `@<query>` with `@<basename> ` where the query was, so the token stays
+  // in the textarea (prose preserved) and the mirror renders it as a chip.
+  // The trailing space lets the user keep typing.
+  it.each([
+    ["", "@composer", makeMatch(), "src/components/chat/Composer.tsx", "@Composer.tsx "],
+    ["prose before it", "hello @utils",
+      makeMatch({ path: "src/lib/utils.ts", absolute_path: "/repo/src/lib/utils.ts" }),
+      "src/lib/utils.ts", "hello @utils.ts "],
+  ])("calls onAttachFile and swaps the typed query for an @<basename> token (%s)", async (_name, typed, match, label, expected) => {
     listProjectFilesMock.mockResolvedValue([match]);
     const onAttachFile = vi.fn();
     const onDraftChange = vi.fn();
-    const { findByText } = renderControlled({
-      onAttachFile,
-      onDraftChange,
-    });
-    typeIntoTextarea("@composer");
-    const row = await findByText("src/components/chat/Composer.tsx");
-    fireEvent.click(row);
+    const { findByText } = renderControlled({ onAttachFile, onDraftChange });
+    typeIntoTextarea(typed);
+    fireEvent.click(await findByText(label));
     expect(onAttachFile).toHaveBeenCalledWith(match);
-    const calls = onDraftChange.mock.calls;
-    const lastDraftCall = calls[calls.length - 1];
-    expect(lastDraftCall?.[0]).toBe("@Composer.tsx ");
-  });
-
-  it("replaces the typed @<query> with the @<basename> token, preserving prose", async () => {
-    // Stage 2.1 — typing prose then `@<query>` and picking inserts
-    // the basename back where the query was: "hello @utils" → pick
-    // utils.ts → "hello @utils.ts " (trailing space lets the user
-    // keep typing without a manual keystroke).
-    const match = makeMatch({
-      path: "src/lib/utils.ts",
-      absolute_path: "/repo/src/lib/utils.ts",
-    });
-    listProjectFilesMock.mockResolvedValue([match]);
-    const onAttachFile = vi.fn();
-    const onDraftChange = vi.fn();
-    const { findByText } = renderControlled({
-      onAttachFile,
-      onDraftChange,
-    });
-    typeIntoTextarea("hello @utils");
-    const row = await findByText("src/lib/utils.ts");
-    fireEvent.click(row);
-    expect(onAttachFile).toHaveBeenCalledWith(match);
-    const calls = onDraftChange.mock.calls;
-    const finalText = calls[calls.length - 1]?.[0];
-    expect(finalText).toBe("hello @utils.ts ");
+    expect(onDraftChange.mock.calls[onDraftChange.mock.calls.length - 1]?.[0]).toBe(expected);
   });
 
   it("Esc closes the mention popup without picking", async () => {
@@ -341,18 +301,23 @@ describe("Composer @issue: mention popup (Step 8 Stage 4)", () => {
     expect(listGithubIssuesMock).not.toHaveBeenCalled();
   });
 
-  it("renders fetched issues as picker rows", async () => {
+  it("renders fetched issues as rows: open with CircleDot + text-ok, closed with CircleCheck + muted", async () => {
+    // Stage 4 polish — the mention popup must visually match the
+    // IssuePickerPanel that the `+ → Issue…` path mounts, so users get a
+    // consistent open/closed signal regardless of how they reached it.
     listGithubIssuesMock.mockResolvedValue([
-      makeIssue({ number: 92, title: "Backend endpoints" }),
+      makeIssue({ number: 92, title: "Backend endpoints", state: "Open" }),
       makeIssue({ number: 70, title: "Dark mode toggle", state: "Closed" }),
     ]);
-    const { findByText } = renderComposer({
+    const { container, findByText } = renderComposer({
       repoSupported: true,
       providerAuthenticated: true,
     });
     typeIntoTextarea("@issue:");
     expect(await findByText("Backend endpoints")).toBeInTheDocument();
     expect(await findByText("Dark mode toggle")).toBeInTheDocument();
+    expect(container.querySelectorAll("svg.lucide-circle-dot.text-ok")).toHaveLength(1);
+    expect(container.querySelectorAll("svg.lucide-circle-check.text-muted-foreground")).toHaveLength(1);
   });
 
   it("calls onAttachIssue and inserts an @#<n> token on pick", async () => {
@@ -375,63 +340,17 @@ describe("Composer @issue: mention popup (Step 8 Stage 4)", () => {
     expect(finalDraft).toBe("@#92 ");
   });
 
-  it("shows the not-a-github-repo footer when preflight reports false", async () => {
-    const { findByText } = renderComposer({ repoSupported: false });
+  // Don't call gh when we already know it'd fail. A missing CLI points at
+  // the download, not a login.
+  it.each([
+    ["preflight reports no GitHub repo", { repoSupported: false }, "Not a GitHub repo."],
+    ["authentication is missing", { repoSupported: true, providerAuthenticated: false }, "Sign in with: gh auth login"],
+    ["the CLI is missing", { repoSupported: true, providerCliInstalled: false, providerAuthenticated: false }, "Install gh from cli.github.com"],
+  ] as const)("shows a footer instead of fetching when %s", async (_name, props, footer) => {
+    const { findByText } = renderComposer(props);
     typeIntoTextarea("@issue:foo");
-    expect(await findByText("Not a GitHub repo.")).toBeInTheDocument();
-    // Don't call gh when we already know it'd fail.
+    expect(await findByText(footer)).toBeInTheDocument();
     expect(listGithubIssuesMock).not.toHaveBeenCalled();
-  });
-
-  it("shows the gh-auth footer when authentication is missing", async () => {
-    const { findByText } = renderComposer({
-      repoSupported: true,
-      providerAuthenticated: false,
-    });
-    typeIntoTextarea("@issue:foo");
-    expect(await findByText("Sign in with: gh auth login")).toBeInTheDocument();
-    expect(listGithubIssuesMock).not.toHaveBeenCalled();
-  });
-
-  it("points at the download, not a login, when the CLI is missing", async () => {
-    const { findByText } = renderComposer({
-      repoSupported: true,
-      providerCliInstalled: false,
-      providerAuthenticated: false,
-    });
-    typeIntoTextarea("@issue:foo");
-    expect(
-      await findByText("Install gh from cli.github.com"),
-    ).toBeInTheDocument();
-    expect(listGithubIssuesMock).not.toHaveBeenCalled();
-  });
-
-  it("renders open issues with CircleDot + text-ok and closed with CircleCheck + muted", async () => {
-    // Stage 4 polish — the mention popup must visually match the
-    // IssuePickerPanel that the `+ → Issue…` path mounts. Both
-    // surfaces use CircleDot (filled) tinted `text-ok` for open
-    // and CircleCheck (with tick) muted for closed, so users get a
-    // consistent open/closed signal regardless of how they reached
-    // the picker.
-    listGithubIssuesMock.mockResolvedValue([
-      makeIssue({ number: 92, title: "Open thing", state: "Open" }),
-      makeIssue({ number: 70, title: "Closed thing", state: "Closed" }),
-    ]);
-    const { container, findByText } = renderComposer({
-      repoSupported: true,
-      providerAuthenticated: true,
-    });
-    typeIntoTextarea("@issue:");
-    await findByText("Open thing");
-    await findByText("Closed thing");
-    expect(
-      container.querySelectorAll("svg.lucide-circle-dot.text-ok").length,
-    ).toBe(1);
-    expect(
-      container.querySelectorAll(
-        "svg.lucide-circle-check.text-muted-foreground",
-      ).length,
-    ).toBe(1);
   });
 });
 

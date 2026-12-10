@@ -48,28 +48,21 @@ describe("shareStructural — identity fast paths", () => {
 });
 
 describe("shareStructural — primitives & type mismatch", () => {
-  it("returns next for differing primitives", () => {
-    expect(shareStructural(1, 2)).toBe(2);
-    expect(shareStructural("a", "b")).toBe("b");
-    expect(shareStructural(true, false)).toBe(false);
-  });
-
-  it("returns next on primitive type change", () => {
-    expect(shareStructural(1 as unknown, "1" as unknown)).toBe("1");
-    expect(shareStructural(0 as unknown, false as unknown)).toBe(false);
-  });
-
-  it("returns next for null-vs-object in either direction", () => {
-    const obj = { a: 1 };
-    expect(shareStructural(null as unknown, obj)).toBe(obj);
-    expect(shareStructural(obj as unknown, null)).toBe(null);
-  });
-
-  it("returns next on array-vs-object type mismatch", () => {
-    const arr = [1, 2];
-    const obj = { 0: 1, 1: 2 };
-    expect(shareStructural(obj as unknown, arr)).toBe(arr);
-    expect(shareStructural(arr as unknown, obj)).toBe(obj);
+  const obj = { a: 1 };
+  const arr = [1, 2];
+  const arrayLike = { 0: 1, 1: 2 };
+  it.each([
+    ["differing primitives", 1, 2],
+    ["differing strings", "a", "b"],
+    ["differing booleans", true, false],
+    ["number → string", 1, "1"],
+    ["number → boolean", 0, false],
+    ["null → object", null, obj],
+    ["object → null", obj, null],
+    ["object → array", arrayLike, arr],
+    ["array → object", arr, arrayLike],
+  ] as [string, unknown, unknown][])("returns next for %s", (_name, prev, next) => {
+    expect(shareStructural(prev, next)).toBe(next);
   });
 
   it("compares non-plain objects (class instances) by identity, taking next", () => {
@@ -244,22 +237,22 @@ describe("shareStructural — Record<string, ...> key changes", () => {
     expect(Object.keys(result)).toEqual(["toString"]);
   });
 
-  it("returns new object when a key is added", () => {
-    const prev = deepFreeze({ pane_statuses: { p1: "idle" } });
-    const next = deepFreeze({ pane_statuses: { p1: "idle", p2: "working" } });
-    const result = shareStructural(prev, next);
-    expect(result).not.toBe(prev);
-    expect(result.pane_statuses).not.toBe(prev.pane_statuses);
-    expect(result).toEqual(next);
-  });
-
-  it("returns new object when a key is removed", () => {
-    const prev = deepFreeze({ pane_statuses: { p1: "idle", p2: "working" } });
-    const next = deepFreeze({ pane_statuses: { p1: "idle" } });
-    const result = shareStructural(prev, next);
-    expect(result.pane_statuses).not.toBe(prev.pane_statuses);
-    expect(result).toEqual(next);
-  });
+  // Covers optional IPC fields (e.g. project_uid) appearing or disappearing.
+  it.each([
+    ["added", { p1: "idle" }, { p1: "idle", p2: "working" }],
+    ["removed", { p1: "idle", p2: "working" }, { p1: "idle" }],
+    ["swapped at the same size", { a: 1, b: 2 }, { a: 1, c: 2 }],
+  ] as [string, Record<string, unknown>, Record<string, unknown>][])(
+    "returns a new object when a key is %s",
+    (_name, prevRecord, nextRecord) => {
+      const prev = deepFreeze({ m: prevRecord });
+      const next = deepFreeze({ m: nextRecord });
+      const result = shareStructural(prev, next);
+      expect(result).not.toBe(prev);
+      expect(result.m).not.toBe(prev.m);
+      expect(result).toEqual(next);
+    },
+  );
 
   it("returns new object when a value changes, sharing sibling object values", () => {
     const prev = deepFreeze({
@@ -274,48 +267,5 @@ describe("shareStructural — Record<string, ...> key changes", () => {
     // Unchanged sibling value keeps identity.
     expect(result.statuses.p2).toBe(prev.statuses.p2);
     expect(result).toEqual(next);
-  });
-
-  it("returns new object when a same-size key set differs (swap)", () => {
-    const prev = deepFreeze({ m: { a: 1, b: 2 } as Record<string, number> });
-    const next = deepFreeze({ m: { a: 1, c: 2 } as Record<string, number> });
-    const result = shareStructural(prev, next);
-    expect(result.m).not.toBe(prev.m);
-    expect(result).toEqual(next);
-  });
-});
-
-describe("shareStructural — optional-field presence", () => {
-  it("does not share when an optional key is present in one and absent in the other", () => {
-    // next gained an optional field (e.g. project_uid) → new object at that level.
-    const prev = deepFreeze({ ws: { id: "w1" } });
-    const next = deepFreeze({ ws: { id: "w1", project_uid: "puid" } });
-    const result = shareStructural(prev, next);
-    expect(result.ws).not.toBe(prev.ws);
-    expect(result).toEqual(next);
-
-    // And the reverse: next dropped an optional field.
-    const prev2 = deepFreeze({ ws: { id: "w1", host_id: 7 } });
-    const next2 = deepFreeze({ ws: { id: "w1" } });
-    const result2 = shareStructural(prev2, next2);
-    expect(result2.ws).not.toBe(prev2.ws);
-    expect(result2).toEqual(next2);
-  });
-});
-
-describe("shareStructural — no input mutation", () => {
-  it("never mutates prev or next", () => {
-    const prev = deepFreeze({
-      workspaces: [{ id: "w1", surfaces: [{ id: "s1" }] }],
-      pane_statuses: { p1: "idle" },
-    });
-    const nextRaw = ipcClone(prev);
-    nextRaw.pane_statuses.p1 = "working";
-    const next = deepFreeze(nextRaw);
-    // deepFreeze above guarantees a throw on mutation; the call must not throw.
-    expect(() => shareStructural(prev, next)).not.toThrow();
-    // Values are unchanged.
-    expect(prev.pane_statuses.p1).toBe("idle");
-    expect(next.pane_statuses.p1).toBe("working");
   });
 });

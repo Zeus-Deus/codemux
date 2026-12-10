@@ -57,6 +57,14 @@ function makeAskItem(
   };
 }
 
+/** Two single-select questions, one option each. */
+const TWO_QUESTIONS = {
+  questions: [
+    { header: "A", question: "Q1?", multiSelect: false, options: [{ label: "A1", description: "" }] },
+    { header: "B", question: "Q2?", multiSelect: false, options: [{ label: "B1", description: "" }] },
+  ],
+};
+
 describe("ComposerPendingInputPanel", () => {
   it("eases in when a request first shows, not when the panel remounts", () => {
     const item = makeAskItem({ id: "req-ease-once", request_id: "req-ease-once" });
@@ -69,27 +77,31 @@ describe("ComposerPendingInputPanel", () => {
     expect(screen.getByTestId("pending-input-panel")).not.toHaveClass("animate-in");
   });
 
-  it("renders header, question, options, and the free-text row", () => {
-    render(
-      <ComposerPendingInputPanel
-        item={makeAskItem()}
-        onSubmit={vi.fn()}
-      />,
-    );
-    // Header uppercase caps.
+  it("renders header, question, options and free-text row; submits an SDK-shaped answer keyed by question text once picked", () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const item = makeAskItem();
+    render(<ComposerPendingInputPanel item={item} onSubmit={onSubmit} />);
     expect(screen.getByText("Framework")).toBeInTheDocument();
-    expect(
-      screen.getByText("Which framework should we use?"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("React")).toBeInTheDocument();
-    expect(screen.getByText("Vue")).toBeInTheDocument();
-    expect(screen.getByText("Svelte")).toBeInTheDocument();
+    expect(screen.getByText("Which framework should we use?")).toBeInTheDocument();
+    for (const label of ["React", "Vue", "Svelte"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
     // Always-visible free-text row.
-    expect(
-      screen.getByPlaceholderText("Something else…"),
-    ).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Something else…")).toBeInTheDocument();
     // Single question ⇒ `1 of 1` pagination pill.
     expect(screen.getByText(/1 of 1/)).toBeInTheDocument();
+
+    // Send is disabled until a pick or free-text answer exists.
+    const send = screen.getByText("Send") as HTMLButtonElement;
+    expect(send).toBeDisabled();
+    fireEvent.click(screen.getByText("Vue"));
+    expect(send).not.toBeDisabled();
+    fireEvent.click(send);
+    // Echoes the original questions alongside the answers.
+    expect(onSubmit).toHaveBeenCalledWith({
+      questions: (item.payload as { questions: unknown }).questions,
+      answers: { "Which framework should we use?": "Vue" },
+    });
   });
 
   it("hides free text when a provider only accepts advertised choices", () => {
@@ -118,33 +130,6 @@ describe("ComposerPendingInputPanel", () => {
     expect(screen.getByText("Agent")).toBeInTheDocument();
   });
 
-  it("Send is disabled until a pick or free-text answer exists", () => {
-    render(
-      <ComposerPendingInputPanel
-        item={makeAskItem()}
-        onSubmit={vi.fn()}
-      />,
-    );
-    const send = screen.getByText("Send") as HTMLButtonElement;
-    expect(send).toBeDisabled();
-    fireEvent.click(screen.getByText("React"));
-    expect(send).not.toBeDisabled();
-  });
-
-  it("submits an SDK-shaped AskUserQuestionOutput keyed by question text, and echoes the original questions", () => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined);
-    const item = makeAskItem();
-    render(<ComposerPendingInputPanel item={item} onSubmit={onSubmit} />);
-    fireEvent.click(screen.getByText("Vue"));
-    fireEvent.click(screen.getByText("Send"));
-    const rawQuestions =
-      (item.payload as { questions: unknown }).questions;
-    expect(onSubmit).toHaveBeenCalledWith({
-      questions: rawQuestions,
-      answers: { "Which framework should we use?": "Vue" },
-    });
-  });
-
   it("free-text row becomes the answer value (not a synthetic 'Other' label the model can't read)", () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(
@@ -166,39 +151,10 @@ describe("ComposerPendingInputPanel", () => {
     );
   });
 
-  it("multi-select answers remain arrays under the question text key", () => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined);
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "Features",
-            question: "Which features do you want?",
-            multiSelect: true,
-            options: [
-              { label: "Auth", description: "" },
-              { label: "Billing", description: "" },
-              { label: "Analytics", description: "" },
-            ],
-          },
-        ],
-      },
-    });
-    render(<ComposerPendingInputPanel item={item} onSubmit={onSubmit} />);
-    fireEvent.click(screen.getByText("Auth"));
-    fireEvent.click(screen.getByText("Analytics"));
-    fireEvent.click(screen.getByText("Send"));
-    expect(onSubmit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        answers: { "Which features do you want?": ["Auth", "Analytics"] },
-      }),
-    );
-  });
-
   it.each([
     { options: ["with, comma", "B"], selected: ["with, comma", "B"] },
     { options: ["A", "B", "A, B"], selected: ["A", "B"] },
-  ])("preserves multiselect identities for $selected", ({ options, selected }) => {
+  ])("keeps multiselect answers as arrays, preserving identities for $selected", ({ options, selected }) => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(
       <ComposerPendingInputPanel
@@ -239,29 +195,16 @@ describe("ComposerPendingInputPanel", () => {
   });
 
   it("multi-question: Next button advances, pagination label updates, Send appears on the last question", () => {
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "A",
-            question: "Q1?",
-            multiSelect: false,
-            options: [{ label: "A1", description: "" }],
-          },
-          {
-            header: "B",
-            question: "Q2?",
-            multiSelect: false,
-            options: [{ label: "B1", description: "" }],
-          },
-        ],
-      },
-    });
+    const item = makeAskItem({ payload: TWO_QUESTIONS });
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const { container } = render(
       <ComposerPendingInputPanel item={item} onSubmit={onSubmit} />,
     );
-    // Start at question 1.
+    // Every question is mounted at once, each with its own free-text row;
+    // only the active one is visible.
+    expect(container.querySelectorAll("[data-slot=questionnaire-item]")).toHaveLength(2);
+    expect(screen.getByTestId("aq-other-0")).toBeInTheDocument();
+    expect(screen.getByTestId("aq-other-1")).toBeInTheDocument();
     expect(activeQuestion(container)).toBe("Q1?");
     expect(screen.getByText(/1 of 2/)).toBeInTheDocument();
     // Next is disabled until Q1 is answered.
@@ -347,24 +290,7 @@ describe("ComposerPendingInputPanel", () => {
   });
 
   it("ArrowLeft / ArrowRight page while focus is outside the form", () => {
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "A",
-            question: "Q1?",
-            multiSelect: false,
-            options: [{ label: "A1", description: "" }],
-          },
-          {
-            header: "B",
-            question: "Q2?",
-            multiSelect: false,
-            options: [{ label: "B1", description: "" }],
-          },
-        ],
-      },
-    });
+    const item = makeAskItem({ payload: TWO_QUESTIONS });
     const { container } = render(
       <ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />,
     );
@@ -386,24 +312,7 @@ describe("ComposerPendingInputPanel", () => {
 
   it("Enter outside the form advances, then submits on the last question", () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "A",
-            question: "Q1?",
-            multiSelect: false,
-            options: [{ label: "A1", description: "" }],
-          },
-          {
-            header: "B",
-            question: "Q2?",
-            multiSelect: false,
-            options: [{ label: "B1", description: "" }],
-          },
-        ],
-      },
-    });
+    const item = makeAskItem({ payload: TWO_QUESTIONS });
     const { container } = render(
       <ComposerPendingInputPanel item={item} onSubmit={onSubmit} />,
     );
@@ -501,37 +410,6 @@ describe("ComposerPendingInputPanel", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(2);
   });
 
-  it("mounts every question at once and keeps a free-text row on each", () => {
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "A",
-            question: "Q1?",
-            multiSelect: false,
-            options: [{ label: "A1", description: "" }],
-          },
-          {
-            header: "B",
-            question: "Q2?",
-            multiSelect: false,
-            options: [{ label: "B1", description: "" }],
-          },
-        ],
-      },
-    });
-    const { container } = render(
-      <ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />,
-    );
-    // Both pages exist; only the active one is visible.
-    expect(
-      container.querySelectorAll("[data-slot=questionnaire-item]"),
-    ).toHaveLength(2);
-    expect(activeQuestion(container)).toBe("Q1?");
-    expect(screen.getByTestId("aq-other-0")).toBeInTheDocument();
-    expect(screen.getByTestId("aq-other-1")).toBeInTheDocument();
-  });
-
   it("registers no Root.items ↔ rendered-item mismatches in dev mode", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const item = makeAskItem({
@@ -599,24 +477,7 @@ describe("ComposerPendingInputPanel", () => {
   });
 
   it("Shift+Enter in the free-text input is inert (never advances or submits)", () => {
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "A",
-            question: "Q1?",
-            multiSelect: false,
-            options: [{ label: "A1", description: "" }],
-          },
-          {
-            header: "B",
-            question: "Q2?",
-            multiSelect: false,
-            options: [{ label: "B1", description: "" }],
-          },
-        ],
-      },
-    });
+    const item = makeAskItem({ payload: TWO_QUESTIONS });
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const { container } = render(
       <ComposerPendingInputPanel item={item} onSubmit={onSubmit} />,
@@ -639,24 +500,7 @@ describe("ComposerPendingInputPanel", () => {
   });
 
   it("renders the keyboard hint row, flipping Enter next -> send on the last question", () => {
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "A",
-            question: "Q1?",
-            multiSelect: false,
-            options: [{ label: "A1", description: "" }],
-          },
-          {
-            header: "B",
-            question: "Q2?",
-            multiSelect: false,
-            options: [{ label: "B1", description: "" }],
-          },
-        ],
-      },
-    });
+    const item = makeAskItem({ payload: TWO_QUESTIONS });
     render(<ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />);
     const hints = screen.getByTestId("aq-hints");
     expect(hints).toBeInTheDocument();
@@ -714,7 +558,7 @@ describe("ComposerPendingInputPanel", () => {
     ).toHaveLength(0);
   });
 
-  it("renders an option.preview popover only for options that supplied one", async () => {
+  it("wraps only options with a non-empty string preview in a preview popover", () => {
     const item = makeAskItem({
       payload: {
         questions: [
@@ -723,36 +567,27 @@ describe("ComposerPendingInputPanel", () => {
             question: "Pick a branch:",
             multiSelect: false,
             options: [
-              {
-                label: "main",
-                description: "primary",
-                preview: "diff: 12 files changed",
-              },
+              { label: "main", description: "primary", preview: "diff: 12 files changed" },
               { label: "draft", description: "wip" },
+              { label: "blank", description: "", preview: "" },
+              // Non-string previews must be coerced to null.
+              { label: "num", description: "", preview: 42 },
+              { label: "obj", description: "", preview: { nested: "yo" } },
             ],
           },
         ],
-      },
+      } as unknown as PermissionRequestItem["payload"],
     });
     render(<ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />);
-
-    // The preview content lives inside a Radix HoverCard portal that
-    // mounts only after hover; verify the preview is wired by looking
-    // for the test-id that we attach to the HoverCardContent.
+    // The preview content lives inside a Radix HoverCard portal that mounts
+    // only after hover, which jsdom can't fully simulate.
     expect(screen.queryByTestId("aq-option-preview-0-0")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("aq-option-preview-0-1")).not.toBeInTheDocument();
-
-    // Triggering the open state directly via Radix would require
-    // pointer events that jsdom doesn't fully simulate. Instead we
-    // assert that only the option with a preview is wrapped in a
-    // HoverCard trigger by checking the data-state attribute Radix
-    // adds.
-    const optionWithPreview = screen.getByTestId("aq-option-0-0");
-    const optionWithoutPreview = screen.getByTestId("aq-option-0-1");
     // Radix HoverCardTrigger sets `data-state` on the slot element it
-    // wraps; the bare label without a preview has no such attribute.
-    expect(optionWithPreview).toHaveAttribute("data-state");
-    expect(optionWithoutPreview).not.toHaveAttribute("data-state");
+    // wraps; a bare label without a preview has no such attribute.
+    expect(screen.getByTestId("aq-option-0-0")).toHaveAttribute("data-state");
+    for (const index of [1, 2, 3, 4]) {
+      expect(screen.getByTestId(`aq-option-0-${index}`)).not.toHaveAttribute("data-state");
+    }
   });
 
   it("returns null when the resolution is no longer pending (panel dismounts cleanly)", () => {
@@ -770,63 +605,6 @@ describe("ComposerPendingInputPanel", () => {
     // The panel should render nothing — the transcript marker in
     // MessageList owns the resolved state.
     expect(container.firstChild).toBeNull();
-  });
-
-  // ----- option.preview edge cases -----------------------------------
-
-  it("an option whose preview is the empty string is treated as no preview (no popover wrapper)", () => {
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "X",
-            question: "Pick:",
-            multiSelect: false,
-            options: [
-              { label: "blank", description: "", preview: "" },
-              { label: "real", description: "", preview: "stuff" },
-            ],
-          },
-        ],
-      },
-    });
-    render(<ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />);
-    // The blank-preview option must NOT be wrapped in a HoverCard
-    // trigger (no `data-state` attribute from Radix). The real-preview
-    // option must be.
-    const blank = screen.getByTestId("aq-option-0-0");
-    const real = screen.getByTestId("aq-option-0-1");
-    expect(blank).not.toHaveAttribute("data-state");
-    expect(real).toHaveAttribute("data-state");
-  });
-
-  it("an option with a non-string preview (number, object) is ignored", () => {
-    const item = makeAskItem({
-      payload: {
-        questions: [
-          {
-            header: "X",
-            question: "Pick:",
-            multiSelect: false,
-            options: [
-              // Non-string previews — extractQuestions must coerce
-              // these to null so the row stays a bare label.
-              { label: "num", description: "", preview: 42 },
-              { label: "obj", description: "", preview: { nested: "yo" } },
-              { label: "ok", description: "", preview: "real preview" },
-            ],
-          },
-        ],
-      } as unknown as PermissionRequestItem["payload"],
-    });
-    render(<ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />);
-    expect(screen.getByTestId("aq-option-0-0")).not.toHaveAttribute(
-      "data-state",
-    );
-    expect(screen.getByTestId("aq-option-0-1")).not.toHaveAttribute(
-      "data-state",
-    );
-    expect(screen.getByTestId("aq-option-0-2")).toHaveAttribute("data-state");
   });
 
   it("multi-question payload: previews attach to the correct option on the correct question", () => {

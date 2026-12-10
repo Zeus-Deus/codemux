@@ -20,23 +20,15 @@ import {
 } from "./command-palette-model";
 
 describe("parsePaletteQuery", () => {
-  it("treats a bare query as an everything search", () => {
-    const q = parsePaletteQuery("codemux");
-    expect(q.mode).toBe("all");
-    expect(q.needle).toBe("codemux");
-    expect(q.pathMode).toBe(false);
-  });
-
-  it("narrows to commands behind the '>' prefix and strips it from the needle", () => {
-    const q = parsePaletteQuery("> split");
-    expect(q.mode).toBe("commands");
-    expect(q.needle).toBe("split");
-  });
-
-  it("enters command mode on a bare '>' with nothing typed yet", () => {
-    const q = parsePaletteQuery(">");
-    expect(q.mode).toBe("commands");
-    expect(q.needle).toBe("");
+  it.each([
+    ["a bare query searches everything", "codemux", "all", "codemux"],
+    ["'>' narrows to commands and is stripped from the needle", "> split", "commands", "split"],
+    ["a bare '>' enters command mode with nothing typed yet", ">", "commands", ""],
+    ["'pr ' switches to pull requests and is stripped", "pr 285", "prs", "285"],
+  ])("%s", (_label, raw, mode, needle) => {
+    const q = parsePaletteQuery(raw);
+    expect(q.mode).toBe(mode);
+    expect(q.needle).toBe(needle);
   });
 
   it("switches to path matching once the query contains a separator", () => {
@@ -123,24 +115,13 @@ describe("workspace search haystacks", () => {
 });
 
 describe("workspaceRowBranch", () => {
-  it("omits the branch when the title already says it", () => {
-    expect(
-      workspaceRowBranch({ title: "workflow-approval", git_branch: "demo/workflow-approval" }),
-    ).toBeNull();
-  });
-
-  it("also omits an exact title/branch match", () => {
-    expect(workspaceRowBranch({ title: "main", git_branch: "main" })).toBeNull();
-  });
-
-  it("keeps the branch when it carries information the title doesn't", () => {
-    expect(
-      workspaceRowBranch({ title: "Workspace 80", git_branch: "fix/103-model-dropdown" }),
-    ).toBe("fix/103-model-dropdown");
-  });
-
-  it("has no branch on a non-git workspace", () => {
-    expect(workspaceRowBranch({ title: "scratch", git_branch: null })).toBeNull();
+  it.each([
+    ["omits the branch when the title already says it", "workflow-approval", "demo/workflow-approval", null],
+    ["omits an exact title/branch match", "main", "main", null],
+    ["keeps a branch that carries information the title doesn't", "Workspace 80", "fix/103-model-dropdown", "fix/103-model-dropdown"],
+    ["has no branch on a non-git workspace", "scratch", null, null],
+  ])("%s", (_label, title, git_branch, expected) => {
+    expect(workspaceRowBranch({ title, git_branch })).toBe(expected);
   });
 });
 
@@ -262,12 +243,6 @@ describe("pr mode", () => {
     { number: 2853, title: "chore: bump deps", repo: "example/codemux", author: "juliusm" },
     { number: 6318, title: "fix(web): stabilize terminal selection copy", repo: "acme/site", author: "Defmon3" },
   ];
-
-  it("switches mode on the `pr ` prefix and strips it", () => {
-    const query = parsePaletteQuery("pr 285");
-    expect(query.mode).toBe("prs");
-    expect(query.needle).toBe("285");
-  });
 
   it("leaves an ordinary query alone", () => {
     expect(parsePaletteQuery("pull").mode).toBe("all");

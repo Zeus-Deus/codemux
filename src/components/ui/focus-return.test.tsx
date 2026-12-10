@@ -81,21 +81,13 @@ describe("TooltipTrigger", () => {
     );
   }
 
-  it("shows its label on Tab", async () => {
+  it("shows its label on Tab, but stays quiet when a closing popover hands focus back", async () => {
     const user = userEvent.setup();
     render(<PopoverWithTooltip />);
     await user.tab();
     await user.tab();
     expect(screen.getByRole("button", { name: "Details" })).toHaveFocus();
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Workspace details");
-  });
-
-  it("stays quiet when a closing popover hands focus back", async () => {
-    const user = userEvent.setup();
-    render(<PopoverWithTooltip />);
-    await user.tab();
-    await user.tab();
-    await screen.findByRole("tooltip");
     await user.keyboard("{Enter}");
     await screen.findByRole("dialog");
     await user.keyboard("{Escape}");

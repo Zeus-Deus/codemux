@@ -69,57 +69,39 @@ function renderPicker(
 }
 
 describe("PermissionModePicker — render", () => {
-  it("hides when modes are null (capabilities unavailable)", () => {
-    const { container } = renderPicker({ modes: null });
+  it.each([
+    ["modes are null (capabilities unavailable)", null],
+    ["modes is an empty array (provider has no permission concept)", []],
+  ])("hides when %s", (_name, modes) => {
+    const { container } = renderPicker({ modes });
     expect(container.querySelector("button")).toBeNull();
   });
 
-  it("hides when modes is an empty array (provider has no permission concept)", () => {
-    const { container } = renderPicker({ modes: [] });
-    expect(container.querySelector("button")).toBeNull();
-  });
-
-  it("Claude modes: trigger shows 'Full access' (the default)", () => {
-    const { trigger } = renderPicker({ modes: CLAUDE_MODES });
-    expect(trigger!.textContent).toContain("Full access");
-  });
-
-  it("Codex modes: trigger shows 'Full access' (Codex default)", () => {
-    const { trigger } = renderPicker({ modes: CODEX_MODES });
-    expect(trigger!.textContent).toContain("Full access");
-  });
-
-  it("honors a supported value", () => {
-    const { trigger } = renderPicker({
-      modes: CLAUDE_MODES,
-      value: "acceptEdits",
-    });
-    expect(trigger!.textContent).toContain("Auto-accept edits");
-  });
-
-  it("falls back to the default when value is unknown", () => {
-    const { trigger } = renderPicker({
-      modes: CLAUDE_MODES,
-      value: "not-a-mode",
-    });
-    expect(trigger!.textContent).toContain("Full access");
-  });
-
-  it("does NOT render a search input (CommandInput removed)", () => {
-    const { trigger, container } = renderPicker({ modes: CLAUDE_MODES });
-    expect(
-      container.querySelector("input[placeholder*='Search']"),
-    ).toBeNull();
-    expect(trigger).not.toBeNull();
+  it.each([
+    ["the Claude default", CLAUDE_MODES, null, "Full access"],
+    ["the Codex default", CODEX_MODES, null, "Full access"],
+    ["a supported value", CLAUDE_MODES, "acceptEdits", "Auto-accept edits"],
+    ["the default for an unknown value", CLAUDE_MODES, "not-a-mode", "Full access"],
+  ] as const)("trigger shows %s", (_name, modes, value, label) => {
+    const { trigger, container } = renderPicker({ modes, value });
+    expect(trigger!.textContent).toContain(label);
+    // CommandInput was removed: no search box.
+    expect(container.querySelector("input[placeholder*='Search']")).toBeNull();
   });
 });
 
 describe("PermissionModePicker — interaction", () => {
-  it("names its chooser by what it sets", async () => {
+  it("names its chooser by what it sets and lists every mode", async () => {
     const user = userEvent.setup();
     const { trigger } = renderPicker({ modes: CLAUDE_MODES });
     await user.click(trigger!);
     expect(await screen.findByRole("dialog", { name: "Access permissions" })).toBeInTheDocument();
+    const options = await screen.findAllByRole("option");
+    expect(options.length).toBe(CLAUDE_MODES.length);
+    const labels = options.map((el) => el.textContent ?? "");
+    for (const m of CLAUDE_MODES) {
+      expect(labels.some((t) => t.includes(m.label))).toBe(true);
+    }
   });
 
   it("opens on a new composer command signal without changing permissions", async () => {
@@ -136,51 +118,26 @@ describe("PermissionModePicker — interaction", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("clicking a row calls onChange with the mode's value", async () => {
+  it.each([
+    [CLAUDE_MODES, "Supervised", "default"],
+    [CODEX_MODES, "Read only", "read-only"],
+  ] as const)("clicking a row calls onChange with the mode's value (%#)", async (modes, label, value) => {
     const user = userEvent.setup();
-    const { trigger, onChange } = renderPicker({ modes: CLAUDE_MODES });
+    const { trigger, onChange } = renderPicker({ modes });
     await user.click(trigger!);
-    await user.click(await screen.findByText("Supervised"));
-    expect(onChange).toHaveBeenCalledWith("default");
+    await user.click(await screen.findByText(label));
+    expect(onChange).toHaveBeenCalledWith(value);
   });
 
-  it("lists every mode in the menu", async () => {
+  it.each([
+    ["the current mode", "acceptEdits", "Auto-accept edits"],
+    ["the default mode when none is set", null, "Full access"],
+  ] as const)("starts the keyboard highlight on %s", async (_name, value, label) => {
     const user = userEvent.setup();
-    const { trigger } = renderPicker({ modes: CLAUDE_MODES });
-    await user.click(trigger!);
-    const options = await screen.findAllByRole("option");
-    expect(options.length).toBe(CLAUDE_MODES.length);
-    const labels = options.map((el) => el.textContent ?? "");
-    for (const m of CLAUDE_MODES) {
-      expect(labels.some((t) => t.includes(m.label))).toBe(true);
-    }
-  });
-
-  it("Codex fixture: picking Read only returns the Codex value", async () => {
-    const user = userEvent.setup();
-    const { trigger, onChange } = renderPicker({ modes: CODEX_MODES });
-    await user.click(trigger!);
-    await user.click(await screen.findByText("Read only"));
-    expect(onChange).toHaveBeenCalledWith("read-only");
-  });
-
-  it("starts the keyboard highlight on the current mode", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker({
-      modes: CLAUDE_MODES,
-      value: "acceptEdits",
-    });
+    const { trigger } = renderPicker({ modes: CLAUDE_MODES, value });
     await user.click(trigger!);
     const highlighted = await screen.findByRole("option", { selected: true });
-    expect(highlighted).toHaveTextContent("Auto-accept edits");
-  });
-
-  it("starts the keyboard highlight on the default mode when none is set", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker({ modes: CLAUDE_MODES, value: null });
-    await user.click(trigger!);
-    const highlighted = await screen.findByRole("option", { selected: true });
-    expect(highlighted).toHaveTextContent("Full access");
+    expect(highlighted).toHaveTextContent(label);
   });
 
   it("arrow keys navigate + Enter selects after popover open", async () => {

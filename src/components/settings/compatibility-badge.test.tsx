@@ -7,19 +7,14 @@ import { CompatibilityBadge } from "./compatibility-badge";
 afterEach(() => cleanup());
 
 describe("CompatibilityBadge", () => {
-  it("renders 'Tool refs' label in the quiet secondary ink for soft-warn", () => {
-    render(<CompatibilityBadge level="soft-warn" />);
+  it.each([
+    ["soft-warn", "Tool refs", "text-muted-foreground"],
+    ["hard-warn", "May not work", "text-bad"],
+  ] as const)("labels %s as '%s' in %s ink", (level, label, ink) => {
+    render(<CompatibilityBadge level={level} />);
     const badge = screen.getByTestId("compatibility-badge");
-    expect(badge).toHaveTextContent("Tool refs");
-    expect(badge).toHaveAttribute("data-level", "soft-warn");
-    expect(badge.className).toContain("text-muted-foreground");
-  });
-
-  it("renders 'May not work' label and destructive styling for hard-warn", () => {
-    render(<CompatibilityBadge level="hard-warn" />);
-    const badge = screen.getByTestId("compatibility-badge");
-    expect(badge).toHaveTextContent("May not work");
-    expect(badge).toHaveAttribute("data-level", "hard-warn");
-    expect(badge.className).toContain("text-bad");
+    expect(badge).toHaveTextContent(label);
+    expect(badge).toHaveAttribute("data-level", level);
+    expect(badge.className).toContain(ink);
   });
 });

@@ -109,13 +109,24 @@ function makeAppState(activeWorkspaceId: string): AppStateSnapshot {
   };
 }
 
+function resetStore(): void {
+  useAppStore.setState({
+    appState: null,
+    pendingActiveWorkspaceId: null,
+    pendingActivationAt: null,
+    lastSeenRevision: 0,
+    backendInstance: null,
+    resyncInFlight: false,
+    resyncRequestId: 0,
+    deltaBuffer: new Map(),
+    gapWindowId: 0,
+  });
+}
+
 describe("confirmsPendingActivation", () => {
   it("is true only for the snapshot naming the pending workspace", () => {
     expect(confirmsPendingActivation({ active_workspace_id: "ws-B" }, "ws-B")).toBe(true);
     expect(confirmsPendingActivation({ active_workspace_id: "ws-A" }, "ws-B")).toBe(false);
-  });
-
-  it("is false when nothing is pending", () => {
     expect(confirmsPendingActivation({ active_workspace_id: "ws-B" }, null)).toBe(false);
   });
 });
@@ -124,12 +135,7 @@ describe("useAppStateInit — activation snapshots bypass the debounce", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     deliverSnapshot = null;
-    useAppStore.setState({
-      appState: null,
-      pendingActiveWorkspaceId: null,
-      pendingActivationAt: null,
-      lastSeenRevision: 0,
-    });
+    resetStore();
   });
 
   afterEach(() => {
@@ -137,12 +143,7 @@ describe("useAppStateInit — activation snapshots bypass the debounce", () => {
     // later test's resync would be serviced by several listeners at once.
     cleanup();
     vi.useRealTimers();
-    useAppStore.setState({
-      appState: null,
-      pendingActiveWorkspaceId: null,
-      pendingActivationAt: null,
-      lastSeenRevision: 0,
-    });
+    resetStore();
   });
 
   async function mountListener() {
@@ -213,13 +214,13 @@ describe("useAppStateInit — lifecycle boundaries", () => {
     deliverRevision = null;
     getAppStateMock.mockReset();
     getAppStateMock.mockImplementation(() => new Promise<never>(() => {}));
-    useAppStore.setState({ appState: null, lastSeenRevision: 0, backendInstance: null, resyncInFlight: false, resyncRequestId: 0, deltaBuffer: new Map(), gapWindowId: 0 });
+    resetStore();
   });
 
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
-    useAppStore.setState({ appState: null, lastSeenRevision: 0, backendInstance: null, resyncInFlight: false, resyncRequestId: 0, deltaBuffer: new Map(), gapWindowId: 0 });
+    resetStore();
   });
 
   it("cancels a queued snapshot when the hook unmounts", () => {
@@ -474,20 +475,6 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     },
   };
 
-  function resetStore(): void {
-    useAppStore.setState({
-      appState: null,
-      pendingActiveWorkspaceId: null,
-      pendingActivationAt: null,
-      lastSeenRevision: 0,
-      backendInstance: null,
-      resyncInFlight: false,
-      resyncRequestId: 0,
-      deltaBuffer: new Map(),
-      gapWindowId: 0,
-    });
-  }
-
   beforeEach(() => {
     vi.useFakeTimers();
     deliverSnapshot = null;
@@ -628,9 +615,11 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     getAppStateMock.mockClear();
 
-    // Level: the backend is where we already are — nothing to do.
+    // Level or behind (unstamped: the plain number is the only signal) —
+    // nothing to do.
     act(() => {
       deliverRevision!({ revision: 10 });
+      deliverRevision!({ revision: 9 });
     });
     expect(getAppStateMock).not.toHaveBeenCalled();
 
@@ -671,43 +660,15 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     });
     getAppStateMock.mockClear();
 
-    // The restarted backend is at revision 4 — far below the 500 we hold.
-    act(() => {
-      deliverRevision!({ revision: 4, instance: "instance-2" });
-    });
-    expect(getAppStateMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("a same-instance heartbeat at a lower revision still resyncs nothing", async () => {
-    await mountListeners();
-    act(() => {
-      deliverSnapshot!({ ...snapshotAt(500), snapshot_instance: "instance-1" });
-      vi.advanceTimersByTime(16);
-    });
-    getAppStateMock.mockClear();
-
+    // The same instance at a lower revision is simply stale.
     act(() => {
       deliverRevision!({ revision: 499, instance: "instance-1" });
     });
     expect(getAppStateMock).not.toHaveBeenCalled();
-  });
 
-  it("an unstamped heartbeat keeps the plain revision comparison", async () => {
-    // Older backend / mock: no token, so the only signal is the number.
-    await mountListeners();
+    // The restarted backend is at revision 4 — far below the 500 we hold.
     act(() => {
-      deliverSnapshot!(snapshotAt(10));
-      vi.advanceTimersByTime(16);
-    });
-    getAppStateMock.mockClear();
-
-    act(() => {
-      deliverRevision!({ revision: 9 });
-    });
-    expect(getAppStateMock).not.toHaveBeenCalled();
-
-    act(() => {
-      deliverRevision!({ revision: 11 });
+      deliverRevision!({ revision: 4, instance: "instance-2" });
     });
     expect(getAppStateMock).toHaveBeenCalledTimes(1);
   });
@@ -767,20 +728,6 @@ describe("useAppStateInit — activation arrives as a delta", () => {
     previous_last_visited_at: 1_000,
     cleared_review_pane_ids: [],
   };
-
-  function resetStore(): void {
-    useAppStore.setState({
-      appState: null,
-      pendingActiveWorkspaceId: null,
-      pendingActivationAt: null,
-      lastSeenRevision: 0,
-      backendInstance: null,
-      resyncInFlight: false,
-      resyncRequestId: 0,
-      deltaBuffer: new Map(),
-      gapWindowId: 0,
-    });
-  }
 
   beforeEach(() => {
     // `performance` and rAF are faked too so the trace's double-rAF paint

@@ -55,82 +55,30 @@ function fakeContext(
 }
 
 describe("probeWebglRenderer", () => {
-  it("declines when WebGL2 is unavailable (context factory returns null)", () => {
-    const result = probeWebglRenderer(() => null, UA_CHROME_LINUX, null);
+  it.each([
+    ["returns null", () => null],
+    ["throws", () => { throw new Error("canvas creation blocked"); }],
+  ])("declines when WebGL2 is unavailable (context factory %s)", (_label, factory) => {
+    const result = probeWebglRenderer(factory, UA_CHROME_LINUX, null);
     expect(result).toEqual({ use: false, reason: "unavailable", renderer: null });
   });
 
-  it("declines when the context factory throws", () => {
-    const result = probeWebglRenderer(
-      () => {
-        throw new Error("canvas creation blocked");
-      },
-      UA_CHROME_LINUX,
-      null,
-    );
-    expect(result).toEqual({ use: false, reason: "unavailable", renderer: null });
-  });
-
-  it("declines SwiftShader (the Chromium-family software fallback)", () => {
+  it.each([
     // Real string observed in this machine's agent-browser pane.
-    const result = probeWebglRenderer(
-      () =>
-        fakeContext(
-          "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
-        ),
-      UA_WEBVIEW2_WINDOWS,
-      null,
-    );
-    expect(result.use).toBe(false);
-    if (!result.use) expect(result.reason).toBe("software");
+    ["SwiftShader", "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)", UA_WEBVIEW2_WINDOWS],
+    ["Mesa llvmpipe", "llvmpipe (LLVM 17.0.6, 256 bits)", UA_CHROME_LINUX],
+    ["Windows Basic Render Driver", "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)", UA_WEBVIEW2_WINDOWS],
+  ])("declines the %s software fallback", (_label, renderer, ua) => {
+    const result = probeWebglRenderer(() => fakeContext(renderer), ua, null);
+    expect(result).toEqual({ use: false, reason: "software", renderer });
   });
 
-  it("declines llvmpipe (the Mesa software fallback)", () => {
-    const result = probeWebglRenderer(
-      () => fakeContext("llvmpipe (LLVM 17.0.6, 256 bits)"),
-      UA_CHROME_LINUX,
-      null,
-    );
-    expect(result.use).toBe(false);
-    if (!result.use) expect(result.reason).toBe("software");
-  });
-
-  it("declines Microsoft Basic Render Driver (Windows software fallback)", () => {
-    const result = probeWebglRenderer(
-      () =>
-        fakeContext(
-          "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)",
-        ),
-      UA_WEBVIEW2_WINDOWS,
-      null,
-    );
-    expect(result.use).toBe(false);
-    if (!result.use) expect(result.reason).toBe("software");
-  });
-
-  it("accepts a hardware Mesa renderer in a Chromium-family engine", () => {
-    const result = probeWebglRenderer(
-      () => fakeContext("Mesa Intel(R) Xe Graphics (TGL GT2)"),
-      UA_CHROME_LINUX,
-      null,
-    );
-    expect(result).toEqual({
-      use: true,
-      renderer: "Mesa Intel(R) Xe Graphics (TGL GT2)",
-      reason: "hardware",
-    });
-  });
-
-  it("accepts a hardware ANGLE/D3D renderer on Windows WebView2", () => {
-    const result = probeWebglRenderer(
-      () =>
-        fakeContext(
-          "ANGLE (NVIDIA, NVIDIA GeForce RTX 3080 Direct3D11 vs_5_0 ps_5_0, D3D11)",
-        ),
-      UA_WEBVIEW2_WINDOWS,
-      null,
-    );
-    expect(result.use).toBe(true);
+  it.each([
+    ["Mesa in a Chromium-family engine", "Mesa Intel(R) Xe Graphics (TGL GT2)", UA_CHROME_LINUX],
+    ["ANGLE/D3D on Windows WebView2", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3080 Direct3D11 vs_5_0 ps_5_0, D3D11)", UA_WEBVIEW2_WINDOWS],
+  ])("accepts a hardware %s renderer", (_label, renderer, ua) => {
+    const result = probeWebglRenderer(() => fakeContext(renderer), ua, null);
+    expect(result).toEqual({ use: true, renderer, reason: "hardware" });
   });
 
   it("declines Linux WebKitGTK even with a masked 'hardware-looking' string", () => {

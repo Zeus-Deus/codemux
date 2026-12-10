@@ -48,14 +48,21 @@ describe("theme registry", () => {
     expect(relativeLuminance(light!.ansi.white)).toBeGreaterThan(0.5);
   });
 
-  it("generates a complete contrast-solved palette from two colors", () => {
+  it("generates a complete contrast-solved dark palette from two colors", () => {
     const theme = createGeneratedTheme("Signal", "#10171b", "#e07850");
     expect(theme.managed).toBe(true);
+    expect(theme.scheme).toBe("dark");
     expect(theme.roles.background).toBe("#10171b");
     expect(contrastRatio(theme.roles.foreground, theme.roles.background)).toBeGreaterThanOrEqual(7);
     expect(contrastRatio(theme.roles.mutedForeground, theme.roles.background)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(theme.roles.primaryForeground, theme.roles.primary)).toBeGreaterThanOrEqual(4.5);
     expect(Object.keys(theme.ansi)).toHaveLength(16);
+    // A dark canvas stays dark, deltas and all.
+    const canvas = relativeLuminance(theme.roles.background);
+    for (const role of ["card", "secondary", "border", "input"] as const) {
+      expect(relativeLuminance(theme.roles[role])).toBeGreaterThan(canvas);
+    }
+    expect(theme.ansi.black).toBe("#10171b");
   });
 
   it("turns a light canvas into a light theme instead of refusing it", () => {
@@ -78,16 +85,6 @@ describe("theme registry", () => {
     expect(relativeLuminance(theme.ansi.black)).toBeLessThan(0.1);
     expect(relativeLuminance(theme.ansi.white)).toBeGreaterThan(0.5);
     expect(relativeLuminance(theme.ansi.brightWhite)).toBeGreaterThan(relativeLuminance(theme.ansi.white));
-  });
-
-  it("keeps a dark canvas dark, deltas and all", () => {
-    const theme = createGeneratedTheme("Night", "#10171b", "#e07850");
-    expect(theme.scheme).toBe("dark");
-    const canvas = relativeLuminance(theme.roles.background);
-    for (const role of ["card", "secondary", "border", "input"] as const) {
-      expect(relativeLuminance(theme.roles[role])).toBeGreaterThan(canvas);
-    }
-    expect(theme.ansi.black).toBe("#10171b");
   });
 
   it("round-trips a light theme's scheme and lets the canvas overrule a wrong one", () => {
@@ -233,6 +230,19 @@ describe("applyTheme", () => {
     expect(root.dataset.themeScheme).toBe("dark");
   });
 
+  it("writes the derived selected and soft fills with the theme", () => {
+    const daylight = BUILT_IN_THEMES.find((theme) => theme.id === "daylight")!;
+    applyTheme(daylight, { animate: false, persist: false });
+    const style = document.documentElement.style;
+    expect(style.getPropertyValue("--cm-theme-sel")).toBe(selectedFills(daylight.roles).panel);
+    expect(style.getPropertyValue("--cm-theme-sidebar-sel")).toBe("#ffffff");
+
+    applyTheme(light, { animate: false, persist: false });
+    const soft = style.getPropertyValue("--cm-theme-soft");
+    expect(soft).toBe(softFill(light.roles));
+    expect(soft).not.toBe("#ffffff");
+  });
+
   it("persists the scheme so the boot script can replay it", () => {
     applyTheme(light, { animate: false });
     const stored = JSON.parse(window.localStorage.getItem(THEME_BOOT_STORAGE_KEY) ?? "null");
@@ -313,13 +323,10 @@ describe("createGeneratedTheme — which input owns which role", () => {
   // `background`. The two seeds are "the room" and "the highlight".
   const theme = createGeneratedTheme("Night Signal", "#11161a", "#e8956a");
 
-  it("keeps surfaces in the background's hue family", () => {
+  it("keeps surfaces and body text in the background's hue family", () => {
     for (const role of ["card", "sidebar", "secondary", "border", "input"] as const) {
       expect(Math.abs(hueOf(theme.roles[role]) - hueOf("#11161a"))).toBeLessThan(15);
     }
-  });
-
-  it("keeps body text in the background's hue family too", () => {
     expect(Math.abs(hueOf(theme.roles.mutedForeground) - hueOf("#11161a"))).toBeLessThan(20);
   });
 
@@ -333,11 +340,6 @@ describe("createGeneratedTheme — which input owns which role", () => {
     // Achromatic in, achromatic out — hueOf returns NaN for a pure grey.
     expect(Number.isNaN(hueOf(neutral.roles.card))).toBe(true);
     expect(Number.isNaN(hueOf(neutral.roles.sidebar))).toBe(true);
-  });
-
-  it("still solves the contrast it promises", () => {
-    expect(contrastRatio(theme.roles.foreground, theme.roles.background)).toBeGreaterThanOrEqual(7);
-    expect(contrastRatio(theme.roles.mutedForeground, theme.roles.background)).toBeGreaterThanOrEqual(4.5);
   });
 });
 
@@ -403,15 +405,11 @@ describe("VS Code light import", () => {
     },
   };
 
-  it("classifies a white canvas as a light theme", () => {
+  it("classifies a white canvas as light and keeps the palette readable on it", () => {
     const { theme } = importThemeDetailed(JSON.stringify(lightModernish));
     expect(theme.scheme).toBe("light");
     expect(theme.roles.background.toLowerCase()).toBe("#ffffff");
     expect(theme.roles.brandAccent.toLowerCase()).toBe("#005fb8");
-  });
-
-  it("keeps the imported palette readable on its own canvas", () => {
-    const { theme } = importThemeDetailed(JSON.stringify(lightModernish));
     const bg = theme.roles.background;
     expect(contrastRatio(theme.roles.foreground, bg)).toBeGreaterThanOrEqual(7);
     expect(contrastRatio(theme.roles.mutedForeground, bg)).toBeGreaterThanOrEqual(4.5);
@@ -540,14 +538,6 @@ describe("selected fills", () => {
       expect(contrastRatio(fills.sidebar, roles.sidebar)).toBeGreaterThanOrEqual(SELECTED_FILL_CONTRAST);
     },
   );
-
-  it("are written with the theme", () => {
-    const daylight = BUILT_IN_THEMES.find((theme) => theme.id === "daylight")!;
-    applyTheme(daylight, { animate: false, persist: false });
-    const style = document.documentElement.style;
-    expect(style.getPropertyValue("--cm-theme-sel")).toBe(selectedFills(daylight.roles).panel);
-    expect(style.getPropertyValue("--cm-theme-sidebar-sel")).toBe("#ffffff");
-  });
 });
 
 describe("soft fill", () => {
@@ -563,13 +553,5 @@ describe("soft fill", () => {
   it("keeps the raised surface when it already stands off the panel", () => {
     const daylight = BUILT_IN_THEMES.find((theme) => theme.id === "daylight")!;
     expect(softFill(daylight.roles)).toBe(normalizeColor(daylight.roles.popover));
-  });
-
-  it("is written with the theme", () => {
-    const light = BUILT_IN_THEMES.find((theme) => theme.id === "graphite-light")!;
-    applyTheme(light, { animate: false, persist: false });
-    const value = document.documentElement.style.getPropertyValue("--cm-theme-soft");
-    expect(value).toBe(softFill(light.roles));
-    expect(value).not.toBe("#ffffff");
   });
 });

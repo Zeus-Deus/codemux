@@ -151,50 +151,7 @@ describe("activateWorkspaceInteraction", () => {
     expect(useAppStore.getState().pendingActiveWorkspaceId).toBe("ws-B");
   });
 
-  it("clears the active chat draft", () => {
-    mockActivateWorkspace.mockResolvedValue(undefined);
-    useChatDraftStore.setState({
-      activeDraftId: "draft-1" as unknown as DraftId,
-    });
-
-    void activateWorkspaceInteraction("ws-B").catch(() => {});
-
-    expect(useChatDraftStore.getState().activeDraftId).toBeNull();
-  });
-
-  it("rolls the selection back when the invoke rejects", async () => {
-    mockActivateWorkspace.mockRejectedValue(new Error("no such workspace"));
-
-    const promise = activateWorkspaceInteraction("ws-B");
-    expect(selectActiveWorkspaceId(useAppStore.getState())).toBe("ws-B");
-
-    await expect(promise).rejects.toThrow("no such workspace");
-
-    expect(useAppStore.getState().pendingActiveWorkspaceId).toBeNull();
-    expect(selectActiveWorkspaceId(useAppStore.getState())).toBe("ws-A");
-  });
-
-  it("does not roll back a newer selection when an older invoke rejects", async () => {
-    let rejectFirst!: (error: Error) => void;
-    mockActivateWorkspace.mockReturnValueOnce(
-      new Promise<void>((_resolve, reject) => {
-        rejectFirst = reject;
-      }),
-    );
-    mockActivateWorkspace.mockReturnValueOnce(new Promise<void>(() => {}));
-
-    const first = activateWorkspaceInteraction("ws-B");
-    const second = activateWorkspaceInteraction("ws-A");
-    expect(useAppStore.getState().pendingActiveWorkspaceId).toBe("ws-A");
-
-    rejectFirst(new Error("stale"));
-    await expect(first).rejects.toThrow("stale");
-    void second;
-
-    expect(useAppStore.getState().pendingActiveWorkspaceId).toBe("ws-A");
-  });
-
-  it("restores the dismissed draft view when the invoke rejects", async () => {
+  it("rolls the selection back and restores the dismissed draft view when the invoke rejects", async () => {
     mockActivateWorkspace.mockRejectedValue(new Error("no such workspace"));
     seedActiveDraft("draft-1");
 
@@ -206,11 +163,12 @@ describe("activateWorkspaceInteraction", () => {
 
     // ...and comes back with the rolled-back selection, so the user is not
     // left on the old workspace with their composer gone.
+    expect(useAppStore.getState().pendingActiveWorkspaceId).toBeNull();
     expect(selectActiveWorkspaceId(useAppStore.getState())).toBe("ws-A");
     expect(useChatDraftStore.getState().activeDraftId).toBe("draft-1");
   });
 
-  it("does not restore the draft when a newer activation superseded the rejection", async () => {
+  it("neither rolls back nor restores the draft when a newer activation superseded the rejection", async () => {
     let rejectFirst!: (error: Error) => void;
     mockActivateWorkspace.mockReturnValueOnce(
       new Promise<void>((_resolve, reject) => {

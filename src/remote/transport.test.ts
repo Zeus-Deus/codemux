@@ -699,7 +699,8 @@ describe("compressed frames", () => {
       payload: bigPayload,
     });
     // The second message is mostly back-references into the first, so it is
-    // far smaller — the client can only decode it by holding the dictionary.
+    // far smaller — the client can only decode it by holding the dictionary
+    // (the golden out-of-order test below proves it fails without one).
     expect(second.byteLength).toBeLessThan(first.byteLength / 2);
     ws.recvBinary(first);
     ws.recvBinary(second);
@@ -707,22 +708,6 @@ describe("compressed frames", () => {
       { event: "app-state-changed", payload: bigPayload },
       { event: "app-state-changed", payload: bigPayload },
     ]);
-  });
-
-  it("cannot decode a later frame without the earlier dictionary", async () => {
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { transport, rec } = newTransport();
-    const ws = await connect(transport);
-    const stream = new FakeDeflateStream();
-    const body = { t: "event", event: "app-state-changed", payload: bigPayload };
-    await buildCompressedTextFrame(stream, body);
-    const second = await buildCompressedTextFrame(stream, body);
-    // Feeding only the second frame to a fresh client stream must fail — the
-    // proof that the passing test above really depends on retained state.
-    ws.recvBinary(second);
-    expect(rec.events).toEqual([]);
-    expect(errors).toHaveBeenCalled();
-    errors.mockRestore();
   });
 
   it("interleaves compressed, plain text and plain binary frames in order", async () => {

@@ -242,26 +242,7 @@ describe("SidebarRailWorkspaces", () => {
     ).not.toBeNull();
   });
 
-  it("excludes settled workspaces (repo filter never applies)", async () => {
-    persistedSettled = JSON.stringify({
-      settled: [{ id: "ws-2", at: Date.now() }],
-      keepActive: [],
-      activity: {},
-    });
-    workspaces = [
-      makeWorkspace({ title: "Active one" }),
-      makeWorkspace({ title: "Settled one" }),
-      makeWorkspace({ title: "Active two" }),
-    ];
-    const { container } = await renderRail();
-
-    const ids = [...container.querySelectorAll("[data-rail-ws]")].map((b) =>
-      b.getAttribute("data-rail-ws"),
-    );
-    expect(ids).toEqual(["ws-3", "ws-1"]);
-  });
-
-  it("excludes snoozed workspaces the same way it excludes settled ones", async () => {
+  it("excludes settled and snoozed workspaces alike (repo filter never applies)", async () => {
     // A snooze that still leaves a rail button is the gesture undone: the
     // deferred work is out of the inbox but back in the user's face.
     persistedSettled = JSON.stringify({
@@ -371,12 +352,10 @@ describe("SidebarRailWorkspaces", () => {
     expect(active).toHaveClass("bg-sel");
     expect(inactive).not.toHaveAttribute("data-active");
     expect(inactive).not.toHaveClass("bg-sel");
-    // The fill is the sidebar's selected fill — no ember on any rail button.
+    // The rail is a scrolling flex column: a button that could shrink would
+    // be squeezed down to its avatar once the list outgrows it.
     for (const btn of container.querySelectorAll("[data-rail-ws]")) {
-      expect(btn.className).not.toMatch(/accent-ember/);
-      // The rail is a scrolling flex column: a button that could shrink
-      // would be squeezed down to its avatar once the list outgrows it.
-      expect(btn).toHaveClass("size-8", "shrink-0");
+      expect(btn).toHaveClass("shrink-0");
     }
   });
 

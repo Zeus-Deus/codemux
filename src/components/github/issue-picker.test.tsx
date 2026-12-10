@@ -37,49 +37,30 @@ describe("IssuePickerPanel", () => {
     mockListGithubIssues.mockResolvedValue(SAMPLE_ISSUES);
   });
 
-  it("shows skeleton loading state initially", () => {
+  it("shows the header, search input and skeleton rows before data arrives (no freeze)", () => {
     mockListGithubIssues.mockReturnValue(new Promise(() => {}));
-    const { container } = renderPanel();
-    // Skeleton rows pulse (gated on motion-safe)
-    const skeletons = container.querySelectorAll('[class*="animate-pulse"]');
-    expect(skeletons.length).toBeGreaterThan(0);
-  });
-
-  it("shows header and search input immediately (no freeze)", () => {
-    mockListGithubIssues.mockReturnValue(new Promise(() => {}));
-    const { view } = renderPanel();
+    const { container, view } = renderPanel();
     expect(view.getByText("Open Issues")).toBeInTheDocument();
     expect(view.getByPlaceholderText("Search issues...")).toBeInTheDocument();
+    // Skeleton rows pulse (gated on motion-safe)
+    expect(container.querySelectorAll('[class*="animate-pulse"]').length).toBeGreaterThan(0);
   });
 
-  it("renders issue list after data loads", async () => {
+  it("renders the loaded issues and filters them client-side by text or #number", async () => {
     const { view } = renderPanel();
     await flush();
     expect(view.getByText("Backend endpoints voor prospectielijst")).toBeInTheDocument();
     expect(view.getByText("Fix login page redirect")).toBeInTheDocument();
     expect(view.getByText("Add dark mode toggle")).toBeInTheDocument();
-  });
 
-  it("filters issues client-side on search input", async () => {
-    const { view } = renderPanel();
-    await flush();
+    const search = view.getByPlaceholderText("Search issues...");
+    for (const query of ["login", "#85"]) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(view.getByText("Fix login page redirect")).toBeInTheDocument();
+      expect(view.queryByText("Backend endpoints voor prospectielijst")).not.toBeInTheDocument();
+    }
 
-    fireEvent.change(view.getByPlaceholderText("Search issues..."), {
-      target: { value: "login" },
-    });
-
-    expect(view.getByText("Fix login page redirect")).toBeInTheDocument();
-    expect(view.queryByText("Backend endpoints voor prospectielijst")).not.toBeInTheDocument();
-  });
-
-  it("shows empty state when no issues match search", async () => {
-    const { view } = renderPanel();
-    await flush();
-
-    fireEvent.change(view.getByPlaceholderText("Search issues..."), {
-      target: { value: "zzz-no-match-zzz" },
-    });
-
+    fireEvent.change(search, { target: { value: "zzz-no-match-zzz" } });
     expect(view.getByText("No issues found")).toBeInTheDocument();
   });
 
@@ -111,8 +92,7 @@ describe("IssuePickerPanel", () => {
     const { props, view } = renderPanel();
     await flush();
 
-    const options = view.getAllByRole("option");
-    fireEvent.click(options[0]);
+    fireEvent.click(view.getAllByRole("option")[0]);
 
     expect(props.onSelect).toHaveBeenCalledWith(SAMPLE_ISSUES[0]);
     expect(props.onClose).toHaveBeenCalled();
@@ -133,8 +113,7 @@ describe("IssuePickerPanel", () => {
     const { props, view } = renderPanel();
     await flush();
 
-    const panel = view.getByTestId("issue-picker-panel");
-    fireEvent.keyDown(panel, { key: "Escape" });
+    fireEvent.keyDown(view.getByTestId("issue-picker-panel"), { key: "Escape" });
 
     expect(props.onClose).toHaveBeenCalled();
   });
@@ -144,22 +123,5 @@ describe("IssuePickerPanel", () => {
     const { view } = renderPanel();
     await flush();
     expect(view.getByText("Connect GitHub to link issues")).toBeInTheDocument();
-  });
-
-  it("search input has correct placeholder", () => {
-    const { view } = renderPanel();
-    expect(view.getByPlaceholderText("Search issues...")).toBeInTheDocument();
-  });
-
-  it("filters by issue number with # prefix", async () => {
-    const { view } = renderPanel();
-    await flush();
-
-    fireEvent.change(view.getByPlaceholderText("Search issues..."), {
-      target: { value: "#85" },
-    });
-
-    expect(view.getByText("Fix login page redirect")).toBeInTheDocument();
-    expect(view.queryByText("Backend endpoints voor prospectielijst")).not.toBeInTheDocument();
   });
 });

@@ -39,20 +39,14 @@ afterEach(() => {
 });
 
 describe("RemoteConnectionChip", () => {
-  it("renders a quiet 'Remote' chip when connected on the web client", () => {
+  it("renders a quiet 'Remote' chip that carries the full host in its label + tooltip when connected on the web client", async () => {
     useRemoteConnectionStore.getState().setConnected("127.0.0.1:4379");
     renderChip();
     const chip = screen.getByTestId("remote-connection-chip");
-    expect(chip).toBeInTheDocument();
     expect(chip).toHaveTextContent("Remote");
     // Steady state is quiet: it must not scream "polite" live-region updates.
     expect(chip).toHaveAttribute("aria-live", "off");
-  });
-
-  it("carries the full host in its accessible label + tooltip (not a floating pill)", async () => {
-    useRemoteConnectionStore.getState().setConnected("127.0.0.1:4379");
-    renderChip();
-    const chip = screen.getByTestId("remote-connection-chip");
+    // Not a floating pill: the host lives in the accessible label + tooltip.
     expect(chip).toHaveAttribute(
       "aria-label",
       "Remote — connected to 127.0.0.1:4379",

@@ -144,28 +144,19 @@ describe("EditorPane disk sync", () => {
     await waitFor(() => expect(writeFile).toHaveBeenCalledWith(markdownPath, ""));
   });
 
-  it("ignores an earlier file read after another file has loaded", async () => {
-    let finishOldRead!: (value: string) => void;
-    vi.mocked(readFile).mockImplementationOnce(() => new Promise((done) => { finishOldRead = done; }));
+  it.each(["resolves", "fails"] as const)("ignores an earlier file read that %s after another file has loaded", async (outcome) => {
+    let settleOldRead!: () => void;
+    vi.mocked(readFile).mockImplementationOnce(() => new Promise((done, fail) => {
+      settleOldRead = () => outcome === "resolves" ? done("const older = 1;\n") : fail(new Error("old file unavailable"));
+    }));
     const { container } = render(<EditorPane tabId={TAB} />);
     vi.mocked(readFile).mockResolvedValueOnce("const newer = 2;\n");
     act(() => { useEditorStore.getState().setFilePath(TAB, "/repo/src/newer.ts"); });
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     await waitFor(() => expect(view.state.doc.toString()).toBe("const newer = 2;\n"));
-    await act(async () => { finishOldRead("const older = 1;\n"); });
+    await act(async () => { settleOldRead(); });
     expect(view.state.doc.toString()).toBe("const newer = 2;\n");
     expect(useEditorStore.getState().tabs[TAB].baselineContent).toBe("const newer = 2;\n");
-  });
-
-  it("ignores an earlier file error after another file has loaded", async () => {
-    let failOldRead!: (reason: Error) => void;
-    vi.mocked(readFile).mockImplementationOnce(() => new Promise((_done, fail) => { failOldRead = fail; }));
-    const { container } = render(<EditorPane tabId={TAB} />);
-    vi.mocked(readFile).mockResolvedValueOnce("const newer = 2;\n");
-    act(() => { useEditorStore.getState().setFilePath(TAB, "/repo/src/newer.ts"); });
-    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
-    await waitFor(() => expect(view.state.doc.toString()).toBe("const newer = 2;\n"));
-    await act(async () => { failOldRead(new Error("old file unavailable")); });
     expect(screen.queryByText(/old file unavailable/)).not.toBeInTheDocument();
   });
 
@@ -372,18 +363,9 @@ describe("EditorPane disk sync", () => {
     expect(view.state.selection.main.anchor).toBe(3);
     expect(useEditorStore.getState().tabs[TAB].isDirty).toBe(false);
     expect(screen.getByRole("status")).toHaveTextContent("Reloaded from disk");
-  });
 
-  it("keeps a silent reload out of the undo history", async () => {
-    const view = await openEditor();
-    agentWrites("const a = 1;\nconst b = 2;\n");
-    await checkDisk();
-    await waitFor(() => expect(view.state.doc.toString()).toBe("const a = 1;\nconst b = 2;\n"));
-
-    act(() => {
-      undo(view);
-    });
-
+    // A silent reload stays out of the undo history.
+    act(() => { undo(view); });
     expect(view.state.doc.toString()).toBe("const a = 1;\nconst b = 2;\n");
     expect(useEditorStore.getState().tabs[TAB].isDirty).toBe(false);
   });
@@ -449,18 +431,6 @@ describe("EditorPane disk sync", () => {
     await waitFor(() => expect(writeFile).toHaveBeenCalledWith(PATH, "const a = 1;\n// mine\n"));
   });
 
-  it("refuses to save over a newer disk version it has not seen", async () => {
-    const view = await openEditor();
-    type(view, "// mine\n");
-    agentWrites("// theirs\n");
-
-    save(view);
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(/changed on disk/i);
-    expect(writeFile).not.toHaveBeenCalled();
-    expect(disk.content).toBe("// theirs\n");
-  });
-
   it("does not save over the disk version while the conflict bar is showing", async () => {
     const view = await openEditor();
     type(view, "// mine\n");
@@ -476,7 +446,7 @@ describe("EditorPane disk sync", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/changed on disk/i);
   });
 
-  it("a second Ctrl+S after a refused save still does not overwrite", async () => {
+  it("refuses to save over a newer disk version it has not seen, even on a second Ctrl+S", async () => {
     const view = await openEditor();
     type(view, "// mine\n");
     agentWrites("// theirs\n");

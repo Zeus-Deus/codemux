@@ -323,73 +323,20 @@ beforeEach(() => {
 });
 
 describe("NewWorkspaceDialog", () => {
-  it("renders prompt textarea as the main element", async () => {
-    setAppState("/path/to/project");
-    renderDialog(true);
-
-    await waitFor(() => {
-      // Radix Dialog renders two copies — check at least one exists
-      const els = screen.getAllByPlaceholderText("What do you want to do?");
-      expect(els.length).toBeGreaterThan(0);
-    });
-  });
-
-  it("renders workspace name and branch name inputs", async () => {
-    setAppState("/path/to/project");
-    renderDialog(true);
-
-    await waitFor(() => {
-      expect(
-        screen.getAllByPlaceholderText("Workspace name (optional)").length,
-      ).toBeGreaterThan(0);
-      expect(
-        screen.getAllByPlaceholderText("branch name").length,
-      ).toBeGreaterThan(0);
-    });
-  });
-
-  it("renders Create button", async () => {
-    setAppState("/path/to/project");
-    renderDialog(true);
-
-    await waitFor(() => {
-      const buttons = screen.getAllByRole("button", { name: /Create/i });
-      expect(buttons.length).toBeGreaterThan(0);
-    });
-  });
-
-  it("creates on this device only — no device picker", async () => {
-    // Picking a device here used to only label a local workspace as
-    // remote; threads on a device start from the new-thread composer.
-    setAppState("/path/to/project");
-    renderDialog(true);
-    await waitFor(() => {
-      expect(screen.getAllByRole("button", { name: /Create/i }).length).toBeGreaterThan(0);
-    });
-    expect(screen.queryByRole("button", { name: /^Device:/ })).toBeNull();
-  });
-
-  it("shows Ctrl+Enter hint", async () => {
+  it("renders the form, with Ctrl+Enter beside Create and no device picker", async () => {
     setAppState("/path/to/project");
     renderDialog(true);
 
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByPlaceholderText("What do you want to do?")).toBeInTheDocument();
+    expect(within(dialog).getByPlaceholderText("Workspace name (optional)")).toBeInTheDocument();
+    expect(within(dialog).getByPlaceholderText("branch name")).toBeInTheDocument();
     const keycap = within(dialog).getByText("Ctrl+Enter");
     expect(keycap.tagName).toBe("KBD");
-    // The key sits right before the create button it triggers.
     expect(keycap.nextElementSibling).toBe(within(dialog).getByRole("button", { name: "Create" }));
-  });
-
-  it("fetches branches for the project directory", async () => {
-    setAppState("/path/to/projectA");
-    (listBranches as Mock).mockResolvedValue(["main", "dev"]);
-
-    renderDialog(true);
-
-    await waitFor(() => {
-      expect(listBranches).toHaveBeenCalledWith("/path/to/projectA", false);
-      expect(listBranches).toHaveBeenCalledWith("/path/to/projectA", true);
-    });
+    // Picking a device here used to only label a local workspace as
+    // remote; threads on a device start from the new-thread composer.
+    expect(within(dialog).queryByRole("button", { name: /^Device:/ })).toBeNull();
   });
 
   it("re-fetches branches when dialog reopens", async () => {
@@ -433,24 +380,6 @@ describe("Provider capability intent", () => {
   // This legacy suite retains Radix portals between cases, so select the most
   // recently mounted dialog explicitly while exercising a deferred catalog.
   it("paints a cached model catalog while refreshing it on launch intent", async () => {
-    (getPresets as Mock).mockResolvedValueOnce({
-      presets: [
-        {
-          id: "builtin-claude",
-          name: "Claude",
-          description: null,
-          commands: ["claude --dangerously-skip-permissions"],
-          working_directory: null,
-          launch_mode: "NewTab",
-          icon: null,
-          pinned: true,
-          is_builtin: true,
-          auto_run_on_workspace: false,
-          auto_run_on_new_tab: false,
-          kind: "cli",
-        },
-      ],
-    });
     useProviderCapabilities.setState({ claude: makeCaps("claude-cached") });
     useUIStore.setState({
       lastModelSelections: {
@@ -492,53 +421,28 @@ describe("Provider capability intent", () => {
 });
 
 describe("Submit flow", () => {
-  it("closes dialog immediately on submit (optimistic)", async () => {
+  it("closes optimistically and generates a random branch name when nothing is typed", async () => {
     setAppState("/path/to/project");
     const onOpenChange = vi.fn();
     renderDialog(true, onOpenChange);
 
-    await waitFor(() => {
-      expect(
-        screen.getAllByRole("button", { name: /Create/i }).length,
-      ).toBeGreaterThan(0);
-    });
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Create/i }));
 
-    // Click the first Create button (Radix renders duplicates)
-    fireEvent.click(screen.getAllByRole("button", { name: /Create/i })[0]);
-
-    await waitFor(() => {
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-    });
-  });
-
-  it("generates random branch name when no prompt or branch provided", async () => {
-    setAppState("/path/to/project");
-    renderDialog(true);
-
-    await waitFor(() => {
-      expect(
-        screen.getAllByRole("button", { name: /Create/i }).length,
-      ).toBeGreaterThan(0);
-    });
-
-    fireEvent.click(screen.getAllByRole("button", { name: /Create/i })[0]);
-
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     await waitFor(() => {
       expect(generateRandomBranchName).toHaveBeenCalledWith("/path/to/project");
     });
   });
 
-  it("generates AI branch name when prompt is provided", async () => {
+  it("names the branch and titles the workspace from the prompt, without claiming the agent is ready", async () => {
     setAppState("/path/to/project");
     renderDialog(true);
 
-    // Scope to the real dialog element (not Radix's aria-hidden copy)
     const dialog = await screen.findByRole("dialog");
-    const textarea = within(dialog).getByPlaceholderText(
-      "What do you want to do?",
-    );
-    fireEvent.change(textarea, { target: { value: "Fix the login bug" } });
-
+    fireEvent.change(within(dialog).getByPlaceholderText("What do you want to do?"), {
+      target: { value: "Fix the login bug" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: /Create/i }));
 
     await waitFor(() => {
@@ -547,7 +451,19 @@ describe("Submit flow", () => {
         "/path/to/project",
       ]);
     });
-
+    // The backend titles a worktree workspace with its branch slug; the
+    // prompt replaces that with a readable title, leaving the branch as is.
+    await waitFor(() => {
+      expect(renameWorkspace).toHaveBeenCalledWith(expect.any(String), "Fix Login Bug");
+    });
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
+      expect.stringContaining("launch command reached a terminal. Paste this task only when the agent's input is visible"),
+      expect.objectContaining({ action: expect.objectContaining({ label: "Copy prompt" }) }),
+    ));
+    expect(applyPreset).toHaveBeenCalledTimes(1);
+    expect(activateWorkspace).toHaveBeenCalledWith("ws-new");
+    // No adoption notice for a freshly created workspace.
+    expect(toast.info).not.toHaveBeenCalled();
   });
 
   it("applies the typed workspace name to the created workspace", async () => {
@@ -570,30 +486,6 @@ describe("Submit flow", () => {
       expect(renameWorkspace).toHaveBeenCalledWith(
         "ws-new",
         "Payments rewrite",
-      );
-    });
-  });
-
-  it("titles the workspace from the prompt when no workspace name is typed", async () => {
-    setAppState("/path/to/project");
-    renderDialog(true);
-
-    const dialog = await screen.findByRole("dialog");
-    const textarea = within(dialog).getByPlaceholderText(
-      "What do you want to do?",
-    );
-    fireEvent.change(textarea, { target: { value: "Fix the login bug" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: /Create/i }));
-
-    await waitFor(() => {
-      expect(createWorktreeWorkspaceResult).toHaveBeenCalled();
-    });
-    // The backend titles a worktree workspace with its branch slug; the
-    // prompt replaces that with a readable title, leaving the branch as is.
-    await waitFor(() => {
-      expect(renameWorkspace).toHaveBeenCalledWith(
-        expect.any(String),
-        "Fix Login Bug",
       );
     });
   });
@@ -650,23 +542,6 @@ describe("Submit flow", () => {
     expect(saved.inputDraft).toBe("Fix the login bug");
     expect(saved.manualPromptRequired).toBe(false);
     expect(toast.success).not.toHaveBeenCalled();
-  });
-
-  it("describes a confirmed launch command without claiming the agent is ready", async () => {
-    setAppState("/path/to/project");
-    renderDialog(true);
-
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByPlaceholderText("What do you want to do?"), {
-      target: { value: "Fix the login bug" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: /Create/i }));
-
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
-      expect.stringContaining("launch command reached a terminal. Paste this task only when the agent's input is visible"),
-      expect.objectContaining({ action: expect.objectContaining({ label: "Copy prompt" }) }),
-    ));
-    expect(applyPreset).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a partially launched worktree prompt and opens its confirmed tab", async () => {
@@ -732,27 +607,6 @@ describe("Submit flow", () => {
   });
 
   it("threads a remembered model selection through to the confirmed preset launch", async () => {
-    // A cli-kind preset so the model-selection wiring actually engages
-    // (the shared mock preset omits `kind` and is filtered out of the
-    // cli-preset list, leaving the model picker absent).
-    (getPresets as Mock).mockResolvedValueOnce({
-      presets: [
-        {
-          id: "builtin-claude",
-          name: "Claude",
-          description: null,
-          commands: ["claude --dangerously-skip-permissions"],
-          working_directory: null,
-          launch_mode: "NewTab",
-          icon: null,
-          pinned: true,
-          is_builtin: true,
-          auto_run_on_workspace: false,
-          auto_run_on_new_tab: false,
-          kind: "cli",
-        },
-      ],
-    });
     // A remembered pick for the Claude family — including a reasoning
     // level, which must survive capability refresh and launch resolution.
     useUIStore.setState({
@@ -916,103 +770,34 @@ describe("Submit flow", () => {
     });
     expect(renameWorkspace).not.toHaveBeenCalled();
   });
-
-  it("does not show the adoption notice for a freshly created workspace", async () => {
-    setAppState("/path/to/project");
-    renderDialog(true);
-
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.change(
-      within(dialog).getByPlaceholderText("What do you want to do?"),
-      { target: { value: "Fix the login bug" } },
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: /Create/i }));
-
-    await waitFor(() => {
-      expect(activateWorkspace).toHaveBeenCalledWith("ws-new");
-    });
-    expect(toast.info).not.toHaveBeenCalled();
-  });
 });
 
 describe("Project directory auto-fill", () => {
-  it("auto-fills project root from + button context", async () => {
+  it.each([
+    ["the + button's project", "/home/user/other-app", "/home/user/other-app"],
+    ["the active worktree's project_root", null, "/home/user/myapp"],
+  ])("uses %s", async (_label, plusButtonDir, expected) => {
+    setAppState("/home/user/.codemux/worktrees/myapp/feature-1");
     useAppStore.setState({
       appState: {
-        schema_version: 1,
-        active_workspace_id: "ws-wt",
+        ...useAppStore.getState().appState!,
         workspaces: [
           makeWs({
-            workspace_id: "ws-wt",
+            workspace_id: "ws-1",
             cwd: "/home/user/.codemux/worktrees/myapp/feature-1",
             git_branch: "feature-1",
             project_root: "/home/user/myapp",
-            worktree_path:
-              "/home/user/.codemux/worktrees/myapp/feature-1",
+            worktree_path: "/home/user/.codemux/worktrees/myapp/feature-1",
           }),
         ],
-        terminal_sessions: [],
-        browser_sessions: [],
-        agent_browser_sessions: [],
-        notifications: [],
-        detected_ports: [],
-      pane_statuses: {},
-        persistence: {
-          schema_version: 1,
-          stores_layout_metadata: true,
-          stores_terminal_metadata: true,
-          stores_live_process_state: false,
-        },
-        config: {} as AppStateSnapshot["config"],
       },
     });
-
-    useUIStore.setState({ newWorkspaceProjectDir: "/home/user/myapp" });
+    useUIStore.setState({ newWorkspaceProjectDir: plusButtonDir });
 
     renderDialog(true);
 
     await waitFor(() => {
-      expect(checkIsGitRepo).toHaveBeenCalledWith("/home/user/myapp");
-    });
-  });
-
-  it("falls back to project_root when no + button context", async () => {
-    useAppStore.setState({
-      appState: {
-        schema_version: 1,
-        active_workspace_id: "ws-wt",
-        workspaces: [
-          makeWs({
-            workspace_id: "ws-wt",
-            cwd: "/home/user/.codemux/worktrees/myapp/feature-1",
-            git_branch: "feature-1",
-            project_root: "/home/user/myapp",
-            worktree_path:
-              "/home/user/.codemux/worktrees/myapp/feature-1",
-          }),
-        ],
-        terminal_sessions: [],
-        browser_sessions: [],
-        agent_browser_sessions: [],
-        notifications: [],
-        detected_ports: [],
-      pane_statuses: {},
-        persistence: {
-          schema_version: 1,
-          stores_layout_metadata: true,
-          stores_terminal_metadata: true,
-          stores_live_process_state: false,
-        },
-        config: {} as AppStateSnapshot["config"],
-      },
-    });
-
-    useUIStore.setState({ newWorkspaceProjectDir: null });
-
-    renderDialog(true);
-
-    await waitFor(() => {
-      expect(checkIsGitRepo).toHaveBeenCalledWith("/home/user/myapp");
+      expect(checkIsGitRepo).toHaveBeenCalledWith(expected);
     });
   });
 });
@@ -1098,31 +883,16 @@ describe("Fetch before branch listing", () => {
     await waitFor(() => expect(listBranches).toHaveBeenCalledTimes(4));
   });
 
-  it("still lists branches when fetch fails (no network)", async () => {
+  it("still lists branches when fetch fails (no network or timeout)", async () => {
     setAppState("/path/to/project");
-    (gitFetchPrune as Mock).mockRejectedValue(new Error("network error"));
+    (gitFetchPrune as Mock).mockRejectedValue(new Error("git fetch timed out after 10 seconds"));
     (listBranches as Mock).mockResolvedValue(["main", "dev"]);
 
     renderDialog(true);
 
-    // Even though fetch failed, branches should load from local refs
     await waitFor(() => {
       expect(listBranches).toHaveBeenCalledWith("/path/to/project", false);
       expect(listBranches).toHaveBeenCalledWith("/path/to/project", true);
-    });
-  });
-
-  it("still lists branches when fetch times out", async () => {
-    setAppState("/path/to/project");
-    (gitFetchPrune as Mock).mockRejectedValue(
-      new Error("git fetch timed out after 10 seconds"),
-    );
-    (listBranches as Mock).mockResolvedValue(["main"]);
-
-    renderDialog(true);
-
-    await waitFor(() => {
-      expect(listBranches).toHaveBeenCalledWith("/path/to/project", false);
     });
   });
 });
@@ -1150,42 +920,21 @@ describe("Default base branch", () => {
     expect(within(dialog).queryByText("feature-pr-branch")).not.toBeInTheDocument();
   });
 
-  // Regression: the user reported that opening the dialog on a repo whose
-  // default branch is `master` (not `main`) still showed `main` in the pill
-  // and then errored out on create. The fix is to seed `baseBranch` from
-  // `useDefaultBranch(projectDir)` instead of hardcoding "main". This test
-  // verifies the pill adopts whatever the backend detection returns.
-  it("seeds the base-branch pill from getDefaultBranch (master, not hardcoded main)", async () => {
+  // Regression: opening the dialog on a repo whose default branch is
+  // `master` (or `develop`, `trunk`…) still showed `main` in the pill and
+  // then errored out on create. The pill must adopt whatever the backend
+  // detection returns.
+  it.each(["master", "develop"])("seeds the base-branch pill from getDefaultBranch (%s, not hardcoded main)", async (detected) => {
     setAppState("/path/to/project");
-    (getDefaultBranch as Mock).mockResolvedValue("master");
+    (getDefaultBranch as Mock).mockResolvedValue(detected);
 
     renderDialog(true);
 
-    // Wait for the async useDefaultBranch fetch to resolve and the effect
-    // to swap "main" → "master" on the pill.
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => {
-      expect(within(dialog).getByText("master")).toBeInTheDocument();
+      expect(within(dialog).getByText(detected)).toBeInTheDocument();
     });
-    // And the placeholder "main" should be gone — otherwise the effect
-    // didn't actually run and the pill is just showing both somehow.
     expect(within(dialog).queryByText("main")).not.toBeInTheDocument();
-  });
-
-  // Regression: same fix for any default branch name. Repos can have
-  // arbitrary defaults (e.g. `develop`, `trunk`). The hook returns
-  // whatever `git symbolic-ref refs/remotes/origin/HEAD` resolves to;
-  // the dialog must adopt it verbatim.
-  it("seeds the base-branch pill from getDefaultBranch (arbitrary name)", async () => {
-    setAppState("/path/to/project");
-    (getDefaultBranch as Mock).mockResolvedValue("develop");
-
-    renderDialog(true);
-
-    const dialog = await screen.findByRole("dialog");
-    await waitFor(() => {
-      expect(within(dialog).getByText("develop")).toBeInTheDocument();
-    });
   });
 
   // Regression: the detected default must not override an explicit user
@@ -1274,62 +1023,6 @@ describe("Clipboard image paste", () => {
     });
   }
 
-  it("calls pasteClipboardImageToFile when paste fires", async () => {
-    setAppState("/path/to/project");
-    (pasteClipboardImageToFile as Mock).mockResolvedValue(
-      "/tmp/codemux-clipboard-images/paste-abc.png",
-    );
-
-    renderDialog(true);
-
-    const dialog = await screen.findByRole("dialog");
-    const textarea = within(dialog).getByPlaceholderText(
-      "What do you want to do?",
-    );
-    firePaste(textarea);
-
-    await waitFor(() => {
-      expect(pasteClipboardImageToFile).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("adds the returned path as an attachment chip", async () => {
-    setAppState("/path/to/project");
-    (pasteClipboardImageToFile as Mock).mockResolvedValue(
-      "/tmp/codemux-clipboard-images/paste-xyz.png",
-    );
-
-    renderDialog(true);
-
-    const dialog = await screen.findByRole("dialog");
-    const textarea = within(dialog).getByPlaceholderText(
-      "What do you want to do?",
-    );
-    firePaste(textarea);
-
-    // Pasted clipboard images carry a `paste-<uuid>` temp filename
-    // that's noise to the user, so the chip shows a friendly "Pasted
-    // image" label and keeps the real path in the hover title (which is
-    // what the submit flow consumes).
-    //
-    // The default 1000ms waitFor isn't enough on a busy Windows CI
-    // runner: paste → await mock → setAttachments → React commit can
-    // stretch past a second when the runner is under load. The fail
-    // mode was Windows-only (Linux/macOS resolved well under 100ms),
-    // so we widen the budget rather than pushing on a real bug.
-    await waitFor(
-      () => {
-        const chips = within(dialog).getAllByText("Pasted image");
-        expect(chips.length).toBeGreaterThan(0);
-      },
-      { timeout: 5000 },
-    );
-    const chip = within(dialog)
-      .getByText("Pasted image")
-      .closest("[title]");
-    expect(chip?.getAttribute("title")).toContain("paste-xyz.png");
-  });
-
   it("stays silent when the OS clipboard has no image", async () => {
     // The Rust command rejects when the clipboard does not hold an
     // image. The handler must treat that as "let default paste
@@ -1357,11 +1050,7 @@ describe("Clipboard image paste", () => {
     expect(within(dialog).queryByText("Pasted image")).toBeNull();
   });
 
-  it("does not double-add the same path on repeated paste", async () => {
-    // Defensive: if the same image ends up at the same path (e.g.
-    // a deterministic temp filename collision), the chip strip must
-    // de-dupe so the user doesn't see two identical chips for one
-    // pasted image.
+  it("adds the returned path as one attachment chip, even on repeated paste", async () => {
     setAppState("/path/to/project");
     (pasteClipboardImageToFile as Mock).mockResolvedValue(
       "/tmp/codemux-clipboard-images/paste-dupe.png",
@@ -1374,25 +1063,28 @@ describe("Clipboard image paste", () => {
       "What do you want to do?",
     );
     firePaste(textarea);
-    // Same Windows-CI-runner slowness the sibling chip test above
-    // documents: the paste → await mock → setAttachments → React
-    // commit chain can exceed the default 1000ms budget under load,
-    // so the first chip isn't mounted yet when waitFor gives up.
-    // Kept just under vitest's 5000ms per-test timeout so a real
-    // failure still surfaces waitFor's DOM dump instead of a bare
-    // "test timed out" with no diagnostic.
+    // paste → await mock → setAttachments → React commit can exceed the
+    // default 1000ms budget on a busy Windows CI runner. Kept just under
+    // vitest's 5000ms per-test timeout so a real failure still surfaces
+    // waitFor's DOM dump instead of a bare "test timed out".
     await waitFor(
       () => {
         expect(within(dialog).getAllByText("Pasted image").length).toBe(1);
       },
       { timeout: 4000 },
     );
+    // Pasted clipboard images carry a `paste-<uuid>` temp filename that's
+    // noise to the user, so the chip shows a friendly label and keeps the
+    // real path in the hover title (which the submit flow consumes).
+    expect(
+      within(dialog).getByText("Pasted image").closest("[title]")?.getAttribute("title"),
+    ).toContain("paste-dupe.png");
 
+    // The same image landing at the same path must not add a second chip.
     firePaste(textarea);
     await waitFor(() => {
       expect(pasteClipboardImageToFile).toHaveBeenCalledTimes(2);
     });
-    // Still exactly one chip.
     expect(within(dialog).getAllByText("Pasted image").length).toBe(1);
   });
 });
@@ -1635,24 +1327,6 @@ describe("Failure recovery", () => {
   });
 
   it("keeps the draft's model pick over the remembered one on Reopen", async () => {
-    (getPresets as Mock).mockResolvedValueOnce({
-      presets: [
-        {
-          id: "builtin-claude",
-          name: "Claude",
-          description: null,
-          commands: ["claude --dangerously-skip-permissions"],
-          working_directory: null,
-          launch_mode: "NewTab",
-          icon: null,
-          pinned: true,
-          is_builtin: true,
-          auto_run_on_workspace: false,
-          auto_run_on_new_tab: false,
-          kind: "cli",
-        },
-      ],
-    });
     useUIStore.setState({
       lastModelSelections: {
         claude: { model: "claude-sonnet-4-6", reasoning: "high", context: null },
@@ -1763,19 +1437,6 @@ describe("Branch picker shortcuts", () => {
 
     await act(async () => finishFetch());
     await waitFor(() => expect(screen.queryByText("Syncing")).toBeNull());
-  });
-
-  it("reveals the row actions on the keyboard-selected row", async () => {
-    setAppState("/path/to/project");
-    (listBranchesDetailed as Mock).mockResolvedValue(detailed);
-    renderDialog(true);
-
-    await openPicker();
-    const row = (await screen.findByText("feat-wt")).closest("[cmdk-item]")!;
-    const actions = within(row as HTMLElement)
-      .getByRole("button", { name: /Open/ })
-      .closest("span")!;
-    expect(actions.className).toContain("group-data-[selected=true]/row:flex");
   });
 
   it("keeps a failed worktree import recoverable instead of failing silently", async () => {

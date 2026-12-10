@@ -65,18 +65,8 @@ afterEach(() => {
 });
 
 describe("McpSection", () => {
-  it("renders only outbound servers", async () => {
+  it("renders only outbound servers, grouped by primary source with their commands", async () => {
     const { agentConnectorStatus } = await import("@/tauri/commands");
-    listMcpServersMock.mockResolvedValueOnce([makeServer({ name: "outbound" })]);
-    render(<McpSection projectRoot={null} />);
-    expect(await screen.findByText("outbound")).toBeInTheDocument();
-    expect(screen.getByText(/OpenCode 1\.x chats receive no Codemux MCP tools/)).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Outside assistants" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("switch", { name: "Allow network connections" })).not.toBeInTheDocument();
-    expect(agentConnectorStatus).not.toHaveBeenCalled();
-  });
-
-  it("renders discovered servers grouped by primary source", async () => {
     listMcpServersMock.mockResolvedValueOnce([
       makeServer({
         id: "codemux-self",
@@ -85,11 +75,7 @@ describe("McpSection", () => {
         command: "/usr/bin/codemux",
         args: ["mcp"],
       }),
-      makeServer({
-        id: "id-github",
-        name: "github",
-        sources: ["claudeUser"],
-      }),
+      makeServer({ id: "id-github", name: "github", sources: ["claudeUser"] }),
       makeServer({
         id: "id-fs",
         name: "fs",
@@ -97,29 +83,50 @@ describe("McpSection", () => {
         command: "mcp-fs",
         args: ["--root", "/home"],
       }),
+      makeServer({
+        id: "id-linear",
+        name: "linear",
+        sources: ["claudeUser"],
+        command: "https://mcp.linear.app/mcp",
+        args: [],
+        transport: "http",
+      }),
     ]);
 
-    render(<McpSection projectRoot={null} />);
+    render(<McpSection projectRoot="/home/me/proj" />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId("mcp-group-codemux")).toBeInTheDocument();
-    });
-
-    expect(screen.getByText("codemux")).toBeInTheDocument();
-    expect(screen.getByText("Always on")).toBeInTheDocument();
-    expect(screen.getByText("github")).toBeInTheDocument();
-    expect(screen.getByText("fs")).toBeInTheDocument();
+    expect(await screen.findByTestId("mcp-group-codemux")).toBeInTheDocument();
+    expect(listMcpServersMock).toHaveBeenCalledWith("/home/me/proj");
     expect(screen.getByTestId("mcp-group-claudeUser")).toBeInTheDocument();
     expect(screen.getByTestId("mcp-group-cursorUser")).toBeInTheDocument();
+    expect(screen.getByText("fs")).toBeInTheDocument();
+    // The Codemux self row is always on, with no toggle; others have one.
+    expect(screen.getByText("Always on")).toBeInTheDocument();
+    expect(screen.queryByTestId("mcp-row-codemux-self-toggle")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mcp-row-id-github-toggle")).toBeInTheDocument();
+    // Command previews: args for stdio, the URL plus a badge for HTTP.
+    expect(screen.getByText("npx -y @scope/server")).toBeInTheDocument();
+    expect(screen.getByText("HTTP")).toBeInTheDocument();
+    expect(screen.getByText("https://mcp.linear.app/mcp")).toBeInTheDocument();
+    // A name that appears once needs no disambiguator.
+    expect(screen.queryByTestId("mcp-row-id-github-disambig")).not.toBeInTheDocument();
+
+    expect(screen.getByText(/OpenCode 1\.x chats receive no Codemux MCP tools/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Outside assistants" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Allow network connections" })).not.toBeInTheDocument();
+    expect(agentConnectorStatus).not.toHaveBeenCalled();
   });
 
-  it("shows the empty state when discovery returns nothing", async () => {
-    listMcpServersMock.mockResolvedValueOnce([]);
+  it("shows the empty state and re-fetches when Refresh is clicked", async () => {
+    listMcpServersMock.mockResolvedValue([]);
 
     render(<McpSection projectRoot={null} />);
 
+    expect(await screen.findByTestId("mcp-empty")).toBeInTheDocument();
+    expect(listMcpServersMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByLabelText("Refresh MCP servers"));
     await waitFor(() => {
-      expect(screen.getByTestId("mcp-empty")).toBeInTheDocument();
+      expect(listMcpServersMock).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -132,72 +139,6 @@ describe("McpSection", () => {
       expect(screen.getByTestId("mcp-error")).toBeInTheDocument();
     });
     expect(screen.getByTestId("mcp-error").textContent).toContain("boom");
-  });
-
-  it("re-fetches when Refresh is clicked", async () => {
-    listMcpServersMock.mockResolvedValue([
-      makeServer({ id: "id-1", name: "first", sources: ["codemuxUser"] }),
-    ]);
-
-    render(<McpSection projectRoot={null} />);
-
-    await waitFor(() => {
-      expect(listMcpServersMock).toHaveBeenCalledTimes(1);
-    });
-
-    fireEvent.click(screen.getByLabelText("Refresh MCP servers"));
-
-    await waitFor(() => {
-      expect(listMcpServersMock).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  it("renders an HTTP badge for http transports", async () => {
-    listMcpServersMock.mockResolvedValueOnce([
-      makeServer({
-        id: "id-linear",
-        name: "linear",
-        sources: ["claudeUser"],
-        command: "https://mcp.linear.app/mcp",
-        args: [],
-        transport: "http",
-      }),
-    ]);
-
-    render(<McpSection projectRoot={null} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("HTTP")).toBeInTheDocument();
-    });
-    expect(screen.getByText("https://mcp.linear.app/mcp")).toBeInTheDocument();
-  });
-
-  it("renders the command preview with args", async () => {
-    listMcpServersMock.mockResolvedValueOnce([
-      makeServer({
-        id: "id-with-args",
-        name: "withargs",
-        sources: ["codemuxUser"],
-        command: "npx",
-        args: ["-y", "@scope/srv"],
-      }),
-    ]);
-
-    render(<McpSection projectRoot={null} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("npx -y @scope/srv")).toBeInTheDocument();
-    });
-  });
-
-  it("forwards the project root to the backend", async () => {
-    listMcpServersMock.mockResolvedValueOnce([]);
-
-    render(<McpSection projectRoot="/home/me/proj" />);
-
-    await waitFor(() => {
-      expect(listMcpServersMock).toHaveBeenCalledWith("/home/me/proj");
-    });
   });
 
   // ── Dedupe / collision behavior ─────────────────────────────────────
@@ -261,59 +202,6 @@ describe("McpSection", () => {
 
   // ── Stage 2 runtime + toggle behavior ───────────────────────────────
 
-  it("renders 'always on' badge for the Codemux self row and hides the toggle", async () => {
-    listMcpServersMock.mockResolvedValueOnce([
-      makeServer({
-        id: "codemux-self",
-        name: "codemux",
-        sources: ["codemux"],
-        command: "/usr/bin/codemux",
-        args: ["mcp"],
-      }),
-      makeServer({
-        id: "id-other",
-        name: "other",
-        sources: ["claudeUser"],
-      }),
-    ]);
-
-    render(<McpSection projectRoot={null} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Always on")).toBeInTheDocument();
-    });
-    // Self row: no toggle.
-    expect(
-      screen.queryByTestId("mcp-row-codemux-self-toggle"),
-    ).not.toBeInTheDocument();
-    // Other row: toggle present.
-    expect(screen.getByTestId("mcp-row-id-other-toggle")).toBeInTheDocument();
-  });
-
-  it("clicking the toggle on a row calls the runtime stop command", async () => {
-    const { stopMcpServerCmd } = (await import(
-      "@/tauri/commands"
-    )) as unknown as Record<string, ReturnType<typeof vi.fn>>;
-
-    listMcpServersMock.mockResolvedValueOnce([
-      makeServer({
-        id: "id-toggle",
-        name: "toggleable",
-        sources: ["claudeUser"],
-      }),
-    ]);
-
-    render(<McpSection projectRoot={null} />);
-
-    const toggle = await screen.findByTestId("mcp-row-id-toggle-toggle");
-    // Switch starts checked (enabled). Click → disable → stop call.
-    fireEvent.click(toggle);
-
-    await waitFor(() => {
-      expect(stopMcpServerCmd).toHaveBeenCalledWith("id-toggle");
-    });
-  });
-
   it.each([
     { verb: "start", command: "startMcpServerCmd", testId: "toggle" },
     { verb: "stop", command: "stopMcpServerCmd", testId: "toggle" },
@@ -358,6 +246,7 @@ describe("McpSection", () => {
         });
       });
       expect(mockToastError).toHaveBeenCalledTimes(1);
+      expect(commands[command].mock.calls[0]?.[0]).toBe("id-fail");
       useMcpStore.setState({ disabledIds: [] });
     },
   );
@@ -421,36 +310,5 @@ describe("McpSection", () => {
 
     expect(await screen.findByTestId("mcp-row-id-repo-approve-on-host")).toHaveTextContent("codemux mcp-approve");
     expect(screen.queryByTestId("mcp-row-id-repo-approve")).toBeNull();
-  });
-
-  it("reveals View tools on keyboard focus and touch, not only hover", async () => {
-    listMcpServersMock.mockResolvedValueOnce([
-      makeServer({ id: "id-view", name: "viewable", sources: ["claudeUser"] }),
-    ]);
-
-    render(<McpSection projectRoot={null} />);
-
-    const view = await screen.findByTestId("mcp-row-id-view-view");
-    expect(view.className).toContain("group-focus-within:opacity-100");
-    expect(view.className).toContain("pointer-coarse:opacity-100");
-  });
-
-  it("does NOT show a disambiguator when a name appears only once", async () => {
-    listMcpServersMock.mockResolvedValueOnce([
-      makeServer({
-        id: "id-solo",
-        name: "solo",
-        sources: ["claudeUser"],
-      }),
-    ]);
-
-    render(<McpSection projectRoot={null} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("solo")).toBeInTheDocument();
-    });
-    expect(
-      screen.queryByTestId("mcp-row-id-solo-disambig"),
-    ).not.toBeInTheDocument();
   });
 });

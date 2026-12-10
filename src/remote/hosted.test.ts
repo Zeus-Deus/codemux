@@ -236,19 +236,13 @@ describe("HostedFlow: GitHub OAuth", () => {
 });
 
 describe("isHostedOrigin", () => {
-  it("is true on the canonical hosted hostname", () => {
-    expect(isHostedOrigin({ hostname: "app.codemux.org", search: "" }, {})).toBe(true);
-  });
-  it("is true with the ?hosted query flag", () => {
-    expect(isHostedOrigin({ hostname: "localhost", search: "?hosted" }, {})).toBe(true);
-  });
-  it("is true with the build flag", () => {
-    expect(
-      isHostedOrigin({ hostname: "localhost", search: "" }, { VITE_CODEMUX_HOSTED: "true" }),
-    ).toBe(true);
-  });
-  it("is false for a LAN/desktop origin", () => {
-    expect(isHostedOrigin({ hostname: "192.168.1.5", search: "" }, {})).toBe(false);
+  it.each([
+    ["the canonical hosted hostname", { hostname: "app.codemux.org", search: "" }, {}, true],
+    ["the ?hosted query flag", { hostname: "localhost", search: "?hosted" }, {}, true],
+    ["the build flag", { hostname: "localhost", search: "" }, { VITE_CODEMUX_HOSTED: "true" }, true],
+    ["a LAN/desktop origin", { hostname: "192.168.1.5", search: "" }, {}, false],
+  ])("recognises %s → %s", (_name, location, env, expected) => {
+    expect(isHostedOrigin(location, env)).toBe(expected);
   });
 });
 

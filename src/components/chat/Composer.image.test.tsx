@@ -116,63 +116,26 @@ function pngFile(name = "screenshot.png"): File {
 
 describe("Composer image attach (Step 8 Stage 6)", () => {
   describe("paste handler", () => {
-    it("calls onAttachImage when an image file is on the clipboard", () => {
+    it("forwards every pasted image verbatim, in order, without the Rust fallback", async () => {
+      // Type validation (e.g. rejecting SVG) lives in the parent's
+      // handleAttachImage; Composer just hands each File over. The
+      // clipboardData fast path must short-circuit — reading the OS
+      // clipboard server-side is only for platforms that strip the image
+      // (Linux/WebKit2GTK).
+      pasteClipboardImageMock.mockClear();
       const onAttachImage = vi.fn();
       const { container } = renderControlled({ onAttachImage });
-      const textarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-
-      const file = pngFile();
-      const items: DataTransferItem[] = [
-        {
-          kind: "file",
-          type: "image/png",
-          getAsFile: () => file,
-          getAsString: () => {},
-          webkitGetAsEntry: () => null,
-        } as unknown as DataTransferItem,
-      ];
-
-      fireEvent.paste(textarea, {
-        clipboardData: {
-          items,
-          files: [file],
-          types: ["Files"],
-          getData: () => "",
-        },
-      });
-
-      expect(onAttachImage).toHaveBeenCalledTimes(1);
-      expect(onAttachImage).toHaveBeenCalledWith(file);
-    });
-
-    it("forwards every image when multiple are pasted at once", async () => {
-      const onAttachImage = vi.fn();
-      const { container } = renderControlled({ onAttachImage });
-      const textarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-
+      const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
       const a = pngFile("a.png");
-      const b = pngFile("b.png");
-      const items: DataTransferItem[] = [
-        {
-          kind: "file",
-          type: "image/png",
-          getAsFile: () => a,
-        } as unknown as DataTransferItem,
-        {
-          kind: "file",
-          type: "image/png",
-          getAsFile: () => b,
-        } as unknown as DataTransferItem,
-      ];
-
+      const svg = new File(["<svg/>"], "diagram.svg", { type: "image/svg+xml" });
       fireEvent.paste(textarea, {
         clipboardData: {
-          items,
-          files: [a, b],
+          items: [a, svg].map((file) => ({
+            kind: "file",
+            type: file.type,
+            getAsFile: () => file,
+          }) as unknown as DataTransferItem),
+          files: [a, svg],
           types: ["Files"],
           getData: () => "",
         },
@@ -181,9 +144,11 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       // The handler awaits each onAttachImage call serially; flush
       // pending microtasks so all iterations land before the assert.
       await new Promise((resolve) => setTimeout(resolve, 0));
+      // Identity, not toEqual: jsdom Files compare equal regardless of order.
       expect(onAttachImage).toHaveBeenCalledTimes(2);
       expect(onAttachImage.mock.calls[0]?.[0]).toBe(a);
-      expect(onAttachImage.mock.calls[1]?.[0]).toBe(b);
+      expect(onAttachImage.mock.calls[1]?.[0]).toBe(svg);
+      expect(pasteClipboardImageMock).not.toHaveBeenCalled();
     });
 
     it("does NOT intercept plain-text paste", () => {
@@ -219,70 +184,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       expect(onAttachImage).not.toHaveBeenCalled();
     });
 
-    it("forwards SVGs verbatim — Composer doesn't validate, the parent does", () => {
-      // Locked decision: type validation lives in the parent's
-      // handleAttachImage (which surfaces the rejection toast).
-      // Composer just hands the File over so the validation is
-      // testable in isolation.
-      const onAttachImage = vi.fn();
-      const { container } = renderControlled({ onAttachImage });
-      const textarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-
-      const svg = new File(["<svg/>"], "diagram.svg", {
-        type: "image/svg+xml",
-      });
-
-      fireEvent.paste(textarea, {
-        clipboardData: {
-          items: [
-            {
-              kind: "file",
-              type: "image/svg+xml",
-              getAsFile: () => svg,
-            } as unknown as DataTransferItem,
-          ],
-          files: [svg],
-          types: ["Files"],
-          getData: () => "",
-        },
-      });
-
-      expect(onAttachImage).toHaveBeenCalledWith(svg);
-    });
-
-    it("does NOT hit the Rust fallback when clipboardData has an image", async () => {
-      // The clipboardData fast path must short-circuit — reading the
-      // OS clipboard server-side is only for platforms that strip the
-      // image (Linux/WebKit2GTK).
-      pasteClipboardImageMock.mockClear();
-      const onAttachImage = vi.fn();
-      const { container } = renderControlled({ onAttachImage });
-      const textarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-
-      const file = pngFile();
-      fireEvent.paste(textarea, {
-        clipboardData: {
-          items: [
-            {
-              kind: "file",
-              type: "image/png",
-              getAsFile: () => file,
-            } as unknown as DataTransferItem,
-          ],
-          files: [file],
-          types: ["Files"],
-          getData: () => "",
-        },
-      });
-
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(onAttachImage).toHaveBeenCalledWith(file);
-      expect(pasteClipboardImageMock).not.toHaveBeenCalled();
-    });
   });
 
   // ── Linux/WebKit2GTK fallback ─────────────────────────────────────
@@ -294,20 +195,7 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
   // and wraps the returned PNG bytes in a File for onAttachImage —
   // giving Ctrl+V the same end state as the "+" → Image… picker.
   describe("paste handler — Rust clipboard fallback", () => {
-    function fireEmptyPaste(textarea: Element) {
-      // Mirrors WebKit2GTK: a real paste event fires but carries no
-      // image items. The Rust command does the actual clipboard read.
-      fireEvent.paste(textarea, {
-        clipboardData: {
-          items: [],
-          files: [],
-          types: [],
-          getData: () => "",
-        },
-      });
-    }
-
-    it("reads the OS clipboard and attaches a File with the PNG bytes", async () => {
+    it("reads the OS clipboard, attaches a File with the PNG bytes, and prevents the default paste", async () => {
       pasteClipboardImageMock.mockClear();
       const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
       pasteClipboardImageMock.mockResolvedValueOnce({
@@ -321,11 +209,19 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
         "textarea",
       ) as HTMLTextAreaElement;
 
-      fireEmptyPaste(textarea);
+      // Mirrors WebKit2GTK: a real paste event fires but carries no image
+      // items. The Rust command does the actual clipboard read.
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: { items: [], files: [], types: [], getData: () => "" },
+      });
+      textarea.dispatchEvent(event);
 
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pasteClipboardImageMock).toHaveBeenCalledTimes(1);
       expect(onAttachImage).toHaveBeenCalledTimes(1);
+      // Prevented, so the image bytes are not typed into the textarea.
+      expect(event.defaultPrevented).toBe(true);
       const file = onAttachImage.mock.calls[0]?.[0] as File;
       expect(file).toBeInstanceOf(File);
       expect(file.type).toBe("image/png");
@@ -337,30 +233,6 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       // return an empty buffer, mirroring how the handleAttachImage
       // tests exercise the read path.)
       expect(file.size).toBe(bytes.length);
-    });
-
-    it("prevents default so the image bytes are not typed into the textarea", async () => {
-      pasteClipboardImageMock.mockClear();
-      pasteClipboardImageMock.mockResolvedValueOnce({
-        bytes: new Uint8Array([1, 2, 3, 4]),
-        mime: "image/png",
-      });
-
-      const onAttachImage = vi.fn();
-      const { container } = renderControlled({ onAttachImage });
-      const textarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-
-      const event = new Event("paste", { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "clipboardData", {
-        value: { items: [], files: [], types: [], getData: () => "" },
-      });
-      textarea.dispatchEvent(event);
-
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(onAttachImage).toHaveBeenCalledTimes(1);
-      expect(event.defaultPrevented).toBe(true);
     });
 
     it("stays silent and does not preventDefault when the clipboard has no image", async () => {
@@ -398,26 +270,17 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
   });
 
   describe("drop handler", () => {
-    it("calls onAttachImage when image files are dropped on the composer", () => {
+    it("forwards image files dropped on the composer and ignores the rest", () => {
       const onAttachImage = vi.fn();
-      const { container } = renderControlled({ onAttachImage });
-      // The handler is attached to the rounded composer wrapper —
-      // grab it via the textarea's parent chain since the wrapper
-      // doesn't carry its own test id.
-      const textarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-      // Walk up to the outermost composer card. Three levels: the
-      // textarea sits inside a `relative` wrapper which sits inside
-      // the rounded card.
-      const wrapper = textarea.closest('[data-testid="composer-wrapper"]')!;
-
+      const { getByTestId } = renderControlled({ onAttachImage });
+      // The handler is attached to the rounded composer card.
+      const wrapper = getByTestId("composer-wrapper");
       const file = pngFile();
+      const txtFile = new File(["hi"], "notes.txt", { type: "text/plain" });
       fireEvent.drop(wrapper, {
-        dataTransfer: { files: [file], types: ["Files"] },
+        dataTransfer: { files: [txtFile, file], types: ["Files"] },
       });
-
-      expect(onAttachImage).toHaveBeenCalledWith(file);
+      expect(onAttachImage.mock.calls).toEqual([[file]]);
     });
 
     it("dragOver with Files calls preventDefault so the drop is accepted", () => {
@@ -438,44 +301,21 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       expect(event.defaultPrevented).toBe(true);
     });
 
-    it("ignores non-image files on drop", () => {
-      const onAttachImage = vi.fn();
-      const { container } = renderControlled({ onAttachImage });
-      const textarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-      const wrapper = textarea.closest('[data-testid="composer-wrapper"]')!;
-
-      const txtFile = new File(["hi"], "notes.txt", {
-        type: "text/plain",
-      });
-      fireEvent.drop(wrapper, {
-        dataTransfer: { files: [txtFile], types: ["Files"] },
-      });
-      expect(onAttachImage).not.toHaveBeenCalled();
-    });
   });
 
   describe("+ → Image… picker entry", () => {
-    it("renders enabled when modelSupportsImages is true", () => {
-      const { getByTestId } = renderControlled({
-        modelSupportsImages: true,
-      });
-      fireEvent.click(getByTestId("composer-attach-button"));
-      const row = getByTestId("slash-item-attach:image");
-      expect(row.getAttribute("data-disabled")).not.toBe("true");
-    });
-
-    it("renders disabled with a hint when modelSupportsImages is false", () => {
-      const { getByTestId, getByText } = renderControlled({
+    it("renders enabled only when the model supports images, with a hint otherwise", () => {
+      const { getByTestId, getByText, unmount } = renderControlled({
         modelSupportsImages: false,
       });
       fireEvent.click(getByTestId("composer-attach-button"));
-      const row = getByTestId("slash-item-attach:image");
-      expect(row.getAttribute("data-disabled")).toBe("true");
-      expect(
-        getByText("Current model doesn't support images"),
-      ).toBeInTheDocument();
+      expect(getByTestId("slash-item-attach:image").getAttribute("data-disabled")).toBe("true");
+      expect(getByText("Current model doesn't support images")).toBeInTheDocument();
+      unmount();
+
+      const enabled = renderControlled({ modelSupportsImages: true });
+      fireEvent.click(enabled.getByTestId("composer-attach-button"));
+      expect(enabled.getByTestId("slash-item-attach:image").getAttribute("data-disabled")).not.toBe("true");
     });
 
     it("clicking the enabled entry triggers the hidden file input", () => {
@@ -543,21 +383,19 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       };
     }
 
-    it("hides the warning below the 5MB threshold", () => {
-      const { queryByTestId } = renderControlled({
+    it("shows the warning only once total image bytes exceed 5MB", () => {
+      const { queryByTestId, unmount } = renderControlled({
         stagedAttachments: [imgAttachment(2 * 1024 * 1024)],
       });
       expect(queryByTestId("composer-image-size-warning")).toBeNull();
-    });
-
-    it("shows the warning when total image bytes exceeds 5MB", () => {
-      const { getByTestId } = renderControlled({
+      unmount();
+      const over = renderControlled({
         stagedAttachments: [
           imgAttachment(3 * 1024 * 1024),
           imgAttachment(3 * 1024 * 1024),
         ],
       });
-      const warning = getByTestId("composer-image-size-warning");
+      const warning = over.getByTestId("composer-image-size-warning");
       expect(warning.textContent).toContain("Total image size");
       expect(warning.textContent).toContain("MB");
     });

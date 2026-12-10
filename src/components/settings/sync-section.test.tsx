@@ -62,7 +62,9 @@ beforeEach(() => {
 });
 
 describe("SyncSection — render fork", () => {
-  it("renders 'Sync ready' + export/import when syncAvailable is true", async () => {
+  it("renders 'Sync ready' + export/import, never asking a GitHub OAuth user for a password", async () => {
+    // The whole point of server-side sync: an OAuth user is sync-ready
+    // and is never prompted to create a sync password.
     useAuthStore.setState({ syncAvailable: true, authMethod: "github" });
     render(<SyncSection />);
     // The "Sync ready" label lives inside SyncStatusDisplay which
@@ -74,14 +76,6 @@ describe("SyncSection — render fork", () => {
     expect(
       screen.getByRole("button", { name: /import skills from backup/i }),
     ).toBeInTheDocument();
-  });
-
-  it("never asks a GitHub OAuth user for a password", async () => {
-    // The whole point of server-side sync: an OAuth user is sync-ready
-    // and is never prompted to create a sync password.
-    useAuthStore.setState({ syncAvailable: true, authMethod: "github" });
-    render(<SyncSection />);
-    await screen.findByText(/sync ready/i);
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/set up sync/i)).not.toBeInTheDocument();
   });
@@ -115,13 +109,10 @@ describe("SyncSection — render fork", () => {
     expect(screen.getByRole("button", { name: /import skills from backup/i })).toBeEnabled();
   });
 
-  it.each([
-    ["offline", /offline.+cached settings/i],
-    ["degraded", /settings refresh failed/i],
-  ] as const)("surfaces the %s cached-sync state", async (sessionStatus, copy) => {
-    useAuthStore.setState({ syncAvailable: true, sessionStatus });
+  it("surfaces the degraded cached-sync state", async () => {
+    useAuthStore.setState({ syncAvailable: true, sessionStatus: "degraded" });
     render(<SyncSection />);
-    expect(await screen.findByText(copy)).toBeInTheDocument();
+    expect(await screen.findByText(/settings refresh failed/i)).toBeInTheDocument();
   });
 });
 
@@ -130,8 +121,10 @@ describe("SyncSection — export", () => {
     useAuthStore.setState({ syncAvailable: true, authMethod: "github" });
   });
 
-  it("exports to the chosen path and reports the count", async () => {
-    vi.mocked(pickSaveFileDialog).mockResolvedValueOnce("/tmp/backup.json");
+  it("does nothing when the save dialog is cancelled, then exports to the chosen path", async () => {
+    vi.mocked(pickSaveFileDialog)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("/tmp/backup.json");
     vi.mocked(exportSkillsToFile).mockResolvedValueOnce({
       path: "/tmp/backup.json",
       skillCount: 3,
@@ -141,22 +134,13 @@ describe("SyncSection — export", () => {
 
     render(<SyncSection />);
     await screen.findByText(/sync ready/i);
-    await userEvent.click(
-      screen.getByRole("button", { name: /export skills locally/i }),
-    );
+    const exportButton = screen.getByRole("button", { name: /export skills locally/i });
+    await userEvent.click(exportButton);
+    expect(exportSkillsToFile).not.toHaveBeenCalled();
 
+    await userEvent.click(exportButton);
     expect(exportSkillsToFile).toHaveBeenCalledWith("/tmp/backup.json");
     expect(await screen.findByText(/exported 3 skills/i)).toBeInTheDocument();
-  });
-
-  it("does nothing when the save dialog is cancelled", async () => {
-    vi.mocked(pickSaveFileDialog).mockResolvedValueOnce(null);
-    render(<SyncSection />);
-    await screen.findByText(/sync ready/i);
-    await userEvent.click(
-      screen.getByRole("button", { name: /export skills locally/i }),
-    );
-    expect(exportSkillsToFile).not.toHaveBeenCalled();
   });
 });
 

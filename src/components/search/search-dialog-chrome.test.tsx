@@ -34,21 +34,21 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-function contentEl(): HTMLElement {
-  return screen.getByRole("dialog");
-}
+describe("search dialogs — chrome", () => {
+  it.each([
+    ["file search", "showFileSearch", FileSearchDialog],
+    ["content search", "showContentSearch", ContentSearchDialog],
+  ] as const)("renders the %s crisp, quick and without a ×", (_name, flag, Dialog) => {
+    useUIStore.setState({ [flag]: true });
+    render(<Dialog />);
+    const el = screen.getByRole("dialog");
 
-describe("search dialogs — crisp positioning", () => {
-  // A translate puts the dialog on its own composited layer, and `top-1/2` /
-  // `left-1/2` / `-translate-*-1/2` are all fractional the moment the window
-  // (or the dialog) has an odd dimension. The layer then gets resampled onto
-  // a half pixel and every glyph in it softens on WebKitGTK. Position has to
-  // come from layout, which paints snapped to the pixel grid.
-  it("positions the file search without any transform", () => {
-    useUIStore.setState({ showFileSearch: true });
-    render(<FileSearchDialog />);
-    const el = contentEl();
-
+    // Crisp positioning. A translate puts the dialog on its own composited
+    // layer, and `top-1/2` / `left-1/2` / `-translate-*-1/2` are all
+    // fractional the moment the window (or the dialog) has an odd dimension.
+    // The layer then gets resampled onto a half pixel and every glyph in it
+    // softens on WebKitGTK. Position has to come from layout, which paints
+    // snapped to the pixel grid.
     for (const cls of DIALOG_CRISP_POSITION.split(" ")) {
       expect(el).toHaveClass(cls);
     }
@@ -56,27 +56,19 @@ describe("search dialogs — crisp positioning", () => {
     expect(el).not.toHaveClass("-translate-x-1/2");
     expect(el).not.toHaveClass("-translate-y-1/2");
     expect(el).not.toHaveClass("top-1/2");
-  });
 
-  it("positions the content search the same way", () => {
-    useUIStore.setState({ showContentSearch: true });
-    render(<ContentSearchDialog />);
-    const el = contentEl();
-    for (const cls of DIALOG_CRISP_POSITION.split(" ")) {
-      expect(el).toHaveClass(cls);
-    }
-  });
+    // Keyboard overlays like the command palette: a quick fade, no zoom or
+    // slide, so the field is there by the time the user types.
+    expect(el).toHaveClass("duration-100");
+    expect(el.className).not.toMatch(/zoom-|slide-/);
 
-  // Keyboard overlays like the command palette: a quick fade, no zoom or
-  // slide, so the field is there by the time the user types.
-  it.each([
-    ["file search", "showFileSearch", FileSearchDialog],
-    ["content search", "showContentSearch", ContentSearchDialog],
-  ] as const)("fades the %s in quickly without moving it", (_name, flag, Dialog) => {
-    useUIStore.setState({ [flag]: true });
-    render(<Dialog />);
-    expect(contentEl()).toHaveClass("duration-100");
-    expect(contentEl().className).not.toMatch(/zoom-|slide-/);
+    // Close affordance. Every other overlay in the app passes
+    // `showCloseButton={false}` and closes on Escape or a backdrop click.
+    // These two never opted out, so they inherited the shared
+    // `absolute top-2 right-2` button — which, over their `p-0` content,
+    // landed on the search input's top-right corner instead of the padded
+    // header it assumes.
+    expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
   });
 
   // `DIALOG_CRISP_POSITION` is only correct if every offset in it is a whole
@@ -85,24 +77,5 @@ describe("search dialogs — crisp positioning", () => {
   it("uses no percentage offsets", () => {
     expect(DIALOG_CRISP_POSITION).not.toMatch(/\d\/\d/);
     expect(DIALOG_CRISP_POSITION).not.toMatch(/%/);
-  });
-});
-
-describe("search dialogs — close affordance", () => {
-  // Every other overlay in the app passes `showCloseButton={false}` and
-  // closes on Escape or a backdrop click. These two never opted out, so they
-  // inherited the shared `absolute top-2 right-2` button — which, over their
-  // `p-0` content, landed on the search input's top-right corner instead of
-  // the padded header it assumes.
-  it("shows no × in the file search", () => {
-    useUIStore.setState({ showFileSearch: true });
-    render(<FileSearchDialog />);
-    expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
-  });
-
-  it("shows no × in the content search", () => {
-    useUIStore.setState({ showContentSearch: true });
-    render(<ContentSearchDialog />);
-    expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
   });
 });

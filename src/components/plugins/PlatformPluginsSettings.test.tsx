@@ -491,14 +491,8 @@ describe("RemovePlatformPluginDialog", () => {
     render(<RemovePlatformPluginDialog installation={installation()} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+    // Deleting data on request is covered by the plugin-list removal test.
     expect(called("remove")).toEqual([{ installationId: "inst-1" }]);
-
-    cleanup();
-    requests.length = 0;
-    render(<RemovePlatformPluginDialog installation={installation()} onClose={onClose} />);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Also delete its settings and stored data" }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove and delete data" }));
-    await waitFor(() => expect(called("remove")).toEqual([{ installationId: "inst-1", deleteData: true }]));
   });
 
   it("renders the host's real record shape (nulls included) and grants any known project, archived ones too", async () => {

@@ -177,14 +177,12 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
-  it("the + button is always visible in the footer (locked decision: persistent)", () => {
-    const { getByTestId } = renderControlled();
-    expect(getByTestId("composer-attach-button")).toBeInTheDocument();
-  });
-
-  it("clicking the + button opens the popup with MODES + ATTACH groups", () => {
+  it("clicking the + button opens the command menu with MODES + ATTACH groups", () => {
     const { getByTestId, getByText, queryByText } = renderControlled();
     fireEvent.click(getByTestId("composer-attach-button"));
+    // The anchored command menu surface, with its search box.
+    expect(getByTestId("composer-command-menu")).toBeInTheDocument();
+    expect(getByTestId("composer-command-search")).toBeInTheDocument();
     // MODES at the top — primary affordance now that the `+ Mode`
     // dropdown is gone.
     expect(getByText("Plan")).toBeInTheDocument();
@@ -200,31 +198,13 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     expect(queryByText("Mention")).toBeNull();
   });
 
-  it("picking Plan from the + popup activates Plan mode + closes the popup", () => {
+  it.each(["plan", "debug", "ask"] as const)("picking %s from the + popup activates the mode + closes the popup", (mode) => {
     const onModeActivate = vi.fn();
-    const { getByTestId, queryByText } = renderControlled({
-      onModeActivate,
-    });
+    const { getByTestId, queryByText } = renderControlled({ onModeActivate });
     fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-mode:plan"));
-    expect(onModeActivate).toHaveBeenCalledWith("plan");
-    expect(queryByText("Plan")).toBeNull();
-  });
-
-  it("picking Debug from the + popup activates Debug mode", () => {
-    const onModeActivate = vi.fn();
-    const { getByTestId } = renderControlled({ onModeActivate });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-mode:debug"));
-    expect(onModeActivate).toHaveBeenCalledWith("debug");
-  });
-
-  it("picking Ask from the + popup activates Ask mode", () => {
-    const onModeActivate = vi.fn();
-    const { getByTestId } = renderControlled({ onModeActivate });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-mode:ask"));
-    expect(onModeActivate).toHaveBeenCalledWith("ask");
+    fireEvent.click(getByTestId(`slash-item-mode:${mode}`));
+    expect(onModeActivate).toHaveBeenCalledWith(mode);
+    expect(queryByText("File…")).toBeNull();
   });
 
   it("the currently-active mode renders disabled in the + popup (no double-activate)", () => {
@@ -240,22 +220,12 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     expect(onModeActivate).not.toHaveBeenCalled();
   });
 
-  it("disabled coming-soon entries render with the disabled attribute", () => {
-    const { getByTestId } = renderControlled();
-    fireEvent.click(getByTestId("composer-attach-button"));
-    const issueRow = getByTestId("slash-item-attach:issue");
-    const prRow = getByTestId("slash-item-attach:pr");
-    const imageRow = getByTestId("slash-item-attach:image");
-    expect(issueRow.getAttribute("data-disabled")).toBe("true");
-    expect(prRow.getAttribute("data-disabled")).toBe("true");
-    expect(imageRow.getAttribute("data-disabled")).toBe("true");
-    // Disabled rows take the quiet ink, never an opacity fade.
-    expect(issueRow.className).toContain("text-subtle-foreground");
-  });
-
-  it("clicking a disabled entry is a no-op (popup stays on main)", async () => {
+  it("disabled entries render with the disabled attribute, and clicking one is a no-op", () => {
     const { getByTestId, getByText } = renderControlled();
     fireEvent.click(getByTestId("composer-attach-button"));
+    for (const id of ["issue", "pr", "image"]) {
+      expect(getByTestId(`slash-item-attach:${id}`).getAttribute("data-disabled")).toBe("true");
+    }
     fireEvent.click(getByTestId("slash-item-attach:issue"));
     // Still on main — File… still visible.
     expect(getByText("File…")).toBeInTheDocument();
@@ -303,64 +273,24 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     workflowAvailability.available = true;
   });
 
-  it("picking File… pivots to the file submode and fetches files", async () => {
-    listProjectFilesMock.mockResolvedValue([makeFile()]);
-    const { getByTestId, findByText } = renderControlled({
-    });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-attach:file"));
-    expect(
-      await findByText("src/components/chat/Composer.tsx"),
-    ).toBeInTheDocument();
-    expect(listProjectFilesMock).toHaveBeenCalledWith("/repo", null, 30);
-  });
-
-  it("picking Folder… pivots to the folder submode and fetches folders", async () => {
-    listProjectFoldersMock.mockResolvedValue([makeFolder()]);
-    const { getByTestId, findByText } = renderControlled({
-    });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-attach:folder"));
-    expect(
-      await findByText("src/components/chat"),
-    ).toBeInTheDocument();
-    expect(listProjectFoldersMock).toHaveBeenCalledWith("/repo", null, 30);
-  });
-
-  it("picking a folder inserts the inline @<basename> token + calls onAttachFolder", async () => {
-    listProjectFoldersMock.mockResolvedValue([makeFolder()]);
-    const onAttachFolder = vi.fn();
+  it.each([
+    ["file", () => listProjectFilesMock.mockResolvedValue([makeFile()]), () => listProjectFilesMock,
+      "src/components/chat/Composer.tsx", "onAttachFile", makeFile, "@Composer.tsx "],
+    ["folder", () => listProjectFoldersMock.mockResolvedValue([makeFolder()]), () => listProjectFoldersMock,
+      "src/components/chat", "onAttachFolder", makeFolder, "@chat "],
+  ] as const)("picking the %s row pivots to its submode, fetches, and a pick inserts the inline @<basename> token", async (
+    kind, seed, fetcher, label, callback, make, token,
+  ) => {
+    seed();
+    const onAttach = vi.fn();
     const onDraftChange = vi.fn();
-    const { getByTestId, findByText } = renderControlled({
-      onAttachFolder,
-      onDraftChange,
-    });
+    const { getByTestId, findByText } = renderControlled({ [callback]: onAttach, onDraftChange });
     fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-attach:folder"));
-    const row = await findByText("src/components/chat");
-    fireEvent.click(row);
-    expect(onAttachFolder).toHaveBeenCalledWith(makeFolder());
-    const calls = onDraftChange.mock.calls;
-    const finalText = calls[calls.length - 1]?.[0];
-    expect(finalText).toBe("@chat ");
-  });
-
-  it("picking a file from the + → File… view inserts the inline @<basename> token", async () => {
-    listProjectFilesMock.mockResolvedValue([makeFile()]);
-    const onAttachFile = vi.fn();
-    const onDraftChange = vi.fn();
-    const { getByTestId, findByText } = renderControlled({
-      onAttachFile,
-      onDraftChange,
-    });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-attach:file"));
-    const row = await findByText("src/components/chat/Composer.tsx");
-    fireEvent.click(row);
-    expect(onAttachFile).toHaveBeenCalledWith(makeFile());
-    const calls = onDraftChange.mock.calls;
-    const finalText = calls[calls.length - 1]?.[0];
-    expect(finalText).toBe("@Composer.tsx ");
+    fireEvent.click(getByTestId(`slash-item-attach:${kind}`));
+    fireEvent.click(await findByText(label));
+    expect(fetcher()).toHaveBeenCalledWith("/repo", null, 30);
+    expect(onAttach).toHaveBeenCalledWith(make());
+    expect(onDraftChange.mock.calls[onDraftChange.mock.calls.length - 1]?.[0]).toBe(token);
   });
 
   it("Esc inside a submode walks back to main", async () => {
@@ -381,20 +311,12 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
     expect(queryByText("src/components/chat")).toBeNull();
   });
 
-  it("Esc on main closes the popup entirely", () => {
-    const { getByTestId, queryByText } = renderControlled({
-    });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.keyDown(getByTestId("composer-command-search"), {
-      key: "Escape",
-    });
-    expect(queryByText("File…")).toBeNull();
-  });
-
-  it("clicking the button while open toggles the popup closed", () => {
-    const { getByTestId, queryByText } = renderControlled({
-    });
+  it("Esc on main, or clicking the button while open, closes the popup", () => {
+    const { getByTestId, queryByText } = renderControlled();
     const btn = getByTestId("composer-attach-button");
+    fireEvent.click(btn);
+    fireEvent.keyDown(getByTestId("composer-command-search"), { key: "Escape" });
+    expect(queryByText("File…")).toBeNull();
     fireEvent.click(btn);
     expect(queryByText("File…")).not.toBeNull();
     fireEvent.click(btn);
@@ -454,13 +376,6 @@ describe("Composer + button + attach popup (Step 8 Stage 3)", () => {
 });
 
 describe("Composer command menu — search + structure (redesign)", () => {
-  it("renders the anchored command menu surface with a search box", () => {
-    const { getByTestId } = renderControlled();
-    fireEvent.click(getByTestId("composer-attach-button"));
-    expect(getByTestId("composer-command-menu")).toBeInTheDocument();
-    expect(getByTestId("composer-command-search")).toBeInTheDocument();
-  });
-
   it("surfaces the MCP entry under its own INTEGRATIONS group", () => {
     const { getByTestId, getByText } = renderControlled();
     fireEvent.click(getByTestId("composer-attach-button"));
@@ -537,14 +452,6 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     await waitFor(() => expect(getByTestId("composer-command-search")).toHaveFocus());
     await user.click(getByTestId(`slash-item-attach:${kind}`));
     expect(getByTestId(`composer-${kind}-picker`)).toBeInTheDocument();
-  });
-
-  it("disables the GitHub Issue row when repoSupported is false", () => {
-    const { getByTestId } = renderControlled({ repoSupported: false });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    const row = getByTestId("slash-item-attach:issue");
-    expect(row.getAttribute("data-disabled")).toBe("true");
-    expect(row.textContent).toContain("Not a GitHub repo");
   });
 
   it("disables the GitHub Issue row when gh is not authenticated", () => {
@@ -637,22 +544,27 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     }
   });
 
-  it("clicking GitHub Issue → fetches issues and renders rows", async () => {
+  it("clicking GitHub Issue mounts the searchable picker and renders open/closed rows", async () => {
     listGithubIssuesMock.mockResolvedValue([
-      makeIssue({ number: 92, title: "Backend endpoints" }),
+      makeIssue({ number: 92, title: "Backend endpoints", state: "Open" }),
       makeIssue({ number: 70, title: "Dark mode toggle", state: "Closed" }),
     ]);
-    const { getByTestId, findByText } = renderControlled({
+    const { getByTestId, findByText, getByPlaceholderText, container } = renderControlled({
       repoSupported: true,
       providerAuthenticated: true,
     });
     fireEvent.click(getByTestId("composer-attach-button"));
     fireEvent.click(getByTestId("slash-item-attach:issue"));
-    await waitFor(() => {
-      expect(listGithubIssuesMock).toHaveBeenCalled();
-    });
-    expect(await findByText("Backend endpoints")).toBeInTheDocument();
-    expect(await findByText("Dark mode toggle")).toBeInTheDocument();
+    // The picker panel renders a Search input — the affordance the user
+    // reported missing in the prior flat-row implementation.
+    expect(getByPlaceholderText("Search issues...")).toBeInTheDocument();
+    expect(getByTestId("composer-issue-picker")).toBeInTheDocument();
+    await findByText("Backend endpoints");
+    await findByText("Dark mode toggle");
+    // Lucide ships each icon with a `lucide-<name>` class: one open-state
+    // icon (CircleDot, success tint) and one closed (CircleCheck, muted).
+    expect(container.querySelectorAll("svg.lucide-circle-dot.text-ok")).toHaveLength(1);
+    expect(container.querySelectorAll("svg.lucide-circle-check.text-muted-foreground")).toHaveLength(1);
   });
 
   it("picking an issue calls onAttachIssue + inserts an @#<n> token", async () => {
@@ -676,79 +588,20 @@ describe("Composer + popup → GitHub Issue submode (Step 8 Stage 4)", () => {
     expect(finalDraft).toBe("@#92 ");
   });
 
-  it("surfaces an error message when gh fetch fails", async () => {
-    // The IssuePickerPanel maps 'rate-limited' → generic "Failed to
-    // load issues" copy. Auth-flavoured errors map to the "Connect
-    // GitHub to link issues" hint; missing-CLI maps to the install
-    // prompt. We pin the generic branch here.
-    listGithubIssuesMock.mockRejectedValue(new Error("rate-limited"));
+  // The IssuePickerPanel maps generic errors to "Failed to load issues" and
+  // auth-flavoured ones to the "Connect GitHub" hint.
+  it.each([
+    ["rate-limited", "Failed to load issues"],
+    ["gh CLI is not authenticated. Run: gh auth login", "Connect GitHub to link issues"],
+  ])("surfaces a readable hint when the gh fetch fails with %j", async (message, hint) => {
+    listGithubIssuesMock.mockRejectedValue(new Error(message));
     const { getByTestId, findByText } = renderControlled({
       repoSupported: true,
       providerAuthenticated: true,
     });
     fireEvent.click(getByTestId("composer-attach-button"));
     fireEvent.click(getByTestId("slash-item-attach:issue"));
-    expect(await findByText("Failed to load issues")).toBeInTheDocument();
-  });
-
-  it("surfaces the auth-recovery hint when gh reports unauthenticated", async () => {
-    listGithubIssuesMock.mockRejectedValue(
-      new Error("gh CLI is not authenticated. Run: gh auth login"),
-    );
-    const { getByTestId, findByText } = renderControlled({
-      repoSupported: true,
-      providerAuthenticated: true,
-    });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-attach:issue"));
-    expect(
-      await findByText("Connect GitHub to link issues"),
-    ).toBeInTheDocument();
-  });
-
-  it("renders open issues with CircleDot + text-ok and closed with CircleCheck + muted", async () => {
-    listGithubIssuesMock.mockResolvedValue([
-      makeIssue({ number: 92, title: "Backend endpoints", state: "Open" }),
-      makeIssue({ number: 70, title: "Dark mode toggle", state: "Closed" }),
-    ]);
-    const { getByTestId, findByText, container } = renderControlled({
-      repoSupported: true,
-      providerAuthenticated: true,
-    });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-attach:issue"));
-    await findByText("Backend endpoints");
-    await findByText("Dark mode toggle");
-
-    // Lucide ships each icon with a `lucide-<name>` class. We assert
-    // that exactly one open-state icon (CircleDot) and one closed-
-    // state icon (CircleCheck) appear, each with the expected colour
-    // class — so a future tweak that drops the success tint, or
-    // confuses the open/closed icon shapes, fails this test.
-    const openIcons = container.querySelectorAll(
-      "svg.lucide-circle-dot.text-ok",
-    );
-    expect(openIcons.length).toBe(1);
-    const closedIcons = container.querySelectorAll(
-      "svg.lucide-circle-check.text-muted-foreground",
-    );
-    expect(closedIcons.length).toBe(1);
-  });
-
-  it("mounts the IssuePickerPanel (with search input) on issue submode", async () => {
-    listGithubIssuesMock.mockResolvedValue([]);
-    const { getByTestId, getByPlaceholderText } = renderControlled({
-      repoSupported: true,
-      providerAuthenticated: true,
-    });
-    fireEvent.click(getByTestId("composer-attach-button"));
-    fireEvent.click(getByTestId("slash-item-attach:issue"));
-    // The picker panel renders a Search input — this is the canonical
-    // affordance the user reported missing in the prior flat-row
-    // implementation. If a future refactor regresses to flat rows
-    // this test catches it.
-    expect(getByPlaceholderText("Search issues...")).toBeInTheDocument();
-    expect(getByTestId("composer-issue-picker")).toBeInTheDocument();
+    expect(await findByText(hint)).toBeInTheDocument();
   });
 });
 

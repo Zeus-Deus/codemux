@@ -44,77 +44,18 @@ describe("web_remote_* command wrappers", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(6, "web_remote_list_sessions");
   });
 
-  it("set_config sends every field, defaulting the omitted ones to null", () => {
-    webRemoteSetConfig({ port: 5000 });
-    expect(invokeMock).toHaveBeenLastCalledWith("web_remote_set_config", {
-      port: 5000,
-      requireApproval: null,
-      bindScope: null,
-      accountModeEnabled: null,
-      trustAccountBrowsers: null,
-      relayModeEnabled: null,
-      lanEnabled: null,
-    });
-
-    webRemoteSetConfig({ requireApproval: true });
-    expect(invokeMock).toHaveBeenLastCalledWith("web_remote_set_config", {
-      port: null,
-      requireApproval: true,
-      bindScope: null,
-      accountModeEnabled: null,
-      trustAccountBrowsers: null,
-      relayModeEnabled: null,
-      lanEnabled: null,
-    });
-
-    webRemoteSetConfig({ bindScope: "tailscale" });
-    expect(invokeMock).toHaveBeenLastCalledWith("web_remote_set_config", {
-      port: null,
-      requireApproval: null,
-      bindScope: "tailscale",
-      accountModeEnabled: null,
-      trustAccountBrowsers: null,
-      relayModeEnabled: null,
-      lanEnabled: null,
-    });
-
-    // Account-mode toggles ride the same command; neither rebinds the listener.
-    webRemoteSetConfig({ accountModeEnabled: true });
-    expect(invokeMock).toHaveBeenLastCalledWith("web_remote_set_config", {
-      port: null,
-      requireApproval: null,
-      bindScope: null,
-      accountModeEnabled: true,
-      trustAccountBrowsers: null,
-      relayModeEnabled: null,
-      lanEnabled: null,
-    });
-
-    webRemoteSetConfig({ trustAccountBrowsers: true });
-    expect(invokeMock).toHaveBeenLastCalledWith("web_remote_set_config", {
-      port: null,
-      requireApproval: null,
-      bindScope: null,
-      accountModeEnabled: null,
-      trustAccountBrowsers: true,
-      relayModeEnabled: null,
-      lanEnabled: null,
-    });
-
-    // The from-anywhere iroh transport toggle rides the same command.
-    webRemoteSetConfig({ relayModeEnabled: true });
-    expect(invokeMock).toHaveBeenLastCalledWith("web_remote_set_config", {
-      port: null,
-      requireApproval: null,
-      bindScope: null,
-      accountModeEnabled: null,
-      trustAccountBrowsers: null,
-      relayModeEnabled: true,
-      lanEnabled: null,
-    });
-
-    // So does the LAN listener's own switch.
-    webRemoteSetConfig({ lanEnabled: false });
+  // Account-mode, relay (from-anywhere) and LAN toggles all ride the same
+  // command; each call sends every field, with the omitted ones as null.
+  it.each([
+    ["port", 5000],
+    ["requireApproval", true],
+    ["bindScope", "tailscale"],
+    ["accountModeEnabled", true],
+    ["trustAccountBrowsers", true],
+    ["relayModeEnabled", true],
+    ["lanEnabled", false],
+  ] as const)("set_config sends %s and nulls every other field", (field, value) => {
+    webRemoteSetConfig({ [field]: value });
     expect(invokeMock).toHaveBeenLastCalledWith("web_remote_set_config", {
       port: null,
       requireApproval: null,
@@ -122,7 +63,8 @@ describe("web_remote_* command wrappers", () => {
       accountModeEnabled: null,
       trustAccountBrowsers: null,
       relayModeEnabled: null,
-      lanEnabled: false,
+      lanEnabled: null,
+      [field]: value,
     });
   });
 

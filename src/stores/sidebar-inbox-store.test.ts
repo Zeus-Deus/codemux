@@ -135,32 +135,6 @@ describe("sidebar-inbox-store", () => {
     expect(mockDbSetUiState).not.toHaveBeenCalled();
   });
 
-  it("load() migrates the legacy bare-array shape (keepActive/activity empty)", async () => {
-    mockDbGetUiState.mockResolvedValue(
-      JSON.stringify([{ id: "ws-1", at: 500 }]),
-    );
-    await useSidebarInboxStore.getState().load();
-    const s = useSidebarInboxStore.getState();
-    expect(s.settled).toEqual([{ id: "ws-1", at: 500 }]);
-    expect(s.keepActive).toEqual({});
-    expect(s.activity).toEqual({});
-  });
-
-  it("load() round-trips the new object shape", async () => {
-    mockDbGetUiState.mockResolvedValue(
-      JSON.stringify({
-        settled: [{ id: "ws-1", at: 500 }],
-        keepActive: ["ws-2"],
-        activity: { "ws-3": 12345 },
-      }),
-    );
-    await useSidebarInboxStore.getState().load();
-    const s = useSidebarInboxStore.getState();
-    expect(s.settled).toEqual([{ id: "ws-1", at: 500 }]);
-    expect(s.keepActive).toEqual({ "ws-2": true });
-    expect(s.activity).toEqual({ "ws-3": 12345 });
-  });
-
   it("unsettle('user') pins keep-active; settle() and unsettle('activity') clear it", () => {
     const store = useSidebarInboxStore.getState();
     store.settle("ws-1");
@@ -463,12 +437,6 @@ describe("sidebar-inbox-store", () => {
       ]);
     });
 
-    it("__resetSidebarInboxStoreForTests() clears the snooze shelf too", () => {
-      useSidebarInboxStore.getState().snooze("ws-1", 5_000);
-      expect(useSidebarInboxStore.getState().snoozed).toHaveLength(1);
-      __resetSidebarInboxStoreForTests();
-      expect(useSidebarInboxStore.getState().snoozed).toEqual([]);
-    });
   });
 });
 

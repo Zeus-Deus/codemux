@@ -114,25 +114,18 @@ describe("file rows from the keyboard", () => {
     expect(onOpenDiff).toHaveBeenCalledWith("src/staged.ts", true);
   });
 
-  it("stages with S and hands focus to the next file", async () => {
+  it.each([
+    ["S", { key: "s" }],
+    ["Shift+S or Caps Lock", { key: "S", shiftKey: true }],
+  ])("stages with %s and hands focus to the next file", async (_label, key) => {
     renderPanel();
     await waitFor(() => expect(rows()).toHaveLength(3));
     const [, one, two] = rows();
     one.focus();
 
-    fireEvent.keyDown(one, { key: "s" });
+    fireEvent.keyDown(one, key);
     expect(mockStage).toHaveBeenCalledWith("/repo", ["src/one.ts"]);
     expect(two).toHaveFocus();
-  });
-
-  it("stages with Shift+S or Caps Lock too", async () => {
-    renderPanel();
-    await waitFor(() => expect(rows()).toHaveLength(3));
-    const one = rows()[1];
-    one.focus();
-
-    fireEvent.keyDown(one, { key: "S", shiftKey: true });
-    expect(mockStage).toHaveBeenCalledWith("/repo", ["src/one.ts"]);
   });
 
   it("gives focus back to the row a diff was opened from", async () => {
@@ -222,21 +215,16 @@ describe("SmartCommitButton", () => {
     expect(screen.getByRole("button", { name: "Push 2" })).toBeEnabled();
   });
 
-  it("says what is running while a push is in flight", () => {
-    renderButton({ busy: "push" });
-    const button = screen.getByRole("button", { name: "Pushing…" });
+  // A menu action (pull, stash pop) is named too, not the primary's own.
+  it.each([
+    ["push", "Pushing…"],
+    ["pull", "Pulling…"],
+    ["stash-pop", "Popping…"],
+  ] as const)("says what is running while %s is in flight", (busy, label) => {
+    renderButton({ busy });
+    const button = screen.getByRole("button", { name: label });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("aria-busy", "true");
-  });
-
-  it("names an action started from the menu, not the primary's own", () => {
-    renderButton({ busy: "pull" });
-    expect(screen.getByRole("button", { name: "Pulling…" })).toBeInTheDocument();
-  });
-
-  it("says Popping, not Stashing, while a stash pops", () => {
-    renderButton({ busy: "stash-pop" });
-    expect(screen.getByRole("button", { name: "Popping…" })).toBeInTheDocument();
   });
 
   it("confirms a finished push on the button", () => {

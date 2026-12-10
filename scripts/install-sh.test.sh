@@ -151,71 +151,26 @@ is "missing file is empty" "$(codemux_os_release_field "${TMPROOT}/nope" ID)" ""
 # ── distro family detection ──────────────────────────────────────────────────
 
 echo "distro family detection"
+family() { codemux_detect_family "$(mock_os_release "$@")"; }
 is "ubuntu -> debian" "$(codemux_detect_family "$UBUNTU")" "debian"
-
-is "debian -> debian" \
-   "$(codemux_detect_family "$(mock_os_release debian 'ID=debian' 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"')")" \
-   "debian"
-
-is "pop!_os -> debian (via ID)" \
-   "$(codemux_detect_family "$(mock_os_release pop 'ID=pop' 'ID_LIKE="ubuntu debian"')")" \
-   "debian"
-
-is "unknown derivative -> debian (via ID_LIKE)" \
-   "$(codemux_detect_family "$(mock_os_release derivative 'ID=someremix' 'ID_LIKE="ubuntu debian"')")" \
-   "debian"
-
-is "raspbian -> debian" \
-   "$(codemux_detect_family "$(mock_os_release raspbian 'ID=raspbian' 'ID_LIKE=debian')")" \
-   "debian"
-
-is "fedora -> fedora" \
-   "$(codemux_detect_family "$(mock_os_release fedora 'ID=fedora' 'VERSION_ID=40')")" \
-   "fedora"
-
-is "rocky -> fedora (via ID_LIKE)" \
-   "$(codemux_detect_family "$(mock_os_release rocky 'ID="rocky"' 'ID_LIKE="rhel centos fedora"')")" \
-   "fedora"
-
-is "amazon linux -> fedora" \
-   "$(codemux_detect_family "$(mock_os_release amzn 'ID="amzn"' 'ID_LIKE="fedora"')")" \
-   "fedora"
-
-is "arch -> arch" \
-   "$(codemux_detect_family "$(mock_os_release arch 'ID=arch' 'PRETTY_NAME="Arch Linux"')")" \
-   "arch"
-
-is "manjaro -> arch" \
-   "$(codemux_detect_family "$(mock_os_release manjaro 'ID=manjaro' 'ID_LIKE=arch')")" \
-   "arch"
-
-is "cachyos -> arch (via ID_LIKE)" \
-   "$(codemux_detect_family "$(mock_os_release cachy 'ID=cachyos' 'ID_LIKE=arch')")" \
-   "arch"
-
-is "opensuse -> suse" \
-   "$(codemux_detect_family "$(mock_os_release suse 'ID="opensuse-tumbleweed"' 'ID_LIKE="opensuse suse"')")" \
-   "suse"
-
-is "alpine -> unknown" \
-   "$(codemux_detect_family "$(mock_os_release alpine 'ID=alpine' 'PRETTY_NAME="Alpine Linux v3.20"')")" \
-   "unknown"
-
-is "void -> unknown" \
-   "$(codemux_detect_family "$(mock_os_release void 'ID=void')")" \
-   "unknown"
-
-is "nixos -> unknown" \
-   "$(codemux_detect_family "$(mock_os_release nixos 'ID=nixos')")" \
-   "unknown"
-
+is "debian -> debian" "$(family debian 'ID=debian' 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"')" "debian"
+is "pop!_os -> debian (via ID)" "$(family pop 'ID=pop' 'ID_LIKE="ubuntu debian"')" "debian"
+is "unknown derivative -> debian (via ID_LIKE)" "$(family derivative 'ID=someremix' 'ID_LIKE="ubuntu debian"')" "debian"
+is "raspbian -> debian" "$(family raspbian 'ID=raspbian' 'ID_LIKE=debian')" "debian"
+is "fedora -> fedora" "$(family fedora 'ID=fedora' 'VERSION_ID=40')" "fedora"
+is "rocky -> fedora (via ID_LIKE)" "$(family rocky 'ID="rocky"' 'ID_LIKE="rhel centos fedora"')" "fedora"
+is "amazon linux -> fedora" "$(family amzn 'ID="amzn"' 'ID_LIKE="fedora"')" "fedora"
+is "arch -> arch" "$(family arch 'ID=arch' 'PRETTY_NAME="Arch Linux"')" "arch"
+is "manjaro -> arch" "$(family manjaro 'ID=manjaro' 'ID_LIKE=arch')" "arch"
+is "cachyos -> arch (via ID_LIKE)" "$(family cachy 'ID=cachyos' 'ID_LIKE=arch')" "arch"
+is "opensuse -> suse" "$(family suse 'ID="opensuse-tumbleweed"' 'ID_LIKE="opensuse suse"')" "suse"
+is "alpine -> unknown" "$(family alpine 'ID=alpine' 'PRETTY_NAME="Alpine Linux v3.20"')" "unknown"
+is "void -> unknown" "$(family void 'ID=void')" "unknown"
+is "nixos -> unknown" "$(family nixos 'ID=nixos')" "unknown"
 is "no os-release -> unknown" \
    "$(codemux_detect_family "${TMPROOT}/definitely-missing")" \
    "unknown"
-
-is "uppercase ID is normalised" \
-   "$(codemux_detect_family "$(mock_os_release shouty 'ID=Fedora')")" \
-   "fedora"
+is "uppercase ID is normalised" "$(family shouty 'ID=Fedora')" "fedora"
 
 # ── install method selection ─────────────────────────────────────────────────
 
@@ -331,20 +286,10 @@ else
     contains "unknown family extracts the AppImage"    "$OUT" "would extract"
     contains "unknown family installs into the override dir" "$OUT" "${TMPROOT}/opt/bin/codemux"
 
-    OUT=$(env -u CODEMUX_INSTALL_SH_NO_MAIN NO_COLOR=1 PATH="${STUB_BIN}:${PATH}" \
-          CODEMUX_OS_RELEASE_PATH="$ALPINE" \
-          CODEMUX_ARTIFACT="$FAKE_APPIMAGE" \
-          CODEMUX_NO_DEPS=1 \
-          CODEMUX_INSTALL_DIR="${TMPROOT}/opt/bin" \
-          bash "$INSTALL_SH" --dry-run 2>&1)
+    OUT=$(CODEMUX_NO_DEPS=1 run_dry "$ALPINE" "$FAKE_APPIMAGE")
     contains "CODEMUX_NO_DEPS=1 skips dependency install" "$OUT" "skipping dependency installation"
 
-    OUT=$(env -u CODEMUX_INSTALL_SH_NO_MAIN NO_COLOR=1 PATH="${STUB_BIN}:${PATH}" \
-          CODEMUX_OS_RELEASE_PATH="$UBUNTU" \
-          CODEMUX_ARTIFACT="$FAKE_DEB" \
-          CODEMUX_METHOD=appimage \
-          CODEMUX_INSTALL_DIR="${TMPROOT}/opt/bin" \
-          bash "$INSTALL_SH" --dry-run 2>&1)
+    OUT=$(CODEMUX_METHOD=appimage run_dry "$UBUNTU" "$FAKE_DEB")
     contains "CODEMUX_METHOD overrides the family choice" "$OUT" "forced"
     contains "forced appimage extracts"                   "$OUT" "would extract"
 

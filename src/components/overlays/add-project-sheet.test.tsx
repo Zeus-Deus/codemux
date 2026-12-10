@@ -60,15 +60,11 @@ function openSheet(tab: "open" | "clone" | "new") {
 const destination = () => screen.getByTestId("destination-path").textContent;
 
 describe("AddProjectSheet", () => {
-  it("opens on the requested tab", () => {
-    openSheet("clone");
-    expect(screen.getByRole("tab", { name: "Clone" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByLabelText("Repository")).toHaveFocus();
-  });
-
   describe("Clone", () => {
-    it("clones owner/repo from GitHub into ~/Projects and closes", async () => {
+    it("opens on the requested tab, clones owner/repo from GitHub into ~/Projects and closes", async () => {
       openSheet("clone");
+      expect(screen.getByRole("tab", { name: "Clone" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("Repository")).toHaveFocus();
       fireEvent.change(screen.getByLabelText("Repository"), {
         target: { value: "acme/field-notes" },
       });

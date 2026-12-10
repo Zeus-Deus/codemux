@@ -8,13 +8,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const pending = new Promise<never>(() => {});
+function SuspendedChild(): never {
+  throw pending;
+}
+
 describe("LazyBoundary", () => {
   it("shows an accessible loading fallback while a child suspends", () => {
-    const pending = new Promise<never>(() => {});
-    function SuspendedChild(): never {
-      throw pending;
-    }
-
     render(
       <LazyBoundary label="settings">
         <SuspendedChild />
@@ -27,11 +27,6 @@ describe("LazyBoundary", () => {
   });
 
   it("keeps the shell visible behind a compact overlay loading state", () => {
-    const pending = new Promise<never>(() => {});
-    function SuspendedChild(): never {
-      throw pending;
-    }
-
     render(
       <LazyBoundary label="command palette" presentation="overlay">
         <SuspendedChild />
@@ -117,11 +112,6 @@ describe("LazyBoundary", () => {
   });
 
   it("does not show a closed overlay's loading state", () => {
-    const pending = new Promise<never>(() => {});
-    function SuspendedChild(): never {
-      throw pending;
-    }
-
     render(
       <LazyBoundary label="file search" presentation="overlay" open={false}>
         <SuspendedChild />

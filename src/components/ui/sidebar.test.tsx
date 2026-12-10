@@ -12,6 +12,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+function runFramesNow() {
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    cb(0)
+    return 0
+  })
+}
+
 describe("desktop sidebar toggle", () => {
   it("commits a resized width and preserves it across collapse and expand", () => {
     const { container } = render(
@@ -35,10 +42,7 @@ describe("desktop sidebar toggle", () => {
   // Writing `--sidebar-width` on the wrapper restyles the whole app shell, so
   // a drag frame cost tens of ms. Mid-drag only the gap and panel move.
   it("resizes only the sidebar boxes mid-drag, not the shared width variable", () => {
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      cb(0)
-      return 0
-    })
+    runFramesNow()
     const { container } = render(
       <SidebarProvider>
         <Sidebar collapsible="icon"><SidebarRail /></Sidebar>
@@ -59,10 +63,7 @@ describe("desktop sidebar toggle", () => {
   })
 
   it("leaves a collapsed rail at its own width while dragged", () => {
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      cb(0)
-      return 0
-    })
+    runFramesNow()
     const { container } = render(
       <SidebarProvider defaultOpen={false}>
         <Sidebar collapsible="icon"><SidebarRail /></Sidebar>
@@ -76,10 +77,7 @@ describe("desktop sidebar toggle", () => {
   })
 
   it("ends the drag when the pointer is cancelled", () => {
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      cb(0)
-      return 0
-    })
+    runFramesNow()
     const { container } = render(
       <SidebarProvider>
         <Sidebar collapsible="icon"><SidebarRail /></Sidebar>
@@ -174,25 +172,19 @@ describe("sidebar rail keyboard and reset", () => {
     return { rail, width: () => wrapper.style.getPropertyValue("--sidebar-width") }
   }
 
-  it("is focusable and reports its width", () => {
-    const { rail } = renderRail()
+  it("is focusable, reports its width, and resizes with the keyboard", () => {
+    const { rail, width } = renderRail()
     expect(rail).toHaveAttribute("tabindex", "0")
     expect(rail).toHaveAttribute("aria-valuenow", "288")
     expect(rail).toHaveAttribute("aria-valuemin", "180")
     expect(rail).toHaveAttribute("aria-valuemax", "400")
-  })
-
-  it("resizes with the arrow keys, further with Shift", () => {
-    const { rail, width } = renderRail()
+    // Arrow keys step; Shift steps further.
     fireEvent.keyDown(rail, { key: "ArrowRight" })
     expect(width()).toBe("304px")
     fireEvent.keyDown(rail, { key: "ArrowLeft", shiftKey: true })
     expect(width()).toBe("240px")
     expect(rail).toHaveAttribute("aria-valuenow", "240")
-  })
-
-  it("jumps to the bounds with Home and End", () => {
-    const { rail, width } = renderRail()
+    // Home and End jump to the bounds.
     fireEvent.keyDown(rail, { key: "End" })
     expect(width()).toBe("400px")
     fireEvent.keyDown(rail, { key: "Home" })

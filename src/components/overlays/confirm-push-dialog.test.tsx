@@ -57,74 +57,47 @@ describe("ConfirmPushDialog", () => {
     expect(screen.getByText(/Undo, for 10 seconds/i)).toBeInTheDocument();
   });
 
-  it("invokes onConfirm and closes when 'Push' is clicked", () => {
+  it.each([false, true])(
+    "Push confirms and closes, persisting 'don't ask again' only when ticked (ticked=%s)",
+    (ticked) => {
+      const onConfirm = vi.fn();
+      const onOpenChange = vi.fn();
+      render(
+        <ConfirmPushDialog
+          open
+          workspaceTitle="w"
+          host={makeHost(99)}
+          onConfirm={onConfirm}
+          onOpenChange={onOpenChange}
+        />,
+      );
+      if (ticked) fireEvent.click(screen.getByLabelText(/Don't ask again/i));
+      fireEvent.click(screen.getByText("Push"));
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(localStorage.getItem(dontAskAgainKey(99))).toBe(ticked ? "1" : null);
+      expect(shouldSkipPushConfirm(99)).toBe(ticked);
+      // Other hosts unaffected.
+      expect(shouldSkipPushConfirm(100)).toBe(false);
+    },
+  );
+
+  it("Cancel closes without confirming or persisting the flag", () => {
     const onConfirm = vi.fn();
     const onOpenChange = vi.fn();
-    render(
-      <ConfirmPushDialog
-        open
-        workspaceTitle="w"
-        host={makeHost(7)}
-        onConfirm={onConfirm}
-        onOpenChange={onOpenChange}
-      />,
-    );
-    fireEvent.click(screen.getByText("Push"));
-    expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
-
-  it("does NOT invoke onConfirm when Cancel is clicked", () => {
-    const onConfirm = vi.fn();
-    const onOpenChange = vi.fn();
-    render(
-      <ConfirmPushDialog
-        open
-        workspaceTitle="w"
-        host={makeHost(7)}
-        onConfirm={onConfirm}
-        onOpenChange={onOpenChange}
-      />,
-    );
-    fireEvent.click(screen.getByText("Cancel"));
-    expect(onConfirm).not.toHaveBeenCalled();
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
-
-  it("persists the 'don't ask again' flag per-host on confirm when ticked", () => {
-    const onConfirm = vi.fn();
-    render(
-      <ConfirmPushDialog
-        open
-        workspaceTitle="w"
-        host={makeHost(99)}
-        onConfirm={onConfirm}
-        onOpenChange={() => {}}
-      />,
-    );
-    const checkbox = screen.getByLabelText(/Don't ask again/i);
-    fireEvent.click(checkbox);
-    fireEvent.click(screen.getByText("Push"));
-    expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(localStorage.getItem(dontAskAgainKey(99))).toBe("1");
-    expect(shouldSkipPushConfirm(99)).toBe(true);
-    // Other hosts unaffected.
-    expect(shouldSkipPushConfirm(100)).toBe(false);
-  });
-
-  it("does NOT persist the flag when the user cancels", () => {
-    const onConfirm = vi.fn();
     render(
       <ConfirmPushDialog
         open
         workspaceTitle="w"
         host={makeHost(5)}
         onConfirm={onConfirm}
-        onOpenChange={() => {}}
+        onOpenChange={onOpenChange}
       />,
     );
     fireEvent.click(screen.getByLabelText(/Don't ask again/i));
     fireEvent.click(screen.getByText("Cancel"));
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(shouldSkipPushConfirm(5)).toBe(false);
   });
 
@@ -143,11 +116,8 @@ describe("ConfirmPushDialog", () => {
 });
 
 describe("shouldSkipPushConfirm", () => {
-  it("returns false when no flag is set", () => {
+  it("is false until the flag is set for that host id", () => {
     expect(shouldSkipPushConfirm(1)).toBe(false);
-  });
-
-  it("returns true after the flag is set for that host id", () => {
     localStorage.setItem(dontAskAgainKey(1), "1");
     expect(shouldSkipPushConfirm(1)).toBe(true);
     // Other host ids unaffected.

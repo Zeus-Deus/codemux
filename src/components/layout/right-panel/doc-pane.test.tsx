@@ -49,41 +49,19 @@ beforeEach(() => useEditorStore.setState({ tabs: {} }));
 afterEach(cleanup);
 
 describe("DocPane — source-reference reveals", () => {
-  it("asks the deck for the source view when a markdown line is requested", () => {
-    const tabId = docEditorTabId(WORKSPACE.workspace_id, MARKDOWN);
-    useEditorStore.getState().initTab(tabId, { filePath: MARKDOWN });
+  it.each([
+    { name: "asks the deck for the source view when a markdown line is requested", path: MARKDOWN, raw: false, consumed: false, calls: 1 },
+    { name: "does not replay the request after a remount consumed it", path: MARKDOWN, raw: false, consumed: true, calls: 0 },
+    { name: "leaves a non-markdown pane alone — it already renders source", path: SOURCE, raw: false, consumed: false, calls: 0 },
+    { name: "leaves a pane the user already switched to source alone", path: MARKDOWN, raw: true, consumed: false, calls: 0 },
+  ])("$name", ({ path, raw, consumed, calls }) => {
+    const tabId = docEditorTabId(WORKSPACE.workspace_id, path);
+    useEditorStore.getState().initTab(tabId, { filePath: path });
     useEditorStore.getState().requestReveal(tabId, 41);
+    if (consumed) useEditorStore.getState().clearReveal(tabId, 1);
 
-    const { onRequestRawView } = renderPane(MARKDOWN);
-    expect(onRequestRawView).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not replay the request after a remount consumed it", () => {
-    const tabId = docEditorTabId(WORKSPACE.workspace_id, MARKDOWN);
-    useEditorStore.getState().initTab(tabId, { filePath: MARKDOWN });
-    useEditorStore.getState().requestReveal(tabId, 41);
-    useEditorStore.getState().clearReveal(tabId, 1);
-
-    const { onRequestRawView } = renderPane(MARKDOWN);
-    expect(onRequestRawView).not.toHaveBeenCalled();
-  });
-
-  it("leaves a non-markdown pane alone — it already renders source", () => {
-    const tabId = docEditorTabId(WORKSPACE.workspace_id, SOURCE);
-    useEditorStore.getState().initTab(tabId, { filePath: SOURCE });
-    useEditorStore.getState().requestReveal(tabId, 42);
-
-    const { onRequestRawView } = renderPane(SOURCE);
-    expect(onRequestRawView).not.toHaveBeenCalled();
-  });
-
-  it("leaves a pane the user already switched to source alone", () => {
-    const tabId = docEditorTabId(WORKSPACE.workspace_id, MARKDOWN);
-    useEditorStore.getState().initTab(tabId, { filePath: MARKDOWN });
-    useEditorStore.getState().requestReveal(tabId, 41);
-
-    const { onRequestRawView, getByTestId } = renderPane(MARKDOWN, true);
-    expect(onRequestRawView).not.toHaveBeenCalled();
-    expect(getByTestId("editor-pane")).toHaveAttribute("data-view-mode", "raw");
+    const { onRequestRawView, getByTestId } = renderPane(path, raw);
+    expect(onRequestRawView).toHaveBeenCalledTimes(calls);
+    if (raw) expect(getByTestId("editor-pane")).toHaveAttribute("data-view-mode", "raw");
   });
 });

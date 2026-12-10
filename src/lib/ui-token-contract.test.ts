@@ -231,19 +231,28 @@ function sourceFiles(directory: string): string[] {
 }
 
 const root = resolve(process.cwd());
-const files = sourceFiles(resolve(root, "src"));
+// Read the tree once; every category scans the same contents, and the default
+// string-literal scan is computed at most once per file.
+const sources = sourceFiles(resolve(root, "src")).map((file) => {
+  const contents = readFileSync(file, "utf8");
+  let literals: string[] | undefined;
+  return {
+    file,
+    contents,
+    literals: () => (literals ??= stringLiterals(contents)),
+  };
+});
 
 describe("UI token contract", () => {
   it.each(CATEGORIES)("stays within budget: $label", (category) => {
     const offenders: string[] = [];
-    for (const file of files) {
+    for (const { file, contents, literals } of sources) {
       if (category.path && !category.path.test(relative(root, file).split("\\").join("/"))) {
         continue;
       }
-      const contents = readFileSync(file, "utf8");
       const chunks = category.scan
         ? category.scan(contents)
-        : stringLiterals(contents);
+        : literals();
       for (const chunk of chunks) {
         for (const match of chunk.matchAll(category.pattern)) {
           offenders.push(`${relative(root, file)}: ${match[0].slice(0, 60)}`);

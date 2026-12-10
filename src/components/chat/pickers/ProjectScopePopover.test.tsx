@@ -282,29 +282,16 @@ describe("ProjectScopePopover", () => {
       return { user, input, ...rendered };
     }
 
-    it("focuses the search input when the popover opens", async () => {
-      seedProjects();
-      const { input } = await openPicker();
-      await waitFor(() => expect(input).toHaveFocus());
-    });
-
-    it("types straight into the focused input — no click needed first", async () => {
+    it("focuses the search input on open; typing narrows the list to fuzzy matches", async () => {
       seedProjects();
       const { user, input } = await openPicker();
+      await waitFor(() => expect(input).toHaveFocus());
       // Deliberately NO click: keystrokes go wherever focus already is.
       // The popover's open-autofocus must land on the input itself — cmdk's
       // root only handles navigation keys, so if focus sat anywhere else
       // these printable keystrokes would go nowhere.
       await user.keyboard("codemux");
       expect(input).toHaveValue("codemux");
-      await waitFor(() => expect(screen.queryByText("bar")).toBeNull());
-      expect(screen.getByText("codemux")).toBeInTheDocument();
-    });
-
-    it("narrows the list to fuzzy matches and hides the rest", async () => {
-      seedProjects();
-      const { user } = await openPicker();
-      await user.keyboard("codemux");
       await waitFor(() => expect(screen.queryByText("bar")).toBeNull());
       expect(screen.getByText("codemux")).toBeInTheDocument();
       expect(screen.getByText("codemux-sitev2")).toBeInTheDocument();
@@ -373,28 +360,16 @@ describe("ProjectScopePopover", () => {
       expect(screen.getByText("codemux")).toBeInTheDocument();
     });
 
-    it("Enter picks the top match without touching the mouse", async () => {
+    it.each([
+      ["Enter picks the top match without touching the mouse", "{Enter}", "/projects/codemux"],
+      ["arrow keys move the highlight before Enter commits", "{ArrowDown}{Enter}", "/projects/codemux-sitev2"],
+    ])("%s", async (_name, keys, projectPath) => {
       seedProjects();
       const { user, onChangeTarget } = await openPicker();
       await user.keyboard("codemux");
       await waitFor(() => expect(screen.queryByText("bar")).toBeNull());
-      await user.keyboard("{Enter}");
-      expect(onChangeTarget).toHaveBeenCalledWith({
-        kind: "project",
-        projectPath: "/projects/codemux",
-      });
-    });
-
-    it("arrow keys move the highlight before Enter commits", async () => {
-      seedProjects();
-      const { user, onChangeTarget } = await openPicker();
-      await user.keyboard("codemux");
-      await waitFor(() => expect(screen.queryByText("bar")).toBeNull());
-      await user.keyboard("{ArrowDown}{Enter}");
-      expect(onChangeTarget).toHaveBeenCalledWith({
-        kind: "project",
-        projectPath: "/projects/codemux-sitev2",
-      });
+      await user.keyboard(keys);
+      expect(onChangeTarget).toHaveBeenCalledWith({ kind: "project", projectPath });
     });
 
     it("keeps Home reachable by name", async () => {

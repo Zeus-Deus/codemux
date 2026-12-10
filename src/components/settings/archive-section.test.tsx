@@ -112,21 +112,18 @@ beforeEach(() => {
 });
 
 describe("ArchiveSection — empty state", () => {
-  it("renders the empty message when nothing is archived", () => {
-    setArchived([]);
-    render(<ArchiveSection />);
-    expect(screen.getByText("No archived workspaces")).toBeInTheDocument();
-  });
-
-  it("treats a snapshot without the field as empty", () => {
-    mockState.appState = {};
+  it.each([
+    ["nothing is archived", { archived_workspaces: [] }],
+    ["the snapshot lacks the field", {}],
+  ])("renders the empty message when %s", (_label, appState) => {
+    mockState.appState = appState;
     render(<ArchiveSection />);
     expect(screen.getByText("No archived workspaces")).toBeInTheDocument();
   });
 });
 
 describe("ArchiveSection — grouping and entry rendering", () => {
-  it("groups entries by project root basename", () => {
+  it("groups entries by project (falling back to the cwd), with branch, archived time and no desktop-only note", () => {
     setArchived([
       makeEntry({ archive_id: "a-1", project_root: "/home/user/projects/myapp" }),
       makeEntry({
@@ -135,13 +132,27 @@ describe("ArchiveSection — grouping and entry rendering", () => {
         project_root: "/home/user/projects/blog",
         git_branch: "chore/cleanup",
       }),
+      makeEntry({
+        archive_id: "a-3",
+        title: "scratch",
+        project_root: null,
+        cwd: "/home/user/projects/loose-dir",
+      }),
     ]);
     render(<ArchiveSection />);
 
     expect(screen.getByText("myapp")).toBeInTheDocument();
     expect(screen.getByText("blog")).toBeInTheDocument();
+    expect(screen.getByText("loose-dir")).toBeInTheDocument();
     expect(screen.getByText("feature-work")).toBeInTheDocument();
     expect(screen.getByText("blog-cleanup")).toBeInTheDocument();
+    expect(screen.getAllByText("feature/work").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Archived 2 days ago/).length).toBeGreaterThan(0);
+    // Recent entries carry no stale hint.
+    expect(screen.queryByText("Stale")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Delete archived workspaces from the Codemux desktop app."),
+    ).not.toBeInTheDocument();
   });
 
   it("filters entries by title, branch or project, and says when nothing matches", async () => {
@@ -174,14 +185,6 @@ describe("ArchiveSection — grouping and entry rendering", () => {
     expect(screen.getByTestId("archive-no-matches")).toBeInTheDocument();
   });
 
-  it("falls back to the cwd when project_root is null", () => {
-    setArchived([
-      makeEntry({ project_root: null, cwd: "/home/user/projects/loose-dir" }),
-    ]);
-    render(<ArchiveSection />);
-    expect(screen.getByText("loose-dir")).toBeInTheDocument();
-  });
-
   it("labels home-rooted entries 'Home' — the sidebar grouping's label rule", () => {
     // Shared `projectDisplayName` rule: a project root that IS the home
     // directory groups under "Home", not the path basename ("user").
@@ -192,13 +195,6 @@ describe("ArchiveSection — grouping and entry rendering", () => {
     render(<ArchiveSection />);
     expect(screen.getByText("Home")).toBeInTheDocument();
     expect(screen.queryByText("user")).not.toBeInTheDocument();
-  });
-
-  it("shows the branch chip and relative archived time", () => {
-    setArchived([makeEntry({ git_branch: "feature/work" })]);
-    render(<ArchiveSection />);
-    expect(screen.getByText("feature/work")).toBeInTheDocument();
-    expect(screen.getByText(/Archived 2 days ago/)).toBeInTheDocument();
   });
 
   it("marks repo-root entries and entries older than 30 days as stale", () => {
@@ -217,11 +213,6 @@ describe("ArchiveSection — grouping and entry rendering", () => {
     expect(screen.getByText("Stale")).toBeInTheDocument();
   });
 
-  it("does not show the stale hint for recent entries", () => {
-    setArchived([makeEntry({ archived_at: now - 2 * DAY })]);
-    render(<ArchiveSection />);
-    expect(screen.queryByText("Stale")).not.toBeInTheDocument();
-  });
 });
 
 describe("ArchiveSection — unarchive", () => {
@@ -381,13 +372,5 @@ describe("ArchiveSection — paired browser or phone", () => {
 
     await userEvent.click(screen.getAllByRole("button", { name: /Unarchive/i })[0]);
     await waitFor(() => expect(mockUnarchive).toHaveBeenCalledTimes(1));
-  });
-
-  it("the desktop shows no remote note", () => {
-    setArchived([makeEntry()]);
-    render(<ArchiveSection />);
-    expect(
-      screen.queryByText("Delete archived workspaces from the Codemux desktop app."),
-    ).not.toBeInTheDocument();
   });
 });

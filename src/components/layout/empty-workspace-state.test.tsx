@@ -86,31 +86,19 @@ beforeEach(() => {
 });
 
 describe("EmptyWorkspaceState — delete/close affordance", () => {
-  it("closes (non-destructive) a workspace with no worktree of its own", async () => {
-    // Primary checkout / plain folder / Home: worktree_path is null. A
-    // destructive close would be refused by the backend guard, so the UI
-    // must issue a plain non-destructive close instead.
-    setActiveWorkspace({ worktree_path: null });
+  // Primary checkout / plain folder / Home: worktree_path is null. A
+  // destructive close would be refused by the backend guard, so the UI must
+  // issue a plain non-destructive close instead. A protected root has a
+  // worktree_path but must never be deleted like a disposable worktree — it
+  // falls through to the close path too.
+  it.each([
+    { name: "a workspace with no worktree of its own", ws: { worktree_path: null } },
+    { name: "a protected repo root", ws: { worktree_path: "/home/user/project", protected: true } },
+  ])("closes (non-destructive) $name", async ({ ws }) => {
+    setActiveWorkspace(ws);
     render(<EmptyWorkspaceState />);
 
-    const button = screen.getByRole("button", { name: /close workspace/i });
-    await userEvent.click(button);
-
-    expect(mockCloseWorkspace).toHaveBeenCalledWith("ws-1", false);
-    expect(mockCloseWorkspaceWithWorktree).not.toHaveBeenCalled();
-  });
-
-  it("does not offer a destructive delete for a protected repo root", async () => {
-    // A protected root has a worktree_path but must never be deleted like
-    // a disposable worktree — it falls through to the close path.
-    setActiveWorkspace({
-      worktree_path: "/home/user/project",
-      protected: true,
-    });
-    render(<EmptyWorkspaceState />);
-
-    const button = screen.getByRole("button", { name: /close workspace/i });
-    await userEvent.click(button);
+    await userEvent.click(screen.getByRole("button", { name: /close workspace/i }));
 
     expect(mockCloseWorkspace).toHaveBeenCalledWith("ws-1", false);
     expect(mockCloseWorkspaceWithWorktree).not.toHaveBeenCalled();

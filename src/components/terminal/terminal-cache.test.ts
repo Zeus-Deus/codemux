@@ -162,7 +162,12 @@ describe("terminal-cache", () => {
     expect(second.entry.terminal).toBe(first.entry.terminal);
     expect(second.entry.wrapperEl).toBe(first.entry.wrapperEl);
 
+    // A different sessionId gets its own instance.
+    const other = await getOrCreateTerminal("session-A2", baseOptions);
+    expect(other.entry.terminal).not.toBe(first.entry.terminal);
+
     disposeTerminal(sid);
+    disposeTerminal("session-A2");
   });
 
   it("attach/detach reparents the same wrapper across mount cycles", async () => {
@@ -206,34 +211,17 @@ describe("terminal-cache", () => {
     expect(parking?.children.length ?? 0).toBe(0);
   });
 
-  it("disposeTerminal is idempotent", async () => {
+  it("lifecycle calls on a disposed or unknown sessionId are safe no-ops", async () => {
     const sid = "session-D";
     await getOrCreateTerminal(sid, baseOptions);
     disposeTerminal(sid);
     expect(() => disposeTerminal(sid)).not.toThrow();
-  });
-
-  it("different sessionIds get independent terminal instances", async () => {
-    const a = await getOrCreateTerminal("session-X", baseOptions);
-    const b = await getOrCreateTerminal("session-Y", baseOptions);
-    expect(a.entry).not.toBe(b.entry);
-    expect(a.entry.terminal).not.toBe(b.entry.terminal);
-    disposeTerminal("session-X");
-    disposeTerminal("session-Y");
-  });
-
-  it("disposeTerminal on an unknown sessionId is a safe no-op", () => {
     expect(() => disposeTerminal("never-existed")).not.toThrow();
     expect(_cacheSize()).toBe(0);
-  });
 
-  it("attachToContainer on an unknown sessionId returns null", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     expect(attachToContainer("phantom", container)).toBeNull();
-  });
-
-  it("detachFromContainer on an unknown sessionId is a safe no-op", () => {
     expect(() => detachFromContainer("phantom")).not.toThrow();
   });
 
@@ -273,9 +261,11 @@ describe("terminal-cache", () => {
     disposeTerminal(sid);
   });
 
-  it("applyThemeToAllTerminals updates every cached entry's theme", async () => {
+  it("applyThemeToAllTerminals updates every cached entry's theme and skips disposed ones", async () => {
     const a = await getOrCreateTerminal("theme-A", baseOptions);
     const b = await getOrCreateTerminal("theme-B", baseOptions);
+    await getOrCreateTerminal("theme-skip", baseOptions);
+    disposeTerminal("theme-skip");
 
     const updated = { background: "#ff0000", foreground: "#00ff00" };
     applyThemeToAllTerminals(updated);
@@ -285,31 +275,6 @@ describe("terminal-cache", () => {
 
     disposeTerminal("theme-A");
     disposeTerminal("theme-B");
-  });
-
-  it("applyThemeToAllTerminals skips disposed entries without throwing", async () => {
-    await getOrCreateTerminal("theme-skip", baseOptions);
-    disposeTerminal("theme-skip");
-    expect(() =>
-      applyThemeToAllTerminals({ background: "#000000" }),
-    ).not.toThrow();
-  });
-
-  it("attachToContainer is idempotent — calling it twice does not duplicate the wrapper", async () => {
-    const sid = "session-idem-attach";
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const { entry } = await getOrCreateTerminal(sid, baseOptions);
-
-    attachToContainer(sid, container);
-    attachToContainer(sid, container);
-
-    // Wrapper should appear exactly once in containerEl, never duplicated.
-    const matches = container.querySelectorAll(".codemux-terminal-wrapper");
-    expect(matches.length).toBe(1);
-    expect(entry.wrapperEl.parentElement).toBe(container);
-
-    disposeTerminal(sid);
   });
 
   // ── Park-mode behavior ──────────────────────────────────────────────
@@ -335,21 +300,9 @@ describe("terminal-cache", () => {
       emitChannelBytes(sid, new TextEncoder().encode("hidden-output")),
     ).toThrow("no channel handler");
 
-    disposeTerminal(sid);
-  });
-
-  it("detachFromContainer is idempotent — second call is a no-op", async () => {
-    const sid = "session-detach-idem";
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const { entry } = await getOrCreateTerminal(sid, baseOptions);
-    attachToContainer(sid, container);
-    detachFromContainer(sid);
-    expect(entry.parked).toBe(true);
-
+    // A second detach is a no-op.
     const parkingNode = document.getElementById("codemux-terminal-parking");
     const childCountBefore = parkingNode?.children.length ?? 0;
-
     detachFromContainer(sid);
     expect(entry.parked).toBe(true);
     expect(parkingNode?.children.length ?? 0).toBe(childCountBefore);
@@ -399,6 +352,9 @@ describe("terminal-cache", () => {
     expect(writeSpy).not.toHaveBeenCalled();
     expect(loadAddonSpy).not.toHaveBeenCalled();
     expect(entry.parked).toBe(false);
+    // The wrapper appears exactly once, never duplicated.
+    expect(container.querySelectorAll(".codemux-terminal-wrapper")).toHaveLength(1);
+    expect(entry.wrapperEl.parentElement).toBe(container);
 
     writeSpy.mockRestore();
     loadAddonSpy.mockRestore();

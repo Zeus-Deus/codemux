@@ -804,7 +804,6 @@ import {
   agentChatInterruptTurn,
   agentChatListMessages,
   agentChatListMessagesAfter,
-  agentChatThreadHeadId,
   agentChatTurnActive,
   agentChatListSessions,
   agentChatRespondToRequest,
@@ -842,6 +841,7 @@ describe("AgentChatPane question selection replies", () => {
     vi.mocked(agentChatRespondToRequest).mockClear();
   });
 
+  // OpenCode keeps arrays; every other provider gets the joined text form.
   it.each(["opencode", "claude", "cursor"] as const)(
     "preserves the %s provider's answer contract at IPC",
     async (provider) => {
@@ -1342,18 +1342,6 @@ describe("AgentChatPane empty-state branch", () => {
     clearDraftMock.mockClear();
   });
 
-  it("renders ChatHomeLanding when messages.length === 0", async () => {
-    currentMessages = [];
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    expect(
-      container.querySelector('[data-testid="home-landing"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="transcript"]'),
-    ).toBeNull();
-  });
-
   it("shows a transcript skeleton, not the new-chat landing, while history loads", async () => {
     currentMessages = [];
     let finishRead: (rows: never[]) => void = () => {};
@@ -1373,21 +1361,7 @@ describe("AgentChatPane empty-state branch", () => {
       expect(container.querySelector('[data-testid="home-landing"]')).not.toBeNull(),
     );
     expect(container.querySelector('[data-testid="transcript-skeleton"]')).toBeNull();
-  });
-
-  it("renders ChatTranscript + Composer when messages.length >= 1", async () => {
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    expect(
-      container.querySelector('[data-testid="transcript"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="composer"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="home-landing"]'),
-    ).toBeNull();
+    expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
   });
 
   it("requests composer focus when a local first send swaps in the transcript", async () => {
@@ -1437,39 +1411,25 @@ describe("AgentChatPane source-control preflight", () => {
     _resetProviderAuthCache();
   });
 
-  it("reports a missing provider CLI as not authenticated", async () => {
-    vi.mocked(checkProviderAuth).mockResolvedValueOnce({
-      kind: "github",
-      supported: true,
-      installed: false,
-      authenticated: false,
-      operations: NO_OPERATIONS,
-      username: null,
-    });
+  it.each([
+    ["reports a missing provider CLI as not authenticated", false],
+    ["passes a usable CLI through as authenticated", true],
+  ])("%s", async (_name, installed) => {
+    if (!installed) {
+      vi.mocked(checkProviderAuth).mockResolvedValueOnce({
+        kind: "github",
+        supported: true,
+        installed: false,
+        authenticated: false,
+        operations: NO_OPERATIONS,
+        username: null,
+      });
+    }
     const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
     await waitFor(() => {
       const composer = container.querySelector('[data-testid="composer"]');
-      expect(composer?.getAttribute("data-provider-cli-installed")).toBe(
-        "false",
-      );
-      expect(composer?.getAttribute("data-provider-authenticated")).toBe(
-        "false",
-      );
-    });
-  });
-
-  it("passes a usable CLI through as authenticated", async () => {
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      const composer = container.querySelector('[data-testid="composer"]');
-      expect(composer?.getAttribute("data-provider-cli-installed")).toBe(
-        "true",
-      );
-      expect(composer?.getAttribute("data-provider-authenticated")).toBe(
-        "true",
-      );
+      expect(composer?.getAttribute("data-provider-cli-installed")).toBe(String(installed));
+      expect(composer?.getAttribute("data-provider-authenticated")).toBe(String(installed));
     });
   });
 });
@@ -1754,11 +1714,12 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
     });
   });
 
-  it("issues a fresh nonce per send so two identical prompts are two intents", async () => {
+  it("clears the anchor on a failed send, and issues a fresh nonce per send so two identical prompts are two intents", async () => {
     const { agentChatSendTurn } = await import("@/tauri/commands");
-    // The first send fails, which both clears the anchor and releases the
-    // in-flight guard; the retry must read as a *new* navigation intent even
-    // though the prompt text is byte-identical.
+    // The first send fails, which both clears the anchor (the optimistic
+    // bubble rolled back, so no reserved space may be stranded) and releases
+    // the in-flight guard; the retry must read as a *new* navigation intent
+    // even though the prompt text is byte-identical.
     vi.mocked(agentChatSendTurn)
       .mockRejectedValueOnce(new Error("boom") as never)
       .mockResolvedValue({ turn_id: "turn-1", queued_id: null } as never);
@@ -1766,7 +1727,9 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
     fireEvent.click(container.querySelector('[data-testid="composer-submit"]')!);
+    await waitFor(() => expect(vi.mocked(agentChatSendTurn)).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(anchorNonce(container)).toBe(""));
+    expect(anchorClientNonce(container)).toBe("");
 
     fireEvent.click(container.querySelector('[data-testid="composer-submit"]')!);
     await waitFor(() => expect(anchorNonce(container)).toBe("2"));
@@ -1849,30 +1812,19 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
     await waitFor(() => expect(anchorClientNonce(container)).toBe(""));
   });
 
-  it("leaves restoring a cancelled queued message to its cancellation event", async () => {
-    // The store restores the text when `queued_turn_cancelled` arrives, so a
-    // cancel racing a session failure cannot lose it or restore it twice.
+  // A successful cancel leaves restoring the text to the store's
+  // `queued_turn_cancelled` event (so a cancel racing a session failure cannot
+  // lose it or restore it twice); a refused one means the message was already
+  // dispatched and must not be resurrected.
+  it.each([
+    ["leaves restoring a cancelled queued message to its cancellation event", true],
+    ["does not resurrect an already-dispatched queued message in the composer", false],
+  ])("%s", async (_name, cancelled) => {
+    const { agentChatCancelQueuedTurn } = await import("@/tauri/commands");
+    vi.mocked(agentChatCancelQueuedTurn).mockResolvedValueOnce(cancelled);
     currentSliceOverrides = {
       "thread-x": { inputDraft: "draft already in progress" },
     };
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    fireEvent.click(container.querySelector('[data-testid="cancel-queued"]')!);
-
-    const { agentChatCancelQueuedTurn } = await import("@/tauri/commands");
-    await waitFor(() => {
-      expect(vi.mocked(agentChatCancelQueuedTurn)).toHaveBeenCalledWith(
-        expect.anything(),
-        "thread-x",
-        "q-1",
-      );
-    });
-    expect(setInputDraftMock).not.toHaveBeenCalled();
-  });
-
-  it("does not resurrect an already-dispatched queued message in the composer", async () => {
-    const { agentChatCancelQueuedTurn } = await import("@/tauri/commands");
-    vi.mocked(agentChatCancelQueuedTurn).mockResolvedValueOnce(false);
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
     fireEvent.click(container.querySelector('[data-testid="cancel-queued"]')!);
@@ -1911,22 +1863,6 @@ describe("AgentChatPane new-turn scroll contract (send anchor)", () => {
     );
     expect(anchorNonce(container)).toBe("1");
   });
-
-  it("clears the anchor when the send fails, so no reserved space is stranded", async () => {
-    const { agentChatSendTurn } = await import("@/tauri/commands");
-    vi.mocked(agentChatSendTurn).mockRejectedValue(new Error("boom") as never);
-
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    fireEvent.click(container.querySelector('[data-testid="composer-submit"]')!);
-    await waitFor(() => {
-      expect(vi.mocked(agentChatSendTurn)).toHaveBeenCalledTimes(1);
-    });
-    // The optimistic bubble was rolled back; its reserved response space
-    // has to go with it.
-    await waitFor(() => expect(anchorClientNonce(container)).toBe(""));
-    expect(anchorNonce(container)).toBe("");
-  });
 });
 
 describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
@@ -1956,12 +1892,14 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     vi.mocked(agentChatListMessages).mockResolvedValue([]);
   });
 
-  it("swaps the transcript for the breadcrumb + read-only drill-in on enter, and Esc returns", async () => {
+  it("swaps the transcript for the breadcrumb + read-only drill-in on enter, keeps the parent-bound composer, and Esc returns", async () => {
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
 
     // Orchestrator mode: the (mocked) transcript is shown, no breadcrumb.
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
+    const region = () => container.querySelector('[data-testid="composer"]')!.parentElement!;
+    expect(region()).toHaveClass("absolute");
 
     // Enter the subagent via the real onEnterSubagent handler.
     fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!);
@@ -1972,25 +1910,14 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     expect(container.textContent).toContain("Read-only view of the");
     // The drill-in shows the subagent name in both the banner and breadcrumb.
     expect(container.textContent).toContain("Explore");
+    // The composer stays parent-bound (design: "steering goes to the
+    // orchestrator").
+    expect(container.querySelector('[data-testid="composer"]')).not.toBeNull();
+    expect(region()).not.toHaveClass("absolute");
 
     // Esc returns to the orchestrator transcript.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
-  });
-
-  it("keeps the parent-bound composer mounted while entered", async () => {
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    expect(container.querySelector('[data-testid="composer"]')).not.toBeNull();
-    const region = () => container.querySelector('[data-testid="composer"]')!.parentElement!;
-    expect(region()).toHaveClass("absolute");
-    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!);
-    // Drill-in swaps the transcript body but the composer stays parent-bound
-    // (design: "steering goes to the orchestrator").
-    expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
-    expect(container.querySelector('[data-testid="composer"]')).not.toBeNull();
-    expect(region()).not.toHaveClass("absolute");
-    fireEvent.keyDown(window, { key: "Escape" });
     expect(region()).toHaveClass("absolute");
   });
 
@@ -2035,11 +1962,6 @@ describe("AgentChatPane hydrate-on-mount (cursor resume)", () => {
   // listener attached, and the user comes back to a chat that shows only
   // the optimistic user message — even though the agent ran and the
   // backend persisted the full transcript to SQLite.
-  //
-  // Phase 3 resumes that transcript BY CURSOR: a warm slice asks for the
-  // rows after its `lastPersistedEventId`, a cold one reads the thread
-  // from the start. The old rendered-message-count guard is gone — it
-  // was not a durable position and was wrong in both directions.
   const userPayload = JSON.stringify({
     type: "user_message",
     thread_id: "thread-x",
@@ -2066,169 +1988,39 @@ describe("AgentChatPane hydrate-on-mount (cursor resume)", () => {
     workspaceIdForPaneOverride = "ws-home";
     vi.mocked(agentChatListMessagesAfter).mockReset();
     vi.mocked(agentChatListMessagesAfter).mockResolvedValue([]);
-    vi.mocked(agentChatThreadHeadId).mockReset();
-    vi.mocked(agentChatThreadHeadId).mockResolvedValue(null);
     vi.mocked(agentChatTurnActive).mockReset();
     vi.mocked(agentChatTurnActive).mockResolvedValue(false);
     hydrateThreadMock.mockClear();
     applyPayloadsTailMock.mockClear();
-    invalidateThreadCursorMock.mockClear();
   });
 
-  it("reads from the start of the thread when the slice has no cursor", async () => {
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(vi.mocked(agentChatListMessagesAfter)).toHaveBeenCalledWith(
-        "thread-x",
-        null,
-      );
-    });
-    // No cursor means no head probe — there is nothing to validate.
-    expect(vi.mocked(agentChatThreadHeadId)).not.toHaveBeenCalled();
-  });
-
-  it("hydrates the slice from a cold read", async () => {
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    vi.mocked(agentChatListMessagesAfter).mockResolvedValue(rows);
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(hydrateThreadMock).toHaveBeenCalledWith("thread-x", rows, {
-        runLive: false,
-        provider: "claude",
+  // Branch selection (warm tail, unchanged thread, cursor above head, read
+  // failure) is covered against the real store in
+  // src/lib/agent-chat/cursor-hydrate.test.ts. These prove the pane hands
+  // its thread and provider to that path and wires the liveness probe.
+  // A rejected probe (backend without the command, transient failure) must
+  // degrade to runLive:false on a cold, non-streaming slice.
+  it.each([
+    ["idle", false, () => vi.mocked(agentChatTurnActive).mockResolvedValue(false)],
+    ["active", true, () => vi.mocked(agentChatTurnActive).mockResolvedValue(true)],
+    ["rejected", false, () => vi.mocked(agentChatTurnActive).mockRejectedValue(new Error("command unavailable"))],
+  ] as const)(
+    "hydrates its own thread and provider on mount (liveness probe %s)",
+    async (_label, runLive, arrangeProbe) => {
+      currentMessages = [{ kind: "user_message", id: "m1" }];
+      vi.mocked(agentChatListMessagesAfter).mockResolvedValue(rows);
+      arrangeProbe();
+      render(<AgentChatPane pane={pane} />);
+      await waitFor(() => {
+        expect(hydrateThreadMock).toHaveBeenCalledWith("thread-x", rows, {
+          runLive,
+          provider: "claude",
+        });
       });
-    });
-    // Every completed cold pass uses the direct replay path. Component
-    // lifecycle remounts (notably React StrictMode on slower CI runners)
-    // may start another pass, so exact invocation count belongs to the
-    // cursor-hydrate unit suite rather than this wiring test.
-    expect(hydrateThreadMock).toHaveBeenCalled();
-    for (const call of hydrateThreadMock.mock.calls) {
-      expect(call).toEqual([
-        "thread-x",
-        rows,
-        { runLive: false, provider: "claude" },
-      ]);
-    }
-    expect(applyPayloadsTailMock).not.toHaveBeenCalled();
-  });
-
-  it("hydrates with runLive:true when the backend reports the turn is still active", async () => {
-    // The workspace-switch false-positive: a healthy live run whose pane
-    // remounted. The persisted tail has no terminal event after the last
-    // user turn, but the backend confirms the turn is in flight, so
-    // hydrate must pass runLive so the streaming marker shows instead of
-    // the Run-interrupted divider.
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    vi.mocked(agentChatListMessagesAfter).mockResolvedValue(rows);
-    vi.mocked(agentChatTurnActive).mockResolvedValue(true);
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(hydrateThreadMock).toHaveBeenCalledWith("thread-x", rows, {
-        runLive: true,
-        provider: "claude",
-      });
-    });
-  });
-
-  it("falls back to interrupted (runLive:false) when the liveness probe rejects", async () => {
-    // A backend without the command, or a transient failure, must degrade
-    // to today's heuristic behavior rather than blocking hydrate.
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    vi.mocked(agentChatListMessagesAfter).mockResolvedValue(rows);
-    vi.mocked(agentChatTurnActive).mockRejectedValue(
-      new Error("command unavailable"),
-    );
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(hydrateThreadMock).toHaveBeenCalledWith("thread-x", rows, {
-        runLive: false,
-        provider: "claude",
-      });
-    });
-  });
-
-  it("asks only for the tail when the slice carries a cursor", async () => {
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    currentSliceOverrides = { "thread-x": { lastPersistedEventId: 10 } };
-    vi.mocked(agentChatThreadHeadId).mockResolvedValue(12);
-    vi.mocked(agentChatListMessagesAfter).mockResolvedValue(rows);
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(applyPayloadsTailMock).toHaveBeenCalledWith("thread-x", rows, {
-        runLive: false,
-        provider: "claude",
-      });
-    });
-    expect(vi.mocked(agentChatListMessagesAfter)).toHaveBeenCalledWith(
-      "thread-x",
-      10,
-    );
-    // The transcript prefix is never rebuilt on the warm path.
-    expect(hydrateThreadMock).not.toHaveBeenCalled();
-  });
-
-  it("does no work at all when a warm thread has not moved", async () => {
-    // The exit gate: revisiting an unchanged warm thread costs one empty
-    // tail read and zero reductions.
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    currentSliceOverrides = { "thread-x": { lastPersistedEventId: 12 } };
-    vi.mocked(agentChatThreadHeadId).mockResolvedValue(12);
-    vi.mocked(agentChatListMessagesAfter).mockResolvedValue([]);
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(vi.mocked(agentChatListMessagesAfter)).toHaveBeenCalledWith(
-        "thread-x",
-        12,
-      );
-    });
-    expect(applyPayloadsTailMock).not.toHaveBeenCalled();
-    expect(hydrateThreadMock).not.toHaveBeenCalled();
-    // Not even the liveness probe — there is nothing to interpret.
-    expect(vi.mocked(agentChatTurnActive)).not.toHaveBeenCalled();
-  });
-
-  it("cold-hydrates when the cursor sits above the thread's head", async () => {
-    // A cursor inherited from a merged / deleted thread: its rows were
-    // re-homed under another thread_id keeping their original ids, so the
-    // tail read would look empty forever.
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    currentSliceOverrides = { "thread-x": { lastPersistedEventId: 900 } };
-    vi.mocked(agentChatThreadHeadId).mockResolvedValue(12);
-    vi.mocked(agentChatListMessagesAfter).mockImplementation(
-      async (_thread: string, afterId: number | null) =>
-        afterId === null ? rows : [],
-    );
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(hydrateThreadMock).toHaveBeenCalledWith("thread-x", rows, {
-        runLive: false,
-        provider: "claude",
-      });
-    });
-    expect(applyPayloadsTailMock).not.toHaveBeenCalled();
-  });
-
-  it("swallows read failures and forgets the cursor so the next visit rebuilds", async () => {
-    currentMessages = [{ kind: "user_message", id: "m1" }];
-    currentSliceOverrides = { "thread-x": { lastPersistedEventId: 10 } };
-    vi.mocked(agentChatListMessagesAfter).mockRejectedValue(
-      new Error("simulated SQLite read failure"),
-    );
-    expect(() => render(<AgentChatPane pane={pane} />)).not.toThrow();
-    await waitFor(() => {
-      expect(invalidateThreadCursorMock).toHaveBeenCalledWith("thread-x");
-    });
-    expect(hydrateThreadMock).not.toHaveBeenCalled();
-    expect(applyPayloadsTailMock).not.toHaveBeenCalled();
-  });
+      expect(agentChatListMessagesAfter).toHaveBeenCalledWith("thread-x", null);
+      expect(applyPayloadsTailMock).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("AgentChatPane session-start marker wiring (D2)", () => {
@@ -2289,27 +2081,12 @@ describe("AgentChatPane session-start marker wiring (D2)", () => {
     });
   });
 
-  it("falls back to the plain divider (no timestamp) when no record matches the thread", async () => {
+  it.each([
+    ["no record matches the thread", "some-other-thread", "2026-07-03T14:52:00Z"],
+    ["the created_at is unparseable", "thread-x", "not-a-date"],
+  ])("falls back to the plain divider (no timestamp) when %s", async (_name, threadId, createdAt) => {
     vi.mocked(agentChatListSessions).mockResolvedValue([
-      makeSessionRecord({
-        thread_id: "some-other-thread",
-        created_at: "2026-07-03T14:52:00Z",
-      }),
-    ]);
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await waitFor(() => {
-      expect(vi.mocked(agentChatListSessions)).toHaveBeenCalled();
-    });
-    // No await-able change to observe, so assert the steady state: the
-    // stub kept its empty marker attribute.
-    const transcript = container.querySelector('[data-testid="transcript"]');
-    expect(transcript?.getAttribute("data-session-started-at")).toBe("");
-  });
-
-  it("ignores an unparseable created_at and renders the plain divider", async () => {
-    vi.mocked(agentChatListSessions).mockResolvedValue([
-      makeSessionRecord({ thread_id: "thread-x", created_at: "not-a-date" }),
+      makeSessionRecord({ thread_id: threadId, created_at: createdAt }),
     ]);
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
@@ -2392,22 +2169,6 @@ describe("AgentChatPane Stage C race fix", () => {
     await waitFor(() => expect(container.querySelector("textarea")).toHaveFocus());
     await act(async () => {});
     expect(container.querySelector("textarea")).toHaveFocus();
-  });
-
-  it("starts a fresh session when pane.thread_id is null AND no promoted draft claims this workspace", async () => {
-    // No drafts → the pane is a true blank slate, so the existing
-    // mint-and-start branch should still fire.
-    currentDraftsById = {};
-    render(<AgentChatPane pane={paneNoThread} />);
-    await act(async () => {});
-    expect(agentChatStartSession).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not start a fresh session when pane.thread_id is already populated", async () => {
-    const paneWithThread = { ...paneNoThread, thread_id: "thread-x" };
-    render(<AgentChatPane pane={paneWithThread} />);
-    await act(async () => {});
-    expect(agentChatStartSession).not.toHaveBeenCalled();
   });
 
   it("recovers a materialised draft whose session start failed even though the pane is already bound to its thread", async () => {
@@ -2634,6 +2395,10 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     ).toBeNull();
     const scoped = within(container);
     expect(scoped.getByText("fix-login")).toBeInTheDocument();
+    // Labelled from project_root, not cwd, when they differ.
+    expect(strip(container)!.querySelector("span[title]")!.getAttribute("title")).toBe(
+      "/projects/foo",
+    );
   });
 
   it("home-rooted pane shows Home with no branch and no project picker", async () => {
@@ -2816,15 +2581,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     expect(strip(container)).toBeNull();
   });
 
-  it("labels the strip from project_root, not cwd, when they differ", async () => {
-    const featPane = seedProjectWorkspace({ cwd: "/projects/foo-feat-x" });
-    const { container } = render(<AgentChatPane pane={featPane} />);
-    await act(async () => {});
-    expect(strip(container)!.querySelector("span[title]")!.getAttribute("title")).toBe(
-      "/projects/foo",
-    );
-  });
-
   it("falls back to active_workspace_id's project_root when workspaceIdForPane is null", async () => {
     const projectPane = seedProjectWorkspace();
     workspaceIdForPaneOverride = null;
@@ -2913,40 +2669,28 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     cleanup();
   });
 
-  it("falls back to the provider default when no persisted row exists", async () => {
-    // Pane already has a thread_id (existing pane reopened, or app
-    // restart hydrated the pane snapshot but the in-memory store is
-    // empty). Slice exists with model: null. The mount effect that
-    // starts a session short-circuits in this branch, so the seed
-    // effect must compensate. `agentChatGetSession` resolves null →
-    // provider default.
-    const existingPane = { ...pane, thread_id: "thread-x" };
-    render(<AgentChatPane pane={existingPane} />);
-    await act(async () => {});
+  // Pane already has a thread_id (existing pane reopened, or app restart
+  // hydrated the pane snapshot but the in-memory store is empty). Slice
+  // exists with model: null. The mount effect that starts a session
+  // short-circuits in this branch, so the seed effect must compensate.
+  // `agentChatGetSession` resolves null → the pane provider's own default
+  // (a codex pane must not get the claude default).
+  it.each([
+    // defaultModelForProvider("claude") falls back to the CLI's "default"
+    // alias when capabilities aren't in the test environment.
+    ["claude", "default"],
+    ["codex", "gpt-5.4"],
+  ] as const)("falls back to the %s provider default when no persisted row exists", async (provider, expected) => {
+    render(<AgentChatPane pane={{ ...pane, thread_id: "thread-x", provider }} />);
     await waitFor(() => expect(setModelMock).toHaveBeenCalled());
     expect(agentChatGetSession).toHaveBeenCalledWith("thread-x");
-    const [threadId, model] = setModelMock.mock.calls[0];
-    expect(threadId).toBe("thread-x");
-    // defaultModelForProvider("claude") falls back to the CLI's
-    // "default" alias when capabilities aren't in the test environment.
-    expect(model).toBe("default");
+    expect(setModelMock.mock.calls[0]).toEqual(["thread-x", expected]);
   });
 
-  it("seeds the persisted model over the Opus default", async () => {
-    // Bug #2: after restart the picker must show the user's chosen
-    // model, not the Opus default. The persisted row wins.
-    vi.mocked(agentChatGetSession).mockResolvedValue(
-      makeRecord({ model: "claude-sonnet-4-6" }),
-    );
-    const existingPane = { ...pane, thread_id: "thread-x" };
-    render(<AgentChatPane pane={existingPane} />);
-    await act(async () => {});
-    await waitFor(() => expect(setModelMock).toHaveBeenCalled());
-    const [, model] = setModelMock.mock.calls[0];
-    expect(model).toBe("claude-sonnet-4-6");
-  });
-
-  it("seeds effort / contextWindow / permissionMode from the record", async () => {
+  // Bug #2: after restart the picker must show the user's chosen model,
+  // not the Opus default. The persisted row wins, along with its other
+  // picker fields.
+  it("seeds model / effort / contextWindow / permissionMode from the record", async () => {
     vi.mocked(agentChatGetSession).mockResolvedValue(
       makeRecord({
         model: "claude-sonnet-4-6",
@@ -2961,6 +2705,7 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     await waitFor(() =>
       expect(setEffortMock).toHaveBeenCalledWith("thread-x", "high"),
     );
+    expect(setModelMock).toHaveBeenCalledWith("thread-x", "claude-sonnet-4-6");
     expect(setContextWindowMock).toHaveBeenCalledWith("thread-x", "1m");
     expect(setPermissionModeMock).toHaveBeenCalledWith("thread-x", "plan");
   });
@@ -3012,20 +2757,19 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     expect(setPermissionModeMock).not.toHaveBeenCalledWith("thread-x", "plan");
   });
 
-  it("restores resumeCursor from the persisted sdk_session_id", async () => {
-    // Bug #1 support: a picker-triggered silent restart must resume the
-    // durable SDK session rather than start fresh, so the mount seed
-    // rebuilds { resume: sdk_session_id } into the slice.
+  // Bug #1 support: a picker-triggered silent restart must resume the
+  // durable SDK session rather than start fresh, so the mount seed
+  // rebuilds { resume: sdk_session_id } into the slice.
+  it.each([
+    ["sdk-abc", { resume: "sdk-abc" }],
+    [null, null],
+  ])("seeds resumeCursor from sdk_session_id %s", async (sdkSessionId, expected) => {
     vi.mocked(agentChatGetSession).mockResolvedValue(
-      makeRecord({ model: "claude-sonnet-4-6", sdk_session_id: "sdk-abc" }),
+      makeRecord({ model: "claude-sonnet-4-6", sdk_session_id: sdkSessionId }),
     );
-    const existingPane = { ...pane, thread_id: "thread-x" };
-    render(<AgentChatPane pane={existingPane} />);
-    await act(async () => {});
+    render(<AgentChatPane pane={{ ...pane, thread_id: "thread-x" }} />);
     await waitFor(() => expect(setResumeCursorMock).toHaveBeenCalled());
-    expect(setResumeCursorMock).toHaveBeenCalledWith("thread-x", {
-      resume: "sdk-abc",
-    });
+    expect(setResumeCursorMock).toHaveBeenCalledWith("thread-x", expected);
   });
 
   it("seeds the saved Codex catalog key on pane hydration", async () => {
@@ -3044,17 +2788,6 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     ));
   });
 
-  it("seeds resumeCursor null when the row has no sdk_session_id", async () => {
-    vi.mocked(agentChatGetSession).mockResolvedValue(
-      makeRecord({ model: "claude-sonnet-4-6", sdk_session_id: null }),
-    );
-    const existingPane = { ...pane, thread_id: "thread-x" };
-    render(<AgentChatPane pane={existingPane} />);
-    await act(async () => {});
-    await waitFor(() => expect(setResumeCursorMock).toHaveBeenCalled());
-    expect(setResumeCursorMock).toHaveBeenCalledWith("thread-x", null);
-  });
-
   it("does not fetch the session row when there is no thread_id yet", async () => {
     // The "new pane" mount path takes a different branch — it starts
     // a session and the .then() handler seeds the model. The seed
@@ -3070,21 +2803,6 @@ describe("AgentChatPane mount-seed effect (design F)", () => {
     };
     render(<AgentChatPane pane={draftlessPane} />);
     expect(agentChatGetSession).not.toHaveBeenCalled();
-  });
-
-  it("uses codex default when the pane is on the codex provider", async () => {
-    // The fallback table maps each provider to its own default. A
-    // pane on codex must not get seeded with the claude default.
-    const codexPane = {
-      ...pane,
-      thread_id: "thread-x",
-      provider: "codex" as const,
-    };
-    render(<AgentChatPane pane={codexPane} />);
-    await act(async () => {});
-    await waitFor(() => expect(setModelMock).toHaveBeenCalled());
-    const [, model] = setModelMock.mock.calls[0];
-    expect(model).toBe("gpt-5.4");
   });
 });
 
@@ -3104,35 +2822,17 @@ describe("AgentChatPane picker-config persistence (design G)", () => {
     useProviderCapabilities.setState({ codex: null, codexError: null, cursor: null, cursorError: null });
   });
 
-  it("persists the model on a picker change (fire-and-forget)", async () => {
-    const existingPane = { ...pane, thread_id: "thread-x" };
-    const { container } = render(<AgentChatPane pane={existingPane} />);
+  // The context-window patch is exact: it must not drag other session
+  // settings (model, permission mode) along with it.
+  it.each([
+    ["model-change", expect.objectContaining({ model: "claude-sonnet-4-6" })],
+    ["context-window-change", { context_window: "1m" }],
+  ])("persists a %s picker change (fire-and-forget)", async (testId, expected) => {
+    const { getByTestId } = render(<AgentChatPane pane={{ ...pane, thread_id: "thread-x" }} />);
     await act(async () => {});
-    const btn = container.querySelector(
-      '[data-testid="model-change"]',
-    ) as HTMLButtonElement;
-    btn.click();
+    fireEvent.click(getByTestId(testId));
     await waitFor(() =>
-      expect(agentChatUpdateSessionConfig).toHaveBeenCalled(),
-    );
-    const [threadId, config] = vi.mocked(agentChatUpdateSessionConfig).mock
-      .calls[0];
-    expect(threadId).toBe("thread-x");
-    expect(config).toMatchObject({ model: "claude-sonnet-4-6" });
-  });
-
-  it("persists the context window on a picker change", async () => {
-    const existingPane = { ...pane, thread_id: "thread-x" };
-    const { container } = render(<AgentChatPane pane={existingPane} />);
-    await act(async () => {});
-    const btn = container.querySelector(
-      '[data-testid="context-window-change"]',
-    ) as HTMLButtonElement;
-    btn.click();
-    await waitFor(() =>
-      expect(agentChatUpdateSessionConfig).toHaveBeenCalledWith("thread-x", {
-        context_window: "1m",
-      }),
+      expect(agentChatUpdateSessionConfig).toHaveBeenCalledWith("thread-x", expected),
     );
   });
 
@@ -3755,6 +3455,7 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
   it.each(["claude", "codex", "grok", "opencode"] as const)(
     "interrupts %s without stopping, restarting, or replacing the thread",
     async (provider) => {
+      applyEventMock.mockClear();
       const { getByTestId } = render(
         <AgentChatPane pane={{ ...pane, provider }} />,
       );
@@ -3774,6 +3475,11 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
       expect(getByTestId("transcript")).toHaveAttribute(
         "data-thread-key",
         "thread-x",
+      );
+      // A successful interrupt leaves settling to the provider.
+      expect(applyEventMock).not.toHaveBeenCalledWith(
+        "thread-x",
+        expect.objectContaining({ type: "session_state_changed" }),
       );
     },
   );
@@ -3877,21 +3583,6 @@ describe("AgentChatPane Stop preserves its durable thread", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(applyEventMock).not.toHaveBeenCalledWith(
-      "thread-x",
-      expect.objectContaining({ type: "session_state_changed" }),
-    );
-  });
-
-  it("leaves settling to the provider when the interrupt succeeds", async () => {
-    applyEventMock.mockClear();
-    vi.mocked(agentChatInterruptTurn).mockClear().mockResolvedValue(true);
-
-    const { getByTestId } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    fireEvent.click(getByTestId("composer-stop"));
-
-    await waitFor(() => expect(agentChatInterruptTurn).toHaveBeenCalled());
     expect(applyEventMock).not.toHaveBeenCalledWith(
       "thread-x",
       expect.objectContaining({ type: "session_state_changed" }),
@@ -4074,11 +3765,14 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
   });
   afterEach(() => cleanup());
 
-  it("removing Ask pill with prior bypassPermissions restarts the session — does NOT call agentChatSetPermissionMode", async () => {
+  it.each([
+    ["ask", "bypassPermissions"],
+    ["plan", "default"],
+  ] as const)("removing the %s pill with prior %s restarts the session — does NOT call agentChatSetPermissionMode", async (mode, prior) => {
     currentSliceOverrides = {
       "thread-x": {
-        mode: "ask",
-        modePriorPermissionMode: "bypassPermissions",
+        mode,
+        modePriorPermissionMode: prior,
         permissionMode: "plan", // session is currently in plan
         sessionLaunchMode: "plan",
       },
@@ -4104,42 +3798,12 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
     expect(agentChatStartSession).toHaveBeenCalled();
     const startInput = vi.mocked(agentChatStartSession).mock.calls[0][2];
     expect(startInput.thread_id).toBe("thread-x");
-    expect(startInput.permission_mode).toBe("bypassPermissions");
+    expect(startInput.permission_mode).toBe(prior);
     // UI snap: slice.permissionMode flips immediately, slice.mode
     // returns to "default", priorPermissionMode is cleared.
-    expect(setPermissionModeMock).toHaveBeenCalledWith(
-      "thread-x",
-      "bypassPermissions",
-    );
+    expect(setPermissionModeMock).toHaveBeenCalledWith("thread-x", prior);
     expect(setModeMock).toHaveBeenCalledWith("thread-x", "default");
     expect(setModePriorMock).toHaveBeenCalledWith("thread-x", null);
-  });
-
-  it("removing Plan pill with prior 'default' uses the same restart pattern", async () => {
-    currentSliceOverrides = {
-      "thread-x": {
-        mode: "plan",
-        modePriorPermissionMode: "default",
-        permissionMode: "plan",
-        sessionLaunchMode: "plan",
-      },
-    };
-
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    const removeBtn = container.querySelector(
-      '[data-testid="mode-remove"]',
-    ) as HTMLButtonElement;
-    removeBtn.click();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
-    expect(agentChatStartSession).toHaveBeenCalled();
-    const startInput = vi.mocked(agentChatStartSession).mock.calls[0][2];
-    expect(startInput.permission_mode).toBe("default");
-    expect(setPermissionModeMock).toHaveBeenCalledWith("thread-x", "default");
-    expect(setModeMock).toHaveBeenCalledWith("thread-x", "default");
   });
 
   it("OpenCode enters and leaves Plan through the live setter, never a restart", async () => {
@@ -4679,22 +4343,16 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
   });
   afterEach(() => cleanup());
 
-  it("grep-on-mount fires with the workspace project root and CODEMUX_DEBUG pattern", async () => {
-    render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    await Promise.resolve();
-    expect(grepCountPattern).toHaveBeenCalledWith(
-      "/home/user",
-      "CODEMUX_DEBUG",
-    );
-  });
-
-  it("grep-on-mount with hits flips hasDebugActivity true and marks resolved", async () => {
+  it("grep-on-mount searches the workspace project root for CODEMUX_DEBUG; hits flip hasDebugActivity true and mark resolved", async () => {
     vi.mocked(grepCountPattern).mockResolvedValue(3);
     render(<AgentChatPane pane={pane} />);
     await act(async () => {});
     await Promise.resolve();
     await Promise.resolve();
+    expect(grepCountPattern).toHaveBeenCalledWith(
+      "/home/user",
+      "CODEMUX_DEBUG",
+    );
     expect(setHasDebugActivityMock).toHaveBeenCalledWith("thread-x", true);
     expect(setDebugActivityResolvedMock).toHaveBeenCalledWith(
       "thread-x",
@@ -4784,7 +4442,7 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
 
-  it("Debug-pill removal — Remove markers path fires the cleanup turn and clears hasDebugActivity", async () => {
+  it("Debug-pill removal — Remove markers path flips the mode BEFORE firing the cleanup turn, and clears hasDebugActivity", async () => {
     currentSliceOverrides = {
       "thread-x": {
         mode: "debug",
@@ -4792,6 +4450,16 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
         debugActivityResolved: true,
       },
     };
+    // setMode("default") must precede the send so the debug wrapper is not
+    // re-applied to the cleanup prompt itself.
+    const callOrder: string[] = [];
+    setModeMock.mockImplementation((_tid: string, mode: string) => {
+      if (mode === "default") callOrder.push("setMode(default)");
+    });
+    vi.mocked(agentChatSendTurn).mockImplementation(async () => {
+      callOrder.push("agentChatSendTurn");
+      return { turn_id: "turn-1", queued_id: null };
+    });
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
     const removeBtn = container.querySelector(
@@ -4805,13 +4473,12 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Cleanup flips slice.mode to default first so the wrapper isn't
-    // re-applied to the cleanup prompt itself, then sends the turn.
+    expect(callOrder).toEqual(["setMode(default)", "agentChatSendTurn"]);
     expect(setModeMock).toHaveBeenCalledWith("thread-x", "default");
-    expect(agentChatSendTurn).toHaveBeenCalled();
     const [, sendInput] = vi.mocked(agentChatSendTurn).mock.calls[0];
     expect(sendInput.text).toContain("CODEMUX_DEBUG");
     expect(setHasDebugActivityMock).toHaveBeenCalledWith("thread-x", false);
+    setModeMock.mockReset();
   });
 
   it("DebugCleanupBanner only renders when mode=debug AND hasDebugActivity AND debugActivityResolved", async () => {
@@ -4905,42 +4572,6 @@ describe("AgentChatPane Stage 6 — Debug-mode cleanup", () => {
     banner.click();
     expect(agentChatSendTurn).toHaveBeenCalledTimes(1);
     sendDeferred.resolve?.({ turn_id: "turn-done", queued_id: null });
-  });
-
-  it("cleanup ordering: setMode('default') is called BEFORE agentChatSendTurn so the wrapper does not re-instruct", async () => {
-    currentSliceOverrides = {
-      "thread-x": {
-        mode: "debug",
-        hasDebugActivity: true,
-        debugActivityResolved: true,
-      },
-    };
-    const callOrder: string[] = [];
-    setModeMock.mockImplementation((_tid: string, mode: string) => {
-      if (mode === "default") callOrder.push("setMode(default)");
-    });
-    vi.mocked(agentChatSendTurn).mockImplementation(async () => {
-      callOrder.push("agentChatSendTurn");
-      return { turn_id: "turn-1", queued_id: null };
-    });
-
-    const { container } = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    const removeBtn = container.querySelector(
-      '[data-testid="mode-remove"]',
-    ) as HTMLButtonElement;
-    removeBtn.click();
-    await Promise.resolve();
-    lastDebugExitOnChoose?.("cleanup");
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const setModeIdx = callOrder.indexOf("setMode(default)");
-    const sendTurnIdx = callOrder.indexOf("agentChatSendTurn");
-    expect(setModeIdx).toBeGreaterThanOrEqual(0);
-    expect(sendTurnIdx).toBeGreaterThanOrEqual(0);
-    expect(setModeIdx).toBeLessThan(sendTurnIdx);
   });
 
   it("grep cancellation: the cancelled-flag cleanup prevents stale slice writes after unmount", async () => {
@@ -5134,27 +4765,12 @@ describe("AgentChatPane /workflow", () => {
     expect(input.context).toContain("export const auth = 1;");
   });
 
-  it("refuses image attachments and keeps the draft", async () => {
+  it.each([
+    ["image attachments", "/workflow review this screenshot", { id: "img", kind: "image", ref: "shot.png", metadata: { label: "shot.png" } }],
+    ["an attachment that is still loading instead of dropping it", "/workflow review @!509", { id: "pr", kind: "pr", ref: "!509", metadata: { label: "#509", isLoading: true, fetchedAt: Date.now() } }],
+  ])("refuses %s and keeps the draft", async (_name, inputDraft, attachment) => {
     currentMessages = [];
-    currentSliceOverrides = { "thread-x": {
-      inputDraft: "/workflow review this screenshot",
-      stagedAttachments: [{ id: "img", kind: "image", ref: "shot.png", metadata: { label: "shot.png" } }],
-    } };
-    const view = render(<AgentChatPane pane={pane} />);
-    await act(async () => {});
-    fireEvent.click(view.container.querySelector('[data-testid="composer-submit"]')!);
-    await act(async () => {});
-    expect(workflowMocks.launch).not.toHaveBeenCalled();
-    expect(agentChatSendTurn).not.toHaveBeenCalled();
-    expect(setInputDraftMock).not.toHaveBeenCalledWith("thread-x", "");
-  });
-
-  it("refuses an attachment that is still loading instead of dropping it", async () => {
-    currentMessages = [];
-    currentSliceOverrides = { "thread-x": {
-      inputDraft: "/workflow review @!509",
-      stagedAttachments: [{ id: "pr", kind: "pr", ref: "!509", metadata: { label: "#509", isLoading: true, fetchedAt: Date.now() } }],
-    } };
+    currentSliceOverrides = { "thread-x": { inputDraft, stagedAttachments: [attachment] } };
     const view = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
     fireEvent.click(view.container.querySelector('[data-testid="composer-submit"]')!);

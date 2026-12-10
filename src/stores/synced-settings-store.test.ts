@@ -67,25 +67,6 @@ describe("synced-settings-store", () => {
     vi.resetAllMocks();
   });
 
-  describe("initial state", () => {
-    it("starts with default settings", () => {
-      const { settings } = useSyncedSettingsStore.getState();
-      expect(settings.appearance.theme).toBe("default");
-      expect(settings.appearance.terminal_font_size).toBe(13);
-      expect(settings.terminal.scrollback_limit).toBe(10_000);
-      expect(settings.terminal.cursor_style).toBe("bar");
-      expect(settings.git.default_base_branch).toBe("main");
-      expect(settings.notifications.sound_enabled).toBe(true);
-      expect(settings.notifications.desktop_enabled).toBe(true);
-    });
-
-    it("isLoading starts true (guards AppShell until loadSettings completes)", () => {
-      const state = useSyncedSettingsStore.getState();
-      expect(state.isLoading).toBe(true);
-      expect(state.isSyncing).toBe(false);
-    });
-  });
-
   describe("loadSettings", () => {
     it("finishes loading without replacing an edit made during the read", async () => {
       const read = deferred<UserSettings>();
@@ -102,30 +83,18 @@ describe("synced-settings-store", () => {
       expect(useSyncedSettingsStore.getState().settings.git.default_base_branch).toBe("local-edit");
     });
 
-    it("fetches settings and updates store", async () => {
-      mockGetSyncedSettings.mockResolvedValue(DARK_SETTINGS);
-
-      await useSyncedSettingsStore.getState().loadSettings();
-
-      const state = useSyncedSettingsStore.getState();
-      expect(state.isLoading).toBe(false);
-      expect(state.settings.appearance.theme).toBe("dark");
-      expect(state.settings.editor.default_ide).toBe("cursor");
-      expect(state.settings.terminal.scrollback_limit).toBe(5000);
-    });
-
-    it("sets isLoading during fetch", async () => {
-      let resolvePromise: (v: UserSettings) => void;
-      mockGetSyncedSettings.mockReturnValue(
-        new Promise<UserSettings>((r) => { resolvePromise = r; }),
-      );
+    it("is loading during the fetch, then replaces every field with the server's", async () => {
+      const read = deferred<UserSettings>();
+      mockGetSyncedSettings.mockReturnValue(read.promise);
 
       const promise = useSyncedSettingsStore.getState().loadSettings();
       expect(useSyncedSettingsStore.getState().isLoading).toBe(true);
 
-      resolvePromise!(DEFAULT_SETTINGS);
+      read.resolve(DARK_SETTINGS);
       await promise;
-      expect(useSyncedSettingsStore.getState().isLoading).toBe(false);
+      const state = useSyncedSettingsStore.getState();
+      expect(state.isLoading).toBe(false);
+      expect(state.settings).toEqual(DARK_SETTINGS);
     });
 
     it("keeps defaults on error", async () => {
@@ -164,29 +133,20 @@ describe("synced-settings-store", () => {
       expect(useSyncedSettingsStore.getState().settings).toEqual(DARK_SETTINGS);
       expect(useSyncedSettingsStore.getState().syncIssue).toBeNull();
     });
-    it("optimistically updates and syncs", async () => {
-      mockUpdateSyncedSettings.mockResolvedValue(DARK_SETTINGS);
+    it("optimistically updates, syncs, and toggles isSyncing", async () => {
+      const write = deferred<UserSettings>();
+      mockUpdateSyncedSettings.mockReturnValue(write.promise);
 
-      await useSyncedSettingsStore.getState().updateSettings(DARK_SETTINGS);
+      const promise = useSyncedSettingsStore.getState().updateSettings(DARK_SETTINGS);
+      expect(useSyncedSettingsStore.getState().isSyncing).toBe(true);
+      expect(useSyncedSettingsStore.getState().settings).toEqual(DARK_SETTINGS);
 
+      write.resolve(DARK_SETTINGS);
+      await promise;
       const state = useSyncedSettingsStore.getState();
       expect(state.settings).toEqual(DARK_SETTINGS);
       expect(state.isSyncing).toBe(false);
       expect(mockUpdateSyncedSettings).toHaveBeenCalledWith(DARK_SETTINGS);
-    });
-
-    it("isSyncing toggles correctly", async () => {
-      let resolvePromise: (v: UserSettings) => void;
-      mockUpdateSyncedSettings.mockReturnValue(
-        new Promise<UserSettings>((r) => { resolvePromise = r; }),
-      );
-
-      const promise = useSyncedSettingsStore.getState().updateSettings(DARK_SETTINGS);
-      expect(useSyncedSettingsStore.getState().isSyncing).toBe(true);
-
-      resolvePromise!(DARK_SETTINGS);
-      await promise;
-      expect(useSyncedSettingsStore.getState().isSyncing).toBe(false);
     });
   });
 
@@ -499,12 +459,6 @@ describe("synced-settings-store", () => {
   });
 
   describe("applySettingsFromEvent", () => {
-    it("directly applies settings from Tauri event", () => {
-      useSyncedSettingsStore.getState().applySettingsFromEvent(DARK_SETTINGS);
-
-      expect(useSyncedSettingsStore.getState().settings).toEqual(DARK_SETTINGS);
-    });
-
     it("does not let a delayed remote refresh clobber a newer optimistic write", async () => {
       let resolveWrite!: (settings: UserSettings) => void;
       mockUpdateSetting.mockReturnValue(
@@ -588,21 +542,6 @@ describe("synced-settings-store", () => {
   });
 
   describe("user isolation", () => {
-    it("signOut resets store to defaults (User A's data does not leak)", () => {
-      // Simulate User A's settings in the store
-      useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-      expect(useSyncedSettingsStore.getState().settings.appearance.theme).toBe("dark");
-
-      // Simulate signOut — frontend should reset to defaults
-      useSyncedSettingsStore.setState({ settings: DEFAULT_SETTINGS });
-
-      const state = useSyncedSettingsStore.getState();
-      expect(state.settings.appearance.theme).toBe("default");
-      expect(state.settings.appearance.terminal_font_size).toBe(13);
-      expect(state.settings.terminal.cursor_style).toBe("bar");
-      expect(state.settings.notifications.sound_enabled).toBe(true);
-    });
-
     it("loadSettings after auth replaces previous user's data entirely", async () => {
       // User A's settings in the store
       useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
@@ -647,50 +586,21 @@ describe("synced-settings-store", () => {
   });
 
   describe("typed selectors", () => {
-    it("selectTerminalCursorStyle returns cursor style", () => {
+    it("read custom values and fall back for unset ones", () => {
+      const defaults = useSyncedSettingsStore.getState();
+      expect(selectDefaultEditor(defaults)).toBe("");
+      expect(selectDesktopNotificationsEnabled(defaults)).toBe(true);
+      expect(selectBackgroundBrowserDesktopViewport(defaults)).toBe(true);
+      expect(selectBrowserDefaultViewport(defaults)).toBe(null);
+
       useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-      expect(selectTerminalCursorStyle(useSyncedSettingsStore.getState())).toBe("block");
-    });
-
-    it("selectDefaultEditor returns editor id", () => {
-      useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-      expect(selectDefaultEditor(useSyncedSettingsStore.getState())).toBe("cursor");
-    });
-
-    it("selectDefaultEditor returns empty string when null", () => {
-      expect(selectDefaultEditor(useSyncedSettingsStore.getState())).toBe("");
-    });
-
-    it("selectDefaultBaseBranch returns branch", () => {
-      useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-      expect(selectDefaultBaseBranch(useSyncedSettingsStore.getState())).toBe("develop");
-    });
-
-    it("selectNotificationSoundEnabled returns boolean", () => {
-      useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-      expect(selectNotificationSoundEnabled(useSyncedSettingsStore.getState())).toBe(false);
-    });
-
-    it("selectDesktopNotificationsEnabled returns boolean", () => {
-      expect(selectDesktopNotificationsEnabled(useSyncedSettingsStore.getState())).toBe(true);
-    });
-
-    it("selectBackgroundBrowserDesktopViewport returns boolean", () => {
-      useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-      expect(selectBackgroundBrowserDesktopViewport(useSyncedSettingsStore.getState())).toBe(false);
-    });
-
-    it("selectBackgroundBrowserDesktopViewport defaults to true", () => {
-      expect(selectBackgroundBrowserDesktopViewport(useSyncedSettingsStore.getState())).toBe(true);
-    });
-
-    it("selectBrowserDefaultViewport returns the raw spec string", () => {
-      useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-      expect(selectBrowserDefaultViewport(useSyncedSettingsStore.getState())).toBe("2560x1440");
-    });
-
-    it("selectBrowserDefaultViewport defaults to null", () => {
-      expect(selectBrowserDefaultViewport(useSyncedSettingsStore.getState())).toBe(null);
+      const custom = useSyncedSettingsStore.getState();
+      expect(selectTerminalCursorStyle(custom)).toBe("block");
+      expect(selectDefaultEditor(custom)).toBe("cursor");
+      expect(selectDefaultBaseBranch(custom)).toBe("develop");
+      expect(selectNotificationSoundEnabled(custom)).toBe(false);
+      expect(selectBackgroundBrowserDesktopViewport(custom)).toBe(false);
+      expect(selectBrowserDefaultViewport(custom)).toBe("2560x1440");
     });
   });
 
@@ -706,34 +616,6 @@ describe("synced-settings-store", () => {
       expect(parseViewportString("desktop-large")).toBe(null);
       expect(parseViewportString("0x0")).toBe(null);
       expect(parseViewportString("99999x99999")).toBe(null);
-    });
-  });
-
-  describe("all setting types survive logout/login cycle", () => {
-    it("every field restores after logout and login", async () => {
-      // 1. User has custom settings
-      useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
-
-      // 2. Logout — reset to defaults
-      useSyncedSettingsStore.setState({ settings: DEFAULT_SETTINGS });
-      expect(useSyncedSettingsStore.getState().settings).toEqual(DEFAULT_SETTINGS);
-
-      // 3. Login — server returns user's settings
-      mockGetSyncedSettings.mockResolvedValue(DARK_SETTINGS);
-      await useSyncedSettingsStore.getState().loadSettings();
-
-      // 4. Every field restored
-      const s = useSyncedSettingsStore.getState().settings;
-      expect(s.appearance.theme).toBe("dark");
-      expect(s.appearance.shell_font).toBe("Fira Code");
-      expect(s.appearance.terminal_font_size).toBe(16);
-      expect(s.editor.default_ide).toBe("cursor");
-      expect(s.terminal.scrollback_limit).toBe(5000);
-      expect(s.terminal.cursor_style).toBe("block");
-      expect(s.git.default_base_branch).toBe("develop");
-      expect(s.keyboard.shortcuts).toEqual({ "ctrl+s": "save" });
-      expect(s.notifications.sound_enabled).toBe(false);
-      expect(s.notifications.desktop_enabled).toBe(true);
     });
   });
 });

@@ -64,8 +64,9 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("WorktreeCleanupDialog", () => {
-  it("lists removable worktrees with reasons and kept ones without a checkbox", async () => {
+  it("lists removable worktrees with reasons, kept ones without a checkbox, and removes only the checked ones", async () => {
     mockScan.mockResolvedValue([merged, prMerged, dirty]);
+    mockRemove.mockResolvedValue({ removed: [merged], kept: [] });
     render(<WorktreeCleanupDialog />);
 
     expect(await screen.findByText("Merged into main")).toBeInTheDocument();
@@ -73,14 +74,8 @@ describe("WorktreeCleanupDialog", () => {
     expect(screen.getByText("2 uncommitted or untracked files")).toBeInTheDocument();
     expect(screen.getAllByRole("checkbox")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Remove 2 worktrees" })).toBeEnabled();
-  });
 
-  it("removes only the checked worktrees and closes", async () => {
-    mockScan.mockResolvedValue([merged, prMerged, dirty]);
-    mockRemove.mockResolvedValue({ removed: [merged], kept: [] });
-    render(<WorktreeCleanupDialog />);
-
-    await userEvent.click(await screen.findByRole("checkbox", { name: "Remove pr" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Remove pr" }));
     await userEvent.click(screen.getByRole("button", { name: "Remove 1 worktree" }));
 
     expect(mockRemove).toHaveBeenCalledWith(["/wt/merged"]);

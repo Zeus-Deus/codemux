@@ -83,23 +83,6 @@ test("allow decision uses updatedInput when provided, otherwise original", async
   }
 });
 
-test("allow without updatedInput uses the original toolInput", async () => {
-  const { emit } = recorder();
-  const pending: PendingApprovals = new Map();
-  const cb = makeCanUseTool("thr", emit, pending);
-  const originalInput = { path: "/x", mode: "r" };
-  const promise = cb("Read", originalInput, mkOptions());
-  await new Promise((r) => setTimeout(r, 0));
-  const requestId = [...pending.keys()][0] as string;
-  pending.get(requestId)?.({ behavior: "allow" });
-  const result = await promise;
-  if (result.behavior === "allow") {
-    expect(result.updatedInput).toEqual(originalInput);
-  } else {
-    throw new Error("expected allow");
-  }
-});
-
 test("deny decision returns behavior=deny with the given message", async () => {
   const { emit } = recorder();
   const pending: PendingApprovals = new Map();
@@ -258,13 +241,16 @@ test("allow WITHOUT updatedPermissions leaves the field undefined on PermissionR
   const { emit } = recorder();
   const pending: PendingApprovals = new Map();
   const cb = makeCanUseTool("thr", emit, pending);
-  const promise = cb("Read", { path: "/x" }, mkOptions());
+  const originalInput = { path: "/x", mode: "r" };
+  const promise = cb("Read", originalInput, mkOptions());
   await new Promise((r) => setTimeout(r, 0));
   const requestId = [...pending.keys()][0] as string;
   pending.get(requestId)?.({ behavior: "allow" });
 
   const result = await promise;
   if (result.behavior === "allow") {
+    // Without an updatedInput the original toolInput goes through.
+    expect(result.updatedInput).toEqual(originalInput);
     expect(result.updatedPermissions).toBeUndefined();
     // Specifically NOT an empty array, NOT null.
     expect(result).not.toHaveProperty("updatedPermissions");
@@ -376,69 +362,28 @@ test("intended bypass + ExitPlanMode still denies with plan-proposed", async () 
   expect(downgrades).toBe(0);
 });
 
-test("intended default + Bash uses the normal prompt path", async () => {
+test.each([
+  ["intended default", "default"],
+  ["undefined intended mode", undefined],
+  ["intended plan (post Plan-pill flip)", "plan"],
+  ["no context supplied", "no-context"],
+] as const)("%s + Bash uses the normal prompt path", async (_name, mode) => {
   const { emit, events } = recorder();
   const pending: PendingApprovals = new Map();
   let downgrades = 0;
-  const cb = makeCanUseTool("thr", emit, pending, {
-    getPermissionMode: () => "default",
-    onBypassDowngradeDetected: () => {
-      downgrades += 1;
-    },
-  });
+  const cb = mode === "no-context"
+    ? makeCanUseTool("thr", emit, pending)
+    : makeCanUseTool("thr", emit, pending, {
+        getPermissionMode: () => mode,
+        onBypassDowngradeDetected: () => {
+          downgrades += 1;
+        },
+      });
   const promise = cb("Bash", { command: "ls" }, mkOptions());
   await new Promise((r) => setTimeout(r, 0));
   expect(events.find((e) => e.method === "request-opened")).toBeDefined();
   expect(pending.size).toBe(1);
   expect(downgrades).toBe(0);
-  const requestId = [...pending.keys()][0] as string;
-  pending.get(requestId)?.({ behavior: "allow" });
-  await promise;
-});
-
-test("undefined intended mode + Bash uses the normal prompt path", async () => {
-  const { emit, events } = recorder();
-  const pending: PendingApprovals = new Map();
-  const cb = makeCanUseTool("thr", emit, pending, {
-    getPermissionMode: () => undefined,
-  });
-  const promise = cb("Bash", { command: "ls" }, mkOptions());
-  await new Promise((r) => setTimeout(r, 0));
-  expect(events.find((e) => e.method === "request-opened")).toBeDefined();
-  expect(pending.size).toBe(1);
-  const requestId = [...pending.keys()][0] as string;
-  pending.get(requestId)?.({ behavior: "allow" });
-  await promise;
-});
-
-test("intended plan (post Plan-pill flip) + Bash uses the normal prompt path", async () => {
-  const { emit, events } = recorder();
-  const pending: PendingApprovals = new Map();
-  let downgrades = 0;
-  const cb = makeCanUseTool("thr", emit, pending, {
-    getPermissionMode: () => "plan",
-    onBypassDowngradeDetected: () => {
-      downgrades += 1;
-    },
-  });
-  const promise = cb("Bash", { command: "ls" }, mkOptions());
-  await new Promise((r) => setTimeout(r, 0));
-  expect(events.find((e) => e.method === "request-opened")).toBeDefined();
-  expect(pending.size).toBe(1);
-  expect(downgrades).toBe(0);
-  const requestId = [...pending.keys()][0] as string;
-  pending.get(requestId)?.({ behavior: "allow" });
-  await promise;
-});
-
-test("no context supplied falls back to the plain prompt path under any tool", async () => {
-  const { emit, events } = recorder();
-  const pending: PendingApprovals = new Map();
-  const cb = makeCanUseTool("thr", emit, pending);
-  const promise = cb("Bash", { command: "ls" }, mkOptions());
-  await new Promise((r) => setTimeout(r, 0));
-  expect(events.find((e) => e.method === "request-opened")).toBeDefined();
-  expect(pending.size).toBe(1);
   const requestId = [...pending.keys()][0] as string;
   pending.get(requestId)?.({ behavior: "allow" });
   await promise;
@@ -448,35 +393,19 @@ test("classifies tool kinds coarsely for request-opened", async () => {
   const { emit, events } = recorder();
   const pending: PendingApprovals = new Map();
   const cb = makeCanUseTool("thr", emit, pending);
-  const p1 = cb("Bash", { command: "ls" }, mkOptions());
-  await new Promise((r) => setTimeout(r, 0));
-  const id1 = [...pending.keys()][0] as string;
-  expect(
-    (events.find((e) => e.method === "request-opened")?.params as { kind: string })
-      .kind,
-  ).toBe("command");
-  pending.get(id1)?.({ behavior: "allow" });
-  await p1;
-
-  events.length = 0;
-  const p2 = cb("Read", { path: "/x" }, mkOptions());
-  await new Promise((r) => setTimeout(r, 0));
-  const id2 = [...pending.keys()][0] as string;
-  expect(
-    (events.find((e) => e.method === "request-opened")?.params as { kind: string })
-      .kind,
-  ).toBe("file-read");
-  pending.get(id2)?.({ behavior: "allow" });
-  await p2;
-
-  events.length = 0;
-  const p3 = cb("Edit", { path: "/x" }, mkOptions());
-  await new Promise((r) => setTimeout(r, 0));
-  const id3 = [...pending.keys()][0] as string;
-  expect(
-    (events.find((e) => e.method === "request-opened")?.params as { kind: string })
-      .kind,
-  ).toBe("file-change");
-  pending.get(id3)?.({ behavior: "allow" });
-  await p3;
+  for (const [tool, input, kind] of [
+    ["Bash", { command: "ls" }, "command"],
+    ["Read", { path: "/x" }, "file-read"],
+    ["Edit", { path: "/x" }, "file-change"],
+  ] as const) {
+    events.length = 0;
+    const promise = cb(tool, input, mkOptions());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(
+      (events.find((e) => e.method === "request-opened")?.params as { kind: string })
+        .kind,
+    ).toBe(kind);
+    pending.get([...pending.keys()][0] as string)?.({ behavior: "allow" });
+    await promise;
+  }
 });

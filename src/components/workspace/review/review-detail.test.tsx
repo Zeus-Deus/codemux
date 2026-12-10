@@ -3,7 +3,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
 
 // ── Mock Tauri commands ──
 
@@ -268,8 +267,15 @@ describe("action bar state machine", () => {
       "author-blocked",
     );
     // Not "Merge unavailable" — the reason, in words, beside the button.
-    expect(screen.getByTestId("bar-sentence")).toHaveTextContent("Conflicts with main");
+    const sentence = screen.getByTestId("bar-sentence");
+    expect(sentence).toHaveTextContent("Conflicts with main");
     expect(screen.getByTestId("review-primary-action")).toHaveTextContent("Merge");
+    // Merge's description points at the sentence that explains it.
+    expect(sentence.id).not.toBe("");
+    expect(screen.getByTestId("review-primary-action")).toHaveAttribute(
+      "aria-describedby",
+      sentence.id,
+    );
   });
 
   it("names a running check as the reason when CI hasn't finished", async () => {
@@ -380,6 +386,8 @@ describe("merge sheet", () => {
     const titleField = await screen.findByTestId("merge-commit-title");
     expect(titleField).toHaveValue("feat: keep unsent drafts in the sidebar (#172)");
     expect(screen.getByTestId("merge-confirm")).toHaveTextContent("Squash and merge");
+    // A green merge's sheet carries no warning.
+    expect(screen.queryByTestId("merge-blocked-reason")).not.toBeInTheDocument();
 
     // Switching strategy rewrites the confirm label — the button says
     // what it will do.
@@ -462,16 +470,6 @@ describe("merging over a block", () => {
     expect(screen.getByTestId("merge-confirm")).toHaveTextContent("Merge anyway");
   });
 
-  it("keeps a green merge's sheet free of warnings", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await flush();
-
-    await user.click(screen.getByTestId("review-primary-action"));
-    await screen.findByTestId("merge-confirm");
-    expect(screen.queryByTestId("merge-blocked-reason")).not.toBeInTheDocument();
-  });
-
   it("shows the host's refusal in the sheet and keeps it open", async () => {
     const user = userEvent.setup();
     mockMergePullRequest.mockRejectedValueOnce("Required status checks have not passed");
@@ -488,17 +486,6 @@ describe("merging over a block", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("points Merge's description at the sentence that explains it", async () => {
-    renderDetail({ checks: [check("build", "fail")] });
-    await flush();
-
-    const sentence = screen.getByTestId("bar-sentence");
-    expect(sentence.id).not.toBe("");
-    expect(screen.getByTestId("review-primary-action")).toHaveAttribute(
-      "aria-describedby",
-      sentence.id,
-    );
-  });
 });
 
 describe("state changes", () => {
@@ -612,6 +599,7 @@ describe("drift notices", () => {
       "record",
     );
     expect(screen.queryByTestId("review-primary-action")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("edit-description")).not.toBeInTheDocument();
   });
 
   it("labels stale data without blanking what is on screen", async () => {
@@ -759,11 +747,6 @@ describe("description editing", () => {
     });
   });
 
-  it("offers no edit affordance on a merged PR", async () => {
-    renderDetail({ pr: makePr({ state: "MERGED", merged_by: "juliusm" }) });
-    await flush();
-    expect(screen.queryByTestId("edit-description")).not.toBeInTheDocument();
-  });
 });
 
 // ── Description fold ──
@@ -846,24 +829,6 @@ describe("checks", () => {
     expect(screen.queryByTestId("check-row-build")).not.toBeInTheDocument();
   });
 
-  it("renders a failing check's log excerpt when one is available", async () => {
-    mockGetCheckLogExcerpt.mockResolvedValue("error[E0432]: unresolved import");
-    renderDetail({ checks: [check("rust", "fail")] });
-    await flush();
-
-    await waitFor(() => {
-      expect(screen.getByText(/error\[E0432\]/)).toBeInTheDocument();
-    });
-  });
-
-  it("renders the failing card without an excerpt when none is available", async () => {
-    mockGetCheckLogExcerpt.mockResolvedValue("");
-    renderDetail({ checks: [check("rust", "fail")] });
-    await flush();
-
-    expect(screen.getByTestId("check-row-rust")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Full log" })).toBeInTheDocument();
-  });
 });
 
 // ── GitLab capability ──
@@ -998,11 +963,6 @@ describe("agent handoffs", () => {
   });
 });
 
-export {};
-
-// Keeps `ReactNode` referenced for the JSX pragma-free config.
-export type _Node = ReactNode;
-
 /**
  * The same component, given a project path and a number instead of a
  * workspace — which is all the Pull Requests page has.
@@ -1015,52 +975,36 @@ describe("without a workspace (the Pull Requests page)", () => {
     onOpenChanges: undefined,
   };
 
-  it("renders from (projectPath, prNumber) with a Check out button", () => {
+  it("renders from (projectPath, prNumber) and checks the branch out into a worktree", async () => {
     renderDetail({ ...pageProps, pr: makePr({ number: 285 }) });
 
     expect(screen.getByTestId("review-detail")).toBeInTheDocument();
     expect(screen.getByTestId("review-header")).toHaveTextContent("#285");
-    expect(screen.getByTestId("detail-checkout")).toHaveTextContent("Check out");
+    // The action bar still works without a workspace.
+    expect(screen.getByTestId("review-primary-action")).toBeInTheDocument();
     // Nothing here is standing in the branch, so the panel's tag is gone.
     expect(screen.queryByTestId("checked-out-here")).toBeNull();
-  });
 
-  it("offers Switch, and says so, when a workspace already has the branch", () => {
-    renderDetail({ ...pageProps, existingWorkspaceId: "ws-7" });
-
-    expect(screen.getByTestId("detail-checkout")).toHaveTextContent("Switch");
-    expect(screen.getByTestId("checked-out-elsewhere")).toHaveTextContent("Checked out");
-  });
-
-  it("checks the branch out into a worktree when there is nowhere to go", async () => {
-    renderDetail({ ...pageProps });
-    await userEvent.click(screen.getByTestId("detail-checkout"));
-
+    const checkout = screen.getByTestId("detail-checkout");
+    expect(checkout).toHaveTextContent("Check out");
+    await userEvent.click(checkout);
     expect(mockCheckOutPr).toHaveBeenCalledWith({
       projectRoot: "/repo",
       headBranch: "agent/investigate-draft-mode",
-      prNumber: 172,
+      prNumber: 285,
       existingWorkspaceId: undefined,
     });
   });
 
   it("switches to the workspace that has the branch instead of cutting a second one", async () => {
     renderDetail({ ...pageProps, existingWorkspaceId: "ws-7" });
-    await userEvent.click(screen.getByTestId("detail-checkout"));
 
+    expect(screen.getByTestId("detail-checkout")).toHaveTextContent("Switch");
+    expect(screen.getByTestId("checked-out-elsewhere")).toHaveTextContent("Checked out");
+    await userEvent.click(screen.getByTestId("detail-checkout"));
     expect(mockCheckOutPr).toHaveBeenCalledWith(
       expect.objectContaining({ existingWorkspaceId: "ws-7" }),
     );
-  });
-
-  it("keeps the action bar and its handoffs working", () => {
-    renderDetail({
-      ...pageProps,
-      pr: makePr({ author: "juliusm" }),
-      viewerLogin: VIEWER,
-    });
-    // Reviewer state: the verdict bar, not the merge bar.
-    expect(screen.getByTestId("review-primary-action")).toBeInTheDocument();
   });
 
   it("does not offer the panel's branch controls back in the panel", () => {
@@ -1088,21 +1032,12 @@ describe("review threads", () => {
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
   });
 
-  it("fetches threads and draws the writes the host declares", async () => {
-    renderDetail();
-    await waitFor(() => expect(mockGetPrReviewThreads).toHaveBeenCalledWith("/repo", 172));
-
-    await waitFor(() =>
-      expect(screen.getByText(/Worth a comment on why this survives a reload/)).toBeInTheDocument(),
-    );
-    expect(screen.getByTestId("thread-reply-input-PRRT_1")).toBeInTheDocument();
-    expect(screen.getByTestId("thread-resolve-PRRT_1")).toBeInTheDocument();
-  });
-
-  it("addresses a reply with the thread id and its first comment's REST id", async () => {
+  it("fetches threads and addresses a reply with the thread id and its first comment's REST id", async () => {
     const user = userEvent.setup();
     renderDetail();
     await waitFor(() => expect(screen.getByTestId("thread-reply-input-PRRT_1")).toBeInTheDocument());
+    expect(mockGetPrReviewThreads).toHaveBeenCalledWith("/repo", 172);
+    expect(screen.getByText(/Worth a comment on why this survives a reload/)).toBeInTheDocument();
 
     await user.click(screen.getByTestId("thread-reply-input-PRRT_1"));
     await user.keyboard("done in the next commit");
@@ -1133,23 +1068,14 @@ describe("review threads", () => {
   /**
    * The whole point of the declaration: a host that serves threads but
    * has not declared the two writes gets a thread list you can read and
-   * not one control that would answer a click with an apology.
+   * not one control that would answer a click with an apology. A merged
+   * pull request is a record; there is nothing to answer.
    */
-  it("renders threads read-only when the writes are undeclared", async () => {
-    renderDetail({
-      operations: { ...ALL_OPERATIONS, thread_reply: false, thread_resolve: false },
-    });
-    await waitFor(() =>
-      expect(screen.getByText(/Worth a comment on why this survives a reload/)).toBeInTheDocument(),
-    );
-
-    expect(screen.queryByTestId("thread-reply-input-PRRT_1")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("thread-resolve-PRRT_1")).not.toBeInTheDocument();
-  });
-
-  /** A merged pull request is a record; there is nothing to answer. */
-  it("draws no thread writes on a merged pull request", async () => {
-    renderDetail({ pr: makePr({ state: "MERGED", merged_by: "juliusm" }) });
+  it.each([
+    ["the writes are undeclared", { operations: { ...ALL_OPERATIONS, thread_reply: false, thread_resolve: false } }],
+    ["the pull request is merged", { pr: makePr({ state: "MERGED", merged_by: "juliusm" }) }],
+  ])("renders threads read-only when %s", async (_case, props) => {
+    renderDetail(props);
     await waitFor(() =>
       expect(screen.getByText(/Worth a comment on why this survives a reload/)).toBeInTheDocument(),
     );

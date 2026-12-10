@@ -41,6 +41,23 @@ function makeItems(): SlashCommandItem[] {
   ];
 }
 
+type PopupProps = Parameters<typeof SlashCommandPopup>[0];
+
+function popupElement(props: Partial<PopupProps> = {}) {
+  return (
+    <SlashCommandPopup
+      items={makeItems()}
+      highlightedId="mode:plan"
+      onHighlightChange={vi.fn()}
+      onSelect={vi.fn()}
+      open
+      {...props}
+    />
+  );
+}
+
+const renderPopup = (props: Partial<PopupProps> = {}) => render(popupElement(props));
+
 describe("SlashCommandPopup", () => {
   it("shows the definition provider and skill type, even when used in another provider", () => {
     const item: SlashCommandItem = { id: "skill:review", label: "review", command: "$review", group: "SKILLS", onSelect: vi.fn(), identity: { provider: "claude", kind: "skill", label: "Claude skill · project · Portable in Codex" } };
@@ -122,36 +139,34 @@ describe("SlashCommandPopup", () => {
   });
 
   it("renders nothing when open=false", () => {
-    const { container } = render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId={null}
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open={false}
-      />,
-    );
+    const { container } = renderPopup({ open: false, highlightedId: null });
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders items grouped by `group` field with section headings", () => {
-    render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-      />,
-    );
-    expect(screen.getByText("Modes")).toBeInTheDocument();
-    expect(screen.getByText("Skills")).toBeInTheDocument();
+  it("renders items grouped by `group`, in insertion order, reflecting the controlled highlight", () => {
+    const onSelect = vi.fn();
+    const { rerender } = renderPopup({ onSelect, footerNote: null });
+    const popup = screen.getByTestId("slash-command-popup");
+    const headings = Array.from(popup.querySelectorAll("[cmdk-group-heading]"))
+      .map((el) => el.textContent);
+    expect(headings).toEqual(["Modes", "Skills"]);
     // A command row reads as what you type, then what it does; its name
     // stays on the row as the tooltip.
     expect(screen.getByText("/plan")).toBeInTheDocument();
     expect(screen.getByText("Plan and design before coding")).toHaveAttribute("title", "Plan");
     expect(screen.getByText("/debug")).toBeInTheDocument();
     expect(screen.getByText("Visual + UI work")).toHaveAttribute("title", "Codemux UI");
+    // A null footerNote renders no footer node.
+    expect(screen.queryByTestId("slash-popup-footer")).not.toBeInTheDocument();
+
+    // cmdk's data-selected follows the controlled highlightedId.
+    expect(screen.getByTestId("slash-item-mode:plan")).toHaveAttribute("data-selected", "true");
+    expect(screen.getByTestId("slash-item-mode:debug")).not.toHaveAttribute("data-selected", "true");
+    rerender(popupElement({ onSelect, highlightedId: "mode:debug" }));
+    expect(screen.getByTestId("slash-item-mode:debug")).toHaveAttribute("data-selected", "true");
+
+    fireEvent.click(screen.getByTestId("slash-item-mode:plan"));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "mode:plan" }));
   });
 
   it("shows a provider argument hint after the label without repeating it", () => {
@@ -189,82 +204,18 @@ describe("SlashCommandPopup", () => {
     expect(screen.getByText("/fix <issue>")).toBeInTheDocument();
   });
 
-  it("shows the command hint right-aligned (e.g. /plan)", () => {
-    render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-      />,
-    );
-    expect(screen.getByText("/plan")).toBeInTheDocument();
-    expect(screen.getByText("/debug")).toBeInTheDocument();
-  });
-
-  it("renders the empty state when items is empty", () => {
-    render(
-      <SlashCommandPopup
-        items={[]}
-        highlightedId={null}
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-      />,
-    );
+  it("renders the empty state alongside a footerNote when items are empty", () => {
+    // Empty filter and footer are orthogonal: the empty state describes
+    // the filter, the footer describes the skill-loading pipeline. Both
+    // render so the user knows why nothing matched AND what's happening
+    // with skills.
+    renderPopup({
+      items: [],
+      highlightedId: null,
+      footerNote: { tone: "muted", message: "Loading skills…" },
+    });
     expect(screen.getByText(/No commands match/i)).toBeInTheDocument();
-  });
-
-  it("calls onSelect when an item is clicked", () => {
-    const onSelect = vi.fn();
-    render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={onSelect}
-        open
-      />,
-    );
-    fireEvent.click(screen.getByTestId("slash-item-mode:plan"));
-    expect(onSelect).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "mode:plan" }),
-    );
-  });
-
-  it("reflects the controlled highlightedId via cmdk's data-selected attribute", () => {
-    const { rerender } = render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-      />,
-    );
-    expect(screen.getByTestId("slash-item-mode:plan")).toHaveAttribute(
-      "data-selected",
-      "true",
-    );
-    expect(screen.getByTestId("slash-item-mode:debug")).not.toHaveAttribute(
-      "data-selected",
-      "true",
-    );
-
-    rerender(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:debug"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-      />,
-    );
-    expect(screen.getByTestId("slash-item-mode:debug")).toHaveAttribute(
-      "data-selected",
-      "true",
-    );
+    expect(screen.getByTestId("slash-popup-footer")).toHaveTextContent("Loading skills…");
   });
 
   it("overrides Radix's shrink-to-fit viewport wrapper so rows truncate", () => {
@@ -275,15 +226,7 @@ describe("SlashCommandPopup", () => {
     // clipped by `overflow-hidden` instead of truncating. These
     // overrides are the fix — losing them silently brings the clipping
     // back, which is easy to miss in a screenshot of short rows.
-    const { container } = render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-      />,
-    );
+    const { container } = renderPopup();
     const scrollArea = container.querySelector("[data-slot=scroll-area]");
     expect(scrollArea?.className).toContain(
       "[&>[data-slot=scroll-area-viewport]>div]:!block",
@@ -293,87 +236,14 @@ describe("SlashCommandPopup", () => {
     );
   });
 
-  it("renders footerNote in muted tone for loading state", () => {
-    render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-        footerNote={{ tone: "muted", message: "Loading skills…" }}
-      />,
-    );
+  it.each([
+    ["muted", "Loading skills…", null],
+    ["error", "Skills: scan failed", "text-bad"],
+  ] as const)("renders a %s footerNote", (tone, message, className) => {
+    renderPopup({ footerNote: { tone, message } });
     const footer = screen.getByTestId("slash-popup-footer");
-    expect(footer).toHaveAttribute("data-tone", "muted");
-    expect(footer).toHaveTextContent("Loading skills…");
-  });
-
-  it("renders footerNote in error tone with destructive color class", () => {
-    render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-        footerNote={{ tone: "error", message: "Skills: scan failed" }}
-      />,
-    );
-    const footer = screen.getByTestId("slash-popup-footer");
-    expect(footer).toHaveAttribute("data-tone", "error");
-    expect(footer).toHaveTextContent("Skills: scan failed");
-    expect(footer.className).toContain("text-bad");
-  });
-
-  it("renders footerNote alongside the empty-state message when items are empty", () => {
-    // Empty filter and footer are orthogonal: the empty state describes
-    // the filter, the footer describes the skill-loading pipeline. Both
-    // render so the user knows why nothing matched AND what's happening
-    // with skills.
-    render(
-      <SlashCommandPopup
-        items={[]}
-        highlightedId={null}
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-        footerNote={{ tone: "muted", message: "Loading skills…" }}
-      />,
-    );
-    expect(screen.getByText(/No commands match/i)).toBeInTheDocument();
-    expect(screen.getByTestId("slash-popup-footer")).toHaveTextContent(
-      "Loading skills…",
-    );
-  });
-
-  it("omits footerNote node entirely when prop is null", () => {
-    render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-        footerNote={null}
-      />,
-    );
-    expect(screen.queryByTestId("slash-popup-footer")).not.toBeInTheDocument();
-  });
-
-  it("preserves group insertion order (MODES before SKILLS)", () => {
-    render(
-      <SlashCommandPopup
-        items={makeItems()}
-        highlightedId="mode:plan"
-        onHighlightChange={vi.fn()}
-        onSelect={vi.fn()}
-        open
-      />,
-    );
-    const popup = screen.getByTestId("slash-command-popup");
-    const headings = Array.from(popup.querySelectorAll("[cmdk-group-heading]"))
-      .map((el) => el.textContent);
-    expect(headings).toEqual(["Modes", "Skills"]);
+    expect(footer).toHaveAttribute("data-tone", tone);
+    expect(footer).toHaveTextContent(message);
+    if (className) expect(footer.className).toContain(className);
   });
 });

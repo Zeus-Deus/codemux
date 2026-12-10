@@ -63,17 +63,6 @@ describe("fireUndoable", () => {
     expect(opts.action.label).toBe("Undo");
   });
 
-  it("invokes the reverse-action closure when the Undo action fires", async () => {
-    const onUndo = vi.fn().mockResolvedValue(undefined);
-    fireUndoable({
-      message: "Pushed",
-      onUndo,
-    });
-    const [, opts] = mockSuccess.mock.calls[0];
-    opts.action.onClick(clickEvent());
-    expect(onUndo).toHaveBeenCalledTimes(1);
-  });
-
   it("guards against double-clicks on the undo button", async () => {
     let resolveFn: () => void = () => {};
     const onUndo = vi.fn(
@@ -143,17 +132,13 @@ describe("fireUndoable", () => {
     expect(opts.style["--toast-undo-duration"]).toBe("15000ms");
   });
 
-  it("clamps duration to [3000, 60000]", () => {
-    fireUndoable({ message: "x", onUndo: () => Promise.resolve(), durationMs: 1 });
-    expect(mockSuccess.mock.calls[0][1].duration).toBe(3000);
-    mockSuccess.mockClear();
-    fireUndoable({ message: "x", onUndo: () => Promise.resolve(), durationMs: 1_000_000 });
-    expect(mockSuccess.mock.calls[0][1].duration).toBe(60000);
-  });
-
-  it("defaults duration to 10 seconds when not specified", () => {
-    fireUndoable({ message: "x", onUndo: () => Promise.resolve() });
-    expect(mockSuccess.mock.calls[0][1].duration).toBe(10_000);
+  it.each([
+    [undefined, 10_000],
+    [1, 3000],
+    [1_000_000, 60000],
+  ])("defaults and clamps duration %s to [3000, 60000] → %i", (durationMs, expected) => {
+    fireUndoable({ message: "x", onUndo: () => Promise.resolve(), durationMs });
+    expect(mockSuccess.mock.calls[0][1].duration).toBe(expected);
   });
 });
 

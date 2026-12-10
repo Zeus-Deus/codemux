@@ -161,11 +161,6 @@ describe("use-keyboard-shortcuts dispatch — workspace cycling", () => {
 });
 
 describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
-  it("returns false when no overlay is open", () => {
-    const handled = dispatch("closeOverlay", FAKE_EVENT);
-    expect(handled).toBe(false);
-  });
-
   it("leaves Settings open when a dialog inside it already handled the Escape", () => {
     useUIStore.setState({ showSettings: true });
     const consumed = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
@@ -230,64 +225,42 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
       expect(s.hasSeenOnboarding).toBe(true);
     });
 
-    it("onboarding takes precedence over settings", () => {
+  });
+
+  describe("other overlays — ordering preserved", () => {
+    it("closes exactly one layer per press, top-most first", () => {
+      // The rename dialog opts out of Radix's own Escape dismissal so this
+      // ladder is the single closer: one press must take exactly one layer.
       useUIStore.setState({
+        showShortcutsSheet: true,
         onboardingProjectDir: "/home/user/myproj",
-        showSettings: true,
-      });
-
-      dispatch("closeOverlay", FAKE_EVENT);
-
-      const s = useUIStore.getState();
-      expect(s.onboardingProjectDir).toBeNull();
-      // Settings stays open — only one overlay closes per Escape press.
-      expect(s.showSettings).toBe(true);
-    });
-
-    it("onboarding takes precedence over all other overlays simultaneously", () => {
-      useUIStore.setState({
-        onboardingProjectDir: "/home/user/myproj",
+        themeStudio: { mode: "generate" },
+        renameWorkspaceId: "ws-1",
         showSettings: true,
         showFileSearch: true,
         showContentSearch: true,
         showCommandPalette: true,
       });
-
-      dispatch("closeOverlay", FAKE_EVENT);
-
-      const s = useUIStore.getState();
-      expect(s.onboardingProjectDir).toBeNull();
-      expect(s.showSettings).toBe(true);
-      expect(s.showFileSearch).toBe(true);
-      expect(s.showContentSearch).toBe(true);
-      expect(s.showCommandPalette).toBe(true);
-    });
-  });
-
-  describe("other overlays — ordering preserved", () => {
-    it("closes Theme Studio before the settings surface underneath it", () => {
-      useUIStore.setState({
-        themeStudio: { mode: "generate" },
-        showSettings: true,
-      });
-
-      const handled = dispatch("closeOverlay", FAKE_EVENT);
-
-      expect(handled).toBe(true);
-      const s = useUIStore.getState();
-      expect(s.themeStudio).toBeNull();
-      expect(s.showSettings).toBe(true);
-    });
-
-    it("closes the shortcuts sheet before the settings page under it", () => {
-      useUIStore.setState({ showShortcutsSheet: true, showSettings: true });
-
-      const handled = dispatch("closeOverlay", FAKE_EVENT);
-
-      expect(handled).toBe(true);
-      const s = useUIStore.getState();
-      expect(s.showShortcutsSheet).toBe(false);
-      expect(s.showSettings).toBe(true);
+      const open = () => {
+        const s = useUIStore.getState();
+        return [
+          s.showShortcutsSheet && "shortcutsSheet",
+          s.onboardingProjectDir && "onboarding",
+          s.themeStudio && "themeStudio",
+          s.renameWorkspaceId && "rename",
+          s.showSettings && "settings",
+          s.showFileSearch && "fileSearch",
+          s.showContentSearch && "contentSearch",
+          s.showCommandPalette && "commandPalette",
+        ].filter(Boolean);
+      };
+      const layers = open();
+      expect(layers).toHaveLength(8);
+      for (let i = 0; i < layers.length; i += 1) {
+        expect(dispatch("closeOverlay", FAKE_EVENT)).toBe(true);
+        expect(open()).toEqual(layers.slice(i + 1));
+      }
+      expect(dispatch("closeOverlay", FAKE_EVENT)).toBe(false);
     });
 
     it("closes a lone shortcuts sheet even when its dialog has prevented Escape", () => {
@@ -297,35 +270,6 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
       expect(dispatch("closeOverlay", event)).toBe(true);
       expect(useUIStore.getState().showShortcutsSheet).toBe(false);
       expect(useUIStore.getState().showSettings).toBe(false);
-    });
-
-    it("closes the rename dialog before settings", () => {
-      // The rename dialog opts out of Radix's own Escape dismissal so this
-      // ladder is the single closer: one press must take exactly one layer.
-      useUIStore.setState({ renameWorkspaceId: "ws-1", showSettings: true });
-
-      const handled = dispatch("closeOverlay", FAKE_EVENT);
-
-      expect(handled).toBe(true);
-      const s = useUIStore.getState();
-      expect(s.renameWorkspaceId).toBeNull();
-      expect(s.showSettings).toBe(true);
-    });
-
-    it("closes settings when onboarding is not active", () => {
-      useUIStore.setState({ showSettings: true });
-      const handled = dispatch("closeOverlay", FAKE_EVENT);
-      expect(handled).toBe(true);
-      expect(useUIStore.getState().showSettings).toBe(false);
-    });
-
-    it("leaves settings open when a layer inside it already took the Escape", () => {
-      useUIStore.setState({ showSettings: true });
-      const claimed = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
-      claimed.preventDefault();
-
-      expect(dispatch("closeOverlay", claimed)).toBe(false);
-      expect(useUIStore.getState().showSettings).toBe(true);
     });
 
     it("leaves settings open while a sheet inside it is open", () => {
@@ -344,45 +288,13 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
       expect(dispatch("closeOverlay", FAKE_EVENT)).toBe(true);
       expect(useUIStore.getState().showSettings).toBe(false);
     });
-
-    it("closes fileSearch before contentSearch", () => {
-      useUIStore.setState({ showFileSearch: true, showContentSearch: true });
-      dispatch("closeOverlay", FAKE_EVENT);
-      const s = useUIStore.getState();
-      expect(s.showFileSearch).toBe(false);
-      expect(s.showContentSearch).toBe(true);
-    });
-
-    it("closes contentSearch before commandPalette", () => {
-      useUIStore.setState({
-        showContentSearch: true,
-        showCommandPalette: true,
-      });
-      dispatch("closeOverlay", FAKE_EVENT);
-      const s = useUIStore.getState();
-      expect(s.showContentSearch).toBe(false);
-      expect(s.showCommandPalette).toBe(true);
-    });
-
-    it("closes commandPalette when it's the only overlay open", () => {
-      useUIStore.setState({ showCommandPalette: true });
-      const handled = dispatch("closeOverlay", FAKE_EVENT);
-      expect(handled).toBe(true);
-      expect(useUIStore.getState().showCommandPalette).toBe(false);
-    });
   });
 
   describe("other dispatch actions still work", () => {
-    it("commandPalette toggles on", () => {
-      expect(useUIStore.getState().showCommandPalette).toBe(false);
-      const handled = dispatch("commandPalette", FAKE_EVENT);
-      expect(handled).toBe(true);
+    it("commandPalette and openSettings open their overlays", () => {
+      expect(dispatch("commandPalette", FAKE_EVENT)).toBe(true);
       expect(useUIStore.getState().showCommandPalette).toBe(true);
-    });
-
-    it("openSettings opens settings", () => {
-      const handled = dispatch("openSettings", FAKE_EVENT);
-      expect(handled).toBe(true);
+      expect(dispatch("openSettings", FAKE_EVENT)).toBe(true);
       expect(useUIStore.getState().showSettings).toBe(true);
     });
 
@@ -400,14 +312,8 @@ describe("use-keyboard-shortcuts dispatch — closeOverlay precedence", () => {
       expect(useUIStore.getState().showNewWorkspaceDialog).toBe(true);
     });
 
-    it("newAgent works with no active workspace (runs before the appState guard)", () => {
-      useAppStore.setState({ appState: null });
-      const handled = dispatch("newAgent", FAKE_EVENT);
-      expect(handled).toBe(true);
-    });
-
-    it("newAgent shows the home draft and asks for its composer focus", () => {
-      // A repeat Ctrl+N lands on the empty home draft already on screen, so
+    it("newAgent shows the home draft and asks for its composer focus, with no active workspace", () => {
+      // Runs before the appState guard (appState is null here). A repeat Ctrl+N lands on the empty home draft already on screen, so
       // the focus request is the only visible effect; it must name that draft.
       const handled = dispatch("newAgent", FAKE_EVENT);
       expect(handled).toBe(true);
@@ -771,22 +677,6 @@ describe("use-keyboard-shortcuts dispatch — failures are visible", () => {
       ),
     );
     log.mockRestore();
-  });
-});
-
-describe("use-keyboard-shortcuts dispatch — closeOverlay", () => {
-  it("closes settings on Escape", () => {
-    useUIStore.setState({ showSettings: true });
-    expect(dispatch("closeOverlay", new KeyboardEvent("keydown", { key: "Escape" }))).toBe(true);
-    expect(useUIStore.getState().showSettings).toBe(false);
-  });
-
-  it("leaves settings open when a dialog above it already handled the Escape", () => {
-    useUIStore.setState({ showSettings: true });
-    const event = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
-    event.preventDefault();
-    expect(dispatch("closeOverlay", event)).toBe(false);
-    expect(useUIStore.getState().showSettings).toBe(true);
   });
 });
 

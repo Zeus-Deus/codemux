@@ -499,27 +499,8 @@ it.each([
   { request_kind: 'file-read', payload: { file_path: null } },
   { request_kind: 'file-read', payload: { file_path: null, input: { file_path: '/srv/remote/file.ts' } } },
   { request_kind: 'file-change', payload: { grantRoot: null, reason: null } },
-])('keeps unsupported remote approval $request_kind/$payload fail-closed while preserving exact Deny identity', async specimen => {
-  const Detail = await component();
-  const request = { ...specimen, request_id: 'unsupported' };
-  const task = taskFixture({ status: 'awaiting_approval', remote: remoteFixture({ pending_requests: [request] }) });
-  native.invoke.mockImplementation(cmd => Promise.resolve(cmd === 'delegation_read' ? { task, events: [], next_cursor: 0, has_more: false } : cmd === 'delegation_respond' ? task : [task]));
-  renderHook(() => useDelegationTasks('pane', 'thread-1'));
-  render(<Detail task={task} paneId="pane" writable onBack={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Deny request unsupported' })).toBeEnabled());
-  expect(screen.getByText(/Unsupported approval format/)).toBeInTheDocument();
-  const allow = screen.getByRole('button', { name: 'Allow request unsupported' });
-  expect(allow).toBeDisabled();
-  // Exercise the real rendered handler too; disabled DOM is not the boundary.
-  const propsKey = Object.keys(allow).find(key => key.startsWith('__reactProps'))!;
-  await act(async () => (allow as unknown as Record<string, { onClick: () => void }>)[propsKey].onClick());
-  expect(native.invoke.mock.calls.filter(([cmd]) => cmd === 'delegation_respond')).toHaveLength(0);
-  expect(retainedDelegationResponse('pane', 'thread-1', task.id, request.request_id)).toBeUndefined();
-  const disclosure = screen.getByText('Full request details').closest('details')!;
-  expect(disclosure).not.toHaveAttribute('open');
-  expect(JSON.parse(disclosure.querySelector('pre')!.textContent!)).toEqual(request);
-  fireEvent.click(screen.getByRole('button', { name: 'Deny request unsupported' }));
-  await waitFor(() => expect(native.invoke.mock.calls.filter(([cmd]) => cmd === 'delegation_respond')).toEqual([['delegation_respond', { paneId: 'pane', taskId: task.id, requestId: request.request_id, originalRequest: request, decision: { decision: 'deny', message: 'Denied by user in parent conversation.' } }]]));
+])('keeps unsupported remote approval $request_kind/$payload fail-closed while preserving exact Deny identity', async ({ request_kind, payload }) => {
+  await assertUnsupportedApproval(request_kind, payload);
 });
 
 it('keeps an unsupported native saved Allow immutable and confirmation-only instead of advertising a nonfunctional retry', async () => {

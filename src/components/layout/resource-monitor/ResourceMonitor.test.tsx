@@ -131,35 +131,20 @@ describe("ResourceMonitor", () => {
     expect(getResourceMetricsMock).not.toHaveBeenCalled();
   });
 
-  it("renders the title-bar trigger button when enabled", () => {
-    renderMonitor();
+  it.each([
+    [undefined, "ghost"],
+    ["toolbar", "toolbar"],
+  ] as const)("renders the trigger (variant: %s) with a 14px CPU glyph", (variant, expected) => {
+    renderMonitor(variant);
     const trigger = screen.getByRole("button", { name: "Resource monitor" });
-    expect(trigger).toBeInTheDocument();
-    expect(trigger).toHaveAttribute("data-variant", "ghost");
+    expect(trigger).toHaveAttribute("data-variant", expected);
+    // Regression: `size="icon-sm"` sets no `[&_svg]` size override, so
+    // dropping the explicit class silently promoted the icon to the button
+    // base's `size-4` — in the legacy title bar as well as the GUI one.
+    expect(trigger.querySelector("svg")).toHaveClass("size-3.5");
   });
 
-  it("renders a toolbar trigger when requested", () => {
-    renderMonitor("toolbar");
-    expect(
-      screen.getByRole("button", { name: "Resource monitor" }),
-    ).toHaveAttribute("data-variant", "toolbar");
-  });
-
-  it.each([undefined, "toolbar"] as const)(
-    "keeps the CPU glyph at 14px (variant: %s)",
-    (variant) => {
-      // Regression: `size="icon-sm"` sets no `[&_svg]` size override, so
-      // dropping the explicit class silently promoted the icon to the button
-      // base's `size-4` — in the legacy title bar as well as the GUI one.
-      renderMonitor(variant);
-      const icon = screen
-        .getByRole("button", { name: "Resource monitor" })
-        .querySelector("svg");
-      expect(icon).toHaveClass("size-3.5");
-    },
-  );
-
-  it("opens the popover and shows the app + workspace breakdown", async () => {
+  it("opens the popover with the app + workspace breakdown, free disk space, and activatable sessions", async () => {
     renderMonitor();
     fireEvent.click(screen.getByRole("button", { name: "Resource monitor" }));
 
@@ -169,27 +154,16 @@ describe("ResourceMonitor", () => {
     // Project group, workspace, and session rows from the snapshot.
     expect(screen.getByText("codemux")).toBeInTheDocument();
     expect(screen.getByText("feature-branch")).toBeInTheDocument();
-    expect(screen.getByText("dev server")).toBeInTheDocument();
-  });
 
-  it("activates the terminal session when a session row is clicked", async () => {
-    renderMonitor();
-    fireEvent.click(screen.getByRole("button", { name: "Resource monitor" }));
-
-    const sessionRow = await screen.findByText("dev server");
-    fireEvent.click(sessionRow);
-    expect(activateTerminalSessionMock).toHaveBeenCalledWith("sess-abc12345");
-  });
-
-  it("shows free disk space without a warning when there is room", async () => {
-    renderMonitor();
-    fireEvent.click(screen.getByRole("button", { name: "Resource monitor" }));
-
-    const row = await screen.findByTestId("resource-disk-app_data");
+    // Room on the disk: no warning anywhere.
+    const row = screen.getByTestId("resource-disk-app_data");
     expect(row).toHaveTextContent("Codemux data disk");
     expect(row).toHaveTextContent("200.00 GB free of 500.00 GB");
     expect(screen.queryByTestId("resource-monitor-disk-dot")).toBeNull();
     expect(toastWarningMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("dev server"));
+    expect(activateTerminalSessionMock).toHaveBeenCalledWith("sess-abc12345");
   });
 
   it("flags a low disk on the trigger and in the popover", async () => {

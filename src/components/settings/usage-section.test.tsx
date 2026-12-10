@@ -58,6 +58,17 @@ beforeEach(() => {
   vi.mocked(usagePriceOverrides).mockReset();
   vi.mocked(usagePriceOverrides).mockResolvedValue({});
   vi.mocked(usageSetPriceOverride).mockReset();
+  vi.mocked(usageSummary).mockReset();
+  vi.mocked(usageSummary).mockResolvedValue(summary());
+  vi.mocked(usageExportCsv).mockReset();
+  vi.mocked(usageExportCsv).mockResolvedValue("bucket_start,provider\n");
+  vi.mocked(usageScanProviderHistory).mockReset();
+  vi.mocked(usageScanProviderHistory).mockResolvedValue({
+    files_scanned: 34,
+    sessions_found: 12,
+    rows_updated: 5,
+    reimported: false,
+  });
 });
 
 function flatModel(overrides: Partial<FlatModelUsage>): FlatModelUsage {
@@ -358,13 +369,6 @@ describe("number formatting", () => {
 });
 
 describe("UsageSection", () => {
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageExportCsv).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-    vi.mocked(usageExportCsv).mockResolvedValue("bucket_start,provider\n");
-  });
-
   it("renders the simple headline totals", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     expect(await screen.findByText("Estimated API value")).toBeInTheDocument();
@@ -388,15 +392,26 @@ describe("UsageSection", () => {
     expect(await screen.findByRole("dialog", { name: "Model prices" })).toBeInTheDocument();
   });
 
-  it("defaults to 7 days and refetches when the period changes", async () => {
+  it("defaults to 7 days, refetches when the period changes, and exports the active period", async () => {
+    // jsdom has no blob-URL plumbing; stub just enough for the download.
+    const createObjectURL = vi.fn(() => "blob:usage");
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+
     render(<UsageSection />, { wrapper: TooltipProvider });
     await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("7d"));
 
+    await userEvent.click(screen.getByRole("radio", { name: "Past 24h" }));
+    await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("today"));
+    await userEvent.click(screen.getByRole("radio", { name: "90 days" }));
+    await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("90d"));
     await userEvent.click(screen.getByRole("radio", { name: "30 days" }));
     await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("30d"));
 
-    await userEvent.click(screen.getByRole("radio", { name: "Past 24h" }));
-    await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("today"));
+    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => expect(usageExportCsv).toHaveBeenCalledWith("30d"));
+    expect(createObjectURL).toHaveBeenCalled();
+    expect(revokeObjectURL).toHaveBeenCalled();
   });
 
   /// "Today" is a TRAILING 24-hour window, so the header must read the
@@ -467,9 +482,14 @@ describe("UsageSection", () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     expect(await screen.findByRole("group", { name: COST_CHART })).toBeInTheDocument();
     expect(screen.getByText("Estimated API value")).toBeInTheDocument();
+    // Lane figures are API value, never a bill, so each says what its
+    // share is a share of.
+    expect(screen.getAllByText("of value")).toHaveLength(3);
 
     await userEvent.click(screen.getByRole("radio", { name: "Tokens" }));
     expect(await screen.findByRole("group", { name: TOKENS_CHART })).toBeInTheDocument();
+    expect(screen.getAllByText("of tokens")).toHaveLength(3);
+    expect(screen.queryByText("of value")).not.toBeInTheDocument();
     const headline = sectionOf("Tokens processed");
     expect(within(headline).getByText("11.1M")).toBeInTheDocument();
     expect(within(headline).getByText("across 19 sessions · last 7 days")).toBeInTheDocument();
@@ -478,17 +498,6 @@ describe("UsageSection", () => {
     expect(within(headline).getByText("Reused from cache")).toBeInTheDocument();
     expect(within(headline).getByText("70%")).toBeInTheDocument();
     expect(screen.queryByText("How it's priced")).not.toBeInTheDocument();
-  });
-
-  /// Lane figures are API value, never a bill, so each says what its
-  /// share is a share of.
-  it("labels each lane's figure as a share of the API value", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    expect(await screen.findAllByText("of value")).toHaveLength(3);
-
-    await userEvent.click(screen.getByRole("radio", { name: "Tokens" }));
-    await waitFor(() => expect(screen.getAllByText("of tokens")).toHaveLength(3));
-    expect(screen.queryByText("of value")).not.toBeInTheDocument();
   });
 
   it("recognizes Grok usage as a first-class provider", async () => {
@@ -548,6 +557,18 @@ describe("UsageSection", () => {
     expect(opus).toHaveTextContent("$47.04");
     expect(haiku).toHaveTextContent("21%");
     expect(haiku).toHaveTextContent("$18.76");
+
+    const opencode = screen.getByRole("list", { name: "OpenCode models" });
+    const kimi = within(opencode).getByRole("button", { name: "Open openrouter/kimi-k2 details" });
+    // Unpriced says so rather than reading $0.00, and its share is
+    // expressed in TOKENS: 340K of 11.1M.
+    expect(within(kimi).getByText("no price")).toBeInTheDocument();
+    expect(within(kimi).getByText("No price")).toBeInTheDocument();
+    expect(kimi).toHaveTextContent("3.1% tok");
+    expect(kimi).not.toHaveTextContent("$0.00");
+    // Under cost it ranks after the provider's priced model.
+    const buttons = within(opencode).getAllByRole("button");
+    expect(buttons[buttons.length - 1]).toBe(kimi);
   });
 
   it("shows a quiet note instead of an empty chart when nothing ran", async () => {
@@ -581,35 +602,9 @@ describe("UsageSection", () => {
     expect(screen.getByText(/db locked/)).toBeInTheDocument();
   });
 
-  it("exports the CSV for the active period", async () => {
-    // jsdom has no blob-URL plumbing; stub just enough for the download.
-    const createObjectURL = vi.fn(() => "blob:usage");
-    const revokeObjectURL = vi.fn();
-    Object.assign(URL, { createObjectURL, revokeObjectURL });
-
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await waitFor(() => expect(usageSummary).toHaveBeenCalled());
-
-    await userEvent.click(screen.getByRole("radio", { name: "30 days" }));
-    await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("30d"));
-
-    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-    await waitFor(() => expect(usageExportCsv).toHaveBeenCalledWith("30d"));
-    expect(createObjectURL).toHaveBeenCalled();
-    expect(revokeObjectURL).toHaveBeenCalled();
-  });
 });
 
 describe("plan quota meters", () => {
-  // Own the mock rather than inheriting whatever the previous describe
-  // block left behind — quota state differs per test here.
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageExportCsv).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-    vi.mocked(usageExportCsv).mockResolvedValue("bucket_start,provider\n");
-  });
-
   const win = (
     kind: PlanUsageWindow["kind"],
     used_pct: number,
@@ -725,13 +720,6 @@ describe("plan quota meters", () => {
 });
 
 describe("token types, over time and pricing", () => {
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageExportCsv).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-    vi.mocked(usageExportCsv).mockResolvedValue("bucket_start,provider\n");
-  });
-
   it("names each token type plainly, with its notes and what it means", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     const types = await screen.findByRole("group", { name: "Tokens and cost by type" });
@@ -757,11 +745,19 @@ describe("token types, over time and pricing", () => {
     expect(section).toHaveTextContent(
       "Caching saved about $41.20 — the same work would have cost 3.2× as much without it.",
     );
-  });
-
-  it("hides the reasoning note when no provider reported a split", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await screen.findByRole("group", { name: "Tokens and cost by type" });
+    // Each row reads its tokens and its cost against the period's totals:
+    // 1.9M of 11.1M tokens and $5.63 of $91.48 for new input.
+    expect(
+      within(types).getByText("New input: 1.9M tokens, 17% of tokens; $5.63, 6.2% of cost."),
+    ).toHaveClass("sr-only");
+    expect(
+      within(types).getByText("Output: 900K tokens, 8.1% of tokens; $40.25, 44% of cost."),
+    ).toBeInTheDocument();
+    // Provider-reported cost with no split has no tokens to count.
+    expect(
+      within(types).getByText("Not split by type: no tokens counted; $22.81, 25% of cost."),
+    ).toBeInTheDocument();
+    // No provider reported a reasoning split, so there is no note.
     expect(screen.queryByText(/reasoning/)).not.toBeInTheDocument();
   });
 
@@ -775,21 +771,6 @@ describe("token types, over time and pricing", () => {
     const types = await screen.findByRole("group", { name: "Tokens and cost by type" });
     const output = types.querySelector('[data-token-type="output"]') as HTMLElement;
     expect(within(output).getByText("incl. 220K reasoning")).toBeInTheDocument();
-  });
-
-  it("marks an unpriced model in its provider's lane", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    const opencode = await screen.findByRole("list", { name: "OpenCode models" });
-    const kimi = within(opencode).getByRole("button", { name: "Open openrouter/kimi-k2 details" });
-    // Unpriced says so rather than reading $0.00, and its share is
-    // expressed in TOKENS: 340K of 11.1M.
-    expect(within(kimi).getByText("no price")).toBeInTheDocument();
-    expect(within(kimi).getByText("No price")).toBeInTheDocument();
-    expect(kimi).toHaveTextContent("3.1% tok");
-    expect(kimi).not.toHaveTextContent("$0.00");
-    // Under cost it ranks after the provider's priced model.
-    const buttons = within(opencode).getAllByRole("button");
-    expect(buttons[buttons.length - 1]).toBe(kimi);
   });
 
   it("switches Over time between the chart and a day table", async () => {
@@ -810,6 +791,20 @@ describe("token types, over time and pricing", () => {
     expect(
       JSON.parse(localStorage.getItem("codemux.usage.preferences.v1")!).timeView,
     ).toBe("table");
+    // The table under its "Day" header, apart from the answer line above it.
+    const table = within(overTime).getByText("Day").parentElement!.parentElement!;
+    // Headers name what each column measures, not just "Total".
+    expect(within(table).getByText("Total value")).toBeInTheDocument();
+    expect(within(table).getByText("Tokens")).toBeInTheDocument();
+    expect(within(overTime).getByText(/Each tool's estimated API value per day/)).toBeInTheDocument();
+    // Claude spent $9.40 every day in the fixture, OpenCode $0.92; Codex
+    // ran only on Aug 7 and is dashed on the other days.
+    expect(within(table).getAllByText("$9.40")).toHaveLength(7);
+    expect(within(table).getAllByText("$0.92")).toHaveLength(7);
+    expect(within(table).getAllByText("$19.24")).toHaveLength(1);
+    expect(within(table).getAllByText("—")).toHaveLength(6);
+    expect(within(table).getAllByText("$10.32")).toHaveLength(6);
+    expect(within(table).getAllByText("$29.56")).toHaveLength(1);
 
     await userEvent.click(screen.getByRole("radio", { name: "Chart" }));
     expect(await screen.findByRole("group", { name: COST_CHART })).toBeInTheDocument();
@@ -840,76 +835,29 @@ describe("token types, over time and pricing", () => {
     expect(screen.queryByRole("button", { name: "Set prices" })).not.toBeInTheDocument();
   });
 
-  it("offers a 90-day period that refetches", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("7d"));
-    await userEvent.click(screen.getByRole("radio", { name: "90 days" }));
-    await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("90d"));
-  });
-
-  it("refetches when the refresh button is pressed", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(1));
-    await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
-    await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(2));
-    // Same period, not a period change.
-    expect(vi.mocked(usageSummary).mock.calls.every(([p]) => p === "7d")).toBe(true);
-  });
 });
 
 describe("provider history", () => {
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageExportCsv).mockReset();
-    vi.mocked(usageScanProviderHistory).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-    vi.mocked(usageExportCsv).mockResolvedValue("bucket_start,provider\n");
-    vi.mocked(usageScanProviderHistory).mockResolvedValue({
-      files_scanned: 34,
-      sessions_found: 12,
-      rows_updated: 5,
-      reimported: false,
-    });
-  });
-
-  it("renders the footer note with all provider histories", async () => {
+  it("renders the footer note with the period's sessions and all provider histories", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await waitFor(() => {
       expect(
         screen.getByText("Includes 19 sessions from Claude Code, Codex and OpenCode on this machine"),
       ).toBeInTheDocument();
     });
+    // The period's total, emphatically not the last scan's 12 found.
+    expect(screen.queryByText(/Includes 12 /)).not.toBeInTheDocument();
     expect(screen.getByText("~/.claude/projects")).toBeInTheDocument();
     expect(screen.getByText("~/.codex/sessions")).toBeInTheDocument();
   });
 
-  it("scans provider history on open with no launcher-specific toggle", async () => {
+  it("scans provider history and reads plan limits on open, with no launcher-specific toggle", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await waitFor(() => expect(usageScanProviderHistory).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(usageSummary).toHaveBeenCalledWith("7d"));
+    await waitFor(() => expect(usageRefreshQuota).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.queryByText("excluded")).not.toBeInTheDocument();
-  });
-
-  it("reports the period's total sessions, not the last scan's changed ones", async () => {
-    vi.mocked(usageSummary).mockResolvedValue(
-      summary({
-        totals: {
-          estimated_cost_usd: 72.24,
-          total_tokens: 8_421_000,
-          cache_read_share: 0.7,
-          session_count: 430,
-        },
-      }),
-    );
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await waitFor(() => {
-      expect(
-        screen.getByText(/^Includes 430 sessions from/),
-      ).toBeInTheDocument();
-    });
-    // Emphatically not the scan report's figure.
-    expect(screen.queryByText(/Includes 12 /)).not.toBeInTheDocument();
   });
 
   it("singularizes a lone provider session", async () => {
@@ -931,39 +879,21 @@ describe("provider history", () => {
     });
   });
 
-  it("exports the CSV for the visible period", async () => {
-    Object.assign(URL, {
-      createObjectURL: vi.fn(() => "blob:x"),
-      revokeObjectURL: vi.fn(),
-    });
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await waitFor(() => expect(usageSummary).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-    await waitFor(() => expect(usageExportCsv).toHaveBeenCalledWith("7d"));
-  });
-
   /// A refresh must re-scan too, or new provider records stay invisible.
-  it("re-scans on refresh", async () => {
+  it("refetches the same period and re-scans when the refresh button is pressed", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
+    await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(usageScanProviderHistory).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
+    await waitFor(() => expect(usageSummary).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(usageScanProviderHistory).toHaveBeenCalledTimes(2));
+    // Same period, not a period change.
+    expect(vi.mocked(usageSummary).mock.calls.every(([p]) => p === "7d")).toBe(true);
   });
 });
 
 describe("limits view", () => {
   const HOUR = 3_600_000;
-
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageScanProviderHistory).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-  });
-
-  it("reads plan limits directly on open", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await waitFor(() => expect(usageRefreshQuota).toHaveBeenCalledTimes(1));
-  });
 
   it("lists every window with quota left and a reset countdown", async () => {
     const now = Date.now();
@@ -1013,17 +943,12 @@ describe("limits view", () => {
     expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
   });
 
-  it("explains an empty result instead of rendering nothing", async () => {
+  it("explains an empty result and re-reads limits from the refresh button without rescanning history", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await userEvent.click(await screen.findByRole("radio", { name: "Limits" }));
     expect(
       await screen.findByText(/No provider on this machine reports plan limits/),
     ).toBeInTheDocument();
-  });
-
-  it("re-reads limits from the refresh button without rescanning history", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await userEvent.click(await screen.findByRole("radio", { name: "Limits" }));
     await waitFor(() => expect(usageRefreshQuota).toHaveBeenCalledTimes(1));
     const scans = vi.mocked(usageScanProviderHistory).mock.calls.length;
     await userEvent.click(screen.getByRole("button", { name: "Refresh limits" }));
@@ -1068,29 +993,6 @@ describe("limits view", () => {
 });
 
 describe("model details and prices", () => {
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageScanProviderHistory).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-  });
-
-  it("splits the period's cost and tokens by type", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    const types = await screen.findByRole("group", { name: "Tokens and cost by type" });
-    // Each row reads its tokens and its cost against the period's totals:
-    // 1.9M of 11.1M tokens and $5.63 of $91.48 for new input.
-    expect(
-      within(types).getByText("New input: 1.9M tokens, 17% of tokens; $5.63, 6.2% of cost."),
-    ).toHaveClass("sr-only");
-    expect(
-      within(types).getByText("Output: 900K tokens, 8.1% of tokens; $40.25, 44% of cost."),
-    ).toBeInTheDocument();
-    // Provider-reported cost with no split has no tokens to count.
-    expect(
-      within(types).getByText("Not split by type: no tokens counted; $22.81, 25% of cost."),
-    ).toBeInTheDocument();
-  });
-
   it("opens a model's detail with its own stats", async () => {
     render(<UsageSection />, { wrapper: TooltipProvider });
     await userEvent.click(await screen.findByRole("button", { name: "Open gpt-5-codex details" }));
@@ -1174,34 +1076,9 @@ describe("model details and prices", () => {
     expect(await screen.findByText(/No custom prices yet/)).toBeInTheDocument();
   });
 
-  it("breaks each day down by provider", async () => {
-    render(<UsageSection />, { wrapper: TooltipProvider });
-    await userEvent.click(await screen.findByRole("radio", { name: "Table" }));
-    // The table under its "Day" header, apart from the answer line above it.
-    const table = within(sectionOf("Over time")).getByText("Day").parentElement!.parentElement!;
-    // Headers name what each column measures, not just "Total".
-    expect(within(table).getByText("Total value")).toBeInTheDocument();
-    expect(within(table).getByText("Tokens")).toBeInTheDocument();
-    expect(
-      within(sectionOf("Over time")).getByText(/Each tool's estimated API value per day/),
-    ).toBeInTheDocument();
-    // Claude spent $9.40 every day in the fixture, OpenCode $0.92; Codex
-    // ran only on Aug 7 and is dashed on the other days.
-    expect(within(table).getAllByText("$9.40")).toHaveLength(7);
-    expect(within(table).getAllByText("$0.92")).toHaveLength(7);
-    expect(within(table).getAllByText("$19.24")).toHaveLength(1);
-    expect(within(table).getAllByText("—")).toHaveLength(6);
-    expect(within(table).getAllByText("$10.32")).toHaveLength(6);
-    expect(within(table).getAllByText("$29.56")).toHaveLength(1);
-  });
 });
 
 describe("provider filter", () => {
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-  });
-
   it("rebuilds every provider-scoped figure from the remaining models", () => {
     const base = summary({
       models: [
@@ -1281,11 +1158,6 @@ describe("provider filter", () => {
 });
 
 describe("breakdown ordering and shortcuts", () => {
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-  });
-
   it("ranks models by the active metric, unpriced last under cost", () => {
     const models = [
       flatModel({ model: "cheap-but-big", tokens: 9_000, cost_usd: 1 }),
@@ -1342,11 +1214,6 @@ describe("breakdown ordering and shortcuts", () => {
 });
 
 describe("over time and the model tree", () => {
-  beforeEach(() => {
-    vi.mocked(usageSummary).mockReset();
-    vi.mocked(usageSummary).mockResolvedValue(summary());
-  });
-
   /// Pointing at a model shows its part of every day on the chart, so a
   /// spike can be traced to the model behind it.
   it("traces a model's part of each day on the chart while its row is pointed at", async () => {

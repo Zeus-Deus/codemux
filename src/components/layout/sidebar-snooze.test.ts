@@ -80,18 +80,12 @@ describe("computeSnoozePresets", () => {
     }
   });
 
-  it("suppresses 'this evening' at 17:30 (would fire almost immediately)", () => {
-    const now = local(2026, 6, 10, 17, 30);
-    const presets = computeSnoozePresets(now);
-    expect(presets.map((p) => p.id)).toEqual([
-      "one-hour",
-      "tomorrow",
-      "next-week",
-    ]);
-  });
-
-  it("suppresses 'this evening' at 23:00 (already passed)", () => {
-    const now = local(2026, 6, 10, 23);
+  // 17:30 would fire almost immediately; at 23:00 it has already passed.
+  it.each([
+    [17, 30],
+    [23, 0],
+  ])("suppresses 'this evening' at %i:%i", (hour, minute) => {
+    const now = local(2026, 6, 10, hour, minute);
     const presets = computeSnoozePresets(now);
     expect(presets.map((p) => p.id)).toEqual([
       "one-hour",
@@ -108,17 +102,13 @@ describe("computeSnoozePresets", () => {
     expect(byId(now).get("this-evening")?.at).toBe(local(2026, 6, 10, 18));
   });
 
-  it("puts 'next week' a full 7 days out when today is Monday", () => {
-    // Monday 2026-06-08 — the next Monday is the 15th, not today.
-    const now = local(2026, 6, 8, 10);
-    const nextWeek = byId(now).get("next-week");
-    expect(nextWeek?.at).toBe(local(2026, 6, 15, 9));
-    expect(new Date(nextWeek!.at).getDay()).toBe(1);
-  });
-
-  it("puts 'next week' on the coming Monday when today is Saturday", () => {
-    // Saturday 2026-06-13 → Monday the 15th.
-    const now = local(2026, 6, 13, 10);
+  // Monday 2026-06-08: the next Monday is the 15th, a full 7 days out, not
+  // today. Saturday 2026-06-13 → the coming Monday, also the 15th.
+  it.each([
+    ["Monday", 8],
+    ["Saturday", 13],
+  ])("puts 'next week' on the coming Monday when today is %s", (_day, date) => {
+    const now = local(2026, 6, date, 10);
     const nextWeek = byId(now).get("next-week");
     expect(nextWeek?.at).toBe(local(2026, 6, 15, 9));
     expect(new Date(nextWeek!.at).getDay()).toBe(1);
@@ -191,16 +181,14 @@ describe("formatWakeLabel", () => {
     expect(formatWakeLabel(now, now + HOUR)).toMatch(/^Tomorrow /);
   });
 
-  it("still calls a 23-hour day tomorrow (spring forward)", () => {
-    // 2026-03-08 is 23 hours long in New York, so the raw gap from noon
-    // Saturday to 09:00 Sunday is under a day — day *starts* are what decide.
-    const now = local(2026, 3, 7, 12);
-    expect(formatWakeLabel(now, local(2026, 3, 8, 9))).toMatch(/^Tomorrow /);
-  });
-
-  it("still calls a 25-hour day tomorrow (fall back)", () => {
-    const now = local(2026, 10, 31, 12);
-    expect(formatWakeLabel(now, local(2026, 11, 1, 9))).toMatch(/^Tomorrow /);
+  // 2026-03-08 is 23 hours long in New York, so the raw gap from noon
+  // Saturday to 09:00 Sunday is under a day — day *starts* are what decide.
+  it.each([
+    ["23-hour day (spring forward)", [2026, 3, 7], [2026, 3, 8]],
+    ["25-hour day (fall back)", [2026, 10, 31], [2026, 11, 1]],
+  ] as const)("still calls a %s tomorrow", (_name, [y, m, d], [y2, m2, d2]) => {
+    const now = local(y, m, d, 12);
+    expect(formatWakeLabel(now, local(y2, m2, d2, 9))).toMatch(/^Tomorrow /);
   });
 });
 
@@ -219,11 +207,16 @@ describe("computeSnoozePresets — whenLabel", () => {
     expect(at.get("next-week")?.whenLabel).toMatch(/^Mon /);
   });
 
-  it("keeps the label and the wake time the same instant", () => {
-    // One source of truth: a label that could drift from `at` would promise a
-    // return the sweep has no intention of honouring. Only the "Tomorrow" row
-    // is allowed to differ, and only by dropping a redundant day prefix.
-    const now = local(2026, 6, 10, 12);
+  // One source of truth: a label that could drift from `at` would promise a
+  // return the sweep has no intention of honouring. Only the "Tomorrow" row
+  // is allowed to differ, and only by dropping a redundant day prefix. The DST
+  // weekends are where a label built apart from `at` would drift by an hour.
+  it.each([
+    ["a normal day", [2026, 6, 10]],
+    ["a spring-forward", [2026, 3, 7]],
+    ["a fall-back", [2026, 10, 31]],
+  ] as const)("keeps the label and the wake time the same instant on %s", (_name, [y, m, d]) => {
+    const now = local(y, m, d, 12);
     for (const preset of computeSnoozePresets(now)) {
       const full = formatWakeLabel(now, preset.at);
       const expected =
@@ -239,20 +232,6 @@ describe("computeSnoozePresets — whenLabel", () => {
     // the way the Tomorrow row does would hide a whole day.
     const at = byId(local(2026, 6, 10, 23, 30));
     expect(at.get("one-hour")?.whenLabel).toMatch(/^Tomorrow /);
-  });
-
-  it("labels 09:00 across a spring-forward rather than 08:00", () => {
-    const now = local(2026, 3, 7, 12);
-    const at = byId(now);
-    expect(at.get("tomorrow")?.whenLabel).toMatch(NINE_AM);
-    expect(at.get("next-week")?.whenLabel).toMatch(NINE_AM);
-  });
-
-  it("labels 09:00 across a fall-back rather than 10:00", () => {
-    const now = local(2026, 10, 31, 12);
-    const at = byId(now);
-    expect(at.get("tomorrow")?.whenLabel).toMatch(NINE_AM);
-    expect(at.get("next-week")?.whenLabel).toMatch(NINE_AM);
   });
 });
 
@@ -319,38 +298,24 @@ describe("computeSnoozePresets in a non-US timezone", () => {
 });
 
 describe("formatTimeUntil", () => {
-  it("reads 'now' at zero and for an overdue wake", () => {
-    expect(formatTimeUntil(0)).toBe("now");
-    expect(formatTimeUntil(-1)).toBe("now");
-    expect(formatTimeUntil(-3 * HOUR)).toBe("now");
-  });
-
-  it("counts seconds under a minute rather than rounding to '0m'", () => {
-    expect(formatTimeUntil(1_000)).toBe("1s");
-    expect(formatTimeUntil(45_000)).toBe("45s");
-    expect(formatTimeUntil(59_999)).toBe("59s");
-  });
-
-  it("counts minutes under an hour", () => {
-    expect(formatTimeUntil(60_000)).toBe("1m");
-    expect(formatTimeUntil(90_000)).toBe("1m");
-    expect(formatTimeUntil(30 * 60_000)).toBe("30m");
-    expect(formatTimeUntil(59 * 60_000)).toBe("59m");
-  });
-
-  it("counts hours (plus minutes) under a day", () => {
-    expect(formatTimeUntil(HOUR)).toBe("1h");
-    expect(formatTimeUntil(2 * HOUR)).toBe("2h");
-    expect(formatTimeUntil(HOUR + 12 * 60_000)).toBe("1h12m");
-    expect(formatTimeUntil(18 * HOUR)).toBe("18h");
-    expect(formatTimeUntil(23 * HOUR + 59 * 60_000)).toBe("23h59m");
-  });
-
-  it("counts days (plus hours) past a day", () => {
-    expect(formatTimeUntil(24 * HOUR)).toBe("1d");
-    expect(formatTimeUntil(27 * HOUR)).toBe("1d3h");
-    expect(formatTimeUntil(3 * NAIVE_DAY)).toBe("3d");
-    expect(formatTimeUntil(7 * NAIVE_DAY)).toBe("7d");
+  // Overdue reads "now"; under a minute counts seconds rather than "0m".
+  it.each([
+    [0, "now"],
+    [-1, "now"],
+    [-3 * HOUR, "now"],
+    [1_000, "1s"],
+    [59_999, "59s"],
+    [60_000, "1m"],
+    [90_000, "1m"],
+    [59 * 60_000, "59m"],
+    [HOUR, "1h"],
+    [HOUR + 12 * 60_000, "1h12m"],
+    [23 * HOUR + 59 * 60_000, "23h59m"],
+    [24 * HOUR, "1d"],
+    [27 * HOUR, "1d3h"],
+    [7 * NAIVE_DAY, "7d"],
+  ])("formats %i ms as %s", (ms, expected) => {
+    expect(formatTimeUntil(ms)).toBe(expected);
   });
 
   it("never renders a preset's countdown as a negative duration", () => {

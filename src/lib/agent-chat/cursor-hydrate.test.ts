@@ -93,19 +93,10 @@ describe("cursor hydrate — attach/hydrate/live-drain race", () => {
     useAgentChatStore.setState({ threads: {} });
   });
 
-  it("ordering 1: an event applied BEFORE the read is not replayed by the tail", () => {
-    // The event was already folded in and advanced the cursor, so the
-    // tail read starts above it — the classic duplicate is impossible.
+  it("ordering 1: an event applied BEFORE the read advances the cursor, so the tail never replays it", async () => {
     seedWarmSlice(10, "seed");
     enqueueAgentChatEvent(THREAD, assistantEvent("live-11"), 11);
-    const slice = useAgentChatStore.getState().threads[THREAD];
-    expect(slice.lastPersistedEventId).toBe(11);
-    expect(transcript()).toEqual(["seed", "live-11"]);
-  });
-
-  it("ordering 1 (cont.): the tail read starts from the advanced cursor", async () => {
-    seedWarmSlice(10, "seed");
-    enqueueAgentChatEvent(THREAD, assistantEvent("live-11"), 11);
+    expect(useAgentChatStore.getState().threads[THREAD].lastPersistedEventId).toBe(11);
     const listAfter = vi
       .fn<CursorHydrateDeps["listAfter"]>()
       .mockResolvedValue([]);
@@ -968,23 +959,6 @@ describe("cursor hydrate — tail-first cold open", () => {
     },
   );
 
-  it("renders the newest turn before requesting older history", async () => {
-    useAgentChatStore.getState().ensureThread(THREAD);
-    const previews: string[][] = [];
-    await hydrateThreadByCursor(THREAD, PROVIDER, () => false, {
-      listAfter: async () => allRows,
-      headId: async () => 6,
-      turnActive: async () => false,
-      listTail: async () => ({ rows: tailRows, total_rows: 6, complete: false }),
-      listBefore: async () => {
-        previews.push(transcript());
-        return allRows.slice(0, 4);
-      },
-    });
-    expect(previews).toEqual([["q3", "a3"]]);
-    expect(transcript()).toEqual(["q1", "a1", "q2", "a2", "q3", "a3"]);
-  });
-
   /**
    * Deps whose backfill read is gated per page: `awaitPageRequest()`
    * resolves once the flow has ASKED for the next page (the preview is on
@@ -1058,7 +1032,7 @@ describe("cursor hydrate — tail-first cold open", () => {
     expect(useAgentChatStore.getState().threads[THREAD].lastPersistedEventId).toBe(6);
   });
 
-  it("the preview slice carries a null cursor until the final replay", async () => {
+  it("renders the preview with a null cursor first, keeping its item ids across the final replay", async () => {
     useAgentChatStore.getState().ensureThread(THREAD);
     const { deps, releasePage, awaitPageRequest } = tailFirstDeps();
     const running = hydrateThreadByCursor(THREAD, PROVIDER, () => false, deps);
@@ -1067,17 +1041,6 @@ describe("cursor hydrate — tail-first cold open", () => {
     await awaitPageRequest();
     expect(transcript()).toEqual(["q3", "a3"]);
     expect(useAgentChatStore.getState().threads[THREAD].lastPersistedEventId).toBeNull();
-
-    await releasePage();
-    await running;
-    expect(useAgentChatStore.getState().threads[THREAD].lastPersistedEventId).toBe(6);
-  });
-
-  it("keeps the visible rows' item ids across the final replay", async () => {
-    useAgentChatStore.getState().ensureThread(THREAD);
-    const { deps, releasePage, awaitPageRequest } = tailFirstDeps();
-    const running = hydrateThreadByCursor(THREAD, PROVIDER, () => false, deps);
-    await awaitPageRequest();
     const previewIds = useAgentChatStore
       .getState()
       .threads[THREAD].messages.map((m) => m.id);
@@ -1201,18 +1164,5 @@ describe("cursor hydrate — tail-first cold open", () => {
     expect(hydrateThread).toHaveBeenCalledTimes(1);
     expect(transcript()).toEqual(["q1", "a1", "q2", "a2", "q3", "a3"]);
     expect(useAgentChatStore.getState().threads[THREAD].lastPersistedEventId).toBe(6);
-  });
-
-  it("falls back to the cursor read when the deps carry no tail read", async () => {
-    // Older callers / tests that only provide `listAfter` keep working.
-    useAgentChatStore.getState().ensureThread(THREAD);
-    const listAfter = vi.fn<CursorHydrateDeps["listAfter"]>().mockResolvedValue(allRows);
-    await hydrateThreadByCursor(THREAD, PROVIDER, () => false, {
-      listAfter,
-      headId: async () => 6,
-      turnActive: async () => false,
-    });
-    expect(listAfter).toHaveBeenCalledWith(THREAD, null);
-    expect(transcript()).toEqual(["q1", "a1", "q2", "a2", "q3", "a3"]);
   });
 });

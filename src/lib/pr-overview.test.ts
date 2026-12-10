@@ -55,19 +55,12 @@ describe("grouping", () => {
     expect(groupForRow(requested, VIEWER)).toBe("review");
     expect(groupForRow(mine, VIEWER)).toBe("yours");
     expect(groupForRow(theirs, VIEWER)).toBe("watching");
-  });
-
-  it("matches the viewer login case-insensitively", () => {
-    const mine = row({ number: 4, author: "Mock-Dev" });
-    expect(groupForRow(mine, VIEWER)).toBe("yours");
-  });
-
-  it("counts a review request on your own PR as needing your review", () => {
+    // The login matches case-insensitively.
+    expect(groupForRow(row({ number: 4, author: "Mock-Dev" }), VIEWER)).toBe("yours");
+    // A review request on your own PR still needs your review.
     const both = row({ number: 5, author: VIEWER, review_requested_from: [VIEWER] });
     expect(groupForRow(both, VIEWER)).toBe("review");
-  });
-
-  it("attributes nothing without a viewer", () => {
+    // Nothing is attributed without a viewer.
     expect(groupForRow(row({ number: 6, author: VIEWER }), null)).toBe("watching");
   });
 
@@ -113,20 +106,13 @@ describe("search tokens", () => {
     expect(search.ci).toBeNull();
   });
 
-  it("filters by is:draft", () => {
-    const draft = row({ number: 1, is_draft: true });
-    const ready = row({ number: 2 });
-    const search = parsePrSearch("is:draft");
-    expect(matchesPrSearch(draft, search)).toBe(true);
-    expect(matchesPrSearch(ready, search)).toBe(false);
-  });
-
-  it("filters by ci:failing", () => {
-    const red = row({ number: 1, checks: "failing" });
-    const green = row({ number: 2, checks: "passing" });
-    const search = parsePrSearch("ci:failing");
-    expect(matchesPrSearch(red, search)).toBe(true);
-    expect(matchesPrSearch(green, search)).toBe(false);
+  it("filters by is:draft and ci:failing", () => {
+    const isDraft = parsePrSearch("is:draft");
+    expect(matchesPrSearch(row({ number: 1, is_draft: true }), isDraft)).toBe(true);
+    expect(matchesPrSearch(row({ number: 2 }), isDraft)).toBe(false);
+    const ciFailing = parsePrSearch("ci:failing");
+    expect(matchesPrSearch(row({ number: 1, checks: "failing" }), ciFailing)).toBe(true);
+    expect(matchesPrSearch(row({ number: 2, checks: "passing" }), ciFailing)).toBe(false);
   });
 
   it("combines tokens and free text as an AND", () => {
@@ -228,11 +214,6 @@ describe("rule 03 — the ordering freeze", () => {
     expect(frozen.moved.has("new")).toBe(true);
   });
 
-  it("drops rows the host no longer has", () => {
-    const frozen = freezePlan(plan("a"), plan("a", "gone"));
-    expect(frozen.entries.map((e) => e.key)).toEqual(["a"]);
-  });
-
   it("compares surviving rows after deletions while holding their old groups", () => {
     const before: PlanEntry[] = [
       { key: "gone", groupId: "review" },
@@ -321,17 +302,12 @@ describe("rule 03 — the ordering freeze", () => {
     }
   });
 
-  it("applies the new order with no snapshot to hold", () => {
+  it("handles a missing or empty snapshot and an empty next plan", () => {
     const after = plan("c", "a");
+    // No snapshot: nothing to hold, nothing moved.
     expect(freezePlan(after, null)).toEqual({ entries: after, moved: new Set() });
-  });
-
-  it("marks every row as an arrival with an empty snapshot", () => {
-    const after = plan("c", "a");
+    // Empty snapshot: every row is an arrival.
     expect(freezePlan(after, [])).toEqual({ entries: after, moved: new Set(["c", "a"]) });
-  });
-
-  it("drops all rows without marking moves when the next plan is empty", () => {
     expect(freezePlan([], plan("a", "b"))).toEqual({ entries: [], moved: new Set() });
   });
 

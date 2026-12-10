@@ -121,6 +121,31 @@ function setRoots(...paths: string[]) {
   }
 }
 
+/** Seed a carried snapshot for `roots`. */
+function seedSnapshot(
+  roots: string[],
+  rows: PrRow[],
+  viewerByRoot: Record<string, string>,
+  savedAt = 1000,
+) {
+  localStorage.setItem(
+    prSnapshotKey(roots),
+    JSON.stringify({ version: PR_SNAPSHOT_VERSION, savedAt, rows, viewerByRoot }),
+  );
+}
+
+const RATE_LIMITED = "GraphQL: API rate limit already exceeded for user ID 1.";
+
+/** `gh api rate_limit` reporting the GraphQL budget spent until `resetSec`. */
+function spendBudget(resetSec: number) {
+  mockGithubRateLimit.mockResolvedValue({
+    graphql_remaining: 0,
+    graphql_reset: resetSec,
+    core_remaining: 1,
+    core_reset: resetSec,
+  });
+}
+
 beforeEach(() => {
   localStorage.clear();
   _resetSnapshotWriteGuard();
@@ -152,10 +177,6 @@ describe("mergeStats", () => {
     const original = row({ number: 1, checks: "passing" });
     // Identity, not just equality: an untouched row must not re-render.
     expect(mergeStats(original, new Map())).toBe(original);
-  });
-
-  it("leaves a row alone when there are no stats at all", () => {
-    const original = row({ number: 1, checks: "passing" });
     expect(mergeStats(original, null)).toBe(original);
   });
 
@@ -237,20 +258,11 @@ describe("usePrOverview — fast then stats", () => {
 // ── The carried paint ────────────────────────────────────────────────
 
 describe("usePrOverview — carried rows", () => {
-  function seedSnapshot(savedAt = Date.now() - 7_200_000) {
-    localStorage.setItem(
-      prSnapshotKey([ROOT]),
-      JSON.stringify({
-        version: PR_SNAPSHOT_VERSION,
-        savedAt,
-        rows: [row({ number: 1 }), row({ number: 2 })],
-        viewerByRoot: { [ROOT]: "mock-dev" },
-      }),
-    );
-  }
+  const seedRoot = () =>
+    seedSnapshot([ROOT], [row({ number: 1 }), row({ number: 2 })], { [ROOT]: "mock-dev" });
 
   it("paints from the snapshot before any query resolves", () => {
-    seedSnapshot(1000);
+    seedRoot();
     mockListPrsOverview.mockReturnValue(deferred<unknown>().promise);
 
     const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
@@ -264,7 +276,7 @@ describe("usePrOverview — carried rows", () => {
   });
 
   it("replaces carried rows wholesale when the host answers", async () => {
-    seedSnapshot();
+    seedRoot();
     const fast = deferred<unknown>();
     mockListPrsOverview.mockReturnValue(fast.promise);
     mockListPrsOverviewStats.mockResolvedValue([]);
@@ -283,14 +295,10 @@ describe("usePrOverview — carried rows", () => {
 
   it("keeps carrying a root that has not answered while another has", async () => {
     setRoots(ROOT, OTHER);
-    localStorage.setItem(
-      prSnapshotKey([ROOT, OTHER]),
-      JSON.stringify({
-        version: PR_SNAPSHOT_VERSION,
-        savedAt: 1000,
-        rows: [row({ number: 1 }), row({ number: 7, projectRoot: OTHER })],
-        viewerByRoot: { [ROOT]: "mock-dev", [OTHER]: "mock-dev" },
-      }),
+    seedSnapshot(
+      [ROOT, OTHER],
+      [row({ number: 1 }), row({ number: 7, projectRoot: OTHER })],
+      { [ROOT]: "mock-dev", [OTHER]: "mock-dev" },
     );
     const slow = deferred<unknown>();
     mockListPrsOverview.mockImplementation((path: string) =>
@@ -307,6 +315,9 @@ describe("usePrOverview — carried rows", () => {
     );
     // One root fresh, one still carried — and the page says so.
     expect(result.current.carried).toBe(true);
+    // ...and the old timestamp stands until everything on screen came from
+    // the host: a carried row is never written back as if it were fresh.
+    expect(readPrOverviewSnapshot([ROOT, OTHER])?.savedAt).toBe(1000);
   });
 
   it("stops carrying a root once it has failed", async () => {
@@ -316,14 +327,10 @@ describe("usePrOverview — carried rows", () => {
     // which silently switches off snapshot writes and every pull-request
     // toast, for every root, until the app is restarted.
     setRoots(ROOT, OTHER);
-    localStorage.setItem(
-      prSnapshotKey([ROOT, OTHER]),
-      JSON.stringify({
-        version: PR_SNAPSHOT_VERSION,
-        savedAt: 1000,
-        rows: [row({ number: 1 }), row({ number: 7, projectRoot: OTHER })],
-        viewerByRoot: { [ROOT]: "mock-dev", [OTHER]: "mock-dev" },
-      }),
+    seedSnapshot(
+      [ROOT, OTHER],
+      [row({ number: 1 }), row({ number: 7, projectRoot: OTHER })],
+      { [ROOT]: "mock-dev", [OTHER]: "mock-dev" },
     );
     mockListPrsOverview.mockImplementation((path: string) =>
       path === ROOT
@@ -340,6 +347,16 @@ describe("usePrOverview — carried rows", () => {
     // not a repository we are waiting on.
     expect(result.current.rows.map((r) => r.number)).toEqual([5]);
     expect(result.current.carriedAt).toBeNull();
+
+    // A failed root used to pin `carried` true forever, which froze the
+    // snapshot at the moment the root died. Writes must go on, without the
+    // dead root in them.
+    await waitFor(() =>
+      expect(readPrOverviewSnapshot([ROOT, OTHER])?.savedAt).not.toBe(1000),
+    );
+    const snapshot = readPrOverviewSnapshot([ROOT, OTHER])!;
+    expect(snapshot.rows.map((r) => r.number)).toEqual([5]);
+    expect(snapshot.viewerByRoot).toEqual({ [ROOT]: "mock-dev" });
   });
 
   it("keeps carrying a root that is merely slow, not failed", async () => {
@@ -347,15 +364,9 @@ describe("usePrOverview — carried rows", () => {
     // exactly what the carried paint is for, and must not be dropped
     // just because its neighbour failed.
     setRoots(ROOT, OTHER);
-    localStorage.setItem(
-      prSnapshotKey([ROOT, OTHER]),
-      JSON.stringify({
-        version: PR_SNAPSHOT_VERSION,
-        savedAt: 1000,
-        rows: [row({ number: 7, projectRoot: OTHER })],
-        viewerByRoot: { [OTHER]: "mock-dev" },
-      }),
-    );
+    seedSnapshot([ROOT, OTHER], [row({ number: 7, projectRoot: OTHER })], {
+      [OTHER]: "mock-dev",
+    });
     const slow = deferred<unknown>();
     mockListPrsOverview.mockImplementation((path: string) =>
       path === ROOT ? Promise.reject("could not resolve host") : slow.promise,
@@ -370,15 +381,7 @@ describe("usePrOverview — carried rows", () => {
   });
 
   it("does not hydrate from a snapshot taken with a different root set", () => {
-    localStorage.setItem(
-      prSnapshotKey([ROOT, OTHER]),
-      JSON.stringify({
-        version: PR_SNAPSHOT_VERSION,
-        savedAt: 1000,
-        rows: [row({ number: 1 })],
-        viewerByRoot: { [ROOT]: "mock-dev" },
-      }),
-    );
+    seedSnapshot([ROOT, OTHER], [row({ number: 1 })], { [ROOT]: "mock-dev" });
     mockListPrsOverview.mockReturnValue(deferred<unknown>().promise);
 
     const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
@@ -420,90 +423,6 @@ describe("usePrOverview — recording a clean refresh", () => {
     expect(result.current.allRootsFailed).toBe(true);
   });
 
-  it("still records the roots that answered when one is unreachable", async () => {
-    // One permanently unreachable repository must not cost the user the
-    // carried paint for every repository that works.
-    setRoots(ROOT, OTHER);
-    mockListPrsOverview.mockImplementation((path: string) =>
-      path === ROOT
-        ? Promise.resolve({ viewer: "mock-dev", items: [item({ number: 1 })] })
-        : Promise.reject("could not resolve host"),
-    );
-    mockListPrsOverviewStats.mockResolvedValue([
-      { number: 1, checks: "passing", additions: 2, deletions: 0 },
-    ]);
-
-    const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
-    await waitFor(() => expect(result.current.failures).toHaveLength(1));
-
-    await waitFor(() => expect(readPrOverviewSnapshot([ROOT, OTHER])).not.toBeNull());
-    const snapshot = readPrOverviewSnapshot([ROOT, OTHER])!;
-    expect(snapshot.rows.map((r) => r.number)).toEqual([1]);
-    // The failure is not part of what was written.
-    expect(snapshot.viewerByRoot).toEqual({ [ROOT]: "mock-dev" });
-  });
-
-  it("does not write a carried row back as if it were fresh", async () => {
-    setRoots(ROOT, OTHER);
-    localStorage.setItem(
-      prSnapshotKey([ROOT, OTHER]),
-      JSON.stringify({
-        version: PR_SNAPSHOT_VERSION,
-        savedAt: 1000,
-        rows: [row({ number: 1 })],
-        viewerByRoot: { [ROOT]: "mock-dev" },
-      }),
-    );
-    const slow = deferred<unknown>();
-    mockListPrsOverview.mockImplementation((path: string) =>
-      path === OTHER
-        ? Promise.resolve({ viewer: "mock-dev", items: [item({ number: 5 })] })
-        : slow.promise,
-    );
-    mockListPrsOverviewStats.mockResolvedValue([]);
-
-    const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
-    await waitFor(() => expect(result.current.rows).toHaveLength(2));
-
-    // One root fresh, one still carried: the old timestamp stands until
-    // everything on screen came from the host.
-    expect(readPrOverviewSnapshot([ROOT, OTHER])?.savedAt).toBe(1000);
-  });
-
-  it("keeps writing the snapshot after a root has permanently failed", async () => {
-    // A previously-snapshotted root that errors used to pin `carried`
-    // true forever, which blocked every later write — so the snapshot
-    // froze at the moment the root died and the contract above ("a
-    // failing root deliberately does not block the write") quietly
-    // stopped holding.
-    setRoots(ROOT, OTHER);
-    localStorage.setItem(
-      prSnapshotKey([ROOT, OTHER]),
-      JSON.stringify({
-        version: PR_SNAPSHOT_VERSION,
-        savedAt: 1000,
-        rows: [row({ number: 1 }), row({ number: 7, projectRoot: OTHER })],
-        viewerByRoot: { [ROOT]: "mock-dev", [OTHER]: "mock-dev" },
-      }),
-    );
-    mockListPrsOverview.mockImplementation((path: string) =>
-      path === ROOT
-        ? Promise.resolve({ viewer: "mock-dev", items: [item({ number: 5 })] })
-        : Promise.reject("could not resolve host"),
-    );
-    mockListPrsOverviewStats.mockResolvedValue([]);
-
-    const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
-    await waitFor(() => expect(result.current.carried).toBe(false));
-
-    await waitFor(() =>
-      expect(readPrOverviewSnapshot([ROOT, OTHER])?.savedAt).not.toBe(1000),
-    );
-    const snapshot = readPrOverviewSnapshot([ROOT, OTHER])!;
-    expect(snapshot.rows.map((r) => r.number)).toEqual([5]);
-    expect(snapshot.viewerByRoot).toEqual({ [ROOT]: "mock-dev" });
-  });
-
   it("does not write the closed view over the open one", async () => {
     mockListPrsOverview.mockResolvedValue({ viewer: "mock-dev", items: [] });
     mockListPullRequests.mockResolvedValue([]);
@@ -520,20 +439,33 @@ describe("usePrOverview — recording a clean refresh", () => {
 // ── Failure reporting ────────────────────────────────────────────────
 
 describe("usePrOverview — failure shape", () => {
-  it("reports a partial failure without claiming everything failed", async () => {
+  it("reports an unreachable root without failing, gating or forgetting the rest", async () => {
     setRoots(ROOT, OTHER);
     mockListPrsOverview.mockImplementation((path: string) =>
       path === ROOT
         ? Promise.resolve({ viewer: "mock-dev", items: [item({ number: 1 })] })
-        : Promise.reject("could not resolve host"),
+        : Promise.reject("could not resolve host github.com"),
     );
-    mockListPrsOverviewStats.mockResolvedValue([]);
+    mockListPrsOverviewStats.mockResolvedValue([
+      { number: 1, checks: "passing", additions: 2, deletions: 0 },
+    ]);
 
     const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
 
     await waitFor(() => expect(result.current.failures).toHaveLength(1));
     expect(result.current.allRootsFailed).toBe(false);
     expect(result.current.rows).toHaveLength(1);
+    // The narrowness of the rate-limit match is what keeps one dead remote
+    // from pausing every other repository along with it.
+    expect(result.current.rateLimitedUntil).toBe(0);
+    expect(mockGithubRateLimit).not.toHaveBeenCalled();
+
+    // One permanently unreachable repository must not cost the user the
+    // carried paint for every repository that works.
+    await waitFor(() => expect(readPrOverviewSnapshot([ROOT, OTHER])).not.toBeNull());
+    const snapshot = readPrOverviewSnapshot([ROOT, OTHER])!;
+    expect(snapshot.rows.map((r) => r.number)).toEqual([1]);
+    expect(snapshot.viewerByRoot).toEqual({ [ROOT]: "mock-dev" });
   });
 
   it("counts a repository with no remote as local-only, not unreachable", async () => {
@@ -663,48 +595,25 @@ describe("usePrOverview — manual refresh", () => {
 describe("usePrOverview — the budget gate", () => {
   const RESET_SEC = Math.floor(Date.now() / 1000) + 900;
 
-  it.each(["stats", "history"] as const)("pauses all roots when %s is refused first", async (read) => {
+  // The budget belongs to the account, not to the repository whose call
+  // happened to carry the refusal — so both roots are gated and only one of
+  // them paid for the lookup.
+  it.each(["overview", "stats", "history"] as const)("pauses all roots when %s is refused first", async (read) => {
     setRoots(ROOT, OTHER);
     mockListPrsOverview.mockResolvedValue({ viewer: "mock-dev", items: [item({ number: 1 })] });
     mockListPrsOverviewStats.mockResolvedValue([]);
     mockListPullRequests.mockResolvedValue([]);
-    const refused = read === "stats" ? mockListPrsOverviewStats : mockListPullRequests;
-    refused.mockRejectedValue("GraphQL: API rate limit already exceeded for user ID 1.");
-    mockGithubRateLimit.mockResolvedValue({ graphql_remaining: 0, graphql_reset: RESET_SEC });
+    const refused = { overview: mockListPrsOverview, stats: mockListPrsOverviewStats, history: mockListPullRequests }[read];
+    refused.mockRejectedValue(RATE_LIMITED);
+    spendBudget(RESET_SEC);
 
     const { client, wrapper } = clientWrapper();
     const { result } = renderHook(() => usePrOverview(true, read === "history" ? "all" : "open"), { wrapper });
     await waitFor(() => expect(result.current.rateLimitedUntil).toBe(RESET_SEC * 1000));
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
-    expect(result.current.rows).toHaveLength(2);
+    expect(result.current.rows).toHaveLength(read === "overview" ? 0 : 2);
     expect(client.getQueryCache().find({ queryKey: prOverviewKey(ROOT) })?.observers[0]?.options.enabled).toBe(false);
     expect(client.getQueryCache().find({ queryKey: prOverviewKey(OTHER) })?.observers[0]?.options.enabled).toBe(false);
-  });
-
-  it("stops polling when the account's budget is spent, and says until when", async () => {
-    setRoots(ROOT, OTHER);
-    mockListPrsOverview.mockRejectedValue(
-      "GraphQL: API rate limit already exceeded for user ID 100132710.",
-    );
-    mockListPrsOverviewStats.mockResolvedValue([]);
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: RESET_SEC,
-      core_remaining: 4999,
-      core_reset: RESET_SEC,
-    });
-
-    const { client, wrapper } = clientWrapper();
-    const { result } = renderHook(() => usePrOverview(true), { wrapper });
-
-    await waitFor(() => expect(result.current.rateLimitedUntil).toBe(RESET_SEC * 1000));
-
-    // The budget belongs to the account, not to the repository whose
-    // call happened to carry the refusal — so both roots are gated and
-    // only one of them paid for the lookup.
-    expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
-    const query = client.getQueryCache().find({ queryKey: prOverviewKey(ROOT) });
-    expect(query?.observers[0]?.options.enabled).toBe(false);
   });
 
   it("does not pause a repository metered by a different host", async () => {
@@ -727,16 +636,11 @@ describe("usePrOverview — the budget gate", () => {
     });
     mockListPrsOverview.mockImplementation((path: string) =>
       path === ROOT
-        ? Promise.reject("GraphQL: API rate limit already exceeded for user ID 1.")
+        ? Promise.reject(RATE_LIMITED)
         : Promise.resolve({ viewer: "mock-dev", items: [item({ number: 4 })] }),
     );
     mockListPrsOverviewStats.mockResolvedValue([]);
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: Math.floor(Date.now() / 1000) + 900,
-      core_remaining: 1,
-      core_reset: Math.floor(Date.now() / 1000) + 900,
-    });
+    spendBudget(RESET_SEC);
 
     const { client, wrapper } = clientWrapper();
     const { result } = renderHook(() => usePrOverview(true), { wrapper });
@@ -769,64 +673,10 @@ describe("usePrOverview — the budget gate", () => {
     expect(mockGithubRateLimit).not.toHaveBeenCalled();
   });
 
-  it("leaves an unreachable repository to the footer", async () => {
-    // The narrowness of the match is what keeps one dead remote from
-    // pausing every other repository along with it.
-    setRoots(ROOT, OTHER);
-    mockListPrsOverview.mockImplementation((path: string) =>
-      path === ROOT
-        ? Promise.resolve({ viewer: "mock-dev", items: [item({ number: 1 })] })
-        : Promise.reject("could not resolve host github.com"),
-    );
-    mockListPrsOverviewStats.mockResolvedValue([]);
-
-    const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
-
-    await waitFor(() => expect(result.current.failures).toHaveLength(1));
-    expect(result.current.rateLimitedUntil).toBe(0);
-    expect(mockGithubRateLimit).not.toHaveBeenCalled();
-    expect(result.current.rows).toHaveLength(1);
-  });
-
-  it("keeps the rows it already had while it waits", async () => {
-    // The gate stops fetching, never rendering: a page that emptied
-    // itself because the budget ran out would be strictly worse than the
-    // stale list it is replacing.
-    mockListPrsOverview
-      .mockResolvedValueOnce({ viewer: "mock-dev", items: [item({ number: 1 })] })
-      .mockRejectedValue("GraphQL: API rate limit already exceeded for user ID 1.");
-    mockListPrsOverviewStats.mockResolvedValue([]);
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: RESET_SEC,
-      core_remaining: 1,
-      core_reset: RESET_SEC,
-    });
-
-    const { client, wrapper } = clientWrapper();
-    const { result } = renderHook(() => usePrOverview(true), { wrapper });
-    await waitFor(() => expect(result.current.rows).toHaveLength(1));
-
-    await act(async () => {
-      await client.refetchQueries({ queryKey: prOverviewKey(ROOT) });
-    });
-    await waitFor(() => expect(result.current.rateLimitedUntil).toBeGreaterThan(0));
-
-    expect(result.current.rows).toHaveLength(1);
-    expect(result.current.rows[0]?.number).toBe(1);
-  });
-
   it("keeps the cooldown when the user presses Retry, then recovers when it lifts", async () => {
-    mockListPrsOverview.mockRejectedValue(
-      "GraphQL: API rate limit already exceeded for user ID 1.",
-    );
+    mockListPrsOverview.mockRejectedValue(RATE_LIMITED);
     mockListPrsOverviewStats.mockResolvedValue([]);
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: RESET_SEC,
-      core_remaining: 1,
-      core_reset: RESET_SEC,
-    });
+    spendBudget(RESET_SEC);
 
     const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
     await waitFor(() => expect(result.current.rateLimitedUntil).toBeGreaterThan(0));
@@ -850,36 +700,6 @@ describe("usePrOverview — the budget gate", () => {
 });
 
 describe("usePrOverview — the gate can be raised more than once", () => {
-  it("goes back up when the budget is still spent after the pause lifts", async () => {
-    // The failure this guards against is subtle and total: if the effect
-    // that raises the gate keys off something that does not change
-    // between two refusals, the gate goes up exactly once per session.
-    // Every pause after the first one then lifts into a page that
-    // resumes hammering a host still refusing it — which is the original
-    // bug, with a fifteen-minute pause in front of it.
-    const RESET_SEC = Math.floor(Date.now() / 1000) + 900;
-    mockListPrsOverview.mockRejectedValue(
-      "GraphQL: API rate limit already exceeded for user ID 1.",
-    );
-    mockListPrsOverviewStats.mockResolvedValue([]);
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: RESET_SEC,
-      core_remaining: 1,
-      core_reset: RESET_SEC,
-    });
-
-    const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
-    await waitFor(() => expect(result.current.rateLimitedUntil).toBeGreaterThan(0));
-    expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
-
-    // The timer is allowed to lift the pause; a refresh is not.
-    act(() => clearRateLimitPause());
-
-    await waitFor(() => expect(mockGithubRateLimit).toHaveBeenCalledTimes(2));
-    expect(result.current.rateLimitedUntil).toBeGreaterThan(0);
-  });
-
   it("goes back up when the timer lifts the pause, on a root that already has rows", async () => {
     // Two things at once, and the second is why the first is written
     // this way.
@@ -895,17 +715,17 @@ describe("usePrOverview — the gate can be raised more than once", () => {
     // every other test here has, and the shape the bug hides behind. A
     // root with rows keeps its error across refetches, so the timestamp
     // is genuinely the only thing that changes between two refusals.
+    //
+    // The failure this guards against is subtle and total: if the effect that
+    // raises the gate keys off something that does not change between two
+    // refusals, the gate goes up exactly once per session, and every later
+    // pause lifts into a page that resumes hammering a host still refusing it.
     const RESET_SEC = Math.floor(Date.now() / 1000) + 900;
     mockListPrsOverview
       .mockResolvedValueOnce({ viewer: "mock-dev", items: [item({ number: 3 })] })
-      .mockRejectedValue("GraphQL: API rate limit already exceeded for user ID 1.");
+      .mockRejectedValue(RATE_LIMITED);
     mockListPrsOverviewStats.mockResolvedValue([]);
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: RESET_SEC,
-      core_remaining: 1,
-      core_reset: RESET_SEC,
-    });
+    spendBudget(RESET_SEC);
 
     const { client, wrapper } = clientWrapper();
     const { result } = renderHook(() => usePrOverview(true), { wrapper });
@@ -916,9 +736,10 @@ describe("usePrOverview — the gate can be raised more than once", () => {
     });
     await waitFor(() => expect(result.current.rateLimitedUntil).toBeGreaterThan(0));
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
-    // The row survived the refusal, which is the state that makes the
-    // second refusal indistinguishable from the first by path alone.
-    expect(result.current.rows).toHaveLength(1);
+    // The gate stops fetching, never rendering: the row survived the
+    // refusal, which is also the state that makes the second refusal
+    // indistinguishable from the first by path alone.
+    expect(result.current.rows.map((r) => r.number)).toEqual([3]);
 
     act(() => clearRateLimitPause());
 
@@ -943,18 +764,13 @@ describe("usePrOverview — the gate can be raised more than once", () => {
       const n = (calls.get(path) ?? 0) + 1;
       calls.set(path, n);
       if (n === 1) return Promise.resolve({ viewer: "mock-dev", items: [item({ number: n })] });
-      if (n === 2) return Promise.reject("GraphQL: API rate limit already exceeded for user ID 1.");
+      if (n === 2) return Promise.reject(RATE_LIMITED);
       return path === ROOT
         ? rootRefetch.promise
         : Promise.resolve({ viewer: "mock-dev", items: [item({ number: 7 })] });
     });
     mockListPrsOverviewStats.mockResolvedValue([]);
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: RESET_SEC,
-      core_remaining: 1,
-      core_reset: RESET_SEC,
-    });
+    spendBudget(RESET_SEC);
 
     const { client, wrapper } = clientWrapper();
     const { result } = renderHook(() => usePrOverview(true), { wrapper });

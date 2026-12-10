@@ -15,16 +15,12 @@ afterEach(() => {
 });
 
 describe("DisabledFeaturePlaceholder", () => {
-  it("renders the feature name and default description", () => {
-    render(<DisabledFeaturePlaceholder feature="Agent Chat" />);
+  it("renders the feature name with the default or a custom description", () => {
+    const { rerender } = render(<DisabledFeaturePlaceholder feature="Agent Chat" />);
     expect(screen.getByText(/Agent Chat is disabled/)).toBeInTheDocument();
-    expect(
-      screen.getByText(/Your data is preserved/i),
-    ).toBeInTheDocument();
-  });
+    expect(screen.getByText(/Your data is preserved/i)).toBeInTheDocument();
 
-  it("accepts a custom description override", () => {
-    render(
+    rerender(
       <DisabledFeaturePlaceholder
         feature="Skill Sync"
         description="Custom suspension reason."

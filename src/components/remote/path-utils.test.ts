@@ -8,16 +8,10 @@ import {
 } from "./path-utils";
 
 describe("detectSeparator", () => {
-  it("defaults to POSIX", () => {
+  it("defaults to POSIX and detects Windows paths (backslash, no forward slash)", () => {
     expect(detectSeparator("/home/dev")).toBe("/");
     expect(detectSeparator("")).toBe("/");
-  });
-
-  it("detects Windows paths (backslash, no forward slash)", () => {
     expect(detectSeparator("C:\\Users\\dev")).toBe("\\");
-  });
-
-  it("prefers POSIX when both separators appear", () => {
     // Mixed → treat as POSIX so a stray backslash in a POSIX name doesn't
     // flip the whole path.
     expect(detectSeparator("/home/dev\\weird")).toBe("/");
@@ -25,35 +19,19 @@ describe("detectSeparator", () => {
 });
 
 describe("isRootPath", () => {
-  it("treats POSIX root as a root", () => {
-    expect(isRootPath("/")).toBe(true);
-    expect(isRootPath("")).toBe(true);
-  });
-
-  it("treats Windows drive roots as roots", () => {
-    expect(isRootPath("C:")).toBe(true);
-    expect(isRootPath("C:\\")).toBe(true);
-    expect(isRootPath("D:/")).toBe(true);
-  });
-
-  it("does not treat nested paths as roots", () => {
+  it("treats POSIX and Windows drive roots as roots, nested paths not", () => {
+    for (const root of ["/", "", "C:", "C:\\", "D:/"]) expect(isRootPath(root)).toBe(true);
     expect(isRootPath("/home")).toBe(false);
     expect(isRootPath("C:\\Users")).toBe(false);
   });
 });
 
 describe("parentPath", () => {
-  it("walks up POSIX paths", () => {
+  it("walks up POSIX paths, ignoring a trailing separator, and stops at the root", () => {
     expect(parentPath("/home/dev/projects")).toBe("/home/dev");
     expect(parentPath("/home/dev")).toBe("/home");
     expect(parentPath("/home")).toBe("/");
-  });
-
-  it("stops at the POSIX root", () => {
     expect(parentPath("/")).toBe("/");
-  });
-
-  it("ignores a trailing separator", () => {
     expect(parentPath("/home/dev/")).toBe("/home");
   });
 
