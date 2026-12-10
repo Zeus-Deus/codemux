@@ -318,40 +318,39 @@ mod tests {
     const EMAIL_OTHER: &str = "bob@example.com";
 
     // ----------------------------------------------------------------
-    // Shape
+    // Shape and security properties
     // ----------------------------------------------------------------
 
     #[test]
-    fn auth_secret_is_valid_base64_of_32_bytes() {
-        let secret = derive_auth_secret(PASS, EMAIL).expect("derive");
+    fn auth_secret_is_32_nonzero_bytes_that_never_leak_the_password() {
+        let password = "super-distinctive-plaintext-password-12345";
+        let secret = derive_auth_secret(password, EMAIL).expect("derive");
         let decoded = STANDARD_NO_PAD
             .decode(secret.as_str())
             .expect("auth_secret must be valid base64");
         assert_eq!(decoded.len(), 32, "auth_secret must decode to 32 bytes");
-    }
-
-    #[test]
-    fn auth_secret_bytes_are_not_all_zero() {
-        let secret = derive_auth_secret(PASS, EMAIL).expect("derive");
-        let decoded = STANDARD_NO_PAD.decode(secret.as_str()).unwrap();
         assert!(
             decoded.iter().any(|b| *b != 0),
             "auth_secret must not be degenerate (all zeros)"
         );
-    }
-
-    // ----------------------------------------------------------------
-    // Multi-device / cross-product contract — determinism
-    // ----------------------------------------------------------------
-
-    #[test]
-    fn same_password_same_email_yields_identical_auth_secret() {
-        // THE multi-device contract: two devices signing in with the
-        // same password + email must derive byte-identical
-        // auth_secrets so Better Auth's bcrypt match succeeds.
-        let a = derive_auth_secret(PASS, EMAIL).unwrap();
-        let b = derive_auth_secret(PASS, EMAIL).unwrap();
-        assert_eq!(a.as_str(), b.as_str(), "auth_secret must be deterministic");
+        // Structural leak check: HKDF output is indistinguishable from
+        // random, so if this ever fires the derivation is broken.
+        assert!(
+            !secret.as_str().contains(password),
+            "auth_secret string must not leak password substring"
+        );
+        assert!(
+            decoded.windows(password.len()).all(|w| w != password.as_bytes()),
+            "auth_secret bytes must not leak password substring"
+        );
+        // If an AuthSecret ever ends up in a log line (eprintln!("{:?}"),
+        // panic message, crash report, ...) the value MUST be redacted.
+        let rendered = format!("{:?}", secret);
+        assert!(rendered.contains("***"));
+        assert!(
+            !rendered.contains(secret.as_str()),
+            "Debug impl must not include the raw base64 secret"
+        );
     }
 
     // ----------------------------------------------------------------
@@ -359,25 +358,19 @@ mod tests {
     // ----------------------------------------------------------------
 
     #[test]
-    fn different_password_yields_different_auth_secret() {
-        let a = derive_auth_secret(PASS, EMAIL).unwrap();
-        let b = derive_auth_secret(PASS_WRONG, EMAIL).unwrap();
-        assert_ne!(a.as_str(), b.as_str());
-    }
-
-    #[test]
-    fn different_email_yields_different_auth_secret() {
-        // User isolation at the auth layer.
-        let a = derive_auth_secret(PASS, EMAIL).unwrap();
-        let b = derive_auth_secret(PASS, EMAIL_OTHER).unwrap();
-        assert_ne!(a.as_str(), b.as_str());
-    }
-
-    #[test]
-    fn single_character_password_change_flips_output() {
-        let a = derive_auth_secret("password-A", EMAIL).unwrap();
-        let b = derive_auth_secret("password-B", EMAIL).unwrap();
-        assert_ne!(a.as_str(), b.as_str());
+    fn any_password_or_email_change_yields_different_credentials() {
+        let (auth, key) = derive_login_credentials(PASS, EMAIL).unwrap();
+        for (password, email) in [
+            (PASS_WRONG, EMAIL),
+            // User isolation at the auth layer.
+            (PASS, EMAIL_OTHER),
+            // A single-character change flips the output.
+            ("correct horse battery staplf", EMAIL),
+        ] {
+            let (other_auth, other_key) = derive_login_credentials(password, email).unwrap();
+            assert_ne!(auth.as_str(), other_auth.as_str(), "{password:?} {email:?}");
+            assert_ne!(key.as_bytes(), other_key.as_bytes(), "{password:?} {email:?}");
+        }
     }
 
     // ----------------------------------------------------------------
@@ -385,46 +378,27 @@ mod tests {
     // ----------------------------------------------------------------
 
     #[test]
-    fn normalize_email_lowercases_ascii() {
-        assert_eq!(normalize_email("Foo@Bar.COM"), "foo@bar.com");
+    fn normalize_email_lowercases_and_trims() {
+        for (raw, expected) in [
+            ("Foo@Bar.COM", "foo@bar.com"),
+            ("  foo@bar.com  ", "foo@bar.com"),
+            ("\tfoo@bar.com\n", "foo@bar.com"),
+            ("  FOO@BAR.COM  ", "foo@bar.com"),
+        ] {
+            assert_eq!(normalize_email(raw), expected, "{raw:?}");
+        }
     }
 
     #[test]
-    fn normalize_email_trims_whitespace() {
-        assert_eq!(normalize_email("  foo@bar.com  "), "foo@bar.com");
-        assert_eq!(normalize_email("\tfoo@bar.com\n"), "foo@bar.com");
-    }
-
-    #[test]
-    fn normalize_email_combines_lowercase_and_trim() {
-        assert_eq!(normalize_email("  FOO@BAR.COM  "), "foo@bar.com");
-    }
-
-    #[test]
-    fn email_case_is_insensitive_for_derivation() {
-        // Device A signs up as "Alice@Example.COM"; device B signs
-        // in as "alice@example.com". They MUST derive the same
-        // credentials or cross-device login breaks.
-        let a = derive_auth_secret(PASS, "Alice@Example.COM").unwrap();
-        let b = derive_auth_secret(PASS, "alice@example.com").unwrap();
-        assert_eq!(a.as_str(), b.as_str());
-    }
-
-    #[test]
-    fn email_whitespace_is_ignored_for_derivation() {
-        // A user who accidentally pastes " alice@example.com " with
-        // trailing spaces must still derive the same credentials as
-        // the canonical form.
-        let a = derive_auth_secret(PASS, "  alice@example.com  ").unwrap();
-        let b = derive_auth_secret(PASS, "alice@example.com").unwrap();
-        assert_eq!(a.as_str(), b.as_str());
-    }
-
-    #[test]
-    fn mixed_case_plus_whitespace_email_normalizes_correctly() {
-        let a = derive_auth_secret(PASS, "\t  ALICE@example.COM\n").unwrap();
-        let b = derive_auth_secret(PASS, "alice@example.com").unwrap();
-        assert_eq!(a.as_str(), b.as_str());
+    fn email_case_and_whitespace_are_ignored_for_derivation() {
+        // Device A signs up as "Alice@Example.COM" (or pastes it with
+        // stray whitespace); device B signs in as "alice@example.com".
+        // They MUST derive the same credentials or cross-device login and
+        // E2E sync break.
+        let (a_auth, a_key) = derive_login_credentials(PASS, "\t  ALICE@example.COM\n").unwrap();
+        let (b_auth, b_key) = derive_login_credentials(PASS, "alice@example.com").unwrap();
+        assert_eq!(a_auth.as_str(), b_auth.as_str());
+        assert_eq!(a_key.as_bytes(), b_key.as_bytes());
     }
 
     // ----------------------------------------------------------------
@@ -432,82 +406,16 @@ mod tests {
     // ----------------------------------------------------------------
 
     #[test]
-    fn empty_password_returns_ok() {
-        // Empty password is weak but must not panic. The login UI
-        // is responsible for rejecting it before calling this.
-        let secret = derive_auth_secret("", EMAIL).expect("derive empty password");
-        let decoded = STANDARD_NO_PAD.decode(secret.as_str()).unwrap();
-        assert_eq!(decoded.len(), 32);
-    }
-
-    #[test]
-    fn empty_email_returns_ok() {
-        let secret = derive_auth_secret(PASS, "").expect("derive empty email");
-        let decoded = STANDARD_NO_PAD.decode(secret.as_str()).unwrap();
-        assert_eq!(decoded.len(), 32);
-    }
-
-    #[test]
-    fn unicode_password_handled() {
-        let a = derive_auth_secret("pässwörd 🔑", EMAIL).expect("derive");
-        let b = derive_auth_secret("pässwörd 🔑", EMAIL).expect("derive");
-        assert_eq!(a.as_str(), b.as_str());
-        // Single codepoint change flips the output.
-        let c = derive_auth_secret("pässwörd 🔒", EMAIL).expect("derive");
-        assert_ne!(a.as_str(), c.as_str());
-    }
-
-    #[test]
-    fn unicode_email_local_part_handled() {
-        // RFC 6531 allows Unicode in the local part. We don't care
-        // whether the server accepts it — we just care that
-        // derivation is deterministic for the same input.
-        let a = derive_auth_secret(PASS, "用户@example.com").unwrap();
-        let b = derive_auth_secret(PASS, "用户@example.com").unwrap();
-        assert_eq!(a.as_str(), b.as_str());
-    }
-
-    #[test]
-    fn very_long_password_handled() {
-        let long = "x".repeat(10_000);
-        let _ = derive_auth_secret(&long, EMAIL).expect("derive 10k-char password");
-    }
-
-    #[test]
-    fn very_long_email_handled() {
-        // Real emails max at ~254 chars per RFC 5321. Push past
-        // that to catch any length-dependent bugs in the salt
-        // construction.
-        let long = format!("{}@example.com", "a".repeat(2000));
-        let _ = derive_auth_secret(PASS, &long).expect("derive long email");
-    }
-
-    // ----------------------------------------------------------------
-    // Security properties
-    // ----------------------------------------------------------------
-
-    #[test]
-    fn auth_secret_does_not_contain_password_substring() {
-        // Structural leak check: the base64 auth_secret must not
-        // literally contain the raw password anywhere. HKDF output
-        // is indistinguishable from random, so the probability of
-        // this failing by chance is negligible — if it ever fires,
-        // the derivation is broken.
-        let password = "super-distinctive-plaintext-password-12345";
-        let secret = derive_auth_secret(password, EMAIL).unwrap();
-        assert!(
-            !secret.as_str().contains(password),
-            "auth_secret string must not leak password substring"
-        );
-        let decoded = STANDARD_NO_PAD.decode(secret.as_str()).unwrap();
-        let password_bytes = password.as_bytes();
-        let contains_substring = decoded
-            .windows(password_bytes.len())
-            .any(|w| w == password_bytes);
-        assert!(
-            !contains_substring,
-            "auth_secret bytes must not leak password substring"
-        );
+    fn edge_inputs_derive_without_panicking() {
+        // Empty and Unicode passwords are covered by the Vexis pins below.
+        // Real emails max at ~254 chars per RFC 5321; push past that to
+        // catch any length-dependent bugs in the salt construction.
+        let long_password = "x".repeat(10_000);
+        let long_email = format!("{}@example.com", "a".repeat(2000));
+        for (password, email) in [(PASS, ""), (long_password.as_str(), EMAIL), (PASS, long_email.as_str())] {
+            let secret = derive_auth_secret(password, email).expect("derive");
+            assert_eq!(STANDARD_NO_PAD.decode(secret.as_str()).unwrap().len(), 32);
+        }
     }
 
     #[test]
@@ -530,27 +438,6 @@ mod tests {
             "argon2id derivation should finish < 30s (got {:?}) — params too strong?",
             elapsed
         );
-    }
-
-    #[test]
-    fn auth_secret_debug_format_does_not_leak_secret() {
-        // If an AuthSecret ever ends up in a log line
-        // (eprintln!("{:?}"), panic message, crash report, ...) the
-        // value MUST be redacted. Pin the Debug impl.
-        let secret = derive_auth_secret(PASS, EMAIL).unwrap();
-        let rendered = format!("{:?}", secret);
-        assert!(rendered.contains("***"));
-        assert!(
-            !rendered.contains(secret.as_str()),
-            "Debug impl must not include the raw base64 secret"
-        );
-    }
-
-    #[test]
-    fn auth_secret_clone_preserves_value() {
-        let secret = derive_auth_secret(PASS, EMAIL).unwrap();
-        let cloned = secret.clone();
-        assert_eq!(secret.as_str(), cloned.as_str());
     }
 
     // ----------------------------------------------------------------
@@ -635,70 +522,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn derivation_is_stable_within_run() {
-        // Belt-and-braces: two back-to-back derivations in the same
-        // test process produce identical output. Pins that there's
-        // no accidental randomness in the derivation path.
-        let a = derive_auth_secret("pinned", "pinned@example.com").unwrap();
-        let b = derive_auth_secret("pinned", "pinned@example.com").unwrap();
-        assert_eq!(a.as_str(), b.as_str());
-    }
-
     // ----------------------------------------------------------------
     // Encryption-key half (Step 10 — Skills Sync E2E)
     // ----------------------------------------------------------------
 
     #[test]
-    fn encryption_key_is_32_raw_bytes() {
-        let (_auth, key) = derive_login_credentials(PASS, EMAIL).unwrap();
+    fn encryption_key_is_32_redacted_bytes_separate_from_the_auth_secret() {
+        let (auth, key) = derive_login_credentials(PASS, EMAIL).unwrap();
         assert_eq!(key.as_bytes().len(), 32);
-    }
-
-    #[test]
-    fn encryption_key_is_deterministic() {
-        let (_a_auth, a_key) = derive_login_credentials(PASS, EMAIL).unwrap();
-        let (_b_auth, b_key) = derive_login_credentials(PASS, EMAIL).unwrap();
-        assert_eq!(a_key.as_bytes(), b_key.as_bytes());
-    }
-
-    #[test]
-    fn encryption_key_differs_from_auth_secret() {
+        assert!(format!("{:?}", key).contains("***"));
         // HKDF domain separation: the two halves come from different
         // info labels and must produce different bytes. If they ever
         // coincide, observing the server-visible AuthSecret would
         // leak the client-only EncryptionKey — catastrophic.
-        let (auth, key) = derive_login_credentials(PASS, EMAIL).unwrap();
         let auth_decoded = STANDARD_NO_PAD.decode(auth.as_str()).unwrap();
         assert_ne!(auth_decoded.as_slice(), key.as_bytes().as_slice());
-    }
-
-    #[test]
-    fn encryption_key_changes_with_password() {
-        let (_a, key_a) = derive_login_credentials(PASS, EMAIL).unwrap();
-        let (_b, key_b) = derive_login_credentials(PASS_WRONG, EMAIL).unwrap();
-        assert_ne!(key_a.as_bytes(), key_b.as_bytes());
-    }
-
-    #[test]
-    fn encryption_key_changes_with_email() {
-        let (_a, key_a) = derive_login_credentials(PASS, EMAIL).unwrap();
-        let (_b, key_b) = derive_login_credentials(PASS, EMAIL_OTHER).unwrap();
-        assert_ne!(key_a.as_bytes(), key_b.as_bytes());
-    }
-
-    #[test]
-    fn encryption_key_email_normalization_matches() {
-        let (_a, key_a) = derive_login_credentials(PASS, "Alice@Example.COM").unwrap();
-        let (_b, key_b) = derive_login_credentials(PASS, "alice@example.com").unwrap();
-        assert_eq!(key_a.as_bytes(), key_b.as_bytes());
-    }
-
-    #[test]
-    fn encryption_key_debug_redacts() {
-        let (_auth, key) = derive_login_credentials(PASS, EMAIL).unwrap();
-        let rendered = format!("{:?}", key);
-        assert!(rendered.contains("***"));
+        // `derive_login_credentials` returns the same AuthSecret as the
+        // convenience `derive_auth_secret` wrapper; if they diverge, callers
+        // that picked one entry point would produce mismatched server hashes.
+        assert_eq!(auth.as_str(), derive_auth_secret(PASS, EMAIL).unwrap().as_str());
     }
 
     /// **Cross-product encryption-key pin.** Must match Vexis
@@ -719,16 +561,5 @@ mod tests {
             "0b03b2541a15d39e7a422df4a6e6ade56b371453d5b41c1ec117efa62db54534",
             "Codemux encryption_key derivation diverged from Vexis — cross-product E2E sync is broken"
         );
-    }
-
-    #[test]
-    fn derive_login_credentials_auth_half_matches_derive_auth_secret() {
-        // `derive_login_credentials` returns the same AuthSecret bytes
-        // as the convenience `derive_auth_secret` wrapper for the same
-        // input. If they diverge, callers that picked one entry point
-        // and not the other would produce mismatched server hashes.
-        let (a_auth, _key) = derive_login_credentials(PASS, EMAIL).unwrap();
-        let b_auth = derive_auth_secret(PASS, EMAIL).unwrap();
-        assert_eq!(a_auth.as_str(), b_auth.as_str());
     }
 }

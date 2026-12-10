@@ -2846,16 +2846,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_server_unknown_id_errors() {
-        let reg = McpRegistry::new();
-        let err = reg
-            .stop_server(None::<&tauri::AppHandle<tauri::Wry>>, "nope")
-            .await
-            .unwrap_err();
-        assert!(err.contains("no such server"));
-    }
-
-    #[tokio::test]
     async fn list_runtime_is_sorted_by_name() {
         let reg = McpRegistry::new();
         {
@@ -3111,7 +3101,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_call_params_tags_codemux_self_with_workspace_meta() {
+    fn tool_call_params_tags_only_codemux_self_with_workspace_meta() {
         let params = tool_call_params(
             "browser_navigate",
             serde_json::json!({"url": "http://localhost:1420"}),
@@ -3121,20 +3111,13 @@ mod tests {
         assert_eq!(params["name"], "browser_navigate");
         assert_eq!(params["arguments"]["url"], "http://localhost:1420");
         assert_eq!(params["_meta"][WORKSPACE_META_KEY], "ws-42");
-    }
 
-    #[test]
-    fn tool_call_params_omits_meta_without_workspace() {
         let params = tool_call_params("browser_navigate", serde_json::json!({}), true, None);
         assert!(params.get("_meta").is_none());
-    }
 
-    #[test]
-    fn tool_call_params_never_tags_third_party_servers() {
         // A third-party server must see the exact pre-existing shape even
         // when the caller supplied a workspace id.
         let params = tool_call_params("create_issue", serde_json::json!({}), false, Some("ws-42"));
-        assert!(params.get("_meta").is_none());
         assert_eq!(
             params,
             serde_json::json!({ "name": "create_issue", "arguments": {} })

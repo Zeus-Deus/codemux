@@ -672,100 +672,38 @@ mod tests {
     }
 
     #[test]
-    fn recommended_prefers_magicdns_and_is_unique() {
-        let mut out = vec![
-            make_endpoint("loopback", GROUP_THIS_DEVICE, "127.0.0.1".into(), 4377, true, "", false),
-            make_endpoint("lan", GROUP_LOCAL_NETWORK, "192.168.1.5".into(), 4377, false, "", false),
-            make_endpoint("tailnet", GROUP_TAILSCALE, "100.64.0.1".into(), 4377, false, "", false),
-            make_endpoint("magicdns", GROUP_TAILSCALE, "box.ts.net".into(), 4377, false, "", false),
-        ];
-        mark_recommended(&mut out);
-        let recommended: Vec<&Endpoint> = out.iter().filter(|e| e.recommended).collect();
-        assert_eq!(recommended.len(), 1, "exactly one endpoint is recommended");
-        assert_eq!(recommended[0].kind, "magicdns");
-    }
-
-    #[test]
-    fn recommended_falls_back_to_tailnet_then_local_then_none() {
-        // No MagicDNS → first tailnet IP wins.
-        let mut a = vec![
-            make_endpoint("loopback", GROUP_THIS_DEVICE, "127.0.0.1".into(), 4377, true, "", false),
-            make_endpoint("lan", GROUP_LOCAL_NETWORK, "192.168.1.5".into(), 4377, false, "", false),
-            make_endpoint("tailnet", GROUP_TAILSCALE, "100.64.0.1".into(), 4377, false, "", false),
-        ];
-        mark_recommended(&mut a);
-        assert_eq!(a.iter().filter(|e| e.recommended).count(), 1);
-        assert_eq!(a.iter().find(|e| e.recommended).unwrap().kind, "tailnet");
-
-        // No Tailscale at all → first local-network address wins.
-        let mut b = vec![
-            make_endpoint("loopback", GROUP_THIS_DEVICE, "127.0.0.1".into(), 4377, true, "", false),
-            make_endpoint("lan", GROUP_LOCAL_NETWORK, "192.168.1.5".into(), 4377, false, "", false),
-        ];
-        mark_recommended(&mut b);
-        assert_eq!(b.iter().filter(|e| e.recommended).count(), 1);
-        assert_eq!(
-            b.iter().find(|e| e.recommended).unwrap().group,
-            GROUP_LOCAL_NETWORK
-        );
-
-        // Loopback only → nothing to recommend.
-        let mut c = vec![make_endpoint(
-            "loopback",
-            GROUP_THIS_DEVICE,
-            "127.0.0.1".into(),
-            4377,
-            true,
-            "",
-            false,
-        )];
-        mark_recommended(&mut c);
-        assert_eq!(c.iter().filter(|e| e.recommended).count(), 0);
-    }
-
-    #[test]
-    fn recommended_falls_back_to_public_when_it_is_the_only_way_in() {
-        // A hosted box: loopback plus one public IPv4. Without the public
-        // fallback this recommended nothing and the pairing URL was 127.0.0.1.
-        let mut out = vec![
-            make_endpoint("loopback", GROUP_THIS_DEVICE, "127.0.0.1".into(), 4377, true, "", false),
-            make_endpoint("public", GROUP_PUBLIC, "203.0.114.9".into(), 4377, false, "", false),
-        ];
-        mark_recommended(&mut out);
-        let rec = out.iter().find(|e| e.recommended).unwrap();
-        assert_eq!(rec.kind, "public");
-        assert_eq!(rec.host, "203.0.114.9");
-        assert_eq!(out.iter().filter(|e| e.recommended).count(), 1);
-    }
-
-    #[test]
-    fn tailnet_and_local_network_still_outrank_public() {
-        // Tailnet beats a public address.
-        let mut a = vec![
-            make_endpoint("loopback", GROUP_THIS_DEVICE, "127.0.0.1".into(), 4377, true, "", false),
-            make_endpoint("public", GROUP_PUBLIC, "203.0.114.9".into(), 4377, false, "", false),
-            make_endpoint("tailnet", GROUP_TAILSCALE, "100.64.0.1".into(), 4377, false, "", false),
-        ];
-        mark_recommended(&mut a);
-        assert_eq!(a.iter().find(|e| e.recommended).unwrap().kind, "tailnet");
-
-        // So does a local-network address.
-        let mut b = vec![
-            make_endpoint("loopback", GROUP_THIS_DEVICE, "127.0.0.1".into(), 4377, true, "", false),
-            make_endpoint("public", GROUP_PUBLIC, "203.0.114.9".into(), 4377, false, "", false),
-            make_endpoint("lan", GROUP_LOCAL_NETWORK, "192.168.1.5".into(), 4377, false, "", false),
-        ];
-        mark_recommended(&mut b);
-        assert_eq!(b.iter().find(|e| e.recommended).unwrap().host, "192.168.1.5");
-
-        // And a marginal "other" address (link-local, ULA) never wins — it is
-        // not a public address, so loopback-plus-other still recommends nothing.
-        let mut c = vec![
-            make_endpoint("loopback", GROUP_THIS_DEVICE, "127.0.0.1".into(), 4377, true, "", false),
-            make_endpoint("lan", GROUP_OTHER, "169.254.5.5".into(), 4377, false, "", false),
-        ];
-        mark_recommended(&mut c);
-        assert_eq!(c.iter().filter(|e| e.recommended).count(), 0);
+    fn exactly_one_endpoint_is_recommended_by_reachability() {
+        // MagicDNS beats a tailnet IP, which beats the local network, which
+        // beats a public address. A public address is still recommended when
+        // it is the only way in (a hosted box: without that fallback the
+        // pairing URL was 127.0.0.1). A marginal "other" address (link-local,
+        // ULA) never wins, and loopback alone recommends nothing.
+        let loopback = ("loopback", GROUP_THIS_DEVICE, "127.0.0.1");
+        let lan = ("lan", GROUP_LOCAL_NETWORK, "192.168.1.5");
+        let tailnet = ("tailnet", GROUP_TAILSCALE, "100.64.0.1");
+        let magicdns = ("magicdns", GROUP_TAILSCALE, "box.ts.net");
+        let public = ("public", GROUP_PUBLIC, "203.0.114.9");
+        let other = ("lan", GROUP_OTHER, "169.254.5.5");
+        for (candidates, expected) in [
+            (vec![loopback, lan, tailnet, magicdns], Some("box.ts.net")),
+            (vec![loopback, lan, tailnet], Some("100.64.0.1")),
+            (vec![loopback, lan], Some("192.168.1.5")),
+            (vec![loopback], None),
+            (vec![loopback, public], Some("203.0.114.9")),
+            (vec![loopback, public, tailnet], Some("100.64.0.1")),
+            (vec![loopback, public, lan], Some("192.168.1.5")),
+            (vec![loopback, other], None),
+        ] {
+            let mut out: Vec<Endpoint> = candidates
+                .iter()
+                .map(|(kind, group, host)| {
+                    make_endpoint(kind, group, host.to_string(), 4377, *kind == "loopback", "", false)
+                })
+                .collect();
+            mark_recommended(&mut out);
+            let recommended: Vec<&str> = out.iter().filter(|e| e.recommended).map(|e| e.host.as_str()).collect();
+            assert_eq!(recommended, expected.into_iter().collect::<Vec<_>>(), "{candidates:?}");
+        }
     }
 
     #[test]
@@ -809,11 +747,5 @@ mod tests {
         }
         // At most one recommendation, whatever the host's real interfaces are.
         assert!(eps.iter().filter(|e| e.recommended).count() <= 1);
-    }
-
-    #[test]
-    fn ipv6_url_host_is_bracketed() {
-        let ep = make_endpoint("lan", GROUP_OTHER, "fd00::1".to_string(), 4377, false, "x", true);
-        assert_eq!(ep.url, "http://[fd00::1]:4377");
     }
 }

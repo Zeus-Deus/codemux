@@ -990,18 +990,38 @@ mod tests {
     }
 
     #[test]
-    fn maps_missing_cli_to_not_installed() {
-        let err = device_start_error(
-            &exited(127, "sh: 1: exec: codex: not found"),
-            ProviderKind::Codex,
-            &device(),
-            "Install Codex on ai-node".into(),
-        )
-        .unwrap();
+    fn device_start_error_classifies_startup_exits() {
+        let start_error = |code, stderr: &str, provider, hint: &str| {
+            device_start_error(&exited(code, stderr), provider, &device(), hint.into())
+        };
         assert!(matches!(
-            err,
-            ProviderError::NotInstalled { provider: ProviderKind::Codex, ref hint } if hint == "Install Codex on ai-node"
+            start_error(127, "sh: 1: exec: codex: not found", ProviderKind::Codex, "Install Codex on ai-node"),
+            Some(ProviderError::NotInstalled { provider: ProviderKind::Codex, ref hint }) if hint == "Install Codex on ai-node"
         ));
+        match start_error(255, "\nssh: connect to host ai-node port 22: Connection refused\n", ProviderKind::Codex, "") {
+            Some(ProviderError::ProcessError { message, source }) => {
+                assert_eq!(message, "Couldn't reach ai-node over SSH");
+                // The last stderr line is the source.
+                assert_eq!(
+                    source.as_deref(),
+                    Some("ssh: connect to host ai-node port 22: Connection refused")
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            start_error(2, "sh: 1: cd: can't cd to /srv/gone", ProviderKind::Cursor, ""),
+            Some(ProviderError::ProcessError { ref message, .. }) if message.contains("folder")
+        ));
+        // Other failures are left to the caller.
+        assert!(start_error(1, "panic: boom", ProviderKind::Codex, "").is_none());
+        let timeout = RpcChildError::Timeout {
+            method: "initialize".into(),
+            elapsed: Duration::from_secs(20),
+        };
+        assert!(
+            device_start_error(&timeout, ProviderKind::Codex, &device(), String::new()).is_none()
+        );
     }
 
     #[tokio::test]
@@ -1039,62 +1059,6 @@ mod tests {
             String::new(),
         );
         assert!(is_remote_program_cached(&remote.ssh_target, "codex"));
-    }
-
-    #[test]
-    fn maps_ssh_failure_to_unreachable_with_the_last_stderr_line() {
-        let err = device_start_error(
-            &exited(
-                255,
-                "\nssh: connect to host ai-node port 22: Connection refused\n",
-            ),
-            ProviderKind::Codex,
-            &device(),
-            String::new(),
-        )
-        .unwrap();
-        match err {
-            ProviderError::ProcessError { message, source } => {
-                assert_eq!(message, "Couldn't reach ai-node over SSH");
-                assert_eq!(
-                    source.as_deref(),
-                    Some("ssh: connect to host ai-node port 22: Connection refused")
-                );
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
-    fn maps_missing_folder() {
-        let err = device_start_error(
-            &exited(2, "sh: 1: cd: can't cd to /srv/gone"),
-            ProviderKind::Cursor,
-            &device(),
-            String::new(),
-        )
-        .unwrap();
-        assert!(
-            matches!(err, ProviderError::ProcessError { ref message, .. } if message.contains("folder"))
-        );
-    }
-
-    #[test]
-    fn leaves_other_failures_to_the_caller() {
-        assert!(device_start_error(
-            &exited(1, "panic: boom"),
-            ProviderKind::Codex,
-            &device(),
-            String::new()
-        )
-        .is_none());
-        let timeout = RpcChildError::Timeout {
-            method: "initialize".into(),
-            elapsed: Duration::from_secs(20),
-        };
-        assert!(
-            device_start_error(&timeout, ProviderKind::Codex, &device(), String::new()).is_none()
-        );
     }
 
     #[test]

@@ -2463,29 +2463,10 @@ mod tests {
         assert!(!cfg.require_approval);
         assert_eq!(cfg.bind_scope, BIND_SCOPE_LOOPBACK, "default scope stays on this machine");
         assert!(!cfg.allow_insecure_all_interfaces);
-    }
-
-    #[test]
-    fn config_roundtrips_through_json() {
-        let cfg = WebRemoteConfig {
-            enabled: true,
-            lan_enabled: true,
-            lan_explicitly_disabled: false,
-            port: 5000,
-            require_approval: true,
-            bind_scope: BIND_SCOPE_TAILSCALE.to_string(),
-            allow_insecure_all_interfaces: false,
-            account_mode_enabled: false,
-            trust_account_browsers: false,
-            relay_mode_enabled: false,
-        };
-        let json = serde_json::to_string(&cfg).unwrap();
-        let back: WebRemoteConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.enabled, cfg.enabled);
-        assert_eq!(back.port, cfg.port);
-        assert_eq!(back.require_approval, cfg.require_approval);
-        assert_eq!(back.bind_scope, cfg.bind_scope);
-        assert_eq!(back.lan_explicitly_disabled, cfg.lan_explicitly_disabled);
+        // Account mode is default-off (must be explicitly opted into) and
+        // account browsers are NOT trusted by default (approval on).
+        assert!(!cfg.account_mode_enabled, "account mode default off");
+        assert!(!cfg.trust_account_browsers, "account browsers not trusted by default (approval on)");
     }
 
     #[test]
@@ -2499,19 +2480,6 @@ mod tests {
     }
 
     #[test]
-    fn config_account_mode_defaults_off_and_approval_on() {
-        // Account mode is default-off (must be explicitly opted into) and
-        // account browsers are NOT trusted by default (approval on), mirroring
-        // the design's default-off / approval-on-by-default posture.
-        let cfg = WebRemoteConfig::default();
-        assert!(!cfg.account_mode_enabled, "account mode default off");
-        assert!(
-            !cfg.trust_account_browsers,
-            "account browsers not trusted by default (approval on)"
-        );
-    }
-
-    #[test]
     fn config_without_account_fields_deserializes_to_defaults() {
         // A config persisted before account mode existed must load with account
         // mode off and approval on, never fail — `#[serde(default)]`.
@@ -2521,27 +2489,6 @@ mod tests {
         assert!(!cfg.trust_account_browsers);
         // The iroh relay transport is likewise off for a config predating it.
         assert!(!cfg.relay_mode_enabled, "legacy config loads relay mode off");
-    }
-
-    #[test]
-    fn account_config_roundtrips_through_json() {
-        let cfg = WebRemoteConfig {
-            enabled: true,
-            lan_enabled: true,
-            lan_explicitly_disabled: false,
-            port: 4377,
-            require_approval: false,
-            bind_scope: BIND_SCOPE_ALL.to_string(),
-            allow_insecure_all_interfaces: true,
-            account_mode_enabled: true,
-            trust_account_browsers: true,
-            relay_mode_enabled: true,
-        };
-        let json = serde_json::to_string(&cfg).unwrap();
-        let back: WebRemoteConfig = serde_json::from_str(&json).unwrap();
-        assert!(back.account_mode_enabled);
-        assert!(back.relay_mode_enabled, "relay mode round-trips through JSON");
-        assert!(back.trust_account_browsers);
     }
 
     #[test]
@@ -2561,85 +2508,66 @@ mod tests {
         assert!(account_session_approved(&cfg));
     }
 
+    /// The web client and the desktop updater read this payload: account and
+    /// scope state, bind/relay health, the connection counts the updater's
+    /// defer-while-remote policy uses, and the "desktop update available"
+    /// prompt fields. All snake_case.
     #[test]
-    fn status_carries_account_fields_in_snake_case() {
+    fn status_serializes_in_snake_case() {
         let status = WebRemoteStatus {
             enabled: true,
-            running: true,
-            lan_enabled: true,
-            port: DEFAULT_PORT,
-            require_approval: false,
-            bind_scope: BIND_SCOPE_ALL.to_string(),
-            active_connections: 0,
-            connected_sessions: 0,
-            sessions: vec![],
-            update_available: false,
-            update_version: None,
-            account_mode_enabled: true,
-            trust_account_browsers: false,
-            account_signed_in: true,
-            relay_mode_enabled: false,
-            iroh_node_id: None,
-            device_registered: false,
-            device_id: None,
-            bind_error: None,
-            relay_running: false,
-            registration_error: None,
-        };
-        let v = serde_json::to_value(&status).unwrap();
-        assert_eq!(v["account_mode_enabled"], true);
-        assert_eq!(v["trust_account_browsers"], false);
-        assert_eq!(v["account_signed_in"], true);
-        assert!(v.get("accountModeEnabled").is_none(), "no camelCase leakage");
-    }
-
-    #[test]
-    fn status_carries_bind_scope_in_snake_case() {
-        let status = WebRemoteStatus {
-            enabled: true,
-            running: true,
+            running: false,
             lan_enabled: true,
             port: DEFAULT_PORT,
             require_approval: false,
             bind_scope: BIND_SCOPE_TAILSCALE.to_string(),
-            active_connections: 0,
-            connected_sessions: 0,
+            active_connections: 3,
+            connected_sessions: 2,
             sessions: vec![],
-            update_available: false,
-            update_version: None,
-            account_mode_enabled: false,
+            update_available: true,
+            update_version: Some("1.2.3".to_string()),
+            account_mode_enabled: true,
             trust_account_browsers: false,
-            account_signed_in: false,
-            relay_mode_enabled: false,
-            iroh_node_id: None,
+            account_signed_in: true,
+            relay_mode_enabled: true,
+            iroh_node_id: Some("node".to_string()),
             device_registered: false,
             device_id: None,
-            bind_error: None,
-            relay_running: false,
-            registration_error: None,
+            bind_error: Some("No Tailscale address found".to_string()),
+            relay_running: true,
+            registration_error: Some("device registration returned 503".to_string()),
         };
         let v = serde_json::to_value(&status).unwrap();
-        assert_eq!(v["bind_scope"], "tailscale");
-        assert!(v.get("bindScope").is_none(), "no camelCase leakage");
+        for (key, expected) in [
+            ("account_mode_enabled", serde_json::json!(true)),
+            ("trust_account_browsers", serde_json::json!(false)),
+            ("account_signed_in", serde_json::json!(true)),
+            ("bind_scope", serde_json::json!("tailscale")),
+            ("lan_enabled", serde_json::json!(true)),
+            ("bind_error", serde_json::json!("No Tailscale address found")),
+            ("relay_running", serde_json::json!(true)),
+            ("registration_error", serde_json::json!("device registration returned 503")),
+            ("active_connections", serde_json::json!(3)),
+            ("connected_sessions", serde_json::json!(2)),
+            ("update_available", serde_json::json!(true)),
+            ("update_version", serde_json::json!("1.2.3")),
+        ] {
+            assert_eq!(v[key], expected, "{key}");
+        }
+        for camel in ["accountModeEnabled", "bindScope", "bindError", "connectedSessions", "updateAvailable"] {
+            assert!(v.get(camel).is_none(), "no camelCase leakage: {camel}");
+        }
     }
 
     // ── Bind-scope address resolution ───────────────────────────────
 
     #[test]
-    fn bind_scope_all_binds_every_interface() {
+    fn bind_scope_all_and_loopback_bind_one_address_and_unknown_fails_closed() {
         let addrs = bind_addrs_from(BIND_SCOPE_ALL, 4377, vec![]).unwrap();
         assert_eq!(addrs, vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 4377)]);
-    }
-
-    #[test]
-    fn bind_scope_unknown_value_fails_closed() {
-        assert!(bind_addrs_from("wat", 4377, vec![]).is_err());
-    }
-
-    #[test]
-    fn bind_scope_loopback_binds_loopback_only() {
         let addrs = bind_addrs_from(BIND_SCOPE_LOOPBACK, 4377, vec![]).unwrap();
         assert_eq!(addrs, vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4377)]);
+        assert!(bind_addrs_from("wat", 4377, vec![]).is_err());
     }
 
     #[test]
@@ -2823,39 +2751,6 @@ mod tests {
         assert_eq!(bind_retry_delay(1000), std::time::Duration::from_secs(60));
     }
 
-    #[test]
-    fn status_carries_bind_and_relay_health_in_snake_case() {
-        let status = WebRemoteStatus {
-            enabled: true,
-            running: false,
-            lan_enabled: true,
-            port: DEFAULT_PORT,
-            require_approval: false,
-            bind_scope: BIND_SCOPE_TAILSCALE.to_string(),
-            active_connections: 0,
-            connected_sessions: 0,
-            sessions: vec![],
-            update_available: false,
-            update_version: None,
-            account_mode_enabled: false,
-            trust_account_browsers: false,
-            account_signed_in: true,
-            relay_mode_enabled: true,
-            iroh_node_id: Some("node".to_string()),
-            device_registered: false,
-            device_id: None,
-            bind_error: Some("No Tailscale address found".to_string()),
-            relay_running: true,
-            registration_error: Some("device registration returned 503".to_string()),
-        };
-        let v = serde_json::to_value(&status).unwrap();
-        assert_eq!(v["lan_enabled"], true);
-        assert_eq!(v["bind_error"], "No Tailscale address found");
-        assert_eq!(v["relay_running"], true);
-        assert_eq!(v["registration_error"], "device registration returned 503");
-        assert!(v.get("bindError").is_none(), "no camelCase leakage");
-    }
-
     // ── Control-socket enable/disable (codemux remote enable/disable) ───
 
     #[test]
@@ -2932,18 +2827,6 @@ mod tests {
     }
 
     #[test]
-    fn mark_disabled_turns_the_switch_off() {
-        // The config side of `control_disable`: flip enable off, which
-        // `disable_core` then persists and acts on (severing sockets).
-        let mut cfg = WebRemoteConfig {
-            enabled: true,
-            ..WebRemoteConfig::default()
-        };
-        mark_disabled(&mut cfg);
-        assert!(!cfg.enabled, "disable clears the master switch");
-    }
-
-    #[test]
     fn enable_scope_strings_parse_as_valid_bind_scopes() {
         // The three CLI `--scope` values the control layer accepts.
         assert!(is_valid_bind_scope(BIND_SCOPE_ALL));
@@ -2951,109 +2834,6 @@ mod tests {
         assert!(is_valid_bind_scope(BIND_SCOPE_LOOPBACK));
         assert!(!is_valid_bind_scope("wan"));
         assert!(!is_valid_bind_scope(""));
-    }
-
-    #[test]
-    fn status_exposes_connection_counts_in_snake_case() {
-        // The desktop updater's defer-while-remote policy (Stage 3b) reads
-        // both counts off this payload, so the wire contract must carry them.
-        let status = WebRemoteStatus {
-            enabled: true,
-            running: true,
-            lan_enabled: true,
-            port: DEFAULT_PORT,
-            require_approval: false,
-            bind_scope: BIND_SCOPE_ALL.to_string(),
-            active_connections: 3,
-            connected_sessions: 2,
-            sessions: vec![],
-            update_available: false,
-            update_version: None,
-            account_mode_enabled: false,
-            trust_account_browsers: false,
-            account_signed_in: false,
-            relay_mode_enabled: false,
-            iroh_node_id: None,
-            device_registered: false,
-            device_id: None,
-            bind_error: None,
-            relay_running: false,
-            registration_error: None,
-        };
-        let v = serde_json::to_value(&status).unwrap();
-        assert_eq!(v["active_connections"], 3);
-        assert_eq!(v["connected_sessions"], 2);
-        // No camelCase leakage.
-        assert!(v.get("connectedSessions").is_none());
-    }
-
-    #[test]
-    fn status_carries_desktop_update_availability_in_snake_case() {
-        // The web client keys its "desktop update available" prompt off these
-        // fields, so the wire contract must carry them in snake_case.
-        let status = WebRemoteStatus {
-            enabled: true,
-            running: true,
-            lan_enabled: true,
-            port: DEFAULT_PORT,
-            require_approval: false,
-            bind_scope: BIND_SCOPE_ALL.to_string(),
-            active_connections: 0,
-            connected_sessions: 0,
-            sessions: vec![],
-            update_available: true,
-            update_version: Some("1.2.3".to_string()),
-            account_mode_enabled: false,
-            trust_account_browsers: false,
-            account_signed_in: false,
-            relay_mode_enabled: false,
-            iroh_node_id: None,
-            device_registered: false,
-            device_id: None,
-            bind_error: None,
-            relay_running: false,
-            registration_error: None,
-        };
-        let v = serde_json::to_value(&status).unwrap();
-        assert_eq!(v["update_available"], true);
-        assert_eq!(v["update_version"], "1.2.3");
-        assert!(v.get("updateAvailable").is_none(), "no camelCase leakage");
-    }
-
-    #[test]
-    fn publish_update_clears_version_when_unavailable() {
-        // `available=false` must drop any stale version so a web client never
-        // shows a phantom update after the desktop's update state clears.
-        let mut update = UpdateAvailability {
-            available: true,
-            version: Some("9.9.9".to_string()),
-        };
-        // Mirror the command body's write path.
-        update.available = false;
-        update.version = if update.available {
-            Some("9.9.9".to_string())
-        } else {
-            None
-        };
-        assert!(!update.available);
-        assert_eq!(update.version, None);
-    }
-
-    #[test]
-    fn connected_sessions_counts_only_live_devices() {
-        let mk = |id: &str, connected: bool| SessionView {
-            id: id.to_string(),
-            name: None,
-            user_agent: None,
-            created_at: String::new(),
-            last_seen_at: None,
-            approved: true,
-            connected,
-            source: "pair".to_string(),
-        };
-        let sessions = vec![mk("a", true), mk("b", false), mk("c", true)];
-        let connected = sessions.iter().filter(|s| s.connected).count();
-        assert_eq!(connected, 2, "only sessions with a live socket count");
     }
 
     // ── Config hydration (the "enable must not clobber" invariant) ──

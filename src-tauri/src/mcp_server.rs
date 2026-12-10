@@ -2400,101 +2400,48 @@ mod tests {
         let tools = stdio_tools(false, false, ControlAccess::FullAccess);
         assert_eq!(tools.len(), full_access_outside_tool_count());
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-        assert!(names.contains(&"browser_navigate"));
-        assert!(names.contains(&"browser_click"));
-        assert!(names.contains(&"workspace_archive"));
-        assert!(names.contains(&"workspace_unarchive"));
-        assert!(names.contains(&"workspace_archive_list"));
-        assert!(names.contains(&"browser_fill"));
-        assert!(names.contains(&"browser_screenshot"));
-        assert!(names.contains(&"workspace_list"));
-        assert!(names.contains(&"workspace_info"));
-        assert!(names.contains(&"automation_list"));
-        assert!(names.contains(&"automation_create"));
-        assert!(names.contains(&"automation_pause"));
-        assert!(names.contains(&"automation_runs"));
-        assert!(names.contains(&"pane_list"));
-        assert!(names.contains(&"notify"));
-        assert!(names.contains(&"git_status"));
-        assert!(names.contains(&"git_diff"));
-        assert!(names.contains(&"git_stage"));
-        assert!(names.contains(&"git_commit"));
-        // v0.24.0 browser info tools
-        assert!(names.contains(&"browser_get_styles"));
-        assert!(names.contains(&"browser_wait"));
-        assert!(names.contains(&"browser_evaluate"));
-        assert!(names.contains(&"git_push"));
-        // Viewport tools — guards the mobile/desktop test surface so a
-        // future refactor that accidentally drops them gets caught here.
-        assert!(names.contains(&"browser_viewport"));
-        assert!(names.contains(&"browser_viewport_presets"));
-        // Phase 1 vexis-agent integration tools — locks in the contract
-        // exposed to vexis-agent's brain runtime. Any drop or rename
-        // breaks the integration.
-        assert!(names.contains(&"terminal_write"));
-        assert!(names.contains(&"terminal_read"));
-        assert!(names.contains(&"conversation_read"));
-        assert!(names.contains(&"conversation_search"));
-        assert!(names.contains(&"workspace_open"));
-        assert!(names.contains(&"app_status"));
-        assert!(names.contains(&"port_list"));
-        // Phase 1.5 delegation primitives — pinning the contract so the
-        // brain can rely on these names existing. `workspace_create`
-        // (the path-bug fix) is one of the original 31 — already
-        // covered by the count assertion above.
-        assert!(names.contains(&"worktree_create"));
-        assert!(names.contains(&"preset_apply"));
-        assert!(names.contains(&"preset_list"));
-        // Phase 1.6 lifecycle + issue tools — pinning the contract for
-        // close/cleanup + GitHub issue browsing.
-        assert!(names.contains(&"workspace_close"));
-        assert!(names.contains(&"pane_close"));
-        assert!(names.contains(&"issue_list"));
-        assert!(names.contains(&"issue_get"));
-        assert!(names.contains(&"issue_link_workspace"));
-    }
-
-    /// Every tool any stdio caller is offered: the outside listing plus the
-    /// legacy definitions it replaces.
-    fn every_tool() -> Vec<StdioTool> {
-        let mut tools = stdio_tools(false, false, ControlAccess::FullAccess);
-        tools.extend(legacy_tools().into_iter().map(StdioTool::from));
-        tools
+        // Pins the contract exposed to integrations (vexis-agent's brain
+        // runtime, mobile/desktop viewport testing, delegation and lifecycle
+        // primitives): any drop or rename breaks them.
+        for name in [
+            "browser_navigate", "browser_click", "browser_fill", "browser_screenshot",
+            "browser_get_styles", "browser_wait", "browser_evaluate",
+            "browser_viewport", "browser_viewport_presets",
+            "workspace_archive", "workspace_unarchive", "workspace_archive_list",
+            "workspace_list", "workspace_info", "workspace_open", "workspace_close",
+            "automation_list", "automation_create", "automation_pause", "automation_runs",
+            "pane_list", "pane_close", "notify",
+            "git_status", "git_diff", "git_stage", "git_commit", "git_push",
+            "terminal_write", "terminal_read", "conversation_read", "conversation_search",
+            "app_status", "port_list", "worktree_create", "preset_apply", "preset_list",
+            "issue_list", "issue_get", "issue_link_workspace",
+        ] {
+            assert!(names.contains(&name), "missing tool {name}");
+        }
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "Duplicate tool names found");
     }
 
     #[test]
-    fn tool_schemas_are_valid_json_objects() {
-        for tool in every_tool() {
-            assert!(tool.input_schema.is_object(), "Tool {} schema is not an object", tool.name);
+    fn tool_schemas_are_objects_with_string_required_lists() {
+        // Every tool any stdio caller is offered: the outside listing plus
+        // the legacy definitions it replaces.
+        let mut tools = stdio_tools(false, false, ControlAccess::FullAccess);
+        tools.extend(legacy_tools().into_iter().map(StdioTool::from));
+        for tool in tools {
             assert_eq!(
                 tool.input_schema.get("type").and_then(Value::as_str),
                 Some("object"),
                 "Tool {} schema missing type:object",
                 tool.name
             );
-        }
-    }
-
-    #[test]
-    fn tool_schemas_required_fields_are_arrays() {
-        for tool in every_tool() {
             if let Some(required) = tool.input_schema.get("required") {
-                assert!(required.is_array(), "Tool {} required field is not an array", tool.name);
-                for item in required.as_array().unwrap() {
-                    assert!(item.is_string(), "Tool {} has non-string required field", tool.name);
-                }
+                let required = required.as_array().unwrap_or_else(|| panic!("Tool {} required is not an array", tool.name));
+                assert!(required.iter().all(Value::is_string), "Tool {} has non-string required field", tool.name);
             }
         }
-    }
-
-    #[test]
-    fn tool_names_unique() {
-        let tools = stdio_tools(false, false, ControlAccess::FullAccess);
-        let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-        let original_len = names.len();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), original_len, "Duplicate tool names found");
     }
 
     // -----------------------------------------------------------------------
@@ -2502,40 +2449,22 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn workspace_id_prefers_call_meta_over_env_fallback() {
-        let params = json!({
-            "name": "browser_navigate",
-            "arguments": {},
-            "_meta": { crate::mcp::WORKSPACE_META_KEY: "ws-from-meta" }
-        });
-        assert_eq!(
-            resolve_workspace_id(params.get("_meta"), Some("ws-from-env".into())),
-            "ws-from-meta"
-        );
-    }
-
-    #[test]
-    fn workspace_id_falls_back_to_env_without_meta() {
-        let params = json!({ "name": "browser_navigate", "arguments": {} });
-        assert_eq!(
-            resolve_workspace_id(params.get("_meta"), Some("ws-from-env".into())),
-            "ws-from-env"
-        );
-        assert_eq!(resolve_workspace_id(params.get("_meta"), None), "");
-    }
-
-    #[test]
-    fn workspace_id_ignores_empty_or_non_string_meta() {
-        let empty = json!({ "name": "t", "_meta": { crate::mcp::WORKSPACE_META_KEY: "" } });
-        assert_eq!(
-            resolve_workspace_id(empty.get("_meta"), Some("ws-from-env".into())),
-            "ws-from-env"
-        );
-        let wrong_type = json!({ "name": "t", "_meta": { crate::mcp::WORKSPACE_META_KEY: 7 } });
-        assert_eq!(
-            resolve_workspace_id(wrong_type.get("_meta"), Some("ws-from-env".into())),
-            "ws-from-env"
-        );
+    fn workspace_id_prefers_valid_call_meta_over_env_fallback() {
+        let key = crate::mcp::WORKSPACE_META_KEY;
+        // Empty or non-string `_meta` values fall back to the env id.
+        for (meta, env, expected) in [
+            (Some(json!({ key: "ws-from-meta" })), Some("ws-from-env"), "ws-from-meta"),
+            (None, Some("ws-from-env"), "ws-from-env"),
+            (None, None, ""),
+            (Some(json!({ key: "" })), Some("ws-from-env"), "ws-from-env"),
+            (Some(json!({ key: 7 })), Some("ws-from-env"), "ws-from-env"),
+        ] {
+            assert_eq!(
+                resolve_workspace_id(meta.as_ref(), env.map(str::to_string)),
+                expected,
+                "meta {meta:?} env {env:?}"
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -2753,22 +2682,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatch_unknown_method() {
-        let resp = rpc(&server(), json!({"jsonrpc": "2.0", "id": 3, "method": "nonexistent/method", "params": {}})).await.unwrap();
-        assert_eq!(resp["error"]["code"], -32601);
-    }
-
-    #[tokio::test]
-    async fn dispatch_notification_no_response() {
-        let resp = rpc(&server(), json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})).await;
-        assert!(resp.is_none(), "Notifications should return None");
-    }
-
-    #[tokio::test]
-    async fn dispatch_ping() {
-        let resp = rpc(&server(), json!({"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {}})).await.unwrap();
+    async fn dispatch_ping_notifications_and_unknown_methods() {
+        let server = server();
+        let resp = rpc(&server, json!({"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {}})).await.unwrap();
         assert_eq!(resp["result"], json!({}));
         assert!(resp.get("error").is_none());
+        let resp = rpc(&server, json!({"jsonrpc": "2.0", "id": 3, "method": "nonexistent/method", "params": {}})).await.unwrap();
+        assert_eq!(resp["error"]["code"], -32601);
+        let resp = rpc(&server, json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})).await;
+        assert!(resp.is_none(), "Notifications should return None");
     }
 
     #[tokio::test]

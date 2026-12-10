@@ -754,25 +754,6 @@ mod tests {
         );
     }
 
-    /// Counter-test that documents why we can't use plain `send`:
-    /// it silently drops updates when no receiver is alive.
-    #[tokio::test]
-    async fn plain_send_silently_drops_without_active_receivers() {
-        let (tx, rx) = watch::channel(TunnelStatus::Pending);
-        drop(rx);
-        let result = tx.send(TunnelStatus::Connected { ssh_pid: 42 });
-        assert!(result.is_err(), "send must fail when receiver_count == 0");
-        // And critically — the value did NOT update. A later
-        // subscriber sees the old initial value.
-        let mut new_rx = tx.subscribe();
-        assert_eq!(
-            *new_rx.borrow_and_update(),
-            TunnelStatus::Pending,
-            "plain send drops the update when no receivers are alive — \
-             this is exactly the bug we fixed by switching to send_replace"
-        );
-    }
-
     #[test]
     fn open_circuit_keeps_retrying_slowly_until_connected() {
         let mut retry = RetryState::default();
