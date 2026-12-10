@@ -9,7 +9,6 @@ import type {
   AppStateSnapshot,
   PaneNodeSnapshot,
   WorkspaceSnapshot,
-  SurfaceSnapshot,
 } from "@/tauri/types";
 import { basename, tailSegments, segmentCount } from "@/lib/path";
 import { shareStructural } from "@/lib/structural-share";
@@ -997,14 +996,6 @@ export function findWorkspaceIdForPane(
 ): string | null {
   if (!state.appState) return null;
   return getCachedPaneWorkspaceIndex(state.appState).get(paneId) ?? null;
-}
-
-export function useActiveSurface(): SurfaceSnapshot | null {
-  return useAppStore((s) => {
-    const ws = selectActiveWorkspace(s);
-    if (!ws) return null;
-    return ws.surfaces.find((sf) => sf.surface_id === ws.active_surface_id) ?? null;
-  });
 }
 
 // Project grouping — groups unsorted workspaces by their project root directory

@@ -625,7 +625,6 @@ export interface HandoffPacket {
 
 // ── Workspace & Layout ──
 
-export type LayoutPreset = "single" | "pair" | "quad" | "six" | "shell_browser";
 export type FileStatus =
   | "added"
   | "modified"
@@ -1060,13 +1059,6 @@ export interface ModelSelection {
   reasoning: string | null;
   context: string | null;
 }
-
-/** Step 12 Stage 1 — driver-equals-instance shim (`"claude"` /
- *  `"codex"` / `"opencode"`). v2 lifts this to a richer
- *  `(driver, instance)` map; today it round-trips with
- *  `AgentChatProviderKind` so any payload carrying either field
- *  decodes interchangeably. */
-export type ProviderInstanceId = AgentChatProviderKind;
 
 /** Step 12 Stage 1 — diagnostic snapshot returned by
  *  `opencode_check_availability`. Mirrors the Rust struct in
@@ -1780,31 +1772,6 @@ export interface FileAttachmentInfo {
 // `src-tauri/src/web_remote/` exactly — serde serializes them
 // snake_case, so every field name below matches the Rust field name.
 // The `web-remote-state-changed` event payload is `WebRemoteStatus`.
-
-/** Persisted, user-controlled server config. Mirrors
- *  `web_remote::WebRemoteConfig`. */
-export interface WebRemoteConfig {
-  enabled: boolean;
-  port: number;
-  require_approval: boolean;
-  /** Which interfaces the server binds: `all` (0.0.0.0) | `tailscale`
-   *  (tailnet + loopback) | `loopback` (this device only). Optional so a
-   *  config persisted before the field existed loads as `all`; the Rust
-   *  payload always sends it. */
-  bind_scope?: WebRemoteBindScope;
-  /** Account mode (Stage A) master toggle. When on, a browser can sign in with
-   *  the desktop's Codemux account via `POST /api/pair-account` instead of a
-   *  pairing code. Optional so legacy configs load as off. */
-  account_mode_enabled?: boolean;
-  /** "Trust browsers on my account without approval" opt-out. When off
-   *  (default), account-minted sessions start pending approval regardless of
-   *  `require_approval`; when on they connect immediately. */
-  trust_account_browsers?: boolean;
-  /** Master toggle for the from-anywhere iroh (relay) transport. When on and
-   *  the server is enabled, the desktop binds an iroh endpoint reachable by
-   *  `node_id`. Optional so legacy configs load as off. */
-  relay_mode_enabled?: boolean;
-}
 
 /** Bind-scope choices for the remote server. Mirrors the `BIND_SCOPE_*`
  *  constants in `web_remote::mod`. */

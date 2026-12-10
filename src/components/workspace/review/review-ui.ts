@@ -36,8 +36,6 @@ export const tzRowTitle = "text-body";
 export const tzPanelHeader = "text-body-lg";
 /** The PR title in a panel. */
 export const tzPanelTitle = "text-lead";
-/** The PR title on the full-screen page, where there is room for it. */
-export const tzPageTitle = "text-[1.0625rem]";
 /** Check-log excerpts — mono, quieter than the diff it explains. */
 export const tzLog = "text-body-sm";
 

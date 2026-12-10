@@ -54,10 +54,3 @@ export function sdkImportMap(): Record<string, string> {
   };
   return cached;
 }
-
-export const ALLOWED_SPECIFIERS = [
-  "@codemux/sdk",
-  "react",
-  "react/jsx-runtime",
-  "react/jsx-dev-runtime",
-] as const;

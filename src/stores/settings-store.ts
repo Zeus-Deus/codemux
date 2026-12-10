@@ -207,10 +207,6 @@ export const selectTerminalColorTheme = (s: SettingsStore): string =>
 export const selectLegacyTerminalFontFamily = (s: SettingsStore): string | undefined =>
   s.settings["terminal.font_family"];
 
-export const selectPalette = (s: SettingsStore): AppearancePalette =>
-  (s.settings["appearance.palette"] ??
-    SETTINGS_DEFAULTS["appearance.palette"]!) as AppearancePalette;
-
 export const selectDensity = (s: SettingsStore): AppearanceDensity =>
   (s.settings["appearance.density"] ??
     SETTINGS_DEFAULTS["appearance.density"]!) as AppearanceDensity;

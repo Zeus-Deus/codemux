@@ -8,8 +8,6 @@
  * values from a newer version); nothing reads the raw response directly.
  */
 
-export const PLUGIN_API_VERSION = 1;
-
 export const PLUGIN_CAPABILITIES = [
   "storage",
   "settings",

@@ -52,8 +52,6 @@ function invocation(item: ToolCallItem): { name: string; output: unknown; failed
   return { name: item.tool_name, output: item.result_content, failed: false };
 }
 
-export const isPluginInvokeTool = (item: ToolCallItem) => TOOL_NAME.test(invocation(item).name);
-
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const encoder = new TextEncoder();
 
