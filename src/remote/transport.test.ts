@@ -425,13 +425,16 @@ describe("liveness", () => {
     const { transport, rec } = newTransport();
     const ws = await connect(transport);
 
-    await vi.advanceTimersByTimeAsync(24_000);
+    await vi.advanceTimersByTimeAsync(4_000);
     expect(probes(ws)).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(probes(ws)).toHaveLength(1);
 
     // Half-open: the socket never fires onclose on its own.
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(rec.statuses).toEqual(["connected"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Detected 15s after the last frame.
     expect(rec.statuses).toEqual(["connected", "reconnecting"]);
     expect(ws.onmessage).toBeNull();
 
@@ -444,11 +447,13 @@ describe("liveness", () => {
     const { transport, rec } = newTransport();
     const ws = await connect(transport);
 
-    await vi.advanceTimersByTimeAsync(26_000);
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(probes(ws)).toHaveLength(1);
     // Not the probe's reply, just traffic queued ahead of it.
     ws.recvText({ t: "event", event: "x", payload: null });
+    // Silence resumes, so the next probe goes out 5s later; still not 10s past it.
     await vi.advanceTimersByTimeAsync(12_000);
+    expect(probes(ws)).toHaveLength(2);
     expect(rec.statuses).toEqual(["connected"]);
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
@@ -459,7 +464,7 @@ describe("liveness", () => {
     const ws = await connect(transport);
     const big = expect(transport.invoke("get_terminal_scrollback")).rejects.toThrow(/connection lost/);
 
-    await vi.advanceTimersByTimeAsync(26_000);
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(probes(ws)).toHaveLength(1);
     // Past the idle probe timeout, but the big reply could still be arriving.
     await vi.advanceTimersByTimeAsync(30_000);
@@ -475,7 +480,7 @@ describe("liveness", () => {
     const { transport, rec } = newTransport();
     const ws = await connect(transport) as FakeWebSocket & { onactivity?: (() => void) | null };
 
-    await vi.advanceTimersByTimeAsync(26_000);
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(probes(ws)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(8_000);
     ws.onactivity?.();

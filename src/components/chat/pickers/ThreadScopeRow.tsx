@@ -36,11 +36,11 @@ const EMPTY_WORKSPACES: WorkspaceSnapshot[] = [];
 
 /** Scope row — the quiet line of "label value ⌄" controls under the
  *  composer box: no border or fill, text with space around it. Shared with
- *  the running-thread Context Row. */
+ *  the running-thread Context Row. The row itself stays transparent so the
+ *  landing art shows through the gaps; each control carries
+ *  `COMPOSER_STRIP_SURFACE` so its label stays legible. */
 export const SCOPE_STRIP_INSET = "w-full px-0.5 pt-1.5";
-export const SCOPE_STRIP =
-  "flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 " +
-  COMPOSER_STRIP_SURFACE;
+export const SCOPE_STRIP = "flex w-full flex-wrap items-center gap-x-3 gap-y-0.5";
 
 function formatRelativeTime(unixSeconds: number): string {
   const now = Math.floor(Date.now() / 1000);
@@ -228,7 +228,10 @@ function DeviceCheckoutLabel({ hostId }: { hostId: number }) {
     useHosts().find((h) => h.id === hostId)?.name ?? "the device";
   return (
     <span
-      className="inline-flex h-6.5 shrink-0 items-center gap-1.5 px-1.5 text-label text-subtle-foreground"
+      className={cn(
+        "inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label text-subtle-foreground",
+        COMPOSER_STRIP_SURFACE,
+      )}
       title={`Works on the branch checked out on ${deviceName}`}
     >
       <GitBranch className="size-3.5 text-muted-foreground" />

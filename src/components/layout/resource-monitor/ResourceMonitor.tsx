@@ -24,7 +24,12 @@ import {
   activateTerminalSession,
   getResourceMetrics,
 } from "@/tauri/commands";
-import type { ResourceSessionMetrics } from "@/tauri/types";
+import { toast } from "@/lib/toast";
+import type {
+  ResourceDiskMetrics,
+  ResourceDiskRole,
+  ResourceSessionMetrics,
+} from "@/tauri/types";
 import {
   selectShowResourceMonitor,
   useSyncedSettingsStore,
@@ -32,9 +37,13 @@ import {
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { AppResourceSection } from "./AppResourceSection";
 import { MetricBadge } from "./MetricBadge";
-import type { SortOption } from "./types";
+import type { SortOption, UsageSeverity } from "./types";
 import { formatCpu, formatMemory, formatPercent } from "./utils/formatters";
-import { getTrackedHostMemorySeverity } from "./utils/resource-severity";
+import { createLowDiskNotifier, type LowDiskNotice } from "./utils/low-disk-notifier";
+import {
+  getDiskSeverity,
+  getTrackedHostMemorySeverity,
+} from "./utils/resource-severity";
 import { WorkspaceResourceSection } from "./WorkspaceResourceSection";
 
 const SORT_LABELS: Record<SortOption, string> = {
@@ -42,6 +51,40 @@ const SORT_LABELS: Record<SortOption, string> = {
   cpu: "CPU",
   name: "Name",
 };
+
+const DISK_LABELS: Record<ResourceDiskRole, string> = {
+  app_data: "Codemux data disk",
+  workspace: "Workspace disk",
+};
+
+const DISK_LOCATIONS: Record<ResourceDiskRole, string> = {
+  app_data: "the disk holding Codemux's data",
+  workspace: "the active workspace's disk",
+};
+
+const NO_DISKS: ResourceDiskMetrics[] = [];
+
+// Module-level so the title bar's several monitor instances, which share one
+// query, announce a low disk once between them.
+let nextLowDiskNotices = createLowDiskNotifier();
+
+/** Forget which low-disk levels were announced, so tests start clean. */
+export function resetLowDiskNoticesForTests(): void {
+  nextLowDiskNotices = createLowDiskNotifier();
+}
+
+function showLowDiskToast(notice: LowDiskNotice) {
+  const free = formatMemory(notice.availableBytes);
+  const fire = notice.severity === "high" ? toast.error : toast.warning;
+  fire(
+    notice.severity === "high" ? "Disk is almost full" : "Disk space is low",
+    {
+      // Keyed per volume: escalating to "almost full" replaces the warning.
+      id: `low-disk-${notice.role}`,
+      description: `${free} free on ${DISK_LOCATIONS[notice.role]}. Free up space to avoid failed saves, git operations, and worktree creation.`,
+    },
+  );
+}
 
 function getTrackedMemorySharePercent(
   totalMemory: number,
@@ -113,6 +156,15 @@ export function ResourceMonitor({
         ? "bg-warning"
         : "bg-muted-foreground";
 
+  const disks = snapshot?.disks ?? NO_DISKS;
+  useEffect(() => {
+    for (const notice of nextLowDiskNotices(disks)) showLowDiskToast(notice);
+  }, [disks]);
+  const diskSeverity = disks.reduce<UsageSeverity>((worst, disk) => {
+    const severity = getDiskSeverity(disk.available_bytes, disk.total_bytes);
+    return severity === "high" || worst === "normal" ? severity : worst;
+  }, "normal");
+
   const totalUsage = useMemo(
     () => ({
       cpu: snapshot?.total_cpu ?? 0,
@@ -163,7 +215,10 @@ export function ResourceMonitor({
               variant={variant}
               size="icon-sm"
               aria-label="Resource monitor"
-              className={cn("text-muted-foreground", className)}
+              aria-description={
+                diskSeverity === "normal" ? undefined : "Disk space is low"
+              }
+              className={cn("relative text-muted-foreground", className)}
             >
               {/* Explicit 14px: `size="icon-sm"` sets no `[&_svg]` size, so
                   dropping this would fall through to the button base's
@@ -171,12 +226,24 @@ export function ResourceMonitor({
                   legacy title bar too. 14px also matches the neighbouring
                   titlebar glyphs (PanelLeft/PanelRight, preset tiles). */}
               <Cpu className="size-3.5" />
+              {diskSeverity !== "normal" && (
+                <span
+                  aria-hidden
+                  data-testid="resource-monitor-disk-dot"
+                  className={cn(
+                    "absolute top-1 right-1 size-1.5 rounded-full",
+                    diskSeverity === "high" ? "bg-bad" : "bg-warning",
+                  )}
+                />
+              )}
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>
         <TooltipContent side="bottom">
           {snapshot
-            ? `Resources · ${formatMemory(snapshot.total_memory)}`
+            ? `Resources · ${formatMemory(snapshot.total_memory)}${
+                diskSeverity === "normal" ? "" : " · Disk space low"
+              }`
             : "Resource monitor"}
         </TooltipContent>
       </Tooltip>
@@ -277,6 +344,13 @@ export function ResourceMonitor({
                   system RAM
                 </TooltipContent>
               </Tooltip>
+              {disks.length > 0 && (
+                <div className="mt-3 flex flex-col gap-1">
+                  {disks.map((disk) => (
+                    <DiskRow key={disk.role} disk={disk} />
+                  ))}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -314,5 +388,43 @@ export function ResourceMonitor({
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** One volume's free space; tinted once it crosses a disk threshold. */
+function DiskRow({ disk }: { disk: ResourceDiskMetrics }) {
+  const severity = getDiskSeverity(disk.available_bytes, disk.total_bytes);
+  return (
+    <div
+      data-testid={`resource-disk-${disk.role}`}
+      className="flex items-center justify-between gap-2 text-label"
+    >
+      <span className="flex items-center gap-1.5 text-muted-foreground">
+        {DISK_LABELS[disk.role]}
+        {severity !== "normal" && (
+          <span
+            role="img"
+            aria-label={severity === "high" ? "Disk almost full" : "Disk space low"}
+            className={cn(
+              "size-1.5 shrink-0 rounded-full",
+              severity === "high" ? "bg-bad" : "bg-warning",
+            )}
+          />
+        )}
+      </span>
+      <span
+        className={cn(
+          "tabular-nums",
+          severity === "high"
+            ? "text-bad"
+            : severity === "elevated"
+              ? "text-warning"
+              : "text-foreground",
+        )}
+      >
+        {formatMemory(disk.available_bytes)} free of{" "}
+        {formatMemory(disk.total_bytes)}
+      </span>
+    </div>
   );
 }

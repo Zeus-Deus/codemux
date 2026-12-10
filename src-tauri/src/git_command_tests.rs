@@ -2,7 +2,10 @@
 //! `core.fsmonitor`), so every git Codemux starts goes through
 //! [`git_command`] and carries the agent-process marker.
 
-use super::{git_command, git_command_tokio, run_git, source_control_cli_command, GIT_PROCESS_KIND};
+use super::{
+    git_command, git_command_tokio, git_output_within, git_timeout, run_git, source_control_cli_command,
+    GIT_LOCAL_TIMEOUT, GIT_LONG_TIMEOUT, GIT_PROCESS_KIND,
+};
 use crate::control_identity::AGENT_PROCESS_ENV;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -597,4 +600,48 @@ fn test_module_file(path: &Path, text: &str, code: &str, item: Range<usize>) -> 
     let base = if owns_dir { dir.to_path_buf() } else { path.with_extension("") };
     let file = [base.join(format!("{name}.rs")), base.join(name).join("mod.rs")].into_iter().find(|file| file.exists());
     Some(file.unwrap_or_else(|| panic!("{}: cannot find the file of test module `{name}`", path.display())))
+}
+
+/// Remote and hook-running commands get the long deadline; everything else,
+/// including reads behind global options, gets the local one.
+#[test]
+fn git_timeout_follows_the_subcommand() {
+    let timeout = |args: &[&str]| {
+        let mut cmd = git_command();
+        cmd.args(args);
+        git_timeout(&cmd)
+    };
+    for args in [
+        &["push", "-u", "origin", "main"][..],
+        &["fetch"],
+        &["-c", "user.name=x", "commit", "-m", "m"],
+        &["--git-dir", "/tmp/status", "worktree", "add", "p", "b"],
+        &["merge", "--no-ff", "topic"],
+    ] {
+        assert_eq!(timeout(args), GIT_LONG_TIMEOUT, "{args:?}");
+    }
+    for args in [
+        &["status", "--porcelain=v1", "-z"][..],
+        &["--literal-pathspecs", "diff", "--", "push"],
+        &["-c", "core.fsmonitor=false", "rev-parse", "HEAD"],
+        &["worktree", "list", "--porcelain"],
+        &[],
+    ] {
+        assert_eq!(timeout(args), GIT_LOCAL_TIMEOUT, "{args:?}");
+    }
+}
+
+/// Git stuck on something it runs (here an alias standing in for a hung
+/// fsmonitor or textconv driver) is stopped at the deadline with a clear
+/// error instead of blocking its caller forever.
+#[cfg(unix)]
+#[test]
+fn git_that_hangs_is_stopped_at_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = git_command();
+    cmd.current_dir(dir.path()).args(["-c", "alias.hang=!sleep 30", "hang"]);
+    let started = std::time::Instant::now();
+    let err = git_output_within(cmd, std::time::Duration::from_millis(300)).unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "the deadline must be enforced");
+    assert_eq!(err, "git hang did not finish within 300ms and was stopped");
 }

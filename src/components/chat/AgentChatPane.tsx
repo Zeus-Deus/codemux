@@ -2641,10 +2641,12 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
           });
         }
       } catch (err) {
-        // Deliberately NO local settle here. A rejection is a transport or
-        // gating failure — a busy sidecar answering `interrupt RPC failed`,
-        // a registry miss — and none of those prove the turn stopped; the
-        // provider may still be streaming into this transcript. Settling on
+        // Deliberately NO local settle here. A rejection is a gating or
+        // teardown failure — a registry miss, a session that would not shut
+        // down — and none of those prove the turn stopped; the provider may
+        // still be streaming into this transcript. (A provider that fails or
+        // ignores the interrupt is torn down by the backend, which then
+        // answers `false` above.) Settling on
         // one clears `streaming` for good (only a fresh `running` re-arms
         // it), leaving text arriving under no spinner and no Stop button.
         // "Nothing was running" is reported as `false` above instead, which
