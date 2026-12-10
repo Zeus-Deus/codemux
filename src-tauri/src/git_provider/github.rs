@@ -9,7 +9,7 @@ use std::path::Path;
 use super::detect::ProviderKind;
 use super::provider::{Capabilities, OperationCapabilities, SourceControlProvider};
 use crate::github::{
-    self, CheckInfo, DeploymentInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
+    self, CheckInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
     PrOverviewStats, PrReviewThread, PrTimelineEvent, PrsOverview, PullRequestInfo, ReviewComment,
     SourcedPr,
 };
@@ -327,14 +327,6 @@ impl SourceControlProvider for GitHubProvider {
         body: &str,
     ) -> Result<(), String> {
         github::submit_pr_review(repo_path, number, event, body)
-    }
-
-    fn pull_request_deployments(
-        &self,
-        repo_path: &Path,
-        number: u32,
-    ) -> Result<Vec<DeploymentInfo>, String> {
-        github::get_pr_deployments(repo_path, number)
     }
 
     fn pull_request_timeline(

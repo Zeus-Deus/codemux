@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::detect::ProviderKind;
 use crate::github::{
-    CheckInfo, DeploymentInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
+    CheckInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
     PrOverviewStats, PrReviewThread, PrSource, PrTimelineEvent, PrsOverview, PullRequestInfo,
     ReviewComment, SourcedPr,
 };
@@ -440,12 +440,6 @@ pub trait SourceControlProvider: Send + Sync {
         event: &str,
         body: &str,
     ) -> Result<(), String>;
-
-    fn pull_request_deployments(
-        &self,
-        repo_path: &Path,
-        number: u32,
-    ) -> Result<Vec<DeploymentInfo>, String>;
 
     /// The host's own history of a pull request, oldest first.
     ///

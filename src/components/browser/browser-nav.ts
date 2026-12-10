@@ -3,8 +3,7 @@
  *
  * Two surfaces drive the same Chromium — the main-area pane's
  * {@link BrowserToolbar} and the right-panel deck's browser pane bar — and
- * both go through the agent-browser command channel rather than the
- * `browser_history_back`/`browser_reload` Tauri commands, so a click and an
+ * both go through the agent-browser command channel, so a click and an
  * agent's `codemux browser back` take the identical path.
  *
  * `sessionId` is always the session's `cli_session_name` where one exists

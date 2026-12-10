@@ -1944,21 +1944,6 @@ pub fn create_run_checkpoint_blocking(
     Ok(db.get_agent_chat_checkpoint(thread_id).or(Some(record)))
 }
 
-/// Synchronous core of the restore path. Blocking — run it on a
-/// blocking thread. Public for integration tests.
-pub fn restore_run_checkpoint_blocking(db: &DatabaseStore, thread_id: &str) -> Result<(), String> {
-    let record = db
-        .get_agent_chat_checkpoint(thread_id)
-        .ok_or_else(|| "No checkpoint is recorded for this chat.".to_string())?;
-    crate::git::git_checkpoint_restore(
-        std::path::Path::new(&record.repo_path),
-        &record.snapshot_commit,
-        &record.head_commit,
-        record.branch.as_deref(),
-        &crate::git::pre_restore_ref_name(thread_id),
-    )
-}
-
 /// Legacy run-start checkpoint helper with the opt-in gate injected. Kept
 /// public for migration/backward-compatibility tests; new sessions use the
 /// per-turn dispatch checkpoints below.
@@ -2011,38 +1996,6 @@ pub fn spawn_run_checkpoint_with_gate<R: Runtime>(
             ),
         }
     });
-}
-
-/// Return the rollback checkpoint recorded for a thread, if any.
-///
-/// Not gated on the feature flag (mirrors `agent_chat_list_sessions`):
-/// the header should render "no checkpoint" rather than an error
-/// string when the flag is off.
-#[tauri::command]
-pub async fn agent_chat_get_checkpoint(
-    db: State<'_, DatabaseStore>,
-    thread_id: String,
-) -> Result<Option<AgentChatCheckpointRecord>, String> {
-    Ok(db.get_agent_chat_checkpoint(&thread_id))
-}
-
-/// Roll the workspace back to the checkpoint taken when this run
-/// started. Mutates the working tree — the UI confirms first.
-#[tauri::command]
-pub async fn agent_chat_restore_checkpoint<R: Runtime>(
-    app: AppHandle<R>,
-    thread_id: String,
-) -> Result<(), String> {
-    let observability: State<'_, ObservabilityStore> = app.state();
-    feature_flag_on(&observability)?;
-    // Blocking pool, same rationale as commands/git.rs: a wedged git
-    // subprocess must not freeze the GTK main thread.
-    tokio::task::spawn_blocking(move || {
-        let db: State<'_, DatabaseStore> = app.state();
-        restore_run_checkpoint_blocking(&db, &thread_id)
-    })
-    .await
-    .map_err(|e| format!("agent_chat_restore_checkpoint task join failed: {e}"))?
 }
 
 // ── Per-turn checkpoints with provider conversation rollback ────────
@@ -6048,44 +6001,6 @@ pub async fn agent_chat_set_model<R: Runtime>(
     }
 }
 
-/// Change the provider's service-speed tier without replacing its live
-/// conversation. Persist only accepted changes so a rejected tier does not
-/// become the next startup's setting. A missing live session is still saved
-/// so the next auto-resume applies the user's choice.
-#[tauri::command]
-pub async fn agent_chat_set_fast_mode<R: Runtime>(
-    app: AppHandle<R>,
-    provider: ProviderKind,
-    thread_id: ThreadId,
-    fast_mode: bool,
-) -> Result<(), String> {
-    let native_gate = native_thread_gate(&app, &thread_id.0);
-    let _native_guard = native_gate.dispatch.clone().lock_owned().await;
-    let observability: State<'_, ObservabilityStore> = app.state();
-    feature_flag_on(&observability)?;
-    let registry: State<'_, ProviderRegistry> = app.state();
-    let impl_ = lookup_provider(&registry, provider).await?;
-    // Serialize tier changes with cold-session resume so it cannot adopt
-    // the old persisted tier between applying and saving this choice.
-    let lock = resume_lock_for(&thread_id.0);
-    let _guard = lock.lock().await;
-    match impl_.set_fast_mode(thread_id.clone(), fast_mode).await {
-        Ok(()) | Err(ProviderError::SessionNotFound { .. }) => {}
-        Err(err) => return Err(provider_err(err)),
-    }
-    {
-        let db: State<'_, DatabaseStore> = app.state();
-        let config = AgentChatSessionConfig {
-            fast_mode: Some(fast_mode),
-            ..AgentChatSessionConfig::default()
-        };
-        if let Err(error) = db.update_agent_chat_session_config(&thread_id.0, &config) {
-            eprintln!("[codemux::agent_chat] failed to persist Fast mode config: {error}");
-        }
-    }
-    Ok(())
-}
-
 /// Apply and persist a provider-native service tier without replacing the thread.
 #[tauri::command]
 pub async fn agent_chat_set_service_tier<R: Runtime>(
@@ -7566,8 +7481,7 @@ pub(crate) async fn open_thread_pane_checked<R: Runtime>(
 /// when no row exists for the thread.
 ///
 /// Not gated on the feature flag, consistent with the other DB-only
-/// history commands (`agent_chat_list_sessions`,
-/// `agent_chat_get_checkpoint`): the pane should fall back to defaults
+/// history commands (`agent_chat_list_sessions`): the pane should fall back to defaults
 /// rather than surface a feature-flag error string when the flag is off.
 #[tauri::command]
 pub async fn agent_chat_get_session(

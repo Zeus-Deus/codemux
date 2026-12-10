@@ -1,6 +1,6 @@
 use crate::git_provider::{self, Operation, SourceControlProvider};
 use crate::github::{
-    CheckInfo, DeploymentInfo, GitHubIssue, InlineReviewComment, LinkedIssue,
+    CheckInfo, GitHubIssue, InlineReviewComment, LinkedIssue,
     PullRequestInfo,
 };
 use crate::state::AppStateStore;
@@ -573,15 +573,6 @@ pub async fn submit_pr_review_with_comments(
     })
     .await
     .map_err(|e| format!("submit_pr_review_with_comments task join failed: {e}"))?
-}
-
-#[tauri::command]
-pub async fn get_pr_deployments(path: String, pr_number: u32) -> Result<Vec<DeploymentInfo>, String> {
-    tokio::task::spawn_blocking(move || {
-        provider_for(&path, Operation::ListRead)?.pull_request_deployments(Path::new(&path), pr_number)
-    })
-    .await
-    .map_err(|e| format!("get_pr_deployments task join failed: {e}"))?
 }
 
 /// The host's history of one pull request, oldest first.

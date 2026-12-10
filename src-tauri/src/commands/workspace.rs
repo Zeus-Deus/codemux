@@ -3136,39 +3136,6 @@ pub fn set_ai_commit_message_model<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn set_ai_resolver_cli<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    cli: Option<String>,
-) -> Result<(), String> {
-    state.set_ai_resolver_cli(cli);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_ai_resolver_model<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    model: Option<String>,
-) -> Result<(), String> {
-    state.set_ai_resolver_model(model);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_ai_resolver_strategy<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    strategy: String,
-) -> Result<(), String> {
-    state.set_ai_resolver_strategy(strategy);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
 pub fn create_tab<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppStateStore>,

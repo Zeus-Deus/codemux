@@ -1681,18 +1681,6 @@ impl AppStateStore {
         self.inner.lock().unwrap().config.ai_commit_message_model = model;
     }
 
-    pub fn set_ai_resolver_cli(&self, cli: Option<String>) {
-        self.inner.lock().unwrap().config.ai_resolver_cli = cli;
-    }
-
-    pub fn set_ai_resolver_model(&self, model: Option<String>) {
-        self.inner.lock().unwrap().config.ai_resolver_model = model;
-    }
-
-    pub fn set_ai_resolver_strategy(&self, strategy: String) {
-        self.inner.lock().unwrap().config.ai_resolver_strategy = strategy;
-    }
-
     pub fn active_terminal_session_id(&self) -> Option<SessionId> {
         let snapshot = self.inner.lock().unwrap();
         let workspace = snapshot
@@ -5875,24 +5863,6 @@ impl AppStateStore {
             .find(|terminal| terminal.session_id.0 == session)
             .map(|t| t.adapter_captures.clone())
             .unwrap_or_default()
-    }
-
-    /// Clear all adapter captures for a terminal session (e.g. when user clicks "Start fresh").
-    /// Returns whether anything was actually cleared.
-    pub fn clear_terminal_adapter_captures(&self, session: &str) -> bool {
-        let mut snapshot = self.inner.lock().unwrap();
-        if let Some(terminal) = snapshot
-            .terminal_sessions
-            .iter_mut()
-            .find(|terminal| terminal.session_id.0 == session)
-        {
-            if terminal.adapter_captures.is_empty() {
-                return false;
-            }
-            terminal.adapter_captures.clear();
-            return true;
-        }
-        false
     }
 
     pub fn update_terminal_session_size(&self, session: &str, cols: u16, rows: u16) -> bool {
@@ -13486,9 +13456,8 @@ mod tests {
         assert!(store.stamped_snapshot().snapshot_revision > stamped.snapshot_revision);
     }
 
-    /// The hook endpoint re-sends the same agent session id on every event and
-    /// the `clear_adapter_captures` command can fire on an already-empty
-    /// session; both now emit only when they changed something.
+    /// The hook endpoint re-sends the same agent session id on every event;
+    /// it emits only when the capture changed something.
     #[test]
     fn adapter_capture_writes_report_whether_they_changed_anything() {
         let store = AppStateStore::default();
@@ -13502,15 +13471,6 @@ mod tests {
         );
         assert!(store.set_terminal_adapter_capture(&session_id, "claude_session_id", "uuid-b"));
         assert!(!store.set_terminal_adapter_capture("no-such-session", "k", "v"));
-
-        assert!(store.clear_terminal_adapter_captures(&session_id));
-        assert!(
-            !store.clear_terminal_adapter_captures(&session_id),
-            "clearing an already-empty capture set mutates nothing"
-        );
-        assert!(store
-            .get_terminal_adapter_captures(&session_id)
-            .is_empty());
     }
 
     /// `emit_terminal_status` writes the session's lifecycle fields into the app

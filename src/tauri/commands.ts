@@ -1164,8 +1164,6 @@ export const abortMerge = (path: string) =>
 export const continueMerge = (path: string, message: string) =>
   invoke("continue_merge", { path, message });
 
-// ── Resolver Branches ──
-
 // ── AI ──
 
 export const checkClaudeAvailable = () =>
@@ -1202,15 +1200,6 @@ export const setAiCommitMessageCli = (cli: string | null) =>
 
 export const setAiCommitMessageModel = (model: string | null) =>
   invoke("set_ai_commit_message_model", { model });
-
-export const setAiResolverCli = (cli: string | null) =>
-  invoke("set_ai_resolver_cli", { cli });
-
-export const setAiResolverModel = (model: string | null) =>
-  invoke("set_ai_resolver_model", { model });
-
-export const setAiResolverStrategy = (strategy: string) =>
-  invoke("set_ai_resolver_strategy", { strategy });
 
 // ── Browser ──
 

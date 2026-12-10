@@ -361,15 +361,6 @@ pub async fn get_default_branch(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn create_worktree(path: String, branch: String, new_branch: bool, base: Option<String>, pr_number: Option<u32>) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        crate::git::git_create_worktree(Path::new(&path), &branch, new_branch, base.as_deref(), pr_number)
-    })
-    .await
-    .map_err(|e| format!("create_worktree task join failed: {e}"))?
-}
-
-#[tauri::command]
 pub async fn remove_worktree(db: tauri::State<'_, crate::database::DatabaseStore>, worktree_path: String, branch: Option<String>, force: Option<bool>) -> Result<(), String> {
     let _hermes_lifecycle = crate::agent_provider::hermes::WORKTREE_LIFECYCLE.lock().await;
     if db.hermes_cleanup_pending_path(&worktree_path)? {

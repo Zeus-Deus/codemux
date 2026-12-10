@@ -110,9 +110,6 @@ impl Default for ObservabilityStore {
 }
 
 impl ObservabilityStore {
-    pub fn snapshot(&self) -> ObservabilitySnapshot {
-        self.inner.lock().unwrap().clone()
-    }
 
     pub fn log(
         &self,
