@@ -113,7 +113,8 @@ export function DiffPane({
     }
   }, [embedded]);
 
-  // Fetch file list on mount and periodically
+  // Fetch file list on mount and periodically. A hidden window runs no
+  // git; it catches up the moment it is shown again.
   useEffect(() => {
     const fetchFiles = () => {
       // Keep the previous array when the working tree hasn't moved: this
@@ -123,15 +124,21 @@ export function DiffPane({
         .then((next) => setFiles((prev) => keepIfUnchanged(prev, next)))
         .catch(console.error);
     };
-    fetchFiles();
-    const interval = setInterval(() => {
+    const poll = () => {
+      if (document.visibilityState === "hidden") return;
       fetchFiles();
       // The status row can stay the same while an agent rewrites a line
       // that was already changed (+1 −1 either way), so the open diff is
       // read again on every tick. An unchanged read renders nothing.
       setPollTick((n) => n + 1);
-    }, POLL_MS);
-    return () => clearInterval(interval);
+    };
+    fetchFiles();
+    const interval = setInterval(poll, POLL_MS);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [cwd]);
 
   // Fetch against-base file list when in that mode

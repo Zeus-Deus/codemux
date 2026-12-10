@@ -55,6 +55,16 @@ impl MockAgentCalls {
     }
 }
 
+/// How a faulted mock answers `interrupt_turn`.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub enum InterruptFault {
+    /// Reject the interrupt as a transport failure.
+    Fail(String),
+    /// Never answer the interrupt.
+    Hang,
+}
+
 /// Mock provider.
 ///
 /// Construct one per test; it is cheap to clone via `Arc`. The
@@ -78,6 +88,8 @@ pub struct MockAgentProvider {
     start_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     stop_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     stop_error: Mutex<Option<ProviderError>>,
+    /// What every `interrupt_turn` does instead of acknowledging.
+    interrupt_fault: Mutex<Option<InterruptFault>>,
     /// Threads `turn_active` reports as running a turn. The mock never
     /// runs turns itself, so tests set this to stand in for one.
     active_turns: Mutex<HashSet<ThreadId>>,
@@ -111,6 +123,7 @@ impl MockAgentProvider {
             start_gate: Mutex::new(None),
             stop_gate: Mutex::new(None),
             stop_error: Mutex::new(None),
+            interrupt_fault: Mutex::new(None),
             accepted_gate: Mutex::new(None),
             active_turns: Mutex::new(HashSet::new()),
             send_error: Mutex::new(None),
@@ -184,6 +197,13 @@ impl MockAgentProvider {
     #[allow(dead_code)]
     pub fn fail_next_stop(&self, error: ProviderError) {
         *self.stop_error.lock().unwrap() = Some(error);
+    }
+
+    /// Make every later `interrupt_turn` misbehave, standing in for a wedged
+    /// provider that never stops on its own.
+    #[allow(dead_code)]
+    pub fn fault_interrupts(&self, fault: InterruptFault) {
+        *self.interrupt_fault.lock().unwrap() = Some(fault);
     }
 
     /// Barrier after the provider has accepted the request, before its ACK.
@@ -360,7 +380,12 @@ impl AgentProvider for MockAgentProvider {
         turn_id: Option<TurnId>,
     ) -> Result<(), ProviderError> {
         self.calls.push(MockCall::InterruptTurn(thread_id, turn_id));
-        Ok(())
+        let fault = self.interrupt_fault.lock().unwrap().clone();
+        match fault {
+            None => Ok(()),
+            Some(InterruptFault::Fail(message)) => Err(ProviderError::RpcError { message }),
+            Some(InterruptFault::Hang) => std::future::pending().await,
+        }
     }
 
     async fn respond_to_request(

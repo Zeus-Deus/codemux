@@ -2148,7 +2148,11 @@ async fn codex_delayed_native_admission_is_denied_after_completed_stop() {
         json!([
             {"after":"turn/start","delay_ms":100,"emit":"server_request","method":"item/tool/call",
              "params":{"threadId":"c-1","turnId":"t-1","callId":"delayed-admission",
-                       "tool":"codemux_mcp__codemux__delegate_remote_task","arguments":input}}
+                       "tool":"codemux_mcp__codemux__delegate_remote_task","arguments":input}},
+            // Codex settles an interrupted turn even while a tool call is
+            // pending; without this the Stop would escalate to a teardown.
+            {"after":"turn/interrupt","emit":"notification","method":"turn/completed",
+             "params":{"threadId":"c-1","turnId":"t-1","status":"interrupted"}}
         ]),
     );
     let mcp = crate::mcp::registry::McpRegistry::new();

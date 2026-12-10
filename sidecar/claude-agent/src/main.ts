@@ -21,6 +21,7 @@ import {
   type JsonRpcId,
   type JsonRpcOutgoing,
 } from "./rpc.ts";
+import { LineSplitter } from "./line-reader.ts";
 import { logger } from "./logger.ts";
 import {
   buildMethods,
@@ -165,21 +166,17 @@ async function handleLine(raw: string): Promise<void> {
 }
 
 async function runStdinLoop(): Promise<void> {
-  const decoder = new TextDecoder();
-  let buffer = "";
+  const lines = new LineSplitter();
   for await (const chunk of process.stdin as AsyncIterable<Uint8Array>) {
-    buffer += decoder.decode(chunk, { stream: true });
-    while (true) {
-      const nl = buffer.indexOf("\n");
-      if (nl === -1) break;
-      const line = buffer.slice(0, nl);
-      buffer = buffer.slice(nl + 1);
+    // An over-long line throws; main() logs it and exits so the host
+    // fails pending requests instead of waiting on a lost frame.
+    for (const line of lines.push(chunk)) {
       await handleLine(line);
     }
   }
-  buffer += decoder.decode();
-  if (buffer.trim() !== "") {
-    await handleLine(buffer);
+  const rest = lines.finish();
+  if (rest.trim() !== "") {
+    await handleLine(rest);
   }
 }
 

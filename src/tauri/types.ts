@@ -411,10 +411,22 @@ export interface ResourceHostMetrics {
   load_average_1m: number;
 }
 
+/** `app_data` holds Codemux's SQLite database; `workspace` is the active
+ *  workspace's checkout, listed only when it sits on another volume. */
+export type ResourceDiskRole = "app_data" | "workspace";
+
+export interface ResourceDiskMetrics {
+  role: ResourceDiskRole;
+  total_bytes: number;
+  available_bytes: number;
+}
+
 export interface ResourceMetricsSnapshot {
   app: ResourceAppMetrics;
   workspaces: ResourceWorkspaceMetrics[];
   host: ResourceHostMetrics;
+  /** Free space per watched volume. Absent from older backends. */
+  disks?: ResourceDiskMetrics[];
   total_cpu: number;
   total_memory: number;
   collected_at: number;
