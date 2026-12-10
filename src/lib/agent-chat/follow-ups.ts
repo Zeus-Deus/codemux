@@ -9,6 +9,7 @@ import {
   type DelegationPhase,
 } from "./delegation";
 import type { ChatViewItem, SubagentView, ToolCallItem } from "./types";
+import { isRecord } from "@/lib/is-record";
 
 /**
  * Suggested follow-up tasks, frontend half of the contract.
@@ -37,10 +38,6 @@ export interface SuggestedTask {
   task: string;
   /** The agent's suggested default, when it named a known one. */
   provider: AgentChatProviderKind | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function text(value: unknown): string {

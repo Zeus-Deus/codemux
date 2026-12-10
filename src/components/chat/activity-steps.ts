@@ -14,6 +14,8 @@ import type {
 import type { ActivityStep, WorkEntry } from "./transcript-slots";
 import { computeLineDiff } from "./DiffView";
 import { describeToolCall } from "./ToolCallStatus";
+import { isRecord } from "@/lib/is-record";
+import { strOrNull } from "@/lib/agent-chat/tool-fields";
 
 /**
  * Pure derivations for the Activity block's step rows and rolled-up
@@ -490,14 +492,6 @@ function grepHitCount(result: unknown): number | null {
     if (/^.+?:\d+:/.test(line)) count += 1;
   }
   return count;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function strOrNull(v: unknown): string | null {
-  return typeof v === "string" ? v : null;
 }
 
 function contentToString(content: unknown): string {

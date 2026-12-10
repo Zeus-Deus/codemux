@@ -17,6 +17,7 @@ import {
   IMAGE_LIGHTBOX_MEDIA_CLASS,
 } from "@/components/chat/ImageLightbox";
 import { resolveAssetSrc } from "@/lib/asset-url";
+import { basename } from "@/lib/path";
 import { readChatImage, readLocalChatImage } from "@/tauri/commands";
 import {
   onAgentChatReplyImagesKept,
@@ -107,11 +108,6 @@ function requestBlobUrl({ path, read }: ImageCandidate): Promise<string> {
 async function settledBlobUrl(candidate: ImageCandidate): Promise<string> {
   await blobRequestCache.get(candidate.path)?.catch(() => undefined);
   return requestBlobUrl(candidate);
-}
-
-function basename(path: string): string {
-  const parts = path.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? path;
 }
 
 /** Conversation-owned copies of a reply's linked images, by the path the

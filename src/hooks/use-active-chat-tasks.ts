@@ -2,20 +2,8 @@ import { useMemo } from "react";
 
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import type { TasksSnapshot } from "@/tauri/events";
-import type { AgentChatProviderKind, PaneNodeSnapshot, WorkspaceSnapshot } from "@/tauri/types";
-
-function findPane(
-  node: PaneNodeSnapshot,
-  paneId: string,
-): PaneNodeSnapshot | null {
-  if (node.pane_id === paneId) return node;
-  if (node.kind !== "split") return null;
-  for (const child of node.children) {
-    const match = findPane(child, paneId);
-    if (match) return match;
-  }
-  return null;
-}
+import type { AgentChatProviderKind, WorkspaceSnapshot } from "@/tauri/types";
+import { findPane } from "@/lib/pane-navigation";
 
 /** Resolve task state for the focused leaf in the workspace's active surface. */
 export function useActiveChatTasks(workspace: WorkspaceSnapshot | null): {

@@ -3,9 +3,9 @@ import { FolderOpen, GitBranch, Plus } from "lucide-react";
 import { MenuKeycap } from "@/components/ui/menu-chrome";
 import {
   RecentProjectList,
-  describeError,
   useRecentProjects,
 } from "@/components/layout/recent-projects";
+import { describeError } from "@/lib/describe-error";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { openDroppedFolder, useProjectActions } from "@/hooks/use-project-actions";

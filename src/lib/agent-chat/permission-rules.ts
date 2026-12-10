@@ -15,6 +15,7 @@
  * always shows the exact rule text (`formatPermissionRule`) before the
  * user commits to it.
  */
+import { isRecord } from "@/lib/is-record";
 
 export type PermissionScope = "once" | "session" | "project" | "user";
 
@@ -201,8 +202,4 @@ function parentDirectory(path: string): string | null {
   if (!path.startsWith("/")) return null;
   const cut = path.lastIndexOf("/");
   return cut > 0 ? path.slice(0, cut) : null;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }

@@ -1,4 +1,5 @@
 import type { ChatViewItem, ToolCallItem } from "./types";
+import { isRecord } from "@/lib/is-record";
 
 const POSIX_ABSOLUTE = /^\//;
 const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
@@ -33,10 +34,6 @@ const CONTENT_KEYS = new Set([
   "old_str",
   "new_str",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isAbsoluteDirectory(value: unknown): value is string {
   return (

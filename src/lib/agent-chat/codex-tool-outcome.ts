@@ -1,11 +1,8 @@
 import type { CompletedItem } from "@/tauri/events";
+import { isRecord } from "@/lib/is-record";
 
 type ToolResult = Extract<CompletedItem, { kind: "tool_result" }>;
 type ToolResultStatus = "done" | "error" | "unconfirmed";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 /** Old Codex results retained the native item but hardcoded is_error=false.
  *  Read only identifiable native envelopes; stdout-only command history and

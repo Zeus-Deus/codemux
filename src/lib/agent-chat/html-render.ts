@@ -1,6 +1,7 @@
 import { contrastRatio, normalizeColor, type ThemeDefinition } from "@/lib/themes";
 
 import type { ToolCallItem } from "./types";
+import { isRecord } from "@/lib/is-record";
 
 /**
  * Agent HTML renders ("visual replies"): self-contained pages an agent shows
@@ -27,10 +28,6 @@ export interface HtmlRender {
 // name after a `__` separator. A same-named tool on another MCP server
 // (`mcp__my-codemux__html_render`, `mcp__other__html_render`) does not match.
 const TOOL_NAME = /(?:^|__)codemux__html_render$/;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** The tool's own name and arguments. Codex wraps dynamic tool calls in an
  *  item envelope (`{ tool, arguments }`); other providers send them as is. */

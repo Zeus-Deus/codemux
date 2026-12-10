@@ -13,6 +13,7 @@ import {
   type PluginView,
 } from "./contract";
 import { isPluginActive, pluginInactiveReason } from "./model";
+import { isRecord } from "@/lib/is-record";
 
 // Claude sees Codemux tools as `mcp__codemux__plugin_invoke` (or with the
 // server prefix repeated), Codex as `codemux_mcp__codemux__plugin_invoke` for
@@ -20,9 +21,6 @@ import { isPluginActive, pluginInactiveReason } from "./model";
 // in the server-scoped name after `__`. A same-named tool on another MCP server
 // does not match.
 const TOOL_NAME = /(?:^|__)codemux__plugin_invoke$/;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Codex's settled envelope reports a failed call outside the result blocks. */
 function codexEnvelopeFailed(content: unknown): boolean {

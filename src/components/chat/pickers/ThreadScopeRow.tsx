@@ -15,6 +15,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { compactRelativeTime } from "@/lib/relative-time";
 import {
   useAppStore,
   useHomeDir,
@@ -41,22 +42,6 @@ const EMPTY_WORKSPACES: WorkspaceSnapshot[] = [];
  *  `COMPOSER_STRIP_SURFACE` so its label stays legible. */
 export const SCOPE_STRIP_INSET = "w-full px-0.5 pt-1.5";
 export const SCOPE_STRIP = "flex w-full flex-wrap items-center gap-x-3 gap-y-0.5";
-
-function formatRelativeTime(unixSeconds: number): string {
-  const now = Math.floor(Date.now() / 1000);
-  const diff = now - unixSeconds;
-  if (diff < 60) return "now";
-  const mins = Math.floor(diff / 60);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo`;
-  const years = Math.floor(months / 12);
-  return `${years}y`;
-}
 
 export interface ThreadScopeRowProps {
   /** Resolved project root the checkout + branch controls scope to,
@@ -464,7 +449,7 @@ function BranchControl({
                         </Eyebrow>
                       )}
                       <span className="shrink-0 text-caption tabular-nums text-subtle-foreground">
-                        {formatRelativeTime(branch.last_commit_unix)}
+                        {compactRelativeTime(branch.last_commit_unix)}
                       </span>
                     </CommandItem>
                   );

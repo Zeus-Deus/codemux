@@ -30,6 +30,7 @@ import { sessionProviderLabel } from "@/lib/agent-chat/session-mentions";
 import { fallbackModelLabel } from "@/lib/agent-chat/capability-defaults";
 import { useSwitchHint } from "@/lib/agent-chat/provider-switch";
 import { cn } from "@/lib/utils";
+import { IS_MAC } from "@/lib/keybind-utils";
 import {
   pickerFavoriteKey,
   usePickerFavorites,
@@ -267,10 +268,8 @@ interface AcpRailEntry {
   name: string;
 }
 
-/** Platform check for the jump-shortcut modifier and its chip label
- *  ("⌘1" on macOS, "Ctrl+1" elsewhere). */
-const IS_MAC =
-  typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
+/** The jump-shortcut modifier's chip label ("⌘1" on macOS, "Ctrl+1"
+ *  elsewhere). */
 const JUMP_MOD_LABEL = IS_MAC ? "⌘" : "Ctrl+";
 
 /** Room the composer row's flexible gap keeps once the reveal has taken its

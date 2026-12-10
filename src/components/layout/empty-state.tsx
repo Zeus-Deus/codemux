@@ -11,9 +11,9 @@ import { useUIStore } from "@/stores/ui-store";
 import wordmark from "@/assets/codemux-wordmark.svg";
 import {
   RecentProjectList,
-  describeError,
   useRecentProjects,
 } from "./recent-projects";
+import { describeError } from "@/lib/describe-error";
 
 const WORDMARK_MASK = {
   mask: `url("${wordmark}") center / contain no-repeat`,
