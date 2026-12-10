@@ -36,10 +36,10 @@ function Landing() {
 }
 
 describe("thread-backdrop plugin", () => {
-  it("is an Official bundled plugin that ships on", () => {
+  it("is an Official bundled plugin that ships off", () => {
     const entry = bundledEntries().find((e) => e.meta.id === "thread-backdrop");
     expect(entry).toBeTruthy();
-    expect(meta.defaultEnabled).toBe(true);
+    expect(meta.defaultEnabled).toBe(false);
     expect(plugin.id).toBe(meta.id);
   });
 

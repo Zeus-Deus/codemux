@@ -1,3 +1,4 @@
+import "@fontsource/instrument-serif/latin-400-italic.css";
 import { useRef, type ReactElement, type ReactNode } from "react";
 import { LandingBackdropHost } from "@/contrib/react/landing-backdrop";
 import { Slot } from "@/contrib/react/slot";
@@ -84,7 +85,12 @@ export function ChatHomeLanding({
   const showHint = !!projectPicker && !hintSeen;
 
   // One question for every new chat, with or without a project picker.
-  let headline: ReactNode = "What should we work on?";
+  // The website's voice: a serif italic turn on the question's last word.
+  let headline: ReactNode = (
+    <>
+      What should we work <i className="cm-serif-accent">on?</i>
+    </>
+  );
   let subline: ReactNode = null;
   // Sits beside the headline, outside it, so the question reads alone.
   let headlineHint: ReactNode = null;
@@ -183,7 +189,7 @@ export function ChatHomeLanding({
         <>
         <div className={cn(CHAT_COLUMN, "flex flex-col gap-1.5")} data-backdrop-calm>
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-            <h1 className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-title font-semibold leading-tight tracking-tight text-foreground">
+            <h1 className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[2rem] font-medium leading-tight tracking-[-0.025em] text-foreground">
               {headline}
             </h1>
             {headlineHint}

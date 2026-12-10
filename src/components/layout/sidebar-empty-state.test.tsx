@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { PLATES, SidebarEmptyState, pickPlateIndex } from "./sidebar-empty-state";
+import { BRIAREUS_PLATE_SRCS } from "@/lib/plates";
+import { useSyncedSettingsStore } from "@/stores/synced-settings-store";
+import type { AppBackdropChoice } from "@/tauri/types";
+
+const initialSettings = useSyncedSettingsStore.getState().settings;
+function setBackdrop(backdrop: AppBackdropChoice) {
+  useSyncedSettingsStore.setState({
+    settings: { ...initialSettings, appearance: { ...initialSettings.appearance, backdrop } },
+  });
+}
 
 describe("pickPlateIndex", () => {
   it("never repeats the previous plate, for any draw", () => {
@@ -39,9 +49,11 @@ describe("SidebarEmptyState", () => {
     cleanup();
     vi.restoreAllMocks();
     localStorage.clear();
+    useSyncedSettingsStore.setState({ settings: initialSettings });
   });
 
   it("shows a different quote the next time the sidebar empties out", () => {
+    setBackdrop("none");
     vi.spyOn(Math, "random").mockReturnValue(0);
     render(<SidebarEmptyState filterName={null} />);
     const first = PLATES[0];
@@ -53,6 +65,18 @@ describe("SidebarEmptyState", () => {
     render(<SidebarEmptyState filterName={null} />);
     expect(screen.queryByText(`“${first.quote}”`)).not.toBeInTheDocument();
     expect(screen.getByText(`“${PLATES[1].quote}”`)).toBeInTheDocument();
+  });
+
+  it("draws a subject other than Briareus beside the hundred-handed backdrop", () => {
+    setBackdrop("titan");
+    for (const draw of [0, 0.3, 0.6, 0.99]) {
+      vi.spyOn(Math, "random").mockReturnValue(draw);
+      render(<SidebarEmptyState filterName={null} />);
+      const shown = PLATES.find((p) => screen.queryByText(`“${p.quote}”`));
+      expect(shown).toBeDefined();
+      expect(BRIAREUS_PLATE_SRCS.has(shown?.src ?? "")).toBe(false);
+      cleanup();
+    }
   });
 
   it("lets the first enabled plugin replace the plate, and restores it when the plugin goes", async () => {

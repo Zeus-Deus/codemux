@@ -108,7 +108,7 @@ import {
   clearBrowserCookies,
   clearAllBrowserData,
 } from "@/tauri/commands";
-import type { PresetStoreSnapshot, TerminalPreset, LaunchMode, AgentChatProviderKind, ModelSelection } from "@/tauri/types";
+import type { AppBackdropChoice, PresetStoreSnapshot, TerminalPreset, LaunchMode, AgentChatProviderKind, ModelSelection } from "@/tauri/types";
 import { useDetectedEditors } from "@/stores/editor-discovery-store";
 import { MultiProviderModelPicker } from "@/components/chat/pickers/MultiProviderModelPicker";
 import { EditorIcon } from "@/components/icons/editor-icon";
@@ -2120,6 +2120,22 @@ export function SettingsView() {
                 <section>
                   <SectionHeader title="Display" />
                   <SettingRow
+                    label="Backdrop"
+                    description="An engraving behind the workspace, inked in your theme's colours. None leaves plain surfaces."
+                  >
+                    <SegmentedControl<AppBackdropChoice>
+                      ariaLabel="Backdrop"
+                      value={syncedSettings.appearance.backdrop === "none" ? "none" : "titan"}
+                      onChange={(value) => {
+                        updateSyncedSetting("appearance", "backdrop", value).catch(console.error);
+                      }}
+                      options={[
+                        { value: "titan", label: "Hundred-handed" },
+                        { value: "none", label: "None" },
+                      ]}
+                    />
+                  </SettingRow>
+                  <SettingRow
                     label="Density"
                     description="Comfortable gives cards and lists more breathing room. Compact tightens padding and gaps to fit more on screen."
                     scope="device"
@@ -3208,7 +3224,7 @@ export function SettingsView() {
   );
 
   return (
-    <div className={cn("relative flex h-screen bg-sidebar", mobile && "flex-col")}>
+    <div data-settings-shell="" className={cn("relative flex h-screen bg-sidebar", mobile && "flex-col")}>
       {mobile && (
         <>
           <WindowChrome />
@@ -3242,6 +3258,7 @@ export function SettingsView() {
           // Sidebar surface: selection fills resolve to the sidebar's own.
           data-slot="sidebar"
           style={{ width: navWidth }}
+          data-settings-nav=""
           className="relative flex shrink-0 flex-col border-r border-line bg-sidebar"
         >
           <div data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-1.5 pr-3 pl-2">
@@ -3265,7 +3282,7 @@ export function SettingsView() {
         </nav>
       )}
 
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <main data-settings-main="" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         {!mobile && (
           <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-2 pr-1 pl-6">
             <h1 data-tauri-drag-region className="min-w-0 truncate text-body font-semibold text-foreground">

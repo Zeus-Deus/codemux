@@ -7,7 +7,8 @@ import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { formatKeyCombo } from "@/components/ui/menu-chrome";
 import { Button } from "@/components/ui/button";
 import { KbdKeys } from "@/components/ui/kbd";
-import { LAST_PLATE_KEY, PLATES, readLastPlate } from "@/lib/plates";
+import { BRIAREUS_PLATE_SRCS, LAST_PLATE_KEY, PLATES, readLastPlate } from "@/lib/plates";
+import { selectBackdrop, useSyncedSettingsStore } from "@/stores/synced-settings-store";
 import { useNewAgentAction } from "./sidebar-action-row";
 
 export { PLATES, type PlateEntry } from "@/lib/plates";
@@ -81,9 +82,13 @@ export function SidebarEmptyState({ filterName }: { filterName: string | null })
   // workspace goes away, so every idle stretch gets its own plate. The draw
   // is pure and the write happens in an effect, so StrictMode's doubled
   // initializer can't record a plate that never rendered.
-  const [index] = useState(() =>
-    pickPlateIndex(readLastPlate(), PLATES.length, Math.random()),
-  );
+  // With the hundred-handed backdrop on, skip his plates so the sidebar
+  // shows a different subject beside him rather than a second titan.
+  const backdropOn = useSyncedSettingsStore(selectBackdrop) !== "none";
+  const [index] = useState(() => {
+    const pool = PLATES.flatMap((p, i) => (backdropOn && BRIAREUS_PLATE_SRCS.has(p.src) ? [] : [i]));
+    return pool[pickPlateIndex(pool.indexOf(readLastPlate()), pool.length, Math.random())];
+  });
   useEffect(() => {
     try {
       localStorage.setItem(LAST_PLATE_KEY, String(index));

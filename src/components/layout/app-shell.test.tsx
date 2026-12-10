@@ -201,6 +201,7 @@ vi.mock("@/stores/synced-settings-store", () => ({
       updateSetting: updateSyncedSetting,
     }),
   ),
+  selectBackdrop: () => "none",
 }));
 
 // Only `applyTheme` is stubbed; the shell's theme resolution stays real so the

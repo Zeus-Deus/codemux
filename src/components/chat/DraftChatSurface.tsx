@@ -1599,6 +1599,7 @@ function DraftChatSurfaceInner({
   return (
     <div
       ref={surfaceRef}
+      data-draft-surface=""
       className="relative flex h-full w-full flex-col bg-background"
     >
       {!enableAgentChat && <DraftSurfaceHeader />}

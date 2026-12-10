@@ -111,6 +111,10 @@ pub struct AppearanceSettings {
     /// Show the resource monitor (CPU/memory) icon in the title bar.
     #[serde(default = "default_true")]
     pub show_resource_monitor: bool,
+    /// Engraved backdrop behind the workspace: "titan" or "none". Unknown
+    /// values from a newer client render as the default on older ones.
+    #[serde(default = "default_backdrop")]
+    pub backdrop: String,
 }
 
 impl Default for AppearanceSettings {
@@ -129,6 +133,7 @@ impl Default for AppearanceSettings {
             terminal_font_family: None,
             terminal_font_size: default_font_size(),
             show_resource_monitor: true,
+            backdrop: default_backdrop(),
         }
     }
 }
@@ -297,6 +302,9 @@ fn default_cursor() -> String {
 }
 fn default_base_branch() -> String {
     "main".into()
+}
+fn default_backdrop() -> String {
+    "titan".into()
 }
 fn default_true() -> bool {
     true
@@ -1121,6 +1129,7 @@ mod tests {
                 terminal_font_family: Some("Berkeley Mono".into()),
                 terminal_font_size: 18.5,
                 show_resource_monitor: false,
+                backdrop: "none".into(),
             },
             editor: EditorSettings {
                 default_ide: Some("cursor".into()),
@@ -1271,6 +1280,21 @@ mod tests {
         let explicit_off = r#"{"agent_chat":{"checkpoints_enabled":true,"background_browser_desktop_viewport":false}}"#;
         let parsed: UserSettings = serde_json::from_str(explicit_off).unwrap();
         assert!(!parsed.agent_chat.background_browser_desktop_viewport);
+    }
+
+    /// Appearance saved before the backdrop setting existed upgrades to the
+    /// engraved backdrop rather than failing to parse; a saved "none" stays.
+    #[test]
+    #[serial]
+    fn missing_backdrop_field_defaults_to_titan() {
+        let legacy = r#"{"appearance":{"theme":"ocean","show_resource_monitor":false}}"#;
+        let parsed: UserSettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.appearance.theme, "ocean");
+        assert_eq!(parsed.appearance.backdrop, "titan");
+
+        let explicit_none = r#"{"appearance":{"theme":"ocean","backdrop":"none"}}"#;
+        let parsed: UserSettings = serde_json::from_str(explicit_none).unwrap();
+        assert_eq!(parsed.appearance.backdrop, "none");
     }
 
     /// Patching one section preserves all other sections when round-tripped through cache.

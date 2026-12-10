@@ -561,12 +561,17 @@
   --ok-soft: color-mix(in oklch, var(--ok) 14%, transparent);
   --bad-soft: color-mix(in oklch, var(--bad) 14%, transparent);
   /* Floating panels (menus, popovers, hover cards, dialogs): a 1px ring in
-   * the stronger line plus one soft cast shadow, instead of a border. */
+   * the stronger line, a hairline of light along the top edge (the website's
+   * glass, without the cost of a blur), a close cast shadow and a long soft
+   * one that lifts the panel off whatever is behind it. */
   --float-shade: oklch(0.15 0 0 / 16%);
-  --float-shadow: 0 0 0 1px var(--line-strong), 0 18px 40px -16px var(--float-shade);
+  --float-rim: oklch(1 0 0 / 0%);
+  --float-shadow: 0 0 0 1px var(--line-strong), inset 0 1px 0 var(--float-rim),
+    0 18px 40px -16px var(--float-shade), 0 48px 100px -48px var(--float-shade);
 }
 .dark {
   --float-shade: oklch(0 0 0 / 55%);
+  --float-rim: oklch(1 0 0 / 7%);
 }
 [data-slot="sidebar"] {
   --sel: var(--cm-theme-sidebar-sel, var(--sidebar-accent));
@@ -1671,4 +1676,69 @@ body.pane-resizing iframe {
   .cm-plate-sheen {
     opacity: 0;
   }
+}
+
+/* The engraved app backdrop (app-backdrop.tsx). The workspace's base
+ * surfaces go clear so the plate shows in open space; cards, bubbles, the
+ * composer, terminals, editors and popovers keep their own fills. */
+:root {
+  /* Engraved plates (engraved-plate.tsx). A dark theme carries a richer
+   * accent wash; on a light one the same wash reads as haze, so it thins and
+   * the line work strengthens instead. */
+  --cm-bd-wash: 11%;
+  --cm-bd-ink: 0.15;
+}
+:root:not(.dark) {
+  --cm-bd-wash: 4%;
+  --cm-bd-ink: 0.21;
+}
+html.cm-backdrop [data-slot="sidebar-inset"],
+html.cm-backdrop .group\/pane,
+html.cm-backdrop [data-agent-chat-pane],
+html.cm-backdrop [data-draft-surface] {
+  background-color: transparent;
+}
+html.cm-backdrop [data-utility-page],
+html.cm-backdrop [data-settings-shell],
+html.cm-backdrop [data-settings-main] {
+  background-color: transparent;
+}
+html.cm-backdrop [data-settings-nav],
+html.cm-backdrop [data-slot="sidebar-inner"] {
+  background-color: color-mix(in oklab, var(--sidebar) 88%, transparent);
+}
+/* At the live edge the transcript has already dissolved before the docked
+ * controls, so the composer region drops its base plate and strips. Reading
+ * back restores the plate: history scrolls under the composer there. The
+ * pane owns that switch through `--cm-composer-plate`, so the card's opaque
+ * reading-back contract (composer-overlay.test.ts) stays intact. */
+html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) {
+  --cm-composer-plate: transparent;
+}
+html.cm-backdrop [data-agent-chat-pane][data-reading-back] {
+  --cm-composer-plate: var(--background);
+}
+html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) .composer-overlay-card,
+html.cm-backdrop :is([data-draft-surface], [data-agent-chat-pane]) .composer-overlay-card .bg-background {
+  background-color: var(--cm-composer-plate);
+}
+
+/* The website's voice: a serif italic turn inside an otherwise sans line. */
+.cm-serif-accent {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: 0;
+  font-size: 1.12em;
+}
+/* A hero plate (sign-in) is the picture, not a backdrop: more ink. */
+.cm-hero-plate { --cm-bd-ink: 0.3; --cm-bd-wash: 14%; }
+:root:not(.dark) .cm-hero-plate { --cm-bd-ink: 0.4; --cm-bd-wash: 5%; }
+/* The website's mono eyebrow: a small uppercase label above a headline. */
+.cm-eyebrow {
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
 }
