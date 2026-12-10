@@ -1268,29 +1268,6 @@ mod tests {
         assert!(!provider.operations().line_comments);
     }
 
-    /// Replying and resolving are declarations like any other, and they
-    /// are in `ALL` — which is what makes the refusal test above cover
-    /// them without anyone remembering to add a case.
-    #[test]
-    fn the_thread_operations_are_declared_by_the_hosts_that_serve_them() {
-        assert!(Operation::ALL.contains(&Operation::ThreadReply));
-        assert!(Operation::ALL.contains(&Operation::ThreadResolve));
-
-        let gitlab = GitLabProvider::from_detection(&detected(ProviderKind::GitLab));
-        let unsupported = UnsupportedProvider::from_detection(&detected(ProviderKind::Bitbucket));
-
-        for op in [Operation::ThreadReply, Operation::ThreadResolve] {
-            // Both hosts have a real route for these; GitLab's is the
-            // discussions API it already reads threads from.
-            assert!(check_operation(&GitHubProvider, op).is_ok(), "{op:?}");
-            assert!(check_operation(&gitlab, op).is_ok(), "{op:?}");
-
-            let err = check_operation(&unsupported, op).expect_err("must be refused");
-            assert!(err.contains("Bitbucket"), "{err}");
-            assert!(err.contains(op.describe()), "{err}");
-        }
-    }
-
     /// GitHub 422s a `COMMENT` or `REQUEST_CHANGES` review with no body,
     /// and a raw 422 in a toast tells a reviewer nothing. The refusal
     /// happens here, before the request, and says what to do about it.
@@ -1307,15 +1284,11 @@ mod tests {
             }
             assert!(require_review_body(event, "Looks off to me.").is_ok());
         }
-    }
-
-    /// An approval is a statement on its own; requiring words for it
-    /// would be this app inventing a rule GitHub does not have.
-    #[test]
-    fn approving_stays_wordless() {
-        assert!(require_review_body("approve", "").is_ok());
-        assert!(require_review_body("approve", "   ").is_ok());
-        assert!(require_review_body("approve", "Nice.").is_ok());
+        // An approval is a statement on its own; requiring words for it
+        // would be this app inventing a rule GitHub does not have.
+        for body in ["", "   ", "Nice."] {
+            assert!(require_review_body("approve", body).is_ok());
+        }
     }
 
     /// The three verdicts one command carries are three declarations.

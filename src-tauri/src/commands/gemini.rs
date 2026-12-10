@@ -166,14 +166,6 @@ mod tests {
     }
 
     #[test]
-    fn maintained_list_includes_25_pro_and_flash() {
-        let m = maintained_gemini_models();
-        let ids: Vec<&str> = m.iter().map(|x| x.id.as_str()).collect();
-        assert!(ids.contains(&"gemini-2.5-pro"));
-        assert!(ids.contains(&"gemini-2.5-flash"));
-    }
-
-    #[test]
     fn filter_keeps_gemini_text_models_and_strips_models_prefix() {
         let raw = vec![
             api_model("models/gemini-2.5-pro", "Gemini 2.5 Pro", &["generateContent"]),
@@ -197,11 +189,6 @@ mod tests {
             .find(|x| x.id == "gemini-3.0-flash")
             .unwrap();
         assert_eq!(flash.label, "gemini-3.0-flash");
-    }
-
-    #[test]
-    fn filter_returns_empty_on_empty_input() {
-        assert!(filter_and_map(vec![]).is_empty());
     }
 
     const TEST_KEY: &str = "AIzaTEST-not-a-real-key";

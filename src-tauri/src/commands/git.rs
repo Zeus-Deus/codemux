@@ -985,78 +985,45 @@ mod clone_progress_tests {
     use super::{parse_clone_progress, CloneProgress};
 
     #[test]
-    fn cloning_into_line_is_phase_only() {
-        let p = parse_clone_progress("Cloning into 'my-repo'...").unwrap();
-        assert_eq!(p.phase, "Cloning");
-        assert_eq!(p.percent, None);
-        assert_eq!(p.detail, "Cloning into 'my-repo'...");
+    fn progress_lines_yield_phase_percent_and_detail() {
+        for (line, phase, percent) in [
+            ("Cloning into 'my-repo'...", "Cloning", None),
+            ("remote: Counting objects:  42% (1260/2934)", "Counting objects", Some(42)),
+            ("remote: Compressing objects: 100% (10/10), done.", "Compressing objects", Some(100)),
+            // The throughput detail is kept verbatim.
+            (
+                "Receiving objects:  42% (1234/2934), 12.00 MiB | 1.20 MiB/s",
+                "Receiving objects",
+                Some(42),
+            ),
+            ("Resolving deltas:  10% (29/290)", "Resolving deltas", Some(10)),
+            // Defensive: a malformed 999% must never overflow the u8 payload.
+            ("Receiving objects: 999% (1/1)", "Receiving objects", Some(100)),
+        ] {
+            assert_eq!(
+                parse_clone_progress(line),
+                Some(CloneProgress {
+                    phase: phase.to_string(),
+                    percent,
+                    detail: line.to_string(),
+                }),
+                "{line}"
+            );
+        }
     }
 
+    /// Non-progress lines must fall through so they can land in the error
+    /// tail rather than firing a bogus progress event.
     #[test]
-    fn remote_counting_objects_with_percent() {
-        let p = parse_clone_progress("remote: Counting objects:  42% (1260/2934)").unwrap();
-        assert_eq!(p.phase, "Counting objects");
-        assert_eq!(p.percent, Some(42));
-    }
-
-    #[test]
-    fn remote_compressing_objects_phase() {
-        let p = parse_clone_progress("remote: Compressing objects: 100% (10/10), done.").unwrap();
-        assert_eq!(p.phase, "Compressing objects");
-        assert_eq!(p.percent, Some(100));
-    }
-
-    #[test]
-    fn receiving_objects_keeps_throughput_detail() {
-        let line = "Receiving objects:  42% (1234/2934), 12.00 MiB | 1.20 MiB/s";
-        let p = parse_clone_progress(line).unwrap();
-        assert_eq!(p.phase, "Receiving objects");
-        assert_eq!(p.percent, Some(42));
-        assert_eq!(p.detail, line);
-    }
-
-    #[test]
-    fn resolving_deltas_with_percent() {
-        let p = parse_clone_progress("Resolving deltas:  10% (29/290)").unwrap();
-        assert_eq!(
-            p,
-            CloneProgress {
-                phase: "Resolving deltas".to_string(),
-                percent: Some(10),
-                detail: "Resolving deltas:  10% (29/290)".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn percent_is_clamped_to_100() {
-        // Defensive: a malformed 999% must never overflow the u8 payload.
-        let p = parse_clone_progress("Receiving objects: 999% (1/1)").unwrap();
-        assert_eq!(p.percent, Some(100));
-    }
-
-    #[test]
-    fn blank_and_whitespace_lines_are_none() {
-        assert_eq!(parse_clone_progress(""), None);
-        assert_eq!(parse_clone_progress("   \t"), None);
-    }
-
-    #[test]
-    fn remote_chatter_without_known_phase_is_none() {
-        // Not a progress phase — must fall through so it can land in the
-        // error tail rather than firing a bogus progress event.
-        assert_eq!(
-            parse_clone_progress("remote: Total 2934 (delta 42), reused 0 (delta 0)"),
-            None
-        );
-    }
-
-    #[test]
-    fn fatal_error_line_is_none() {
-        assert_eq!(
-            parse_clone_progress("fatal: repository 'https://x/y.git' not found"),
-            None
-        );
+    fn non_progress_lines_are_none() {
+        for line in [
+            "",
+            "   \t",
+            "remote: Total 2934 (delta 42), reused 0 (delta 0)",
+            "fatal: repository 'https://x/y.git' not found",
+        ] {
+            assert_eq!(parse_clone_progress(line), None, "{line:?}");
+        }
     }
 }
 

@@ -360,74 +360,55 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Each case writes `files` into a fresh directory and checks the
+    /// detected ids (in order) and the first entry's command, if given.
     #[test]
-    fn test_detect_npm_with_lockfile() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("package.json"), "{}").unwrap();
-        fs::write(dir.path().join("package-lock.json"), "{}").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "npm");
-        assert_eq!(results[0].command, "npm ci");
+    fn detects_package_managers_from_marker_files() {
+        let cases: &[(&[&str], &[&str], Option<&str>)] = &[
+            (&[], &[], None),
+            (&["package.json", "package-lock.json"], &["npm"], Some("npm ci")),
+            (&["package.json", "npm-shrinkwrap.json"], &["npm"], Some("npm ci")),
+            (&["package.json"], &["npm"], Some("npm install")),
+            (&["package.json", "bun.lock"], &["bun"], None),
+            (&["Cargo.toml"], &["cargo"], None),
+        ];
+        for (files, ids, command) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            for file in *files {
+                fs::write(dir.path().join(file), "{}").unwrap();
+            }
+            let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
+            let found: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
+            assert_eq!(&found, ids, "{files:?}");
+            if let Some(command) = command {
+                assert_eq!(results[0].command, *command, "{files:?}");
+            }
+        }
     }
 
     #[test]
-    fn test_detect_npm_with_shrinkwrap() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("package.json"), "{}").unwrap();
-        fs::write(dir.path().join("npm-shrinkwrap.json"), "{}").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].command, "npm ci");
-    }
-
-    #[test]
-    fn test_detect_npm_without_lockfile() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("package.json"), "{}").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "npm");
-        assert_eq!(results[0].command, "npm install");
-    }
-
-    #[test]
-    fn test_detect_bun() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("package.json"), "{}").unwrap();
-        fs::write(dir.path().join("bun.lock"), "").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "bun");
-    }
-
-    #[test]
-    fn test_detect_cargo() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "cargo");
-    }
-
-    #[test]
-    fn test_detect_multiple() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("package.json"), "{}").unwrap();
-        fs::write(dir.path().join("pnpm-lock.yaml"), "").unwrap();
-        fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
-        fs::write(dir.path().join(".env.example"), "").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
-        assert!(ids.contains(&"pnpm"));
-        assert!(ids.contains(&"cargo"));
-        assert!(ids.contains(&"env"));
+    fn detects_every_manager_present_and_lockfile_python_tools_over_pip() {
+        let has = |files: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            for file in files {
+                fs::write(dir.path().join(file), "").unwrap();
+            }
+            detect_package_manager(dir.path().to_string_lossy().to_string())
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
+        let ids = has(&["package.json", "pnpm-lock.yaml", "Cargo.toml", ".env.example"]);
+        for id in ["pnpm", "cargo", "env"] {
+            assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
+        }
+        for lock in ["poetry", "uv"] {
+            let lockfile = format!("{lock}.lock");
+            let ids = has(&["pyproject.toml", lockfile.as_str()]);
+            assert!(ids.iter().any(|i| i == lock), "{ids:?}");
+            assert!(!ids.iter().any(|i| i == "pip"), "{ids:?}");
+        }
     }
 
     #[test]
@@ -439,37 +420,6 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, "docker");
         assert!(!results[0].enabled);
-    }
-
-    #[test]
-    fn test_empty_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        assert!(results.is_empty());
-    }
-
-    #[test]
-    fn test_poetry_detection() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("pyproject.toml"), "").unwrap();
-        fs::write(dir.path().join("poetry.lock"), "").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
-        assert!(ids.contains(&"poetry"));
-        assert!(!ids.contains(&"pip"));
-    }
-
-    #[test]
-    fn test_uv_detection() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("pyproject.toml"), "").unwrap();
-        fs::write(dir.path().join("uv.lock"), "").unwrap();
-
-        let results = detect_package_manager(dir.path().to_string_lossy().to_string()).unwrap();
-        let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
-        assert!(ids.contains(&"uv"));
-        assert!(!ids.contains(&"pip"));
     }
 
     fn run_candidates(dir: &tempfile::TempDir) -> Vec<String> {

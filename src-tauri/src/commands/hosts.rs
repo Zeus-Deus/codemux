@@ -1915,31 +1915,20 @@ HOME="$CODEMUX_PUSH_TEST_HOME/$target" exec sh -c "$1"
     }
 
     #[test]
-    fn github_probe_reports_ready_when_git_and_gh_are_present() {
+    fn github_probe_reports_ready_or_names_the_missing_piece() {
         let note = interpret_github_probe("GIT_OK\nGH_OK\n");
         assert!(note.contains("ready"));
         assert!(!note.contains("⚠"));
-    }
-
-    #[test]
-    fn github_probe_flags_missing_git() {
-        // No GIT_OK — git itself is absent.
-        let note = interpret_github_probe("GH_OK\n");
-        assert!(note.contains("⚠"));
-        assert!(note.contains("git"));
-    }
-
-    #[test]
-    fn github_probe_flags_unauthenticated_gh() {
-        // git is present but `gh auth status` failed.
-        let note = interpret_github_probe("GIT_OK\n");
-        assert!(note.contains("⚠"));
-        assert!(note.contains("gh auth login"));
-    }
-
-    #[test]
-    fn github_probe_flags_an_empty_probe_as_missing_git() {
-        assert!(interpret_github_probe("").contains("⚠"));
+        for (probe, names) in [
+            // No GIT_OK — git itself is absent (an empty probe counts too).
+            ("GH_OK\n", "git"),
+            ("", "git"),
+            // git is present but `gh auth status` failed.
+            ("GIT_OK\n", "gh auth login"),
+        ] {
+            let note = interpret_github_probe(probe);
+            assert!(note.contains("⚠") && note.contains(names), "{probe:?}: {note}");
+        }
     }
 }
 
@@ -1951,34 +1940,21 @@ mod claude_sync_path_tests {
     use super::resolve_remote_cwd;
 
     #[test]
-    fn expands_tilde_relative_uid_keyed_worktree_path() {
-        // A uid-keyed pushed workspace lands at a `~/`-relative path; it must
-        // expand against the remote $HOME so the encoded Claude dir matches the
-        // dir `claude --resume` reads on the remote.
-        let p = resolve_remote_cwd(
-            "/home/deus",
-            "~/.codemux/worktrees/api-11111111/main",
-        );
-        assert_eq!(
-            p.to_string_lossy(),
-            "/home/deus/.codemux/worktrees/api-11111111/main"
-        );
-    }
-
-    #[test]
-    fn expands_tilde_relative_uid_keyed_root_path() {
-        let p = resolve_remote_cwd("/home/deus", "~/.codemux/projects/api-11111111");
-        assert_eq!(
-            p.to_string_lossy(),
-            "/home/deus/.codemux/projects/api-11111111"
-        );
-    }
-
-    #[test]
-    fn passes_absolute_origin_path_through_unchanged() {
-        // An agent-CREATED workspace records an absolute origin_path (e.g.
-        // /home/deus/projects/passpage) — use it verbatim, no $HOME join.
-        let p = resolve_remote_cwd("/home/deus", "/home/deus/projects/passpage");
-        assert_eq!(p.to_string_lossy(), "/home/deus/projects/passpage");
+    fn expands_tilde_relative_paths_and_keeps_absolute_ones() {
+        for (cwd, expected) in [
+            // A uid-keyed pushed workspace lands at a `~/`-relative path; it
+            // must expand against the remote $HOME so the encoded Claude dir
+            // matches the dir `claude --resume` reads on the remote.
+            (
+                "~/.codemux/worktrees/api-11111111/main",
+                "/home/deus/.codemux/worktrees/api-11111111/main",
+            ),
+            ("~/.codemux/projects/api-11111111", "/home/deus/.codemux/projects/api-11111111"),
+            // An agent-CREATED workspace records an absolute origin_path —
+            // use it verbatim, no $HOME join.
+            ("/home/deus/projects/passpage", "/home/deus/projects/passpage"),
+        ] {
+            assert_eq!(resolve_remote_cwd("/home/deus", cwd).to_string_lossy(), expected, "{cwd}");
+        }
     }
 }

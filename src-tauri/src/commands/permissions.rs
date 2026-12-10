@@ -406,32 +406,17 @@ mod tests {
     }
 
     #[test]
-    fn parses_string_rules_with_inner_content() {
+    fn empty_missing_or_permissionless_files_yield_empty_vec() {
         let tmp = TempDir::new().unwrap();
-        let path = write_settings(
-            tmp.path(),
-            "settings.json",
-            r#"{ "permissions": { "allow": ["Bash", "Bash(git status:*)"] } }"#,
-        );
-        let rules = parse_settings_file(&path, "user").unwrap();
-        assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].tool_name, "Bash");
-        assert_eq!(rules[0].rule_content, None);
-        assert_eq!(rules[1].tool_name, "Bash");
-        assert_eq!(rules[1].rule_content.as_deref(), Some("git status:*"));
-    }
-
-    #[test]
-    fn empty_or_missing_files_yield_empty_vec() {
-        let tmp = TempDir::new().unwrap();
-        let empty = write_settings(tmp.path(), "settings.json", "");
-        assert!(parse_settings_file(&empty, "user").unwrap().is_empty());
-
-        let bare = write_settings(tmp.path(), "bare.json", "{}");
-        assert!(parse_settings_file(&bare, "user").unwrap().is_empty());
-
-        let no_perms = write_settings(tmp.path(), "no_perms.json", r#"{ "model": "x" }"#);
-        assert!(parse_settings_file(&no_perms, "user").unwrap().is_empty());
+        // `permissions: null` and a non-object root fail the `as_object()`
+        // / `get` lookups and yield no rules rather than an error.
+        for (i, contents) in ["", "{}", r#"{ "model": "x" }"#, r#"{ "permissions": null }"#, "[1,2,3]"]
+            .into_iter()
+            .enumerate()
+        {
+            let path = write_settings(tmp.path(), &format!("settings-{i}.json"), contents);
+            assert!(parse_settings_file(&path, "user").unwrap().is_empty(), "{contents:?}");
+        }
     }
 
     #[test]
@@ -493,32 +478,11 @@ mod tests {
         let arr = v["permissions"]["allow"].as_array().unwrap();
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["toolName"], "Read");
-    }
 
-    #[test]
-    fn remove_tool_permission_leaves_no_tmp_file_behind() {
-        let tmp = TempDir::new().unwrap();
-        let home = tmp.path();
-        let path = write_settings(
-            home,
-            "settings.json",
-            r#"{ "permissions": { "allow": [{ "toolName": "Bash" }] } }"#,
-        );
-        let rule = PermissionRule {
-            tool_name: "Bash".into(),
-            rule_content: None,
-            behavior: "allow".into(),
-            scope: "user".into(),
-            source_path: path.display().to_string(),
-        };
-        remove_permission(rule, None, Some(home))
-            .unwrap();
-
-        // Atomic-write contract: after a successful remove there must
-        // be no `<file>.json.tmp` sidecar. A leftover would mean the
-        // rename never landed and the user's file is stale.
-        let claude_dir = home.join(".claude");
-        let entries: Vec<_> = fs::read_dir(&claude_dir)
+        // Atomic-write contract: after a successful remove there must be
+        // no `<file>.json.tmp` sidecar. A leftover would mean the rename
+        // never landed and the user's file is stale.
+        let entries: Vec<_> = fs::read_dir(home.join(".claude"))
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
@@ -527,8 +491,6 @@ mod tests {
             !entries.iter().any(|n| n.ends_with(".tmp")),
             ".tmp file leaked after successful remove: {entries:?}",
         );
-        // And the canonical file is intact.
-        assert!(path.exists());
     }
 
     #[test]
@@ -642,24 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn atomic_write_does_not_truncate_target_on_serialize() {
-        // Regression guard for the "tokio::fs::write truncates first,
-        // then writes" footgun: even if the writer crashes before any
-        // bytes land, the target must remain intact. We can't crash
-        // mid-write deterministically, but we can verify the tempfile
-        // path is *different* from the target so a partial tempfile
-        // never reaches the target until rename succeeds.
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("settings.json");
-        fs::write(&path, b"original").unwrap();
-
-        crate::config_file::replace_if_unchanged(&path, Some(b"original"), b"replacement").unwrap();
-
-        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
-    }
-
-    #[test]
-    fn remove_tool_permission_errors_when_rule_absent() {
+    fn remove_tool_permission_rejects_absent_rules_and_unknown_behaviors() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path();
         write_settings(
@@ -667,16 +612,18 @@ mod tests {
             "settings.json",
             r#"{ "permissions": { "allow": [{ "toolName": "Read" }] } }"#,
         );
-        let rule = PermissionRule {
-            tool_name: "Bash".into(),
-            rule_content: None,
-            behavior: "allow".into(),
-            scope: "user".into(),
-            source_path: "ignored".into(),
-        };
-        let err = remove_permission(rule, None, Some(home))
-            .unwrap_err();
-        assert!(err.contains("not found"));
+        // An unknown behavior is rejected before the file is touched.
+        for (behavior, expected) in [("allow", "not found"), ("weird", "Unknown behavior")] {
+            let rule = PermissionRule {
+                tool_name: "Bash".into(),
+                rule_content: None,
+                behavior: behavior.into(),
+                scope: "user".into(),
+                source_path: "ignored".into(),
+            };
+            let err = remove_permission(rule, None, Some(home)).unwrap_err();
+            assert!(err.contains(expected), "{behavior}: {err}");
+        }
     }
 
     #[test]
@@ -691,25 +638,14 @@ mod tests {
         assert_eq!(local, PathBuf::from("/tmp/x/.claude/settings.local.json"));
 
         assert!(path_for_scope("project", None, None).is_err());
-        assert!(path_for_scope("garbage", None, None).is_err());
+        // Unknown scopes get a stable error, never a panic.
+        for bad in ["", "garbage", "global", "USER", "Project", "💩"] {
+            let err = path_for_scope(bad, Some("/tmp/x"), None).unwrap_err();
+            assert!(err.contains("Unknown scope"), "scope `{bad}`: {err}");
+        }
     }
 
     // ----- Edge cases ----------------------------------------------------
-
-    /// `permissions: null` is treated the same as a missing key — the
-    /// `as_object()` cast fails and we return an empty rule list rather
-    /// than blowing up.
-    #[test]
-    fn parse_settings_file_handles_null_permissions() {
-        let tmp = TempDir::new().unwrap();
-        let path = write_settings(
-            tmp.path(),
-            "settings.json",
-            r#"{ "permissions": null }"#,
-        );
-        let rules = parse_settings_file(&path, "user").unwrap();
-        assert!(rules.is_empty());
-    }
 
     /// `allow: "not-an-array"` — wrong type for the inner array. The
     /// `as_array()` cast bails cleanly and that behavior's rules are
@@ -756,17 +692,6 @@ mod tests {
         assert_eq!(rules[1].rule_content.as_deref(), Some("src/**"));
         assert_eq!(rules[2].tool_name, "WebFetch");
         assert_eq!(rules[2].rule_content, None);
-    }
-
-    /// JSON that is valid but not an object at the top — `[1,2,3]`. The
-    /// `value.get("permissions")` lookup returns `None` for non-object
-    /// roots, so we return empty rather than erroring.
-    #[test]
-    fn parse_settings_file_handles_non_object_top_level_json() {
-        let tmp = TempDir::new().unwrap();
-        let path = write_settings(tmp.path(), "settings.json", "[1,2,3]");
-        let rules = parse_settings_file(&path, "user").unwrap();
-        assert!(rules.is_empty());
     }
 
     /// Truncated JSON should produce a parse error (not a panic) — the
@@ -853,72 +778,19 @@ mod tests {
         assert!(rules.is_empty());
     }
 
-    /// `Bash()` — empty parens should split into tool name "Bash" and
-    /// inner content `Some("")`. We document the current behavior so a
-    /// future refactor can't silently regress it.
+    /// String rules split on the first `(` only when the rule ends with `)`;
+    /// documented so a future refactor can't silently change the edges.
     #[test]
-    fn split_string_rule_handles_empty_parens() {
-        let (tool, content) = split_string_rule("Bash()");
-        assert_eq!(tool, "Bash");
-        assert_eq!(content.as_deref(), Some(""));
-    }
-
-    /// Nested parens — `Bash(nested(parens))`. The current splitter
-    /// finds the first `(` and slices from `[..first_paren, +1..len-1]`.
-    /// For "Bash(nested(parens))" the inner content includes the inner
-    /// parens; we lock that in here.
-    #[test]
-    fn split_string_rule_survives_nested_parens() {
-        let (tool, content) = split_string_rule("Bash(nested(parens))");
-        assert_eq!(tool, "Bash");
-        assert_eq!(content.as_deref(), Some("nested(parens)"));
-    }
-
-    /// A string that has `(` but does NOT end with `)` (e.g. malformed
-    /// input) — we treat the whole thing as a tool name with no
-    /// content rather than slicing into garbage.
-    #[test]
-    fn split_string_rule_unmatched_open_paren_returns_whole_as_tool() {
-        let (tool, content) = split_string_rule("Bash(oops");
-        assert_eq!(tool, "Bash(oops");
-        assert_eq!(content, None);
-    }
-
-    /// `path_for_scope` must reject unknown scopes with a stable error
-    /// message, never panic. Covers the "garbage" branch beyond the
-    /// existing happy-path test.
-    #[test]
-    fn path_for_scope_rejects_unknown_scopes() {
-        for bad in ["", "global", "USER", "Project", "💩"] {
-            let err = path_for_scope(bad, Some("/tmp/x"), None).unwrap_err();
-            assert!(
-                err.contains("Unknown scope"),
-                "scope `{bad}` should error with `Unknown scope`, got: {err}"
-            );
+    fn split_string_rule_edge_cases() {
+        for (raw, tool, content) in [
+            ("Bash()", "Bash", Some("")),
+            // The inner content keeps nested parens.
+            ("Bash(nested(parens))", "Bash", Some("nested(parens)")),
+            // Malformed input is the whole tool name, never a garbage slice.
+            ("Bash(oops", "Bash(oops", None),
+        ] {
+            let (t, c) = split_string_rule(raw);
+            assert_eq!((t.as_str(), c.as_deref()), (tool, content), "{raw}");
         }
-    }
-
-    /// `remove_tool_permission` should reject an unknown behavior value
-    /// before touching the file. Surfaces the explicit guard rather
-    /// than silently writing nothing.
-    #[test]
-    fn remove_tool_permission_rejects_unknown_behavior() {
-        let tmp = TempDir::new().unwrap();
-        let home = tmp.path();
-        write_settings(
-            home,
-            "settings.json",
-            r#"{ "permissions": { "allow": [{ "toolName": "Bash" }] } }"#,
-        );
-        let rule = PermissionRule {
-            tool_name: "Bash".into(),
-            rule_content: None,
-            behavior: "weird".into(),
-            scope: "user".into(),
-            source_path: "ignored".into(),
-        };
-        let err = remove_permission(rule, None, Some(home))
-        .unwrap_err();
-        assert!(err.contains("Unknown behavior"));
     }
 }

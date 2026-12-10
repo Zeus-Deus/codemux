@@ -1915,7 +1915,7 @@ mod tests {
     // fallback for rows that predate the poller recording it.
 
     #[test]
-    fn resolve_open_on_host_cwd_prefers_origin_path() {
+    fn resolve_open_on_host_cwd_prefers_origin_path_then_conventional() {
         let cwd = resolve_open_on_host_cwd(
             Some("/var/data/agent-built/svc"),
             Some("/home/me/repo"),
@@ -1925,10 +1925,7 @@ mod tests {
             None,
         );
         assert_eq!(cwd, "/var/data/agent-built/svc");
-    }
 
-    #[test]
-    fn resolve_open_on_host_cwd_falls_back_to_conventional() {
         // No origin_path → conventional `~/.codemux/worktrees/...` path
         // keyed on project + branch (basename of project_path is used).
         let cwd = resolve_open_on_host_cwd(
@@ -1943,10 +1940,7 @@ mod tests {
         assert!(cwd.contains("widgets"), "uses project basename; got {cwd}");
         // branch slashes are sanitized to '-' by the conventional path.
         assert!(cwd.ends_with("feature-login"), "got {cwd}");
-    }
 
-    #[test]
-    fn resolve_open_on_host_cwd_blank_origin_path_falls_back() {
         // A whitespace-only origin_path must not be treated as a real path.
         let cwd =
             resolve_open_on_host_cwd(Some("  "), Some("/home/me/api"), "api", None, None, None);
@@ -2045,109 +2039,68 @@ mod tests {
 
     #[test]
     #[serial]
-    fn conflict_detection_ignores_orphan_closed_workspace() {
-        // Regression: the local row still references a workspace that
-        // was closed/deleted, so its id is NOT in app_state. Pulling
-        // the same branch back from a host must NOT be blocked by this
-        // stale link — the overview already hides such orphans, and
-        // this guard must agree instead of showing a phantom "you
-        // already have this branch open" message.
-        let db = DatabaseStore::new_in_memory();
-        insert_local(
-            &db,
-            "workspace-closed",
-            Some("/home/zeus/projects/my-repo"),
-            Some("main"),
-        );
-        let remote = make_remote_row(
-            Some("/home/deus/projects/my-repo"),
-            Some("main"),
-            None,
-        );
-        // Empty live set → the workspace is gone from app_state.
-        assert!(
-            detect_same_branch_project_conflict(&db, &remote, &live_set(&[]))
-                .is_none(),
-            "an orphaned sync row for a closed workspace must not flag as a conflict"
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn conflict_detection_ignores_mismatched_branch() {
-        let db = DatabaseStore::new_in_memory();
-        insert_local(
-            &db,
-            "workspace-local",
-            Some("/home/zeus/projects/my-repo"),
-            Some("main"),
-        );
-        // Same project, different branch → not a conflict; two
-        // branches can legitimately exist as separate worktrees.
-        let remote = make_remote_row(
-            Some("/home/deus/projects/my-repo"),
-            Some("feature/x"),
-            None,
-        );
-        assert!(detect_same_branch_project_conflict(
-            &db,
-            &remote,
-            &live_set(&["workspace-local"]),
-        )
-        .is_none());
-    }
-
-    #[test]
-    #[serial]
-    fn conflict_detection_ignores_mismatched_basename() {
-        let db = DatabaseStore::new_in_memory();
-        insert_local(
-            &db,
-            "workspace-local",
-            Some("/home/zeus/projects/different-repo"),
-            Some("feature/x"),
-        );
-        let remote = make_remote_row(
-            Some("/home/deus/projects/my-repo"),
-            Some("feature/x"),
-            None,
-        );
-        assert!(detect_same_branch_project_conflict(
-            &db,
-            &remote,
-            &live_set(&["workspace-local"]),
-        )
-        .is_none());
-    }
-
-    #[test]
-    #[serial]
-    fn conflict_detection_ignores_the_rows_own_local_copy() {
-        // If the remote row was already adopted on this device,
-        // there's a local row that matches (basename, branch).
-        // That match is not a conflict — the `already_adopted_*`
-        // short-circuit is the right surface for it.
-        let db = DatabaseStore::new_in_memory();
-        insert_local(
-            &db,
-            "workspace-local",
-            Some("/home/zeus/projects/my-repo"),
-            Some("feature/x"),
-        );
-        let remote = make_remote_row(
-            Some("/home/deus/projects/my-repo"),
-            Some("feature/x"),
-            Some("workspace-local"),
-        );
-        assert!(
-            detect_same_branch_project_conflict(
-                &db,
-                &remote,
-                &live_set(&["workspace-local"]),
-            )
-            .is_none(),
-            "the row's own adopted copy must not flag as a conflict"
-        );
+    fn conflict_detection_ignores_non_conflicting_rows() {
+        let mine = Some("/home/zeus/projects/my-repo");
+        let theirs = Some("/home/deus/projects/my-repo");
+        let cases: [(&str, Option<&str>, Option<&str>, WorkspaceSyncRecord, &[&str]); 6] = [
+            // Regression: the local row still references a workspace that
+            // was closed/deleted, so its id is NOT in app_state. Pulling the
+            // same branch back must not be blocked by this stale link — the
+            // overview already hides such orphans.
+            (
+                "orphaned closed workspace",
+                mine,
+                Some("main"),
+                make_remote_row(theirs, Some("main"), None),
+                &[],
+            ),
+            // Two branches can legitimately exist as separate worktrees.
+            (
+                "different branch",
+                mine,
+                Some("main"),
+                make_remote_row(theirs, Some("feature/x"), None),
+                &["workspace-local"],
+            ),
+            (
+                "different basename",
+                Some("/home/zeus/projects/different-repo"),
+                Some("feature/x"),
+                make_remote_row(theirs, Some("feature/x"), None),
+                &["workspace-local"],
+            ),
+            // The row's own adopted copy: the `already_adopted_*`
+            // short-circuit is the right surface for it.
+            (
+                "own adopted copy",
+                mine,
+                Some("feature/x"),
+                make_remote_row(theirs, Some("feature/x"), Some("workspace-local")),
+                &["workspace-local"],
+            ),
+            (
+                "previewed row lacks branch",
+                mine,
+                Some("feature/x"),
+                make_remote_row(theirs, None, None),
+                &["workspace-local"],
+            ),
+            (
+                "previewed row lacks path",
+                mine,
+                Some("feature/x"),
+                make_remote_row(None, Some("feature/x"), None),
+                &["workspace-local"],
+            ),
+        ];
+        for (name, local_path, local_branch, remote, live) in cases {
+            let db = DatabaseStore::new_in_memory();
+            insert_local(&db, "workspace-local", local_path, local_branch);
+            assert!(
+                detect_same_branch_project_conflict(&db, &remote, &live_set(live)).is_none(),
+                "{name} must not flag as a conflict"
+            );
+        }
     }
 
     #[test]
@@ -2183,35 +2136,6 @@ mod tests {
         assert!(detect_same_branch_project_conflict(
             &db,
             &remote,
-            &live_set(&["workspace-local"]),
-        )
-        .is_none());
-    }
-
-    #[test]
-    #[serial]
-    fn conflict_detection_returns_none_when_previewed_row_lacks_branch_or_path() {
-        let db = DatabaseStore::new_in_memory();
-        insert_local(
-            &db,
-            "workspace-local",
-            Some("/home/zeus/projects/my-repo"),
-            Some("feature/x"),
-        );
-        // Missing branch.
-        let no_branch =
-            make_remote_row(Some("/home/deus/projects/my-repo"), None, None);
-        assert!(detect_same_branch_project_conflict(
-            &db,
-            &no_branch,
-            &live_set(&["workspace-local"]),
-        )
-        .is_none());
-        // Missing path.
-        let no_path = make_remote_row(None, Some("feature/x"), None);
-        assert!(detect_same_branch_project_conflict(
-            &db,
-            &no_path,
             &live_set(&["workspace-local"]),
         )
         .is_none());
@@ -2401,31 +2325,18 @@ mod landing_tests {
     // ── choose_landing: the basename read-fallback decision ──
 
     #[test]
-    fn choose_landing_prefers_uid_keyed_when_no_legacy_copy() {
+    fn choose_landing_prefers_uid_keyed_unless_a_legacy_copy_exists() {
+        let keyed = PathBuf::from("/home/u/.codemux/projects/api-11111111");
+        let legacy = PathBuf::from("/home/u/.codemux/projects/api");
         // Fresh adoption (no pre-re-key dir on disk) ⇒ the uid-keyed path,
         // so two different same-basename projects don't collide.
-        let keyed = PathBuf::from("/home/u/.codemux/projects/api-11111111");
-        let legacy = PathBuf::from("/home/u/.codemux/projects/api");
-        assert_eq!(choose_landing(keyed.clone(), legacy, false), keyed);
-    }
-
-    #[test]
-    fn choose_landing_reuses_legacy_copy_when_present() {
+        assert_eq!(choose_landing(keyed.clone(), legacy.clone(), false), keyed);
         // A copy adopted BEFORE the re-key lives at the bare basename path —
-        // reuse it so a re-pull stays idempotent instead of duplicating into a
-        // new uid-keyed dir.
-        let keyed = PathBuf::from("/home/u/.codemux/projects/api-11111111");
-        let legacy = PathBuf::from("/home/u/.codemux/projects/api");
+        // reuse it so a re-pull stays idempotent.
         assert_eq!(choose_landing(keyed, legacy.clone(), true), legacy);
-    }
-
-    #[test]
-    fn choose_landing_is_noop_without_uid() {
-        // project_uid = None ⇒ keyed == legacy ⇒ that path regardless of what's
-        // on disk. Pre-re-key rows are unaffected.
-        let p = PathBuf::from("/home/u/.codemux/projects/api");
-        assert_eq!(choose_landing(p.clone(), p.clone(), true), p);
-        assert_eq!(choose_landing(p.clone(), p.clone(), false), p);
+        // project_uid = None ⇒ keyed == legacy ⇒ that path regardless of
+        // what's on disk. Pre-re-key rows are unaffected.
+        assert_eq!(choose_landing(legacy.clone(), legacy.clone(), false), legacy);
     }
 
     // ── adopt_*_landing: two different same-basename projects disambiguate ──
@@ -2438,25 +2349,21 @@ mod landing_tests {
     const UID_B: &str = "99999999-8888-7777-6666-555555555555";
 
     #[test]
-    fn worktree_landing_disambiguates_same_basename() {
+    fn landings_disambiguate_same_basename_and_keep_the_legacy_path_without_uid() {
         let a = adopt_worktree_landing(Some(UID_A), FIXTURE, "main");
-        let b = adopt_worktree_landing(Some(UID_B), FIXTURE, "main");
-        assert_ne!(a, b, "different uids must land in different dirs");
-        assert!(
-            a.ends_with(&format!("/worktrees/{FIXTURE}-11111111/main")),
-            "got {a}"
-        );
-    }
-
-    #[test]
-    fn root_landing_disambiguates_same_basename() {
+        assert_ne!(a, adopt_worktree_landing(Some(UID_B), FIXTURE, "main"));
+        assert!(a.ends_with(&format!("/worktrees/{FIXTURE}-11111111/main")), "got {a}");
         let a = adopt_root_landing(Some(UID_A), FIXTURE);
-        let b = adopt_root_landing(Some(UID_B), FIXTURE);
-        assert_ne!(a, b, "different uids must land in different dirs");
-        assert!(
-            a.ends_with(&format!("/projects/{FIXTURE}-11111111")),
-            "got {a}"
-        );
+        assert_ne!(a, adopt_root_landing(Some(UID_B), FIXTURE));
+        assert!(a.ends_with(&format!("/projects/{FIXTURE}-11111111")), "got {a}");
+
+        // The migration safety net: no uid ⇒ bare basename path (byte-
+        // identical to the pre-re-key landing), so already-adopted
+        // workspaces still resolve.
+        let w = adopt_worktree_landing(None, FIXTURE, "feature/x");
+        assert!(w.ends_with(&format!("/worktrees/{FIXTURE}/feature-x")), "got {w}");
+        let r = adopt_root_landing(None, FIXTURE);
+        assert!(r.ends_with(&format!("/projects/{FIXTURE}")), "got {r}");
     }
 
     #[test]
@@ -2495,19 +2402,5 @@ mod landing_tests {
             "preview landing must match git_create_worktree's branch dir; got {landing}"
         );
         assert!(!landing.ends_with("/feat-ui"), "got {landing}");
-    }
-
-    #[test]
-    fn landing_without_uid_reproduces_legacy_basename() {
-        // The migration safety net at the adoption layer: no uid ⇒ bare
-        // basename path (byte-identical to the pre-re-key landing), so already-
-        // adopted workspaces still resolve.
-        let w = adopt_worktree_landing(None, FIXTURE, "feature/x");
-        assert!(
-            w.ends_with(&format!("/worktrees/{FIXTURE}/feature-x")),
-            "got {w}"
-        );
-        let r = adopt_root_landing(None, FIXTURE);
-        assert!(r.ends_with(&format!("/projects/{FIXTURE}")), "got {r}");
     }
 }

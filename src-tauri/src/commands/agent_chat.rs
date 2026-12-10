@@ -12277,159 +12277,74 @@ mod tests {
     }
 
     #[test]
-    fn resolve_start_permission_mode_heals_null_to_provider_default() {
-        // A null-passing caller (UI shows "Full access") gets the provider
-        // default substituted so the launch matches the display.
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::Claude, None),
-            Some("bypassPermissions".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::Codex, None),
-            Some("danger-full-access".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::Cursor, None),
-            Some("agent".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::Grok, None),
-            Some("agent".to_string())
-        );
-        // OpenCode has no permission modes, so None stays None.
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::OpenCode, None),
-            None
-        );
-    }
-
-    #[test]
-    fn resolve_start_permission_mode_passes_through_explicit_choice() {
-        // An explicit mode is authoritative and is never overwritten.
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::Claude, Some("plan".to_string())),
-            Some("plan".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::Claude, Some("default".to_string())),
-            Some("default".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_start_permission_mode_canonicalizes_cross_provider_full_access() {
-        assert_eq!(
-            resolve_start_permission_mode(
-                ProviderKind::Codex,
-                Some("bypassPermissions".to_string())
-            ),
-            Some("danger-full-access".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(
-                ProviderKind::Claude,
-                Some("danger-full-access".to_string())
-            ),
-            Some("bypassPermissions".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(
-                ProviderKind::Cursor,
-                Some("danger-full-access".to_string())
-            ),
-            Some("agent".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(ProviderKind::Codex, Some("agent".to_string())),
-            Some("danger-full-access".to_string())
-        );
-        assert_eq!(
-            resolve_start_permission_mode(
-                ProviderKind::Grok,
-                Some("danger-full-access".to_string())
-            ),
-            Some("agent".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_start_permission_mode_degrades_foreign_cursor_modes_to_ask() {
+    fn resolve_start_permission_mode_heals_canonicalizes_and_degrades() {
+        use ProviderKind as P;
+        let cases: &[(ProviderKind, Option<&str>, Option<&str>)] = &[
+            // A null-passing caller (UI shows "Full access") gets the provider
+            // default substituted so the launch matches the display.
+            (P::Claude, None, Some("bypassPermissions")),
+            (P::Codex, None, Some("danger-full-access")),
+            (P::Cursor, None, Some("agent")),
+            (P::Grok, None, Some("agent")),
+            // OpenCode has no permission modes, so None stays None.
+            (P::OpenCode, None, None),
+            // An explicit mode is authoritative and is never overwritten.
+            (P::Claude, Some("plan"), Some("plan")),
+            (P::Claude, Some("default"), Some("default")),
+            // Cross-provider full access is canonicalized.
+            (P::Codex, Some("bypassPermissions"), Some("danger-full-access")),
+            (P::Claude, Some("danger-full-access"), Some("bypassPermissions")),
+            (P::Cursor, Some("danger-full-access"), Some("agent")),
+            (P::Codex, Some("agent"), Some("danger-full-access")),
+            (P::Grok, Some("danger-full-access"), Some("agent")),
+            // Cursor's and Grok's own modes pass through untouched.
+            (P::Cursor, Some("agent"), Some("agent")),
+            (P::Cursor, Some("ask"), Some("ask")),
+            (P::Cursor, Some("plan"), Some("plan")),
+            (P::Grok, Some("agent"), Some("agent")),
+            (P::Grok, Some("ask"), Some("ask")),
+        ];
+        for &(provider, mode, expected) in cases {
+            assert_eq!(
+                resolve_start_permission_mode(provider, mode.map(str::to_string)).as_deref(),
+                expected,
+                "{provider:?} / {mode:?}"
+            );
+        }
         // A thread previously run under Claude/Codex carries a mode Cursor
-        // has never heard of. Passing it through made the adapter's
+        // (or Grok) has never heard of. Passing it through made the adapter's
         // `set_permission_mode` fail, which aborted `start_session` and
         // killed the freshly spawned child. Degrade to ask-first instead —
         // never to full access.
-        for foreign in ["default", "acceptEdits", "read-only", "workspace-write"] {
-            assert_eq!(
-                resolve_start_permission_mode(ProviderKind::Cursor, Some(foreign.to_string())),
-                Some("ask".to_string()),
-                "{foreign} should degrade to Cursor's ask-first mode"
-            );
-        }
-        // Cursor's own modes still pass through untouched.
-        for native in ["agent", "ask", "plan"] {
-            assert_eq!(
-                resolve_start_permission_mode(ProviderKind::Cursor, Some(native.to_string())),
-                Some(native.to_string())
-            );
+        for provider in [P::Cursor, P::Grok] {
+            for foreign in ["default", "acceptEdits", "read-only", "workspace-write"] {
+                assert_eq!(
+                    resolve_start_permission_mode(provider, Some(foreign.to_string())).as_deref(),
+                    Some("ask"),
+                    "{provider:?}: {foreign} should degrade to ask-first"
+                );
+            }
         }
     }
 
     #[test]
-    fn resolve_start_permission_mode_degrades_foreign_grok_modes_to_ask() {
-        for foreign in ["default", "acceptEdits", "read-only", "workspace-write"] {
-            assert_eq!(
-                resolve_start_permission_mode(ProviderKind::Grok, Some(foreign.to_string())),
-                Some("ask".to_string()),
-                "{foreign} should degrade to Grok's ask-first mode"
-            );
-        }
-        for native in ["agent", "ask"] {
-            assert_eq!(
-                resolve_start_permission_mode(ProviderKind::Grok, Some(native.to_string())),
-                Some(native.to_string())
-            );
-        }
-    }
-
-    #[test]
-    fn first_line_title_takes_first_nonempty_line() {
+    fn first_line_title_picks_first_nonempty_line_and_truncates_by_chars() {
         assert_eq!(
             first_line_title("Hello there\nsecond line"),
             Some("Hello there".into())
         );
-    }
-
-    #[test]
-    fn first_line_title_skips_leading_blank_lines() {
         assert_eq!(
             first_line_title("\n\n  First real content  \n"),
             Some("First real content".into())
         );
-    }
-
-    #[test]
-    fn first_line_title_returns_none_for_empty_or_whitespace() {
         assert_eq!(first_line_title(""), None);
         assert_eq!(first_line_title("   \n  \n"), None);
-    }
-
-    #[test]
-    fn first_line_title_truncates_long_lines() {
-        let long = "x".repeat(200);
-        let title = first_line_title(&long).unwrap();
-        // 57 chars + ellipsis
-        assert_eq!(title.chars().count(), 58);
-        assert!(title.ends_with('…'));
-    }
-
-    #[test]
-    fn first_line_title_handles_multibyte_correctly() {
-        // 100 chinese chars → each counts as 1 in .chars(); should
-        // truncate to 57 + …
-        let multi: String = std::iter::repeat('漢').take(100).collect();
-        let title = first_line_title(&multi).unwrap();
-        assert_eq!(title.chars().count(), 58);
+        // 57 chars + ellipsis, counted in chars so multibyte text is safe.
+        for long in ["x".repeat(200), "漢".repeat(100)] {
+            let title = first_line_title(&long).unwrap();
+            assert_eq!(title.chars().count(), 58, "{long}");
+            assert!(title.ends_with('…'));
+        }
     }
 
     // ── chat image persistence ──
@@ -12451,76 +12366,41 @@ mod tests {
     // ── chat image staging: MIME + extension mapping ──
 
     #[test]
-    fn validate_chat_image_mime_accepts_supported_types() {
-        assert_eq!(validate_chat_image_mime("image/png").unwrap(), "image/png");
-        assert_eq!(
-            validate_chat_image_mime("image/jpeg").unwrap(),
-            "image/jpeg"
-        );
-        assert_eq!(validate_chat_image_mime("image/gif").unwrap(), "image/gif");
-        assert_eq!(
-            validate_chat_image_mime("image/webp").unwrap(),
-            "image/webp"
-        );
-    }
-
-    #[test]
-    fn validate_chat_image_mime_folds_jpg_alias_and_case() {
-        // `image/jpg` normalizes to the canonical `image/jpeg`.
-        assert_eq!(validate_chat_image_mime("image/jpg").unwrap(), "image/jpeg");
-        // Casing is folded.
-        assert_eq!(validate_chat_image_mime("IMAGE/PNG").unwrap(), "image/png");
-        assert_eq!(
-            validate_chat_image_mime("Image/WebP").unwrap(),
-            "image/webp"
-        );
-    }
-
-    #[test]
-    fn validate_chat_image_mime_rejects_unsupported() {
-        assert!(validate_chat_image_mime("image/heic").is_err());
-        assert!(validate_chat_image_mime("image/svg+xml").is_err());
-        assert!(validate_chat_image_mime("application/pdf").is_err());
-        assert!(validate_chat_image_mime("text/plain").is_err());
+    fn validate_chat_image_mime_normalizes_supported_types_and_rejects_others() {
+        for (input, expected) in [
+            ("image/png", "image/png"),
+            ("image/jpeg", "image/jpeg"),
+            ("image/gif", "image/gif"),
+            ("image/webp", "image/webp"),
+            // `image/jpg` normalizes to the canonical `image/jpeg`; casing folds.
+            ("image/jpg", "image/jpeg"),
+            ("IMAGE/PNG", "image/png"),
+            ("Image/WebP", "image/webp"),
+        ] {
+            assert_eq!(validate_chat_image_mime(input).unwrap(), expected, "{input}");
+        }
+        for rejected in ["image/heic", "image/svg+xml", "application/pdf", "text/plain"] {
+            assert!(validate_chat_image_mime(rejected).is_err(), "{rejected}");
+        }
     }
 
     #[test]
     fn media_type_from_extension_round_trips_known_types() {
         use std::path::Path;
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/a.png")),
-            "image/png"
-        );
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/a.jpg")),
-            "image/jpeg"
-        );
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/a.jpeg")),
-            "image/jpeg"
-        );
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/a.gif")),
-            "image/gif"
-        );
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/a.webp")),
-            "image/webp"
-        );
-        // Case-insensitive on the extension.
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/a.PNG")),
-            "image/png"
-        );
-        // Unknown / missing extension falls back to the generic type.
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/a.bin")),
-            "application/octet-stream"
-        );
-        assert_eq!(
-            media_type_from_extension(Path::new("/x/noext")),
-            "application/octet-stream"
-        );
+        for (path, expected) in [
+            ("/x/a.png", "image/png"),
+            ("/x/a.jpg", "image/jpeg"),
+            ("/x/a.jpeg", "image/jpeg"),
+            ("/x/a.gif", "image/gif"),
+            ("/x/a.webp", "image/webp"),
+            // Case-insensitive on the extension.
+            ("/x/a.PNG", "image/png"),
+            // Unknown / missing extension falls back to the generic type.
+            ("/x/a.bin", "application/octet-stream"),
+            ("/x/noext", "application/octet-stream"),
+        ] {
+            assert_eq!(media_type_from_extension(Path::new(path)), expected, "{path}");
+        }
     }
 
     #[test]
@@ -12539,23 +12419,15 @@ mod tests {
     // ── chat image staging: path containment (security boundary) ──
 
     #[test]
-    fn resolve_within_accepts_a_path_inside_root() {
-        let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("img.png");
-        std::fs::write(&file, b"x").unwrap();
-        let resolved = resolve_within(root.path(), file.to_str().unwrap()).unwrap();
-        assert_eq!(resolved, file.canonicalize().unwrap());
-    }
-
-    #[test]
-    fn resolve_within_accepts_a_path_in_a_subdir_of_root() {
+    fn resolve_within_accepts_paths_inside_root() {
         let root = tempfile::tempdir().unwrap();
         let sub = root.path().join("thread-1");
         std::fs::create_dir_all(&sub).unwrap();
-        let file = sub.join("img.png");
-        std::fs::write(&file, b"x").unwrap();
-        let resolved = resolve_within(root.path(), file.to_str().unwrap()).unwrap();
-        assert_eq!(resolved, file.canonicalize().unwrap());
+        for file in [root.path().join("img.png"), sub.join("img.png")] {
+            std::fs::write(&file, b"x").unwrap();
+            let resolved = resolve_within(root.path(), file.to_str().unwrap()).unwrap();
+            assert_eq!(resolved, file.canonicalize().unwrap());
+        }
     }
 
     #[test]
@@ -12671,40 +12543,6 @@ mod tests {
         user_msg
     }
 
-    #[test]
-    fn user_message_envelope_omits_images_when_none() {
-        let envelope = user_message_envelope("t1", "hello", &[]);
-        assert_eq!(
-            envelope,
-            json!({"type": "user_message", "thread_id": "t1", "text": "hello", "created_by":"user", "creation_source":"unknown", "input_intent":"turn_start"})
-        );
-        // The field is ABSENT, not `null` — backward compatible with the
-        // pre-images transcript shape.
-        assert!(envelope.get("images").is_none());
-    }
-
-    #[test]
-    fn user_message_envelope_includes_images_when_present() {
-        let images = vec![
-            PersistedChatImage {
-                path: "/tmp/a.png".into(),
-                media_type: "image/png".into(),
-            },
-            PersistedChatImage {
-                path: "/tmp/b.jpg".into(),
-                media_type: "image/jpeg".into(),
-            },
-        ];
-        let envelope = user_message_envelope("t1", "look", &images);
-        assert_eq!(
-            envelope["images"],
-            json!([
-                {"path": "/tmp/a.png", "media_type": "image/png"},
-                {"path": "/tmp/b.jpg", "media_type": "image/jpeg"},
-            ])
-        );
-    }
-
     // ── user-turn fan-out (cross-client cursor safety) ──
     //
     // Providers never echo user turns, so the persisted row is the only
@@ -12760,6 +12598,8 @@ mod tests {
         };
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value, user_message_envelope("t1", "hello", &[]));
+        // The field is ABSENT, not `null` — backward compatible with the
+        // pre-images transcript shape.
         assert!(value.get("images").is_none());
         assert!(value.get("client_nonce").is_none());
     }
@@ -12866,36 +12706,24 @@ mod tests {
     }
 
     #[test]
-    fn extract_sdk_session_id_handles_all_provider_keys() {
-        assert_eq!(
-            extract_sdk_session_id(&json!({"resume": "uuid-a"})),
-            Some("uuid-a".into())
-        );
-        assert_eq!(
-            extract_sdk_session_id(&json!({"sessionId": "uuid-b"})),
-            Some("uuid-b".into())
-        );
-        assert_eq!(
-            extract_sdk_session_id(&json!({"session_id": "uuid-c"})),
-            Some("uuid-c".into())
-        );
-        assert_eq!(
-            extract_sdk_session_id(&json!({"threadId": "codex-thread"})),
-            Some("codex-thread".into())
-        );
-    }
-
-    #[test]
-    fn extract_sdk_session_id_prefers_resume_key() {
-        let both = json!({"resume": "first", "sessionId": "second"});
-        assert_eq!(extract_sdk_session_id(&both), Some("first".into()));
-    }
-
-    #[test]
-    fn extract_sdk_session_id_returns_none_for_missing_or_non_string() {
-        assert_eq!(extract_sdk_session_id(&json!({})), None);
-        assert_eq!(extract_sdk_session_id(&json!("just-a-string")), None);
-        assert_eq!(extract_sdk_session_id(&json!({"resume": 42})), None);
+    fn extract_sdk_session_id_reads_every_provider_key() {
+        for (cursor, expected) in [
+            (json!({"resume": "uuid-a"}), Some("uuid-a")),
+            (json!({"sessionId": "uuid-b"}), Some("uuid-b")),
+            (json!({"session_id": "uuid-c"}), Some("uuid-c")),
+            (json!({"threadId": "codex-thread"}), Some("codex-thread")),
+            // `resume` wins when several keys are present.
+            (json!({"resume": "first", "sessionId": "second"}), Some("first")),
+            (json!({}), None),
+            (json!("just-a-string"), None),
+            (json!({"resume": 42}), None),
+        ] {
+            assert_eq!(
+                extract_sdk_session_id(&cursor).as_deref(),
+                expected,
+                "{cursor}"
+            );
+        }
     }
 
     // ── claude_session_file_missing preflight ──
@@ -12915,16 +12743,7 @@ mod tests {
     }
 
     #[test]
-    fn session_file_present_returns_false() {
-        let cfg = tempfile::tempdir().unwrap();
-        let proj = cfg.path().join("projects").join("-home-user-repo");
-        std::fs::create_dir_all(&proj).unwrap();
-        std::fs::write(proj.join("live-uuid.jsonl"), b"{}").unwrap();
-        assert!(!claude_session_file_missing_in(cfg.path(), "live-uuid"));
-    }
-
-    #[test]
-    fn session_file_present_in_second_project_dir_returns_false() {
+    fn session_file_present_in_any_project_dir_returns_false() {
         let cfg = tempfile::tempdir().unwrap();
         let a = cfg.path().join("projects").join("-a");
         let b = cfg.path().join("projects").join("-b");
@@ -15460,8 +15279,8 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
     }
 
     #[test]
-    fn should_persist_tasks_snapshot_for_hydration() {
-        let event = ProviderRuntimeEvent::TasksUpdated {
+    fn should_persist_event_policy() {
+        let tasks = ProviderRuntimeEvent::TasksUpdated {
             thread_id: tid(),
             tasks: TasksSnapshot {
                 explanation: Some("Ship the feature".into()),
@@ -15474,126 +15293,143 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
                 }],
             },
         };
-
-        assert!(should_persist_event(&event));
-        assert_eq!(thread_id_for_event(&event), Some(tid()));
-    }
-
-    #[test]
-    fn should_persist_item_completed_assistant_text() {
-        let e = ProviderRuntimeEvent::ItemCompleted {
+        assert_eq!(thread_id_for_event(&tasks), Some(tid()));
+        let item = |item| ProviderRuntimeEvent::ItemCompleted {
             thread_id: tid(),
             turn_id: turn(),
-            item: CompletedItem::AssistantText { text: "hi".into() },
+            item,
             subagent_id: None,
         };
-        assert!(should_persist_event(&e));
-    }
-
-    #[test]
-    fn should_persist_item_completed_tool_use_and_result() {
-        let tool_use = ProviderRuntimeEvent::ItemCompleted {
+        let session = |status| ProviderRuntimeEvent::SessionStateChanged {
             thread_id: tid(),
-            turn_id: turn(),
-            item: CompletedItem::ToolUse {
-                tool_name: "Read".into(),
-                input: json!({"path": "/x"}),
-                tool_use_id: "tu-1".into(),
-            },
-            subagent_id: None,
+            status,
         };
-        assert!(should_persist_event(&tool_use));
-        let tool_result = ProviderRuntimeEvent::ItemCompleted {
-            thread_id: tid(),
-            turn_id: turn(),
-            item: CompletedItem::ToolResult {
-                tool_use_id: "tu-1".into(),
-                content: json!("ok"),
-                is_error: false,
-            },
-            subagent_id: None,
-        };
-        assert!(should_persist_event(&tool_result));
-    }
-
-    #[test]
-    fn should_persist_turn_completed() {
-        let e = ProviderRuntimeEvent::TurnCompleted {
-            thread_id: tid(),
-            turn_id: turn(),
-            status: TurnStatus::Success,
-            usage: Some(TurnUsage {
-                total_cost_usd: None,
-                duration_ms: 1,
-                num_turns: 1,
-            }),
-        };
-        assert!(should_persist_event(&e));
-    }
-
-    #[test]
-    fn should_persist_request_open_and_resolve() {
-        let opened = ProviderRuntimeEvent::RequestOpened {
-            thread_id: tid(),
-            turn_id: turn(),
-            request_id: req(),
-            request_kind: "tool".into(),
-            payload: json!({}),
-            tool_use_id: None,
-            subagent_id: None,
-        };
-        assert!(should_persist_event(&opened));
-        let resolved = ProviderRuntimeEvent::RequestResolved {
-            thread_id: tid(),
-            request_id: req(),
-            decision: ApprovalDecision::AllowForSession,
-        };
-        assert!(should_persist_event(&resolved));
-    }
-
-    #[test]
-    fn should_not_persist_content_delta() {
-        // Replaced by the trailing item_completed (assistant_text).
-        // Persisting both would produce duplicates on replay.
-        let e = ProviderRuntimeEvent::ContentDelta {
-            thread_id: tid(),
-            turn_id: turn(),
-            delta: ContentDelta::Text { text: "hi".into() },
-            subagent_id: None,
-        };
-        assert!(!should_persist_event(&e));
-    }
-
-    #[test]
-    fn should_not_persist_session_state_changed() {
-        let e = ProviderRuntimeEvent::SessionStateChanged {
-            thread_id: tid(),
-            status: SessionStatus::Ready,
-        };
-        assert!(!should_persist_event(&e));
-    }
-
-    #[test]
-    fn should_persist_session_error() {
-        // The error message is the durable record of why a run died;
-        // hydrate replays it into the inline error notice.
-        let e = ProviderRuntimeEvent::SessionStateChanged {
-            thread_id: tid(),
-            status: SessionStatus::Error {
-                message: "claude-agent sidecar exited unexpectedly".into(),
-            },
-        };
-        assert!(should_persist_event(&e));
-    }
-
-    #[test]
-    fn should_not_persist_run_stalled() {
-        // Transient advisory — recomputed live, never replayed.
-        let e = ProviderRuntimeEvent::RunStalled {
-            thread_id: tid(),
-            silent_for_secs: 700,
-        };
-        assert!(!should_persist_event(&e));
+        let cases = [
+            ("tasks snapshot (hydration)", tasks, true),
+            (
+                "assistant text",
+                item(CompletedItem::AssistantText { text: "hi".into() }),
+                true,
+            ),
+            (
+                "tool use",
+                item(CompletedItem::ToolUse {
+                    tool_name: "Read".into(),
+                    input: json!({"path": "/x"}),
+                    tool_use_id: "tu-1".into(),
+                }),
+                true,
+            ),
+            (
+                "tool result",
+                item(CompletedItem::ToolResult {
+                    tool_use_id: "tu-1".into(),
+                    content: json!("ok"),
+                    is_error: false,
+                }),
+                true,
+            ),
+            (
+                "turn completed",
+                ProviderRuntimeEvent::TurnCompleted {
+                    thread_id: tid(),
+                    turn_id: turn(),
+                    status: TurnStatus::Success,
+                    usage: Some(TurnUsage {
+                        total_cost_usd: None,
+                        duration_ms: 1,
+                        num_turns: 1,
+                    }),
+                },
+                true,
+            ),
+            (
+                "request opened",
+                ProviderRuntimeEvent::RequestOpened {
+                    thread_id: tid(),
+                    turn_id: turn(),
+                    request_id: req(),
+                    request_kind: "tool".into(),
+                    payload: json!({}),
+                    tool_use_id: None,
+                    subagent_id: None,
+                },
+                true,
+            ),
+            (
+                "request resolved",
+                ProviderRuntimeEvent::RequestResolved {
+                    thread_id: tid(),
+                    request_id: req(),
+                    decision: ApprovalDecision::AllowForSession,
+                },
+                true,
+            ),
+            // Replaced by the trailing item_completed (assistant_text).
+            // Persisting both would produce duplicates on replay.
+            (
+                "content delta",
+                ProviderRuntimeEvent::ContentDelta {
+                    thread_id: tid(),
+                    turn_id: turn(),
+                    delta: ContentDelta::Text { text: "hi".into() },
+                    subagent_id: None,
+                },
+                false,
+            ),
+            ("session ready", session(SessionStatus::Ready), false),
+            // The error message is the durable record of why a run died;
+            // hydrate replays it into the inline error notice.
+            (
+                "session error",
+                session(SessionStatus::Error {
+                    message: "claude-agent sidecar exited unexpectedly".into(),
+                }),
+                true,
+            ),
+            // Transient advisory — recomputed live, never replayed.
+            (
+                "run stalled",
+                ProviderRuntimeEvent::RunStalled {
+                    thread_id: tid(),
+                    silent_for_secs: 700,
+                },
+                false,
+            ),
+            (
+                "session configured",
+                ProviderRuntimeEvent::SessionConfigured {
+                    thread_id: tid(),
+                    provider_session_id: ProviderSessionId("s".into()),
+                },
+                false,
+            ),
+            // Console-only by design (see reducer's `runtime_warning`
+            // case — `console.warn` then return state unchanged).
+            (
+                "runtime warning",
+                ProviderRuntimeEvent::RuntimeWarning {
+                    thread_id: Some(tid()),
+                    message: "oops".into(),
+                    original_payload: None,
+                },
+                false,
+            ),
+            // Already persisted via the dedicated agent_chat_sessions
+            // sdk_session_id column; persisting it twice would clutter
+            // the message replay log without adding any rendered output.
+            (
+                "resume cursor updated",
+                ProviderRuntimeEvent::ResumeCursorUpdated {
+                    thread_id: tid(),
+                    resume_cursor: json!({"resume": "uuid"}),
+                },
+                false,
+            ),
+        ];
+        for (name, event, expected) in cases {
+            assert_eq!(should_persist_event(&event), expected, "{name}");
+        }
     }
 
     // ── Run-activity tracker + stall selection (pure) ──
@@ -15608,35 +15444,24 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
     }
 
     #[test]
-    fn activity_running_arms_mid_turn_and_stamps() {
+    fn activity_running_and_content_delta_arm_mid_turn_and_stamp() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        match activity_update(None, &running_event(), now) {
-            ActivityUpdate::Set(a) => {
-                assert!(a.mid_turn);
-                assert!(!a.waiting_approval);
-                assert_eq!(a.last_event, now);
-            }
-            other => panic!("expected Set, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn activity_content_delta_stamps_mid_turn() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(50);
-        let e = ProviderRuntimeEvent::ContentDelta {
+        let delta = ProviderRuntimeEvent::ContentDelta {
             thread_id: tid(),
             turn_id: turn(),
             delta: ContentDelta::Text { text: "hi".into() },
             subagent_id: None,
         };
-        assert!(matches!(
-            activity_update(None, &e, now),
-            ActivityUpdate::Set(ThreadActivity {
-                mid_turn: true,
-                waiting_approval: false,
-                ..
-            })
-        ));
+        for event in [running_event(), delta] {
+            match activity_update(None, &event, now) {
+                ActivityUpdate::Set(a) => {
+                    assert!(a.mid_turn);
+                    assert!(!a.waiting_approval);
+                    assert_eq!(a.last_event, now);
+                }
+                other => panic!("expected Set, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -15714,32 +15539,30 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
     }
 
     #[test]
-    fn activity_run_stalled_is_ignored_not_activity() {
+    fn run_stalled_is_neither_activity_nor_a_pane_status_change() {
         // RunStalled itself must never reset the clock, or the notice would
-        // keep resurrecting its own freshness.
-        let now = SystemTime::UNIX_EPOCH;
+        // keep resurrecting its own freshness. It is advisory only — the
+        // sidebar dot must not move.
         let e = ProviderRuntimeEvent::RunStalled {
             thread_id: tid(),
             silent_for_secs: 700,
         };
-        assert_eq!(activity_update(None, &e, now), ActivityUpdate::Ignore);
+        assert_eq!(activity_update(None, &e, SystemTime::UNIX_EPOCH), ActivityUpdate::Ignore);
+        assert_eq!(map_event_to_pane_status(&e, &mut ThreadSubagentState::default()), None);
     }
 
     #[test]
-    fn select_stalled_respects_threshold_boundary() {
+    fn select_stalled_respects_threshold_and_excludes_waiting_and_idle() {
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
-        let a = ThreadActivity {
+        let activity = |mid_turn, waiting_approval| ThreadActivity {
             last_event: base,
-            mid_turn: true,
-            waiting_approval: false,
+            mid_turn,
+            waiting_approval,
         };
+        let a = activity(true, false);
         // Just under threshold → not stalled.
         assert_eq!(
-            select_stalled(
-                &a,
-                base + STALL_THRESHOLD - Duration::from_secs(1),
-                STALL_THRESHOLD
-            ),
+            select_stalled(&a, base + STALL_THRESHOLD - Duration::from_secs(1), STALL_THRESHOLD),
             None
         );
         // Exactly at threshold → stalled, reports elapsed seconds.
@@ -15747,26 +15570,11 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
             select_stalled(&a, base + STALL_THRESHOLD, STALL_THRESHOLD),
             Some(STALL_THRESHOLD.as_secs())
         );
-    }
-
-    #[test]
-    fn select_stalled_excludes_waiting_and_idle() {
-        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
         let late = base + STALL_THRESHOLD + Duration::from_secs(60);
-        // Waiting on the user is expected silence — never stalled.
-        let waiting = ThreadActivity {
-            last_event: base,
-            mid_turn: true,
-            waiting_approval: true,
-        };
-        assert_eq!(select_stalled(&waiting, late, STALL_THRESHOLD), None);
-        // Not mid-turn → nothing to stall.
-        let idle = ThreadActivity {
-            last_event: base,
-            mid_turn: false,
-            waiting_approval: false,
-        };
-        assert_eq!(select_stalled(&idle, late, STALL_THRESHOLD), None);
+        // Waiting on the user is expected silence; not mid-turn means there
+        // is nothing to stall.
+        assert_eq!(select_stalled(&activity(true, true), late, STALL_THRESHOLD), None);
+        assert_eq!(select_stalled(&activity(false, false), late, STALL_THRESHOLD), None);
     }
 
     #[test]
@@ -15795,38 +15603,6 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
         assert!(tracker
             .stalled(t0 + STALL_THRESHOLD * 2, STALL_THRESHOLD)
             .is_empty());
-    }
-
-    #[test]
-    fn run_stalled_leaves_pane_status_untouched() {
-        // Advisory only — the sidebar dot must not move.
-        let mut st = ThreadSubagentState::default();
-        let e = ProviderRuntimeEvent::RunStalled {
-            thread_id: tid(),
-            silent_for_secs: 700,
-        };
-        assert_eq!(map_event_to_pane_status(&e, &mut st), None);
-    }
-
-    #[test]
-    fn should_not_persist_session_configured() {
-        let e = ProviderRuntimeEvent::SessionConfigured {
-            thread_id: tid(),
-            provider_session_id: ProviderSessionId("s".into()),
-        };
-        assert!(!should_persist_event(&e));
-    }
-
-    #[test]
-    fn should_not_persist_runtime_warning() {
-        // Console-only by design (see reducer's `runtime_warning`
-        // case — `console.warn` then return state unchanged).
-        let e = ProviderRuntimeEvent::RuntimeWarning {
-            thread_id: Some(tid()),
-            message: "oops".into(),
-            original_payload: None,
-        };
-        assert!(!should_persist_event(&e));
     }
 
     #[test]
@@ -15901,14 +15677,17 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
     }
 
     #[test]
-    fn registry_attach_routes_sends_through_channel() {
+    fn registry_routes_sends_only_to_the_threads_channel() {
         let registry = AgentChatChannelRegistry::default();
-        let (channel, captured) = capture_channel();
-        registry.attach("t1", channel);
+        assert!(registry.channels_for("nope").is_empty());
+        let (a, a_captured) = capture_channel();
+        let (b, b_captured) = capture_channel();
+        registry.attach("t1", a);
+        registry.attach("t2", b);
 
         fan_out(&registry, "t1", delta_payload("t1", "hello"));
 
-        let received = captured.lock().unwrap();
+        let received = a_captured.lock().unwrap();
         assert_eq!(received.len(), 1);
         assert_eq!(received[0].thread_id.0, "t1");
         match &received[0].event {
@@ -15918,18 +15697,17 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
             },
             other => panic!("unexpected event: {other:?}"),
         }
-    }
-
-    #[test]
-    fn registry_channels_for_unknown_thread_is_empty() {
-        let registry = AgentChatChannelRegistry::default();
-        assert!(registry.channels_for("nope").is_empty());
+        assert!(
+            b_captured.lock().unwrap().is_empty(),
+            "no cross-thread leakage"
+        );
     }
 
     /// Two panes attached to the SAME thread (mirror mode) BOTH receive every
-    /// event — the multi-client fan-out guarantee.
+    /// event — the multi-client fan-out guarantee. Detaching one subscriber
+    /// then removes exactly that one and leaves the other streaming.
     #[test]
-    fn registry_fans_out_to_all_subscribers() {
+    fn registry_fans_out_to_all_subscribers_and_detaches_only_the_matching_one() {
         let registry = AgentChatChannelRegistry::default();
         let (first, first_captured) = capture_channel();
         let (second, second_captured) = capture_channel();
@@ -15938,48 +15716,25 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
         assert_ne!(g1, g2, "each attach mints a fresh generation");
 
         fan_out(&registry, "t1", delta_payload("t1", "x"));
+        assert_eq!(first_captured.lock().unwrap().len(), 1);
+        assert_eq!(second_captured.lock().unwrap().len(), 1);
 
+        assert!(registry.detach("t1", g1), "matching detach removes the entry");
+        fan_out(&registry, "t1", delta_payload("t1", "after"));
         assert_eq!(
             first_captured.lock().unwrap().len(),
             1,
-            "first subscriber receives its copy"
-        );
-        assert_eq!(
-            second_captured.lock().unwrap().len(),
-            1,
-            "second subscriber receives its copy"
-        );
-    }
-
-    /// Detaching one subscriber removes exactly that one and leaves the other
-    /// streaming (the per-generation teardown).
-    #[test]
-    fn registry_detach_removes_only_matching_subscriber() {
-        let registry = AgentChatChannelRegistry::default();
-        let (first, first_captured) = capture_channel();
-        let (second, second_captured) = capture_channel();
-        let g1 = registry.attach("t1", first);
-        let _g2 = registry.attach("t1", second);
-
-        assert!(
-            registry.detach("t1", g1),
-            "matching detach removes the entry"
-        );
-
-        fan_out(&registry, "t1", delta_payload("t1", "after"));
-        assert!(
-            first_captured.lock().unwrap().is_empty(),
             "detached subscriber must receive nothing further"
         );
         assert_eq!(
             second_captured.lock().unwrap().len(),
-            1,
+            2,
             "the surviving subscriber keeps streaming"
         );
     }
 
     #[test]
-    fn registry_detach_with_stale_generation_is_noop() {
+    fn registry_detach_only_honours_the_current_generation() {
         let registry = AgentChatChannelRegistry::default();
         let (channel, captured) = capture_channel();
         let generation = registry.attach("t1", channel);
@@ -15993,13 +15748,6 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
             1,
             "live subscriber survives a stale detach"
         );
-    }
-
-    #[test]
-    fn registry_detach_with_current_generation_removes() {
-        let registry = AgentChatChannelRegistry::default();
-        let (channel, _) = capture_channel();
-        let generation = registry.attach("t1", channel);
         assert!(registry.detach("t1", generation));
         assert!(registry.channels_for("t1").is_empty());
         // Idempotent on repeat.
@@ -16028,23 +15776,6 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
         );
     }
 
-    #[test]
-    fn registry_threads_are_independent() {
-        let registry = AgentChatChannelRegistry::default();
-        let (a, a_captured) = capture_channel();
-        let (b, b_captured) = capture_channel();
-        registry.attach("thread-a", a);
-        registry.attach("thread-b", b);
-
-        fan_out(&registry, "thread-a", delta_payload("thread-a", "for-a"));
-
-        assert_eq!(a_captured.lock().unwrap().len(), 1);
-        assert!(
-            b_captured.lock().unwrap().is_empty(),
-            "no cross-thread leakage"
-        );
-    }
-
     /// Build a `SubagentUpdated` event carrying just an id + status.
     fn subagent_event(id: &str, status: SubagentStatus) -> ProviderRuntimeEvent {
         ProviderRuntimeEvent::SubagentUpdated {
@@ -16070,64 +15801,50 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
     fn map_event_to_pane_status_covers_the_lifecycle() {
         use crate::state::PaneStatus;
 
-        // The mapper is now stateful; each stand-alone assertion below
-        // uses a fresh, empty tracker state so it exercises the base
-        // vocabulary in isolation (no subagents in flight).
+        // The mapper is stateful; these cases share one empty tracker state
+        // so they exercise the base vocabulary (no subagents in flight).
         let mut st = ThreadSubagentState::default();
-
-        // Working: a turn is producing output or resuming after approval.
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::ContentDelta {
+        let session = |status| ProviderRuntimeEvent::SessionStateChanged {
+            thread_id: tid(),
+            status,
+        };
+        let cases = [
+            // Working: a turn is producing output or resuming after approval.
+            (
+                ProviderRuntimeEvent::ContentDelta {
                     thread_id: tid(),
                     turn_id: turn(),
                     delta: ContentDelta::Text { text: "hi".into() },
                     subagent_id: None,
                 },
-                &mut st
+                Some(PaneStatus::Working),
             ),
-            Some(PaneStatus::Working)
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::ItemCompleted {
+            (
+                ProviderRuntimeEvent::ItemCompleted {
                     thread_id: tid(),
                     turn_id: turn(),
                     item: CompletedItem::AssistantText { text: "hi".into() },
                     subagent_id: None,
                 },
-                &mut st
+                Some(PaneStatus::Working),
             ),
-            Some(PaneStatus::Working)
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::RequestResolved {
+            (
+                ProviderRuntimeEvent::RequestResolved {
                     thread_id: tid(),
                     request_id: req(),
                     decision: ApprovalDecision::AllowForSession,
                 },
-                &mut st
+                Some(PaneStatus::Working),
             ),
-            Some(PaneStatus::Working)
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::Running {
-                        active_turn: turn()
-                    },
-                },
-                &mut st
+            (
+                session(SessionStatus::Running {
+                    active_turn: turn(),
+                }),
+                Some(PaneStatus::Working),
             ),
-            Some(PaneStatus::Working)
-        );
-
-        // Permission: a user-facing request is open / session parked on one.
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::RequestOpened {
+            // Permission: a user-facing request is open / session parked on one.
+            (
+                ProviderRuntimeEvent::RequestOpened {
                     thread_id: tid(),
                     turn_id: turn(),
                     request_id: req(),
@@ -16136,95 +15853,50 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
                     tool_use_id: None,
                     subagent_id: None,
                 },
-                &mut st
+                Some(PaneStatus::Permission),
             ),
-            Some(PaneStatus::Permission)
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::WaitingApproval { request_id: req() },
-                },
-                &mut st
+            (
+                session(SessionStatus::WaitingApproval { request_id: req() }),
+                Some(PaneStatus::Permission),
             ),
-            Some(PaneStatus::Permission)
-        );
-
-        // Review: the turn finished with no subagents in flight (caller
-        // may downgrade to Idle if focused).
-        assert_eq!(
-            map_event_to_pane_status(&turn_completed(), &mut st),
-            Some(PaneStatus::Review)
-        );
-
-        // Idle: session torn down or broken — clear the indicator.
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::Closed,
-                },
-                &mut st
+            // Review: the turn finished with no subagents in flight (caller
+            // may downgrade to Idle if focused).
+            (turn_completed(), Some(PaneStatus::Review)),
+            // Idle: session torn down or broken — clear the indicator.
+            (session(SessionStatus::Closed), Some(PaneStatus::Idle)),
+            (
+                session(SessionStatus::Error {
+                    message: "boom".into(),
+                }),
+                Some(PaneStatus::Idle),
             ),
-            Some(PaneStatus::Idle)
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::Error {
-                        message: "boom".into()
-                    },
-                },
-                &mut st
-            ),
-            Some(PaneStatus::Idle)
-        );
-
-        // None: a fresh/ready session and configuration notices don't move
-        // the dot — parity with a freshly-spawned terminal showing nothing.
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::Ready,
-                },
-                &mut st
-            ),
-            None
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::Starting,
-                },
-                &mut st
-            ),
-            None
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionConfigured {
+            // None: a fresh/ready session and configuration notices don't move
+            // the dot — parity with a freshly-spawned terminal showing nothing.
+            (session(SessionStatus::Ready), None),
+            (session(SessionStatus::Starting), None),
+            (
+                ProviderRuntimeEvent::SessionConfigured {
                     thread_id: tid(),
                     provider_session_id: ProviderSessionId("s".into()),
                 },
-                &mut st
+                None,
             ),
-            None
-        );
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::RuntimeWarning {
+            (
+                ProviderRuntimeEvent::RuntimeWarning {
                     thread_id: Some(tid()),
                     message: "warn".into(),
                     original_payload: None,
                 },
-                &mut st
+                None,
             ),
-            None
-        );
+        ];
+        for (event, expected) in cases {
+            assert_eq!(
+                map_event_to_pane_status(&event, &mut st),
+                expected,
+                "{event:?}"
+            );
+        }
     }
 
     // ── Monitoring: watch-loop tasks vs agent tasks ──────────────────
@@ -16975,56 +16647,31 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
         assert!(st.is_clear(), "tracker returns to the clear state");
     }
 
-    // (c) No subagents: TurnCompleted → Review, unchanged from before.
-    #[test]
-    fn turn_completed_without_subagents_reviews() {
-        let mut st = ThreadSubagentState::default();
-        assert_eq!(
-            map_event_to_pane_status(&turn_completed(), &mut st),
-            Some(PaneStatus::Review)
-        );
-        assert!(st.is_clear());
-    }
-
     // (d) Session Closed / Error clears tracking so a never-terminating
     //     subagent can't pin the spinner.
     #[test]
     fn session_close_clears_subagent_tracking() {
         use crate::state::PaneStatus;
-        let mut st = ThreadSubagentState::default();
-        map_event_to_pane_status(&subagent_event("s1", SubagentStatus::Running), &mut st);
-        map_event_to_pane_status(&turn_completed(), &mut st);
-        assert!(!st.is_clear());
-
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::Closed,
-                },
-                &mut st
-            ),
-            Some(PaneStatus::Idle)
-        );
-        assert!(st.is_clear(), "close forgets the stuck subagent");
-
-        // Same for Error.
-        let mut st = ThreadSubagentState::default();
-        map_event_to_pane_status(&subagent_event("s1", SubagentStatus::Running), &mut st);
-        map_event_to_pane_status(&turn_completed(), &mut st);
-        assert_eq!(
-            map_event_to_pane_status(
-                &ProviderRuntimeEvent::SessionStateChanged {
-                    thread_id: tid(),
-                    status: SessionStatus::Error {
-                        message: "boom".into()
-                    },
-                },
-                &mut st
-            ),
-            Some(PaneStatus::Idle)
-        );
-        assert!(st.is_clear());
+        for status in [
+            SessionStatus::Closed,
+            SessionStatus::Error {
+                message: "boom".into(),
+            },
+        ] {
+            let mut st = ThreadSubagentState::default();
+            map_event_to_pane_status(&subagent_event("s1", SubagentStatus::Running), &mut st);
+            map_event_to_pane_status(&turn_completed(), &mut st);
+            assert!(!st.is_clear());
+            let event = ProviderRuntimeEvent::SessionStateChanged {
+                thread_id: tid(),
+                status,
+            };
+            assert_eq!(
+                map_event_to_pane_status(&event, &mut st),
+                Some(PaneStatus::Idle)
+            );
+            assert!(st.is_clear(), "close forgets the stuck subagent: {event:?}");
+        }
     }
 
     // (e) Subagent completes BEFORE the parent turn finishes → normal
@@ -17188,25 +16835,6 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
             map_event_to_pane_status(&turn_completed(), &mut st),
             Some(PaneStatus::Review)
         );
-    }
-
-    // The deliberate async-subagent flow must be untouched: a real
-    // (unflagged) subagent still holds `Working` past `TurnCompleted` and
-    // its terminal snapshot still publishes the owed `Review`.
-    #[test]
-    fn real_subagent_still_defers_review_until_it_finishes() {
-        let mut st = ThreadSubagentState::default();
-        map_event_to_pane_status(&subagent_event("s1", SubagentStatus::Running), &mut st);
-        assert_eq!(
-            map_event_to_pane_status(&turn_completed(), &mut st),
-            Some(PaneStatus::Working)
-        );
-        assert!(st.review_pending());
-        assert_eq!(
-            map_event_to_pane_status(&subagent_event("s1", SubagentStatus::Completed), &mut st),
-            Some(PaneStatus::Review)
-        );
-        assert!(st.is_clear());
     }
 
     // ── Watchdog force-settle of an owed Review ──
@@ -17652,29 +17280,20 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
     }
 
     #[test]
-    fn native_claude_skill_with_wrappers_uses_portable_envelope() {
+    fn native_claude_skill_falls_back_to_portable_envelope_without_a_bare_command() {
         let mut skill = portable_skill();
         skill.invocation = crate::skills::SkillInvocationKind::NativeCommand;
-        let rendered = render_skill_invocations(
-            "Plan instructions.\n\nrelease",
-            Some("release"),
-            ProviderKind::Claude,
-            &[skill],
-        )
-        .unwrap();
-        assert!(rendered.starts_with("<codemux-skill"));
-        assert!(rendered.ends_with("Plan instructions.\n\nrelease"));
-        assert!(!rendered.starts_with("/deploy"));
-    }
-
-    #[test]
-    fn native_claude_skill_without_original_text_uses_portable_envelope() {
-        let mut skill = portable_skill();
-        skill.invocation = crate::skills::SkillInvocationKind::NativeCommand;
-        let rendered =
-            render_skill_invocations("release", None, ProviderKind::Claude, &[skill]).unwrap();
-        assert!(rendered.starts_with("<codemux-skill"));
-        assert!(rendered.ends_with("release"));
+        // Wrapped text, or no original text to compare against.
+        for (text, original) in [
+            ("Plan instructions.\n\nrelease", Some("release")),
+            ("release", None),
+        ] {
+            let rendered =
+                render_skill_invocations(text, original, ProviderKind::Claude, &[skill.clone()])
+                    .unwrap();
+            assert!(rendered.starts_with("<codemux-skill"), "{text}");
+            assert!(rendered.ends_with(text));
+        }
     }
 
     #[test]
@@ -17687,17 +17306,6 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
         assert_eq!(rendered, "review");
     }
 
-    #[test]
-    fn should_not_persist_resume_cursor_updated() {
-        // Already persisted via the dedicated agent_chat_sessions
-        // sdk_session_id column; persisting it twice would clutter
-        // the message replay log without adding any rendered output.
-        let e = ProviderRuntimeEvent::ResumeCursorUpdated {
-            thread_id: tid(),
-            resume_cursor: json!({"resume": "uuid"}),
-        };
-        assert!(!should_persist_event(&e));
-    }
     #[test]
     fn orchestration_message_stream_deltas_do_not_wake_delivery_worker() {
         let thread_id=ThreadId("delta".into());

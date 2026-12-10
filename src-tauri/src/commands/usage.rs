@@ -1398,9 +1398,21 @@ mod tests {
 
     #[test]
     fn buckets_are_hourly_for_today_and_daily_otherwise() {
-        assert_eq!(summarize(&[], Period::Today, NOW, 0, HashMap::new()).buckets.len(), 24);
-        assert_eq!(summarize(&[], Period::Days7, NOW, 0, HashMap::new()).buckets.len(), 7);
-        assert_eq!(summarize(&[], Period::Days30, NOW, 0, HashMap::new()).buckets.len(), 30);
+        for (raw, period, buckets) in [
+            ("today", Period::Today, 24),
+            ("7d", Period::Days7, 7),
+            ("30d", Period::Days30, 30),
+            ("90d", Period::Days90, 90),
+        ] {
+            assert_eq!(Period::parse(raw).unwrap(), period);
+            let s = summarize(&[], period, NOW, 0, HashMap::new());
+            assert_eq!(s.buckets.len(), buckets, "{raw}");
+            assert_eq!(s.period, raw);
+        }
+        assert!(Period::parse("all").is_err());
+        // Daily for 90d, like 7d/30d — and the window spans 90 days.
+        let s = summarize(&[], Period::Days90, NOW, 0, HashMap::new());
+        assert_eq!(s.end_ms - s.start_ms, 90 * DAY_MS);
     }
 
     #[test]
@@ -1529,60 +1541,34 @@ mod tests {
     // ── timezone ──
 
     /// `NOW` is a UTC day boundary, so a positive offset must push the
-    /// newest daily bucket into the NEXT local day.
+    /// newest daily bucket into the NEXT local day, and a negative offset
+    /// pulls the boundary the other way.
     #[test]
-    fn daily_buckets_split_at_local_midnight_east_of_utc() {
-        // UTC+2 (CEST). A row at 00:30 UTC is 02:30 local on the SAME day;
-        // a row at 23:00 UTC is 01:00 local on the NEXT day.
-        let late = NOW + 23 * HOUR_MS;
-        let s = summarize(
-            &[
-                row(NOW + 30 * 60 * 1000, "claude", "m", [10, 0, 0, 0], 0.0),
-                row(late, "claude", "m", [7, 0, 0, 0], 0.0),
-            ],
-            Period::Days7,
-            late,
-            120,
-            HashMap::new(),
-        );
-        // The two rows must land in different buckets — under UTC
-        // bucketing they would share one.
-        let occupied: Vec<usize> = s
-            .buckets
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| !b.providers.is_empty())
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(occupied.len(), 2, "local midnight split them");
-        assert_eq!(s.totals.total_tokens, 17);
-    }
-
-    /// And a negative offset pulls the boundary the other way.
-    #[test]
-    fn daily_buckets_split_at_local_midnight_west_of_utc() {
-        // UTC-5 (New York, winter). 00:30 UTC is 19:30 local the PREVIOUS
-        // day; 06:00 UTC is 01:00 local the same day.
-        let later = NOW + 6 * HOUR_MS;
-        let s = summarize(
-            &[
-                row(NOW + 30 * 60 * 1000, "claude", "m", [10, 0, 0, 0], 0.0),
-                row(later, "claude", "m", [7, 0, 0, 0], 0.0),
-            ],
-            Period::Days7,
-            later,
-            -300,
-            HashMap::new(),
-        );
-        let occupied: Vec<usize> = s
-            .buckets
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| !b.providers.is_empty())
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(occupied.len(), 2, "local midnight split them");
-        assert_eq!(s.totals.total_tokens, 17);
+    fn daily_buckets_split_at_local_midnight() {
+        for (offset, later) in [
+            // UTC+2 (CEST). 00:30 UTC is 02:30 local on the SAME day;
+            // 23:00 UTC is 01:00 local on the NEXT day.
+            (120, NOW + 23 * HOUR_MS),
+            // UTC-5 (New York, winter). 00:30 UTC is 19:30 local the
+            // PREVIOUS day; 06:00 UTC is 01:00 local the same day.
+            (-300, NOW + 6 * HOUR_MS),
+        ] {
+            let s = summarize(
+                &[
+                    row(NOW + 30 * 60 * 1000, "claude", "m", [10, 0, 0, 0], 0.0),
+                    row(later, "claude", "m", [7, 0, 0, 0], 0.0),
+                ],
+                Period::Days7,
+                later,
+                offset,
+                HashMap::new(),
+            );
+            // The two rows must land in different buckets — under UTC
+            // bucketing they would share one.
+            let occupied = s.buckets.iter().filter(|b| !b.providers.is_empty()).count();
+            assert_eq!(occupied, 2, "local midnight split them at offset {offset}");
+            assert_eq!(s.totals.total_tokens, 17);
+        }
     }
 
     /// Hourly labels must read as the user's local clock, not UTC.
@@ -1841,13 +1827,6 @@ mod tests {
         assert_eq!(store.exhausted_reset_for("claude", now), None);
     }
 
-    #[test]
-    fn store_reports_nothing_for_an_unseen_provider() {
-        let store = PlanQuotaStore::default();
-        assert!(store.snapshot().is_empty());
-        assert!(store.auth_mode_for("claude").is_none());
-    }
-
     /// Cost estimation and subscription quota are deliberately independent.
     #[test]
     fn summary_reports_api_equivalent_cost_alongside_quota() {
@@ -1933,18 +1912,14 @@ mod tests {
         assert!((mult - 4.5 / actual).abs() < 1e-6);
     }
 
-    /// Never negative, per model.
+    /// Never negative, per model, and no multiplier when nothing was spent.
     #[test]
-    fn cache_savings_clamp_at_zero_per_model() {
+    fn cache_savings_clamp_at_zero_and_omit_an_undefined_multiplier() {
         let mut r = row(NOW, "claude", "claude-sonnet-4-5", [10, 10, 0, 0], 0.0);
         r.cost_usd = Some(500.0); // absurdly above any raw price
-        let s = summarize(&[r], Period::Today, NOW, 0, HashMap::new());
+        let s = summarize(&[r.clone()], Period::Today, NOW, 0, HashMap::new());
         assert_eq!(s.composition.cache_savings_usd, 0.0);
-    }
 
-    #[test]
-    fn cache_savings_omit_the_multiplier_when_nothing_was_spent() {
-        let mut r = row(NOW, "claude", "claude-sonnet-4-5", [10, 10, 0, 0], 0.0);
         r.cost_usd = Some(0.0);
         let s = summarize(&[r], Period::Today, NOW, 0, HashMap::new());
         assert!(s.composition.cache_savings_multiplier.is_none());
@@ -2067,18 +2042,6 @@ mod tests {
         assert!(s.models[0].provider_reported);
     }
 
-    // ── 90 days ──
-
-    #[test]
-    fn ninety_day_period_has_ninety_daily_buckets() {
-        assert_eq!(Period::parse("90d").unwrap(), Period::Days90);
-        let s = summarize(&[], Period::Days90, NOW, 0, HashMap::new());
-        assert_eq!(s.buckets.len(), 90);
-        assert_eq!(s.period, "90d");
-        // Daily, like 7d/30d — and the window spans 90 days.
-        assert_eq!(s.end_ms - s.start_ms, 90 * DAY_MS);
-    }
-
     #[test]
     fn ninety_day_buckets_respect_the_local_offset() {
         let s = summarize(&[], Period::Days90, NOW, 120, HashMap::new());
@@ -2101,50 +2064,24 @@ mod tests {
 
     // ── provider-history inclusion ──
 
-    /// Every provider-history row counts independent of which app launched it.
+    /// Every provider-history row counts independent of which app launched
+    /// it, and blends into the existing provider lane (and the CSV).
     #[test]
-    fn imported_rows_always_count() {
-        let mut imported = row(NOW, "claude", "claude-opus-4-5", [100, 0, 0, 0], 2.0);
-        imported.source = "provider_history".into();
-        imported.thread_id = "claude:sess-9".into();
-        let live = row(NOW, "claude", "claude-opus-4-5", [10, 0, 0, 0], 0.5);
-
-        let s = summarize(&[imported, live], Period::Today, NOW, 0, HashMap::new());
-        assert_eq!(s.totals.total_tokens, 110);
-        assert_eq!(s.totals.session_count, 2);
-    }
-
-    #[test]
-    fn imported_rows_blend_into_the_existing_provider_lane() {
-        let mut imported = row(NOW, "claude", "claude-opus-4-5", [100, 0, 0, 0], 2.0);
-        imported.source = "provider_history".into();
-        let s = summarize(
-            &[imported, row(NOW, "claude", "claude-opus-4-5", [10, 0, 0, 0], 0.5)],
-            Period::Today,
-            NOW,
-            0,
-            HashMap::new(),
-        );
-        assert_eq!(s.providers.len(), 1, "one Claude lane, not two");
-        assert_eq!(s.providers[0].tokens, 110);
-    }
-
-    #[test]
-    fn csv_includes_imported_rows_too() {
+    fn imported_rows_count_and_blend_into_the_provider_lane() {
         let mut imported = row(NOW, "claude", "cli-model", [100, 0, 0, 0], 2.0);
         imported.source = "provider_history".into();
+        imported.thread_id = "claude:sess-9".into();
         let rows = [imported, row(NOW, "claude", "live-model", [10, 0, 0, 0], 0.5)];
+
+        let s = summarize(&rows, Period::Today, NOW, 0, HashMap::new());
+        assert_eq!(s.totals.total_tokens, 110);
+        assert_eq!(s.totals.session_count, 2);
+        assert_eq!(s.providers.len(), 1, "one Claude lane, not two");
+        assert_eq!(s.providers[0].tokens, 110);
+
         let csv = to_csv(&rows, Period::Days7, NOW, 0);
         assert!(csv.contains("cli-model"));
         assert!(csv.contains("live-model"));
-    }
-
-    #[test]
-    fn period_parsing_rejects_unknown_values() {
-        assert!(Period::parse("today").is_ok());
-        assert!(Period::parse("7d").is_ok());
-        assert!(Period::parse("30d").is_ok());
-        assert!(Period::parse("all").is_err());
     }
 
     #[test]

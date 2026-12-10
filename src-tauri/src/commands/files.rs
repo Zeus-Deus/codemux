@@ -991,34 +991,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grep_count_pattern_zero_when_no_matches() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "no markers here\n").unwrap();
-        let path = dir.path().to_string_lossy().to_string();
-        let count = grep_count_pattern(path, "CODEMUX_DEBUG".to_string())
-            .await
-            .unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[tokio::test]
-    async fn grep_count_pattern_counts_correctly() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("a.rs"),
-            "// CODEMUX_DEBUG one\n// CODEMUX_DEBUG two\n",
-        )
-        .unwrap();
-        fs::write(dir.path().join("b.py"), "# CODEMUX_DEBUG three\n").unwrap();
-        fs::write(dir.path().join("clean.txt"), "ordinary file\n").unwrap();
-        let path = dir.path().to_string_lossy().to_string();
-        let count = grep_count_pattern(path, "CODEMUX_DEBUG".to_string())
-            .await
-            .unwrap();
-        assert_eq!(count, 3);
-    }
-
-    #[tokio::test]
     async fn grep_count_pattern_rejects_relative_cwd() {
         let err = grep_count_pattern("relative/path".to_string(), "X".to_string())
             .await
@@ -1026,25 +998,25 @@ mod tests {
         assert!(err.contains("absolute"));
     }
 
+    /// Callers (AgentChatPane) treat `Err` as recoverable `count = 0`, so a
+    /// missing directory or a file path must surface as an error.
     #[tokio::test]
-    async fn grep_count_pattern_rejects_missing_dir() {
-        // Build an absolute, definitely-not-existing path that's valid
-        // on any platform — joining a fresh tempdir with a fake subdir
-        // yields an absolute path on Linux (`/tmp/.tmpXXXX/missing`)
-        // and Windows (`C:\Users\...\Temp\.tmpXXXX\missing`). The
-        // hardcoded POSIX `/this/path/...` form failed the early
-        // `is_absolute()` check on Windows and surfaced a different
-        // error string ("cwd must be absolute") that didn't match this
-        // assertion.
+    async fn grep_count_pattern_rejects_missing_dir_and_non_directory() {
+        // Joining a fresh tempdir keeps the path absolute on every
+        // platform; a hardcoded POSIX `/this/path/...` failed the early
+        // `is_absolute()` check on Windows with a different error.
         let dir = tempfile::tempdir().unwrap();
-        let nonexistent = dir.path().join("definitely-not-here");
-        let err = grep_count_pattern(
-            nonexistent.to_string_lossy().to_string(),
-            "X".to_string(),
-        )
-        .await
-        .unwrap_err();
-        assert!(err.contains("does not exist") || err.contains("not a directory"));
+        let not_a_dir = dir.path().join("not-a-dir.txt");
+        fs::write(&not_a_dir, "").unwrap();
+        for path in [dir.path().join("definitely-not-here"), not_a_dir] {
+            let err = grep_count_pattern(path.to_string_lossy().to_string(), "X".to_string())
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("does not exist") || err.contains("not a directory"),
+                "{path:?}: {err}"
+            );
+        }
     }
 
     /// Regression guard for the Stage 6 cleanup pattern: the
@@ -1067,37 +1039,26 @@ mod tests {
             "<!-- CODEMUX_DEBUG html style -->\n",
         )
         .unwrap();
+        fs::write(dir.path().join("e.rs"), "// CODEMUX_DEBUG second marker\n").unwrap();
+        fs::write(dir.path().join("clean.txt"), "ordinary file\n").unwrap();
         let path = dir.path().to_string_lossy().to_string();
         let count = grep_count_pattern(path, "CODEMUX_DEBUG".to_string())
             .await
             .unwrap();
         assert_eq!(
-            count, 4,
+            count, 5,
             "bare CODEMUX_DEBUG pattern must catch //, #, --, <!-- forms"
         );
-    }
 
-    /// Sanity: the helper survives a missing rg binary by surfacing
-    /// the underlying spawn error. Caller (AgentChatPane) treats this
-    /// as `count = 0` after seeing `Err`.
-    #[tokio::test]
-    async fn grep_count_pattern_surfaces_spawn_error_when_rg_missing() {
-        // We can't unconditionally remove `rg` from PATH inside a unit
-        // test, but we can simulate the same branch by exercising the
-        // error-path code via an absolute path that isn't a directory:
-        // this is the closest deterministic check until we move to a
-        // trait-injected runner. See `grep_count_pattern_rejects_missing_dir`.
-        // The contract is: callers must treat `Err` as recoverable.
-        let dir = tempfile::tempdir().unwrap();
-        let not_a_dir = dir.path().join("not-a-dir.txt");
-        fs::write(&not_a_dir, "").unwrap();
-        let err = grep_count_pattern(
-            not_a_dir.to_string_lossy().to_string(),
+        let clean = tempfile::tempdir().unwrap();
+        fs::write(clean.path().join("a.txt"), "no markers here\n").unwrap();
+        let count = grep_count_pattern(
+            clean.path().to_string_lossy().to_string(),
             "CODEMUX_DEBUG".to_string(),
         )
         .await
-        .unwrap_err();
-        assert!(err.contains("not a directory") || err.contains("does not exist"));
+        .unwrap();
+        assert_eq!(count, 0);
     }
 
     // ── save_clipboard_image_bytes ──────────────────────────────
@@ -1113,31 +1074,26 @@ mod tests {
 
     #[test]
     fn clipboard_image_extension_maps_known_types() {
-        assert_eq!(clipboard_image_extension("image/png"), "png");
-        assert_eq!(clipboard_image_extension("image/jpeg"), "jpg");
-        assert_eq!(clipboard_image_extension("image/jpg"), "jpg");
-        assert_eq!(clipboard_image_extension("image/gif"), "gif");
-        assert_eq!(clipboard_image_extension("image/webp"), "webp");
-        assert_eq!(clipboard_image_extension("image/bmp"), "bmp");
-        assert_eq!(clipboard_image_extension("image/svg+xml"), "svg");
-    }
-
-    #[test]
-    fn clipboard_image_extension_is_case_insensitive() {
-        // Some platforms hand us uppercase MIME types
-        // (e.g. macOS clipboard providers). The mapping must match
-        // regardless of casing.
-        assert_eq!(clipboard_image_extension("IMAGE/PNG"), "png");
-        assert_eq!(clipboard_image_extension("Image/Jpeg"), "jpg");
-    }
-
-    #[test]
-    fn clipboard_image_extension_falls_back_for_unknown() {
-        // Unknown but valid image/* types still get persisted — the
-        // agent can sniff the bytes — but the filename uses `bin` so
-        // it doesn't claim a format we don't recognise.
-        assert_eq!(clipboard_image_extension("image/heic"), "bin");
-        assert_eq!(clipboard_image_extension("image/x-icon"), "bin");
+        for (mime, ext) in [
+            ("image/png", "png"),
+            ("image/jpeg", "jpg"),
+            ("image/jpg", "jpg"),
+            ("image/gif", "gif"),
+            ("image/webp", "webp"),
+            ("image/bmp", "bmp"),
+            ("image/svg+xml", "svg"),
+            // Some platforms (e.g. macOS clipboard providers) hand us
+            // uppercase MIME types.
+            ("IMAGE/PNG", "png"),
+            ("Image/Jpeg", "jpg"),
+            // Unknown but valid image/* types still get persisted — the
+            // agent can sniff the bytes — but the filename uses `bin` so
+            // it doesn't claim a format we don't recognise.
+            ("image/heic", "bin"),
+            ("image/x-icon", "bin"),
+        ] {
+            assert_eq!(clipboard_image_extension(mime), ext, "{mime}");
+        }
     }
 
     #[tokio::test]
@@ -1156,6 +1112,12 @@ mod tests {
 
         let on_disk = fs::read(&path).expect("written file should be readable");
         assert_eq!(on_disk, payload, "bytes on disk must match payload");
+        // Artifacts land under a clearly-named subdir so operators can wipe
+        // the cache without grepping through every UUID beside them.
+        assert!(
+            path.contains("codemux-clipboard-images"),
+            "expected path under codemux-clipboard-images/, got {path}",
+        );
 
         cleanup_clipboard_temp(&path);
     }
@@ -1203,70 +1165,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn save_clipboard_image_bytes_rejects_empty_payload() {
-        let err = save_clipboard_image_bytes(vec![], "image/png".into())
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_lowercase().contains("empty"),
-            "expected empty-payload error, got: {err}",
-        );
-    }
-
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_rejects_non_image_mime() {
-        // The frontend already filters for image/* before invoking
-        // this command, but the IPC boundary must not trust the
-        // caller — a misbehaving (or compromised) frontend mustn't
-        // be able to write arbitrary blobs to the temp directory
-        // via this command.
-        let err = save_clipboard_image_bytes(vec![1, 2, 3], "text/plain".into())
-            .await
-            .unwrap_err();
-        assert!(
-            err.contains("Unsupported"),
-            "expected unsupported-mime error, got: {err}",
-        );
-
-        let err = save_clipboard_image_bytes(vec![1, 2, 3], "application/pdf".into())
-            .await
-            .unwrap_err();
-        assert!(
-            err.contains("Unsupported"),
-            "expected unsupported-mime error, got: {err}",
-        );
-    }
-
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_rejects_oversize_payload() {
-        // Use a payload exactly one byte over the cap. Allocating
-        // 25 MB + 1 in a test is cheap (Vec::with_capacity is a
-        // single allocation) and exercises the exact boundary
-        // condition.
-        let oversize = vec![0u8; MAX_CLIPBOARD_IMAGE_BYTES + 1];
-        let err = save_clipboard_image_bytes(oversize, "image/png".into())
-            .await
-            .unwrap_err();
-        assert!(
-            err.contains("too large"),
-            "expected oversize error, got: {err}",
-        );
-    }
-
-    #[tokio::test]
-    async fn save_clipboard_image_bytes_writes_under_codemux_clipboard_dir() {
-        // The artifacts must land under a clearly-named subdir so
-        // operators can wipe the cache without grepping through
-        // every UUID beside them. Lock the directory name as part of
-        // the contract.
-        let path = save_clipboard_image_bytes(vec![0x89, 0x50, 0x4e, 0x47], "image/png".into())
-            .await
-            .unwrap();
-        assert!(
-            path.contains("codemux-clipboard-images"),
-            "expected path under codemux-clipboard-images/, got {path}",
-        );
-        cleanup_clipboard_temp(&path);
+    async fn save_clipboard_image_bytes_rejects_empty_non_image_and_oversize_payloads() {
+        // The frontend already filters for image/* before invoking this
+        // command, but the IPC boundary must not trust the caller — a
+        // misbehaving (or compromised) frontend mustn't be able to write
+        // arbitrary blobs to the temp directory via this command. The
+        // oversize case is exactly one byte over the cap.
+        for (bytes, mime, expected) in [
+            (vec![], "image/png", "empty"),
+            (vec![1, 2, 3], "text/plain", "unsupported"),
+            (vec![1, 2, 3], "application/pdf", "unsupported"),
+            (vec![0u8; MAX_CLIPBOARD_IMAGE_BYTES + 1], "image/png", "too large"),
+        ] {
+            let err = save_clipboard_image_bytes(bytes, mime.into())
+                .await
+                .unwrap_err();
+            assert!(err.to_lowercase().contains(expected), "{mime}: {err}");
+        }
     }
 
     #[cfg(unix)]
@@ -1292,23 +1207,6 @@ mod tests {
     /// wrote raw RGBA into a .png file because the plugin didn't
     /// expose a PNG encoder.
     const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-
-    #[test]
-    fn encode_rgba_to_png_produces_valid_png_header() {
-        // 2×2 image, all-opaque red pixels.
-        let rgba: Vec<u8> = vec![
-            255, 0, 0, 255, // (0,0)
-            255, 0, 0, 255, // (1,0)
-            255, 0, 0, 255, // (0,1)
-            255, 0, 0, 255, // (1,1)
-        ];
-        let out = encode_rgba_to_png(&rgba, 2, 2).expect("encode should succeed");
-        assert!(
-            out.len() >= 8 && out[..8] == PNG_MAGIC,
-            "output must start with PNG magic bytes, got first 8: {:?}",
-            &out[..out.len().min(8)],
-        );
-    }
 
     #[test]
     fn encode_rgba_to_png_roundtrips_through_decoder() {
@@ -1370,36 +1268,18 @@ mod tests {
     // reads pixels off the clipboard and delegates here.
 
     #[test]
-    fn build_clipboard_image_payload_returns_valid_png_and_mime() {
-        // 2×2 all-opaque blue. The payload's bytes must be a real PNG
-        // (magic header) so the File the composer builds decodes, and
-        // the MIME must be the fixed image/png we always re-encode to.
-        let rgba: Vec<u8> = vec![
-            0, 0, 255, 255, //
-            0, 0, 255, 255, //
-            0, 0, 255, 255, //
-            0, 0, 255, 255, //
-        ];
-        let payload =
-            build_clipboard_image_payload(&rgba, 2, 2).expect("encode should succeed");
-        assert_eq!(payload.mime, "image/png");
-        assert!(
-            payload.bytes.len() >= 8 && payload.bytes[..8] == PNG_MAGIC,
-            "payload bytes must be a real PNG, got first 8: {:?}",
-            &payload.bytes[..payload.bytes.len().min(8)],
-        );
-    }
-
-    #[test]
-    fn build_clipboard_image_payload_roundtrips_through_decoder() {
-        // Strongest correctness assertion: the returned bytes decode
-        // back to the exact input pixels via the same png crate.
+    fn build_clipboard_image_payload_returns_png_that_roundtrips() {
+        // The MIME is the fixed image/png we always re-encode to, and the
+        // bytes decode back to the exact input pixels so the File the
+        // composer builds is a real PNG.
         let rgba: Vec<u8> = vec![
             11, 22, 33, 255, //
             44, 55, 66, 255, //
         ];
         let payload =
             build_clipboard_image_payload(&rgba, 2, 1).expect("encode should succeed");
+        assert_eq!(payload.mime, "image/png");
+        assert_eq!(payload.bytes[..8], PNG_MAGIC);
         let decoder = png::Decoder::new(payload.bytes.as_slice());
         let mut reader = decoder.read_info().expect("PNG should be parseable");
         let mut decoded = vec![0u8; reader.output_buffer_size()];
@@ -1504,33 +1384,37 @@ mod tests {
         );
     }
 
+    /// Initialise a repo in `repo` that ignores `ignored`, then list
+    /// `listed` (the repo, or a path that reaches it) and check the flags.
+    async fn assert_gitignore_flags(repo: &std::path::Path, listed: &std::path::Path, ignored: &str) {
+        let init = std::process::Command::new("git")
+            .arg("init")
+            .current_dir(repo)
+            .output()
+            .expect("git must be installed for this test");
+        assert!(init.status.success(), "git init failed");
+        fs::write(repo.join(".gitignore"), format!("{ignored}\n")).unwrap();
+        fs::write(repo.join(ignored), "x").unwrap();
+        fs::write(repo.join("kept.txt"), "x").unwrap();
+
+        let entries = list_directory(path_str(listed), None).await.unwrap();
+        let flagged = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("{name} should be listed"))
+                .is_gitignored
+        };
+        assert!(flagged(ignored), "{ignored} must be flagged");
+        assert!(!flagged("kept.txt"), "kept.txt must not be flagged");
+    }
+
     /// E2E through the real `git check-ignore` subprocess: entries
     /// matched by `.gitignore` must come back flagged.
     #[tokio::test]
     async fn list_directory_marks_gitignored_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let init = std::process::Command::new("git")
-            .arg("init")
-            .current_dir(dir.path())
-            .output()
-            .expect("git must be installed for this test");
-        assert!(init.status.success(), "git init failed");
-
-        fs::write(dir.path().join(".gitignore"), "ignored.txt\n").unwrap();
-        fs::write(dir.path().join("ignored.txt"), "x").unwrap();
-        fs::write(dir.path().join("kept.txt"), "x").unwrap();
-
-        let entries = list_directory(path_str(dir.path()), None).await.unwrap();
-        let ignored = entries
-            .iter()
-            .find(|e| e.name == "ignored.txt")
-            .expect("ignored.txt should be listed");
-        assert!(ignored.is_gitignored, "ignored.txt must be flagged");
-        let kept = entries
-            .iter()
-            .find(|e| e.name == "kept.txt")
-            .expect("kept.txt should be listed");
-        assert!(!kept.is_gitignored, "kept.txt must not be flagged");
+        assert_gitignore_flags(dir.path(), dir.path(), "ignored.txt").await;
     }
 
     #[test]
@@ -1624,37 +1508,12 @@ mod tests {
     #[tokio::test]
     async fn list_directory_marks_gitignored_entries_via_symlinked_path() {
         let real = tempfile::tempdir().unwrap();
-        let init = std::process::Command::new("git")
-            .arg("init")
-            .current_dir(real.path())
-            .output()
-            .expect("git must be installed for this test");
-        assert!(init.status.success(), "git init failed");
-
-        fs::write(real.path().join(".gitignore"), "ignored.txt\n").unwrap();
-        fs::write(real.path().join("ignored.txt"), "x").unwrap();
-        fs::write(real.path().join("kept.txt"), "x").unwrap();
-
         // Reach the repo through a symlink so the caller-visible path
         // and git's resolved cwd disagree.
         let link_parent = tempfile::tempdir().unwrap();
         let link = link_parent.path().join("repo-link");
         std::os::unix::fs::symlink(real.path(), &link).unwrap();
-
-        let entries = list_directory(path_str(&link), None).await.unwrap();
-        let ignored = entries
-            .iter()
-            .find(|e| e.name == "ignored.txt")
-            .expect("ignored.txt should be listed");
-        assert!(
-            ignored.is_gitignored,
-            "ignored.txt must be flagged even when listed via a symlinked path"
-        );
-        let kept = entries
-            .iter()
-            .find(|e| e.name == "kept.txt")
-            .expect("kept.txt should be listed");
-        assert!(!kept.is_gitignored, "kept.txt must not be flagged");
+        assert_gitignore_flags(real.path(), &link, "ignored.txt").await;
     }
 
     /// Regression guard for `core.quotepath` mangling: when a path fed
@@ -1669,33 +1528,10 @@ mod tests {
     /// reproduces the same class on every platform.
     #[tokio::test]
     async fn list_directory_marks_gitignored_entries_with_non_ascii_names() {
+        // If this fails, git's core.quotepath quoting is leaking into the
+        // parsed names.
         let dir = tempfile::tempdir().unwrap();
-        let init = std::process::Command::new("git")
-            .arg("init")
-            .current_dir(dir.path())
-            .output()
-            .expect("git must be installed for this test");
-        assert!(init.status.success(), "git init failed");
-
-        fs::write(dir.path().join(".gitignore"), "tschüss.txt\n").unwrap();
-        fs::write(dir.path().join("tschüss.txt"), "x").unwrap();
-        fs::write(dir.path().join("kept.txt"), "x").unwrap();
-
-        let entries = list_directory(path_str(dir.path()), None).await.unwrap();
-        let ignored = entries
-            .iter()
-            .find(|e| e.name == "tschüss.txt")
-            .expect("tschüss.txt should be listed");
-        assert!(
-            ignored.is_gitignored,
-            "non-ASCII ignored entry must be flagged — if this fails, \
-             git's core.quotepath quoting is leaking into the parsed names"
-        );
-        let kept = entries
-            .iter()
-            .find(|e| e.name == "kept.txt")
-            .expect("kept.txt should be listed");
-        assert!(!kept.is_gitignored, "kept.txt must not be flagged");
+        assert_gitignore_flags(dir.path(), dir.path(), "tschüss.txt").await;
     }
 
     /// E2E through the real `rg` (or `grep` fallback) subprocess.
@@ -1920,30 +1756,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_file_rejects_missing_file() {
+    async fn read_file_rejects_missing_binary_and_oversize_files() {
         let dir = tempfile::tempdir().unwrap();
-        let err = read_file(path_str(&dir.path().join("nope.txt")))
-            .await
-            .unwrap_err();
-        assert!(err.contains("Not a file"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn read_file_rejects_binary_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("blob.bin");
-        fs::write(&file, [0x00u8, 0x01, 0x02, 0x00]).unwrap();
-        let err = read_file(path_str(&file)).await.unwrap_err();
-        assert!(err.contains("Binary file"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn read_file_rejects_oversize_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("big.txt");
-        fs::write(&file, vec![b'a'; (super::MAX_FILE_SIZE + 1) as usize]).unwrap();
-        let err = read_file(path_str(&file)).await.unwrap_err();
-        assert!(err.contains("too large"), "got: {err}");
+        let binary = dir.path().join("blob.bin");
+        fs::write(&binary, [0x00u8, 0x01, 0x02, 0x00]).unwrap();
+        let big = dir.path().join("big.txt");
+        fs::write(&big, vec![b'a'; (super::MAX_FILE_SIZE + 1) as usize]).unwrap();
+        for (file, expected) in [
+            (dir.path().join("nope.txt"), "Not a file"),
+            (binary, "Binary file"),
+            (big, "too large"),
+        ] {
+            let err = read_file(path_str(&file)).await.unwrap_err();
+            assert!(err.contains(expected), "{file:?}: {err}");
+        }
     }
 
     /// The point of the whole conversion: a command stuck in blocking

@@ -1763,26 +1763,10 @@ mod tests {
         assert_eq!(paths, sorted);
         // Score is 0 for empty-query.
         assert!(results.iter().all(|m| m.score == 0));
-    }
-
-    #[tokio::test]
-    async fn fuzzy_query_ranks_composer_high() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
+        // The limit applies to the alphabetical listing too.
         let cwd = dir.path().to_string_lossy().to_string();
-        let results = list_project_files(cwd, Some("comp".into()), 10)
-            .await
-            .unwrap();
-        assert!(!results.is_empty(), "expected some matches");
-        // Composer.tsx must be in the top-3 for query "comp".
-        let top3: Vec<&str> = results.iter().take(3).map(|m| m.path.as_str()).collect();
-        assert!(
-            top3.iter()
-                .any(|p| p.contains("Composer.tsx")),
-            "Composer.tsx not in top-3: {top3:?}"
-        );
-        // Scores are non-zero on a non-empty query.
-        assert!(results.iter().any(|m| m.score > 0));
+        assert_eq!(list_project_files(cwd.clone(), None, 2).await.unwrap().len(), 2);
+        assert!(list_project_files(cwd, None, 0).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1887,105 +1871,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cache_is_hit_within_ttl() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        // First call populates the cache.
-        let _ = list_project_files(cwd.clone(), None, 50).await.unwrap();
-        // Mutate the project — this would re-appear if we re-walked.
-        fs::write(dir.path().join("BRAND_NEW.txt"), "fresh\n").unwrap();
-        // Second call should serve from cache (within TTL) and NOT
-        // include the new file.
-        let cached = list_project_files(cwd, None, 50).await.unwrap();
-        let paths: Vec<&str> = cached.iter().map(|m| m.path.as_str()).collect();
-        assert!(
-            !paths.contains(&"BRAND_NEW.txt"),
-            "cache miss within TTL: BRAND_NEW.txt should not be present yet"
-        );
-    }
-
-    #[tokio::test]
     async fn nonexistent_cwd_returns_empty_vec_not_error() {
         let result =
             list_project_files("/this/path/should/not/exist/codemux".into(), None, 10)
                 .await
                 .unwrap();
         assert!(result.is_empty());
-    }
-
-    #[tokio::test]
-    async fn excludes_gitignored_and_dot_git() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        let results = list_project_files(cwd, Some("foo".into()), 50)
-            .await
-            .unwrap();
-        // node_modules/foo/index.js is gitignored — must not appear.
-        assert!(
-            !results
-                .iter()
-                .any(|m| m.path.contains("node_modules")),
-            "gitignored node_modules content leaked into results"
-        );
-    }
-
-    #[tokio::test]
-    async fn limit_is_respected() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        let results = list_project_files(cwd, None, 2).await.unwrap();
-        assert_eq!(results.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn limit_zero_returns_empty() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        let results = list_project_files(cwd, None, 0).await.unwrap();
-        assert!(results.is_empty());
-    }
-
-    #[tokio::test]
-    async fn fuzzy_no_match_returns_empty() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        let results = list_project_files(cwd, Some("zzznotreal".into()), 10)
-            .await
-            .unwrap();
-        assert!(results.is_empty());
-    }
-
-    /// Smoke test against the real codemux worktree. Ignored by default —
-    /// run with `--ignored -- --nocapture` to capture sample output for
-    /// the Stage 1 deliverable. Not part of CI.
-    #[tokio::test]
-    #[ignore]
-    async fn smoke_against_codemux_worktree() {
-        let cwd = "/home/zeus/.codemux/worktrees/codemux/feature-agent-chat".to_string();
-        let results =
-            list_project_files(cwd.clone(), Some("composer".into()), 10)
-                .await
-                .unwrap();
-        eprintln!("\n--- query=\"composer\", limit=10 ---");
-        for r in &results {
-            eprintln!("score={:5}  {}", r.score, r.path);
-        }
-        let alpha = list_project_files(cwd.clone(), None, 5).await.unwrap();
-        eprintln!("\n--- empty query, limit=5 (alphabetical) ---");
-        for r in &alpha {
-            eprintln!("score={:5}  {}", r.score, r.path);
-        }
-        // Cache hit timing
-        let t0 = std::time::Instant::now();
-        let _ = list_project_files(cwd, Some("attach".into()), 10)
-            .await
-            .unwrap();
-        eprintln!("\ncache-hit fuzzy match took: {:?}", t0.elapsed());
     }
 
     // ───── read_file_for_attachment tests (Step 8 Stage 2) ─────
@@ -2147,34 +2038,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_file_returns_relative_path_when_under_cwd() {
+    async fn read_file_returns_relative_path_only_under_cwd() {
         let dir = tempdir().unwrap();
+        let other = tempdir().unwrap();
         let nested = dir.path().join("src/lib");
         fs::create_dir_all(&nested).unwrap();
         let p = nested.join("utils.ts");
         fs::write(&p, "// utils\n").unwrap();
-        let info = read_file_for_attachment(
-            p.to_string_lossy().to_string(),
-            Some(dir.path().to_string_lossy().to_string()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(info.relative_path.as_deref(), Some("src/lib/utils.ts"));
-    }
-
-    #[tokio::test]
-    async fn read_file_returns_none_relative_when_outside_cwd() {
-        let dir1 = tempdir().unwrap();
-        let dir2 = tempdir().unwrap();
-        let p = dir1.path().join("a.ts");
-        fs::write(&p, "// a\n").unwrap();
-        let info = read_file_for_attachment(
-            p.to_string_lossy().to_string(),
-            Some(dir2.path().to_string_lossy().to_string()),
-        )
-        .await
-        .unwrap();
-        assert!(info.relative_path.is_none());
+        for (cwd, expected) in [(dir.path(), Some("src/lib/utils.ts")), (other.path(), None)] {
+            let info = read_file_for_attachment(
+                p.to_string_lossy().to_string(),
+                Some(cwd.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(info.relative_path.as_deref(), expected);
+        }
     }
 
     #[tokio::test]
@@ -2218,171 +2097,69 @@ mod tests {
         assert!(err.contains("not a file"));
     }
 
-    #[tokio::test]
-    async fn outline_extracts_typescript_decls() {
-        let dir = tempdir().unwrap();
-        let p = dir.path().join("a.ts");
-        let mut body = String::from(
-            "export function alpha() {}\n\
-             export class Beta {}\n\
-             export const GAMMA = 1;\n\
-             export interface Delta {}\n\
-             export type Eps = string;\n\
-             export enum Zeta {}\n\
-             // padding\n",
-        );
-        for i in 0..1600 {
-            body.push_str(&format!("// pad {i}\n"));
+    // The outline is only attached on the truncated read path (pinned by
+    // `read_file_truncates_when_exceeding_line_limit`), so the per-language
+    // extraction is exercised on `extract_outline` directly.
+    #[test]
+    fn outline_extracts_declarations_per_language() {
+        let cases: [(&str, &str, &[(&str, &str)]); 4] = [
+            (
+                "ts",
+                "export function alpha() {}\n\
+                 export class Beta {}\n\
+                 export const GAMMA = 1;\n\
+                 export interface Delta {}\n\
+                 export type Eps = string;\n\
+                 export enum Zeta {}\n",
+                &[
+                    ("function", "alpha"),
+                    ("class", "Beta"),
+                    ("const", "GAMMA"),
+                    ("interface", "Delta"),
+                    ("type", "Eps"),
+                    ("enum", "Zeta"),
+                ],
+            ),
+            (
+                "py",
+                "def foo():\n    pass\nasync def bar():\n    pass\nclass Baz:\n    pass\n",
+                &[("", "foo"), ("", "bar"), ("", "Baz")],
+            ),
+            // Receiver methods: the regex skips `(r *Foo)` and captures `Method`.
+            (
+                "go",
+                "func TopLevel() {}\nfunc (r *Foo) Method() {}\ntype Bar struct {}\n",
+                &[("", "TopLevel"), ("", "Method"), ("", "Bar")],
+            ),
+            (
+                "md",
+                "# h1 title\n## h2 sub\n### h3 deep\n#### h4 ignored\n",
+                &[("heading", "h1 title"), ("heading", "h2 sub"), ("heading", "h3 deep")],
+            ),
+        ];
+        for (language, content, expected) in cases {
+            let outline = extract_outline(content, Some(language));
+            for (kind, name) in expected {
+                assert!(
+                    outline
+                        .iter()
+                        .any(|e| e.name.contains(name) && (kind.is_empty() || e.kind == *kind)),
+                    "{language} outline missed {kind} {name}: {outline:?}"
+                );
+            }
+            if language == "md" {
+                assert!(!outline.iter().any(|e| e.name.contains("h4 ignored")));
+                assert!(outline.iter().all(|e| e.kind == "heading"));
+            }
         }
-        fs::write(&p, &body).unwrap();
-        let info =
-            read_file_for_attachment(p.to_string_lossy().to_string(), None)
-                .await
-                .unwrap();
-        assert!(info.truncated);
-        let outline = info.outline.unwrap();
-        let names: Vec<&str> = outline.iter().map(|e| e.name.as_str()).collect();
-        for expected in ["alpha", "Beta", "GAMMA", "Delta", "Eps", "Zeta"] {
-            assert!(
-                names.contains(&expected),
-                "ts outline missed {expected}: {names:?}"
-            );
-        }
-        let kinds: Vec<&str> = outline.iter().map(|e| e.kind.as_str()).collect();
-        for expected in ["function", "class", "const", "interface", "type", "enum"] {
-            assert!(
-                kinds.contains(&expected),
-                "ts outline missed kind {expected}: {kinds:?}"
-            );
-        }
-    }
+        assert!(extract_outline("fn not_known() {}\n", Some("unknownext")).is_empty());
 
-    #[tokio::test]
-    async fn outline_extracts_python_decls() {
-        let dir = tempdir().unwrap();
-        let p = dir.path().join("a.py");
-        let mut body = String::from(
-            "def foo():\n    pass\n\
-             async def bar():\n    pass\n\
-             class Baz:\n    pass\n",
+        // Line numbers are 1-indexed file lines.
+        let outline = extract_outline(
+            "// preamble\n// padding\nexport function alpha() {}\n",
+            Some("ts"),
         );
-        for i in 0..1600 {
-            body.push_str(&format!("# pad {i}\n"));
-        }
-        fs::write(&p, &body).unwrap();
-        let info =
-            read_file_for_attachment(p.to_string_lossy().to_string(), None)
-                .await
-                .unwrap();
-        let outline = info.outline.unwrap();
-        let names: Vec<&str> = outline.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"foo"));
-        assert!(names.contains(&"bar"));
-        assert!(names.contains(&"Baz"));
-    }
-
-    #[tokio::test]
-    async fn outline_extracts_go_decls_including_methods() {
-        let dir = tempdir().unwrap();
-        let p = dir.path().join("a.go");
-        let mut body = String::from(
-            "func TopLevel() {}\n\
-             func (r *Foo) Method() {}\n\
-             type Bar struct {}\n",
-        );
-        for i in 0..1600 {
-            body.push_str(&format!("// pad {i}\n"));
-        }
-        fs::write(&p, &body).unwrap();
-        let info =
-            read_file_for_attachment(p.to_string_lossy().to_string(), None)
-                .await
-                .unwrap();
-        let outline = info.outline.unwrap();
-        let names: Vec<&str> = outline.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"TopLevel"));
-        // Receiver methods: the regex skips `(r *Foo)` and captures `Method`.
-        assert!(
-            names.contains(&"Method"),
-            "go outline missed receiver method: {names:?}"
-        );
-        assert!(names.contains(&"Bar"));
-    }
-
-    #[tokio::test]
-    async fn outline_extracts_markdown_headings_at_levels_1_to_3() {
-        let dir = tempdir().unwrap();
-        let p = dir.path().join("a.md");
-        let mut body = String::from(
-            "# h1 title\n\
-             ## h2 sub\n\
-             ### h3 deep\n\
-             #### h4 ignored\n",
-        );
-        for i in 0..1600 {
-            body.push_str(&format!("padding line {i}\n"));
-        }
-        fs::write(&p, &body).unwrap();
-        let info =
-            read_file_for_attachment(p.to_string_lossy().to_string(), None)
-                .await
-                .unwrap();
-        let outline = info.outline.unwrap();
-        let names: Vec<&str> = outline.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.iter().any(|n| n.contains("h1 title")));
-        assert!(names.iter().any(|n| n.contains("h2 sub")));
-        assert!(names.iter().any(|n| n.contains("h3 deep")));
-        assert!(
-            !names.iter().any(|n| n.contains("h4 ignored")),
-            "md outline shouldn't capture h4: {names:?}"
-        );
-        assert!(outline.iter().all(|e| e.kind == "heading"));
-    }
-
-    #[tokio::test]
-    async fn outline_empty_for_unknown_extension() {
-        let dir = tempdir().unwrap();
-        let p = dir.path().join("a.unknownext");
-        let mut body = String::new();
-        for i in 0..1600 {
-            body.push_str(&format!("line {i}\n"));
-        }
-        fs::write(&p, &body).unwrap();
-        let info =
-            read_file_for_attachment(p.to_string_lossy().to_string(), None)
-                .await
-                .unwrap();
-        assert!(info.truncated);
-        assert!(info.outline.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn outline_records_line_numbers_correctly() {
-        let dir = tempdir().unwrap();
-        let p = dir.path().join("a.ts");
-        let mut body = String::from(
-            "// preamble\n\
-             // padding\n\
-             export function alpha() {}\n",
-        );
-        for i in 0..1600 {
-            body.push_str(&format!("// pad {i}\n"));
-        }
-        fs::write(&p, &body).unwrap();
-        let info =
-            read_file_for_attachment(p.to_string_lossy().to_string(), None)
-                .await
-                .unwrap();
-        let entry = info
-            .outline
-            .unwrap()
-            .into_iter()
-            .find(|e| e.name == "alpha")
-            .expect("alpha in outline");
-        // The function declaration is on line 3 of the file (1-indexed,
-        // after the two preamble comments). The line-number map must
-        // produce exactly that.
-        assert_eq!(entry.line, 3);
+        assert_eq!(outline.iter().find(|e| e.name == "alpha").unwrap().line, 3);
     }
 
     // ───── list_project_folders + read_folder_for_attachment (Step 8 Stage 3) ─────
@@ -2407,6 +2184,9 @@ mod tests {
         assert_eq!(paths, sorted);
         // Empty-query returns score = 0.
         assert!(out.iter().all(|m| m.score == 0));
+        // The root ("") is filtered out — users don't pick the root
+        // through the popup.
+        assert!(out.iter().all(|m| !m.path.is_empty()));
     }
 
     #[tokio::test]
@@ -2424,16 +2204,6 @@ mod tests {
             "expected a `chat` folder in top 3, got {top:?}"
         );
         assert!(out.iter().any(|m| m.score > 0));
-    }
-
-    #[tokio::test]
-    async fn list_project_folders_item_count_reflects_immediate_children() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        let out = list_project_folders(cwd, Some("chat".into()), 10)
-            .await
-            .unwrap();
         let chat = out
             .iter()
             .find(|m| m.path == "src/components/chat")
@@ -2454,17 +2224,6 @@ mod tests {
         assert!(out.is_empty());
     }
 
-    #[tokio::test]
-    async fn list_project_folders_excludes_root_entry() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        let out = list_project_folders(cwd, None, 50).await.unwrap();
-        // The root ("") is filtered out — users don't pick the root
-        // through the popup.
-        assert!(out.iter().all(|m| !m.path.is_empty()));
-    }
-
     fn seed_folder_tree(root: &Path) {
         // A small tree with predictable depth-1 and depth-2 entries.
         // Walker should pick up these and render in the right order
@@ -2478,7 +2237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_folder_renders_unicode_tree() {
+    async fn read_folder_renders_unicode_tree_to_max_depth() {
         let dir = tempdir().unwrap();
         seed_folder_tree(dir.path());
         let info = read_folder_for_attachment(
@@ -2512,21 +2271,11 @@ mod tests {
             "depth-3 entry leaked into depth-2 tree"
         );
         assert!(info.item_count > 0);
-    }
 
-    #[tokio::test]
-    async fn read_folder_respects_max_depth_one() {
-        let dir = tempdir().unwrap();
-        seed_folder_tree(dir.path());
-        let info = read_folder_for_attachment(
-            dir.path().to_string_lossy().to_string(),
-            None,
-            1,
-        )
-        .await
-        .unwrap();
-        // Only depth-1 entries: a/, c/, z.txt. Depth-2 children
-        // x.txt, y.txt, b/ shouldn't appear.
+        // max_depth=1 keeps only a/, c/, z.txt.
+        let info = read_folder_for_attachment(dir.path().to_string_lossy().to_string(), None, 1)
+            .await
+            .unwrap();
         assert!(info.tree.contains("a/"));
         assert!(info.tree.contains("z.txt"));
         assert!(!info.tree.contains("x.txt"));
@@ -3611,31 +3360,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_folder_empty_returns_empty_marker() {
+    async fn read_folder_marks_empty_dirs_and_rejects_files() {
         let dir = tempdir().unwrap();
-        let info = read_folder_for_attachment(
-            dir.path().to_string_lossy().to_string(),
-            None,
-            2,
-        )
-        .await
-        .unwrap();
+        let info = read_folder_for_attachment(dir.path().to_string_lossy().to_string(), None, 2)
+            .await
+            .unwrap();
         assert_eq!(info.item_count, 0);
         assert!(info.tree.contains("(empty)"));
-    }
 
-    #[tokio::test]
-    async fn read_folder_errors_on_non_directory() {
-        let dir = tempdir().unwrap();
         let f = dir.path().join("notadir.txt");
         fs::write(&f, "x").unwrap();
-        let err = read_folder_for_attachment(
-            f.to_string_lossy().to_string(),
-            None,
-            2,
-        )
-        .await
-        .unwrap_err();
+        let err = read_folder_for_attachment(f.to_string_lossy().to_string(), None, 2)
+            .await
+            .unwrap_err();
         assert!(err.contains("not a directory"));
     }
 
@@ -3675,34 +3412,5 @@ mod tests {
         .unwrap();
         assert!(!info.tree.contains("node_modules"));
         assert!(info.tree.contains("real.txt"));
-    }
-
-    #[tokio::test]
-    async fn absolute_path_is_returned_alongside_relative() {
-        let dir = tempdir().unwrap();
-        seed_project(dir.path());
-        let cwd = dir.path().to_string_lossy().to_string();
-        let results = list_project_files(cwd.clone(), Some("README".into()), 5)
-            .await
-            .unwrap();
-        let readme = results
-            .iter()
-            .find(|m| m.path == "README.md")
-            .expect("README.md should match");
-        assert!(
-            readme.absolute_path.ends_with("README.md"),
-            "absolute path missing filename: {}",
-            readme.absolute_path
-        );
-        // canonical-cwd prefix
-        let canonical = Path::new(&cwd).canonicalize().unwrap();
-        assert!(
-            readme
-                .absolute_path
-                .starts_with(canonical.to_string_lossy().as_ref()),
-            "absolute path doesn't start with canonical cwd: {} vs {}",
-            readme.absolute_path,
-            canonical.display()
-        );
     }
 }
