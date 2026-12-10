@@ -597,18 +597,16 @@ fn input_that_opens_after_the_first_read_is_reported_at_once() {
 
 // ── Against a real app ────────────────────────────────────────────────────
 
+// One app serves these read-only checks: `json` exit codes, the tool
+// listing for a named client, and `call` round trips with coded errors.
 #[test]
-fn json_exits_1_on_ok_false_and_0_on_ok() {
+fn json_tools_and_call_report_results_and_coded_errors() {
     let serve = Serve::start();
     let refused = serve.cli(&["json", "no_such_command"]);
     assert_eq!(exit_code(&refused), 1);
     assert_eq!(stdout_json(&refused)["ok"], false);
     assert_eq!(serve.ok(&["json", "status"])["ok"], true);
-}
 
-#[test]
-fn tools_lists_registry_tools_for_the_named_client() {
-    let serve = Serve::start();
     let listed = serve.ok(&["--client", "itest", "tools", "--json"]);
     assert_eq!((listed["ok"].clone(), listed["door"].clone()), (json!(true), json!("local")));
     assert_eq!(listed["caller"]["principal"], "local:itest", "{listed}");
@@ -624,11 +622,7 @@ fn tools_lists_registry_tools_for_the_named_client() {
     let table = serve.cli(&["tools"]);
     assert_eq!(exit_code(&table), 0);
     assert!(String::from_utf8_lossy(&table.stdout).starts_with("NAME"), "{}", String::from_utf8_lossy(&table.stdout));
-}
 
-#[test]
-fn call_round_trips_and_reports_coded_errors() {
-    let serve = Serve::start();
     let listed = serve.ok(&["call", "workspace_list"]);
     assert_eq!((listed["ok"].clone(), listed["tool"].clone()), (json!(true), json!("workspace_list")));
     assert!(listed["result"]["workspaces"].is_array(), "{listed}");
@@ -1221,6 +1215,14 @@ fn connector_status_enable_and_disable_round_trip() {
     let serve = Serve::start();
     let status = serve.ok(&["connector", "status", "--json"]);
     assert_eq!((status["tool"].clone(), status["result"]["enabled"].clone()), (json!("agent_connector_status"), json!(false)));
+    // Settings and the guide print setup commands from these two fields.
+    // PATH reaches no codemux, or another install, never this test build, so
+    // it names the binary itself.
+    let executable = status["result"]["localExecutable"].as_str().expect("localExecutable");
+    assert!(Path::new(executable).is_absolute(), "{status}");
+    assert_eq!(std::fs::canonicalize(executable).unwrap(), std::fs::canonicalize(CODEMUX).unwrap());
+    let command = status["result"]["localCommand"].as_str().expect("localCommand");
+    assert!(command.ends_with(" mcp") && command.contains(executable), "{status}");
     // Integration builds default to the real 4378; never take it here.
     let port = free_loopback_port();
     let enabled = serve.ok(&["connector", "enable", "--port", &port.to_string(), "--json"]);
@@ -1263,20 +1265,6 @@ fn connector_tokens_issue_list_and_revoke() {
     let status = serve.ok(&["connector", "status", "--json"]);
     assert_eq!(status["result"]["clients"], json!([]), "{status}");
     assert_eq!(status["result"]["enabled"], true, "revoke --all leaves the door on: {status}");
-}
-
-/// Settings and the guide print setup commands from these two fields.
-#[test]
-fn connector_status_names_the_executable_outside_assistants_launch() {
-    let serve = Serve::start();
-    let status = serve.ok(&["connector", "status", "--json"])["result"].clone();
-    let executable = status["localExecutable"].as_str().expect("localExecutable");
-    // PATH reaches no codemux, or another install, never this test build, so
-    // it names the binary itself.
-    assert!(Path::new(executable).is_absolute(), "{status}");
-    assert_eq!(std::fs::canonicalize(executable).unwrap(), std::fs::canonicalize(CODEMUX).unwrap());
-    let command = status["localCommand"].as_str().expect("localCommand");
-    assert!(command.ends_with(" mcp") && command.contains(executable), "{status}");
 }
 
 /// `connect` saves the account and relay settings only while no backend owns
