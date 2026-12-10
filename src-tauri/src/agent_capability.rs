@@ -499,56 +499,32 @@ mod tests {
     }
 
     #[test]
-    fn detects_each_known_family() {
-        assert_eq!(
-            detect_family("claude --dangerously-skip-permissions"),
-            Some(AgentFamily::Claude)
-        );
-        assert_eq!(detect_family("codex --full-auto"), Some(AgentFamily::Codex));
-        assert_eq!(detect_family("opencode"), Some(AgentFamily::OpenCode));
-        assert_eq!(detect_family("gemini --yolo"), Some(AgentFamily::Gemini));
+    fn detect_family_reads_the_program_name() {
+        for (cmd, expected) in [
+            ("claude --dangerously-skip-permissions", Some(AgentFamily::Claude)),
+            ("codex --full-auto", Some(AgentFamily::Codex)),
+            ("opencode", Some(AgentFamily::OpenCode)),
+            ("gemini --yolo", Some(AgentFamily::Gemini)),
+            // Path and env-assignment prefixes are stripped.
+            ("/usr/local/bin/claude --foo", Some(AgentFamily::Claude)),
+            ("FOO=bar BAZ=qux codex --full-auto", Some(AgentFamily::Codex)),
+            ("pi", None),
+            ("npx some-agent", None),
+            ("", None),
+        ] {
+            assert_eq!(detect_family(cmd), expected, "{cmd:?}");
+        }
     }
 
     #[test]
-    fn detects_unknown_family_as_none() {
-        assert_eq!(detect_family("pi"), None);
-        assert_eq!(detect_family("npx some-agent"), None);
-        assert_eq!(detect_family(""), None);
-    }
-
-    #[test]
-    fn detection_strips_path_and_env_prefix() {
-        assert_eq!(
-            detect_family("/usr/local/bin/claude --foo"),
-            Some(AgentFamily::Claude)
-        );
-        assert_eq!(
-            detect_family("FOO=bar BAZ=qux codex --full-auto"),
-            Some(AgentFamily::Codex)
-        );
-    }
-
-    #[test]
-    fn empty_selection_is_a_no_op() {
-        let cmd = "claude --dangerously-skip-permissions";
-        assert_eq!(apply_model_selection(cmd, None), cmd);
-        assert_eq!(
-            apply_model_selection(cmd, Some(&ModelSelection::default())),
-            cmd
-        );
-        assert_eq!(
-            apply_model_selection(cmd, Some(&sel(Some("  "), Some("")))),
-            cmd
-        );
-    }
-
-    #[test]
-    fn unknown_family_passes_through_unchanged() {
-        let cmd = "pi";
-        assert_eq!(
-            apply_model_selection(cmd, Some(&sel(Some("some-model"), None))),
-            cmd
-        );
+    fn empty_selection_or_unknown_family_leaves_the_command_alone() {
+        // No selection leaves the preset's own baked flags intact.
+        for cmd in ["claude --dangerously-skip-permissions", "claude --model opus --effort max"] {
+            assert_eq!(apply_model_selection(cmd, None), cmd);
+            assert_eq!(apply_model_selection(cmd, Some(&ModelSelection::default())), cmd);
+            assert_eq!(apply_model_selection(cmd, Some(&sel(Some("  "), Some("")))), cmd);
+        }
+        assert_eq!(apply_model_selection("pi", Some(&sel(Some("some-model"), None))), "pi");
     }
 
     #[test]
@@ -742,137 +718,66 @@ mod tests {
     }
 
     #[test]
-    fn codex_injects_model_and_config_reasoning() {
-        let out = apply_model_selection(
-            "codex --full-auto",
-            Some(&sel(Some("gpt-5.4"), Some("xhigh"))),
-        );
-        assert_eq!(
-            out,
-            "codex --full-auto --model gpt-5.4 -c model_reasoning_effort=xhigh"
-        );
-    }
-
-    #[test]
-    fn opencode_injects_slug_model_and_skips_reasoning() {
-        let out = apply_model_selection(
-            "opencode",
-            Some(&sel(Some("anthropic/claude-sonnet-4-6"), Some("high"))),
-        );
-        // Reasoning is dropped — the OpenCode TUI has no reasoning flag.
-        assert_eq!(out, "opencode --model anthropic/claude-sonnet-4-6");
-    }
-
-    #[test]
-    fn gemini_injects_model_and_skips_reasoning() {
-        let out = apply_model_selection(
-            "gemini --yolo",
-            Some(&sel(Some("gemini-2.5-pro"), Some("high"))),
-        );
-        assert_eq!(out, "gemini --yolo --model gemini-2.5-pro");
-    }
-
-    #[test]
-    fn model_only_selection() {
-        let out =
-            apply_model_selection("claude --foo", Some(&sel(Some("sonnet"), None)));
-        assert_eq!(out, "claude --foo --model sonnet");
-    }
-
-    #[test]
-    fn reasoning_only_selection() {
-        let out = apply_model_selection("claude --foo", Some(&sel(None, Some("max"))));
-        assert_eq!(out, "claude --foo --effort max");
-    }
-
-    #[test]
-    fn explicit_model_overrides_baked_in_model() {
-        // Preset bakes `--model opus`; the user's pick wins, no duplicate.
-        let out = apply_model_selection(
-            "claude --model opus --dangerously-skip-permissions",
-            Some(&sel(Some("sonnet"), Some("high"))),
-        );
-        assert_eq!(
-            out,
-            "claude --dangerously-skip-permissions --model sonnet --effort high"
-        );
-    }
-
-    #[test]
-    fn explicit_model_overrides_baked_short_flag() {
-        let out = apply_model_selection(
-            "codex -m gpt-5.4 --full-auto",
-            Some(&sel(Some("gpt-other"), None)),
-        );
-        assert_eq!(out, "codex --full-auto --model gpt-other");
-    }
-
-    #[test]
-    fn explicit_model_overrides_eq_form() {
-        let out = apply_model_selection(
-            "claude --model=opus",
-            Some(&sel(Some("sonnet"), None)),
-        );
-        assert_eq!(out, "claude --model sonnet");
-    }
-
-    #[test]
-    fn explicit_effort_overrides_baked_effort() {
-        let out =
-            apply_model_selection("claude --effort low", Some(&sel(None, Some("high"))));
-        assert_eq!(out, "claude --effort high");
-    }
-
-    #[test]
-    fn explicit_reasoning_overrides_baked_codex_reasoning() {
-        let out = apply_model_selection(
-            "codex -c model_reasoning_effort=low --dangerously-bypass-approvals-and-sandbox",
-            Some(&sel(None, Some("high"))),
-        );
-        assert_eq!(
-            out,
-            "codex --dangerously-bypass-approvals-and-sandbox -c model_reasoning_effort=high"
-        );
-    }
-
-    #[test]
-    fn strips_every_baked_codex_reasoning_override() {
-        // Two baked overrides — both must be stripped, not just the
-        // first (regression guard for the strip loop-index step-back).
-        let out = apply_model_selection(
-            "codex -c model_reasoning_effort=low -c model_reasoning_effort=medium",
-            Some(&sel(None, Some("high"))),
-        );
-        assert_eq!(out, "codex -c model_reasoning_effort=high");
-    }
-
-    #[test]
-    fn untouched_baked_model_survives_when_selection_empty() {
-        // No selection → the preset's own baked flags are left intact.
-        let cmd = "claude --model opus --effort max";
-        assert_eq!(apply_model_selection(cmd, None), cmd);
-    }
-
-    #[test]
-    fn rejects_unsafe_values() {
-        // A value with shell metacharacters is dropped, not quoted.
-        let out = apply_model_selection(
-            "claude --foo",
-            Some(&sel(Some("opus; rm -rf /"), Some("high$(whoami)"))),
-        );
-        assert_eq!(out, "claude --foo");
-    }
-
-    #[test]
-    fn claude_1m_context_appends_quoted_bracket_suffix() {
-        let out = apply_model_selection(
-            "claude --dangerously-skip-permissions",
-            Some(&sel_ctx(Some("claude-sonnet-4-6"), None, Some("1m"))),
-        );
-        assert_eq!(
-            out,
-            "claude --dangerously-skip-permissions --model 'claude-sonnet-4-6[1m]'"
-        );
+    fn apply_model_selection_injects_and_overrides_flags() {
+        let cases: &[(&str, ModelSelection, &str)] = &[
+            (
+                "codex --full-auto",
+                sel(Some("gpt-5.4"), Some("xhigh")),
+                "codex --full-auto --model gpt-5.4 -c model_reasoning_effort=xhigh",
+            ),
+            // OpenCode and Gemini TUIs have no reasoning flag: it is dropped.
+            (
+                "opencode",
+                sel(Some("anthropic/claude-sonnet-4-6"), Some("high")),
+                "opencode --model anthropic/claude-sonnet-4-6",
+            ),
+            ("gemini --yolo", sel(Some("gemini-2.5-pro"), Some("high")), "gemini --yolo --model gemini-2.5-pro"),
+            ("claude --foo", sel(Some("sonnet"), None), "claude --foo --model sonnet"),
+            ("claude --foo", sel(None, Some("max")), "claude --foo --effort max"),
+            // An explicit pick replaces a baked flag in every form, no duplicate.
+            (
+                "claude --model opus --dangerously-skip-permissions",
+                sel(Some("sonnet"), Some("high")),
+                "claude --dangerously-skip-permissions --model sonnet --effort high",
+            ),
+            ("codex -m gpt-5.4 --full-auto", sel(Some("gpt-other"), None), "codex --full-auto --model gpt-other"),
+            ("claude --model=opus", sel(Some("sonnet"), None), "claude --model sonnet"),
+            ("claude --effort low", sel(None, Some("high")), "claude --effort high"),
+            (
+                "codex -c model_reasoning_effort=low --dangerously-bypass-approvals-and-sandbox",
+                sel(None, Some("high")),
+                "codex --dangerously-bypass-approvals-and-sandbox -c model_reasoning_effort=high",
+            ),
+            // Regression guard for the strip loop-index step-back: every
+            // baked override goes, not just the first.
+            (
+                "codex -c model_reasoning_effort=low -c model_reasoning_effort=medium",
+                sel(None, Some("high")),
+                "codex -c model_reasoning_effort=high",
+            ),
+            // Shell metacharacters are dropped, not quoted.
+            ("claude --foo", sel(Some("opus; rm -rf /"), Some("high$(whoami)")), "claude --foo"),
+            // A 1M context appends a quoted bracket suffix, once.
+            (
+                "claude --dangerously-skip-permissions",
+                sel_ctx(Some("claude-sonnet-4-6"), None, Some("1m")),
+                "claude --dangerously-skip-permissions --model 'claude-sonnet-4-6[1m]'",
+            ),
+            // The deployed CLI reports some ids with the window pinned in.
+            ("claude", sel_ctx(Some("claude-fable-5[1m]"), None, Some("1m")), "claude --model 'claude-fable-5[1m]'"),
+            (
+                "claude",
+                sel_ctx(Some("claude-opus-4-7"), Some("high"), Some("1m")),
+                "claude --model 'claude-opus-4-7[1m]' --effort high",
+            ),
+            ("claude", sel_ctx(Some("claude-sonnet-4-6"), None, Some("200k")), "claude --model claude-sonnet-4-6"),
+            ("claude --x", sel_ctx(None, None, Some("1m")), "claude --x"),
+            // Codex has no 1M context: the suffix must not leak onto its id.
+            ("codex --full-auto", sel_ctx(Some("gpt-5.4"), None, Some("1m")), "codex --full-auto --model gpt-5.4"),
+        ];
+        for (cmd, selection, expected) in cases {
+            assert_eq!(apply_model_selection(cmd, Some(selection)), *expected, "{cmd:?} {selection:?}");
+        }
     }
 
     #[test]
@@ -886,62 +791,14 @@ mod tests {
     }
 
     #[test]
-    fn claude_pinned_model_id_never_double_appends_1m() {
-        // The deployed CLI reports some models with the window pinned
-        // into the id itself — the injector must not append again.
-        let out = apply_model_selection(
-            "claude",
-            Some(&sel_ctx(Some("claude-fable-5[1m]"), None, Some("1m"))),
-        );
-        assert_eq!(out, "claude --model 'claude-fable-5[1m]'");
-    }
-
-    #[test]
-    fn claude_1m_context_combines_with_effort() {
-        let out = apply_model_selection(
-            "claude",
-            Some(&sel_ctx(Some("claude-opus-4-7"), Some("high"), Some("1m"))),
-        );
-        assert_eq!(
-            out,
-            "claude --model 'claude-opus-4-7[1m]' --effort high"
-        );
-    }
-
-    #[test]
-    fn non_1m_context_leaves_model_id_bare() {
-        let out = apply_model_selection(
-            "claude",
-            Some(&sel_ctx(Some("claude-sonnet-4-6"), None, Some("200k"))),
-        );
-        assert_eq!(out, "claude --model claude-sonnet-4-6");
-    }
-
-    #[test]
-    fn context_without_model_is_a_no_op() {
-        let cmd = "claude --dangerously-skip-permissions";
-        assert_eq!(
-            apply_model_selection(cmd, Some(&sel_ctx(None, None, Some("1m")))),
-            cmd
-        );
-    }
-
-    #[test]
-    fn context_is_ignored_for_non_claude_families() {
-        // Codex has no 1M context concept — the `[1m]` suffix must not
-        // leak onto a non-Claude model id.
-        let out = apply_model_selection(
-            "codex --full-auto",
-            Some(&sel_ctx(Some("gpt-5.4"), None, Some("1m"))),
-        );
-        assert_eq!(out, "codex --full-auto --model gpt-5.4");
-    }
-
-    #[test]
-    fn family_as_str_round_trips() {
-        assert_eq!(AgentFamily::Claude.as_str(), "claude");
-        assert_eq!(AgentFamily::Codex.as_str(), "codex");
-        assert_eq!(AgentFamily::OpenCode.as_str(), "opencode");
-        assert_eq!(AgentFamily::Gemini.as_str(), "gemini");
+    fn family_ids_match_the_frontend_launch_family() {
+        for (family, id) in [
+            (AgentFamily::Claude, "claude"),
+            (AgentFamily::Codex, "codex"),
+            (AgentFamily::OpenCode, "opencode"),
+            (AgentFamily::Gemini, "gemini"),
+        ] {
+            assert_eq!(family.as_str(), id);
+        }
     }
 }

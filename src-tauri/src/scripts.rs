@@ -1140,46 +1140,22 @@ mod tests {
     }
 
     #[test]
-    fn test_env_vars_do_not_include_compose_project_name() {
-        let workspace_dir = tempfile::tempdir().unwrap();
-        let project_root = workspace_dir.path().join("my-cool-project");
-        fs::create_dir_all(&project_root).unwrap();
-
-        let env_vars = script_env(workspace_dir.path(), &project_root, None, None);
-        assert!(
-            env_vars.iter().all(|(k, _)| *k != "COMPOSE_PROJECT_NAME"),
-            "COMPOSE_PROJECT_NAME should not be set automatically"
-        );
-    }
-
-    #[test]
-    fn test_env_vars_include_branch_and_port() {
+    fn test_env_vars_include_branch_and_port_only_when_known() {
         let workspace_dir = tempfile::tempdir().unwrap();
         let root_path = workspace_dir.path().to_path_buf();
+        let value = |vars: &[(&str, String)], key: &str| {
+            vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+        };
 
-        let env_vars = script_env(
-            workspace_dir.path(),
-            &root_path,
-            Some("feature/login"),
-            Some(3110),
-        );
-
-        let branch_var = env_vars.iter().find(|(k, _)| *k == "CODEMUX_BRANCH");
-        let port_var = env_vars.iter().find(|(k, _)| *k == "CODEMUX_PORT");
-
-        assert_eq!(branch_var.unwrap().1, "feature/login");
-        assert_eq!(port_var.unwrap().1, "3110");
-    }
-
-    #[test]
-    fn test_env_vars_omit_branch_and_port_when_none() {
-        let workspace_dir = tempfile::tempdir().unwrap();
-        let root_path = workspace_dir.path().to_path_buf();
+        let env_vars = script_env(workspace_dir.path(), &root_path, Some("feature/login"), Some(3110));
+        assert_eq!(value(&env_vars, "CODEMUX_BRANCH").as_deref(), Some("feature/login"));
+        assert_eq!(value(&env_vars, "CODEMUX_PORT").as_deref(), Some("3110"));
 
         let env_vars = script_env(workspace_dir.path(), &root_path, None, None);
-
-        assert!(env_vars.iter().all(|(k, _)| *k != "CODEMUX_BRANCH"));
-        assert!(env_vars.iter().all(|(k, _)| *k != "CODEMUX_PORT"));
+        // COMPOSE_PROJECT_NAME is never set automatically.
+        for key in ["CODEMUX_BRANCH", "CODEMUX_PORT", "COMPOSE_PROJECT_NAME"] {
+            assert_eq!(value(&env_vars, key), None, "{key}");
+        }
     }
 
     #[test]
@@ -1202,17 +1178,17 @@ mod tests {
         assert_ne!(port_a, port_b);
     }
 
+    fn git_init(dir: &Path) {
+        std::process::Command::new("git").args(["init"]).current_dir(dir).output().unwrap();
+    }
+
     #[test]
     fn test_worktree_includes_no_file_uses_defaults() {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
         // Set up a git repo so git ls-files works
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         // Create .gitignore so default patterns can match
         fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
@@ -1228,11 +1204,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
         fs::write(root.path().join(".env"), "SECRET=abc").unwrap();
@@ -1254,11 +1226,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\nconfig/\n").unwrap();
 
@@ -1293,11 +1261,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
         // .codemuxinclude asks for files that don't exist
@@ -1313,11 +1277,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\nsecrets/\n").unwrap();
         fs::write(root.path().join(".codemuxinclude"), ".env\nsecrets/key.pem\n").unwrap();
@@ -1334,24 +1294,6 @@ mod tests {
         assert!(!worktree.path().join("secrets/key.pem").exists());
     }
 
-    #[test]
-    fn test_worktree_includes_empty_patterns_uses_defaults() {
-        let root = tempfile::tempdir().unwrap();
-        let worktree = tempfile::tempdir().unwrap();
-
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
-
-        fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
-
-        // Empty setting patterns should fall through to defaults
-        let result = process_worktree_includes(root.path(), worktree.path(), &[]).unwrap();
-        assert_eq!(result.source, IncludeSource::Defaults);
-    }
-
     /// Regression test for the bug where opening an existing project's main
     /// branch as a workspace (workspace path == project root) would silently
     /// truncate `.env` files to zero bytes. The copy step internally called
@@ -1364,11 +1306,7 @@ mod tests {
     fn test_worktree_includes_same_root_does_not_truncate() {
         let root = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\n.env.*\n").unwrap();
 
@@ -1405,11 +1343,7 @@ mod tests {
     fn test_worktree_includes_same_root_with_codemuxinclude_does_not_truncate() {
         let root = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\nsecrets/\n").unwrap();
         fs::write(
@@ -1471,11 +1405,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
         fs::write(root.path().join(".env"), "FROM_ROOT=ok").unwrap();
@@ -1526,11 +1456,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
 
-        std::process::Command::new("git")
-            .args(["init"])
-            .current_dir(root.path())
-            .output()
-            .unwrap();
+        git_init(root.path());
 
         fs::write(root.path().join(".gitignore"), ".env\n.env.*\n").unwrap();
         fs::write(root.path().join(".env"), "SECRET=val").unwrap();

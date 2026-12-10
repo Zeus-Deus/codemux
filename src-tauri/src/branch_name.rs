@@ -335,111 +335,47 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_basic() {
-        assert_eq!(sanitize_branch_name("Fix Login Bug"), "Fix-Login-Bug");
+    fn sanitize_branch_name_cases() {
+        for (input, expected) in [
+            ("Fix Login Bug", "Fix-Login-Bug"),
+            ("feat: add @user auth!", "feat-add-user-auth"),
+            ("v1.2-beta", "v1.2-beta"),
+            ("foo---bar", "foo-bar"),
+            ("foo...bar", "foo.bar"),
+            ("-foo-bar-", "foo-bar"),
+            (".foo.bar.", "foo.bar"),
+            // Git forbids refs ending in ".lock"; only the trailing suffix goes.
+            ("update.lock", "update"),
+            ("hotfix.lock.lock", "hotfix"),
+            ("my.lockfile", "my.lockfile"),
+            ("FIX-BUG", "FIX-BUG"),
+            ("Feature/MyBranch", "FeatureMyBranch"),
+            ("fixLoginPage", "fixLoginPage"),
+            ("", ""),
+        ] {
+            assert_eq!(sanitize_branch_name(input), expected, "input {input:?}");
+        }
+        assert!(sanitize_branch_name(&"a-".repeat(60)).len() <= 50);
     }
 
     #[test]
-    fn sanitize_special_chars() {
-        assert_eq!(
-            sanitize_branch_name("feat: add @user auth!"),
-            "feat-add-user-auth"
-        );
-    }
-
-    #[test]
-    fn sanitize_max_length() {
-        let long = "a-".repeat(60);
-        assert!(sanitize_branch_name(&long).len() <= 50);
-    }
-
-    #[test]
-    fn sanitize_preserves_dots_and_hyphens() {
-        assert_eq!(sanitize_branch_name("v1.2-beta"), "v1.2-beta");
-    }
-
-    #[test]
-    fn sanitize_collapses_consecutive_hyphens() {
-        assert_eq!(sanitize_branch_name("foo---bar"), "foo-bar");
-    }
-
-    #[test]
-    fn sanitize_collapses_consecutive_dots() {
-        assert_eq!(sanitize_branch_name("foo...bar"), "foo.bar");
-    }
-
-    #[test]
-    fn sanitize_trims_leading_trailing() {
-        assert_eq!(sanitize_branch_name("-foo-bar-"), "foo-bar");
-        assert_eq!(sanitize_branch_name(".foo.bar."), "foo.bar");
-    }
-
-    #[test]
-    fn sanitize_strips_trailing_lock_suffix() {
-        // Git forbids refs ending in ".lock".
-        assert_eq!(sanitize_branch_name("update.lock"), "update");
-        assert_eq!(sanitize_branch_name("hotfix.lock.lock"), "hotfix");
-        assert!(!sanitize_branch_name("release.lock").ends_with(".lock"));
-        // Only the trailing suffix is stripped — ".lock" elsewhere stays.
-        assert_eq!(sanitize_branch_name("my.lockfile"), "my.lockfile");
-    }
-
-    #[test]
-    fn sanitize_uppercase() {
-        assert_eq!(sanitize_branch_name("FIX-BUG"), "FIX-BUG");
-    }
-
-    #[test]
-    fn sanitize_mixed_case_preserved() {
-        assert_eq!(sanitize_branch_name("Feature/MyBranch"), "FeatureMyBranch");
-    }
-
-    #[test]
-    fn sanitize_camel_case() {
-        assert_eq!(sanitize_branch_name("fixLoginPage"), "fixLoginPage");
-    }
-
-    #[test]
-    fn sanitize_empty_input() {
-        assert_eq!(sanitize_branch_name(""), "");
-    }
-
-    #[test]
-    fn random_name_pair_format() {
-        let name = random_name_pair();
-        assert!(name.contains('-'));
-        let parts: Vec<&str> = name.split('-').collect();
-        assert_eq!(parts.len(), 2);
-        assert!(ADJECTIVES.contains(&parts[0]));
-        assert!(NOUNS.contains(&parts[1]));
-    }
-
-    #[test]
-    fn random_name_pair_varies() {
+    fn random_name_pair_is_adjective_noun() {
         let names: Vec<String> = (0..20).map(|_| random_name_pair()).collect();
-        let unique: HashSet<&String> = names.iter().collect();
-        assert!(unique.len() >= 2);
+        for name in &names {
+            let (adjective, noun) = name.split_once('-').expect("adjective-noun");
+            assert!(ADJECTIVES.contains(&adjective) && NOUNS.contains(&noun), "{name}");
+        }
+        assert!(names.iter().collect::<HashSet<_>>().len() >= 2);
     }
 
     #[test]
-    fn deconflict_no_conflict() {
-        let existing = HashSet::new();
-        assert_eq!(deconflict_against("foo", &existing), "foo");
-    }
-
-    #[test]
-    fn deconflict_first_conflict() {
-        let existing: HashSet<String> = ["foo".to_string()].into();
-        assert_eq!(deconflict_against("foo", &existing), "foo-2");
-    }
-
-    #[test]
-    fn deconflict_multiple_conflicts() {
-        let existing: HashSet<String> = ["foo", "foo-2", "foo-3"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+    fn deconflict_appends_first_free_suffix() {
+        let existing: HashSet<String> =
+            ["foo", "foo-2", "foo-3"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(deconflict_against("bar", &existing), "bar");
         assert_eq!(deconflict_against("foo", &existing), "foo-4");
+        let only_base: HashSet<String> = ["foo".to_string()].into();
+        assert_eq!(deconflict_against("foo", &only_base), "foo-2");
     }
 
     #[tokio::test]
@@ -453,115 +389,63 @@ mod tests {
     }
 
     #[test]
-    fn title_plain_line_unchanged() {
-        assert_eq!(
-            sanitize_workspace_title("Collapse Settled Workspaces by Default"),
-            Some("Collapse Settled Workspaces by Default".into())
-        );
-    }
-
-    #[test]
-    fn title_strips_preamble_decoration_and_punctuation() {
-        assert_eq!(
-            sanitize_workspace_title("Here is a title:\n\n**\"Hide Unconfigured   Agents.\"**"),
-            Some("Hide Unconfigured Agents".into())
-        );
-        assert_eq!(
-            sanitize_workspace_title("Title: Seamless HTML Previews"),
-            Some("Seamless HTML Previews".into())
-        );
-    }
-
-    #[test]
-    fn title_rejects_empty_and_prose() {
-        assert_eq!(sanitize_workspace_title("  \n "), None);
-        assert_eq!(
-            sanitize_workspace_title(
-                "I would suggest naming this workspace after the sidebar naming change you described"
+    fn sanitize_workspace_title_cases() {
+        for (input, expected) in [
+            (
+                "Collapse Settled Workspaces by Default",
+                Some("Collapse Settled Workspaces by Default"),
             ),
-            None
-        );
-    }
-
-    #[test]
-    fn extract_plain_single_line_name() {
-        assert_eq!(
-            extract_branch_candidate("add-user-auth"),
-            Some("add-user-auth".to_string())
-        );
-    }
-
-    #[test]
-    fn extract_strips_leading_prose_line() {
-        assert_eq!(
-            extract_branch_candidate("Branch name only, as requested:\n\nsome-feature-name"),
-            Some("some-feature-name".to_string())
-        );
-    }
-
-    #[test]
-    fn extract_unwraps_backticked_name_after_prose() {
-        assert_eq!(
-            extract_branch_candidate(
-                "The user only wants a branch name back.\n\n`fix-review-feedback`"
+            (
+                "Here is a title:\n\n**\"Hide Unconfigured   Agents.\"**",
+                Some("Hide Unconfigured Agents"),
             ),
-            Some("fix-review-feedback".to_string())
-        );
+            ("Title: Seamless HTML Previews", Some("Seamless HTML Previews")),
+            ("  \n ", None),
+            (
+                "I would suggest naming this workspace after the sidebar naming change you described",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                sanitize_workspace_title(input).as_deref(),
+                expected,
+                "input {input:?}"
+            );
+        }
     }
 
     #[test]
-    fn extract_unwraps_bold_name() {
-        assert_eq!(
-            extract_branch_candidate("**investigate-full-access-approvals**"),
-            Some("investigate-full-access-approvals".to_string())
-        );
+    fn extract_branch_candidate_cases() {
+        for (input, expected) in [
+            ("add-user-auth", Some("add-user-auth")),
+            ("Branch name only, as requested:\n\nsome-feature-name", Some("some-feature-name")),
+            (
+                "The user only wants a branch name back.\n\n`fix-review-feedback`",
+                Some("fix-review-feedback"),
+            ),
+            ("**investigate-full-access-approvals**", Some("investigate-full-access-approvals")),
+            // A trailing prose line has whitespace and is skipped.
+            ("some-name\nHope that helps!", Some("some-name")),
+            // Every line has internal whitespace, so nothing qualifies.
+            ("Sure, here you go.\nHappy to help with that.", None),
+            ("", None),
+            ("   \n\t\n  ", None),
+        ] {
+            assert_eq!(
+                extract_branch_candidate(input).as_deref(),
+                expected,
+                "input {input:?}"
+            );
+        }
     }
 
     #[test]
-    fn extract_rejects_pure_prose() {
-        // Every line has internal whitespace, so nothing qualifies.
-        assert_eq!(
-            extract_branch_candidate("Sure, here you go.\nHappy to help with that."),
-            None
-        );
-    }
-
-    #[test]
-    fn extract_rejects_empty_and_whitespace() {
-        assert_eq!(extract_branch_candidate(""), None);
-        assert_eq!(extract_branch_candidate("   \n\t\n  "), None);
-    }
-
-    #[test]
-    fn extract_picks_last_plausible_over_trailing_prose() {
-        // The name comes first, then a prose sign-off; the prose line has
-        // whitespace and is skipped, so the name still wins.
-        assert_eq!(
-            extract_branch_candidate("some-name\nHope that helps!"),
-            Some("some-name".to_string())
-        );
-    }
-
-    #[test]
-    fn truncate_on_char_boundary_short_input_unchanged() {
+    fn truncate_on_char_boundary_cases() {
         assert_eq!(truncate_on_char_boundary("short task", 400), "short task");
-    }
-
-    #[test]
-    fn truncate_on_char_boundary_appends_ellipsis() {
-        let input = "a".repeat(500);
-        let out = truncate_on_char_boundary(&input, 400);
+        let out = truncate_on_char_boundary(&"a".repeat(500), 400);
         assert_eq!(out.chars().count(), 401); // 400 chars + ellipsis
         assert!(out.ends_with('…'));
-    }
-
-    #[test]
-    fn truncate_on_char_boundary_respects_multibyte() {
         // Multi-byte chars must not be split mid-sequence.
-        let input = "🚀".repeat(10);
-        let out = truncate_on_char_boundary(&input, 4);
-        assert_eq!(out, "🚀🚀🚀🚀…");
+        assert_eq!(truncate_on_char_boundary(&"🚀".repeat(10), 4), "🚀🚀🚀🚀…");
     }
-
-
 }

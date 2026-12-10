@@ -2388,57 +2388,21 @@ localhost:8929
 
     #[test]
     fn multi_host_output_answers_per_host() {
-        assert_eq!(
-            parse_auth_status(MULTI_HOST_OUTPUT, Some("localhost:8929")),
-            AuthOutcome::Authenticated {
-                username: "root".to_string()
-            }
-        );
-        // The broken instance is read, not guessed at.
-        assert_eq!(
-            parse_auth_status(MULTI_HOST_OUTPUT, Some("gitlab.com")),
-            AuthOutcome::NotAuthenticated
-        );
-    }
-
-    #[test]
-    fn a_host_glab_has_never_heard_of_is_not_authenticated() {
-        assert_eq!(
-            parse_auth_status(MULTI_HOST_OUTPUT, Some("git.acme.test")),
-            AuthOutcome::NotAuthenticated
-        );
-    }
-
-    #[test]
-    fn a_portless_host_matches_the_configured_instance_on_that_host() {
-        // What an SSH-only remote produces: detection knows the host but
-        // not the web port glab keyed its config on.
-        assert_eq!(
-            parse_auth_status(MULTI_HOST_OUTPUT, Some("localhost")),
-            AuthOutcome::Authenticated {
-                username: "root".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn host_matching_ignores_case() {
-        assert_eq!(
-            parse_auth_status(MULTI_HOST_OUTPUT, Some("LocalHost:8929")),
-            AuthOutcome::Authenticated {
-                username: "root".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn an_unscoped_probe_takes_any_logged_in_instance() {
-        assert_eq!(
-            parse_auth_status(MULTI_HOST_OUTPUT, None),
-            AuthOutcome::Authenticated {
-                username: "root".to_string()
-            }
-        );
+        let root = || AuthOutcome::Authenticated { username: "root".to_string() };
+        for (host, expected) in [
+            (Some("localhost:8929"), root()),
+            // The broken instance is read, not guessed at.
+            (Some("gitlab.com"), AuthOutcome::NotAuthenticated),
+            (Some("git.acme.test"), AuthOutcome::NotAuthenticated),
+            // An SSH-only remote knows the host but not the web port glab
+            // keyed its config on.
+            (Some("localhost"), root()),
+            (Some("LocalHost:8929"), root()),
+            // An unscoped probe takes any logged-in instance.
+            (None, root()),
+        ] {
+            assert_eq!(parse_auth_status(MULTI_HOST_OUTPUT, host), expected, "{host:?}");
+        }
     }
 
     /// `glab auth status` with no `--hostname` exits non-zero when *any*
@@ -2512,23 +2476,20 @@ gitlab.com
     }
 
     #[test]
-    fn a_reworded_login_line_degrades_to_not_authenticated_not_a_panic() {
-        // The block is found, the login line is unrecognisable. Losing
-        // the username is acceptable; crashing is not.
-        let output = "gitlab.example.test\n  ✓ Authenticated as root\n";
-        assert_eq!(
-            parse_auth_status(output, Some("gitlab.example.test")),
-            AuthOutcome::NotAuthenticated
-        );
-    }
-
-    #[test]
-    fn a_login_line_with_no_username_token_is_not_mistaken_for_one() {
-        let output = "gitlab.example.test\n  ✓ Logged in to gitlab.example.test as (keyring)\n";
-        assert_eq!(
-            parse_auth_status(output, Some("gitlab.example.test")),
-            AuthOutcome::NotAuthenticated
-        );
+    fn an_unrecognisable_login_line_degrades_to_not_authenticated_not_a_panic() {
+        // The block is found but the login line is reworded or has no
+        // username token. Losing the username is acceptable; crashing or
+        // inventing one is not.
+        for output in [
+            "gitlab.example.test\n  ✓ Authenticated as root\n",
+            "gitlab.example.test\n  ✓ Logged in to gitlab.example.test as (keyring)\n",
+        ] {
+            assert_eq!(
+                parse_auth_status(output, Some("gitlab.example.test")),
+                AuthOutcome::NotAuthenticated,
+                "{output:?}"
+            );
+        }
     }
 
     // ── State normalisation ──

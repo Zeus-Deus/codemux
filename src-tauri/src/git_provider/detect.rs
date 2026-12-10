@@ -919,58 +919,28 @@ mod tests {
     }
 
     #[test]
-    fn https_port_is_kept_in_base_url_but_never_in_the_host() {
-        let endpoint = parse_remote_endpoint("https://gitlab.example.com:8443/g/p.git").unwrap();
-        assert_eq!(endpoint.host, "gitlab.example.com");
-        assert_eq!(endpoint.base_url, "https://gitlab.example.com:8443");
+    fn endpoint_host_and_web_origin_per_url_form() {
+        for (url, host, base_url) in [
+            // An https port stays in the web origin but never in the host.
+            ("https://gitlab.example.com:8443/g/p.git", "gitlab.example.com", "https://gitlab.example.com:8443"),
+            ("http://gitlab.example.com:8080/g/p.git", "gitlab.example.com", "http://gitlab.example.com:8080"),
+            // 2222 is where sshd listens, not the web UI: `https://host:2222`
+            // would be a dead link.
+            ("ssh://git@gitlab.example.com:2222/g/p.git", "gitlab.example.com", "https://gitlab.example.com"),
+            // In scp form the colon introduces a path, not a port.
+            ("git@gitlab.example.com:1234/group/proj.git", "gitlab.example.com", "https://gitlab.example.com"),
+            ("https://user:ghp_secret@github.com/acme/app.git", "github.com", "https://github.com"),
+            ("https://GitHub.COM/Acme/App.git", "github.com", "https://github.com"),
+            ("https://[2001:db8::1]:8443/g/p.git", "[2001:db8::1]", "https://[2001:db8::1]:8443"),
+        ] {
+            let endpoint = parse_remote_endpoint(url).unwrap_or_else(|| panic!("{url}"));
+            assert_eq!((endpoint.host.as_str(), endpoint.base_url.as_str()), (host, base_url), "{url}");
+        }
         assert_eq!(
-            classify_host(&endpoint.host, &no_custom()),
+            classify_host("gitlab.example.com", &no_custom()),
             ProviderKind::GitLab,
             "the port must not defeat classification"
         );
-    }
-
-    #[test]
-    fn http_remote_keeps_its_scheme_and_port() {
-        let endpoint = parse_remote_endpoint("http://gitlab.example.com:8080/g/p.git").unwrap();
-        assert_eq!(endpoint.base_url, "http://gitlab.example.com:8080");
-    }
-
-    #[test]
-    fn ssh_port_is_dropped_from_the_web_origin() {
-        // 2222 is where sshd listens, not where the web UI does — a
-        // `https://host:2222` base would be a dead link.
-        let endpoint = parse_remote_endpoint("ssh://git@gitlab.example.com:2222/g/p.git").unwrap();
-        assert_eq!(endpoint.host, "gitlab.example.com");
-        assert_eq!(endpoint.base_url, "https://gitlab.example.com");
-    }
-
-    #[test]
-    fn scp_form_colon_introduces_a_path_not_a_port() {
-        let endpoint = parse_remote_endpoint("git@gitlab.example.com:1234/group/proj.git").unwrap();
-        assert_eq!(endpoint.host, "gitlab.example.com");
-        assert_eq!(endpoint.base_url, "https://gitlab.example.com");
-    }
-
-    #[test]
-    fn userinfo_is_stripped_from_the_host() {
-        let endpoint =
-            parse_remote_endpoint("https://user:ghp_secret@github.com/acme/app.git").unwrap();
-        assert_eq!(endpoint.host, "github.com");
-        assert_eq!(endpoint.base_url, "https://github.com");
-    }
-
-    #[test]
-    fn host_is_lowercased() {
-        let endpoint = parse_remote_endpoint("https://GitHub.COM/Acme/App.git").unwrap();
-        assert_eq!(endpoint.host, "github.com");
-    }
-
-    #[test]
-    fn bracketed_ipv6_authority_survives_port_splitting() {
-        let endpoint = parse_remote_endpoint("https://[2001:db8::1]:8443/g/p.git").unwrap();
-        assert_eq!(endpoint.host, "[2001:db8::1]");
-        assert_eq!(endpoint.base_url, "https://[2001:db8::1]:8443");
     }
 
     #[test]
@@ -1011,8 +981,14 @@ upstream\thttps://gitlab.com/g/p.git (push)
 
     // ── classification ──
 
+    /// The gate this module replaced matched the literal string
+    /// `github.com` in the remote URL, so a self-hosted GitHub Enterprise
+    /// domain answered "not GitHub" and the PR/issue UI stayed dark on a
+    /// checkout `gh` could actually serve. Classifying on the hostname
+    /// reverses that deliberately: GHE is GitHub, and the auth question
+    /// is asked separately. Unrecognised hosts are Unknown, never an error.
     #[test]
-    fn well_known_hosts_classify_exactly() {
+    fn hosts_classify_by_name() {
         let cases = [
             ("github.com", ProviderKind::GitHub),
             ("gitlab.com", ProviderKind::GitLab),
@@ -1023,28 +999,16 @@ upstream\thttps://gitlab.com/g/p.git (push)
             ("gitlab.acme.com", ProviderKind::GitLab),
             ("github.acme.com", ProviderKind::GitHub),
             ("bitbucket.acme.com", ProviderKind::Bitbucket),
+            ("github.acme.internal", ProviderKind::GitHub),
+            ("gitlab.acme.internal", ProviderKind::GitLab),
+            ("git.acme.internal", ProviderKind::Unknown),
+            ("codeberg.org", ProviderKind::Unknown),
+            ("example.com", ProviderKind::Unknown),
+            ("localhost", ProviderKind::Unknown),
         ];
         for (host, expected) in cases {
             assert_eq!(classify_host(host, &no_custom()), expected, "{host}");
         }
-    }
-
-    /// The gate this module replaced matched the literal string
-    /// `github.com` in the remote URL, so a self-hosted GitHub Enterprise
-    /// domain answered "not GitHub" and the PR/issue UI stayed dark on a
-    /// checkout `gh` could actually serve. Classifying on the hostname
-    /// reverses that deliberately: GHE is GitHub, and the auth question
-    /// is asked separately.
-    #[test]
-    fn self_hosted_enterprise_domains_classify_as_their_product() {
-        assert_eq!(
-            classify_host("github.acme.internal", &no_custom()),
-            ProviderKind::GitHub
-        );
-        assert_eq!(
-            classify_host("gitlab.acme.internal", &no_custom()),
-            ProviderKind::GitLab
-        );
     }
 
     /// The old gate scanned the whole remote URL, so a *path* containing
@@ -1064,18 +1028,6 @@ upstream\thttps://gitlab.com/g/p.git (push)
         let remotes = vec![remote("github-old", "git@gitlab.com:user/repo.git")];
         let detected = detect_from_remotes(&remotes, None, &no_custom());
         assert_eq!(detected.kind, ProviderKind::GitLab);
-    }
-
-    #[test]
-    fn unrecognised_hosts_are_unknown_never_an_error() {
-        for host in [
-            "git.acme.internal",
-            "codeberg.org",
-            "example.com",
-            "localhost",
-        ] {
-            assert_eq!(classify_host(host, &no_custom()), ProviderKind::Unknown, "{host}");
-        }
     }
 
     #[test]
@@ -1154,76 +1106,36 @@ upstream\thttps://gitlab.com/g/p.git (push)
     }
 
     #[test]
-    fn origin_wins_when_no_upstream_is_tracked() {
-        let remotes = vec![
-            remote("mirror", "git@gitlab.com:me/app.git"),
-            remote("origin", "git@github.com:acme/app.git"),
+    fn remote_preference_picks_the_primary_classifiable_remote() {
+        let github = "git@github.com:acme/app.git";
+        let gitlab = "git@gitlab.com:acme/app.git";
+        let internal = "git@git.acme.internal:acme/app.git";
+        let cases: &[(&[(&str, &str)], Option<&str>, &str, ProviderKind)] = &[
+            // Without a tracked upstream, origin is the conventional primary.
+            (&[("mirror", gitlab), ("origin", github)], None, "origin", ProviderKind::GitHub),
+            // A stale upstream remote name falls through to origin.
+            (&[("origin", github)], Some("deleted-remote"), "origin", ProviderKind::GitHub),
+            // The gate this replaced matched *any* remote, so a repository
+            // whose `origin` is a mirror on an unrecognised box and whose
+            // second remote is on github.com lit up the PR UI. Preferring
+            // `origin` unconditionally would have silently taken that away.
+            (&[("origin", internal), ("hub", github)], None, "hub", ProviderKind::GitHub),
+            (&[("backup", internal), ("hub", github)], None, "hub", ProviderKind::GitHub),
+            // …but only over an *unclassifiable* origin.
+            (&[("origin", gitlab), ("hub", github)], None, "origin", ProviderKind::GitLab),
+            // An unclassifiable upstream does not veto a classifiable origin.
+            (&[("origin", github), ("fork", internal)], Some("fork"), "origin", ProviderKind::GitHub),
         ];
-        let detected = detect_from_remotes(&remotes, None, &no_custom());
-        assert_eq!(detected.kind, ProviderKind::GitHub);
-        assert_eq!(detected.remote_name.as_deref(), Some("origin"));
-    }
+        for (remotes, upstream, expected_name, expected_kind) in cases {
+            let remotes: Vec<_> = remotes.iter().map(|(name, url)| remote(name, url)).collect();
+            let detected = detect_from_remotes(&remotes, *upstream, &no_custom());
+            assert_eq!(detected.remote_name.as_deref(), Some(*expected_name), "{remotes:?} {upstream:?}");
+            assert_eq!(detected.kind, *expected_kind, "{remotes:?} {upstream:?}");
+        }
 
-    #[test]
-    fn a_stale_upstream_remote_name_falls_through_to_origin() {
-        let remotes = vec![remote("origin", "git@github.com:acme/app.git")];
-        let detected = detect_from_remotes(&remotes, Some("deleted-remote"), &no_custom());
-        assert_eq!(detected.remote_name.as_deref(), Some("origin"));
-        assert_eq!(detected.kind, ProviderKind::GitHub);
-    }
-
-    /// The gate this replaced matched *any* remote, so a repository whose
-    /// `origin` is a mirror on an unrecognised box and whose second
-    /// remote is on github.com lit up the PR UI. Preferring `origin`
-    /// unconditionally would have silently taken that away.
-    #[test]
-    fn a_classifiable_secondary_beats_an_unclassifiable_origin() {
+        // Nothing classifies: the first remote is reported, host and all.
         let remotes = vec![
-            remote("origin", "git@git.acme.internal:acme/app.git"),
-            remote("hub", "git@github.com:acme/app.git"),
-        ];
-        let detected = detect_from_remotes(&remotes, None, &no_custom());
-        assert_eq!(detected.remote_name.as_deref(), Some("hub"));
-        assert_eq!(detected.kind, ProviderKind::GitHub);
-
-        // With no `origin` at all, the same rule picks the same remote.
-        let remotes = vec![
-            remote("backup", "git@git.acme.internal:acme/app.git"),
-            remote("hub", "git@github.com:acme/app.git"),
-        ];
-        let detected = detect_from_remotes(&remotes, None, &no_custom());
-        assert_eq!(detected.remote_name.as_deref(), Some("hub"));
-        assert_eq!(detected.kind, ProviderKind::GitHub);
-    }
-
-    /// …but only over an *unclassifiable* origin. When both classify,
-    /// `origin` is still the conventional primary.
-    #[test]
-    fn origin_wins_over_a_secondary_when_both_classify() {
-        let remotes = vec![
-            remote("origin", "git@gitlab.com:acme/app.git"),
-            remote("hub", "git@github.com:acme/app.git"),
-        ];
-        let detected = detect_from_remotes(&remotes, None, &no_custom());
-        assert_eq!(detected.remote_name.as_deref(), Some("origin"));
-        assert_eq!(detected.kind, ProviderKind::GitLab);
-    }
-
-    #[test]
-    fn an_unclassifiable_upstream_does_not_veto_a_classifiable_origin() {
-        let remotes = vec![
-            remote("origin", "git@github.com:acme/app.git"),
-            remote("fork", "git@git.acme.internal:me/app.git"),
-        ];
-        let detected = detect_from_remotes(&remotes, Some("fork"), &no_custom());
-        assert_eq!(detected.remote_name.as_deref(), Some("origin"));
-        assert_eq!(detected.kind, ProviderKind::GitHub);
-    }
-
-    #[test]
-    fn falls_back_to_the_first_remote_when_nothing_classifies() {
-        let remotes = vec![
-            remote("backup", "git@git.acme.internal:acme/app.git"),
+            remote("backup", internal),
             remote("other", "git@code.acme.internal:acme/app.git"),
         ];
         let detected = detect_from_remotes(&remotes, None, &no_custom());

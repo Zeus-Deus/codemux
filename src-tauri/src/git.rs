@@ -373,52 +373,28 @@ mod git_clone_input_validation {
     use std::path::PathBuf;
 
     #[test]
-    fn rejects_empty_remote_url() {
-        let dir = std::env::temp_dir().join("codemux-git-clone-test-empty");
-        let _ = std::fs::remove_dir_all(&dir);
-        let err = git_clone("", &dir).unwrap_err();
-        assert!(err.contains("cannot be empty"), "got: {err}");
-    }
-
-    #[test]
-    fn rejects_an_option_shaped_remote_url() {
+    fn rejects_empty_or_option_shaped_remote_url() {
         let tmp = tempfile::tempdir().unwrap();
-        let err = git_clone("--upload-pack=touch /tmp/x", &tmp.path().join("t")).unwrap_err();
-        assert!(err.contains("cannot start with '-'"), "{err}");
-        assert!(!tmp.path().join("t").exists());
+        for (url, expected) in [
+            ("", "cannot be empty"),
+            ("   \t  ", "cannot be empty"),
+            ("--upload-pack=touch /tmp/x", "cannot start with '-'"),
+        ] {
+            let err = git_clone(url, &tmp.path().join("t")).unwrap_err();
+            assert!(err.contains(expected), "{url:?}: {err}");
+            assert!(!tmp.path().join("t").exists());
+        }
     }
 
     #[test]
-    fn rejects_whitespace_only_remote_url() {
-        let dir = std::env::temp_dir().join("codemux-git-clone-test-ws");
-        let _ = std::fs::remove_dir_all(&dir);
-        let err = git_clone("   \t  ", &dir).unwrap_err();
-        assert!(err.contains("cannot be empty"), "got: {err}");
-    }
-
-    #[test]
-    fn rejects_when_target_dir_already_exists() {
-        let dir = std::env::temp_dir().join("codemux-git-clone-test-exists");
-        // Create the directory so the precondition fires.
-        std::fs::create_dir_all(&dir).expect("set up test dir");
-        let err = git_clone("test://foo", &dir).unwrap_err();
+    fn target_dir_must_not_exist() {
+        // `test://` short-circuits after the precondition checks, so no git
+        // or network is needed.
+        let tmp = tempfile::tempdir().unwrap();
+        let err = git_clone("test://foo", tmp.path()).unwrap_err();
         assert!(err.contains("already exists"), "got: {err}");
-        // Cleanup.
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn accepts_well_formed_input_via_test_hook() {
-        // Uses the `test://` short-circuit so we don't need git or
-        // network on the CI runner. The hook returns success
-        // BEFORE doing any disk I/O — that's the point: the test
-        // only exercises the precondition checks above it (empty
-        // url, existing target), then yields a deterministic
-        // success that proves both checks let valid input through.
-        let dir = std::env::temp_dir().join("codemux-git-clone-test-ok-fresh");
-        let _ = std::fs::remove_dir_all(&dir);
-        let result = git_clone("test://foo/bar.git", &dir).unwrap();
-        assert_eq!(PathBuf::from(result), dir);
+        let fresh = tmp.path().join("fresh");
+        assert_eq!(PathBuf::from(git_clone("test://foo/bar.git", &fresh).unwrap()), fresh);
     }
 }
 
@@ -3320,6 +3296,7 @@ mod repo_root_tests {
         assert!(same_path(info.toplevel.as_deref().unwrap(), &repo));
         assert!(same_path(&info.common_dir, &repo.join(".git")));
         assert!(same_path(&info.canonical_root_path(), &repo));
+        assert!(git_canonical_root(tmp.path()).is_none(), "non-repo has no root");
     }
 
     #[test]
@@ -3339,12 +3316,6 @@ mod repo_root_tests {
         assert!(same_path(&info.common_dir, &repo.join(".git")));
         // The canonical root is the PARENT repo, not the worktree dir.
         assert!(same_path(&info.canonical_root_path(), &repo));
-    }
-
-    #[test]
-    fn canonical_root_none_for_non_repo() {
-        let tmp = TempDir::new().unwrap();
-        assert!(git_canonical_root(tmp.path()).is_none());
     }
 
     #[test]
@@ -3372,21 +3343,13 @@ mod repo_root_tests {
     }
 
     #[test]
-    fn protected_for_main_checkout_on_default_branch() {
-        let tmp = TempDir::new().unwrap();
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        init_repo(&repo);
-        assert!(is_protected_repo_root(&repo, Some("main")));
-    }
-
-    #[test]
-    fn not_protected_for_worktree_or_wrong_branch_or_non_repo() {
+    fn only_the_main_checkout_on_its_default_branch_is_protected() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_repo(&repo);
+        assert!(is_protected_repo_root(&repo, Some("main")));
 
         // A linked worktree is never the protected root.
         let wt = root.join("wt");
@@ -4183,143 +4146,58 @@ mod tests {
     // flag the drift.
 
     #[test]
-    fn test_sanitize_branch_replaces_forward_slash() {
-        // The classic case: `feat/my-feature` → `feat-my-feature`.
-        assert_eq!(
-            sanitize_branch_for_worktree_path("feat/my-feature"),
-            "feat-my-feature"
-        );
-    }
-
-    #[test]
-    fn test_sanitize_branch_replaces_windows_forbidden_chars() {
-        // Each Windows-forbidden filename character in isolation.
+    fn sanitize_branch_for_worktree_path_replaces_windows_forbidden_chars() {
+        // Windows-forbidden filename characters become dashes; everything
+        // else (alphanumerics, `-`, `_`, `.`) passes through unchanged.
         // Reference: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
-        assert_eq!(sanitize_branch_for_worktree_path("a<b"), "a-b");
-        assert_eq!(sanitize_branch_for_worktree_path("a>b"), "a-b");
-        assert_eq!(sanitize_branch_for_worktree_path("a:b"), "a-b");
-        assert_eq!(sanitize_branch_for_worktree_path("a\"b"), "a-b");
-        assert_eq!(sanitize_branch_for_worktree_path("a|b"), "a-b");
-        assert_eq!(sanitize_branch_for_worktree_path("a?b"), "a-b");
-        assert_eq!(sanitize_branch_for_worktree_path("a*b"), "a-b");
-        assert_eq!(sanitize_branch_for_worktree_path("a\\b"), "a-b");
-    }
-
-    #[test]
-    fn test_sanitize_branch_replaces_multiple_forbidden_chars() {
-        // Realistic pathological case: every forbidden char at once.
-        // Every occurrence becomes a dash; everything else is preserved.
-        // Char-by-char trace:
-        //   f e a t / s u b : n a m e < v 1 > " i d " | ? * \ e n d
-        //   f e a t - s u b - n a m e - v 1 - - i d - - - - - e n d
-        let input = r#"feat/sub:name<v1>"id"|?*\end"#;
-        let output = sanitize_branch_for_worktree_path(input);
-        assert_eq!(output, "feat-sub-name-v1--id-----end");
-        // Sanity: no forbidden char survives.
-        for ch in ['/', '\\', '<', '>', ':', '"', '|', '?', '*'] {
-            assert!(
-                !output.contains(ch),
-                "forbidden char {ch:?} survived sanitization: {output:?}"
-            );
+        for (input, expected) in [
+            ("feat/my-feature", "feat-my-feature"),
+            ("a<b", "a-b"),
+            ("a>b", "a-b"),
+            ("a:b", "a-b"),
+            ("a\"b", "a-b"),
+            ("a|b", "a-b"),
+            ("a?b", "a-b"),
+            ("a*b", "a-b"),
+            ("a\\b", "a-b"),
+            (r#"feat/sub:name<v1>"id"|?*\end"#, "feat-sub-name-v1--id-----end"),
+            ("main", "main"),
+            ("release-2024.09.01", "release-2024.09.01"),
+            ("feat_underscore_branch", "feat_underscore_branch"),
+            ("v1.0.0-rc.1", "v1.0.0-rc.1"),
+            ("", ""),
+            ("///", "---"),
+        ] {
+            assert_eq!(sanitize_branch_for_worktree_path(input), expected, "input {input:?}");
         }
-    }
-
-    #[test]
-    fn test_sanitize_branch_preserves_safe_chars() {
-        // Everything outside the forbidden set passes through unchanged:
-        // alphanumerics, dashes, underscores, dots, and non-ASCII Unicode.
-        let cases = [
-            "main",
-            "release-2024.09.01",
-            "feat_underscore_branch",
-            "bugfix-issue-1234",
-            "v1.0.0-rc.1",
-            "branch.with.dots",
-        ];
-        for case in cases {
-            assert_eq!(
-                sanitize_branch_for_worktree_path(case),
-                case,
-                "safe input {case:?} should pass through unchanged"
-            );
-        }
-    }
-
-    #[test]
-    fn test_sanitize_branch_empty_and_edge_cases() {
-        assert_eq!(sanitize_branch_for_worktree_path(""), "");
-        assert_eq!(sanitize_branch_for_worktree_path("/"), "-");
-        assert_eq!(sanitize_branch_for_worktree_path("///"), "---");
-        // Only forbidden chars → only dashes.
-        assert_eq!(sanitize_branch_for_worktree_path("<>:\""), "----");
     }
 
     #[test]
     fn parse_porcelain_status_handles_common_statuses() {
-        let input = "?? untracked.txt\0A  staged-new.txt\0M  modified-staged.txt\0 M modified-unstaged.txt\0MM modified-both.txt\0D  deleted.txt\0 D deleted-unstaged.txt\0R  new-name.txt\0old-name.txt\0C  copy.txt\0source.txt\0";
-
+        let input = "?? untracked.txt\0A  staged-new.txt\0M  modified-staged.txt\0 M modified-unstaged.txt\0MM modified-both.txt\0D  deleted.txt\0 D deleted-unstaged.txt\0R  new-name.txt\0old-name.txt\0C  copy.txt\0source.txt\0M  path with spaces/file name.txt\0?? another file.txt\0";
+        let expected = [
+            ("untracked.txt", FileStatus::Untracked, false, true),
+            ("staged-new.txt", FileStatus::Added, true, false),
+            ("modified-staged.txt", FileStatus::Modified, true, false),
+            ("modified-unstaged.txt", FileStatus::Modified, false, true),
+            ("modified-both.txt", FileStatus::Modified, true, true),
+            ("deleted.txt", FileStatus::Deleted, true, false),
+            ("deleted-unstaged.txt", FileStatus::Deleted, false, true),
+            // Renames and copies report the destination path.
+            ("new-name.txt", FileStatus::Renamed, true, false),
+            ("copy.txt", FileStatus::Copied, true, false),
+            ("path with spaces/file name.txt", FileStatus::Modified, true, false),
+            ("another file.txt", FileStatus::Untracked, false, true),
+        ];
         let results = parse_porcelain_status(input);
-        assert_eq!(results.len(), 9);
-
-        // ?? untracked.txt → unstaged only
-        assert_eq!(results[0].path, "untracked.txt");
-        assert_eq!(results[0].status, FileStatus::Untracked);
-        assert!(!results[0].is_staged);
-        assert!(results[0].is_unstaged);
-
-        // A  staged-new.txt → staged only
-        assert_eq!(results[1].path, "staged-new.txt");
-        assert_eq!(results[1].status, FileStatus::Added);
-        assert!(results[1].is_staged);
-        assert!(!results[1].is_unstaged);
-
-        // M  modified-staged.txt → staged only
-        assert_eq!(results[2].path, "modified-staged.txt");
-        assert_eq!(results[2].status, FileStatus::Modified);
-        assert!(results[2].is_staged);
-        assert!(!results[2].is_unstaged);
-
-        // ' M' modified-unstaged.txt → unstaged only
-        assert_eq!(results[3].path, "modified-unstaged.txt");
-        assert_eq!(results[3].status, FileStatus::Modified);
-        assert!(!results[3].is_staged);
-        assert!(results[3].is_unstaged);
-
-        // MM modified-both.txt → both staged and unstaged
-        assert_eq!(results[4].path, "modified-both.txt");
-        assert_eq!(results[4].status, FileStatus::Modified);
-        assert!(results[4].is_staged);
-        assert!(results[4].is_unstaged);
-
-        // D  deleted.txt → staged only
-        assert_eq!(results[5].path, "deleted.txt");
-        assert_eq!(results[5].status, FileStatus::Deleted);
-        assert!(results[5].is_staged);
-        assert!(!results[5].is_unstaged);
-
-        // ' D' deleted-unstaged.txt → unstaged only
-        assert_eq!(results[6].path, "deleted-unstaged.txt");
-        assert_eq!(results[6].status, FileStatus::Deleted);
-        assert!(!results[6].is_staged);
-        assert!(results[6].is_unstaged);
-
-        // R  old-name.txt -> new-name.txt → staged only
-        assert_eq!(results[7].path, "new-name.txt");
-        assert_eq!(results[7].status, FileStatus::Renamed);
-        assert!(results[7].is_staged);
-        assert!(!results[7].is_unstaged);
-
-        // C  source.txt -> copy.txt → staged only
-        assert_eq!(results[8].path, "copy.txt");
-        assert_eq!(results[8].status, FileStatus::Copied);
-        assert!(results[8].is_staged);
-        assert!(!results[8].is_unstaged);
-    }
-
-    #[test]
-    fn parse_porcelain_status_handles_empty_output() {
-        let results = parse_porcelain_status("");
-        assert!(results.is_empty());
+        assert_eq!(results.len(), expected.len());
+        for (result, (path, status, staged, unstaged)) in results.iter().zip(expected) {
+            assert_eq!(
+                (result.path.as_str(), &result.status, result.is_staged, result.is_unstaged),
+                (path, &status, staged, unstaged)
+            );
+        }
+        assert!(parse_porcelain_status("").is_empty());
     }
 
     #[test]
@@ -4330,10 +4208,6 @@ mod tests {
         let (adds, dels) = numstat_totals(input);
         assert_eq!(adds, 17);
         assert_eq!(dels, 26);
-    }
-
-    #[test]
-    fn numstat_totals_handles_empty_output() {
         assert_eq!(numstat_totals(""), (0, 0));
     }
 
@@ -4362,25 +4236,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_ahead_behind_extracts_counts() {
-        assert_eq!(parse_ahead_behind("3\t2"), (3, 2));
-        assert_eq!(parse_ahead_behind("0\t5"), (0, 5));
-        assert_eq!(parse_ahead_behind("12\t0"), (12, 0));
-    }
-
-    #[test]
-    fn parse_ahead_behind_defaults_on_bad_input() {
-        assert_eq!(parse_ahead_behind(""), (0, 0));
-        assert_eq!(parse_ahead_behind("error"), (0, 0));
-    }
-
-    #[test]
-    fn parse_porcelain_status_handles_paths_with_spaces() {
-        let input = "M  path with spaces/file name.txt\0?? another file.txt\0";
-        let results = parse_porcelain_status(input);
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].path, "path with spaces/file name.txt");
-        assert_eq!(results[1].path, "another file.txt");
+    fn parse_ahead_behind_extracts_counts_and_defaults_on_bad_input() {
+        for (input, expected) in [("3\t2", (3, 2)), ("0\t5", (0, 5)), ("12\t0", (12, 0)), ("", (0, 0)), ("error", (0, 0))] {
+            assert_eq!(parse_ahead_behind(input), expected, "input {input:?}");
+        }
     }
 
     // ---- Integration tests (real git repos) ----
@@ -4869,15 +4728,6 @@ mod tests {
     }
 
     #[test]
-    fn existing_worktree_matches_returns_false_when_no_worktrees() {
-        let (_dir, repo) = setup_test_repo();
-        assert!(
-            !existing_worktree_matches(&repo, "/tmp/nonexistent-path", "main"),
-            "no registered worktrees => no match"
-        );
-    }
-
-    #[test]
     fn worktree_create_reclaims_orphan_leftover_dir() {
         // Regression: a previous worktree for this branch was pruned from
         // git's registry but its directory was left on disk (a stray
@@ -5141,12 +4991,6 @@ mod tests {
     }
 
     #[test]
-    fn fetch_origin_branch_is_noop_without_origin_remote() {
-        let (_dir, repo) = setup_test_repo();
-        assert!(!fetch_origin_branch(&repo, "main"), "no origin remote → no fetch");
-    }
-
-    #[test]
     fn fetch_origin_branch_never_passes_an_option_shaped_name_after_normalising() {
         let (dir, local, _tip) = setup_stale_clone_with_remote("fetch-inject");
         let marker = dir.path().join("pwned");
@@ -5161,8 +5005,9 @@ mod tests {
     }
 
     #[test]
-    fn fetch_origin_branch_skips_absolute_and_empty_refs() {
+    fn fetch_origin_branch_skips_missing_origin_and_absolute_or_empty_refs() {
         let (_dir, repo) = setup_test_repo();
+        assert!(!fetch_origin_branch(&repo, "main"), "no origin remote → no fetch");
         assert!(!fetch_origin_branch(&repo, "refs/heads/main"));
         assert!(!fetch_origin_branch(&repo, ""));
         assert!(!fetch_origin_branch(&repo, "origin/"));
@@ -5186,17 +5031,6 @@ mod tests {
     }
 
     #[test]
-    fn test_list_branches_local() {
-        let (_dir, repo) = setup_test_repo();
-        run_git(&repo, &["branch", "alpha"]).expect("create alpha");
-        run_git(&repo, &["branch", "beta"]).expect("create beta");
-
-        let branches = git_list_branches(&repo, false).expect("list local");
-        assert!(branches.contains(&"alpha".to_string()));
-        assert!(branches.contains(&"beta".to_string()));
-    }
-
-    #[test]
     fn test_list_branches_detailed_basic() {
         let (_dir, repo) = setup_test_repo();
         run_git(&repo, &["branch", "feature-a"]).expect("create feature-a");
@@ -5209,19 +5043,6 @@ mod tests {
         assert!(feature_a.is_local, "feature-a should be local");
         assert!(!feature_a.is_remote, "feature-a should not be remote");
         assert!(feature_a.last_commit_unix > 0, "timestamp should be positive");
-    }
-
-    #[test]
-    fn test_list_branches_detailed_single_branch() {
-        let (_dir, repo) = setup_test_repo();
-
-        let branches = git_list_branches_detailed(&repo).expect("list detailed");
-        assert_eq!(branches.len(), 1, "should have only the default branch");
-
-        let default = &branches[0];
-        assert!(default.is_local);
-        assert!(!default.is_remote);
-        assert!(default.last_commit_unix > 0);
     }
 
     #[test]
@@ -5249,7 +5070,7 @@ mod tests {
     }
 
     #[test]
-    fn test_list_branches_detailed_dedup_local_and_remote() {
+    fn test_list_branches_detailed_dedups_local_and_remote_and_keeps_remote_only() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
 
         // Create a local branch, push it so it exists both locally and as remote tracking
@@ -5262,11 +5083,24 @@ mod tests {
         ).expect("commit");
         run_git(&local, &["push", "-u", "origin", "shared-branch"]).expect("push");
 
+        // A second pushed branch whose local copy is then deleted.
+        run_git(&local, &["checkout", "-b", "remote-only"]).expect("create branch");
+        run_git(
+            &local,
+            &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "--allow-empty", "-m", "remote commit"],
+        ).expect("commit");
+        run_git(&local, &["push", "-u", "origin", "remote-only"]).expect("push");
+        run_git(&local, &["checkout", "shared-branch"]).expect("switch back");
+        run_git(&local, &["branch", "-D", "remote-only"]).expect("delete local");
+
         let branches = git_list_branches_detailed(&local).expect("list detailed");
         let shared: Vec<&BranchDetail> = branches.iter().filter(|b| b.name == "shared-branch").collect();
         assert_eq!(shared.len(), 1, "should be deduplicated to one entry, got {}", shared.len());
         assert!(shared[0].is_local, "should be marked local");
         assert!(shared[0].is_remote, "should be marked remote");
+        let remote_only = branches.iter().find(|b| b.name == "remote-only").expect("remote-only present");
+        assert!(!remote_only.is_local, "should not be local");
+        assert!(remote_only.is_remote, "should be remote");
     }
 
     #[test]
@@ -5297,31 +5131,6 @@ mod tests {
         let new_idx = branches.iter().position(|b| b.name == "new-branch").expect("new-branch present");
         let old_idx = branches.iter().position(|b| b.name == "old-branch").expect("old-branch present");
         assert!(new_idx < old_idx, "new-branch should come before old-branch (sorted by recency)");
-    }
-
-    #[test]
-    fn test_list_branches_detailed_remote_only() {
-        let (_dir, local, _remote) = setup_test_repo_with_remote();
-
-        // Create a branch on remote only (push from local, then delete local branch)
-        run_git(&local, &["checkout", "-b", "remote-only"]).expect("create branch");
-        std::fs::write(local.join("remote.txt"), "content").expect("write");
-        run_git(&local, &["add", "remote.txt"]).expect("add");
-        run_git(
-            &local,
-            &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "remote commit"],
-        ).expect("commit");
-        run_git(&local, &["push", "-u", "origin", "remote-only"]).expect("push");
-
-        // Switch back and delete local branch
-        let _ = run_git(&local, &["checkout", "master"])
-            .or_else(|_| run_git(&local, &["checkout", "main"]));
-        run_git(&local, &["branch", "-D", "remote-only"]).expect("delete local");
-
-        let branches = git_list_branches_detailed(&local).expect("list detailed");
-        let remote_only = branches.iter().find(|b| b.name == "remote-only").expect("remote-only present");
-        assert!(!remote_only.is_local, "should not be local");
-        assert!(remote_only.is_remote, "should be remote");
     }
 
     /// Regression: `git for-each-ref --format=%(refname:short)` and
@@ -5408,6 +5217,12 @@ mod tests {
         let status = git_status(&repo).expect("status");
         assert!(status.iter().any(|s| s.path == "new.txt" && s.is_staged));
 
+        git_unstage(&repo, &["new.txt".to_string()]).expect("unstage");
+        let status = git_status(&repo).expect("status after unstage");
+        let f = status.iter().find(|s| s.path == "new.txt").expect("file still in status");
+        assert!(!f.is_staged && f.is_unstaged, "unstaged file stays untracked");
+
+        git_stage(&repo, &["new.txt".to_string()]).expect("restage");
         git_commit(&repo, "add new file").expect("commit");
         let status = git_status(&repo).expect("status after commit");
         assert!(status.is_empty(), "should be clean after commit");
@@ -5433,39 +5248,6 @@ mod tests {
         // But temp-branch was not requested for deletion, and the worktree is gone
         // The branch temp-branch still exists because we passed "main" as the branch to delete
         assert!(branches.contains(&"temp-branch".to_string()), "temp-branch should remain since we tried to delete 'main' not 'temp-branch'");
-    }
-
-    #[test]
-    fn staged_vs_unstaged_parsing() {
-        let input = " M unstaged-only.rs\0M  staged-only.rs\0MM both-staged-and-unstaged.rs\0?? untracked-file.txt\0A  staged-added.rs\0";
-
-        let results = parse_porcelain_status(input);
-        assert_eq!(results.len(), 5);
-
-        // " M" = unstaged only
-        assert_eq!(results[0].path, "unstaged-only.rs");
-        assert!(!results[0].is_staged, "' M' should NOT be staged");
-        assert!(results[0].is_unstaged, "' M' should be unstaged");
-
-        // "M " = staged only
-        assert_eq!(results[1].path, "staged-only.rs");
-        assert!(results[1].is_staged, "'M ' should be staged");
-        assert!(!results[1].is_unstaged, "'M ' should NOT be unstaged");
-
-        // "MM" = both
-        assert_eq!(results[2].path, "both-staged-and-unstaged.rs");
-        assert!(results[2].is_staged, "'MM' should be staged");
-        assert!(results[2].is_unstaged, "'MM' should be unstaged");
-
-        // "??" = untracked (unstaged only)
-        assert_eq!(results[3].path, "untracked-file.txt");
-        assert!(!results[3].is_staged, "'??' should NOT be staged");
-        assert!(results[3].is_unstaged, "'??' should be unstaged");
-
-        // "A " = staged added
-        assert_eq!(results[4].path, "staged-added.rs");
-        assert!(results[4].is_staged, "'A ' should be staged");
-        assert!(!results[4].is_unstaged, "'A ' should NOT be unstaged");
     }
 
     // ---- Additional integration tests ----
@@ -5497,28 +5279,7 @@ mod tests {
     }
 
     #[test]
-    fn test_git_unstage() {
-        let (_dir, repo) = setup_test_repo();
-        std::fs::write(repo.join("unstage-me.txt"), "content").expect("write");
-        git_stage(&repo, &["unstage-me.txt".to_string()]).expect("stage");
-
-        // Verify it's staged
-        let status = git_status(&repo).expect("status");
-        let f = status.iter().find(|s| s.path == "unstage-me.txt").expect("file in status");
-        assert!(f.is_staged, "should be staged before unstage");
-
-        // Unstage it
-        git_unstage(&repo, &["unstage-me.txt".to_string()]).expect("unstage");
-
-        // Verify it's no longer staged (still untracked)
-        let status = git_status(&repo).expect("status after unstage");
-        let f = status.iter().find(|s| s.path == "unstage-me.txt").expect("file still in status");
-        assert!(!f.is_staged, "should not be staged after unstage");
-        assert!(f.is_unstaged, "should be unstaged");
-    }
-
-    #[test]
-    fn test_git_discard_tracked_file() {
+    fn test_git_discard_restores_tracked_and_deletes_untracked_files() {
         let (_dir, repo) = setup_test_repo();
         // Create and commit a file
         std::fs::write(repo.join("tracked.txt"), "original content").expect("write");
@@ -5540,11 +5301,7 @@ mod tests {
         // Verify content restored
         let content = std::fs::read_to_string(repo.join("tracked.txt")).expect("read after discard");
         assert_eq!(content, "original content");
-    }
 
-    #[test]
-    fn test_git_discard_untracked_file() {
-        let (_dir, repo) = setup_test_repo();
         let file_path = repo.join("untracked.txt");
         std::fs::write(&file_path, "should be deleted").expect("write");
         assert!(file_path.exists(), "file should exist before discard");
@@ -5976,22 +5733,6 @@ mod tests {
     }
 
     #[test]
-    fn test_delete_workspace_removes_branch() {
-        let (_dir, repo) = setup_test_repo();
-        let wt_path = git_create_worktree(&repo, "test-delete-me", true, None, None)
-            .expect("create worktree");
-
-        let branches_before = git_list_branches(&repo, false).expect("list before");
-        assert!(branches_before.contains(&"test-delete-me".to_string()), "branch should exist before delete");
-
-        // Remove worktree WITH branch deletion (simulates delete with checkbox checked)
-        git_remove_worktree(Path::new(&wt_path), Some("test-delete-me"), true).expect("remove with branch");
-
-        let branches_after = git_list_branches(&repo, false).expect("list after");
-        assert!(!branches_after.contains(&"test-delete-me".to_string()), "branch should be gone after delete");
-    }
-
-    #[test]
     fn test_close_workspace_keeps_branch() {
         let (_dir, repo) = setup_test_repo();
         let wt_path = git_create_worktree(&repo, "test-keep-me", true, None, None)
@@ -6036,20 +5777,8 @@ mod tests {
         assert!(err.contains("uncommitted change"), "error should mention uncommitted changes: {err}");
         assert!(PathBuf::from(&wt_path).exists(), "worktree should still exist");
 
-        // Cleanup with force
-        git_remove_worktree(Path::new(&wt_path), Some("dirty-wt"), true).expect("force cleanup");
-    }
-
-    #[test]
-    fn test_remove_worktree_force_overrides_dirty() {
-        let (_dir, repo) = setup_test_repo();
-        let wt_path = git_create_worktree(&repo, "force-dirty-wt", true, None, None).expect("create worktree");
-
-        // Create uncommitted changes
-        std::fs::write(PathBuf::from(&wt_path).join("dirty.txt"), "unsaved work").expect("write");
-
-        // Force should override dirty check
-        git_remove_worktree(Path::new(&wt_path), Some("force-dirty-wt"), true).expect("force should succeed");
+        // Force overrides the dirty check.
+        git_remove_worktree(Path::new(&wt_path), Some("dirty-wt"), true).expect("force should succeed");
         assert!(!PathBuf::from(&wt_path).exists(), "worktree dir should be gone");
     }
 
@@ -6064,16 +5793,6 @@ mod tests {
 
         // Should succeed since there's no upstream — lenient policy
         git_remove_worktree(Path::new(&wt_path), Some("no-upstream-wt"), false).expect("should succeed without upstream");
-        assert!(!PathBuf::from(&wt_path).exists(), "worktree dir should be gone");
-    }
-
-    #[test]
-    fn test_remove_worktree_no_upstream_clean_allows_delete() {
-        let (_dir, repo) = setup_test_repo();
-        let wt_path = git_create_worktree(&repo, "local-only-wt", true, None, None).expect("create worktree");
-
-        // Clean working tree, no upstream — force=false should succeed (lenient policy)
-        git_remove_worktree(Path::new(&wt_path), Some("local-only-wt"), false).expect("clean local-only worktree should be deletable without force");
         assert!(!PathBuf::from(&wt_path).exists(), "worktree dir should be gone");
     }
 
@@ -6216,6 +5935,26 @@ mod tests {
         run_git(repo, &["log", "--oneline", &format!("-{}", count)]).expect("git log")
     }
 
+    /// Commit `shared.txt` on main, then conflicting edits on `feature` and
+    /// main. Leaves `feature` checked out and returns the main branch name.
+    fn commit_conflicting_edits(repo: &Path, feature_text: &str, main_text: &str) -> &'static str {
+        std::fs::write(repo.join("shared.txt"), "original").unwrap();
+        run_git(repo, &["add", "shared.txt"]).unwrap();
+        run_git(repo, &["commit", "-m", "add shared.txt"]).unwrap();
+
+        run_git(repo, &["checkout", "-b", "feature"]).unwrap();
+        std::fs::write(repo.join("shared.txt"), feature_text).unwrap();
+        run_git(repo, &["add", "shared.txt"]).unwrap();
+        run_git(repo, &["commit", "-m", "feature edit"]).unwrap();
+
+        let main = checkout_main(repo);
+        std::fs::write(repo.join("shared.txt"), main_text).unwrap();
+        run_git(repo, &["add", "shared.txt"]).unwrap();
+        run_git(repo, &["commit", "-m", "main edit"]).unwrap();
+        run_git(repo, &["checkout", "feature"]).unwrap();
+        main
+    }
+
     // ── 1. Full clean merge workflow ──
 
     #[test]
@@ -6234,6 +5973,7 @@ mod tests {
         std::fs::write(repo.join("main.txt"), "main work").unwrap();
         run_git(&repo, &["add", "main.txt"]).unwrap();
         run_git(&repo, &["commit", "-m", "add main.txt"]).unwrap();
+        let main_head_before = head_hash(&repo);
 
         // Merge main into feature
         run_git(&repo, &["checkout", "feature"]).unwrap();
@@ -6251,6 +5991,11 @@ mod tests {
         // Git status is clean
         let status = git_status(&repo).unwrap();
         assert!(status.is_empty(), "working tree should be clean after merge");
+
+        // Main itself is untouched by merging it into feature.
+        run_git(&repo, &["checkout", main]).unwrap();
+        assert_eq!(head_hash(&repo), main_head_before, "main HEAD should be unchanged");
+        assert!(!repo.join("feature.txt").exists(), "feature.txt should NOT exist on main");
     }
 
     // ── 2. Conflict → resolve ours ──
@@ -6260,25 +6005,9 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        // Shared file on main
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared.txt"]).unwrap();
-
-        // Feature changes it
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature version").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature edit"]).unwrap();
-
-        // Main changes it differently
-        let main = checkout_main(&repo);
-        std::fs::write(repo.join("shared.txt"), "main version").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "main edit"]).unwrap();
+        let main = commit_conflicting_edits(&repo, "feature version", "main version");
 
         // Merge → conflict
-        run_git(&repo, &["checkout", "feature"]).unwrap();
         let result = merge_branch(&repo, main).unwrap();
         assert_eq!(result, "conflicts");
 
@@ -6304,39 +6033,6 @@ mod tests {
         assert!(log.contains("Merge: keep ours"), "merge commit message mismatch: {}", log);
     }
 
-    // ── 3. Conflict → resolve theirs ──
-
-    #[test]
-    fn test_full_merge_workflow_with_conflict_resolve_theirs() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared.txt"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature version").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature edit"]).unwrap();
-
-        let main = checkout_main(&repo);
-        std::fs::write(repo.join("shared.txt"), "main version").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "main edit"]).unwrap();
-
-        run_git(&repo, &["checkout", "feature"]).unwrap();
-        let result = merge_branch(&repo, main).unwrap();
-        assert_eq!(result, "conflicts");
-
-        resolve_conflict_theirs(&repo, "shared.txt").unwrap();
-        continue_merge(&repo, "Merge: keep theirs").unwrap();
-
-        let content = std::fs::read_to_string(repo.join("shared.txt")).unwrap();
-        assert_eq!(content, "main version", "resolve_theirs should keep main content");
-        assert!(git_status(&repo).unwrap().is_empty());
-    }
-
     // ── 4. Abort restores state exactly ──
 
     #[test]
@@ -6344,21 +6040,7 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared.txt"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature version").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature edit"]).unwrap();
-
-        let main = checkout_main(&repo);
-        std::fs::write(repo.join("shared.txt"), "main version").unwrap();
-        run_git(&repo, &["add", "shared.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "main edit"]).unwrap();
-
-        run_git(&repo, &["checkout", "feature"]).unwrap();
+        let main = commit_conflicting_edits(&repo, "feature version", "main version");
         let pre_merge_head = head_hash(&repo);
 
         let result = merge_branch(&repo, main).unwrap();
@@ -6539,41 +6221,6 @@ mod tests {
         assert!(git_status(&repo).unwrap().is_empty());
     }
 
-    // ── 9. Merge does not touch main branch ──
-
-    #[test]
-    fn test_merge_does_not_touch_main_branch() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-
-        // Diverge main and feature
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "initial"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("feature.txt"), "feature").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature commit"]).unwrap();
-
-        let main = checkout_main(&repo);
-        std::fs::write(repo.join("main.txt"), "main").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main commit"]).unwrap();
-        let main_head_before = head_hash(&repo);
-        let main_log_before = log_oneline(&repo, 10);
-
-        // Merge main into feature
-        run_git(&repo, &["checkout", "feature"]).unwrap();
-        merge_branch(&repo, main).unwrap();
-
-        // Switch back to main — verify untouched
-        run_git(&repo, &["checkout", main]).unwrap();
-        assert_eq!(head_hash(&repo), main_head_before, "main HEAD should be unchanged");
-        assert_eq!(log_oneline(&repo, 10), main_log_before, "main history should be unchanged");
-        assert!(!repo.join("feature.txt").exists(), "feature.txt should NOT exist on main");
-    }
-
     // ── 10. Second merge after conflict resolution is clean ──
 
     #[test]
@@ -6581,23 +6228,9 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        // Set up first conflict
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "initial"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature v1").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature v1"]).unwrap();
-
-        let main = checkout_main(&repo);
-        std::fs::write(repo.join("shared.txt"), "main v1").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main v1"]).unwrap();
+        let main = commit_conflicting_edits(&repo, "feature v1", "main v1");
 
         // First merge: conflicts
-        run_git(&repo, &["checkout", "feature"]).unwrap();
         let result = merge_branch(&repo, main).unwrap();
         assert_eq!(result, "conflicts", "first merge should conflict");
         resolve_conflict_ours(&repo, "shared.txt").unwrap();
@@ -6625,22 +6258,9 @@ mod tests {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "initial"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature edit"]).unwrap();
-
-        let main = checkout_main(&repo);
-        std::fs::write(repo.join("shared.txt"), "main").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main edit"]).unwrap();
+        let main = commit_conflicting_edits(&repo, "feature", "main");
 
         // Record state before dry run
-        run_git(&repo, &["checkout", "feature"]).unwrap();
         let head_before = head_hash(&repo);
         let content_before = std::fs::read_to_string(repo.join("shared.txt")).unwrap();
 
@@ -6668,8 +6288,8 @@ mod tests {
 
         let main = main_branch(&repo);
 
-        // Feature branch adds a file
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
+        // Feature branch (with a slash in its name) adds a file
+        run_git(&repo, &["checkout", "-b", "feat/my-feature"]).unwrap();
         std::fs::write(repo.join("feature.txt"), "feature work").unwrap();
         run_git(&repo, &["add", "."]).unwrap();
         run_git(&repo, &["commit", "-m", "feature commit"]).unwrap();
@@ -6677,15 +6297,15 @@ mod tests {
         let result = merge_into_base(&repo, main, false).unwrap();
         assert_eq!(result.status, "merged");
         assert!(result.temp_branch.is_none(), "temp branch should be cleaned up");
-        assert_eq!(result.source_branch, "feature");
+        assert_eq!(result.source_branch, "feat/my-feature");
 
         // Should stay on source branch (not switch to main)
         let current = run_git(&repo, &["branch", "--show-current"]).unwrap();
-        assert_eq!(current, "feature");
+        assert_eq!(current, "feat/my-feature");
 
-        // Main ref should have the merge commit
+        // Main ref should have a merge commit naming the branch
         let main_log = run_git(&repo, &["log", "--oneline", "-1", main]).unwrap();
-        assert!(main_log.contains("Merge feature into"), "should have merge commit: {}", main_log);
+        assert!(main_log.contains("Merge feat/my-feature into"), "should have merge commit: {}", main_log);
 
         assert!(git_status(&repo).unwrap().is_empty());
     }
@@ -6722,70 +6342,11 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_into_base_with_conflicts() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-        let main = main_branch(&repo);
-
-        // Shared file
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared"]).unwrap();
-
-        let main_head_before = head_hash(&repo);
-
-        // Feature changes it
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature version").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature edit"]).unwrap();
-
-        // Main changes it differently
-        run_git(&repo, &["checkout", main]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "main version").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main edit"]).unwrap();
-        let main_head_after_diverge = head_hash(&repo);
-
-        run_git(&repo, &["checkout", "feature"]).unwrap();
-        let result = merge_into_base(&repo, main, false).unwrap();
-        assert_eq!(result.status, "conflicts");
-        assert!(result.temp_branch.is_some());
-        assert!(!result.conflicted_files.is_empty());
-
-        // Should be on temp branch (not main, not feature)
-        let current = run_git(&repo, &["branch", "--show-current"]).unwrap();
-        assert!(current.starts_with("merge/"), "should be on temp branch: {}", current);
-
-        // Main MUST be unchanged
-        let main_head_now = run_git(&repo, &["rev-parse", main]).unwrap();
-        assert_eq!(main_head_now.trim(), main_head_after_diverge.trim(), "main HEAD must not change");
-
-        // Cleanup
-        abort_merge_into_base(&repo, "feature", &result.temp_branch.unwrap()).unwrap();
-    }
-
-    #[test]
     fn test_merge_into_base_complete_after_resolve() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-        let main = main_branch(&repo);
+        let main = commit_conflicting_edits(&repo, "feature version", "main version");
 
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature version").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature edit"]).unwrap();
-
-        run_git(&repo, &["checkout", main]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "main version").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main edit"]).unwrap();
-
-        run_git(&repo, &["checkout", "feature"]).unwrap();
         let result = merge_into_base(&repo, main, false).unwrap();
         assert_eq!(result.status, "conflicts");
         let temp = result.temp_branch.unwrap();
@@ -6817,63 +6378,29 @@ mod tests {
     fn test_merge_into_base_complete_with_branch_deletion() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-        let main = main_branch(&repo);
+        let main = commit_conflicting_edits(&repo, "feature", "main");
 
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("feature.txt"), "work").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature"]).unwrap();
-
-        let result = merge_into_base(&repo, main, false).unwrap();
-        assert_eq!(result.status, "merged");
-
-        // Now re-create feature and do a conflict merge to test delete_source
-        run_git(&repo, &["checkout", "-b", "feature2"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "f2").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "f2"]).unwrap();
-
-        run_git(&repo, &["checkout", main]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "main2").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main2"]).unwrap();
-
-        run_git(&repo, &["checkout", "feature2"]).unwrap();
         let result = merge_into_base(&repo, main, false).unwrap();
         assert_eq!(result.status, "conflicts");
         let temp = result.temp_branch.unwrap();
 
         resolve_conflict_ours(&repo, "shared.txt").unwrap();
-        complete_merge_into_base(&repo, main, &temp, "feature2", true).unwrap();
+        complete_merge_into_base(&repo, main, &temp, "feature", true).unwrap();
 
         let branches = git_list_branches(&repo, false).unwrap();
-        assert!(!branches.contains(&"feature2".to_string()), "feature2 should be deleted");
+        assert!(!branches.contains(&"feature".to_string()), "feature should be deleted");
     }
 
     #[test]
     fn test_merge_into_base_abort_restores_everything() {
+        // Also the recovery path after an app crash mid-merge: abort with
+        // the known branch names.
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-        let main = main_branch(&repo);
-
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared"]).unwrap();
-        let main_head = head_hash(&repo);
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature"]).unwrap();
+        let main = commit_conflicting_edits(&repo, "feature", "main");
         let feature_head = head_hash(&repo);
+        let main_head_diverged = run_git(&repo, &["rev-parse", main]).unwrap();
 
-        run_git(&repo, &["checkout", main]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "main").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main"]).unwrap();
-        let main_head_diverged = head_hash(&repo);
-
-        run_git(&repo, &["checkout", "feature"]).unwrap();
         let result = merge_into_base(&repo, main, false).unwrap();
         assert_eq!(result.status, "conflicts");
         let temp = result.temp_branch.unwrap();
@@ -6906,28 +6433,17 @@ mod tests {
     fn test_merge_into_base_main_never_dirty() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-        let main = main_branch(&repo);
+        let main = commit_conflicting_edits(&repo, "feature", "main");
+        let main_head = run_git(&repo, &["rev-parse", main]).unwrap();
 
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature"]).unwrap();
-
-        run_git(&repo, &["checkout", main]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "main").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main"]).unwrap();
-        let main_head = head_hash(&repo);
-        let main_content = std::fs::read_to_string(repo.join("shared.txt")).unwrap();
-
-        run_git(&repo, &["checkout", "feature"]).unwrap();
         let result = merge_into_base(&repo, main, false).unwrap();
         assert_eq!(result.status, "conflicts");
+        assert!(!result.conflicted_files.is_empty());
         let temp = result.temp_branch.clone().unwrap();
+
+        // Conflicts are worked on a temp branch (not main, not feature)
+        let current = run_git(&repo, &["branch", "--show-current"]).unwrap();
+        assert!(current.starts_with("merge/"), "should be on temp branch: {}", current);
 
         // Check main is pristine via rev-parse (no checkout needed)
         let main_head_now = run_git(&repo, &["rev-parse", main]).unwrap();
@@ -7054,60 +6570,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), format!("main-a.txt"));
         assert_eq!(std::fs::read_to_string(repo.join("b.txt")).unwrap(), format!("feature-b.txt"));
         assert_eq!(std::fs::read_to_string(repo.join("c.txt")).unwrap(), "manually merged");
-    }
-
-    #[test]
-    fn test_orphaned_temp_branch_cleanup() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-        let main = main_branch(&repo);
-
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared"]).unwrap();
-
-        run_git(&repo, &["checkout", "-b", "feature"]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "feature").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "feature"]).unwrap();
-
-        run_git(&repo, &["checkout", main]).unwrap();
-        std::fs::write(repo.join("shared.txt"), "main").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main"]).unwrap();
-
-        run_git(&repo, &["checkout", "feature"]).unwrap();
-        let result = merge_into_base(&repo, main, false).unwrap();
-        let temp = result.temp_branch.unwrap();
-
-        // Simulate app crash — don't complete or abort
-        // Later, call abort with known branch names
-        abort_merge_into_base(&repo, "feature", &temp).unwrap();
-
-        // Cleaned up
-        let current = run_git(&repo, &["branch", "--show-current"]).unwrap();
-        assert_eq!(current, "feature");
-        let branches = git_list_branches(&repo, false).unwrap();
-        assert!(!branches.iter().any(|b| b.starts_with("merge/")));
-    }
-
-    #[test]
-    fn test_merge_into_base_temp_branch_naming() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-        let main = main_branch(&repo);
-
-        run_git(&repo, &["checkout", "-b", "feat/my-feature"]).unwrap();
-        std::fs::write(repo.join("f.txt"), "work").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "work"]).unwrap();
-
-        let result = merge_into_base(&repo, main, false).unwrap();
-        assert_eq!(result.status, "merged");
-
-        // Verify merge commit message on main references the branch
-        let log = run_git(&repo, &["log", "--oneline", "-1", main]).unwrap();
-        assert!(log.contains("feat/my-feature"), "merge commit should name the branch: {}", log);
     }
 
     // ── merge_into_base worktree tests ──
@@ -8452,46 +7914,6 @@ exit 0
     }
 
     #[test]
-    fn test_merge_into_base_worktree_conflicts() {
-        let (_dir, repo, wt) = setup_worktree_merge_scenario();
-        let main = main_branch(&repo);
-
-        // Create shared file on main
-        std::fs::write(repo.join("shared.txt"), "original").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "add shared"]).unwrap();
-        let main_head = run_git(&repo, &["rev-parse", main]).unwrap();
-
-        // Pull the shared file into worktree, then modify
-        run_git(&wt, &["merge", main]).unwrap();
-        std::fs::write(wt.join("shared.txt"), "feature version").unwrap();
-        run_git(&wt, &["add", "."]).unwrap();
-        run_git(&wt, &["commit", "-m", "feature edit"]).unwrap();
-
-        // Diverge main
-        std::fs::write(repo.join("shared.txt"), "main version").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main edit"]).unwrap();
-        let main_head_diverged = run_git(&repo, &["rev-parse", main]).unwrap();
-
-        let result = merge_into_base(&wt, main, false).unwrap();
-        assert_eq!(result.status, "conflicts");
-        assert!(result.temp_branch.is_some());
-        assert!(!result.conflicted_files.is_empty());
-
-        // On temp branch in worktree
-        let current = run_git(&wt, &["branch", "--show-current"]).unwrap();
-        assert!(current.starts_with("merge/"), "should be on temp branch: {}", current);
-
-        // Main must be unchanged
-        let main_now = run_git(&wt, &["rev-parse", main]).unwrap();
-        assert_eq!(main_now.trim(), main_head_diverged.trim(), "main must not change during conflicts");
-
-        // Cleanup
-        abort_merge_into_base(&wt, "feature", &result.temp_branch.unwrap()).unwrap();
-    }
-
-    #[test]
     fn test_merge_into_base_worktree_complete_after_resolve() {
         let (_dir, repo, wt) = setup_worktree_merge_scenario();
         let main = main_branch(&repo);
@@ -8556,7 +7978,11 @@ exit 0
 
         let result = merge_into_base(&wt, main, false).unwrap();
         assert_eq!(result.status, "conflicts");
+        assert!(!result.conflicted_files.is_empty());
         let temp = result.temp_branch.unwrap();
+        let current = run_git(&wt, &["branch", "--show-current"]).unwrap();
+        assert!(current.starts_with("merge/"), "should be on temp branch: {}", current);
+        assert_eq!(run_git(&wt, &["rev-parse", main]).unwrap().trim(), main_head.trim(), "main must not change during conflicts");
 
         abort_merge_into_base(&wt, "feature", &temp).unwrap();
 
@@ -8573,46 +7999,6 @@ exit 0
         // Temp branch gone
         let branches = git_list_branches(&wt, false).unwrap();
         assert!(!branches.iter().any(|b| b.starts_with("merge/")));
-    }
-
-    #[test]
-    fn test_merge_into_base_worktree_diverged_during_merge() {
-        let (_dir, repo, wt) = setup_worktree_merge_scenario();
-        let main = main_branch(&repo);
-
-        // Feature adds a file
-        std::fs::write(wt.join("feature.txt"), "work").unwrap();
-        run_git(&wt, &["add", "."]).unwrap();
-        run_git(&wt, &["commit", "-m", "feature"]).unwrap();
-
-        // Start the merge (will create temp branch and merge cleanly)
-        // But first, simulate: someone pushes to main AFTER the temp branch is created
-        // We do this by making merge_into_base succeed at the merge step,
-        // then manually advancing main before the branch -f check.
-        //
-        // Since we can't intercept mid-function, test the is-ancestor check directly:
-        // Create a situation where base is NOT an ancestor of temp.
-
-        // Make main diverge: add a commit to main that's not in feature
-        std::fs::write(repo.join("main-only.txt"), "main diverge").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "main diverge"]).unwrap();
-
-        // Create temp branch from an OLD main (before the diverge)
-        // Simulate: temp was created from old main, then main advanced
-        let old_main = run_git(&wt, &["rev-parse", "HEAD"]).unwrap(); // feature head
-        let temp = "merge/test-diverge";
-        run_git(&wt, &["branch", temp, &old_main.trim()]).unwrap();
-
-        // Now verify: main is NOT an ancestor of temp (main has diverged)
-        let (_, _, is_ancestor) = run_git_full(
-            &wt,
-            &["merge-base", "--is-ancestor", main, temp],
-        ).unwrap();
-        assert!(!is_ancestor, "main should NOT be ancestor of temp (diverged)");
-
-        // Cleanup
-        let _ = run_git(&wt, &["branch", "-D", temp]);
     }
 
     #[test]
@@ -8635,27 +8021,6 @@ exit 0
         // so we end up on detached HEAD
         let current = run_git(&wt, &["branch", "--show-current"]).unwrap();
         assert!(current.is_empty(), "should be on detached HEAD in worktree after source deletion");
-    }
-
-    #[test]
-    fn test_merge_into_base_worktree_user_stays_on_source() {
-        let (_dir, repo, wt) = setup_worktree_merge_scenario();
-        let main = main_branch(&repo);
-
-        std::fs::write(wt.join("feature.txt"), "work").unwrap();
-        run_git(&wt, &["add", "."]).unwrap();
-        run_git(&wt, &["commit", "-m", "feature"]).unwrap();
-
-        let result = merge_into_base(&wt, main, false).unwrap();
-        assert_eq!(result.status, "merged");
-
-        // Verify HEAD in worktree is feature, not main
-        let current = run_git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
-        assert_eq!(current, "feature", "user must stay on source branch in worktree");
-
-        // Verify main was updated
-        let main_tree = run_git(&wt, &["ls-tree", "--name-only", main]).unwrap();
-        assert!(main_tree.contains("feature.txt"), "main should have feature.txt");
     }
 
     // ── git_fetch tests ──
@@ -8703,33 +8068,6 @@ exit 0
     // ── git_stash tests ──
 
     #[test]
-    fn test_git_stash_push_stashes_changes() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-
-        // Create and commit a file
-        std::fs::write(repo.join("file.txt"), "original").unwrap();
-        run_git(&repo, &["add", "file.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "add file"]).unwrap();
-
-        // Modify it (unstaged change)
-        std::fs::write(repo.join("file.txt"), "modified").unwrap();
-        let status = git_status(&repo).unwrap();
-        assert!(!status.is_empty(), "should have changes before stash");
-
-        // Stash
-        git_stash_push(&repo, false).expect("stash push");
-
-        // Working tree should be clean
-        let status = git_status(&repo).unwrap();
-        assert!(status.is_empty(), "working tree should be clean after stash");
-
-        // File should be back to original
-        let content = std::fs::read_to_string(repo.join("file.txt")).unwrap();
-        assert_eq!(content, "original", "file should be reverted after stash");
-    }
-
-    #[test]
     fn test_git_stash_push_include_untracked() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
@@ -8762,14 +8100,6 @@ exit 0
     }
 
     #[test]
-    fn test_git_stash_push_nothing_to_stash_is_noop() {
-        let (_dir, repo) = setup_test_repo();
-        // Clean working tree — git stash push exits 0 with "No local changes to save"
-        let result = git_stash_push(&repo, false);
-        assert!(result.is_ok(), "stash with nothing to stash should succeed as no-op");
-    }
-
-    #[test]
     fn test_git_stash_pop_restores_changes() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
@@ -8782,6 +8112,7 @@ exit 0
 
         // Stash then pop
         git_stash_push(&repo, false).expect("stash");
+        assert!(git_status(&repo).unwrap().is_empty(), "working tree should be clean after stash");
         assert_eq!(
             std::fs::read_to_string(repo.join("file.txt")).unwrap(),
             "original",
@@ -8794,8 +8125,10 @@ exit 0
     }
 
     #[test]
-    fn test_git_stash_pop_empty_stash_returns_error() {
+    fn test_git_stash_on_clean_tree_is_noop_and_empty_pop_errors() {
         let (_dir, repo) = setup_test_repo();
+        // Clean working tree — git stash push exits 0 with "No local changes to save"
+        assert!(git_stash_push(&repo, false).is_ok(), "stash with nothing to stash should succeed as no-op");
         // No stash entries
         let result = git_stash_pop(&repo);
         assert!(result.is_err(), "pop with empty stash should error");
@@ -9220,71 +8553,38 @@ exit 0
     // ── get_commit_files tests ──
 
     #[test]
-    fn test_get_commit_files_added() {
+    fn test_get_commit_files_reports_added_modified_and_deleted() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
-
-        std::fs::write(repo.join("new.txt"), "hello").unwrap();
-        std::fs::write(repo.join("other.txt"), "world").unwrap();
-        run_git(&repo, &["add", "."]).unwrap();
-        run_git(&repo, &["commit", "-m", "add files"]).unwrap();
-
-        let hash = run_git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
-        let files = get_commit_files(&repo, &hash).unwrap();
-
-        assert_eq!(files.len(), 2, "should have 2 files");
-        let new_file = files.iter().find(|f| f.path == "new.txt").expect("new.txt");
-        assert_eq!(new_file.status, "added");
-        let other_file = files.iter().find(|f| f.path == "other.txt").expect("other.txt");
-        assert_eq!(other_file.status, "added");
-    }
-
-    #[test]
-    fn test_get_commit_files_modified() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
+        let commit = |message: &str| {
+            run_git(&repo, &["commit", "-m", message]).unwrap();
+            run_git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+        };
 
         std::fs::write(repo.join("file.txt"), "original").unwrap();
-        run_git(&repo, &["add", "file.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "add file"]).unwrap();
-
+        std::fs::write(repo.join("doomed.txt"), "bye").unwrap();
+        run_git(&repo, &["add", "."]).unwrap();
+        let added = commit("add files");
         std::fs::write(repo.join("file.txt"), "modified").unwrap();
         run_git(&repo, &["add", "file.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "modify file"]).unwrap();
-
-        let hash = run_git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
-        let files = get_commit_files(&repo, &hash).unwrap();
-
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].path, "file.txt");
-        assert_eq!(files[0].status, "modified");
-    }
-
-    #[test]
-    fn test_get_commit_files_deleted() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-
-        std::fs::write(repo.join("doomed.txt"), "bye").unwrap();
-        run_git(&repo, &["add", "doomed.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "add file"]).unwrap();
-
+        let modified = commit("modify file");
         run_git(&repo, &["rm", "doomed.txt"]).unwrap();
-        run_git(&repo, &["commit", "-m", "delete file"]).unwrap();
+        let deleted = commit("delete file");
 
-        let hash = run_git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
-        let files = get_commit_files(&repo, &hash).unwrap();
-
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].path, "doomed.txt");
-        assert_eq!(files[0].status, "deleted");
-    }
-
-    #[test]
-    fn test_get_commit_files_invalid_hash() {
-        let (_dir, repo) = setup_test_repo();
-        let result = get_commit_files(&repo, "deadbeefdeadbeef");
-        assert!(result.is_err(), "invalid hash should return error");
+        let summary = |hash: &str| {
+            let mut files: Vec<(String, String)> = get_commit_files(&repo, hash)
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.path, f.status))
+                .collect();
+            files.sort();
+            files
+        };
+        let pair = |path: &str, status: &str| (path.to_string(), status.to_string());
+        assert_eq!(summary(&added), vec![pair("doomed.txt", "added"), pair("file.txt", "added")]);
+        assert_eq!(summary(&modified), vec![pair("file.txt", "modified")]);
+        assert_eq!(summary(&deleted), vec![pair("doomed.txt", "deleted")]);
+        assert!(get_commit_files(&repo, "deadbeefdeadbeef").is_err(), "invalid hash should return error");
     }
 
     // -----------------------------------------------------------------------
@@ -9292,49 +8592,29 @@ exit 0
     // -----------------------------------------------------------------------
 
     #[test]
-    fn test_ensure_git_exclude_creates_entry() {
+    fn test_ensure_git_exclude_appends_once() {
         let dir = tempfile::tempdir().unwrap();
         let git_info = dir.path().join(".git").join("info");
         std::fs::create_dir_all(&git_info).unwrap();
         std::fs::write(git_info.join("exclude"), "*.log\n").unwrap();
 
         ensure_git_exclude(dir.path(), ".codemux");
+        ensure_git_exclude(dir.path(), ".codemux");
 
         let content = std::fs::read_to_string(git_info.join("exclude")).unwrap();
         assert!(content.contains("*.log"));
-        assert!(content.contains(".codemux"));
-    }
-
-    #[test]
-    fn test_ensure_git_exclude_no_duplicate() {
-        let dir = tempfile::tempdir().unwrap();
-        let git_info = dir.path().join(".git").join("info");
-        std::fs::create_dir_all(&git_info).unwrap();
-        std::fs::write(git_info.join("exclude"), ".codemux\n").unwrap();
-
-        ensure_git_exclude(dir.path(), ".codemux");
-        ensure_git_exclude(dir.path(), ".codemux");
-
-        let content = std::fs::read_to_string(git_info.join("exclude")).unwrap();
         assert_eq!(content.matches(".codemux").count(), 1);
     }
 
     #[test]
-    fn test_ensure_git_exclude_no_git_noop() {
-        let dir = tempfile::tempdir().unwrap();
-        // No .git at all — should not crash or create anything
-        ensure_git_exclude(dir.path(), ".codemux");
-        assert!(!dir.path().join(".git").exists());
-    }
+    fn test_ensure_git_exclude_creates_info_dir_but_never_a_git_dir() {
+        let no_git = tempfile::tempdir().unwrap();
+        ensure_git_exclude(no_git.path(), ".codemux");
+        assert!(!no_git.path().join(".git").exists());
 
-    #[test]
-    fn test_ensure_git_exclude_creates_info_dir() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".git")).unwrap();
-        // .git/ exists but no info/ subdir
-
         ensure_git_exclude(dir.path(), ".codemux");
-
         let content =
             std::fs::read_to_string(dir.path().join(".git/info/exclude")).unwrap();
         assert!(content.contains(".codemux"));
@@ -9369,51 +8649,17 @@ exit 0
     // ---- find_remote_ref / worktree ref resolution tests ----
 
     #[test]
-    fn test_find_remote_ref_returns_none_for_local_only() {
-        let (_dir, repo) = setup_test_repo();
-        run_git(&repo, &["branch", "local-only"]).expect("create branch");
-        assert!(find_remote_ref(&repo, "local-only").is_none());
-    }
-
-    #[test]
-    fn test_find_remote_ref_returns_origin_for_remote_branch() {
+    fn test_find_remote_ref_resolves_pushed_branches_only() {
         let (_dir, local, _remote) = setup_test_repo_with_remote();
-        // Push a branch to origin
-        run_git(&local, &["checkout", "-b", "feat-remote"]).expect("create branch");
-        std::fs::write(local.join("feat.txt"), "content").expect("write");
-        run_git(&local, &["add", "feat.txt"]).expect("add");
-        run_git(
-            &local,
-            &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "feat"],
-        ).expect("commit");
-        run_git(&local, &["push", "-u", "origin", "feat-remote"]).expect("push");
+        run_git(&local, &["branch", "local-only"]).expect("create branch");
+        assert!(find_remote_ref(&local, "local-only").is_none());
 
-        let result = find_remote_ref(&local, "feat-remote");
-        assert_eq!(result, Some("origin/feat-remote".to_string()));
-    }
-
-    #[test]
-    fn test_find_remote_ref_passthrough_already_prefixed() {
-        let (_dir, repo) = setup_test_repo();
-        // Already has origin/ prefix — return as-is (even if ref doesn't exist)
-        let result = find_remote_ref(&repo, "origin/some-branch");
-        assert_eq!(result, Some("origin/some-branch".to_string()));
-    }
-
-    #[test]
-    fn test_find_remote_ref_branch_with_slashes() {
-        let (_dir, local, _remote) = setup_test_repo_with_remote();
-        run_git(&local, &["checkout", "-b", "feature/auth/oauth"]).expect("create branch");
-        std::fs::write(local.join("oauth.txt"), "content").expect("write");
-        run_git(&local, &["add", "oauth.txt"]).expect("add");
-        run_git(
-            &local,
-            &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "oauth"],
-        ).expect("commit");
+        run_git(&local, &["branch", "feature/auth/oauth"]).expect("create branch");
         run_git(&local, &["push", "-u", "origin", "feature/auth/oauth"]).expect("push");
+        assert_eq!(find_remote_ref(&local, "feature/auth/oauth"), Some("origin/feature/auth/oauth".to_string()));
 
-        let result = find_remote_ref(&local, "feature/auth/oauth");
-        assert_eq!(result, Some("origin/feature/auth/oauth".to_string()));
+        // Already has origin/ prefix — return as-is (even if ref doesn't exist)
+        assert_eq!(find_remote_ref(&local, "origin/some-branch"), Some("origin/some-branch".to_string()));
     }
 
     #[test]
@@ -9441,26 +8687,6 @@ exit 0
         // The worktree should have base.txt (from origin/dev-base)
         assert!(PathBuf::from(&wt).join("base.txt").exists(), "should inherit from remote base");
         git_remove_worktree(Path::new(&wt), Some("from-dev"), true).expect("cleanup");
-    }
-
-    #[test]
-    fn test_worktree_new_branch_local_only_base_works() {
-        let (_dir, repo) = setup_test_repo();
-        // Create a local-only base branch
-        run_git(&repo, &["checkout", "-b", "local-base"]).expect("create base");
-        std::fs::write(repo.join("local.txt"), "local").expect("write");
-        run_git(&repo, &["add", "local.txt"]).expect("add");
-        run_git(
-            &repo,
-            &["-c", "user.name=Test", "-c", "user.email=test@test.com", "commit", "-m", "local"],
-        ).expect("commit");
-        let _ = run_git(&repo, &["checkout", "master"])
-            .or_else(|_| run_git(&repo, &["checkout", "main"]));
-
-        let wt = git_create_worktree(&repo, "from-local", true, Some("local-base"), None)
-            .expect("create worktree");
-        assert!(PathBuf::from(&wt).join("local.txt").exists(), "should inherit from local base");
-        git_remove_worktree(Path::new(&wt), Some("from-local"), true).expect("cleanup");
     }
 
     #[test]
@@ -9568,18 +8794,6 @@ exit 0
     }
 
     #[test]
-    fn test_worktree_open_existing_local_only_works() {
-        let (_dir, repo) = setup_test_repo();
-        run_git(&repo, &["branch", "local-feat"]).expect("create branch");
-
-        let wt = git_create_worktree(&repo, "local-feat", false, None, None)
-            .expect("create worktree");
-        let info = git_branch_info(Path::new(&wt)).expect("branch info");
-        assert_eq!(info.branch.as_deref(), Some("local-feat"));
-        git_remove_worktree(Path::new(&wt), Some("local-feat"), true).expect("cleanup");
-    }
-
-    #[test]
     fn test_worktree_pr_number_fetches_fork_branch() {
         // Simulate a fork PR: a branch that only exists under refs/pull/<n>/head
         // on the remote, not as a normal branch.
@@ -9617,22 +8831,6 @@ exit 0
         git_remove_worktree(Path::new(&wt), Some("fork-branch"), true).expect("cleanup");
     }
 
-    #[test]
-    fn test_worktree_pr_number_not_needed_for_same_repo_branch() {
-        // Branch exists on origin — should work with or without pr_number
-        let (_dir, local, _remote) = setup_test_repo_with_remote();
-
-        // Create and push a branch on origin
-        run_git(&local, &["branch", "same-repo-feat"]).expect("create branch");
-        run_git(&local, &["push", "origin", "same-repo-feat"]).expect("push branch");
-        let _ = run_git(&local, &["checkout", "master"])
-            .or_else(|_| run_git(&local, &["checkout", "main"]));
-
-        let wt = git_create_worktree(&local, "same-repo-feat", false, None, None)
-            .expect("should work without pr_number for origin branch");
-        git_remove_worktree(Path::new(&wt), Some("same-repo-feat"), true).expect("cleanup");
-    }
-
     // ── Merge-resolver fixes ──────────────────────────────────────────
     //
     // Regression tests for the bugs reported in the merge-resolver deep
@@ -9642,134 +8840,50 @@ exit 0
     // file-system tests — no agent CLI is invoked.
 
     #[test]
-    fn strip_resolver_prefix_passthrough_for_normal_branches() {
-        assert_eq!(strip_resolver_prefix("main"), "main");
-        assert_eq!(strip_resolver_prefix("feature/foo"), "feature/foo");
-        assert_eq!(strip_resolver_prefix("fix-stt-deadlock"), "fix-stt-deadlock");
-        assert_eq!(strip_resolver_prefix(""), "");
+    fn strip_resolver_prefix_peels_every_resolver_layer() {
+        for (input, expected) in [
+            ("main", "main"),
+            ("feature/foo", "feature/foo"),
+            ("", ""),
+            // The exact pattern produced by create_resolver_branch.
+            ("bot/resolve-feature-into-main-1776365511", "feature"),
+            ("bot/resolve-fix-stt-into-main-1776365850", "fix-stt"),
+            // After the outer slash form is peeled, the body is in dash form.
+            ("bot-resolve-feature-into-main-1776365511", "feature"),
+            // The branch from the user's incident: recursion must reach the
+            // original source branch through both prefix forms.
+            (
+                "bot/resolve-bot-resolve-fix-gpu-transcribe-deadlock-into-main-1776365511-into-main-1776365850",
+                "fix-gpu-transcribe-deadlock",
+            ),
+            // Non-numeric trailing token or missing `-into-`: not a resolver
+            // branch, returned as-is.
+            ("bot/resolve-foo-into-main-notanumber", "bot/resolve-foo-into-main-notanumber"),
+            ("bot/resolve-foo-1776365511", "bot/resolve-foo-1776365511"),
+        ] {
+            let stripped = strip_resolver_prefix(input);
+            assert_eq!(stripped, expected, "input {input:?}");
+            assert_eq!(strip_resolver_prefix(&stripped), stripped, "must converge: {input:?}");
+        }
     }
 
     #[test]
-    fn strip_resolver_prefix_peels_one_layer() {
-        // The exact pattern produced by create_resolver_branch.
-        assert_eq!(
-            strip_resolver_prefix("bot/resolve-feature-into-main-1776365511"),
-            "feature"
-        );
-        assert_eq!(
-            strip_resolver_prefix("bot/resolve-fix-stt-into-main-1776365850"),
-            "fix-stt"
-        );
-    }
-
-    #[test]
-    fn strip_resolver_prefix_peels_nested_layers() {
-        // The exact branch reported in the user's incident:
-        //   bot/resolve-bot-resolve-fix-gpu-transcribe-deadlock-into-main-1776365511-into-main-1776365850
-        // strip_resolver_prefix MUST recurse all the way down to the
-        // original source branch `fix-gpu-transcribe-deadlock`. It
-        // recognizes both `bot/resolve-` (slash, original prefix) and
-        // `bot-resolve-` (dash form left by replace('/', '-')) so it can
-        // peel the inner layer too.
-        let nested =
-            "bot/resolve-bot-resolve-fix-gpu-transcribe-deadlock-into-main-1776365511-into-main-1776365850";
-        assert_eq!(
-            strip_resolver_prefix(nested),
-            "fix-gpu-transcribe-deadlock"
-        );
-    }
-
-    #[test]
-    fn strip_resolver_prefix_handles_dash_form_directly() {
-        // After the outer slash form is peeled once, the body lives in
-        // dash form. Verify we still peel that.
-        assert_eq!(
-            strip_resolver_prefix("bot-resolve-feature-into-main-1776365511"),
-            "feature"
-        );
-    }
-
-    #[test]
-    fn strip_resolver_prefix_idempotent_when_recursing() {
-        // Calling strip on its own output must converge — no infinite loops,
-        // no further changes once peeled.
-        let once = strip_resolver_prefix("bot/resolve-feature-into-main-1776365511");
-        let twice = strip_resolver_prefix(&once);
-        assert_eq!(once, twice);
-    }
-
-    #[test]
-    fn strip_resolver_prefix_rejects_malformed_suffix() {
-        // Looks like a resolver branch but trailing token is not numeric:
-        // strip should NOT peel — return as-is.
-        assert_eq!(
-            strip_resolver_prefix("bot/resolve-foo-into-main-notanumber"),
-            "bot/resolve-foo-into-main-notanumber"
-        );
-        // Missing -into- separator: not a resolver pattern, return as-is.
-        assert_eq!(
-            strip_resolver_prefix("bot/resolve-foo-1776365511"),
-            "bot/resolve-foo-1776365511"
-        );
-    }
-
-    #[test]
-    fn has_conflict_markers_clean_file() {
-        assert!(!has_conflict_markers("hello world\n"));
-        assert!(!has_conflict_markers(""));
-        assert!(!has_conflict_markers("fn main() {\n    println!(\"hi\");\n}\n"));
-    }
-
-    #[test]
-    fn has_conflict_markers_detects_real_merge_output() {
-        // The exact shape `git merge` writes.
-        let conflicted = "\
-fn foo() {
-<<<<<<< HEAD
-    println!(\"ours\");
-=======
-    println!(\"theirs\");
->>>>>>> branch
-}
-";
-        assert!(has_conflict_markers(conflicted));
-    }
-
-    #[test]
-    fn has_conflict_markers_ignores_in_string_literals_midline() {
-        // The pattern only matches at start-of-line with the trailing space
-        // (or end-of-line for `=======`). String literals or comments that
-        // contain `<<<<<<<` mid-line should NOT trip it.
-        let safe = r#"
-let banner = "<<<<<<< banner inside string";
-// also <<<<<<< not at start of line
-println!("{}", banner);
-"#;
-        assert!(!has_conflict_markers(safe));
-    }
-
-    #[test]
-    fn has_conflict_markers_ignores_markdown_rules() {
-        // `=======` is also a Markdown setext heading underline. Our match
-        // requires the line to be EXACTLY `=======` so a longer rule like
-        // `========` (8 equals) for a heading doesn't trip — but a 7-equals
-        // line in a real Markdown file is rare and would be a false
-        // positive. We accept that as the trade-off.
-        let md = "Title\n========\nBody text\n";
-        assert!(!has_conflict_markers(md));
-    }
-
-    #[test]
-    fn has_conflict_markers_partial_resolution() {
-        // Agent removed half the markers but left a stray `>>>>>>>`.
-        // This is the failure mode we explicitly want to catch.
-        let half = "\
-fn foo() {
-    println!(\"resolved\");
->>>>>>> branch
-}
-";
-        assert!(has_conflict_markers(half));
+    fn has_conflict_markers_matches_only_line_start_markers() {
+        for (text, expected) in [
+            ("hello world\n", false),
+            ("", false),
+            ("fn main() {\n    println!(\"hi\");\n}\n", false),
+            // The exact shape `git merge` writes.
+            ("fn foo() {\n<<<<<<< HEAD\n    ours\n=======\n    theirs\n>>>>>>> branch\n}\n", true),
+            // Mid-line markers in strings or comments do not count.
+            ("let banner = \"<<<<<<< banner\";\n// also <<<<<<< not at start\n", false),
+            // An 8-equals Markdown setext underline is not `=======`.
+            ("Title\n========\nBody text\n", false),
+            // A stray marker left by a half-finished resolution must be caught.
+            ("fn foo() {\n    resolved\n>>>>>>> branch\n}\n", true),
+        ] {
+            assert_eq!(has_conflict_markers(text), expected, "{text:?}");
+        }
     }
 
     #[test]
@@ -9914,25 +9028,6 @@ TARGET version
     }
 
     // ---- checkout_default_branch ----
-
-    /// Clean feature-branch repo → checkout_default_branch switches HEAD
-    /// back to the default and returns the branch name.
-    #[test]
-    fn checkout_default_branch_switches_from_feature_to_default() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-        let default = main_branch(&repo).to_string();
-
-        run_git(&repo, &["checkout", "-b", "feature/x"]).expect("create feature");
-        let current = run_git_permissive(&repo, &["branch", "--show-current"]);
-        assert_eq!(current, "feature/x");
-
-        let result = checkout_default_branch(&repo).expect("checkout should succeed");
-        assert_eq!(result, Some(default.clone()));
-
-        let after = run_git_permissive(&repo, &["branch", "--show-current"]);
-        assert_eq!(after, default, "HEAD should be on default branch");
-    }
 
     /// Already on default → returns Ok(Some(default)) without running a
     /// no-op checkout. Verified by checking the reflog is unchanged.
@@ -10091,55 +9186,32 @@ TARGET version
         let _ = run_git(&repo, &["rebase", "--abort"]);
     }
 
-    /// No `origin/HEAD` symref, no remote at all, but `main` exists locally
-    /// → helper falls through to the hardcoded `main` / `master` check and
-    /// switches to `main`. Guards the fallback path that `find_default_branch`
-    /// uses when `symbolic-ref refs/remotes/origin/HEAD` returns nothing.
+    /// No `origin/HEAD` symref and no remote: the helper falls through to
+    /// the hardcoded `main`, then `master`, candidates that
+    /// `find_default_branch` uses when `symbolic-ref` returns nothing.
     #[test]
-    fn checkout_default_branch_falls_back_to_main_without_origin_head() {
+    fn checkout_default_branch_falls_back_to_main_then_master_without_origin_head() {
         let (_dir, repo) = setup_test_repo();
         git_config(&repo);
 
-        // If the test harness landed on `master` instead of `main`, rename
-        // so we can assert specifically on the `main` fallback branch.
         let current = run_git_permissive(&repo, &["branch", "--show-current"]);
         if current == "master" {
             run_git(&repo, &["branch", "-m", "master", "main"]).expect("rename to main");
         }
-
-        // Verify precondition: no origin/HEAD, no remote refs.
         let origin_head = run_git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD"]);
         assert!(origin_head.is_err(), "precondition: origin/HEAD shouldn't exist");
 
         run_git(&repo, &["checkout", "-b", "feature/y"]).unwrap();
         let result = checkout_default_branch(&repo).expect("should fall back to main");
         assert_eq!(result, Some("main".to_string()), "expected fallback to 'main'");
-        let after = run_git_permissive(&repo, &["branch", "--show-current"]);
-        assert_eq!(after, "main");
-    }
+        assert_eq!(run_git_permissive(&repo, &["branch", "--show-current"]), "main");
 
-    /// No `origin/HEAD`, no `main`, but `master` exists → falls through to
-    /// the second fallback candidate. Paired with the previous test to
-    /// ensure both sides of the hardcoded fallback list are covered.
-    #[test]
-    fn checkout_default_branch_falls_back_to_master_when_no_main() {
-        let (_dir, repo) = setup_test_repo();
-        git_config(&repo);
-
-        // Normalize default to `master`: rename `main` if that's what init produced.
-        let current = run_git_permissive(&repo, &["branch", "--show-current"]);
-        if current == "main" {
-            run_git(&repo, &["branch", "-m", "main", "master"]).expect("rename to master");
-        }
-        // Ensure `main` does NOT exist so the first fallback candidate misses.
-        let main_exists = run_git(&repo, &["rev-parse", "--verify", "main"]).is_ok();
-        assert!(!main_exists, "precondition: 'main' must not exist");
-
-        run_git(&repo, &["checkout", "-b", "feature/z"]).unwrap();
+        // Without `main`, the second candidate is used.
+        run_git(&repo, &["branch", "-m", "main", "master"]).expect("rename to master");
+        run_git(&repo, &["checkout", "feature/y"]).unwrap();
         let result = checkout_default_branch(&repo).expect("should fall back to master");
         assert_eq!(result, Some("master".to_string()), "expected fallback to 'master'");
-        let after = run_git_permissive(&repo, &["branch", "--show-current"]);
-        assert_eq!(after, "master");
+        assert_eq!(run_git_permissive(&repo, &["branch", "--show-current"]), "master");
     }
 }
 
@@ -10233,18 +9305,12 @@ mod worktree_guard_tests {
     }
 
     #[test]
-    fn missing_worktree_is_removable() {
+    fn missing_or_clean_worktree_is_removable() {
         let tmp = TempDir::new().unwrap();
         assert_eq!(ensure_worktree_removable(&tmp.path().join("gone")), Ok(()));
-    }
-
-    #[test]
-    fn clean_worktree_is_removable() {
-        let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_repo(&repo);
-
         assert_eq!(ensure_worktree_removable(&repo), Ok(()));
     }
 

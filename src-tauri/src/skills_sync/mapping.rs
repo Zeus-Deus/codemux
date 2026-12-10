@@ -245,79 +245,32 @@ mod tests {
     // ── Default + lookup ───────────────────────────────────────
 
     #[test]
-    fn default_mapping_is_versioned_empty() {
-        let m = SkillMapping::default();
+    fn lookup_upsert_and_remove_key_on_remote_id() {
+        let mut m = SkillMapping::default();
         assert_eq!(m.version, MAPPING_SCHEMA_VERSION);
-        assert!(m.skills.is_empty());
-    }
-
-    #[test]
-    fn find_by_path_returns_match() {
-        let mut m = SkillMapping::default();
-        let local = PathBuf::from("/home/u/.codemux/skills/foo/SKILL.md");
-        m.upsert(entry("1", "foo", &local));
-        assert!(m.find_by_path(&local).is_some());
-    }
-
-    #[test]
-    fn find_by_path_returns_none_for_unknown() {
-        let m = SkillMapping::default();
-        assert!(
-            m.find_by_path(&PathBuf::from("/nope")).is_none()
-        );
-    }
-
-    #[test]
-    fn find_by_remote_id_returns_match() {
-        let mut m = SkillMapping::default();
-        m.upsert(entry("42", "x", &PathBuf::from("/p")));
-        assert_eq!(m.find_by_remote_id("42").unwrap().name, "x");
-        assert!(m.find_by_remote_id("99").is_none());
-    }
-
-    // ── Upsert semantics ──────────────────────────────────────
-
-    #[test]
-    fn upsert_replaces_existing_by_remote_id() {
-        let mut m = SkillMapping::default();
         let original = PathBuf::from("/home/u/.codemux/skills/foo/SKILL.md");
         let renamed = PathBuf::from("/home/u/.codemux/skills/foo-renamed/SKILL.md");
 
         m.upsert(entry("7", "foo", &original));
+        m.upsert(entry("8", "bar", &PathBuf::from("/p2")));
+        assert!(m.find_by_path(&original).is_some());
+        assert!(m.find_by_path(&PathBuf::from("/nope")).is_none());
+        assert_eq!(m.find_by_remote_id("8").unwrap().name, "bar");
+        assert!(m.find_by_remote_id("99").is_none());
+
         let mut updated = entry("7", "foo-renamed", &renamed);
         updated.last_synced_at_millis = 2_000_000;
-        m.upsert(updated.clone());
-
-        assert_eq!(m.skills.len(), 1, "upsert should replace, not duplicate");
+        m.upsert(updated);
+        assert_eq!(m.skills.len(), 2, "upsert should replace, not duplicate");
         let row = m.find_by_remote_id("7").unwrap();
         assert_eq!(row.local_path, renamed);
         assert_eq!(row.last_synced_at_millis, 2_000_000);
-    }
 
-    #[test]
-    fn upsert_inserts_when_remote_id_is_new() {
-        let mut m = SkillMapping::default();
-        m.upsert(entry("1", "a", &PathBuf::from("/p1")));
-        m.upsert(entry("2", "b", &PathBuf::from("/p2")));
-        assert_eq!(m.skills.len(), 2);
-    }
-
-    #[test]
-    fn remove_by_remote_id_drops_the_row() {
-        let mut m = SkillMapping::default();
-        m.upsert(entry("1", "a", &PathBuf::from("/p1")));
-        m.upsert(entry("2", "b", &PathBuf::from("/p2")));
-        m.remove_by_remote_id("1");
-        assert_eq!(m.skills.len(), 1);
-        assert_eq!(m.skills[0].remote_id, "2");
-    }
-
-    #[test]
-    fn remove_by_remote_id_is_noop_for_missing() {
-        let mut m = SkillMapping::default();
-        m.upsert(entry("1", "a", &PathBuf::from("/p1")));
         m.remove_by_remote_id("999");
+        assert_eq!(m.skills.len(), 2, "removing a missing id is a no-op");
+        m.remove_by_remote_id("7");
         assert_eq!(m.skills.len(), 1);
+        assert_eq!(m.skills[0].remote_id, "8");
     }
 
     // ── Disk I/O ──────────────────────────────────────────────
@@ -331,25 +284,17 @@ mod tests {
     }
 
     #[test]
-    fn save_then_load_roundtrips() {
+    fn save_creates_parent_dirs_consumes_the_tmp_file_and_roundtrips() {
         let dir = TempDir::new().unwrap();
-        let p = dir.path().join("m.json");
+        let p = dir.path().join("nested/sub/dirs/m.json");
         let mut original = SkillMapping::default();
         original.upsert(entry("42", "demo", &PathBuf::from("/p")));
         save_mapping(&p, &original).unwrap();
 
-        let recovered = load_mapping(&p);
-        assert_eq!(recovered, original);
-    }
-
-    #[test]
-    fn save_creates_parent_dirs() {
-        let dir = TempDir::new().unwrap();
-        let p = dir.path().join("nested/sub/dirs/m.json");
-        let mut m = SkillMapping::default();
-        m.upsert(entry("1", "x", &PathBuf::from("/p")));
-        save_mapping(&p, &m).unwrap();
-        assert!(p.exists());
+        assert_eq!(load_mapping(&p), original);
+        // A leftover .tmp sibling would mean the rename stopped working.
+        let files: Vec<_> = fs::read_dir(p.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(files, vec![std::ffi::OsString::from("m.json")], "tmp should be consumed by rename");
     }
 
     #[test]
@@ -389,22 +334,6 @@ mod tests {
         let m = load_mapping(&p);
         assert!(m.skills.is_empty());
         assert_eq!(m.version, MAPPING_SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn save_overwrites_atomically_via_tmp_rename() {
-        // Sanity: after a successful save, the .tmp sibling must be
-        // gone (rename consumes it). If the rename ever stops
-        // working, we'd see leftover .tmp files in production —
-        // catch that here.
-        let dir = TempDir::new().unwrap();
-        let p = dir.path().join("m.json");
-        let mut m = SkillMapping::default();
-        m.upsert(entry("1", "x", &PathBuf::from("/p")));
-        save_mapping(&p, &m).unwrap();
-
-        let files: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(files, vec![std::ffi::OsString::from("m.json")], "tmp should be consumed by rename");
     }
 
     #[test]

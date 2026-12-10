@@ -447,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn build_context_with_all_info() {
+    fn build_context_with_worktree_names_it_and_forbids_cd_to_the_original() {
         let ctx = build_agent_context(
             Some("my-feature"),
             Some("/home/user/.codemux/worktrees/repo/my-feature"),
@@ -460,192 +460,94 @@ mod tests {
         );
         assert!(ctx.contains("Your branch: feat/my-feature"));
         assert!(ctx.contains("Original repo (reference only): /home/user/projects/repo"));
-        assert!(ctx.contains("codemux browser"));
-        assert!(ctx.contains("Do NOT create additional git worktrees"));
-    }
-
-    #[test]
-    fn build_context_with_no_workspace_info() {
-        let ctx = build_agent_context(None, None, None, None);
-        assert!(ctx.contains("Codemux"));
-        assert!(ctx.contains("codemux browser"));
-        assert!(ctx.contains("Do NOT create additional git worktrees"));
-        assert!(!ctx.contains("Your workspace:"));
-        assert!(!ctx.contains("Your worktree:"));
-        assert!(!ctx.contains("Your branch:"));
-        assert!(!ctx.contains("Main repo root:"));
-    }
-
-    #[test]
-    fn build_context_without_worktree() {
-        let ctx = build_agent_context(
-            Some("main"),
-            None,
-            Some("main"),
-            Some("/home/user/projects/repo"),
-        );
-        assert!(ctx.contains("Your workspace: main"));
-        assert!(!ctx.contains("Your working directory:"));
-        assert!(ctx.contains("Your branch: main"));
-        assert!(ctx.contains("Project root: /home/user/projects/repo"));
-    }
-
-    #[test]
-    fn build_context_omits_missing_branch() {
-        let ctx = build_agent_context(Some("ws"), None, None, Some("/root"));
-        assert!(ctx.contains("Your workspace: ws"));
-        assert!(!ctx.contains("Your branch:"));
-        assert!(ctx.contains("Project root: /root"));
-    }
-
-    #[test]
-    fn build_context_always_has_browser_commands() {
-        let ctx = build_agent_context(None, None, None, None);
-        assert!(ctx.contains("codemux browser open <url>"));
-        assert!(ctx.contains("codemux browser snapshot --dom"));
-        assert!(ctx.contains("codemux browser click"));
-        assert!(ctx.contains("codemux browser fill"));
-        assert!(ctx.contains("codemux browser screenshot"));
-    }
-
-    #[test]
-    fn build_context_always_has_rules() {
-        let ctx = build_agent_context(None, None, None, None);
-        assert!(ctx.contains("Do NOT create additional git worktrees"));
-        assert!(ctx.contains("Do NOT use system browsers"));
-    }
-
-    #[test]
-    fn build_context_worktree_has_do_not_cd_rule() {
-        let ctx = build_agent_context(
-            Some("my-feature"),
-            Some("/home/user/.codemux/worktrees/repo/my-feature"),
-            Some("feat/my-feature"),
-            Some("/home/user/projects/repo"),
-        );
         assert!(ctx.contains("Do NOT cd to the original repo path"));
         assert!(ctx.contains("Your working directory is your project root"));
     }
 
     #[test]
-    fn build_context_no_worktree_omits_do_not_cd_rule() {
-        let ctx = build_agent_context(
-            Some("main"),
-            None,
-            Some("main"),
-            Some("/home/user/projects/repo"),
-        );
-        assert!(!ctx.contains("Do NOT cd to the original repo path"));
-        assert!(!ctx.contains("Your working directory is your project root"));
-        assert!(!ctx.contains("Original repo (reference only)"));
+    fn build_context_without_worktree_uses_the_project_root() {
+        let ctx = build_agent_context(Some("main"), None, Some("main"), Some("/home/user/projects/repo"));
+        assert!(ctx.contains("Your workspace: main"));
+        assert!(ctx.contains("Your branch: main"));
+        assert!(ctx.contains("Project root: /home/user/projects/repo"));
+        for absent in [
+            "Your working directory:",
+            "Do NOT cd to the original repo path",
+            "Your working directory is your project root",
+            "Original repo (reference only)",
+        ] {
+            assert!(!ctx.contains(absent), "{absent}");
+        }
+        let no_branch = build_agent_context(Some("ws"), None, None, Some("/root"));
+        assert!(!no_branch.contains("Your branch:"));
+        assert!(no_branch.contains("Project root: /root"));
+    }
+
+    #[test]
+    fn build_context_always_has_browser_commands_and_rules() {
+        let ctx = build_agent_context(None, None, None, None);
+        for present in [
+            "Codemux",
+            "codemux browser open <url>",
+            "codemux browser snapshot --dom",
+            "codemux browser click",
+            "codemux browser fill",
+            "codemux browser screenshot",
+            "Do NOT create additional git worktrees",
+            "Do NOT use system browsers",
+        ] {
+            assert!(ctx.contains(present), "{present}");
+        }
+        for absent in ["Your workspace:", "Your worktree:", "Your branch:", "Main repo root:"] {
+            assert!(!ctx.contains(absent), "{absent}");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn inject_claude_adds_system_prompt_unix() {
-        let result = inject_agent_context("claude --dangerously-skip-permissions", "ws-1");
-        assert_eq!(
-            result,
-            "claude --dangerously-skip-permissions --system-prompt \"$CODEMUX_AGENT_CONTEXT\""
-        );
+    fn inject_adds_the_context_flag_per_agent_unix() {
+        for (cmd, expected) in [
+            (
+                "claude --dangerously-skip-permissions",
+                "claude --dangerously-skip-permissions --system-prompt \"$CODEMUX_AGENT_CONTEXT\"",
+            ),
+            ("claude -p test", "claude -p test --system-prompt \"$CODEMUX_AGENT_CONTEXT\""),
+            ("codex --full-auto", "codex --full-auto -c instructions=\"$CODEMUX_AGENT_CONTEXT\""),
+            ("pi", "pi --append-system-prompt \"$CODEMUX_AGENT_CONTEXT\""),
+            ("pi --model sonnet", "pi --model sonnet --append-system-prompt \"$CODEMUX_AGENT_CONTEXT\""),
+        ] {
+            assert_eq!(inject_agent_context(cmd, "ws-1"), expected, "{cmd}");
+        }
     }
 
     #[cfg(windows)]
     #[test]
-    fn inject_claude_adds_system_prompt_windows() {
-        // Windows default shell is PowerShell (pwsh → powershell.exe fallback).
-        // PowerShell env-var expansion uses `$env:VAR` syntax, NOT `$VAR`.
-        // Asserting the POSIX form on Windows would produce a literal
-        // "$CODEMUX_AGENT_CONTEXT" string being passed to claude as the
-        // system prompt — the bug this test guards against.
-        let result = inject_agent_context("claude --dangerously-skip-permissions", "ws-1");
-        assert_eq!(
-            result,
-            "claude --dangerously-skip-permissions --system-prompt \"$env:CODEMUX_AGENT_CONTEXT\""
-        );
+    fn inject_adds_the_context_flag_per_agent_windows() {
+        // Windows' default shell is PowerShell, which expands `$env:VAR`,
+        // not `$VAR`: the POSIX form would pass the literal
+        // "$CODEMUX_AGENT_CONTEXT" string as the system prompt.
+        for (cmd, expected) in [
+            (
+                "claude --dangerously-skip-permissions",
+                "claude --dangerously-skip-permissions --system-prompt \"$env:CODEMUX_AGENT_CONTEXT\"",
+            ),
+            ("codex --full-auto", "codex --full-auto -c instructions=\"$env:CODEMUX_AGENT_CONTEXT\""),
+            ("pi", "pi --append-system-prompt \"$env:CODEMUX_AGENT_CONTEXT\""),
+        ] {
+            assert_eq!(inject_agent_context(cmd, "ws-1"), expected, "{cmd}");
+        }
     }
 
     #[test]
-    fn inject_unknown_agent_unchanged() {
-        let result = inject_agent_context("vim main.rs", "ws-1");
-        assert_eq!(result, "vim main.rs");
-    }
-
-    #[test]
-    fn inject_empty_command_unchanged() {
-        let result = inject_agent_context("", "ws-1");
-        assert_eq!(result, "");
-    }
-
-    #[test]
-    fn inject_shell_command_unchanged() {
-        let result = inject_agent_context("ls -la", "ws-1");
-        assert_eq!(result, "ls -la");
-    }
-
-    #[test]
-    fn inject_claude_with_p_flag() {
-        let result = inject_agent_context("claude -p test", "ws-1");
-        assert!(result.contains("--system-prompt"));
-        assert!(result.starts_with("claude -p test"));
-    }
-
-    #[test]
-    fn inject_claude_already_has_system_prompt() {
-        // Presets don't have --system-prompt, but if somehow one does,
-        // we still append (no dedup needed — double system prompts are fine).
-        // Uses `contains(agent_context_shell_expansion())` so the assertion is
-        // cross-platform: on Unix it checks for `$CODEMUX_AGENT_CONTEXT`, on
-        // Windows for `$env:CODEMUX_AGENT_CONTEXT`.
+    fn inject_leaves_other_commands_unchanged() {
+        // Includes a droid launch that already passes its own --settings.
+        for cmd in ["vim main.rs", "", "ls -la", "opencode", "droid --settings /my/own.json"] {
+            assert_eq!(inject_agent_context(cmd, "ws-1"), cmd);
+        }
+        // A preset that somehow already has a system prompt still gets ours
+        // appended; double system prompts are fine.
         let result = inject_agent_context("claude --system-prompt \"existing\"", "ws-1");
         assert!(result.contains(agent_context_shell_expansion(TEST_SHELL)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn inject_codex_adds_instructions_unix() {
-        let result = inject_agent_context("codex --full-auto", "ws-1");
-        assert_eq!(
-            result,
-            "codex --full-auto -c instructions=\"$CODEMUX_AGENT_CONTEXT\""
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn inject_codex_adds_instructions_windows() {
-        let result = inject_agent_context("codex --full-auto", "ws-1");
-        assert_eq!(
-            result,
-            "codex --full-auto -c instructions=\"$env:CODEMUX_AGENT_CONTEXT\""
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn inject_pi_adds_append_system_prompt_unix() {
-        let result = inject_agent_context("pi", "ws-1");
-        assert_eq!(
-            result,
-            "pi --append-system-prompt \"$CODEMUX_AGENT_CONTEXT\""
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn inject_pi_adds_append_system_prompt_windows() {
-        let result = inject_agent_context("pi", "ws-1");
-        assert_eq!(
-            result,
-            "pi --append-system-prompt \"$env:CODEMUX_AGENT_CONTEXT\""
-        );
-    }
-
-    #[test]
-    fn inject_pi_with_flags() {
-        let result = inject_agent_context("pi --model sonnet", "ws-1");
-        assert!(result.starts_with("pi --model sonnet"));
-        assert!(result.contains("--append-system-prompt"));
     }
 
     #[cfg(unix)]
@@ -680,12 +582,6 @@ mod tests {
         // Must NOT contain the Unix `printf` form — that would be a
         // regression to a broken-on-Windows shell command.
         assert!(!result.contains("printf"));
-    }
-
-    #[test]
-    fn inject_opencode_unchanged() {
-        let result = inject_agent_context("opencode", "ws-1");
-        assert_eq!(result, "opencode");
     }
 
     #[cfg(unix)]
@@ -741,13 +637,6 @@ mod tests {
         assert!(!gemini.contains("Set-Content"));
         let codex = super::inject_agent_context("codex --full-auto", "remote-ws", "bash");
         assert!(codex.contains("\"$CODEMUX_AGENT_CONTEXT\""));
-    }
-
-    #[test]
-    fn inject_droid_respects_existing_settings_flag() {
-        // If the user already passed --settings, don't double-inject.
-        let result = inject_agent_context("droid --settings /my/own.json", "ws-1");
-        assert_eq!(result, "droid --settings /my/own.json");
     }
 
     #[cfg(windows)]

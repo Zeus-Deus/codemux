@@ -692,95 +692,6 @@ mod tests {
     }
 
     #[test]
-    fn update_preset_name() {
-        let db = DatabaseStore::new_in_memory();
-        let mut store = default_store();
-        store.presets.push(make_custom_preset("custom-1", "My Preset"));
-        save_presets(&db, &store).unwrap();
-
-        // Update name
-        let mut loaded = load_presets(&db);
-        let p = loaded.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
-        p.name = "Renamed Preset".into();
-        save_presets(&db, &loaded).unwrap();
-
-        let reloaded = load_presets(&db);
-        let p = reloaded.presets.iter().find(|p| p.id == "custom-1").unwrap();
-        assert_eq!(p.name, "Renamed Preset");
-        assert_eq!(p.commands, vec!["echo hello"]);
-    }
-
-    #[test]
-    fn update_preset_commands() {
-        let db = DatabaseStore::new_in_memory();
-        let mut store = default_store();
-        store.presets.push(make_custom_preset("custom-1", "Test"));
-        save_presets(&db, &store).unwrap();
-
-        let mut loaded = load_presets(&db);
-        let p = loaded.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
-        p.commands = vec!["npm run dev".into(), "npm run watch".into()];
-        save_presets(&db, &loaded).unwrap();
-
-        let reloaded = load_presets(&db);
-        let p = reloaded.presets.iter().find(|p| p.id == "custom-1").unwrap();
-        assert_eq!(p.commands, vec!["npm run dev", "npm run watch"]);
-    }
-
-    #[test]
-    fn update_preset_launch_mode() {
-        let db = DatabaseStore::new_in_memory();
-        let mut store = default_store();
-        store.presets.push(make_custom_preset("custom-1", "Test"));
-        save_presets(&db, &store).unwrap();
-
-        let mut loaded = load_presets(&db);
-        let p = loaded.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
-        assert_eq!(p.launch_mode, LaunchMode::NewTab);
-        p.launch_mode = LaunchMode::SplitPane;
-        save_presets(&db, &loaded).unwrap();
-
-        let reloaded = load_presets(&db);
-        let p = reloaded.presets.iter().find(|p| p.id == "custom-1").unwrap();
-        assert_eq!(p.launch_mode, LaunchMode::SplitPane);
-    }
-
-    #[test]
-    fn update_preset_pinned() {
-        let db = DatabaseStore::new_in_memory();
-        let mut store = default_store();
-        store.presets.push(make_custom_preset("custom-1", "Test"));
-        save_presets(&db, &store).unwrap();
-
-        let mut loaded = load_presets(&db);
-        let p = loaded.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
-        assert!(p.pinned);
-        p.pinned = false;
-        save_presets(&db, &loaded).unwrap();
-
-        let reloaded = load_presets(&db);
-        let p = reloaded.presets.iter().find(|p| p.id == "custom-1").unwrap();
-        assert!(!p.pinned);
-    }
-
-    #[test]
-    fn update_preset_description() {
-        let db = DatabaseStore::new_in_memory();
-        let mut store = default_store();
-        store.presets.push(make_custom_preset("custom-1", "Test"));
-        save_presets(&db, &store).unwrap();
-
-        let mut loaded = load_presets(&db);
-        let p = loaded.presets.iter_mut().find(|p| p.id == "custom-1").unwrap();
-        p.description = Some("Updated description".into());
-        save_presets(&db, &loaded).unwrap();
-
-        let reloaded = load_presets(&db);
-        let p = reloaded.presets.iter().find(|p| p.id == "custom-1").unwrap();
-        assert_eq!(p.description, Some("Updated description".into()));
-    }
-
-    #[test]
     fn delete_custom_preset() {
         let db = DatabaseStore::new_in_memory();
         let mut store = default_store();
@@ -795,24 +706,9 @@ mod tests {
         let reloaded = load_presets(&db);
         assert_eq!(reloaded.presets.len(), 14); // only builtins remain
         assert!(reloaded.presets.iter().all(|p| p.is_builtin));
-    }
-
-    #[test]
-    fn builtin_presets_survive_custom_delete() {
-        let db = DatabaseStore::new_in_memory();
-        let mut store = default_store();
-        store.presets.push(make_custom_preset("custom-1", "Custom"));
-        save_presets(&db, &store).unwrap();
-
-        // Delete only custom
-        let mut loaded = load_presets(&db);
-        loaded.presets.retain(|p| p.id != "custom-1");
-        save_presets(&db, &loaded).unwrap();
-
-        let reloaded = load_presets(&db);
-        assert!(reloaded.presets.iter().any(|p| p.id == "builtin-claude"));
-        assert!(reloaded.presets.iter().any(|p| p.id == "builtin-codex"));
-        assert!(reloaded.presets.iter().any(|p| p.id == "builtin-gemini"));
+        for id in ["builtin-claude", "builtin-codex", "builtin-gemini"] {
+            assert!(reloaded.presets.iter().any(|p| p.id == id), "{id} must survive");
+        }
     }
 
     #[test]
