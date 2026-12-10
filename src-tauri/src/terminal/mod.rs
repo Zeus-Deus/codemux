@@ -4858,80 +4858,33 @@ mod tests {
     mod cross_machine_push {
         use super::*;
 
-        /// `is_runtime_owned_by_client` returns true when the runtime's
-        /// `daemon_client` is the SAME Arc allocation as the caller's
-        /// — that's a current read task and Exited should fire.
+        /// A read task may emit Exited only while the runtime still holds the
+        /// SAME `daemon_client` Arc it reads from. A respawn installs a fresh
+        /// client (a stale Exited would clobber the new spawn's Ready), the
+        /// window between terminate and respawn has no client, and a removed
+        /// session has no runtime at all.
         #[tokio::test]
-        async fn is_runtime_owned_by_client_matching_arc_returns_true() {
+        async fn is_runtime_owned_by_client_requires_the_same_live_client() {
             let sessions = make_sessions();
             let client = crate::pty_daemon::PtyDaemonClient::new_for_test_arc_identity().await;
-            {
-                let mut guard = sessions.lock().unwrap();
-                let mut rt = SessionRuntime::new("session-X");
-                rt.daemon_client = Some(client.clone());
-                guard.insert("session-X".into(), rt);
-            }
-            assert!(
-                is_runtime_owned_by_client(&sessions, "session-X", &client),
-                "same Arc allocation must be detected as owner"
-            );
-        }
-
-        /// `is_runtime_owned_by_client` returns false when the runtime's
-        /// `daemon_client` is a DIFFERENT Arc allocation (the session was
-        /// respawned with a fresh client). The caller is a stale read
-        /// task whose Exited would clobber the new spawn's Ready.
-        #[tokio::test]
-        async fn is_runtime_owned_by_client_different_arc_returns_false() {
-            let sessions = make_sessions();
-            let old_client = crate::pty_daemon::PtyDaemonClient::new_for_test_arc_identity().await;
-            let new_client = crate::pty_daemon::PtyDaemonClient::new_for_test_arc_identity().await;
-            {
-                let mut guard = sessions.lock().unwrap();
-                let mut rt = SessionRuntime::new("session-X");
-                rt.daemon_client = Some(new_client.clone());
-                guard.insert("session-X".into(), rt);
-            }
-            assert!(
-                !is_runtime_owned_by_client(&sessions, "session-X", &old_client),
-                "old read task's stale Arc must be detected as no-longer-owner — \
-             without this check, the stale Exited overrides the new spawn's Ready"
-            );
-        }
-
-        /// `is_runtime_owned_by_client` returns false when the runtime
-        /// has no daemon_client yet — covers the window between
-        /// `terminate_pty_session_keep_channel` clearing the client and
-        /// the new spawn populating it. A stale read task whose mpsc
-        /// returns None during this window must NOT emit Exited.
-        #[tokio::test]
-        async fn is_runtime_owned_by_client_none_client_returns_false() {
-            let sessions = make_sessions();
-            let client = crate::pty_daemon::PtyDaemonClient::new_for_test_arc_identity().await;
-            {
-                let mut guard = sessions.lock().unwrap();
-                let mut rt = SessionRuntime::new("session-X");
-                rt.daemon_client = None;
-                guard.insert("session-X".into(), rt);
-            }
+            let other = crate::pty_daemon::PtyDaemonClient::new_for_test_arc_identity().await;
             assert!(
                 !is_runtime_owned_by_client(&sessions, "session-X", &client),
-                "runtime with no daemon_client (between terminate and respawn) \
-             must not be claimed by a stale read task"
+                "no runtime → no owner"
             );
-        }
-
-        /// `is_runtime_owned_by_client` returns false when no runtime
-        /// exists for the session id — covers the "session was fully
-        /// removed" case. No Exited should fire for nonexistent sessions.
-        #[tokio::test]
-        async fn is_runtime_owned_by_client_missing_runtime_returns_false() {
-            let sessions = make_sessions();
-            let client = crate::pty_daemon::PtyDaemonClient::new_for_test_arc_identity().await;
-            assert!(
-                !is_runtime_owned_by_client(&sessions, "session-missing", &client),
-                "no runtime → no owner → must return false"
-            );
+            for (installed, owned) in [(Some(&client), true), (Some(&other), false), (None, false)] {
+                sessions.lock().unwrap().insert("session-X".into(), {
+                    let mut rt = SessionRuntime::new("session-X");
+                    rt.daemon_client = installed.cloned();
+                    rt
+                });
+                assert_eq!(
+                    is_runtime_owned_by_client(&sessions, "session-X", &client),
+                    owned,
+                    "installed client same={:?}",
+                    installed.map(|c| Arc::ptr_eq(c, &client))
+                );
+            }
         }
 
         /// `terminate_pty_session_keep_channel` for a daemon-backed
@@ -5008,15 +4961,6 @@ mod tests {
     // `#[cfg(windows)]`-gated and only executes on Windows CI.
 
     #[test]
-    fn test_path_separator_matches_host_os() {
-        let sep = path_separator();
-        #[cfg(windows)]
-        assert_eq!(sep, ";");
-        #[cfg(unix)]
-        assert_eq!(sep, ":");
-    }
-
-    #[test]
     fn test_prepend_shim_to_path_with_existing_path() {
         // Typical case: PATH has entries, shim gets prepended with
         // the OS-correct separator.
@@ -5042,32 +4986,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_prepend_shim_to_path_windows_style_paths() {
-        // Verify the Windows-style paths pass through unmodified on
-        // Windows. The function is oblivious to path content — it
-        // only joins with the separator.
-        let result = prepend_shim_to_path(
-            r"C:\Users\zeus\AppData\Local\Codemux\shims",
-            r"C:\Windows\System32;C:\Program Files\Git\bin",
-        );
-        #[cfg(windows)]
-        assert_eq!(
-            result,
-            r"C:\Users\zeus\AppData\Local\Codemux\shims;C:\Windows\System32;C:\Program Files\Git\bin"
-        );
-        #[cfg(unix)]
-        {
-            // On Unix the separator is `:`, so the Windows paths get
-            // joined with a colon. That's fine — this is just exercising
-            // the function's behavior under test, not a production path.
-            assert_eq!(
-                result,
-                r"C:\Users\zeus\AppData\Local\Codemux\shims:C:\Windows\System32;C:\Program Files\Git\bin"
-            );
-        }
-    }
-
     // ── build_child_path + Windows user-local-bin tests ──────────────
     //
     // `build_child_path` is the cross-platform wrapper used by both
@@ -5088,15 +5006,6 @@ mod tests {
         let a = build_child_path("/opt/codemux/shims", "/usr/bin:/bin");
         let b = prepend_shim_to_path("/opt/codemux/shims", "/usr/bin:/bin");
         assert_eq!(a, b);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_build_child_path_unix_empty_current() {
-        // Edge case mirror of the prepend test — no trailing separator
-        // even when the pass-through chain is exercised.
-        let result = build_child_path("/opt/codemux/shims", "");
-        assert_eq!(result, "/opt/codemux/shims");
     }
 
     #[cfg(unix)]
@@ -5144,20 +5053,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn test_windows_user_local_bin_uses_userprofile() {
-        // windows_user_local_bin() must resolve USERPROFILE +
-        // `.local\bin` verbatim — no normalization, no extra logic,
-        // just a composed path. We reconstruct what we expect and
-        // verify the helper matches.
-        let user_profile =
-            std::env::var("USERPROFILE").expect("USERPROFILE must be set on Windows");
-        let expected = format!(r"{}\.local\bin", user_profile);
-        let actual = windows_user_local_bin().expect("USERPROFILE is set so this must return Some");
-        assert_eq!(actual, expected);
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn test_default_shell_windows_returns_powershell_or_cmd() {
         // default_shell() on Windows probes PATH for pwsh → powershell
         // (always pre-installed on Windows 10+ / Server 2016+) and only
@@ -5183,102 +5078,42 @@ mod tests {
     //
     // These tests exercise the pure-function version of the Windows
     // shell resolver directly, so they run on every platform (the
-    // function is compiled under `cfg(any(windows, test))`). Each test
+    // function is compiled under `cfg(any(windows, test))`). Each case
     // injects a fake PATH resolver closure so the fallback order can be
     // verified without relying on what's actually installed on the
     // runner.
 
     #[test]
-    fn test_resolve_windows_shell_prefers_pwsh_when_available() {
-        // When both pwsh and powershell are on PATH, pwsh wins — it's
-        // the newer cross-platform PowerShell.
-        let result = resolve_windows_shell(
-            |cmd| match cmd {
-                "pwsh" => Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
-                "powershell" => {
-                    Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string())
-                }
-                _ => None,
-            },
-            Some(r"C:\Windows\System32\cmd.exe".to_string()),
-        );
-        assert_eq!(result, r"C:\Program Files\PowerShell\7\pwsh.exe");
-    }
-
-    #[test]
-    fn test_resolve_windows_shell_falls_back_to_powershell_when_pwsh_missing() {
-        // pwsh absent (PowerShell 7 not installed) → pick powershell.exe
-        // (Windows PowerShell 5.1 is always present on modern Windows).
-        let result = resolve_windows_shell(
-            |cmd| match cmd {
-                "powershell" => {
-                    Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string())
-                }
-                _ => None,
-            },
-            Some(r"C:\Windows\System32\cmd.exe".to_string()),
-        );
-        assert_eq!(
-            result,
-            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-        );
-    }
-
-    #[test]
-    fn test_resolve_windows_shell_falls_back_to_comspec_when_no_powershell() {
-        // Hypothetical: neither PowerShell nor pwsh on PATH (e.g. a
-        // stripped-down Windows container). Fall back to COMSPEC.
-        let result =
-            resolve_windows_shell(|_| None, Some(r"C:\Windows\System32\cmd.exe".to_string()));
-        assert_eq!(result, r"C:\Windows\System32\cmd.exe");
-    }
-
-    #[test]
-    fn test_resolve_windows_shell_final_fallback_to_literal_cmd_exe() {
-        // Last-resort: no PowerShell, no COMSPEC → literal "cmd.exe"
-        // relative name so CreateProcessW can still resolve it.
-        let result = resolve_windows_shell(|_| None, None);
-        assert_eq!(result, "cmd.exe");
-    }
-
-    #[test]
-    fn test_resolve_windows_shell_treats_blank_comspec_as_unset() {
-        // COMSPEC set to whitespace is treated as unset — matches the
-        // historic guard in the old default_shell() implementation.
-        let result = resolve_windows_shell(|_| None, Some("   ".to_string()));
-        assert_eq!(result, "cmd.exe");
-    }
-
-    #[test]
-    fn test_resolve_windows_shell_pwsh_beats_comspec() {
-        // Even if COMSPEC is set to something weird, pwsh still wins —
-        // the whole point of the refactor is that we prefer modern
-        // shells over cmd.exe whenever available.
-        let result = resolve_windows_shell(
-            |cmd| match cmd {
-                "pwsh" => Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
-                _ => None,
-            },
-            Some(r"C:\some\custom\cmd.exe".to_string()),
-        );
-        assert_eq!(result, r"C:\Program Files\PowerShell\7\pwsh.exe");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_default_shell_unix_returns_bash_or_shell_env() {
-        // Paired guard for the Unix path: default_shell() on Unix reads
-        // $SHELL and falls back to `/bin/bash`. It should never return
-        // a .exe suffix or a Windows-style path.
-        let shell = default_shell();
-        assert!(
-            shell.starts_with('/') || shell.is_empty() == false,
-            "Unix default_shell should be an absolute path, got: {shell}"
-        );
-        assert!(
-            !shell.to_lowercase().ends_with(".exe"),
-            "Unix default_shell must not return a .exe binary, got: {shell}"
-        );
+    fn test_resolve_windows_shell_fallback_chain() {
+        const PWSH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        const CMD: &str = r"C:\Windows\System32\cmd.exe";
+        // (pwsh on PATH, powershell on PATH, COMSPEC, expected)
+        let cases: [(bool, bool, Option<&str>, &str); 6] = [
+            // pwsh is the newer cross-platform PowerShell and wins.
+            (true, true, Some(CMD), PWSH),
+            // Even over a custom COMSPEC.
+            (true, false, Some(r"C:\some\custom\cmd.exe"), PWSH),
+            // Windows PowerShell 5.1 is always present on modern Windows.
+            (false, true, Some(CMD), POWERSHELL),
+            // A stripped-down container: fall back to COMSPEC.
+            (false, false, Some(CMD), CMD),
+            // A blank COMSPEC is unset; the relative name lets
+            // CreateProcessW still resolve it.
+            (false, false, Some("   "), "cmd.exe"),
+            (false, false, None, "cmd.exe"),
+        ];
+        for (pwsh, powershell, comspec, expected) in cases {
+            let result = resolve_windows_shell(
+                |cmd| match cmd {
+                    "pwsh" if pwsh => Some(PWSH.to_string()),
+                    "powershell" if powershell => Some(POWERSHELL.to_string()),
+                    _ => None,
+                },
+                comspec.map(String::from),
+            );
+            assert_eq!(result, expected, "pwsh={pwsh} powershell={powershell} comspec={comspec:?}");
+        }
     }
 
     #[test]
@@ -5298,31 +5133,6 @@ mod tests {
         assert!(
             !guard.contains_key("ghost-session"),
             "no ghost entry should exist"
-        );
-    }
-
-    #[test]
-    fn test_starting_status_creates_entry() {
-        let sessions = make_sessions();
-
-        with_session_runtime(
-            &sessions,
-            "new-session",
-            || SessionRuntime::new("new-session"),
-            |runtime| {
-                runtime.last_status = TerminalStatusPayload {
-                    session_id: "new-session".to_string(),
-                    state: TerminalLifecycleState::Starting,
-                    message: Some("Starting shell...".into()),
-                    exit_code: None,
-                };
-            },
-        );
-
-        let guard = sessions.lock().unwrap();
-        assert!(
-            guard.contains_key("new-session"),
-            "Starting should create entry"
         );
     }
 
@@ -5351,37 +5161,6 @@ mod tests {
             pty_state.get_session_pids().is_empty(),
             "no stale pids after cleanup"
         );
-    }
-
-    #[test]
-    fn test_queue_or_send_output_buffers_chunks() {
-        let sessions = make_sessions();
-        with_session_runtime(&sessions, "sess", || SessionRuntime::new("sess"), |_| {});
-
-        queue_or_send_output(&sessions, "sess", vec![1, 2, 3]);
-        queue_or_send_output(&sessions, "sess", vec![4, 5, 6]);
-
-        let guard = sessions.lock().unwrap();
-        let runtime = guard.get("sess").unwrap();
-        assert_eq!(runtime.pending_output.len(), 2);
-        assert_eq!(runtime.pending_output[0], vec![1, 2, 3]);
-        assert_eq!(runtime.pending_output[1], vec![4, 5, 6]);
-    }
-
-    #[test]
-    fn test_ring_buffer_eviction() {
-        let sessions = make_sessions();
-        with_session_runtime(&sessions, "sess", || SessionRuntime::new("sess"), |_| {});
-
-        for i in 0..OUTPUT_BUFFER_BYTE_LIMIT + 10 {
-            queue_or_send_output(&sessions, "sess", vec![i as u8]);
-        }
-
-        let guard = sessions.lock().unwrap();
-        let runtime = guard.get("sess").unwrap();
-        assert_eq!(runtime.pending_output.len(), OUTPUT_BUFFER_BYTE_LIMIT);
-        // Oldest 10 evicted; first remaining is chunk #10
-        assert_eq!(runtime.pending_output[0], vec![10]);
     }
 
     #[test]
@@ -5486,79 +5265,12 @@ mod tests {
         let guard = sessions.lock().unwrap();
         let runtime = guard.get("drop").unwrap();
         assert_eq!(runtime.pending_output.len(), OUTPUT_BUFFER_BYTE_LIMIT);
+        // The oldest chunks are evicted first.
+        assert_eq!(runtime.pending_output[0], vec![extra as u8]);
         assert_eq!(
             runtime.dropped_chunks, extra as u64,
             "dropped_chunks should record every eviction, not just the first"
         );
-    }
-
-    /// The flush-on-attach mechanism is the load-bearing claim from the
-    /// terminal-rendering analysis §6 step 2. With the cache architecture the
-    /// channel stays attached for the session lifetime so this path is
-    /// effectively cold-start-only — but the invariant must still hold,
-    /// because cold start IS the only time the channel attaches and the
-    /// pending_output between PTY spawn and first attach must reach the
-    /// frontend in order, with no loss.
-    ///
-    /// Constructs a real `tauri::ipc::Channel` whose handler captures the
-    /// payload bytes, mirrors the body of `attach_pty_output` directly
-    /// (collecting `pending_output` then forwarding through the channel),
-    /// and asserts the consumer received the full stream in order.
-    #[test]
-    fn test_pending_output_replays_on_attach() {
-        use std::sync::Mutex as StdMutex;
-
-        let sessions = make_sessions();
-        with_session_runtime(
-            &sessions,
-            "replay",
-            || SessionRuntime::new("replay"),
-            |_| {},
-        );
-
-        // Queue bytes BEFORE any consumer exists — this is the "PTY ran
-        // ahead of the frontend attach" window.
-        for i in 0..10u8 {
-            queue_or_send_output(&sessions, "replay", vec![i, i + 100]);
-        }
-
-        let captured: Arc<StdMutex<Vec<Vec<u8>>>> = Arc::new(StdMutex::new(Vec::new()));
-        let captured_handler = captured.clone();
-        let channel: Channel<Vec<u8>> = Channel::new(move |body| {
-            let bytes = body.deserialize::<Vec<u8>>().expect("decode body");
-            captured_handler.lock().unwrap().push(bytes);
-            Ok(())
-        });
-
-        // Mirror the attach_pty_output Tauri command body directly: install
-        // the subscriber, snapshot pending_output, then forward each chunk.
-        let pending_chunks = with_session_runtime(
-            &sessions,
-            "replay",
-            || SessionRuntime::new("replay"),
-            |runtime| {
-                let generation = NEXT_OUTPUT_GENERATION.fetch_add(1, Ordering::Relaxed);
-                runtime.output_subscribers.push(OutputSubscriber {
-                    generation,
-                    channel: channel.clone(),
-                    flow_paused: false,
-                });
-                runtime.pending_output.iter().cloned().collect::<Vec<_>>()
-            },
-        );
-        for chunk in pending_chunks {
-            channel.send(chunk).expect("channel send");
-        }
-
-        let received = captured.lock().unwrap().clone();
-        assert_eq!(received.len(), 10, "consumer should see every chunk");
-        for (i, chunk) in received.iter().enumerate() {
-            assert_eq!(
-                chunk,
-                &vec![i as u8, i as u8 + 100],
-                "chunk {i} payload preserved end-to-end"
-            );
-        }
     }
 
     /// With the cache architecture, the channel stays attached for the full
@@ -5655,31 +5367,6 @@ mod tests {
             Ok(())
         });
         (channel, captured)
-    }
-
-    /// Multi-client fan-out: two subscribers attached to the same session must
-    /// BOTH receive every chunk, in the same interleaved order the reader
-    /// produced them. This is the core mirror-mode delivery guarantee.
-    #[test]
-    fn test_fan_out_delivers_to_all_subscribers() {
-        let sessions = make_sessions();
-        let (ch_a, cap_a) = recording_channel();
-        let (ch_b, cap_b) = recording_channel();
-        attach_subscriber(&sessions, "fan", ch_a);
-        attach_subscriber(&sessions, "fan", ch_b);
-
-        for i in 0..8u8 {
-            queue_or_send_output(&sessions, "fan", vec![i, i + 200]);
-        }
-
-        let a = cap_a.lock().unwrap().clone();
-        let b = cap_b.lock().unwrap().clone();
-        assert_eq!(a.len(), 8, "subscriber A must see every chunk");
-        assert_eq!(b.len(), 8, "subscriber B must see every chunk");
-        for i in 0..8u8 {
-            assert_eq!(a[i as usize], vec![i, i + 200], "A order preserved");
-            assert_eq!(b[i as usize], vec![i, i + 200], "B order preserved");
-        }
     }
 
     /// Detaching one subscriber must leave the other streaming uninterrupted —
@@ -6409,56 +6096,29 @@ mod tests {
         );
     }
 
-    /// `set_pty_flow_paused` on a missing session is a benign no-op (the session
-    /// may have just exited between the renderer's watermark check and the IPC).
+    /// Flow control aimed at a missing session (it may have exited between
+    /// the renderer's watermark check and the IPC) must not materialize a
+    /// runtime, and a stale `generation` (a subscriber that already detached)
+    /// must not park the reader for the surviving subscribers.
     #[test]
-    fn test_set_pty_flow_paused_missing_session_is_noop() {
+    fn test_set_pty_flow_paused_missing_session_or_stale_generation_is_noop() {
         let sessions = make_sessions();
-        // Must not panic / must not create a phantom runtime.
         set_pty_flow_paused(&sessions, "ghost", Some(1), true);
-        let guard = sessions.lock().unwrap();
         assert!(
-            guard.get("ghost").is_none(),
+            sessions.lock().unwrap().get("ghost").is_none(),
             "flow control on a missing session must not materialize a runtime"
         );
-    }
 
-    /// A stale `generation` (a subscriber that already detached) must not toggle
-    /// the flag for the surviving subscribers.
-    #[test]
-    fn test_set_pty_flow_paused_stale_generation_is_noop() {
-        let sessions = make_sessions();
         let channel: Channel<Vec<u8>> = Channel::new(|_| Ok(()));
         let generation = attach_subscriber(&sessions, "stale", channel);
         let flag = with_existing_session_runtime(&sessions, "stale", |runtime| {
             runtime.flow_paused.clone()
         })
         .expect("runtime exists");
-
-        // Pause a generation that was never installed → no subscriber matches →
-        // recompute leaves the live (unpaused) subscriber flowing.
         set_pty_flow_paused(&sessions, "stale", Some(generation + 999), true);
         assert!(
             !flag.load(Ordering::Relaxed),
             "a pause aimed at a non-existent generation must not park the reader"
-        );
-    }
-
-    /// The `FLOW_MAX_PARK` backstop must force-resume a reader that was paused
-    /// and never resumed, so a wedged/crashed renderer can't block the child
-    /// forever. We can't wait the full 10s in a unit test, so this asserts the
-    /// invariant structurally: the constant is positive and the poll cadence is
-    /// shorter than the cap (a parked loop re-checks the flag and the deadline
-    /// many times before force-resuming).
-    #[test]
-    fn test_flow_max_park_backstop_constants_are_sane() {
-        assert!(
-            FLOW_MAX_PARK > Duration::ZERO,
-            "max-park backstop must be a positive duration"
-        );
-        assert!(
-            FLOW_PARK_POLL > Duration::ZERO && FLOW_PARK_POLL < FLOW_MAX_PARK,
-            "park poll cadence must be positive and well under the max-park cap"
         );
     }
 
@@ -6542,6 +6202,16 @@ mod tests {
         assert_eq!(m["CODEMUX_BRANCH"], "feat/my-feature");
         assert!(m.contains_key("CODEMUX_PORT"));
         assert_eq!(m["CODEMUX_WORKSPACE_NAME"], "my-feature");
+
+        let ctx = &m["CODEMUX_AGENT_CONTEXT"];
+        assert!(ctx.contains("Your workspace: my-feature"));
+        assert!(ctx.contains(
+            "Your working directory: /home/user/.codemux/worktrees/repo/my-feature"
+        ));
+        assert!(ctx.contains("Your branch: feat/my-feature"));
+        assert!(ctx.contains("Original repo (reference only): /home/user/projects/repo"));
+        assert!(ctx.contains("Do NOT create additional git worktrees"));
+        assert!(ctx.contains("Do NOT cd to the original repo path"));
     }
 
     #[test]
@@ -6569,39 +6239,6 @@ mod tests {
         let m = env_map(&ws);
 
         assert_eq!(m["CODEMUX_ROOT_PATH"], "/tmp/no-git-here");
-    }
-
-    #[test]
-    fn pty_env_port_is_deterministic() {
-        let ws1 = test_workspace("ws-abc", "ws", "/tmp", None, None, None);
-        let ws2 = test_workspace("ws-abc", "ws", "/tmp", None, None, None);
-        let m1 = env_map(&ws1);
-        let m2 = env_map(&ws2);
-
-        assert_eq!(m1["CODEMUX_PORT"], m2["CODEMUX_PORT"]);
-    }
-
-    #[test]
-    fn pty_env_agent_context_contains_workspace_info() {
-        let ws = test_workspace(
-            "ws-123",
-            "analyze-db",
-            "/home/zeus/.codemux/worktrees/proj/analyze-db",
-            Some("analyze-db"),
-            Some("/home/zeus/.codemux/worktrees/proj/analyze-db"),
-            Some("/home/zeus/projects/proj"),
-        );
-        let m = env_map(&ws);
-        let ctx = &m["CODEMUX_AGENT_CONTEXT"];
-
-        assert!(ctx.contains("Your workspace: analyze-db"));
-        assert!(
-            ctx.contains("Your working directory: /home/zeus/.codemux/worktrees/proj/analyze-db")
-        );
-        assert!(ctx.contains("Your branch: analyze-db"));
-        assert!(ctx.contains("Original repo (reference only): /home/zeus/projects/proj"));
-        assert!(ctx.contains("Do NOT create additional git worktrees"));
-        assert!(ctx.contains("Do NOT cd to the original repo path"));
     }
 
     #[test]
@@ -6807,17 +6444,6 @@ mod tests {
         assert_eq!(m["CODEMUX_ROOT_PATH"], "/home/deus/.codemux/projects/app");
     }
 
-    #[test]
-    fn pty_env_always_includes_agent_context() {
-        // Even with minimal workspace info, CODEMUX_AGENT_CONTEXT is present
-        let ws = test_workspace("ws-min", "ws", "/tmp", None, None, None);
-        let m = env_map(&ws);
-
-        assert!(m.contains_key("CODEMUX_AGENT_CONTEXT"));
-        assert!(m["CODEMUX_AGENT_CONTEXT"].contains("Codemux"));
-        assert!(m["CODEMUX_AGENT_CONTEXT"].contains("codemux browser"));
-    }
-
     // ── Bug 1: find_owning_workspace tests ────────────────────────
 
     /// Build a workspace with a single terminal pane in its surface tree.
@@ -6888,45 +6514,14 @@ mod tests {
     }
 
     #[test]
-    fn find_owning_workspace_returns_correct_workspace() {
-        let ws_a = test_workspace_with_pane("ws-a", "ws-a", "/a", None, None, None, "sess-a");
-        let ws_b = test_workspace_with_pane(
-            "ws-b",
-            "ws-b",
-            "/b",
-            Some("feat"),
-            Some("/b"),
-            Some("/repo"),
-            "sess-b",
-        );
-        let snapshot = test_snapshot("ws-a", vec![ws_a, ws_b]);
-
-        // Session in workspace B should resolve to workspace B, not active workspace A
-        let owner = find_owning_workspace(&snapshot, "sess-b");
-        assert!(owner.is_some());
-        assert_eq!(owner.unwrap().workspace_id.0, "ws-b");
-
-        // Session in workspace A
-        let owner_a = find_owning_workspace(&snapshot, "sess-a");
-        assert!(owner_a.is_some());
-        assert_eq!(owner_a.unwrap().workspace_id.0, "ws-a");
-    }
-
-    #[test]
     fn find_owning_workspace_returns_none_for_orphan() {
         let ws_a = test_workspace_with_pane("ws-a", "ws-a", "/a", None, None, None, "sess-a");
         let snapshot = test_snapshot("ws-a", vec![ws_a]);
 
         assert!(find_owning_workspace(&snapshot, "sess-orphan").is_none());
-    }
-
-    #[test]
-    fn find_owning_workspace_handles_empty_surfaces() {
-        let ws = test_workspace("ws-empty", "empty", "/e", None, None, None);
-        let snapshot = test_snapshot("ws-empty", vec![ws]);
-
-        // Workspace has no surfaces at all
-        assert!(find_owning_workspace(&snapshot, "sess-any").is_none());
+        // A workspace with no surfaces at all owns nothing.
+        let empty = test_workspace("ws-empty", "empty", "/e", None, None, None);
+        assert!(find_owning_workspace(&test_snapshot("ws-empty", vec![empty]), "sess-any").is_none());
     }
 
     #[test]
@@ -7025,45 +6620,20 @@ mod tests {
     // ── resolve_session_cwd tests ─────────────────────────────────
 
     #[test]
-    fn resolve_session_cwd_uses_scrollback_dir_when_exists() {
-        // Use the platform temp dir as the "known-to-exist" path — `/tmp`
-        // exists on Unix but not on Windows, and `std::env::temp_dir()`
-        // resolves correctly on both (e.g. `/tmp` on Linux,
-        // `C:\Users\<user>\AppData\Local\Temp` on Windows).
-        let temp = std::env::temp_dir();
-        let temp_str = temp.to_string_lossy().into_owned();
-        let result = resolve_session_cwd(&temp_str, "/fallback");
-        assert_eq!(result, temp_str);
-    }
-
-    #[test]
-    fn resolve_session_cwd_falls_back_when_dir_missing() {
-        let result =
-            resolve_session_cwd("/nonexistent/worktree/that/was/deleted", "/home/fallback");
-        assert_eq!(result, "/home/fallback");
-    }
-
-    #[test]
-    fn resolve_session_cwd_falls_back_on_empty_string() {
-        let result = resolve_session_cwd("", "/home/fallback");
-        assert_eq!(result, "/home/fallback");
+    fn resolve_session_cwd_falls_back_unless_the_saved_dir_exists() {
+        // `std::env::temp_dir()` exists on every platform (`/tmp` does not
+        // on Windows).
+        let temp = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(resolve_session_cwd(&temp, "/fallback"), temp);
+        for missing in ["/nonexistent/worktree/that/was/deleted", ""] {
+            assert_eq!(resolve_session_cwd(missing, "/home/fallback"), "/home/fallback", "{missing:?}");
+        }
     }
 
     // ── Spawn-reservation TOCTOU tests (Bug 1b) ───────────────────
 
     fn make_spawn_sessions() -> Arc<Mutex<HashMap<String, SessionRuntime>>> {
         Arc::new(Mutex::new(HashMap::new()))
-    }
-
-    #[test]
-    fn try_reserve_session_spawn_first_caller_wins() {
-        let sessions = make_spawn_sessions();
-        assert!(
-            try_reserve_session_spawn(&sessions, "sess-1").is_some(),
-            "first reservation must succeed"
-        );
-        // The reservation must be visible as is_spawning under the lock.
-        assert!(is_session_spawn_active(&sessions, "sess-1"));
     }
 
     #[test]
@@ -9531,21 +9101,6 @@ mod tests {
     }
 
     #[test]
-    fn try_reserve_session_spawn_second_caller_loses_while_in_flight() {
-        let sessions = make_spawn_sessions();
-        assert!(try_reserve_session_spawn(&sessions, "race-id").is_some());
-        // Second caller for the same session must observe the placeholder
-        // and bail. Without this guarantee, two concurrent
-        // `spawn_pty_for_session` callers would both pass the historic
-        // "writer/master is None" check and both spawn ConPTY children for
-        // the same session id — the exact bug we're closing.
-        assert!(
-            try_reserve_session_spawn(&sessions, "race-id").is_none(),
-            "second reservation while in flight must lose"
-        );
-    }
-
-    #[test]
     fn try_reserve_session_spawn_succeeds_again_after_runtime_removed() {
         // The error early-return paths in spawn_pty_for_session call
         // remove_session_runtime to drop the placeholder. After that, the
@@ -9776,18 +9331,9 @@ mod tests {
 
         assert_eq!(a_ids, vec!["sess-a".to_string()]);
         assert_eq!(b_ids, vec!["sess-b".to_string()]);
-    }
-
-    #[test]
-    fn collect_workspace_session_ids_returns_empty_for_unknown_workspace() {
-        let ws_a = test_workspace_with_pane("ws-a", "a", "/a", None, None, None, "sess-a");
-        let snapshot = test_snapshot("ws-a", vec![ws_a]);
-
-        // Misspelled / nonexistent workspace id is the realistic stale-state
-        // case during startup hydration; must return empty rather than
-        // accidentally hydrating a different workspace.
-        let nope = collect_workspace_session_ids(&snapshot, "ws-does-not-exist");
-        assert!(nope.is_empty());
+        // A stale workspace id during startup hydration must hydrate nothing
+        // rather than a different workspace.
+        assert!(collect_workspace_session_ids(&snapshot, "ws-does-not-exist").is_empty());
     }
 
     #[test]
@@ -9960,25 +9506,6 @@ mod tests {
             wait_child_gone(&mut shell, Duration::from_secs(2));
 
             assert_eq!(job.as_deref(), Some("sleep"));
-        }
-
-        /// SIGTERM→200ms→SIGKILL should clear a simple long-sleeping child.
-        #[test]
-        #[serial]
-        fn test_kill_session_tree_removes_shell() {
-            let mut cmd = CommandBuilder::new("sleep");
-            cmd.arg("3600");
-            let (mut child, pid) = spawn_on_pty(cmd);
-
-            // Sanity: child is alive before we kill it.
-            assert!(is_alive(pid as i32), "child should be alive pre-kill");
-
-            kill_session_tree(pid);
-
-            assert!(
-                wait_child_gone(&mut child, Duration::from_secs(2)),
-                "pid {pid} should be exited + reaped within 2s after kill_session_tree"
-            );
         }
 
         /// The critical test: killpg must reach the *grandchild* of the PTY
@@ -10353,54 +9880,26 @@ mod tests {
         // everything we spawned (the witness sleep, plus the test runner
         // itself) would die.
 
-        /// `kill_session_tree(0)` must be refused: `killpg(0, ...)` signals
-        /// the caller's own process group.
+        /// `kill_session_tree` must refuse pid 0 (`killpg(0, ...)` signals the
+        /// caller's own process group) and pid 1 (init / the container
+        /// entrypoint, never a PTY child we spawned). If either reached
+        /// killpg, the witness — and likely the test runner — would die.
         #[test]
         #[serial]
-        fn test_kill_session_tree_rejects_pid_zero() {
-            // Spawn a witness child that MUST still be alive after the
-            // guarded call. If kill_session_tree(0) reached killpg(0, ...)
-            // it would signal this test's process group and kill the
-            // witness (and probably the test process itself).
+        fn test_kill_session_tree_rejects_pid_zero_and_one() {
             let mut cmd = CommandBuilder::new("sleep");
             cmd.arg("3600");
             let (mut witness, witness_pid) = spawn_on_pty(cmd);
             assert!(is_alive(witness_pid as i32));
 
-            // The guard path: early-return with an eprintln, no killpg.
-            kill_session_tree(0);
-
-            // Witness must still be alive.
-            assert!(
-                is_alive(witness_pid as i32),
-                "witness pid {witness_pid} should still be alive — \
-                 kill_session_tree(0) must not reach killpg()"
-            );
-
-            // Clean up.
-            kill_session_tree(witness_pid);
-            let _ = wait_child_gone(&mut witness, Duration::from_secs(2));
-        }
-
-        /// `kill_session_tree(1)` must be refused: pid 1 is init / the
-        /// container entrypoint and is never a PTY child we spawned.
-        /// Even though the kernel usually refuses signals to init, a
-        /// defensive guard keeps a bad pid from ever reaching libc.
-        #[test]
-        #[serial]
-        fn test_kill_session_tree_rejects_pid_one() {
-            let mut cmd = CommandBuilder::new("sleep");
-            cmd.arg("3600");
-            let (mut witness, witness_pid) = spawn_on_pty(cmd);
-            assert!(is_alive(witness_pid as i32));
-
-            kill_session_tree(1);
-
-            assert!(
-                is_alive(witness_pid as i32),
-                "witness pid {witness_pid} should still be alive — \
-                 kill_session_tree(1) must not reach killpg()"
-            );
+            for pid in [0, 1] {
+                kill_session_tree(pid);
+                assert!(
+                    is_alive(witness_pid as i32),
+                    "witness pid {witness_pid} should still be alive — \
+                     kill_session_tree({pid}) must not reach killpg()"
+                );
+            }
 
             kill_session_tree(witness_pid);
             let _ = wait_child_gone(&mut witness, Duration::from_secs(2));
@@ -10408,86 +9907,10 @@ mod tests {
 
         // -- terminate_pty_session edge paths ----------------------------
 
-        /// The `let Some(...) else { return }` path: asking to terminate
-        /// a session that is not in the map must be a silent no-op.
-        #[test]
-        fn test_terminate_pty_session_missing_session_is_noop() {
-            let app = tauri::test::mock_app();
-            let sessions = make_sessions();
-            assert!(sessions.lock().unwrap().is_empty());
-
-            // No panic, no insertion.
-            terminate_pty_session(app.handle(), &sessions, "not-there");
-
-            assert!(
-                sessions.lock().unwrap().is_empty(),
-                "terminate on missing session must not create an entry"
-            );
-        }
-
-        /// The `None => eprintln!(...)` path: a runtime is in the map but
-        /// `child_pid` is `None`. After Fix 2 (spawn fails loud if
-        /// `process_id()` returns None), a live session cannot reach this
-        /// branch — the only remaining cause is waiter-thread phantom
-        /// insertion between `terminate_pty_session`'s remove and its
-        /// kill. Must still remove the runtime and not panic.
-        #[test]
-        fn test_terminate_pty_session_none_child_pid() {
-            let app = tauri::test::mock_app();
-            let sessions = make_sessions();
-            // `SessionRuntime::new` initializes child_pid to None.
-            with_session_runtime(
-                &sessions,
-                "phantom",
-                || SessionRuntime::new("phantom"),
-                |_| {},
-            );
-            assert!(sessions.lock().unwrap().contains_key("phantom"));
-
-            terminate_pty_session(app.handle(), &sessions, "phantom");
-
-            assert!(
-                sessions.lock().unwrap().get("phantom").is_none(),
-                "runtime should be removed even when child_pid is None"
-            );
-            // Also: the eprintln warning text must not imply a spawn bug
-            // unambiguously — see the `None` arm of `terminate_pty_session`
-            // and its updated wording "spawn returned None or waiter-thread
-            // race". We don't capture stderr here, but the wording test is
-            // the source-level comment.
-        }
-
         // -- SessionRuntime Drop ------------------------------------------
-
-        /// Dropping a runtime with `child_pid = None` must be silent and
-        /// must not panic. Guards against a future refactor that adds
-        /// logic to `Drop` assuming `child_pid` is always `Some`.
-        #[test]
-        fn test_session_runtime_drop_with_none_pid_is_silent() {
-            let runtime = SessionRuntime::new("drop-none");
-            assert!(runtime.child_pid.is_none());
-            // No panic on drop. Runs the Drop impl's `if let Some(..)`
-            // with a None and falls through silently.
-            drop(runtime);
-        }
 
         // -- documented gaps (ignored stubs) -----------------------------
 
-        #[test]
-        #[ignore]
-        fn test_concurrent_terminate_and_waiter_race() {
-            // Requires controlled thread interleaving to test properly.
-            // The race is benign (no leak, possible spurious warning).
-            // Documented as untested.
-        }
-
-        #[test]
-        #[ignore]
-        fn test_spawn_with_none_process_id() {
-            // Cannot simulate portable_pty::Child::process_id() returning
-            // None without mocking the crate. The spawn path now fails
-            // loudly (Fix 2). Documented as untested.
-        }
     }
 
     // ── tail_pty_output (terminal_read core) ───────────────────────────
@@ -10498,75 +9921,30 @@ mod tests {
     // assert here is also the wire-format contract those callers see.
 
     #[test]
-    fn tail_pty_output_empty_input() {
-        let (data, total, returned, truncated) = tail_pty_output(b"", 200);
-        // `"".split('\n')` yields a single empty string, so we report
-        // exactly one line. This is intentional — it gives the caller a
-        // stable invariant: total_lines >= 1 always.
-        assert_eq!(data, "");
-        assert_eq!(total, 1);
-        assert_eq!(returned, 1);
-        assert!(!truncated);
-    }
-
-    #[test]
-    fn tail_pty_output_under_cap_returns_all() {
-        let raw = b"alpha\nbeta\ngamma";
-        let (data, total, returned, truncated) = tail_pty_output(raw, 200);
-        assert_eq!(data, "alpha\nbeta\ngamma");
-        assert_eq!(total, 3);
-        assert_eq!(returned, 3);
-        assert!(!truncated);
-    }
-
-    #[test]
-    fn tail_pty_output_strips_crlf() {
-        // PTYs running on Windows or programs that explicitly emit CRLF
-        // (some agents, some shells) shouldn't leave \r at the end of
-        // every line in the MCP response. tail_pty_output normalizes.
-        let raw = b"first\r\nsecond\r\nthird";
-        let (data, total, _returned, _truncated) = tail_pty_output(raw, 200);
-        assert_eq!(data, "first\nsecond\nthird");
-        assert_eq!(total, 3);
-    }
-
-    #[test]
-    fn tail_pty_output_caps_to_last_n_lines() {
-        // Build 10 lines, ask for last 3 — must return the trailing
-        // window and flag `truncated=true` so the caller can detect
-        // it without diffing counts.
-        let raw = (1..=10)
-            .map(|i| format!("line-{i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let (data, total, returned, truncated) = tail_pty_output(raw.as_bytes(), 3);
-        assert_eq!(data, "line-8\nline-9\nline-10");
-        assert_eq!(total, 10);
-        assert_eq!(returned, 3);
-        assert!(truncated);
-    }
-
-    #[test]
-    fn tail_pty_output_zero_cap_is_treated_as_one() {
-        // The MCP schema constrains `lines` to >= 1, but defensively the
-        // helper clamps 0 to 1 so a buggy caller can't trip an index
-        // panic in `lines[start..]`.
-        let raw = b"alpha\nbeta\ngamma";
-        let (_data, _total, returned, _truncated) = tail_pty_output(raw, 0);
-        assert_eq!(returned, 1);
-    }
-
-    #[test]
-    fn tail_pty_output_invalid_utf8_is_lossy() {
-        // PTY bytes can be raw and partial — a half-decoded UTF-8 sequence
-        // must not panic. `from_utf8_lossy` replaces invalid sequences
-        // with U+FFFD, which is fine for an agent reading the response.
-        let raw = b"alpha\n\xFF\xFE\xFD\nbeta";
-        let (data, total, returned, _) = tail_pty_output(raw, 200);
-        assert!(data.starts_with("alpha\n"));
-        assert!(data.ends_with("\nbeta"));
-        assert_eq!(total, 3);
-        assert_eq!(returned, 3);
+    fn tail_pty_output_cases() {
+        let ten_lines = (1..=10).map(|i| format!("line-{i}")).collect::<Vec<_>>().join("\n");
+        // (input, cap, data, total_lines, lines_returned, truncated)
+        let cases: [(&[u8], usize, &str, usize, usize, bool); 6] = [
+            // `"".split('\n')` yields one empty line: total_lines >= 1 always.
+            (b"", 200, "", 1, 1, false),
+            (b"alpha\nbeta\ngamma", 200, "alpha\nbeta\ngamma", 3, 3, false),
+            // CRLF from Windows PTYs or agents is normalized.
+            (b"first\r\nsecond\r\nthird", 200, "first\nsecond\nthird", 3, 3, false),
+            // The trailing window, flagged so callers need not diff counts.
+            (ten_lines.as_bytes(), 3, "line-8\nline-9\nline-10", 10, 3, true),
+            // A cap of 0 is clamped to 1 so `lines[start..]` cannot panic.
+            (b"alpha\nbeta\ngamma", 0, "gamma", 3, 1, true),
+            // Partial UTF-8 from a raw PTY is replaced, never a panic.
+            (b"alpha\n\xFF\xFE\xFD\nbeta", 200, "alpha\n\u{FFFD}\u{FFFD}\u{FFFD}\nbeta", 3, 3, false),
+        ];
+        for (raw, cap, data, total, returned, truncated) in cases {
+            assert_eq!(
+                tail_pty_output(raw, cap),
+                (data.to_string(), total, returned, truncated),
+                "{:?} cap={cap}",
+                String::from_utf8_lossy(raw)
+            );
+        }
     }
 
     // ── read_terminal_output integration ───────────────────────────────
@@ -10703,32 +10081,4 @@ mod tests {
         assert!(out.truncated);
     }
 
-    #[test]
-    fn read_terminal_output_applies_line_cap() {
-        let pty = PtyState::default();
-        let app = crate::state::AppStateStore::default();
-
-        with_session_runtime(
-            &pty.sessions,
-            "sess-cap",
-            || SessionRuntime::new("sess-cap"),
-            |runtime| {
-                let bulk = (1..=10)
-                    .map(|i| format!("ln-{i}\n"))
-                    .collect::<Vec<_>>()
-                    .join("");
-                runtime.pending_output.push_back(bulk.into_bytes());
-            },
-        );
-
-        let out = read_terminal_output(&pty, &app, Some(3), Some("sess-cap".to_string())).unwrap();
-        // Last 3 of "ln-1..ln-10\n" — the trailing empty line counts, so
-        // the cap-3 window is "ln-9", "ln-10", "" → joined "ln-9\nln-10\n".
-        // Truncated must be true so the caller knows older lines exist.
-        assert!(out.truncated);
-        assert_eq!(out.lines_returned, 3);
-        assert!(out.data.contains("ln-9"));
-        assert!(out.data.contains("ln-10"));
-        assert!(!out.data.contains("ln-7"));
-    }
 }

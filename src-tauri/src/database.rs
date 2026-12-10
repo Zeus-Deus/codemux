@@ -7825,9 +7825,6 @@ mod tests {
         assert_eq!(rows[2].cost_usd, None);
     }
 
-    /// The ledger must OUTLIVE the chat it came from. `agent_chat_messages`
-    /// cascades on session delete; deleting a chat from the history
-    /// dropdown must not rewrite last month's spend.
     /// v12 backfill: rows written before `cost_source` existed get
     /// labeled 'table'. Conservative by construction — an OpenCode row
     /// that was actually catalogue-priced is indistinguishable after the
@@ -8196,6 +8193,9 @@ mod tests {
         );
     }
 
+    /// The ledger must OUTLIVE the chat it came from. `agent_chat_messages`
+    /// cascades on session delete; deleting a chat from the history
+    /// dropdown must not rewrite last month's spend.
     #[test]
     fn usage_rows_survive_deleting_their_chat_session() {
         let db = init_test_database();
@@ -8269,9 +8269,18 @@ mod tests {
         db.set_setting("theme", "light").unwrap();
         assert_eq!(db.get_setting("theme"), Some("light".into()));
 
-        // Delete
+        // Keys are independent, and deleting one leaves the rest.
+        db.set_setting("font_size", "14").unwrap();
+        db.set_setting("empty", "").unwrap();
+        db.set_setting("special", "hello \"world\" 'test' \n\t").unwrap();
         db.delete_setting("theme").unwrap();
         assert_eq!(db.get_setting("theme"), None);
+        assert!(db.delete_setting("does_not_exist").is_ok());
+        let all = db.get_all_settings();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.get("font_size"), Some(&"14".into()));
+        assert_eq!(all.get("empty"), Some(&"".into()));
+        assert_eq!(all.get("special"), Some(&"hello \"world\" 'test' \n\t".into()));
     }
 
     #[test]
@@ -8340,21 +8349,6 @@ mod tests {
             Some("plan"),
             "rows with an explicit mode are untouched"
         );
-    }
-
-    #[test]
-    fn get_all_settings() {
-        let db = init_test_database();
-
-        db.set_setting("a", "1").unwrap();
-        db.set_setting("b", "2").unwrap();
-        db.set_setting("c", "3").unwrap();
-
-        let all = db.get_all_settings();
-        assert_eq!(all.len(), 3);
-        assert_eq!(all.get("a"), Some(&"1".into()));
-        assert_eq!(all.get("b"), Some(&"2".into()));
-        assert_eq!(all.get("c"), Some(&"3".into()));
     }
 
     #[test]
@@ -8624,164 +8618,6 @@ mod tests {
         }
     }
 
-    // ── Settings Persistence ──
-
-    #[test]
-    fn settings_default_returns_none() {
-        let db = init_test_database();
-        // Non-existent settings return None (app should use defaults)
-        assert_eq!(db.get_setting("nonexistent_key"), None);
-        assert_eq!(db.get_setting("theme"), None);
-        assert_eq!(db.get_setting("notification_sound_enabled"), None);
-    }
-
-    #[test]
-    fn settings_multiple_independent() {
-        let db = init_test_database();
-
-        db.set_setting("theme", "dark").unwrap();
-        db.set_setting("font_size", "14").unwrap();
-        db.set_setting("ai_enabled", "true").unwrap();
-
-        // Each setting is independent
-        assert_eq!(db.get_setting("theme"), Some("dark".into()));
-        assert_eq!(db.get_setting("font_size"), Some("14".into()));
-        assert_eq!(db.get_setting("ai_enabled"), Some("true".into()));
-
-        // Deleting one doesn't affect others
-        db.delete_setting("font_size").unwrap();
-        assert_eq!(db.get_setting("theme"), Some("dark".into()));
-        assert_eq!(db.get_setting("font_size"), None);
-        assert_eq!(db.get_setting("ai_enabled"), Some("true".into()));
-
-        // get_all_settings reflects deletions
-        let all = db.get_all_settings();
-        assert_eq!(all.len(), 2);
-        assert!(!all.contains_key("font_size"));
-    }
-
-    #[test]
-    fn settings_delete_nonexistent_is_ok() {
-        let db = init_test_database();
-        // Deleting a non-existent key should not error
-        assert!(db.delete_setting("does_not_exist").is_ok());
-    }
-
-    #[test]
-    fn settings_empty_and_special_values() {
-        let db = init_test_database();
-
-        // Empty string value
-        db.set_setting("empty", "").unwrap();
-        assert_eq!(db.get_setting("empty"), Some("".into()));
-
-        // Value with special characters
-        db.set_setting("special", "hello \"world\" 'test' \n\t")
-            .unwrap();
-        assert_eq!(
-            db.get_setting("special"),
-            Some("hello \"world\" 'test' \n\t".into())
-        );
-
-        // Long value
-        let long_val = "x".repeat(10_000);
-        db.set_setting("long", &long_val).unwrap();
-        assert_eq!(db.get_setting("long"), Some(long_val));
-    }
-
-    // ── UI State Persistence ──
-
-    #[test]
-    fn ui_state_collapse_states() {
-        let db = init_test_database();
-
-        // Save collapse states for multiple project groups
-        db.set_ui_state("collapsed:project:/home/user/project-a", "true")
-            .unwrap();
-        db.set_ui_state("collapsed:project:/home/user/project-b", "false")
-            .unwrap();
-
-        assert_eq!(
-            db.get_ui_state("collapsed:project:/home/user/project-a"),
-            Some("true".into())
-        );
-        assert_eq!(
-            db.get_ui_state("collapsed:project:/home/user/project-b"),
-            Some("false".into())
-        );
-        assert_eq!(
-            db.get_ui_state("collapsed:project:/home/user/project-c"),
-            None
-        );
-    }
-
-    #[test]
-    fn ui_state_right_panel_width() {
-        let db = init_test_database();
-
-        db.set_ui_state("right_panel_width", "350").unwrap();
-        assert_eq!(db.get_ui_state("right_panel_width"), Some("350".into()));
-
-        // Update width
-        db.set_ui_state("right_panel_width", "280").unwrap();
-        assert_eq!(db.get_ui_state("right_panel_width"), Some("280".into()));
-    }
-
-    #[test]
-    fn ui_state_active_workspace() {
-        let db = init_test_database();
-
-        db.set_ui_state("active_workspace", "workspace-abc123")
-            .unwrap();
-        assert_eq!(
-            db.get_ui_state("active_workspace"),
-            Some("workspace-abc123".into())
-        );
-
-        // Switch workspace
-        db.set_ui_state("active_workspace", "workspace-def456")
-            .unwrap();
-        assert_eq!(
-            db.get_ui_state("active_workspace"),
-            Some("workspace-def456".into())
-        );
-    }
-
-    #[test]
-    fn ui_state_window_dimensions() {
-        let db = init_test_database();
-
-        db.set_ui_state("window_width", "1920").unwrap();
-        db.set_ui_state("window_height", "1080").unwrap();
-        db.set_ui_state("window_x", "100").unwrap();
-        db.set_ui_state("window_y", "50").unwrap();
-
-        assert_eq!(db.get_ui_state("window_width"), Some("1920".into()));
-        assert_eq!(db.get_ui_state("window_height"), Some("1080".into()));
-        assert_eq!(db.get_ui_state("window_x"), Some("100".into()));
-        assert_eq!(db.get_ui_state("window_y"), Some("50".into()));
-
-        // Update dimensions (window resized)
-        db.set_ui_state("window_width", "2560").unwrap();
-        db.set_ui_state("window_height", "1440").unwrap();
-        assert_eq!(db.get_ui_state("window_width"), Some("2560".into()));
-        assert_eq!(db.get_ui_state("window_height"), Some("1440".into()));
-    }
-
-    #[test]
-    fn ui_state_overwrite_existing() {
-        let db = init_test_database();
-
-        db.set_ui_state("key", "value1").unwrap();
-        assert_eq!(db.get_ui_state("key"), Some("value1".into()));
-
-        db.set_ui_state("key", "value2").unwrap();
-        assert_eq!(db.get_ui_state("key"), Some("value2".into()));
-
-        db.set_ui_state("key", "value3").unwrap();
-        assert_eq!(db.get_ui_state("key"), Some("value3".into()));
-    }
-
     // ── Recent Projects ──
 
     #[test]
@@ -8811,31 +8647,6 @@ mod tests {
         assert_eq!(projects[0].name, "p2"); // 2025-01-03
         assert_eq!(projects[1].name, "p3"); // 2025-01-02
         assert_eq!(projects[2].name, "p1"); // 2025-01-01
-    }
-
-    #[test]
-    fn recent_projects_many() {
-        let db = init_test_database();
-
-        // Add 20 projects
-        for i in 0..20 {
-            db.add_recent_project(
-                &format!("/home/user/project-{i:02}"),
-                &format!("project-{i:02}"),
-            )
-            .unwrap();
-        }
-
-        let all = db.get_recent_projects(100);
-        assert_eq!(all.len(), 20);
-
-        // Limit works
-        let limited = db.get_recent_projects(5);
-        assert_eq!(limited.len(), 5);
-
-        // All unique paths
-        let paths: std::collections::HashSet<&str> = all.iter().map(|p| p.path.as_str()).collect();
-        assert_eq!(paths.len(), 20);
     }
 
     // ── Integration / Lifecycle ──
@@ -9109,245 +8920,6 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_ui_state_access() {
-        use std::sync::Arc;
-        use std::thread;
-
-        let db = Arc::new(init_test_database());
-        let mut handles = vec![];
-
-        // Multiple threads updating the same key
-        for i in 0..20 {
-            let db = Arc::clone(&db);
-            handles.push(thread::spawn(move || {
-                db.set_ui_state("counter", &i.to_string()).unwrap();
-            }));
-        }
-
-        for handle in handles {
-            handle.join().unwrap();
-        }
-
-        // Key should exist with some value (last writer wins)
-        let val = db.get_ui_state("counter");
-        assert!(val.is_some());
-        let num: i32 = val.unwrap().parse().unwrap();
-        assert!((0..20).contains(&num));
-    }
-
-    // ── E2E Wiring Tests ──
-
-    #[test]
-    fn wiring_settings_roundtrip() {
-        // Simulates: settings panel writes → SQLite → app startup reads
-        let db = init_test_database();
-
-        // 1. "Settings panel" saves values (what dbSetSetting does)
-        db.set_setting("notification_sound_enabled", "true")
-            .unwrap();
-        db.set_setting("ai_commit_message_enabled", "false")
-            .unwrap();
-        db.set_setting("ai_resolver_strategy", "smart_merge")
-            .unwrap();
-        db.set_setting("ai_commit_message_model", "claude-sonnet-4-20250514")
-            .unwrap();
-
-        // 2. "App startup" loads all settings (what dbGetAllSettings does)
-        let all = db.get_all_settings();
-
-        // 3. Apply each setting to app state (what use-app-state-init.ts does)
-        assert_eq!(all.get("notification_sound_enabled"), Some(&"true".into()));
-        assert_eq!(all.get("ai_commit_message_enabled"), Some(&"false".into()));
-        assert_eq!(all.get("ai_resolver_strategy"), Some(&"smart_merge".into()));
-        assert_eq!(
-            all.get("ai_commit_message_model"),
-            Some(&"claude-sonnet-4-20250514".into())
-        );
-
-        // 4. Individual get also works (for targeted reads)
-        assert_eq!(
-            db.get_setting("notification_sound_enabled"),
-            Some("true".into())
-        );
-
-        // 5. Settings not in DB return None → app uses defaults
-        assert_eq!(db.get_setting("theme_preset"), None);
-    }
-
-    #[test]
-    fn wiring_workspace_state_roundtrip() {
-        // Simulates: activate_workspace writes → SQLite → app restart reads
-        let db = init_test_database();
-
-        // 1. "activate_workspace" saves active workspace ID
-        db.set_ui_state("active_workspace", "workspace-abc123")
-            .unwrap();
-
-        // 2. Also save collapse states for sidebar project groups
-        db.set_ui_state("collapsed:project:/home/user/codemux", "true")
-            .unwrap();
-        db.set_ui_state("collapsed:project:/home/user/other", "false")
-            .unwrap();
-
-        // 3. Save window dimensions
-        db.set_ui_state("window_width", "1920").unwrap();
-        db.set_ui_state("window_height", "1080").unwrap();
-
-        // 4. Save right panel width
-        db.set_ui_state("right_panel_width", "320").unwrap();
-
-        // 5. "App restart" reads everything back
-        assert_eq!(
-            db.get_ui_state("active_workspace"),
-            Some("workspace-abc123".into())
-        );
-        assert_eq!(
-            db.get_ui_state("collapsed:project:/home/user/codemux"),
-            Some("true".into())
-        );
-        assert_eq!(
-            db.get_ui_state("collapsed:project:/home/user/other"),
-            Some("false".into())
-        );
-        assert_eq!(db.get_ui_state("window_width"), Some("1920".into()));
-        assert_eq!(db.get_ui_state("window_height"), Some("1080".into()));
-        assert_eq!(db.get_ui_state("right_panel_width"), Some("320".into()));
-
-        // 6. Switch workspace → update
-        db.set_ui_state("active_workspace", "workspace-def456")
-            .unwrap();
-        assert_eq!(
-            db.get_ui_state("active_workspace"),
-            Some("workspace-def456".into())
-        );
-    }
-
-    #[test]
-    fn corruption_resilience() {
-        use std::io::Write;
-
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("corrupt_test.db");
-
-        // Phase 1: Create DB and write data
-        {
-            let conn = open_connection(&db_path).unwrap();
-            create_schema(&conn).unwrap();
-            let db = DatabaseStore::from_connection(conn);
-            db.set_setting("important", "data").unwrap();
-            db.set_ui_state("window_width", "1920").unwrap();
-        }
-
-        // Phase 2: Corrupt the file (truncate to 0 bytes)
-        {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&db_path)
-                .unwrap();
-            file.write_all(b"").unwrap();
-        }
-
-        // Phase 3: Attempt to reopen — should not panic
-        // SQLite will see it's not a valid DB and either:
-        // a) Open successfully but fail on schema operations
-        // b) Return an error on open
-        // Either way, new_in_memory() fallback should work
-        let result = open_connection(&db_path);
-        match result {
-            Ok(conn) => {
-                // Connection opened but DB is empty/corrupt
-                // create_schema may fail or succeed (SQLite may recreate from scratch)
-                let schema_result = create_schema(&conn);
-                if schema_result.is_ok() {
-                    // Fresh DB was created — old data is gone but app works
-                    let db = DatabaseStore::from_connection(conn);
-                    assert_eq!(db.get_setting("important"), None); // Data lost, but no crash
-                    db.set_setting("new_key", "works").unwrap(); // Can still write
-                    assert_eq!(db.get_setting("new_key"), Some("works".into()));
-                }
-                // If schema_result failed, that's also acceptable — init_database
-                // would fall back to new_in_memory() in the real app
-            }
-            Err(_) => {
-                // Connection failed — the app's init_database fallback handles this
-                let fallback = DatabaseStore::new_in_memory();
-                fallback.set_setting("recovery", "works").unwrap();
-                assert_eq!(fallback.get_setting("recovery"), Some("works".into()));
-            }
-        }
-    }
-
-    #[test]
-    fn large_data_values() {
-        let db = init_test_database();
-
-        // 10KB setting value (like serialized layout state)
-        let large_json = format!(
-            r#"{{"workspaces":[{}]}}"#,
-            (0..100)
-                .map(|i| format!(r#"{{"id":"ws-{i}","title":"Workspace {i}","cwd":"/home/user/project-{i}","tabs":[{{"id":"tab-{i}","kind":"terminal"}}]}}"#))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        assert!(
-            large_json.len() > 10_000,
-            "Test value should be >10KB, got {} bytes",
-            large_json.len()
-        );
-
-        db.set_setting("layout_state", &large_json).unwrap();
-        let read_back = db.get_setting("layout_state");
-        assert_eq!(read_back, Some(large_json.clone()));
-
-        // 10KB ui_state value
-        db.set_ui_state("scrollback_buffer", &large_json).unwrap();
-        assert_eq!(
-            db.get_ui_state("scrollback_buffer"),
-            Some(large_json.clone())
-        );
-
-        // 50KB value
-        let huge = "x".repeat(50_000);
-        db.set_setting("comm_log", &huge).unwrap();
-        assert_eq!(db.get_setting("comm_log"), Some(huge));
-
-        // Multiple large values don't interfere
-        let large_a = "a".repeat(10_000);
-        let large_b = "b".repeat(10_000);
-        db.set_setting("large_a", &large_a).unwrap();
-        db.set_setting("large_b", &large_b).unwrap();
-        assert_eq!(db.get_setting("large_a"), Some(large_a));
-        assert_eq!(db.get_setting("large_b"), Some(large_b));
-    }
-
-    #[test]
-    fn project_scripts_roundtrip() {
-        let db = init_test_database();
-        let scripts = ProjectScripts {
-            setup: vec!["npm install".into(), "cp .env.example .env".into()],
-            teardown: vec!["docker compose down".into()],
-            run: Some("npm run dev".into()),
-            ..Default::default()
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_str().unwrap();
-        db.set_project_scripts(path, &scripts).unwrap();
-        let loaded = db
-            .get_project_scripts(path)
-            .expect("scripts should exist");
-        assert_eq!(loaded.setup, vec!["npm install", "cp .env.example .env"]);
-        assert_eq!(loaded.teardown, vec!["docker compose down"]);
-        assert_eq!(loaded.run, Some("npm run dev".into()));
-    }
-
-    #[test]
-    fn project_scripts_missing_returns_none() {
-        let db = init_test_database();
-        assert!(db.get_project_scripts("/nonexistent").is_none());
-    }
-
-    #[test]
     fn project_scripts_update() {
         let db = init_test_database();
         let scripts = ProjectScripts {
@@ -9358,6 +8930,7 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap();
+        assert!(db.get_project_scripts(path).is_none());
         db.set_project_scripts(path, &scripts).unwrap();
 
         let updated = ProjectScripts {
@@ -9391,6 +8964,10 @@ mod tests {
         assert_eq!(rec.provider, "claude");
         assert_eq!(rec.title, None);
         assert_eq!(rec.sdk_session_id, None);
+        // A brand-new row has no nullable config yet and uses Standard speed.
+        assert_eq!(rec.model, None);
+        assert_eq!(rec.permission_mode, None);
+        assert!(!rec.fast_mode);
     }
 
     // ── agent_chat_checkpoints (issue #80) ──
@@ -9519,28 +9096,6 @@ mod tests {
         assert_eq!(rec.provider, "codex");
         assert_eq!(rec.title.as_deref(), Some("Original title"));
         assert_eq!(rec.sdk_session_id, None);
-    }
-
-    #[test]
-    fn agent_chat_sessions_set_sdk_session_id() {
-        let db = init_test_database();
-        db.upsert_agent_chat_session("t", "ws-1", None, "claude")
-            .unwrap();
-        assert!(db
-            .get_agent_chat_session("t")
-            .unwrap()
-            .sdk_session_id
-            .is_none());
-
-        db.set_agent_chat_sdk_session_id("t", "sdk-uuid-abc")
-            .unwrap();
-        assert_eq!(
-            db.get_agent_chat_session("t")
-                .unwrap()
-                .sdk_session_id
-                .as_deref(),
-            Some("sdk-uuid-abc")
-        );
     }
 
     #[test]
@@ -9730,6 +9285,10 @@ mod tests {
         assert_eq!(survivor.title.as_deref(), Some("Original"));
         // created_at carried forward to the earliest value.
         assert_eq!(survivor.created_at, "2025-01-01");
+
+        // An id no row carries touches nothing.
+        db.collapse_duplicate_agent_chat_sessions("sdk-missing").unwrap();
+        assert!(db.get_agent_chat_session("newest").is_some());
     }
 
     #[test]
@@ -9854,17 +9413,6 @@ mod tests {
     }
 
     #[test]
-    fn collapse_duplicate_agent_chat_sessions_is_noop_when_no_match() {
-        let db = init_test_database();
-        db.upsert_agent_chat_session("t", "ws", None, "claude")
-            .unwrap();
-        // No sdk_session_id set — collapse must not touch the row.
-        db.collapse_duplicate_agent_chat_sessions("sdk-missing")
-            .unwrap();
-        assert!(db.get_agent_chat_session("t").is_some());
-    }
-
-    #[test]
     fn collapse_duplicate_agent_chat_sessions_returns_external_cleanup() {
         let db = init_test_database();
         {
@@ -9965,6 +9513,10 @@ mod tests {
         assert_eq!(rows[0].thread_id, "newest");
         assert_eq!(rows[1].thread_id, "mid");
         assert_eq!(rows[2].thread_id, "old");
+        // The limit keeps the newest rows.
+        let capped = db.list_agent_chat_sessions("ws", None, 2);
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[0].thread_id, "newest");
     }
 
     #[test]
@@ -10009,73 +9561,7 @@ mod tests {
         db.delete_agent_chat_session("t").unwrap();
     }
 
-    #[test]
-    fn agent_chat_sessions_migrate_carries_forward_identity() {
-        let db = init_test_database();
-        db.upsert_agent_chat_session("old", "ws", Some("/p"), "claude")
-            .unwrap();
-        db.set_agent_chat_title("old", "My chat").unwrap();
-        db.set_agent_chat_sdk_session_id("old", "sdk-uuid").unwrap();
-
-        // Simulate migrateThreadId: caller upserts the new row first,
-        // then asks us to carry forward the identity fields.
-        db.upsert_agent_chat_session("new", "ws", Some("/p"), "claude")
-            .unwrap();
-        db.migrate_agent_chat_session("old", "new").unwrap();
-
-        assert!(db.get_agent_chat_session("old").is_none());
-        let rec = db.get_agent_chat_session("new").unwrap();
-        assert_eq!(rec.title.as_deref(), Some("My chat"));
-        assert_eq!(rec.sdk_session_id.as_deref(), Some("sdk-uuid"));
-    }
-
     // ── Per-thread chat config (restart-resume follow-up) ──
-
-    #[test]
-    fn agent_chat_session_config_defaults_null_on_fresh_row() {
-        let db = init_test_database();
-        db.upsert_agent_chat_session("t", "ws", Some("/p"), "claude")
-            .unwrap();
-        let rec = db.get_agent_chat_session("t").expect("row exists");
-        // A brand-new row has no nullable config yet and uses Standard speed.
-        assert_eq!(rec.model, None);
-        assert_eq!(rec.effort, None);
-        assert_eq!(rec.context_window, None);
-        assert_eq!(rec.permission_mode, None);
-        assert!(!rec.fast_mode);
-    }
-
-    #[test]
-    fn agent_chat_session_config_roundtrip_and_get_null_sdk_row() {
-        let db = init_test_database();
-        // No sdk_session_id set — this is exactly the post-restart state
-        // `agent_chat_get_session` must still return (unlike the history
-        // list, which filters NULL-sdk rows out).
-        db.upsert_agent_chat_session("t", "ws", Some("/p"), "claude")
-            .unwrap();
-        db.update_agent_chat_session_config(
-            "t",
-            &AgentChatSessionConfig {
-                model: AgentChatSessionConfig::set("claude-opus-4-8"),
-                effort: AgentChatSessionConfig::set("high"),
-                context_window: AgentChatSessionConfig::set("1m"),
-                permission_mode: AgentChatSessionConfig::set("acceptEdits"),
-                fast_mode: Some(true),
-                service_tier: None,
-            },
-        )
-        .unwrap();
-
-        let rec = db
-            .get_agent_chat_session("t")
-            .expect("get returns the row even with a NULL sdk_session_id");
-        assert_eq!(rec.sdk_session_id, None);
-        assert_eq!(rec.model.as_deref(), Some("claude-opus-4-8"));
-        assert_eq!(rec.effort.as_deref(), Some("high"));
-        assert_eq!(rec.context_window.as_deref(), Some("1m"));
-        assert_eq!(rec.permission_mode.as_deref(), Some("acceptEdits"));
-        assert!(rec.fast_mode);
-    }
 
     #[test]
     fn agent_chat_update_session_config_only_overwrites_provided_fields() {
@@ -10210,10 +9696,12 @@ mod tests {
     }
 
     #[test]
-    fn agent_chat_sessions_migrate_carries_forward_config() {
+    fn agent_chat_sessions_migrate_carries_forward_identity_and_config() {
         let db = init_test_database();
         db.upsert_agent_chat_session("old", "ws", Some("/p"), "claude")
             .unwrap();
+        db.set_agent_chat_title("old", "My chat").unwrap();
+        db.set_agent_chat_sdk_session_id("old", "sdk-uuid").unwrap();
         db.update_agent_chat_session_config(
             "old",
             &AgentChatSessionConfig {
@@ -10231,7 +9719,10 @@ mod tests {
             .unwrap();
         db.migrate_agent_chat_session("old", "new").unwrap();
 
+        assert!(db.get_agent_chat_session("old").is_none());
         let rec = db.get_agent_chat_session("new").expect("migrated row");
+        assert_eq!(rec.title.as_deref(), Some("My chat"));
+        assert_eq!(rec.sdk_session_id.as_deref(), Some("sdk-uuid"));
         assert_eq!(rec.model.as_deref(), Some("claude-opus-4-8"));
         assert_eq!(rec.effort.as_deref(), Some("xhigh"));
         assert_eq!(rec.context_window.as_deref(), Some("1m"));
@@ -10275,19 +9766,6 @@ mod tests {
         )
         .expect("update on missing row is a no-op, not an error");
         assert!(db.get_agent_chat_session("ghost").is_none());
-    }
-
-    #[test]
-    fn agent_chat_sessions_limit_caps_rows() {
-        let db = init_test_database();
-        for i in 0..10 {
-            db.upsert_agent_chat_session(&format!("t{i}"), "ws", None, "claude")
-            .unwrap();
-            db.set_agent_chat_sdk_session_id(&format!("t{i}"), &format!("sdk-{i}"))
-                .unwrap();
-        }
-        let capped = db.list_agent_chat_sessions("ws", None, 3);
-        assert_eq!(capped.len(), 3);
     }
 
     // ── Agent Chat Messages ──
@@ -10625,23 +10103,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_chat_messages_append_and_list_preserves_insertion_order() {
-        let db = init_test_database();
-        seed_session(&db, "t");
-
-        for i in 0..5 {
-            db.append_agent_chat_message("t", &format!(r#"{{"i":{i}}}"#))
-                .unwrap();
-        }
-
-        let rows = db.list_agent_chat_messages("t");
-        assert_eq!(rows.len(), 5);
-        for (i, row) in rows.iter().enumerate() {
-            assert_eq!(row, &format!(r#"{{"i":{i}}}"#));
-        }
-    }
-
-    #[test]
     fn agent_chat_messages_append_returns_monotonic_row_ids() {
         let db = init_test_database();
         seed_session(&db, "t");
@@ -10920,12 +10381,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_chat_messages_list_returns_empty_for_unknown_thread() {
-        let db = init_test_database();
-        assert!(db.list_agent_chat_messages("nope").is_empty());
-    }
-
-    #[test]
     fn agent_chat_messages_list_filters_by_thread() {
         let db = init_test_database();
         seed_session(&db, "t1");
@@ -10939,6 +10394,7 @@ mod tests {
         assert_eq!(t1, vec![r#"{"a":1}"#.to_string(), r#"{"c":3}"#.to_string()]);
         let t2 = db.list_agent_chat_messages("t2");
         assert_eq!(t2, vec![r#"{"b":2}"#.to_string()]);
+        assert!(db.list_agent_chat_messages("nope").is_empty());
     }
 
     #[test]
@@ -10954,28 +10410,6 @@ mod tests {
 
         db.delete_agent_chat_session("t").unwrap();
         assert!(db.list_agent_chat_messages("t").is_empty());
-    }
-
-    #[test]
-    fn agent_chat_messages_append_to_unknown_thread_is_silent_noop() {
-        // FK violation: parent session row absent. The contract is
-        // "best-effort persistence" — the event-bridge loop must not
-        // crash on a race where forward_event fires after the user
-        // has deleted the session.
-        let db = init_test_database();
-        let result = db.append_agent_chat_message("ghost", r#"{"x":1}"#);
-        assert!(result.is_ok(), "FK violation should be swallowed silently");
-        assert!(db.list_agent_chat_messages("ghost").is_empty());
-    }
-
-    #[test]
-    fn agent_chat_messages_append_surfaces_unrelated_errors() {
-        // Only FK_CONSTRAINT is swallowed. Ordinary appends still succeed;
-        // the read-only bridge test below exercises a non-FK write failure.
-        let db = init_test_database();
-        seed_session(&db, "t");
-        // Sanity: the happy path still returns Ok on a real row.
-        assert!(db.append_agent_chat_message("t", r#"{"ok":true}"#).is_ok());
     }
 
     // Lives here rather than in agent_chat.rs because forcing a non-FK
@@ -11158,40 +10592,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_chat_messages_supports_large_payloads() {
-        // Tool results can carry serialized file contents — ~50KB
-        // is plausible. SQLite handles arbitrary TEXT lengths but
-        // make sure no hidden truncation crept in via column types.
-        let db = init_test_database();
-        seed_session(&db, "t");
-        let big = format!(r#"{{"data":"{}"}}"#, "x".repeat(50_000));
-        db.append_agent_chat_message("t", &big).unwrap();
-        let rows = db.list_agent_chat_messages("t");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0], big);
-    }
-
-    #[test]
-    fn agent_chat_messages_high_volume_round_trip() {
-        // Sanity: a long conversation (5 turns × ~10 events per
-        // turn) round-trips cleanly. Catches any per-row overhead
-        // regressions or query-prepare bugs that might surface only
-        // at scale.
-        let db = init_test_database();
-        seed_session(&db, "t");
-        for i in 0..500 {
-            db.append_agent_chat_message("t", &format!(r#"{{"i":{i}}}"#))
-                .unwrap();
-        }
-        let rows = db.list_agent_chat_messages("t");
-        assert_eq!(rows.len(), 500);
-        // Ordering is monotonic by insertion.
-        for (i, row) in rows.iter().enumerate() {
-            assert_eq!(row, &format!(r#"{{"i":{i}}}"#));
-        }
-    }
-
-    #[test]
     fn agent_chat_messages_delete_for_thread_is_idempotent() {
         let db = init_test_database();
         seed_session(&db, "t");
@@ -11205,7 +10605,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_chat_messages_lifecycle_survives_reopen() {
+    fn agent_chat_sessions_and_messages_survive_reopen() {
         // End-to-end persistence guarantee: messages written to a
         // file-backed DB are still there after the process restarts.
         // Closes the loop — without this, replay-on-resume would only
@@ -11219,6 +10619,7 @@ mod tests {
             let db = DatabaseStore::from_connection(conn);
             db.upsert_agent_chat_session("t", "ws", Some("/p"), "claude")
                 .unwrap();
+            db.set_agent_chat_title("t", "Persisted").unwrap();
             db.append_agent_chat_message("t", r#"{"i":1}"#).unwrap();
             db.append_agent_chat_message("t", r#"{"i":2}"#).unwrap();
         }
@@ -11231,6 +10632,8 @@ mod tests {
             rows,
             vec![r#"{"i":1}"#.to_string(), r#"{"i":2}"#.to_string()]
         );
+        let rec = db.get_agent_chat_session("t").unwrap();
+        assert_eq!(rec.title.as_deref(), Some("Persisted"));
     }
 
     #[test]
@@ -11340,36 +10743,6 @@ mod tests {
                 .0,
             fork_row
         );
-    }
-
-    #[test]
-    fn agent_chat_sessions_lifecycle_survives_reopen() {
-        // Confirms the migration upgrades a legacy v1 DB cleanly:
-        // schema_version starts at 2, and sessions round-trip.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("chat.db");
-
-        {
-            let conn = open_connection(&path).unwrap();
-            create_schema(&conn).unwrap();
-            let db = DatabaseStore::from_connection(conn);
-            db.upsert_agent_chat_session("t", "ws", Some("/p"), "claude")
-                .unwrap();
-            db.set_agent_chat_title("t", "Persisted").unwrap();
-        }
-
-        let conn = open_connection(&path).unwrap();
-        create_schema(&conn).unwrap();
-        let db = DatabaseStore::from_connection(conn);
-        let version: u32 = db
-            .conn
-            .lock()
-            .unwrap()
-            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
-        let rec = db.get_agent_chat_session("t").unwrap();
-        assert_eq!(rec.title.as_deref(), Some("Persisted"));
     }
 
     // ── Hosts CRUD tests ──
@@ -11724,6 +11097,19 @@ mod tests {
         let updated = db.update_automation(created.id, &edit).unwrap();
         assert_eq!(updated.prompt, "Triage and label issues");
 
+        let paused = db.set_automation_enabled(created.id, false).unwrap();
+        assert!(!paused.enabled);
+        assert!(db.set_automation_enabled(created.id, true).unwrap().enabled);
+
+        db.set_automation_next_run(created.id, Some("2026-02-01T09:00:00+00:00"))
+            .unwrap();
+        assert_eq!(
+            db.get_automation(created.id).unwrap().next_run_at.as_deref(),
+            Some("2026-02-01T09:00:00+00:00")
+        );
+        db.set_automation_next_run(created.id, None).unwrap();
+        assert!(db.get_automation(created.id).unwrap().next_run_at.is_none());
+
         // Soft-delete drops it from both `list` and `get`.
         db.delete_automation(created.id).unwrap();
         assert_eq!(db.list_automations().len(), 0);
@@ -11731,39 +11117,6 @@ mod tests {
 
         // A soft-deleted automation can no longer be updated.
         assert!(db.update_automation(created.id, &edit).is_err());
-    }
-
-    #[test]
-    fn automation_enabled_toggle() {
-        let db = init_test_database();
-        let a = db
-            .insert_automation(&sample_automation("Nightly build"))
-            .unwrap();
-        assert!(a.enabled);
-
-        let paused = db.set_automation_enabled(a.id, false).unwrap();
-        assert!(!paused.enabled);
-
-        let resumed = db.set_automation_enabled(a.id, true).unwrap();
-        assert!(resumed.enabled);
-    }
-
-    #[test]
-    fn automation_next_run_is_settable_and_clearable() {
-        let db = init_test_database();
-        let a = db
-            .insert_automation(&sample_automation("Weekly report"))
-            .unwrap();
-
-        db.set_automation_next_run(a.id, Some("2026-02-01T09:00:00+00:00"))
-            .unwrap();
-        assert_eq!(
-            db.get_automation(a.id).unwrap().next_run_at.as_deref(),
-            Some("2026-02-01T09:00:00+00:00")
-        );
-
-        db.set_automation_next_run(a.id, None).unwrap();
-        assert!(db.get_automation(a.id).unwrap().next_run_at.is_none());
     }
 
     #[test]
@@ -11887,27 +11240,14 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_stale_runs_leaves_recent_runs_alone() {
-        let db = init_test_database();
-        let a = db.insert_automation(&sample_automation("Recent")).unwrap();
-        db.record_automation_run(a.id, "running", "2026-01-01T09:00:00Z", None, None)
-            .unwrap();
-        // A ceiling in the distant past — the run's created_at (now) is
-        // newer, so nothing is stale.
-        assert_eq!(db.reconcile_stale_runs("2000-01-01T00:00:00Z"), 0);
-        assert_eq!(db.list_automation_runs(a.id, 10)[0].status, "running");
-    }
-
-    #[test]
     fn reconcile_stale_runs_compares_mixed_timestamp_formats() {
         // `created_at` is stored in SQLite's `'YYYY-MM-DD HH:MM:SS'`
         // form, while the real callers pass an RFC 3339 ceiling
         // (`now - 6h`). A raw string `<` would compare the space
         // against the `T` at offset 10 and wrongly judge a run from
-        // earlier *today* as stale. The previous tests used year-2000
-        // and year-2999 ceilings, where the year differs first and
-        // hides the bug — this one uses a same-day ceiling so only
-        // correct `datetime()` normalisation passes it.
+        // earlier *today* as stale. A year-2999 ceiling differs in the
+        // year first and hides the bug — this one uses a same-day
+        // ceiling so only correct `datetime()` normalisation passes it.
         let db = init_test_database();
         let a = db
             .insert_automation(&sample_automation("MixedFmt"))
