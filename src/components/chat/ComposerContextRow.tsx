@@ -12,6 +12,7 @@ import { providerForWorkspace, providerRef } from "@/lib/source-control";
 import { cn } from "@/lib/utils";
 import { useActiveWorkspace } from "@/stores/app-store";
 
+import { COMPOSER_STRIP_SURFACE } from "./composer-surface";
 import { SCOPE_STRIP, SCOPE_STRIP_INSET } from "./pickers/ThreadScopeRow";
 
 interface Props {
@@ -38,7 +39,12 @@ export function ComposerContextRow({ projectRoot, isHomeWorkspace, branch }: Pro
         className={SCOPE_STRIP}
         data-mobile-scope-strip
       >
-        <div className="flex min-w-0 items-center gap-1 text-label text-subtle-foreground">
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-1 rounded-sm text-label text-subtle-foreground",
+            COMPOSER_STRIP_SURFACE,
+          )}
+        >
           <span
             className="inline-flex h-6.5 min-w-0 shrink-0 items-center gap-1.5 px-1.5"
             title={projectRoot}
@@ -89,7 +95,8 @@ function PullRequestChip() {
       }}
       title={`${provider.nounTitle} ${ref} — ${humanizePrState(workspace.pr_state) ?? ""}`}
       className={cn(
-        "inline-flex h-6.5 shrink-0 items-center gap-1 rounded-sm px-1.5 font-mono text-label font-medium transition-[background-color] duration-100 hover:enabled:bg-sel",
+        "inline-flex h-6.5 shrink-0 items-center gap-1 rounded-sm px-1.5 font-mono text-label font-medium hover:enabled:bg-[image:linear-gradient(var(--color-sel),var(--color-sel))]",
+        COMPOSER_STRIP_SURFACE,
         prStatusTextClass(prState),
       )}
     >
