@@ -149,6 +149,14 @@ pub(super) fn publish_finished<R: Runtime>(app: &AppHandle<R>, child: &str) -> R
         Phase::Stopped(reason) => reason.note().into(),
         _ => return Ok(()),
     };
+    let text = if let Some(branch) = record.worktree.as_ref().and_then(|tree| tree["branch"].as_str()) {
+        match record.worktree.as_ref().and_then(|tree| tree["path"].as_str()) {
+            Some(path) => format!("{text}\n\nWorktree: {path}\nBranch: {branch}"),
+            None => format!("{text}\n\nBranch: {branch}"),
+        }
+    } else {
+        text
+    };
     let result = record.result.clone().unwrap_or(PublishedResult {
         version: 1,
         run_id: record.latest_terminal_run_id.clone(),
@@ -282,7 +290,7 @@ pub(crate) fn restoration_held<R: Runtime>(app: &AppHandle<R>, child: &str, reas
 }
 
 pub(super) fn task_receipt(record: &TaskRecord) -> Value {
-    json!({"task_id":record.task_id,"child_thread_id":record.child_thread_id,"chat_url":record.child_thread_id.as_ref().map(|id|format!("codemux-chat://v1/{id}")),"status":record.status,"result":record.result,
+    json!({"task_id":record.task_id,"child_thread_id":record.child_thread_id,"chat_url":record.child_thread_id.as_ref().map(|id|format!("codemux-chat://v1/{id}")),"status":record.status,"result":record.result,"isolation":record.isolation,"worktree":record.worktree,
         "started":{"task_id":record.task_id,"child_thread_id":record.child_thread_id,"thread":record.child_thread_id,"title":record.title,"provider":record.provider,"model":record.model,"effort":record.effort},
         "wait_until":record.wait_until,"preparation_state":record.preparation_state,"note":"This task is durable. Each finished result is delivered independently. For another round use a fresh delegation key and a complete brief."})
 }
@@ -389,6 +397,11 @@ fn event_child_run(event: &ProviderRuntimeEvent) -> Option<&str> {
 pub(super) fn placement_for_child(db: &DatabaseStore, child: &str) -> Placement {
     db.get_follow_up_task(child)
         .map(|row| Placement::Worktree(super::super::follow_ups::placement_of(&row)))
+        .or_else(|| {
+            let record = db.delegation_task_for_child(child).ok().flatten()?;
+            let branch = record.worktree?["branch"].as_str()?.to_owned();
+            Some(Placement::Worktree(WorktreePlacement { branch, suggestion: None }))
+        })
         .unwrap_or(Placement::Shared)
 }
 
@@ -554,7 +567,7 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
             publish_finished(app, child)?;
             // Publication and follow-up state live in separate stores. Repair
             // either crash window, including an already committed result.
-            if !task.placement.is_shared() {
+            if task.placement.is_suggestion() {
                 super::super::follow_ups::on_task_finished(app, child, outcome_id(&task.phase));
             }
         }

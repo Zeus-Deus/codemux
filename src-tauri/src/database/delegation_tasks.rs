@@ -14,6 +14,9 @@ fn same_admission_payload(saved: &str, requested: &Value) -> bool {
         if let Some(object) = value.as_object_mut() {
             object.remove("mode");
             object.remove("wait_ms");
+            if object.get("isolation").and_then(Value::as_str) == Some("shared") {
+                object.remove("isolation");
+            }
             // Older admissions omitted these optional fields entirely.
             for key in ["permission_mode", "target"] {
                 if object.get(key).is_some_and(Value::is_null) {
