@@ -1845,15 +1845,6 @@ async fn delegation_task_answer_accepts_only_an_owned_child_question() {
         db.admit_delegation_task(&task, None, &json!({})).unwrap();
     }
     ask(&app, &child, "t1", "storage");
-    let request = |id: &str, kind: &str, payload| forward_event(app.handle(), Event::RequestOpened {
-        thread_id: ThreadId(child.clone()), turn_id: TurnId("t1".into()),
-        request_id: RequestId(id.into()), request_kind: kind.into(), payload,
-        tool_use_id: None, subagent_id: None,
-    });
-    request("permission", "tool_approval", json!({"command": "npm run check"}));
-    request("callback", "user-input", json!({"questions": [{
-        "question": "Which database?", "options": [{"label": "SQLite"}], "allowOther": false,
-    }]}));
     let mut args = json!({
         "task_id": "local:foreign-question", "question_id": "storage",
         "client_request_id": "answer-storage", "answers": ["SQLite"],
@@ -1873,6 +1864,16 @@ async fn delegation_task_answer_accepts_only_an_owned_child_question() {
     assert_eq!(result["resolution"]["status"], "answered", "{result}");
     assert_eq!(result["resolution"]["answers"], json!(["SQLite"]));
     assert_eq!(answer(args.clone()).await.unwrap()["operation_id"], result["operation_id"]);
+
+    let request = |id: &str, kind: &str, payload| forward_event(app.handle(), Event::RequestOpened {
+        thread_id: ThreadId(child.clone()), turn_id: TurnId("callback-turn".into()),
+        request_id: RequestId(id.into()), request_kind: kind.into(), payload,
+        tool_use_id: None, subagent_id: None,
+    });
+    request("permission", "tool_approval", json!({"command": "npm run check"}));
+    request("callback", "user-input", json!({"questions": [{
+        "question": "Which database?", "options": [{"label": "SQLite"}], "allowOther": false,
+    }]}));
 
     args["client_request_id"] = json!("answer-callback");
     args["question_id"] = json!("permission");
