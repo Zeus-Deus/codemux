@@ -2479,7 +2479,9 @@ impl OpenCodeSession {
                 });
             return Err(ProviderError::RpcError { message });
         }
-        self.set_ask_permissions(false).await?;
+        if let Err(error) = self.set_ask_permissions(false).await {
+            log::warn!("Could not restore the chat permission rules during shutdown: {error}");
+        }
         {
             let mut ctx = self.event_ctx.lock().await;
             if ctx.turn_active {
@@ -6545,6 +6547,37 @@ pub(crate) mod tests {
             } => {}
             other => panic!("wrong event: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_emits_closed_when_ask_permission_cleanup_fails() {
+        let mut server = Server::new_async().await;
+        let interrupt = server
+            .mock("POST", "/api/session/s/interrupt?resume=false")
+            .expect(2).with_status(200).create_async().await;
+        let inbox = server.mock("GET", "/api/session/s/inbox")
+            .with_body(r#"{"data":[]}"#).create_async().await;
+        let wait = server.mock("POST", "/api/experimental/session/s/wait")
+            .with_status(200).create_async().await;
+        let permissions = server.mock("GET", "/api/session/s")
+            .with_status(503).create_async().await;
+        let (session, _, mut events) = mock_session_api(
+            server.url(), "pw".into(), "s", super::super::api::OpenCodeApi::V2,
+        ).await;
+        session.ask_permissions_may_be_installed.store(true, Ordering::SeqCst);
+        session.event_ctx.lock().await.turn_active = true;
+
+        session.shutdown().await.unwrap();
+
+        interrupt.assert_async().await;
+        inbox.assert_async().await;
+        wait.assert_async().await;
+        permissions.assert_async().await;
+        assert!(session.teardown_complete.load(Ordering::Relaxed));
+        assert!(matches!(events.try_recv().unwrap(), ProviderRuntimeEvent::TurnCompleted { .. }));
+        assert!(matches!(events.try_recv().unwrap(), ProviderRuntimeEvent::SessionStateChanged {
+            status: SessionStatus::Closed, ..
+        }));
     }
 
     #[test]
