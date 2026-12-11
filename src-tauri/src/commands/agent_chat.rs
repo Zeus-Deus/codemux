@@ -5939,14 +5939,19 @@ pub async fn agent_chat_respond_to_request_guarded<R: Runtime>(
 ) -> Result<(), String> {
     // An answer to a user-input request (AskUserQuestion and its kin) grants
     // no tool permission, so a supervised controller may send one.
+    let is_question = || app.try_state::<NativeControlState>().is_some_and(|state| {
+        state.request_kind(&thread_id.0, &request_id.0).as_deref() == Some("user-input")
+    });
     let answers_question = control.is_some()
-        && matches!(decision, ApprovalDecision::Allow { updated_input: Some(_), .. })
-        && app.try_state::<NativeControlState>().is_some_and(|state| {
-            state.request_kind(&thread_id.0, &request_id.0).as_deref() == Some("user-input")
-        });
+        && matches!(decision, ApprovalDecision::Allow { updated_input: Some(_), updated_permissions: None })
+        && is_question();
+    let from_agent = control.as_ref().is_some_and(|control| control.caller.thread_id().is_some());
     if let Some(control) = &control {
         control.verify_target(provider, &thread_id.0)?;
         control.verify(&app)?;
+        if from_agent && !answers_question {
+            return Err("permission_denied: only a user-input question can be answered by an agent".into());
+        }
         if control.caller.access != crate::agent_control::ControlAccess::FullAccess
             && !answers_question
             && !matches!(
@@ -5993,6 +5998,9 @@ pub async fn agent_chat_respond_to_request_guarded<R: Runtime>(
                 "stale_provider_callback: no current-process request matches this ID".into(),
             );
         }
+    }
+    if from_agent && !is_question() {
+        return Err("stale_provider_callback: the user-input question is no longer pending".into());
     }
     let dispatch_decision = if control.is_some()
         && !answers_question

@@ -5,7 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { turnPermissionMode } from "@/lib/agent-chat/mode-compatibility";
 import type { AsyncQuestionItem } from "@/lib/agent-chat/types";
 import { toast } from "@/lib/toast";
@@ -18,6 +18,7 @@ import { COMPOSER_OVERLAY_CARD } from "./composer-overlay";
 import { cn } from "@/lib/utils";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import { randomUUID } from "@/lib/uuid";
+import type { ConversationSearchTarget } from "@/stores/conversation-search-store";
 
 const draftKey = (threadId: string, id: string) =>
   `codemux:question-draft:${threadId}:${id}`;
@@ -37,10 +38,14 @@ export function AsyncQuestionPanel({
   items,
   threadId,
   working,
+  focusRequest,
+  onFocusHandled,
 }: {
   items: AsyncQuestionItem[];
   threadId: string;
   working: boolean;
+  focusRequest?: ConversationSearchTarget | null;
+  onFocusHandled?: (nonce: number) => void;
 }) {
   const pending = items.filter(
     (i) =>
@@ -49,9 +54,18 @@ export function AsyncQuestionPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const index = Math.max(
     0,
-    pending.findIndex((i) => i.question.id === selectedId),
+    pending.findIndex((i) => i.question.id === (focusRequest?.pendingInput?.id ?? selectedId)),
   );
   const selected = pending[index];
+  const sectionRef = useRef<HTMLElement>(null);
+  const questionId = selected?.question.id;
+  useEffect(() => {
+    if (!focusRequest || !questionId || questionId !== focusRequest.pendingInput?.id ||
+        !sectionRef.current) return;
+    sectionRef.current.focus({ preventScroll: true });
+    setSelectedId(questionId);
+    onFocusHandled?.(focusRequest.nonce);
+  }, [focusRequest, questionId, onFocusHandled]);
   const [error, setError] = useState<string | null>(null);
   const act = useCallback(
     async (id: string, action: QuestionAction) => {
@@ -69,7 +83,7 @@ export function AsyncQuestionPanel({
   // reopened; the panel above the composer is only for open questions.
   if (!selected) return null;
   return (
-    <QuestionsSection entryId={selected.question.id}>
+    <QuestionsSection entryId={selected.question.id} sectionRef={sectionRef}>
       <div className={CHAT_COLUMN_OUTER}>
         <div className={cn(CHAT_COLUMN_INNER, COMPOSER_OVERLAY_CARD)}>
           {selected && (
@@ -154,15 +168,19 @@ export function AsyncQuestionPanel({
  *  arrives but not when the pane remounts on a tab or session switch. */
 function QuestionsSection({
   entryId,
+  sectionRef,
   children,
 }: {
   entryId: string;
+  sectionRef: Ref<HTMLElement>;
   children: ReactNode;
 }) {
   const ease = useEaseInOnce(entryId);
   return (
     <section
       aria-label="Agent questions"
+      ref={sectionRef}
+      tabIndex={-1}
       className={cn(
         "pb-2",
         ease && "animate-in fade-in-0 slide-in-from-bottom-2 duration-150 ease-out",

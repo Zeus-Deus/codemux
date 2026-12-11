@@ -17,14 +17,14 @@ use crate::agent_provider::{
 use crate::database::delegation_tasks::{
     PendingRequest, PublishedResult, TaskRecord, TaskStatus, WorkState,
 };
-use crate::database::DatabaseStore;
+use crate::database::{AgentChatSessionConfig, DatabaseStore};
 use crate::mcp::registry::{HostCaller, HostTools};
 use crate::mcp::runtime::{prefix_tool_name, McpTool};
-use crate::state::AppStateStore;
+use crate::state::{AppStateStore, PaneId, WorkspacePresetLayout};
+use crate::workspace_service::{Checkpoint, WorktreeBase, WorktreeRequest};
 
 use super::agent_chat::{
-    fallback_permission_mode, forward_event,
-    resolve_start_permission_mode, send_turn_with_context, thread_id_for_event, TurnOrigin,
+    forward_event, send_turn_with_context, thread_id_for_event, TurnOrigin,
 };
 use super::usage_resume::{self, now_ms, queued_turn};
 
@@ -61,9 +61,9 @@ pub(super) const CANDIDATES: [ProviderKind; 6] = [
 /// Agent-only instructions; display text contains the supplied brief.
 const CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: another coding agent handed you this task and will read your final message. Work independently. Ask a question if truly blocked; it reaches the coordinator. Otherwise choose a safe option and explain it. End with a short report: what you changed (files), how you checked it, and anything left undone.";
 /// The footer for a started suggested task, which runs on its own branch.
-pub(crate) const WORKTREE_CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: the user started this task from another chat's suggestions; that chat will read your final message. You are in your own git worktree on a new branch made from that chat's latest commit (its uncommitted edits are not here). Work independently. Ask a question if truly blocked; it reaches the coordinator. Otherwise choose a safe option and explain it. When done, COMMIT all of your work on this branch (do not push, do not switch branches) so it can be merged back; leave nothing uncommitted. End with a short report: what you changed (files), the commit(s), how you checked it, and anything left undone.";
+pub(crate) const WORKTREE_CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: this task came from another chat, which will read your final message. You are in your own git worktree on a new branch made from that chat's latest commit (its uncommitted edits are not here). Work independently. Ask a question if truly blocked; it reaches the coordinator. Otherwise choose a safe option and explain it. When done, COMMIT all of your work on this branch (do not push, do not switch branches) so it can be merged back; leave nothing uncommitted. End with a short report: what you changed (files), the commit(s), how you checked it, and anything left undone.";
 
-const TOOL_DESCRIPTION: &str = "Delegate a self-contained task to another installed coding agent in a background chat on this device. Each child gets its own workspace, nested under yours in the same folder. The child sees only the brief. Results arrive independently through durable automatic delivery. Use client_request_id for retries: the same key and unchanged task arguments return the same task and child; async/wait controls may change on a retry. mode defaults to async; wait waits at most 20 seconds without cancelling on timeout. Use task_status/task_cancel with task_id; child_thread_id is a different identity. Read a complete terminal result with task_status to acknowledge its automatic delivery. Chat links use codemux-chat://v1/<threadId>. For another independent review round, delegate again with a fresh key and complete brief. End your turn after async delegation; do not poll. If the brief asks you to report to a coordinator, use thread_send to that chat.";
+const TOOL_DESCRIPTION: &str = "Delegate a self-contained task to another installed coding agent in a background chat on this device. Each child gets its own background workspace. Use isolation=worktree for a new branch at your current Git commit; uncommitted edits are not carried over. The default isolation=shared uses your working directory. The child sees only the brief. Results arrive independently through durable automatic delivery. Use client_request_id for retries: the same key and unchanged task arguments return the same task and child; async/wait controls may change on a retry. mode defaults to async; wait waits at most 20 seconds without cancelling on timeout. Use task_status, task_cancel or task_answer with task_id; child_thread_id is a different identity. Read a complete terminal result with task_status to acknowledge its automatic delivery. Chat links use codemux-chat://v1/<threadId>. For another independent review round, delegate again with a fresh key and complete brief. End your turn after async delegation; do not poll. If the brief asks you to report to a coordinator, use thread_send to that chat.";
 
 mod durable;
 #[cfg(test)]
@@ -146,8 +146,7 @@ pub(crate) enum Placement {
     /// delegated it closes.
     #[default]
     Shared,
-    /// A suggested task the user started: its own workspace on its own git
-    /// worktree branch.
+    /// An isolated delegated or suggested task on its own git branch.
     Worktree(WorktreePlacement),
 }
 
@@ -156,12 +155,16 @@ pub(crate) struct WorktreePlacement {
     pub branch: String,
     /// `<suggest_tasks tool call id>#<index>`: the card row this task
     /// fills, sent as the row's `parent_item_id`.
-    pub suggestion: String,
+    pub suggestion: Option<String>,
 }
 
 impl Placement {
     fn is_shared(&self) -> bool {
         matches!(self, Self::Shared)
+    }
+
+    fn is_suggestion(&self) -> bool {
+        matches!(self, Self::Worktree(placement) if placement.suggestion.is_some())
     }
 
     /// Where the user goes to watch the child, for activity lines.
@@ -511,7 +514,7 @@ impl DelegationState {
             task.phase = phase;
             task.finished_at_ms = Some(now_ms());
             task.refresh_activity();
-            let worktree_outcome = (!task.placement.is_shared()).then(|| outcome_id(&task.phase));
+            let worktree_outcome = (task.placement.is_suggestion()).then(|| outcome_id(&task.phase));
             (task.parent.clone(), worktree_outcome)
         };
         if let Err(error) = publish_finished(app, child) {
@@ -596,35 +599,8 @@ pub(crate) fn parse_provider(id: &str) -> Option<ProviderKind> {
         .find(|kind| provider_id(*kind) == id.trim().to_ascii_lowercase())
 }
 
-/// Whether a parent may delegate: only Claude and Codex chats, and only in
-/// Full access. `mode` is Claude's LIVE mode (the Plan/Ask pills switch it)
-/// or the mode a Codex session started with.
-pub(crate) fn parent_is_full(provider: ProviderKind, mode: Option<&str>) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && resolve_start_permission_mode(provider, mode.map(str::to_string)).as_deref()
-            == fallback_permission_mode(provider)
-}
-
-/// The picker's name for a permission mode, for the refusal sentence.
-fn mode_label(mode: Option<&str>) -> String {
-    match mode {
-        Some("plan") => "Plan mode".into(),
-        // Also where a Claude chat lands after a plan is accepted.
-        Some("default") => "Supervised".into(),
-        Some("acceptEdits") => "Auto-accept edits".into(),
-        Some("read-only") => "Read only".into(),
-        Some("workspace-write") => "Workspace write".into(),
-        Some(other) => other.into(),
-        None => "an unknown mode".into(),
-    }
-}
-
 /// Installed provider families; native policy checks qualify each invocation.
-pub(crate) fn offered_agents(
-    _caller: &HostCaller,
-    _caller_is_child: bool,
-    is_installed: impl Fn(ProviderKind) -> bool,
-) -> Vec<ProviderKind> {
+pub(super) fn offered_agents(is_installed: impl Fn(ProviderKind) -> bool) -> Vec<ProviderKind> {
     CANDIDATES
         .into_iter()
         .filter(|kind| is_installed(*kind))
@@ -774,7 +750,7 @@ fn snapshot(child_thread_id: &str, task: &Task) -> SubagentSnapshot {
         subagent_id: format!("{DELEGATED_ROW_PREFIX}{child_thread_id}"),
         parent_item_id: match &task.placement {
             Placement::Shared => task.tool_call_id.clone(),
-            Placement::Worktree(worktree) => Some(worktree.suggestion.clone()),
+            Placement::Worktree(worktree) => worktree.suggestion.clone().or_else(|| task.tool_call_id.clone()),
         },
         name: Some(provider_label(task.provider).to_string()),
         agent_type: Some(provider_id(task.provider).to_string()),
@@ -825,6 +801,12 @@ fn delegate_tool(agents: &[ProviderKind]) -> McpTool {
                 "mode": { "type": "string", "enum": ["async", "wait"], "default": "async" },
                 "wait_ms": { "type": "integer", "minimum": 0, "maximum": 20000 },
                 "role": { "type": "string" },
+                "isolation": {
+                    "type": "string",
+                    "enum": ["shared", "worktree"],
+                    "default": "shared",
+                    "description": "Worktree creates a new local Git checkout from your current commit. Uncommitted parent edits are not carried over."
+                },
                 "permission_mode": { "type": "string", "description":"Optional exact native mode, bounded by the calling chat. Omit to inherit safely." },
                 "effort": {
                     "type": "string",
@@ -864,18 +846,14 @@ impl<R: Runtime> DelegationHost<R> {
 }
 
 impl<R: Runtime> DelegationHost<R> {
-    fn delegate_tools(&self, caller: &HostCaller) -> Vec<McpTool> {
-        let (Some(db), Some(state)) = (
-            self.app.try_state::<DatabaseStore>(),
-            self.app.try_state::<DelegationState>(),
-        ) else {
+    fn delegate_tools(&self) -> Vec<McpTool> {
+        let Some(db) = self.app.try_state::<DatabaseStore>() else {
             return Vec::new();
         };
-        if !setting_on(&db) {
+        if !setting_on(&db) || self.app.try_state::<DelegationState>().is_none() {
             return Vec::new();
         }
-        let is_child = state.is_running_child(&caller.thread_id);
-        let agents = offered_agents(caller, is_child, self.is_installed);
+        let agents = offered_agents(self.is_installed);
         if agents.is_empty() && !profile_instances_configured(&db) {
             Vec::new()
         } else {
@@ -883,6 +861,7 @@ impl<R: Runtime> DelegationHost<R> {
                 delegate_tool(&agents),
                 task_tool("task_status"),
                 task_tool("task_cancel"),
+                task_answer_tool(),
             ]
         }
     }
@@ -892,7 +871,7 @@ impl<R: Runtime> DelegationHost<R> {
 /// (`follow_ups`). The registry installs a single host.
 impl<R: Runtime> HostTools for DelegationHost<R> {
     fn tools_for(&self, caller: &HostCaller) -> Vec<McpTool> {
-        let mut tools = self.delegate_tools(caller);
+        let mut tools = self.delegate_tools();
         tools.extend(super::follow_ups::tool_for(&self.app, caller));
         tools
     }
@@ -906,6 +885,15 @@ impl<R: Runtime> HostTools for DelegationHost<R> {
         run_id: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Value>> + Send + 'a>> {
         Box::pin(async move {
+            if name == prefix_tool_name("codemux", "task_answer") {
+                let result = match &caller.control {
+                    Some(control) => crate::agent_control::service::task_answer(&self.app, control, args.clone())
+                        .await
+                        .map_err(|error| error.to_string()),
+                    None => Err("Native parent chat authority is required to answer a task question.".into()),
+                };
+                return Some(mcp_result(result));
+            }
             if name != prefix_tool_name("codemux", TOOL_NAME) {
                 return self.call(caller, name, args);
             }
@@ -1003,13 +991,26 @@ impl<R: Runtime> HostTools for DelegationHost<R> {
                 Ok((None, None))
                 }
             }.await;
-            let result = validation.and_then(|(resolved, retry)| match retry {
-                Some(receipt) => Ok(receipt),
-                None => delegate_with_call(&self.app, caller,
-                    &arguments, self.is_installed, call_id, run_id, true,
-                    resolved,
-                ),
-            });
+            let result = match validation {
+                Ok((_, Some(receipt))) => Ok(receipt),
+                Ok((resolved, None)) if arguments["isolation"] == "worktree" => {
+                    let app = self.app.clone();
+                    let caller = caller.clone();
+                    let is_installed = self.is_installed;
+                    let call_id = call_id.map(str::to_string);
+                    let run_id = run_id.map(str::to_string);
+                    tokio::task::spawn_blocking(move || {
+                        delegate_with_call(&app, &caller, &arguments, is_installed,
+                            call_id.as_deref(), run_id.as_deref(), true, resolved)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result)
+                }
+                Ok((resolved, None)) => delegate_with_call(&self.app, caller,
+                    &arguments, self.is_installed, call_id, run_id, true, resolved),
+                Err(error) => Err(error),
+            };
             let result = match result {
                 Ok(mut receipt) => {
                     if args["mode"] == "wait" {
@@ -1038,6 +1039,19 @@ impl<R: Runtime> HostTools for DelegationHost<R> {
                                     receipt["result"] = Value::Null;
                                     receipt["wait_released"] = json!(true);
                                     break;
+                                }
+                                if task.status == TaskStatus::Waiting {
+                                    match task_status_value(&self.app.state::<DatabaseStore>(), &task) {
+                                        Ok(attention) if attention["has_pending_question"] == true || attention["has_pending_approval"] == true => {
+                                            receipt = task_receipt(&task);
+                                            for key in ["has_pending_question", "has_pending_approval", "pending_questions", "pending_callbacks"] {
+                                                receipt[key] = attention[key].clone();
+                                            }
+                                            break;
+                                        }
+                                        Err(error) => return Some(mcp_result(Err(error))),
+                                        _ => {}
+                                    }
                                 }
                                 if task.result.is_some() {
                                     let acknowledge=||self.app.state::<DatabaseStore>().acknowledge_delegation_result(&caller.thread_id,&id);
@@ -1118,6 +1132,16 @@ struct DelegateArgs {
     wait_ms: Option<u64>,
     role: Option<String>,
     permission_mode: Option<String>,
+    #[serde(default)]
+    isolation: Isolation,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Isolation {
+    #[default]
+    Shared,
+    Worktree,
 }
 
 /// Fold a top-level `model`/`effort` into a delegate `target`, refusing a
@@ -1151,7 +1175,7 @@ fn merge_into_target(
 }
 
 fn admission_payload(task: &Task, args: &DelegateArgs) -> Value {
-    json!({"provider":provider_id(task.provider),"title":task.title,"task":task.brief,"model":task.model,"effort":task.effort,"role":task.role,"mode":args.mode.as_deref().unwrap_or("async"),"wait_ms":args.wait_ms.unwrap_or(20000),"permission_mode":args.permission_mode,"target":args.target})
+    json!({"provider":provider_id(task.provider),"title":task.title,"task":task.brief,"model":task.model,"effort":task.effort,"role":task.role,"mode":args.mode.as_deref().unwrap_or("async"),"wait_ms":args.wait_ms.unwrap_or(20000),"permission_mode":args.permission_mode,"target":args.target,"isolation":args.isolation})
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -1298,6 +1322,20 @@ fn delegate_with_call<R: Runtime>(
         .unwrap_or_else(|| workspace.cwd.clone());
 
     let child = uuid::Uuid::new_v4().to_string();
+    let worktree = if args.isolation == Isolation::Worktree {
+        if workspace.host_id.is_some() || workspace.attach_only {
+            return Err("Worktree isolation requires a local Git workspace.".into());
+        }
+        let repo = crate::config::workspace_config::find_git_root(std::path::Path::new(&cwd))
+            .ok_or("Worktree isolation requires a Git repository.")?;
+        let sha = super::follow_ups::head_sha(std::path::Path::new(&cwd))?;
+        let label = crate::git::current_branch(std::path::Path::new(&cwd));
+        let branch = format!("delegate-{child}");
+        task.placement = Placement::Worktree(WorktreePlacement { branch: branch.clone(), suggestion: None });
+        Some((repo, branch, WorktreeBase::Commit { sha, label }))
+    } else {
+        None
+    };
     // Named before admission so the durable record points at it.
     let child_workspace = AppStateStore::reserve_workspace_id();
     // Serialize capacity reservation and durable admission for concurrent calls.
@@ -1352,20 +1390,26 @@ fn delegate_with_call<R: Runtime>(
         Ok((record, Some(siblings)))
     })?;
     if siblings.is_none() { return Ok(task_receipt(&record)); }
-    let tab_title = format!("{} · {}", provider_label(provider), task.title);
+    if let Some((repo, branch, base)) = worktree {
+        state.emit_card(app, &child);
+        let request = WorktreeRequest {
+            repo_path: repo.to_string_lossy().into_owned(),
+            branch,
+            new_branch: true,
+            base,
+            layout: WorkspacePresetLayout::Empty,
+            preset: None,
+            pr_number: None,
+            select: false,
+            initial_chat: None,
+            reserved_id: Some(child_workspace),
+        };
+        tauri::async_runtime::spawn(start_worktree(app.clone(), record.clone(), workspace_id, request));
+        return Ok(task_receipt(&record));
+    }
     let pane = app_state
         .create_chat_child_workspace(&child_workspace, &workspace_id, &cwd, &task.title)
-        .and_then(|_| {
-            app_state.create_background_chat_tab(
-                &child_workspace.0,
-                provider,
-                Some(cwd.clone()),
-                &child,
-                parent,
-                &[],
-                &tab_title,
-            )
-        });
+        .and_then(|_| open_delegated_child(app, &record, &child, provider));
     let pane_id = match pane {
         Ok(pane) => pane.0,
         Err(error) => {
@@ -1388,6 +1432,88 @@ fn delegate_with_call<R: Runtime>(
     state.emit_card(app, &child);
     tauri::async_runtime::spawn(run_starter(app.clone(), child, pane_id, cwd.into()));
     Ok(task_receipt(&record))
+}
+
+async fn start_worktree<R: Runtime>(
+    app: AppHandle<R>,
+    mut record: TaskRecord,
+    parent_workspace_id: String,
+    request: WorktreeRequest,
+) {
+    let Some(child) = record.child_thread_id.clone() else { return };
+    let Some(provider) = parse_provider(&record.provider) else { return };
+    let state = app.state::<DelegationState>();
+    let owned = app.clone();
+    let intent = record.clone();
+    let child_id = child.clone();
+    let checkpoint = Checkpoint::new(move || {
+        let db = owned.state::<DatabaseStore>();
+        if !owned.state::<DelegationState>().is_starting(&child_id) {
+            return Err("Task stopped during worktree creation".into());
+        }
+        if let Some(generation) = intent.admission_generation {
+            db.verify_delivery_generation(&intent.parent_thread_id, generation)?;
+        }
+        if let Some(caller) = &intent.caller {
+            crate::agent_control::service::authorize(&owned, caller).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    });
+    let prepared = async {
+        let created = super::workspace::create_delegated_worktree(app.clone(), request, &checkpoint).await?;
+        if created.adopted {
+            return Err("The task branch already has an open workspace.".into());
+        }
+        let db = app.state::<DatabaseStore>();
+        record.cwd = created.cwd.clone();
+        db.update_delegation_task(&record.task_id, |task| {
+            task.cwd = record.cwd.clone();
+            if let Some(worktree) = &mut task.worktree {
+                worktree["path"] = json!(record.cwd);
+            }
+        })?;
+        let app_state = app.state::<AppStateStore>();
+        app_state.set_workspace_parent(&created.workspace_id, Some(parent_workspace_id));
+        app_state.rename_workspace(&created.workspace_id, record.title.clone());
+        checkpoint.check()?;
+        let pane = open_delegated_child(&app, &record, &child, provider)?;
+        crate::state::emit_app_state(&app);
+        Ok::<_, String>((pane.0, PathBuf::from(created.cwd)))
+    }.await;
+    match prepared {
+        Ok((pane, cwd)) => run_starter(app.clone(), child, pane, cwd).await,
+        Err(error) if state.is_starting(&child) => {
+            state.finish(&app, &child, Phase::Failed(format!("Could not prepare task worktree: {}", readable_error(&error))));
+        }
+        Err(_) => {}
+    }
+}
+
+fn open_delegated_child<R: Runtime>(
+    app: &AppHandle<R>, record: &TaskRecord, child: &str, provider: ProviderKind,
+) -> Result<PaneId, String> {
+    let input = child_start_input(record, child, PathBuf::from(&record.cwd), provider);
+    let db = app.state::<DatabaseStore>();
+    // Save the admitted mode before a renderer or the guarded starter can
+    // open the chat. The guard checks this binding and configuration.
+    db.upsert_agent_chat_session(child, &record.workspace_id, Some(&record.cwd), &record.provider)?;
+    db.update_agent_chat_session_config(child, &AgentChatSessionConfig {
+        model: Some(input.model),
+        effort: Some(input.effort),
+        context_window: Some(input.context_window),
+        permission_mode: Some(input.permission_mode),
+        fast_mode: Some(input.fast_mode),
+        service_tier: input.service_tier,
+    })?;
+    db.set_agent_chat_title(child, &record.title)?;
+    if let Some(selection) = &record.selection {
+        crate::agent_control::selection::bind_new_thread(app, selection, child)
+            .map_err(|error| error.to_string())?;
+    }
+    app.state::<AppStateStore>().create_background_chat_tab(
+        &record.workspace_id, provider, Some(record.cwd.clone()), child,
+        &record.parent_thread_id, &[], &format!("{} · {}", provider_label(provider), record.title),
+    )
 }
 
 pub(crate) fn resume_followup<R:Runtime>(app:&AppHandle<R>,delivery:&str){
@@ -1450,6 +1576,21 @@ async fn select_opencode_plan<R: Runtime>(app: &AppHandle<R>, child: &str) -> Re
     }
 }
 
+fn child_start_input(
+    record: &TaskRecord, child: &str, cwd: PathBuf, provider: ProviderKind,
+) -> StartSessionInput {
+    let mut input = child_input(
+        child, cwd, provider, record.model.clone(), record.effort.clone(), record.permission_mode.clone(),
+    );
+    if let Some(selection) = &record.selection {
+        input.extra = selection.extra.clone();
+        input.context_window = selection.options.get("context_window").and_then(Value::as_str).map(str::to_string);
+        input.service_tier = selection.options.get("service_tier").and_then(Value::as_str).map(str::to_string);
+        input.fast_mode = selection.options.get("fast_mode").and_then(Value::as_bool).unwrap_or(false);
+    }
+    input
+}
+
 /// Start the child's session and send it the task. Holds the child's
 /// activity lock throughout, so a Stop that lands meanwhile interrupts the
 /// child only after the task text is in.
@@ -1481,35 +1622,13 @@ pub(crate) async fn run_starter<R: Runtime>(
     }
     let provider = task.provider;
     let record = match app.state::<DatabaseStore>().delegation_task_for_child(&child) { Ok(Some(record)) => record, _ => return };
-    let mut input = child_input(&child, cwd, provider, task.model, task.effort, record.permission_mode.clone());
     if let Some(selection) = &record.selection {
         if let Err(error) = crate::agent_control::selection::verify(&app, selection) {
             state.finish(&app, &child, Phase::Failed(error.to_string()));
             return;
         }
-        if let Err(error) =
-            crate::agent_control::selection::bind_new_thread(&app, selection, &child)
-        {
-            state.finish(&app, &child, Phase::Failed(error.to_string()));
-            return;
-        }
-        input.extra = selection.extra.clone();
-        input.context_window = selection
-            .options
-            .get("context_window")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        input.service_tier = selection
-            .options
-            .get("service_tier")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        input.fast_mode = selection
-            .options
-            .get("fast_mode")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
     }
+    let input = child_start_input(&record, &child, cwd, provider);
     // OpenCode starts in its default agent whatever the launch mode says, so
     // a Plan child selects the plan agent before its session and task start.
     if provider == ProviderKind::OpenCode && record.permission_mode.as_deref() == Some("plan") {
@@ -1609,7 +1728,10 @@ pub(super) enum ObservationEffect {
 impl ObservationEffect {
     pub(super) fn run<R: Runtime>(self, app: &AppHandle<R>) {
         match self {
-            Self::RefreshCard(child) => app.state::<DelegationState>().emit_card(app, &child),
+            Self::RefreshCard(child) => {
+                task_changes().notify_waiters();
+                app.state::<DelegationState>().emit_card(app, &child);
+            }
             Self::DeliverResults(parent) => {
                 task_changes().notify_waiters();
                 spawn_deliver(app, &parent, SETTLE_DELAY);
@@ -1727,45 +1849,72 @@ pub(super) fn observe<R: Runtime>(
                     ) {
                         task.has_pending_child_runs = true;
                     }
+                    if task.status.terminal() { return; }
                     match event {
-                        ProviderRuntimeEvent::RequestOpened {
-                            request_id,
-                            request_kind,
-                            ..
-                        } => {
-                            task.pending_request = Some(PendingRequest {
+                        ProviderRuntimeEvent::RequestOpened { request_id, request_kind, payload, .. } => {
+                            let request = PendingRequest {
                                 id: request_id.0.clone(),
-                                kind: if request_kind.contains("input") {
-                                    "user_input"
-                                } else {
-                                    "approval"
-                                }
-                                .into(),
+                                kind: if request_kind == "user-input" { "user_input" } else { "approval" }.into(),
                                 created_at: now_ms(),
-                            })
+                                summary: Some(callback_summary(request_kind, payload)),
+                                questions: (request_kind == "user-input")
+                                    .then(|| crate::agent_control::service::approval_questions(&payload["questions"])),
+                            };
+                            task.pending_callbacks.retain(|pending| pending.id != request.id);
+                            task.pending_callbacks.push(request.clone());
+                            task.pending_request = Some(request);
                         }
                         ProviderRuntimeEvent::QuestionsAsked { question, .. } => {
                             task.pending_request = Some(PendingRequest {
                                 id: question.id.clone(),
                                 kind: "user_input".into(),
                                 created_at: now_ms(),
-                            })
+                                summary: None,
+                                questions: None,
+                            });
                         }
                         ProviderRuntimeEvent::RequestResolved { request_id, .. }
-                        | ProviderRuntimeEvent::RequestResponseFailed { request_id, .. }
-                            if task
-                                .pending_request
-                                .as_ref()
-                                .is_some_and(|r| r.id == request_id.0) =>
-                        {
-                            task.pending_request = None
+                        | ProviderRuntimeEvent::RequestResponseFailed { request_id, .. } => {
+                            clear_callback(task, &request_id.0);
                         }
-                        ProviderRuntimeEvent::QuestionResolved { .. } => {
-                            task.pending_request = None
+                        ProviderRuntimeEvent::TurnCompleted { status, .. } if !matches!(status, TurnStatus::Success) => {
+                            task.pending_callbacks.clear();
                         }
                         _ => {}
                     }
                 });
+            match event {
+                ProviderRuntimeEvent::QuestionsAsked { question, .. } if is_child => {
+                    if let Err(error) = publish_question(app, &record, question) {
+                        log::warn!("Could not queue child question notification: {error}");
+                    }
+                }
+                ProviderRuntimeEvent::RequestOpened { request_id, request_kind, payload, .. }
+                    if is_child && request_kind == "user-input" =>
+                {
+                    let prompts = crate::agent_control::service::approval_questions(&payload["questions"]);
+                    let summary = callback_summary(request_kind, payload);
+                    if let Err(error) = publish_question_notification(app, &record, &request_id.0, &summary, &prompts, true) {
+                        log::warn!("Could not queue child question notification: {error}");
+                    }
+                }
+                ProviderRuntimeEvent::RequestResolved { request_id, .. }
+                | ProviderRuntimeEvent::RequestResponseFailed { request_id, .. } => {
+                    clear_question_delivery(&app.state::<DatabaseStore>(), &record, &request_id.0, true);
+                }
+                ProviderRuntimeEvent::TurnCompleted { status, .. } if !matches!(status, TurnStatus::Success) => {
+                    let db = app.state::<DatabaseStore>();
+                    for callback in record.pending_callbacks.iter().filter(|request| request.kind == "user_input") {
+                        clear_question_delivery(&db, &record, &callback.id, true);
+                    }
+                }
+                ProviderRuntimeEvent::QuestionResolved { question_id, resolution, .. }
+                    if matches!(resolution, crate::agent_provider::QuestionResolution::Answered {..} | crate::agent_provider::QuestionResolution::Dismissed) =>
+                {
+                    clear_question_delivery(&app.state::<DatabaseStore>(), &record, question_id, false);
+                }
+                _ => {}
+            }
         }
     }
     if is_parent && matches!(event, ProviderRuntimeEvent::TurnCompleted { .. }) {
@@ -1793,7 +1942,11 @@ pub(super) fn observe<R: Runtime>(
     }) else {
         return effects;
     };
-    if changed {
+    if changed || matches!(event,
+        ProviderRuntimeEvent::RequestOpened { .. } | ProviderRuntimeEvent::RequestResolved { .. }
+            | ProviderRuntimeEvent::RequestResponseFailed { .. } | ProviderRuntimeEvent::QuestionsAsked { .. }
+            | ProviderRuntimeEvent::QuestionResolved { .. })
+    {
         effects.push(ObservationEffect::RefreshCard(thread.clone()));
     }
     if let Some(reason) = failure {
@@ -1818,6 +1971,25 @@ pub(crate) fn on_user_turn<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     }
 }
 
+fn callback_summary(kind: &str, payload: &Value) -> String {
+    let detail = match kind {
+        "user-input" => payload["questions"][0]["question"].as_str().unwrap_or("The child needs an answer"),
+        "plan" => "Review the child’s plan",
+        _ => ["command", "tool_name", "tool", "path", "file_path", "title"]
+            .iter().find_map(|field| payload[*field].as_str())
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or("The child needs permission to use a tool"),
+    };
+    one_line(detail)
+}
+
+fn clear_callback(task: &mut TaskRecord, id: &str) {
+    task.pending_callbacks.retain(|request| request.id != id);
+    if task.pending_request.as_ref().is_some_and(|request| request.id == id) {
+        task.pending_request = task.pending_callbacks.last().cloned();
+    }
+}
+
 /// The user answered a request in a child's tab. Codex never reports that
 /// as `RequestResolved`, so without this its card would keep asking for an
 /// answer until the turn ends.
@@ -1826,8 +1998,18 @@ pub(crate) fn on_request_answered<R: Runtime>(
     thread_id: &str,
     request_id: &str,
 ) {
+    if let Some(db) = app.try_state::<DatabaseStore>() {
+        if let Ok(Some(task)) = db.delegation_task_for_child(thread_id) {
+            let _ = db.update_delegation_task(&task.task_id, |task| clear_callback(task, request_id));
+            clear_question_delivery(&db, &task, request_id, true);
+        }
+    }
     if let Some(state) = app.try_state::<DelegationState>() {
-        state.update(app, thread_id, |task| task.open_requests.remove(request_id));
+        if let Some((removed, _)) = state.update_state(app, thread_id, |task| task.open_requests.remove(request_id)) {
+            if removed {
+                state.emit_card(app, thread_id);
+            }
+        }
     }
 }
 
@@ -1958,7 +2140,7 @@ fn stop_closed_tasks<R: Runtime>(app: &AppHandle<R>, state: &DelegationState, th
         spawn_deliver(app, &parent, Duration::ZERO);
     }
     let children: Vec<_> = state.lock().tasks.iter()
-        .filter(|(_, task)| task.parent == thread && task.placement.is_shared())
+        .filter(|(_, task)| task.parent == thread && !task.placement.is_suggestion())
         .map(|(child, task)| (child.clone(), task.clone())).collect();
     for (child, task) in children {
         crate::delegation::authority::NativeAuthority::user_activity_thread(&child, true);
@@ -2260,6 +2442,15 @@ mod tests {
             let (event, waiting) = rx.recv_timeout(timeout).unwrap();
             assert!(matches!(event, ProviderRuntimeEvent::QuestionsAsked { .. }));
             assert!(waiting, "the task must be waiting when the question reaches the pane");
+            let db = handle.state::<DatabaseStore>();
+            let status = local_task_call(handle, "parent", &task_id, false).unwrap().unwrap().finish(handle).unwrap();
+            assert_eq!(status["has_pending_question"], true);
+            assert_eq!(status["has_pending_approval"], false);
+            assert_eq!(status["pending_questions"][0]["questions"][0]["title"], "Which storage?");
+            let deliveries = db.pending_message_deliveries().unwrap();
+            assert_eq!(deliveries.len(), 1);
+            assert_eq!(deliveries[0].thread_id, "parent");
+            assert!(deliveries[0].payload["input"]["text"].as_str().unwrap().contains("Which storage?"));
             let deadline = std::time::Instant::now() + timeout;
             while Arc::strong_count(&parent) < 2 {
                 assert!(std::time::Instant::now() < deadline, "the deferred card was never published");
@@ -2339,73 +2530,38 @@ mod tests {
     }
 
     #[test]
-    fn parent_must_be_in_full_access_by_its_live_mode() {
-        assert!(parent_is_full(
-            ProviderKind::Claude,
-            Some("bypassPermissions")
-        ));
-        assert!(
-            parent_is_full(ProviderKind::Claude, None),
-            "NULL is the provider default"
-        );
-        assert!(parent_is_full(
-            ProviderKind::Claude,
-            Some("danger-full-access")
-        ));
-        assert!(parent_is_full(
-            ProviderKind::Codex,
-            Some("danger-full-access")
-        ));
-        assert!(parent_is_full(
-            ProviderKind::Codex,
-            Some("bypassPermissions")
-        ));
-        // The Plan/Ask pills switch Claude's live mode to plan.
-        assert!(!parent_is_full(ProviderKind::Claude, Some("plan")));
-        // Accepting a plan leaves Claude in default (Supervised).
-        assert!(!parent_is_full(ProviderKind::Claude, Some("default")));
-        assert!(!parent_is_full(ProviderKind::Claude, Some("acceptEdits")));
-        assert!(!parent_is_full(
-            ProviderKind::Codex,
-            Some("workspace-write")
-        ));
-        assert!(!parent_is_full(ProviderKind::Codex, Some("plan")));
-        // Only Claude and Codex orchestrate.
-        assert!(!parent_is_full(ProviderKind::Cursor, Some("agent")));
-        assert!(!parent_is_full(ProviderKind::OpenCode, None));
-        assert_eq!(mode_label(Some("plan")), "Plan mode");
-        assert_eq!(mode_label(Some("default")), "Supervised");
+    fn delegate_catalog_keeps_installed_built_in_targets_in_order() {
+        let installed = |kind| matches!(kind, ProviderKind::Codex | ProviderKind::Claude | ProviderKind::Hermes);
+        assert_eq!(offered_agents(installed), vec![ProviderKind::Claude, ProviderKind::Codex]);
+        assert!(offered_agents(|_| false).is_empty());
     }
 
     #[test]
-    fn tool_is_listed_only_for_eligible_callers() {
-        let installed = |kind| {
-            [
-                ProviderKind::Codex,
-                ProviderKind::Claude,
-                ProviderKind::Hermes,
-            ]
-            .contains(&kind)
-        };
-        let claude = caller(ProviderKind::Claude, Some("plan"));
-        // Claude lists by setting alone; its live mode is checked per call.
-        assert_eq!(
-            offered_agents(&claude, false, installed),
-            vec![ProviderKind::Claude, ProviderKind::Codex],
-            "own provider allowed, Hermes never, candidate order kept"
-        );
-        assert_eq!(offered_agents(&claude, true, installed).len(),2,"app-owned children may delegate within the durable root budget");
-        assert!(
-            offered_agents(&claude, false, |_| false).is_empty(),
-            "nothing installed"
-        );
-        // Codex decides at session start, from the mode it started in.
-        let codex_full = caller(ProviderKind::Codex, Some("danger-full-access"));
-        assert_eq!(offered_agents(&codex_full, false, installed).len(), 2);
-        let codex_ask = caller(ProviderKind::Codex, Some("workspace-write"));
-        assert_eq!(offered_agents(&codex_ask, false, installed).len(),2);
-        let cursor = caller(ProviderKind::Cursor, Some("agent"));
-        assert_eq!(offered_agents(&cursor, false, installed).len(), 2);
+    fn worktree_isolation_defaults_to_shared_and_changes_retry_identity() {
+        let mut input = json!({"provider":"codex","task":"Inspect the committed project files.","title":"Inspect project"});
+        let requested = requested_task("parent", &input, |_| true).unwrap();
+        let omitted: DelegateArgs = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(omitted.isolation, Isolation::Shared);
+        input["isolation"] = json!("shared");
+        let explicit: DelegateArgs = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(admission_payload(&requested, &omitted), admission_payload(&requested, &explicit));
+        input["isolation"] = json!("worktree");
+        let isolated: DelegateArgs = serde_json::from_value(input).unwrap();
+        assert_ne!(admission_payload(&requested, &omitted), admission_payload(&requested, &isolated));
+        assert_eq!(delegate_tool(&[]).input_schema["properties"]["isolation"]["default"], "shared");
+    }
+
+    #[test]
+    fn worktree_delegation_keeps_the_delegate_card_identity() {
+        let mut task = task(0, Phase::Starting).in_worktree(WorktreePlacement {
+            branch: "delegate-example".into(),
+            suggestion: None,
+        });
+        task.tool_call_id = Some("call".into());
+        assert_eq!(snapshot("child", &task).parent_item_id.as_deref(), Some("call"));
+        let record = record_of("child", &task);
+        assert_eq!(record.isolation, "worktree");
+        assert_eq!(task_receipt(&record)["worktree"]["branch"], "delegate-example");
     }
 
     #[test]

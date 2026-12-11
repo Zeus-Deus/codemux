@@ -634,7 +634,7 @@ pub(crate) fn emit_changed<R: Runtime>(app: &AppHandle<R>, parent_thread_id: &st
 pub(crate) fn placement_of(row: &FollowUpTaskRow) -> WorktreePlacement {
     WorktreePlacement {
         branch: row.branch.clone(),
-        suggestion: format!("{}#{}", row.tool_call_id, row.index),
+        suggestion: Some(format!("{}#{}", row.tool_call_id, row.index)),
     }
 }
 

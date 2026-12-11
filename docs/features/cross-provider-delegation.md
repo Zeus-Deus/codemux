@@ -1,59 +1,93 @@
 # Cross-provider delegation
 
-A Full-access Claude or Codex chat can hand a task to another installed agent
-when you ask for it: *"have Codex add a slugify helper with tests, then review
-it"*, or *"ask Claude on opus at max effort to review this diff"*. The chat calls
-the `delegate_task` tool, Codemux opens the other agent as an ordinary chat in a
-tab beside it, and the agent's final report is posted back into the chat. The
-tool does nothing unless the model is asked to use another agent.
+Ask an agent to hand off a self-contained task to another chat, for example,
+“Delegate the parser review to a separate agent and check its findings.”
+Codemux opens a background child workspace and keeps the parent chat in
+focus. The child receives the brief and a request for a final report. Its
+provider loads the instructions for its own checkout.
 
-It is on by default. **Settings → Agent → Delegate to other agents** turns it
-off: Claude chats lose the tool right away, Codex chats from their next new chat.
+Collaboration is on by default. The **Let agents work with other chats**
+switch is under **Settings → Agents → Models & behavior**. Live calls check
+the setting. Tool lists already loaded by an adapter may update on a new
+session.
 
-## What you see
+## Checkouts
 
-- A card where the hand-off happened: provider, title, model and effort, status,
-  timer, one line of activity, **Stop** and **Open**. Contiguous hand-offs share
-  one card.
-- The child tab next to the chat. Focus stays where it was. The child is a
-  normal chat: watch it, answer it, or take it over.
-- Above the composer while the chat is idle: *Continues when Codex finishes*,
-  with Open, Stop and Stop all.
-- When the round is done, one **Delegated results** divider. Expanding it shows
-  exactly what the chat received. The chat then checks the work and answers.
+- `isolation: "shared"` uses the parent's working directory in a separate
+  chat workspace. It is the default.
+- `isolation: "worktree"` creates a branch and Git worktree from the parent's
+  current commit. It also works when the parent is itself in a linked
+  worktree. Uncommitted edits and untracked files stay in the parent checkout.
+  The parent needs a local Git workspace with at least one commit. Automatic
+  workspace setup is skipped so configured includes cannot copy local files
+  into the checkout.
 
-## How it behaves
+The isolated child runs in the new checkout and is asked to commit its
+changes on that branch. The task status and final report include the branch
+and worktree path. Codemux protects the checkout while the workspace is open
+and while its sessions are stopping. Stopping a task retains its files.
 
-| Situation | Result |
+## Questions, approvals, and results
+
+The parent card shows the task's provider, status, elapsed time, and activity.
+When the child needs input, the card shows the question or approval summary.
+**Open question** and **Review approval** go to the corresponding item in the
+child chat.
+
+A child's question is also queued for delivery to the parent, including its
+prompts and available answers. The parent can answer an open question on a
+task it directly delegated with `task_answer`, using the task ID, question
+ID, and one answer per prompt. Tool approvals and plan approvals require the
+person in the child chat. `task_status` shows pending questions and approvals
+and returns the complete terminal report when available. `task_cancel`
+stops the owned task and its descendants.
+
+Each task's result is stored and queued for delivery independently. Codemux
+delivers one when the parent can take another turn. If delivery is held
+because the parent or provider is unavailable, the stored result remains
+available. Reading the complete report with `task_status` acknowledges its
+automatic delivery.
+
+`delegate_task` returns a durable receipt with a task ID and child chat link.
+Pass a stable `client_request_id` to retry the same request without starting
+a second child. The default `mode: "async"` returns after admission.
+`mode: "wait"` can return the result or a pending interaction early and
+otherwise waits up to 20 seconds. A timeout leaves the task running.
+
+## Permissions and limits
+
+The child inherits a provider mode within the parent's effective permission
+ceiling. An explicit `permission_mode` must fit that ceiling too. A
+restricted or Plan chat can delegate where the target provider has a
+compatible reviewed mode. Codemux refuses an incompatible or unknown mode.
+
+A human request starts a work budget shared by the root and its descendants.
+The budget allows up to six new-work admissions across delegated tasks and
+agent-started chats, three executing at a time, and four delegation levels
+below the root. A chat waiting on its own children can yield an execution
+slot. Agent-generated messages do not reset the budget.
+
+## Stops and restarts
+
+| Situation | What happens |
 | --- | --- |
-| Several hand-offs in one request | One results message once all of them finish; a failure is posted at once |
-| The chat is busy, rate-limited or has no live session | The report waits; nothing is pushed into a running turn |
-| The child asks a question or needs approval | Card reads *Waiting for your answer in its tab*; answer there |
-| The child hits its usage limit | *Paused* until auto-resume runs; without auto-resume it fails with the reset time |
-| The child fails to start or errors | Card turns **Failed** with the reason; the chat is told and asked not to retry on its own |
-| Stop, close or New Chat in the parent | Its children stop too; nothing is posted |
-| Stop, close or a restart in a child tab | That task stops quietly and is noted in the round's report |
-| Codemux quits mid-task | On the next launch the card shows *Stopped*; nothing starts by itself |
+| The parent uses Stop | Codemux stops the delegation tree and suppresses its undelivered results. |
+| The parent closes or starts a new chat | Codemux stops the associated delegated runs, closes shared child workspaces, and keeps isolated checkouts. |
+| The child closes or fails to start | The task retains a stopped or failed outcome. |
+| The child reaches a usage limit | It pauses when auto-resume is armed. Otherwise the task reports the limit as a failure. |
+| Codemux restarts | Stored results remain available. A finished run can be reconciled from history. Eligible runs follow the existing restart-resume settings for their provider. Other unfinished runs are marked Interrupted, including admissions that never started. Live permission callbacks from the previous process expire. |
 
-Rules that keep it predictable:
+## Provider support
 
-- Only Full-access chats delegate (checked on the chat's live mode, so the
-  Plan and Ask pills refuse). Children run with full access too.
-- One level deep: a child is never offered the tool.
-- The child receives only the task text plus a short request for a final report.
-  It does not see the parent conversation; its own CLI loads `AGENTS.md`.
-- At most 3 running hand-offs per chat and 6 per user message. Failed tasks are
-  never re-run automatically. There are no time limits.
-- Children share the parent's working directory. Give parallel tasks separate
-  files.
+Local delegation is available from Codemux-owned agent chats using either a
+native host-tool adapter or the authenticated per-chat MCP gateway. The
+gateway requires the calling session to be identifiable. A provider with an
+opaque permission policy still needs a reviewed mode mapping to launch a
+child.
 
-## Coverage
-
-| Role | Providers |
-| --- | --- |
-| Can delegate | Claude Code; Codex (chats started in Full access) |
-| Can receive a task | Claude Code, Codex, OpenCode, Cursor, Grok Build (CLI on `PATH`) |
-
-Hermes is not supported yet in either role. In Supervised or Auto-accept-edits
-Claude chats the call needs approval and is then refused with a pointer to Full
-access.
+The tool lists installed built-in providers under `provider`. To select a
+specific configured instance, use `target.instance_id` from the provider
+catalog. Configured profile and custom ACP targets also need a compatible
+permission mapping. A task launched through this tool runs on the same
+device as the parent. User-granted SSH delegation uses a separate tool and
+separate target catalog.

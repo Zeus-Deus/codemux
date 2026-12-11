@@ -123,6 +123,28 @@ describe("async question panel", () => {
       screen.getByRole("region", { name: "Agent questions" }),
     ).not.toHaveClass("animate-in");
   });
+  it("focuses the linked question after it loads and keeps it selected after consuming the link", () => {
+    const second = item("q2");
+    second.question.questions[0].title = "Which theme?";
+    const focusRequest = {
+      threadId: "thread",
+      messageId: null,
+      turnId: null,
+      pendingInput: { id: "q2", kind: "question" as const },
+      nonce: 42,
+    };
+    const onFocusHandled = vi.fn();
+    const view = render(<AsyncQuestionPanel threadId="thread" items={[item()]} working
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(onFocusHandled).not.toHaveBeenCalled();
+    view.rerender(<AsyncQuestionPanel threadId="thread" items={[item(), second]} working
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(screen.getByText("Which theme?")).toBeVisible();
+    expect(screen.getByRole("region", { name: "Agent questions" })).toHaveFocus();
+    expect(onFocusHandled).toHaveBeenCalledWith(42);
+    view.rerender(<AsyncQuestionPanel threadId="thread" items={[item(), second]} working />);
+    expect(screen.getByText("Which theme?")).toBeVisible();
+  });
   it("supports free-text-only questions and leaves the normal composer keyboard alone", () => {
     const q = item();
     q.question.questions[0].options = [];

@@ -1394,7 +1394,7 @@ pub(super) struct RespondArgs {
 
 /// What `thread_status` shows of a user-input request's questions: what an
 /// outside caller needs to answer them, in the order `answers` follows.
-fn approval_questions(questions: &Value) -> Value {
+pub(crate) fn approval_questions(questions: &Value) -> Value {
     let rows: Vec<Value> = questions.as_array().into_iter().flatten().take(20).map(|question| json!({
         "question": question["question"].as_str().unwrap_or_default(),
         "header": question["header"].as_str().unwrap_or_default(),
@@ -1517,23 +1517,118 @@ pub(super) async fn thread_respond<R: Runtime>(app: &AppHandle<R>, caller: &Cont
 #[serde(deny_unknown_fields)]
 pub(super) struct AnswerArgs { workspace_id: String, thread_id: String, client_request_id: String, question_id: String, answers: Vec<String> }
 
-/// Answers a worker's open question for the person, through the same path as
-/// the question card. The answer never carries a permission-mode change: on
-/// the card the person can approve a plan and leave plan mode in one go, but
-/// an outside answer leaves the thread's mode as it is. The caller's
-/// authority travels with the answer and is rechecked until it reaches the
-/// worker, as a sent message's is. When Codemux, not the worker, refuses the
-/// answer for that authority, the caller gets the authority's code, not
-/// `question_answer_failed`: answering again would be refused the same way.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskAnswerArgs {
+    task_id: String,
+    question_id: String,
+    answers: Vec<Answer>,
+    client_request_id: String,
+}
+
+pub(crate) async fn task_answer<R: Runtime>(
+    app: &AppHandle<R>, caller: &ControlCaller, mut args: Value,
+) -> Result<Value, ControlError> {
+    use crate::database::delegation_tasks::TaskBackend;
+
+    let parent = caller.thread_id().ok_or_else(|| {
+        ControlError::new(ErrorCode::PermissionDenied, "Only the parent chat can answer a delegated task")
+    })?;
+    let input: TaskAnswerArgs = parse(args.clone())?;
+    identifier(&input.task_id, "task_id", 256)?;
+    identifier(&input.question_id, "question_id", 256)?;
+    identifier(&input.client_request_id, "client_request_id", 128)?;
+    authorize(app, caller)?;
+    let db = app.state::<DatabaseStore>();
+    let denied = || ControlError::new(ErrorCode::PermissionDenied, "Task is not owned by this parent chat");
+    let task = db.delegation_task(&input.task_id)?
+        .filter(|task| task.backend == TaskBackend::Local && task.parent_thread_id == parent)
+        .ok_or_else(denied)?;
+    let thread_id = task.child_thread_id.ok_or_else(denied)?;
+    if db.get_follow_up_task(&thread_id).is_some() {
+        return Err(denied());
+    }
+    args["thread_id"] = json!(thread_id);
+    if let Some(done) = recorded(app, caller, "task_answer", &args)? { return Ok(done); }
+    let mut authority = caller.clone();
+    authority.admitted = Some(super::AdmittedAuthority::Task { task_id: task.task_id });
+    authorize(app, &authority)?;
+    let target = Target { workspace_id: task.workspace_id, thread_id };
+    if db.async_question(&target.thread_id, &input.question_id).is_ok() {
+        let answers = input.answers.into_iter().map(|answer| match answer {
+            Answer::Text(text) => Ok(text),
+            Answer::Choices(_) => Err(ControlError::new(ErrorCode::InvalidArguments, "This question expects one text answer per prompt")),
+        }).collect::<Result<Vec<_>, _>>()?;
+        let input = AnswerArgs {
+            workspace_id: target.workspace_id,
+            thread_id: target.thread_id,
+            client_request_id: input.client_request_id,
+            question_id: input.question_id,
+            answers,
+        };
+        return answer_question(app, caller, "task_answer", args, input, authority).await;
+    }
+
+    let native = app.state::<NativeControlState>();
+    let pending = native.thread_runtime(&target.thread_id)
+        .and_then(|runtime| runtime.pending_approvals.into_iter().find(|request| request.request_id == input.question_id))
+        .ok_or_else(|| ControlError::new(ErrorCode::QuestionNotFound, "No pending question has this ID in the task"))?;
+    if pending.request_kind != "user-input" {
+        return Err(ControlError::new(ErrorCode::PermissionDenied, "Only the user can respond to this approval"));
+    }
+    let (record, provider) = resolve_thread(app, &target, true)?;
+    permission_ceiling(caller, provider, record.permission_mode.as_deref())?;
+    let updated = user_input_answer(provider, &pending.questions.unwrap_or(Value::Null), input.answers)?;
+    let decision = crate::agent_provider::ApprovalDecision::Allow {
+        updated_input: Some(updated),
+        updated_permissions: None,
+    };
+    let control = NativeControlGuard {
+        caller: authority, workspace_id: target.workspace_id.clone(), thread_id: target.thread_id.clone(),
+        provider, admission: None,
+    }.retain_admission(app);
+    let handle = pending.outside_handle;
+    let owned = app.clone();
+    let workspace_id = target.workspace_id.clone();
+    run_receipted(app, caller, "task_answer", &args, false, Some(&workspace_id), move |_| async move {
+        let current = owned.state::<NativeControlState>().pending_for_handle(&target.thread_id, &handle);
+        if !current.is_some_and(|request| request.request_id == input.question_id && request.request_kind == "user-input") {
+            return Err(ControlError::new(ErrorCode::QuestionClosed, "The question is no longer pending"));
+        }
+        let question_id = input.question_id;
+        agent_chat::agent_chat_respond_to_request_guarded(
+            owned, provider, ThreadId(target.thread_id.clone()), crate::agent_provider::RequestId(question_id.clone()), decision, Some(control),
+        ).await.map_err(|error| ControlError::from_text(error, ErrorCode::QuestionAnswerFailed))?;
+        Ok(json!({"workspace_id": target.workspace_id, "thread_id": target.thread_id, "question_id": question_id, "delivered": true}))
+    }).await
+}
+
+/// Deliver a conversation-owned answer through the question card's path.
+/// The answer carries no permission override. Authority is rechecked through
+/// provider dispatch, including the task's ownership and Stop disposition.
 pub(super) async fn thread_answer<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, args: Value) -> Result<Value, ControlError> {
+    if caller.thread_id().is_some() {
+        return Err(ControlError::new(ErrorCode::PermissionDenied, "Use task_answer to answer a task you delegated"));
+    }
+    let input: AnswerArgs = parse(args.clone())?;
+    answer_question(app, caller, "thread_answer", args, input, caller.clone()).await
+}
+
+async fn answer_question<R: Runtime>(
+    app: &AppHandle<R>,
+    caller: &ControlCaller,
+    tool: &'static str,
+    args: Value,
+    input: AnswerArgs,
+    authority: ControlCaller,
+) -> Result<Value, ControlError> {
     use crate::agent_provider::QuestionResolution;
     use crate::commands::async_questions::{answer_question_guarded, QuestionAction};
-    if caller.thread_id().is_some() { return Err(ControlError::new(ErrorCode::PermissionDenied, "Agents cannot answer questions meant for the person")); }
-    let input: AnswerArgs = parse(args.clone())?;
+
     identifier(&input.client_request_id, "client_request_id", 128)?;
     identifier(&input.question_id, "question_id", 256)?;
-    if let Some(done) = recorded(app, caller, "thread_answer", &args)? { return Ok(done); }
-    authorize(app, caller)?;
+    if let Some(done) = recorded(app, caller, tool, &args)? { return Ok(done); }
+    authorize(app, &authority)?;
     let target = Target { workspace_id: input.workspace_id.clone(), thread_id: input.thread_id.clone() };
     let (record, provider) = resolve_thread(app, &target, true)?;
     permission_ceiling(caller, provider, record.permission_mode.as_deref())?;
@@ -1549,14 +1644,14 @@ pub(super) async fn thread_answer<R: Runtime>(app: &AppHandle<R>, caller: &Contr
     }
     question.answer_text(&input.answers).map_err(|e| ControlError::new(ErrorCode::InvalidArguments, e))?;
     // The provider dedupes on the submission id, so a key keeps one.
-    let submission = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, json!(["codemux:thread_answer", caller.principal, input.client_request_id]).to_string().as_bytes()).to_string();
+    let submission = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, json!([format!("codemux:{tool}"), caller.principal, input.client_request_id]).to_string().as_bytes()).to_string();
     let AnswerArgs { workspace_id, thread_id, question_id, answers, .. } = input;
     let receipt_workspace = workspace_id.clone();
     let owned = app.clone();
     // Without this answer's Stop fence: the authority a new answer would meet.
-    let standing = NativeControlGuard { caller: caller.clone(), workspace_id: workspace_id.clone(), thread_id: thread_id.clone(), provider, admission: None };
+    let standing = NativeControlGuard { caller: authority, workspace_id: workspace_id.clone(), thread_id: thread_id.clone(), provider, admission: None };
     let control = standing.clone().retain_admission(app);
-    run_receipted(app, caller, "thread_answer", &args, false, Some(&receipt_workspace), move |_| async move {
+    run_receipted(app, caller, tool, &args, false, Some(&receipt_workspace), move |_| async move {
         let action = QuestionAction::Answer { answers, submission_id: submission.clone(), retry_unknown: false, permission_mode_override: None };
         let failed = |error: ControlError| authority_refusal(&owned, &standing).unwrap_or(error);
         let resolution = answer_question_guarded(owned.clone(), ThreadId(thread_id.clone()), question_id.clone(), action, Some(control))
