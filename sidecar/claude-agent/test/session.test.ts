@@ -519,6 +519,36 @@ describe("read-only Ask turns", () => {
     await session.close();
   });
 
+  test("checks plugin permissions for earlier background subagents during Ask", async () => {
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), recordingEmitter().emit);
+    try {
+      await session.sendTurn({ text: "Explain the code", readOnly: true });
+      Object.assign(fake, { getSettings: async () => ({ effective: { permissions: {} } }) });
+      const tool = "mcp__codemux__codemux_call_plugin_tool";
+      const hook = fake.capturedOptions!.hooks!.PreToolUse!.find(({ matcher }) => matcher?.includes(tool))!.hooks[0]!;
+      const input = {
+        hook_event_name: "PreToolUse" as const,
+        tool_name: tool,
+        tool_input: { name: "fixture__x", arguments: {} },
+        tool_use_id: "background-plugin",
+        session_id: "session",
+        transcript_path: "/fixture",
+        cwd: "/fixture",
+      };
+      expect(await hook(input, input.tool_use_id, { signal })).toEqual({});
+      const agent_id = "background-agent";
+      expect(await hook({ ...input, agent_id }, input.tool_use_id, { signal })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "allow" },
+      });
+      // The callback needs the ticket issued by the hook.
+      expect(await fake.capturedOptions!.canUseTool!(tool, input.tool_input, {
+        ...toolOptions, toolUseID: input.tool_use_id, agentID: agent_id,
+      })).toMatchObject({ behavior: "allow" });
+    } finally {
+      await session.close();
+    }
+  });
+
   test("interrupt retires the Ask query and the next ordinary turn keeps Full access", async () => {
     const { emit } = recordingEmitter();
     const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);

@@ -645,7 +645,8 @@ export class ClaudeSession {
       PreToolUse: [
         {
           matcher: "^mcp__codemux__codemux_call_plugin_tool$",
-          hooks: [async (...args) => this.readOnlyTurn ? {} : this.pluginPermissionHook(...args)],
+          hooks: [async (input, ...args) =>
+            this.readOnlyTurn && !input.agent_id ? {} : this.pluginPermissionHook(input, ...args)],
         },
         { hooks: [this.askPermissionHook] },
       ],
