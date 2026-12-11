@@ -2716,7 +2716,7 @@ export function SettingsView() {
                     {/* True turn checkpoints are an Agent Chat affordance. */}
                     <SettingRow
                       label="Per-turn revert checkpoints"
-                      description="Snapshot the workspace before each turn so Revert can undo files, conversation and transcript together. Codex only for now."
+                      description="Snapshot the workspace before Claude and Codex turns so you can rewind the conversation and optionally restore files."
                     >
                       <Switch
                         checked={syncedSettings.agent_chat?.checkpoints_enabled ?? false}

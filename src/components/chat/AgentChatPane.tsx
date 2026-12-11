@@ -2518,7 +2518,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     [threadId, addStagedAttachment, updateStagedAttachment],
   );
 
-  const handleConfirmTurnRevert = useCallback(async () => {
+  const handleConfirmTurnRevert = useCallback(async (restoreFiles: boolean) => {
     if (!threadId || !revertTarget || revertingTurnIndex !== null) return;
     const target = revertTarget;
     setRevertingTurnIndex(target.turn_index);
@@ -2531,7 +2531,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       const prompt = revertedMessage
         ? await captureRevertedPrompt(revertedMessage)
         : null;
-      await agentChatRevertTurnCheckpoint(threadId, target.turn_index);
+      await agentChatRevertTurnCheckpoint(threadId, target.turn_index, restoreFiles);
       // The revert has landed: a failed transcript refresh must not report it
       // as failed or skip the prompt hand-back and the undo below.
       try {
@@ -2566,9 +2566,13 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       }
       const restoredNote = prompt
         ? prompt.missingImages > 0
-          ? `Prompt restored to the composer; ${prompt.missingImages} image${prompt.missingImages === 1 ? "" : "s"} could not be restored.`
+          ? `Prompt restored to the composer. ${prompt.missingImages} image${prompt.missingImages === 1 ? "" : "s"} could not be restored.`
           : "Prompt restored to the composer."
-        : "Workspace and conversation rewound.";
+        : "Conversation rewound.";
+      if (!restoreFiles) {
+        toast.success("Turn reverted", { description: restoredNote });
+        return;
+      }
       const revertedThreadId = threadId;
       toast.undoable({
         message: "Turn reverted",
@@ -4633,6 +4637,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         </DialogContent>
       </Dialog>}
       <RevertTurnDialog
+        key={revertTarget ? `${threadId}:${revertTarget.turn_index}` : undefined}
         checkpoint={revertTarget}
         turnCount={
           revertTarget
@@ -4645,7 +4650,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         onOpenChange={(open) => {
           if (!open) setRevertTarget(null);
         }}
-        onConfirm={() => void handleConfirmTurnRevert()}
+        onConfirm={(restoreFiles) => void handleConfirmTurnRevert(restoreFiles)}
       />
     </div>
   );
