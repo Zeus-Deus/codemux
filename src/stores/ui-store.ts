@@ -71,6 +71,14 @@ function withPane(
   list: readonly RightPanelTab[],
   pane: RightPanelTab,
 ): RightPanelTab[] {
+  if (pane.startsWith("subagent:")) {
+    // Replace the workspace's subagent tab in place and prune older tabs
+    // left in the saved deck.
+    const index = list.findIndex((id) => id.startsWith("subagent:"));
+    const next = list.filter((id) => !id.startsWith("subagent:"));
+    next.splice(index < 0 ? next.length : index, 0, pane);
+    return next;
+  }
   return list.includes(pane) ? [...list] : [...list, pane];
 }
 

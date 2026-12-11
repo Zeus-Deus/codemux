@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 
+import { openSubagent } from "@/components/chat/subagent-navigation";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { WorkflowRunItem } from "@/lib/agent-chat/types";
 import type { ProviderRuntimeEvent, TasksSnapshot } from "@/tauri/events";
@@ -1032,6 +1033,22 @@ describe("RightPanel while the chat streams", () => {
       threadId, subagentId: null, childId: "native-review",
     });
     useUIStore.getState().clearSubagentEnterRequest();
+  });
+
+  it("reuses the subagent tab in each workspace and removes older saved tabs", () => {
+    useUIStore.setState({
+      rightPanelPanes: {
+        "ws-1": ["files", "subagent:old:first", "review", "subagent:old:second"],
+        "ws-2": ["subagent:other:child"],
+      },
+    });
+
+    openSubagent("ws-1", "thread-1", "first", false);
+    openSubagent("ws-1", "thread-2", "latest", false);
+    const ui = useUIStore.getState();
+    expect(ui.getRightPanelTab("ws-1")).toBe("subagent:thread-2:latest");
+    expect(ui.getRightPanelPanes("ws-1")).toEqual(["files", "subagent:thread-2:latest", "review"]);
+    expect(ui.getRightPanelPanes("ws-2")).toEqual(["subagent:other:child"]);
   });
 
   // The token total moved to the workspace details card; the deck keeps no
