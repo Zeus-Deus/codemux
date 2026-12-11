@@ -45,6 +45,7 @@ pub mod turn_diff;
 pub mod chat_fork;
 pub mod queued_turns;
 pub mod provider_switch;
+pub(crate) mod context_handoff;
 pub mod restart_resume;
 pub mod reply_images;
 

@@ -1691,7 +1691,9 @@ fn translate_result(
     // the UI processes the turn settling.
     let mut out = result_context_usage(thread_id, msg, &mut demux.context);
     if let TurnStatus::Error { subtype, message } = &mut status {
-        if let Some(notice) = crate::agent_provider::usage_limit::usage_limit_notice(
+        if crate::agent_provider::context_exhaustion::claude(msg) {
+            *subtype = crate::agent_provider::events::CONTEXT_EXHAUSTED_SUBTYPE.into();
+        } else if let Some(notice) = crate::agent_provider::usage_limit::usage_limit_notice(
             thread_id, ProviderKind::Claude, msg, message,
         ) {
             *subtype = crate::agent_provider::events::RATE_LIMIT_SUBTYPE.into();

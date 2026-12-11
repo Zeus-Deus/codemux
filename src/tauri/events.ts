@@ -716,6 +716,11 @@ export type ProviderRuntimeEvent =
   // The chat moved to another provider in place. Persisted, so the
   // transcript keeps the divider where the switch happened.
   | {
+      type: "context_handoff";
+      thread_id: string;
+      failed_turn: string;
+    }
+  | {
       type: "provider_switched";
       thread_id: string;
       from_provider: AgentChatProviderKind;

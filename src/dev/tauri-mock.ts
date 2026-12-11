@@ -2094,6 +2094,24 @@ function mockThreadPayloads(threadId: string): string[] {
       {text:'[Codemux: delegated task results]\n<task provider="codex" title="Legacy parser review" status="completed">\n<report>Focused parser checks passed. The result remains available after restart.</report>\n</task>'},
     ].flatMap((message) => [JSON.stringify({type:"user_message",thread_id:threadId,...message}),JSON.stringify({type:"turn_completed",thread_id:threadId,turn_id:"provenance-turn",status:{kind:"success"},usage:null})]);
   }
+  const contextScenario = new URLSearchParams(location.search).get("mockScenario");
+  if (threadId === MOCK_CHAT_THREAD_ID && (contextScenario === "context-handoff" || contextScenario === "context-handoff-failure")) {
+    const overflow = { kind: "error", subtype: "context_exhausted", message: "Input exceeded the context window." };
+    return [
+      { type: "user_message", thread_id: threadId, text: "Summarize what changed in the parser." },
+      { type: "item_completed", thread_id: threadId, turn_id: "prior", item: { kind: "assistant_text", text: "The parser now handles incomplete Unicode characters across chunk boundaries." } },
+      { type: "turn_completed", thread_id: threadId, turn_id: "prior", status: { kind: "success" } },
+      { type: "user_message", thread_id: threadId, text: "Add that detail to the release notes." },
+      { type: "turn_completed", thread_id: threadId, turn_id: "full", status: overflow },
+      { type: "context_handoff", thread_id: threadId, failed_turn: "full" },
+      ...(contextScenario === "context-handoff"
+        ? [
+            { type: "item_completed", thread_id: threadId, turn_id: "continued", item: { kind: "assistant_text", text: "I added the Unicode streaming fix to the release notes." } },
+            { type: "turn_completed", thread_id: threadId, turn_id: "continued", status: { kind: "success" } },
+          ]
+        : [{ type: "turn_completed", thread_id: threadId, turn_id: "continued", status: overflow }]),
+    ].map((event) => JSON.stringify(event));
+  }
   const imported = mockImportedPayloads.get(threadId);
   if (imported) return imported;
   const forked = mockForkPayloads.get(threadId);
@@ -9041,6 +9059,15 @@ const handlers: Record<string, Handler> = {
   // ── Provider accounts ──
   ...createProviderAccountsMock().handlers,
   web_remote_push_devices: () => mockPushDevices(),
+  agent_chat_start_fresh_with_summary: (a) => {
+    const threadId = String(a.threadId);
+    const event = { type: "context_handoff", thread_id: threadId, failed_turn: a.failedTurn };
+    const rows = mockThreadRows(threadId);
+    const id = rows.length + 1;
+    rows.push({ id, payload: JSON.stringify(event), created_at_ms: Date.now() });
+    const channel = chatChannels.get(threadId);
+    if (channel) chatChannelPush(channel, { thread_id: threadId, event, persisted_id: id });
+  },
   // Mirrors `commands::provider_switch`: refused while the chat is busy,
   // otherwise the pane rebinds and the transcript gains the persisted
   // `provider_switched` divider (kept in the thread's rows, so a remount

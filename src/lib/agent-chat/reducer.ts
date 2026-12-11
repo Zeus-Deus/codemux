@@ -2284,6 +2284,27 @@ function applyEventInner(
       };
     }
 
+    case "context_handoff": {
+      const sealed = sealTrailingReasoning(state, now);
+      const { seq, next } = takeSeq(sealed);
+      const messages = next.messages.map((item) =>
+        item.kind === "turn_ended" && item.turn_id === event.failed_turn
+          ? { ...item, contextRecovered: true }
+          : item,
+      );
+      return {
+        ...next,
+        compacting: false,
+        contextUsage: null,
+        messages: appendItem(messages, {
+          kind: "context_handoff",
+          id: nextId("context-handoff"),
+          failedTurn: event.failed_turn,
+          seq,
+        }),
+      };
+    }
+
     case "provider_switched": {
       const sealed = sealTrailingReasoning(state, now);
       const { seq, next } = takeSeq(sealed);

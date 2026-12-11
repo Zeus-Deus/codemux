@@ -2173,6 +2173,10 @@ export const agentChatSetPermissionMode = (
     mode,
   });
 
+export function agentChatStartFreshWithSummary(threadId: string, failedTurn: string) {
+  return invoke<void>("agent_chat_start_fresh_with_summary", { threadId, failedTurn });
+}
+
 export const agentChatStopSession = async (
   provider: AgentChatProviderKind,
   threadId: string,

@@ -3634,6 +3634,8 @@ async fn ensure_live_session_locked<R: Runtime>(
     let recorded_turn_mode = (provider_kind == ProviderKind::Codex)
         .then(|| app.state::<DatabaseStore>().agent_chat_turn_mode(&thread_id.0))
         .flatten();
+    let fresh_context = resume_cursor.is_none()
+        && app.state::<DatabaseStore>().needs_fresh_context_session(&thread_id.0);
     let build_input = |resume_cursor: Option<serde_json::Value>| StartSessionInput {
         thread_id: thread_id.clone(),
         cwd: cwd.clone(),
@@ -3641,7 +3643,7 @@ async fn ensure_live_session_locked<R: Runtime>(
         // an explicit new user override; shared setters apply that separately.
         model: if provider_kind == ProviderKind::Acp { None } else { record.model.clone() },
         resume_cursor,
-        fresh_session: false,
+        fresh_session: fresh_context,
         permission_mode: permission_mode.clone(),
         effort: if provider_kind == ProviderKind::Acp { None } else { record.effort.clone() },
         context_window: record.context_window.clone(),
@@ -4163,7 +4165,7 @@ async fn send_turn_internal<R: Runtime>(
     feature_flag_on(&observability)?;
     let hermes_gate = matches!(provider, ProviderKind::Hermes | ProviderKind::Acp).then(|| hermes_send_gate(&input.thread_id.0));
     let send_generation = hermes_gate.as_ref().map(|gate| gate.cancelled.load(Ordering::SeqCst));
-    if human {
+    if human && context.context_retry.is_none() {
         crate::delegation::app::user_activity(&app, &input.thread_id.0, false)?;
         let db: State<'_, DatabaseStore> = app.state();
         super::usage_resume::forget_on_user_activity(&db, &input.thread_id.0);
@@ -4227,6 +4229,11 @@ async fn send_turn_internal<R: Runtime>(
         // user send waited for its dispatch to finish.
         let db: State<'_, DatabaseStore> = app.state();
         super::usage_resume::forget_on_user_activity(&db, &input.thread_id.0);
+    }
+    if let Some(retry) = &context.context_retry {
+        super::context_handoff::prepare(
+            &app, provider, &input.thread_id, &TurnId(retry.failed_turn.clone()), Some(retry),
+        ).await?;
     }
     // Auto-resume: if the provider's session map has no live session for
     // this thread (e.g. the app was restarted), rebuild it from the
@@ -4577,6 +4584,11 @@ async fn send_turn_internal<R: Runtime>(
     // unaffected.
     match &result.queued_id {
         None => {
+            // Correlate the replacement native turn to the original bubble.
+            // The delivery retains its own independent retry nonce.
+            if let Some(retry) = &context.context_retry {
+                provenance.message_id = Some(retry.original_message_id.clone());
+            }
             persist_and_deliver_user_message(
                 &app,
                 &db,
@@ -4588,7 +4600,7 @@ async fn send_turn_internal<R: Runtime>(
                 result.steered,
                 &provenance,
                 Some(&input.text),
-                true,
+                context.context_retry.is_none(),
             );
         }
         // Queued: stash the (already-on-disk) image records and the
@@ -6855,7 +6867,7 @@ pub async fn agent_chat_stop_session_guarded<R: Runtime>(
 
 /// Stops the session; the caller holds the thread's activity and dispatch
 /// locks.
-async fn stop_session_locked<R: Runtime>(
+pub(super) async fn stop_session_locked<R: Runtime>(
     app: &AppHandle<R>,
     provider: &dyn AgentProvider,
     thread_id: ThreadId,
@@ -6914,6 +6926,24 @@ pub(crate) async fn restart_session_holding_gate<R: Runtime, T>(
     let value = between.await?;
     ensure_live_session_locked(app, provider, thread_id, false, None, &gate, generation, None).await?;
     Ok(value)
+}
+
+pub(super) async fn start_fresh_with_context<R: Runtime>(
+    app: &AppHandle<R>, thread: &ThreadId, turn: &TurnId,
+) -> Result<(), String> {
+    let observability: State<'_, ObservabilityStore> = app.state();
+    feature_flag_on(&observability)?;
+    let _activity = super::usage_resume::activity_lock(&thread.0).lock_owned().await;
+    let gate = native_thread_gate(app, &thread.0);
+    let generation = gate.generation();
+    let _dispatch = gate.dispatch.clone().lock_owned().await;
+    let db = app.state::<DatabaseStore>();
+    let record = db.get_agent_chat_session(&thread.0).ok_or("Conversation was removed.")?;
+    let provider = serde_json::from_value(serde_json::Value::String(record.provider))
+        .map_err(|error| error.to_string())?;
+    verify_native_control(app, provider, &thread.0, None, &gate, generation)?;
+    super::context_handoff::prepare(app, provider, thread, turn, None).await?;
+    ensure_live_session_locked(app, provider, thread, false, None, &gate, generation, None).await
 }
 
 /// Fire-and-forget cleanup for chat sessions whose owning pane/tab/workspace
@@ -7211,7 +7241,7 @@ fn render_visible_message(message: &AgentChatVisibleMessage) -> String {
 /// the remaining budget. This gives a receiving provider both the original
 /// goal and the current state of play; old middle turns are the least useful
 /// part of a handoff and are omitted first.
-fn build_session_handoff(
+pub(super) fn build_session_handoff(
     messages: &[AgentChatVisibleMessage],
     budget: usize,
 ) -> (String, u32, bool) {
@@ -9282,6 +9312,12 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
     if let Some(state) = app.try_state::<NativeControlState>() {
         state.observe_event(&event);
     }
+    let retry_context = app.try_state::<DatabaseStore>().is_some_and(|db| {
+        super::context_handoff::record(&db, &event).unwrap_or_else(|error| {
+            log::error!("Could not journal context handoff: {error}");
+            false
+        })
+    });
     // Durable events share this gate with prompt and question writes. A
     // pane can advance its replay cursor as soon as it receives a row, so
     // the next producer must wait through delivery as well as persistence.
@@ -9434,6 +9470,11 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
         effect.run(app);
     }
     super::restart_resume::on_event(app, &payload.event);
+    if retry_context {
+        if let ProviderRuntimeEvent::TurnCompleted { thread_id, turn_id, .. } = &payload.event {
+            super::context_handoff::spawn(app.clone(), thread_id.0.clone(), turn_id.0.clone());
+        }
+    }
     if crate::agent_control::wait::wakes_waiters(&payload.event) {
         crate::agent_control::wait::signal(thread_id_for_event(&payload.event).as_ref().map(|thread| thread.0.as_str()));
     }
@@ -10442,6 +10483,7 @@ fn map_event_to_pane_status(
         // which already moves the dot; the resume schedule is not liveness.
         | ProviderRuntimeEvent::UsageLimitReached { .. }
         | ProviderRuntimeEvent::UsageResumeCancelled { .. }
+        | ProviderRuntimeEvent::ContextHandoff { .. }
         | ProviderRuntimeEvent::ProviderSwitched { .. } => None,
         // A workflow launching/completing doesn't itself imply a pane
         // status transition — the subagents it spawns and the turn it
@@ -11183,6 +11225,7 @@ pub fn thread_id_for_event(event: &ProviderRuntimeEvent) -> Option<ThreadId> {
         | ProviderRuntimeEvent::SubagentsTimedOut { thread_id }
         | ProviderRuntimeEvent::UsageLimitReached { thread_id, .. }
         | ProviderRuntimeEvent::UsageResumeCancelled { thread_id, .. }
+        | ProviderRuntimeEvent::ContextHandoff { thread_id, .. }
         | ProviderRuntimeEvent::ProviderSwitched { thread_id, .. } => Some(thread_id.clone()),
         ProviderRuntimeEvent::RuntimeWarning { thread_id, .. } => thread_id.clone(),
     }
@@ -13563,6 +13606,54 @@ mod tests {
         app.manage(state);
         app.manage(registry);
         (app, workspace)
+    }
+
+    #[tokio::test]
+    async fn context_handoff_rebuilds_the_same_chat_without_its_old_native_cursor() {
+        let id = "context-handoff-rollover-fixture";
+        let thread = ThreadId(id.into());
+        let turn = TurnId("overflow".into());
+        let provider = Arc::new(PlacementProvider {
+            returned_cursor: Some(json!({"threadId": "new-native"})),
+            ..Default::default()
+        });
+        provider.live.lock().unwrap().insert(id.into());
+        let (app, _) = placement_app(id, None, provider.clone()).await;
+        app.manage(SubagentTracker::default());
+        app.manage(AgentChatChannelRegistry::default());
+        let handle = app.handle();
+        let db = handle.state::<DatabaseStore>();
+        db.set_agent_chat_native_cursor(id, "old-native", None).unwrap();
+        db.append_agent_chat_message(id, &json!({
+            "type": "item_completed", "turn_id": "previous",
+            "item": {"kind": "assistant_text", "text": "The parser handles split Unicode characters."}
+        }).to_string()).unwrap();
+        let prompt_id = db.control_append_user_message(
+            id, r#"{"type":"user_message","message_id":"message","text":"Put that in the release notes."}"#,
+            &turn.0, false,
+        ).unwrap().unwrap();
+        assert!(db.record_context_handoff(id, &turn.0, "test-epoch").unwrap());
+
+        let dispatch = fork_dispatch_guard(handle, id).await;
+        super::super::context_handoff::prepare(
+            handle, ProviderKind::Codex, &thread, &turn,
+            Some(&super::super::context_handoff::Retry {
+                failed_turn: turn.0.clone(),
+                original_message_id: "message".into(),
+            }),
+        ).await.unwrap();
+        drop(dispatch);
+
+        ensure_live_session(handle, ProviderKind::Codex, &thread).await.unwrap();
+        assert_eq!(*provider.stopped.lock().unwrap(), vec![id.to_string()]);
+        assert_eq!(*provider.started_cursors.lock().unwrap(), vec![None]);
+        let record = db.get_agent_chat_session(id).unwrap();
+        assert_eq!(record.sdk_session_id.as_deref(), Some("new-native"));
+        assert!(db.get_agent_chat_message_payload(prompt_id).unwrap().contains("release notes"));
+        let seed = db.provider_switch_seed(id, "codex").unwrap();
+        assert!(seed.content.contains("split Unicode characters"));
+        assert!(!seed.content.contains("release notes"));
+        assert_eq!(db.context_handoff(id, &turn.0).unwrap().unwrap().phase, "prepared");
     }
 
     #[tokio::test]

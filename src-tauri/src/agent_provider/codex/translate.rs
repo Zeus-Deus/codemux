@@ -585,18 +585,17 @@ pub fn translate_turn_completed(
             // A usage-limit failure gets the shared `rate_limit` subtype so
             // the command layer can offer (and schedule) a resume the same
             // way it does for every other provider.
-            let subtype = if is_usage_limit_failure(params.error_info.as_ref(), &msg) {
+            let exhausted = crate::agent_provider::context_exhaustion::codex(params.error_info.as_ref());
+            let subtype = if exhausted {
+                crate::agent_provider::events::CONTEXT_EXHAUSTED_SUBTYPE.into()
+            } else if is_usage_limit_failure(params.error_info.as_ref(), &msg) {
                 crate::agent_provider::events::RATE_LIMIT_SUBTYPE.to_string()
             } else {
                 params.status.clone()
             };
-            (
-                TurnStatus::Error {
-                    subtype,
-                    message: msg.clone(),
-                },
-                Some(SessionStatus::Error { message: msg }),
-            )
+            // The context failure already has its own recovery UI.
+            let session_status = (!exhausted).then(|| SessionStatus::Error { message: msg.clone() });
+            (TurnStatus::Error { subtype, message: msg }, session_status)
         }
         other => (
             TurnStatus::Error {

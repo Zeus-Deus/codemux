@@ -57,6 +57,35 @@ and [compaction lifecycle](https://github.com/xai-org/grok-build/blob/a28ee2b206
 OpenCode's signal is defined in its
 [compaction implementation](https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/session/compaction.ts).
 
+## When context is full
+
+**Settings → Agents → Continue in a fresh session when context is full** is
+on by default. When the provider ends a turn with a recognized context-window
+error, Codemux can open a fresh native session for the same chat and carry over
+a bounded transcript. The divider marks where that session started. Codemux
+retries the saved prompt once using the same attachments and per-turn options.
+The original prompt stays in the transcript as a single message.
+
+| Provider | Terminal error Codemux recognizes |
+| --- | --- |
+| Claude Code | SDK result `terminal_reason: prompt_too_long`, or the older failed result with the exact prompt-length diagnostic |
+| Codex | Failed app-server turn with `codexErrorInfo: contextWindowExceeded` |
+| OpenCode | `ContextOverflowError` on a session or assistant error |
+| Cursor, Grok Build, Antigravity, and custom ACP | Failed prompt response or JSON-RPC error carrying the upstream `context_length_exceeded` code |
+
+Provider compaction still runs first. An output-token cap, an in-progress
+compaction, or a compaction lifecycle failure alone does not trigger a retry.
+ACP has no standard overflow stop reason, so agents that omit the upstream
+code keep their ordinary failure behavior.
+
+If the retry also exceeds the window, **Start fresh with summary** opens a
+session with recent history and leaves the next prompt up to you. Turning the
+setting off disables the automatic continuation. Codemux also leaves recovery
+manual when replacing the session would interrupt newer, queued, or delegated
+work. If Codemux closes during recovery, it resumes a retry that had not reached
+the native send boundary. If the provider may already have received the retry,
+the prompt stays in the transcript for review.
+
 ## Visual evidence
 
 Mock data at `http://localhost:1420`, captured with `codemux browser screenshot`.

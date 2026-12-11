@@ -60,6 +60,7 @@ import { DelegationCard } from "./DelegationCard";
 import { SuggestedTasksCard } from "./SuggestedTasksCard";
 import { SubagentNotificationRow } from "./SubagentNotificationRow";
 import { ChildOriginMarker } from "./ChildOriginMarker";
+import { ContextHandoffDivider, ContextHandoffFailure } from "./ContextHandoff";
 import { ProviderSwitchDivider } from "./ProviderSwitchDivider";
 import { MessageTrail } from "./MessageTrail";
 import { PermissionRequestBlock } from "./PermissionRequestBlock";
@@ -1626,6 +1627,16 @@ export const MessageList = memo(function MessageList({
 
   // The same frozen [] while no plugin renders tools, so rows don't re-render.
   const pluginToolRenderers = useContributions(TOOL_RENDERER_AREA);
+  const lastTurnBoundaryId = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const item = messages[index];
+      if (item.kind === "turn_ended" || item.kind === "context_handoff" ||
+          (item.kind === "user_message" && !item.queued)) {
+        return item.id;
+      }
+    }
+    return null;
+  }, [messages]);
   const renderItem = useCallback(
     ({ item: slot }: { item: TranscriptSlot }) => (
       <div className={CHAT_COLUMN}>
@@ -1642,6 +1653,9 @@ export const MessageList = memo(function MessageList({
               : null
           }
           workspaceId={workspaceId}
+          threadKey={!streaming && slot.body.kind === "item" && slot.body.item.id === lastTurnBoundaryId
+            ? threadKey
+            : null}
           cwd={cwd}
           onShowTurnDiff={threadKey ? showTurnDiff : undefined}
           referenceCwd={referenceCwdByMessageId.get(slot.messageId)}
@@ -1680,6 +1694,8 @@ export const MessageList = memo(function MessageList({
       workspaceId,
       cwd,
       threadKey,
+      streaming,
+      lastTurnBoundaryId,
       showTurnDiff,
       pluginToolRenderers,
     ],
@@ -2257,6 +2273,7 @@ function ItemRow({
   onRevertTurn,
   revertingTurnIndex,
   workspaceId,
+  threadKey,
   cwd,
   referenceCwd,
   referencePaths,
@@ -2282,6 +2299,7 @@ function ItemRow({
   onRevertTurn?: (turnIndex: number) => void;
   revertingTurnIndex?: number | null;
   workspaceId?: string | null;
+  threadKey?: string | null;
   cwd?: string | null;
   referenceCwd?: string | null;
   referencePaths?: readonly string[];
@@ -2333,6 +2351,10 @@ function ItemRow({
     item.notification != null && ["delegated_task", "remote_task", "subagent"].includes(item.notification.source.kind)
   ) {
     return <SubagentNotificationRow notification={item.notification!} timestamp={item.created_at} />;
+  }
+
+  if (item.kind === "context_handoff") {
+    return <ContextHandoffDivider />;
   }
 
   if (item.kind === "provider_switch") {
@@ -2391,6 +2413,7 @@ function ItemRow({
     approval,
     subagentName,
     workspaceId,
+    threadKey,
     cwd,
     referenceCwd,
     referencePaths,
@@ -2408,6 +2431,7 @@ function renderAssistantBody(
     approval: PermissionRequestItem | null;
     subagentName: string | null;
     workspaceId?: string | null;
+    threadKey?: string | null;
     cwd?: string | null;
     referenceCwd?: string | null;
     referencePaths?: readonly string[];
@@ -2521,7 +2545,10 @@ function renderAssistantBody(
         </div>
       );
     case "turn_ended":
-      if (item.status.kind !== "error" || item.usageLimited) return null;
+      if (item.status.kind !== "error" || item.usageLimited || item.contextRecovered) return null;
+      if (item.status.subtype === "context_exhausted" || item.status.subtype === "context_handoff_failed") {
+        return <ContextHandoffFailure threadId={handlers.threadKey} turnId={item.turn_id} />;
+      }
       return (
         <div className="flex min-w-0 items-start gap-2.5 py-0.5 text-body-sm text-muted-foreground">
           <X className="mt-0.75 size-3.5 shrink-0 text-bad" aria-hidden />
@@ -2714,6 +2741,7 @@ function SlotRow({
   approval,
   subagentName,
   workspaceId,
+  threadKey,
   cwd,
   onShowTurnDiff,
   referenceCwd,
@@ -2738,6 +2766,7 @@ function SlotRow({
   approval: PermissionRequestItem | null;
   subagentName: string | null;
   workspaceId?: string | null;
+  threadKey?: string | null;
   cwd?: string | null;
   /** Opens a turn's git diff; absent when there is no thread to ask. */
   onShowTurnDiff?: (turnId: string, trigger: HTMLElement) => void;
@@ -2823,6 +2852,7 @@ function SlotRow({
           onRevertTurn={onRevertTurn}
           revertingTurnIndex={revertingTurnIndex}
           workspaceId={workspaceId}
+          threadKey={threadKey}
           cwd={cwd}
           referenceCwd={referenceCwd}
           referencePaths={referencePaths}

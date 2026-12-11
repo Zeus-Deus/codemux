@@ -962,9 +962,13 @@ pub enum ProviderRuntimeEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<UsageResumeBlockedReason>,
     },
+    /// Recovery started a fresh provider session in the same chat.
+    ContextHandoff {
+        thread_id: ThreadId,
+        failed_turn: TurnId,
+    },
     /// The chat moved to another provider in place
-    /// (`commands::provider_switch`). Persisted, so the transcript keeps
-    /// the "Switched from … to …" divider where the switch happened.
+    /// (`commands::provider_switch`). Persisted to mark the session boundary.
     ProviderSwitched {
         thread_id: ThreadId,
         from_provider: ProviderKind,
@@ -996,8 +1000,10 @@ pub enum UsageResumeBlockedReason {
     StorageFailed,
 }
 
-/// Turn-error subtype providers stamp on a [`TurnStatus::Error`] when the
-/// run stopped because the account's usage limit was hit.
+/// The provider ended the turn because the input exceeded its context window.
+pub const CONTEXT_EXHAUSTED_SUBTYPE: &str = "context_exhausted";
+
+/// The provider ended the turn because the account's usage limit was hit.
 pub const RATE_LIMIT_SUBTYPE: &str = "rate_limit";
 
 /// Turn-error subtype stamped on the synthetic [`TurnStatus::Error`] a
