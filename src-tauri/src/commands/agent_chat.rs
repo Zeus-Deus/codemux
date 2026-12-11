@@ -2737,6 +2737,7 @@ pub async fn agent_chat_revert_turn_checkpoint<R: Runtime>(
             None,
             &native_gate,
             native_generation,
+            None,
         )
         .await?;
     }

@@ -1047,8 +1047,12 @@ mod tests {
 
     #[test]
     fn deserialize_empty_json_gives_defaults() {
+        // A stored blob predates the checkpoint default, so it keeps the
+        // legacy opt-out; everything else matches a new install.
         let s: UserSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s, UserSettings::default());
+        let mut expected = UserSettings::default();
+        expected.agent_chat.checkpoints_enabled = false;
+        assert_eq!(s, expected);
     }
 
     #[test]
