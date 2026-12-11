@@ -316,6 +316,9 @@ const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 256 * 1024;
 const MAX_FILES: usize = 2000;
 const MAX_ENTRIES: usize = 10000;
+/// A resume looks for one transcript, so it may read past the import budget,
+/// but a missing transcript must not make every attempt read everything.
+const MAX_TARGETED_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ROWS: usize = 20000;
 
 // Open each component relative to an already-open directory, refusing symlinks
@@ -452,6 +455,7 @@ fn scan_roots_matching(
         while let Some((dir, depth)) = stack.pop() {
             if entries_seen >= MAX_ENTRIES
                 || (importing && (files_seen >= MAX_FILES || bytes >= MAX_TOTAL_BYTES))
+                || (!importing && bytes >= MAX_TARGETED_TOTAL_BYTES)
             {
                 warning(
                     &mut data,

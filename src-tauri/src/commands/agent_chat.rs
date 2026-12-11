@@ -3511,7 +3511,10 @@ async fn ensure_live_session_locked<R: Runtime>(
                 })
                 .await
                 .map_err(|error| error.to_string())??;
-                app.state::<DatabaseStore>().set_local_import_native_id(&thread_id.0, &source, native_id)?;
+                // Caching only saves a later rescan; the resolved id is enough to resume.
+                if let Err(error) = app.state::<DatabaseStore>().set_local_import_native_id(&thread_id.0, &source, native_id) {
+                    log::warn!("Could not cache the imported session id for {}: {error}", thread_id.0);
+                }
                 native_id.to_string()
             },
         };
