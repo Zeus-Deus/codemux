@@ -135,11 +135,19 @@ export interface SteerTurnInput {
 // tests swap in a `FakeQuery` factory.
 // ---------------------------------------------------------------------------
 
-/** Signature of the SDK's `query` function, pinned for DI. */
+/** Query operations used by chat sessions. Initialization data is passed
+ *  through to Rust, which also handles older CLI response shapes. */
+export type ChatQuery = AsyncIterable<SDKMessage> &
+  Pick<Query, "close" | "interrupt" | "setModel" | "setPermissionMode" |
+    "setMcpServers" | "mcpServerStatus"> & {
+    initializationResult(): Promise<unknown>;
+  };
+
+/** Active SDK query or the test implementation. */
 export type QueryFactory = (args: {
   prompt: string | AsyncIterable<SDKUserMessage>;
   options?: Options;
-}) => Query;
+}) => ChatQuery;
 
 let queryFactory: QueryFactory = defaultQuery;
 
@@ -431,7 +439,7 @@ export class ClaudeSession {
   /** Rebuilt by `ensureLiveQuery` after an interrupt, so mutable. */
   private promptQueue: AsyncPromptQueue<SDKUserMessage>;
   /** Rebuilt by `ensureLiveQuery` after an interrupt, so mutable. */
-  private query: Query;
+  private query: ChatQuery;
   private currentQueryModel: string | undefined;
   private readonly emitter: EventEmitter;
   private readonly pendingApprovals: PendingApprovals;
@@ -504,7 +512,7 @@ export class ClaudeSession {
   private readonly pendingSteers = new Set<string>();
   /** Queries a Stop ended; see `retireForStop`. Their consumer loops may
    *  outlive the Stop, so they must stay silent once a replacement runs. */
-  private readonly retiredQueries = new WeakSet<Query>();
+  private readonly retiredQueries = new WeakSet<ChatQuery>();
   /** Aborting it sends the query's CLI process SIGTERM at once; `close()`
    *  alone only schedules that two seconds later. */
   private queryAbort = new AbortController();

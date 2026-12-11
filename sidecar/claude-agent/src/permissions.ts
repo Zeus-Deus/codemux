@@ -114,7 +114,9 @@ export function makeCanUseTool(
   emit: PermissionsEmitter,
   pending: PendingApprovals,
   context?: CanUseToolContext,
-): CanUseTool {
+): (
+  ...args: Parameters<CanUseTool>
+) => Promise<PermissionResult> {
   return async (
     toolName,
     toolInput,

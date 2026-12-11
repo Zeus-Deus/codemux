@@ -16,7 +16,7 @@ import {
   type SessionStartInput,
 } from "../src/session.ts";
 import { buildMethods, _resetSessionsForTests } from "../src/methods/index.ts";
-import { asQuery, FakeQuery } from "./fake-query.ts";
+import { FakeQuery } from "./fake-query.ts";
 
 const emit: EventEmitter = { notification() {} };
 
@@ -35,7 +35,7 @@ beforeEach(() => {
   setQueryFactoryForTests((args) => {
     const fake = new FakeQuery(args);
     fakes.push(fake);
-    return asQuery(fake);
+    return fake;
   });
   setInterruptExitTimeoutForTests(50);
 });
@@ -93,7 +93,9 @@ test("steerTurn is rejected while an interrupt is still ending the turn", async 
   const session = new ClaudeSession(input(), emit);
   const fake = fakes[0] as FakeQuery;
   let release!: () => void;
-  fake.interrupt = () => new Promise<void>((resolve) => (release = resolve));
+  fake.interrupt = () => new Promise<undefined>((resolve) => {
+    release = () => resolve(undefined);
+  });
   const stopping = session.interrupt();
   await expect(session.steerTurn({ text: "late", uuid: "steer-3" })).rejects.toThrow(
     "no running turn to steer",
@@ -111,7 +113,7 @@ test("Stop the CLI never acknowledges ends the CLI process instead of hanging", 
   setInterruptAckTimeoutForTests(20);
   await session.sendTurn({ text: "first" });
   const fake = fakes[0] as FakeQuery;
-  fake.interrupt = () => new Promise<void>(() => {});
+  fake.interrupt = () => new Promise<undefined>(() => {});
   await session.interrupt();
   expect(fake.closed).toBe(true);
   expect(methods).toContain("turn-interrupted");
@@ -135,7 +137,7 @@ test("an unacknowledged Stop never ends a query that replaced the stopped one", 
   setInterruptAckTimeoutForTests(50);
   await session.sendTurn({ text: "first" });
   const fake = fakes[0] as FakeQuery;
-  fake.interrupt = () => new Promise<void>(() => {});
+  fake.interrupt = () => new Promise<undefined>(() => {});
   const stopping = session.interrupt();
   // A stale-resume self-heal swaps in a new query before the deadline.
   fake.emit({
@@ -164,7 +166,7 @@ test("concurrent Stops share one stop, and a send waits for it", async () => {
   let interruptCalls = 0;
   fake.interrupt = () => {
     interruptCalls += 1;
-    return new Promise<void>(() => {});
+    return new Promise<undefined>(() => {});
   };
   await Promise.all([
     session.interrupt(),

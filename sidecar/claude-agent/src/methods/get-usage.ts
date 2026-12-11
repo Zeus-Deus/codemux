@@ -6,12 +6,6 @@
 // its own login, so the sidecar never touches a credential or calls an
 // Anthropic endpoint itself.
 //
-// The pinned SDK predates the typed `usage_EXPERIMENTAL_*()` wrapper,
-// but its `Query` already routes arbitrary control requests through
-// `request()`; the deployed CLI is what implements `get_usage`. A CLI
-// too old to know the subtype rejects it, and the caller treats that as
-// "no limits available" rather than as an empty quota.
-
 import { query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeProcessEnv } from "../claude-env.ts";
 
@@ -20,22 +14,6 @@ import { routedOptions } from "../user-routing.ts";
 export interface GetUsageInput {
   cwd: string;
   pathToClaudeCodeExecutable: string;
-}
-
-/** The control-request surface `Query` exposes at runtime. */
-interface ControlRequester {
-  request(request: {
-    subtype: string;
-    skip_behaviors?: boolean;
-  }): Promise<{ response?: unknown }>;
-}
-
-function hasControlRequest(handle: unknown): handle is ControlRequester {
-  return (
-    typeof handle === "object" &&
-    handle !== null &&
-    typeof (handle as { request?: unknown }).request === "function"
-  );
 }
 
 /** The deployed CLI rejected the control request because it does not know
@@ -86,16 +64,9 @@ export async function getUsage(input: GetUsageInput): Promise<unknown> {
     },
   });
   try {
-    if (!hasControlRequest(handle)) {
-      throw new Error("this Claude Agent SDK cannot send control requests");
-    }
-    // `skip_behaviors` skips the CLI's scan of the last week of
-    // transcripts; a usage meter only needs the plan windows.
-    let reply: { response?: unknown };
     try {
-      reply = await handle.request({
-        subtype: "get_usage",
-        skip_behaviors: true,
+      return await handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+        skipBehaviors: true,
       });
     } catch (err) {
       if (isUnsupportedSubtypeRejection(err)) {
@@ -103,15 +74,10 @@ export async function getUsage(input: GetUsageInput): Promise<unknown> {
       }
       throw err;
     }
-    return reply.response ?? null;
   } finally {
     controller.abort();
     try {
-      const maybeClose = (handle as unknown as { close?: () => unknown })
-        .close;
-      if (typeof maybeClose === "function") {
-        await Promise.resolve(maybeClose.call(handle));
-      }
+      handle.close();
     } catch (_err) {
       // Already closed or in shutdown — ignore.
     }

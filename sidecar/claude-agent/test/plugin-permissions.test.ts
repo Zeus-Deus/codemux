@@ -97,7 +97,7 @@ describe("Claude plugin bridge permissions", () => {
       const pending = gate.canUseTool(
         bridge,
         { name: "fixture__x", arguments: { value: 7 } },
-        { toolUseID: "call", signal: new AbortController().signal },
+        { toolUseID: "call", signal: new AbortController().signal, requestId: "sdk-request-1" },
       );
       await prompted;
       if (expired) clock.mockReturnValue(11 * 60_000);
@@ -142,7 +142,7 @@ describe("Claude plugin bridge permissions", () => {
     const pending = gate.canUseTool(
       bridge,
       { name: "fixture__x", arguments: { value: 7 } },
-      { toolUseID: "call", signal: new AbortController().signal },
+      { toolUseID: "call", signal: new AbortController().signal, requestId: "sdk-request-1" },
     );
     await prompted;
     gate.clearTickets();
@@ -164,9 +164,9 @@ describe("Claude plugin bridge permissions", () => {
     const result = await gate.canUseTool(
       bridge,
       { name: "fixture__x", arguments: {} },
-      { toolUseID: "call", signal: new AbortController().signal },
+      { toolUseID: "call", signal: new AbortController().signal, requestId: "sdk-request-1" },
     );
-    expect(result.behavior).toBe("deny");
+    expect(result?.behavior).toBe("deny");
     expect(calls).toEqual([]);
   });
   test("round 4: handler tickets bind exact call ID and arguments, once only", async () => {
@@ -293,7 +293,7 @@ describe("Claude plugin bridge permissions", () => {
     const result = await gate.canUseTool(
       bridge,
       { name: "fixture__x", arguments: { value: 7 } },
-      { toolUseID: "call", signal: new AbortController().signal },
+      { toolUseID: "call", signal: new AbortController().signal, requestId: "sdk-request-1" },
     );
     expect(calls).toEqual([{ name: target("x"), args: { value: 7 } }]);
     expect(result).toMatchObject({
@@ -396,12 +396,12 @@ describe("Claude plugin bridge permissions", () => {
     }
   });
 });
-test("pinned SDK 0.2.141 getSettings control contract (review this test on SDK bumps)", async () => {
+test("pinned SDK 0.3.341 getSettings control contract (review this test on SDK bumps)", async () => {
   const entry = import.meta.resolve("@anthropic-ai/claude-agent-sdk");
   const pkg = JSON.parse(
     await readFile(new URL("package.json", entry), "utf8"),
   );
-  expect(pkg.version).toBe("0.2.141");
+  expect(pkg.version).toBe("0.3.341");
   const root = await mkdtemp(join(tmpdir(), "codemux-sdk-settings-"));
   const fixture = pathToFileURL(join(root, "settings fixture.mjs"));
   const prompts = new AsyncPromptQueue<

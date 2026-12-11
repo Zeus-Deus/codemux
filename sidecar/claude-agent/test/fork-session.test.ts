@@ -22,6 +22,7 @@ const user = (uuid: string, content: unknown): SessionMessage => ({
   session_id: "s",
   message: { role: "user", content },
   parent_tool_use_id: null,
+  parent_agent_id: null,
 });
 const assistant = (uuid: string): SessionMessage => ({
   type: "assistant",
@@ -29,6 +30,7 @@ const assistant = (uuid: string): SessionMessage => ({
   session_id: "s",
   message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
   parent_tool_use_id: null,
+  parent_agent_id: null,
 });
 
 const TRANSCRIPT = [
