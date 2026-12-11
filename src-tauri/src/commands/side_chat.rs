@@ -37,6 +37,7 @@ use super::agent_chat::{feature_flag_on, lookup_provider, ProviderRegistry};
 
 const SIDE_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 const ANSWER_CHECKPOINT_INTERVAL: Duration = Duration::from_millis(500);
+const LOST_OUTPUT_NOTE: &str = "\n\n*(Some output was lost while streaming.)*\n\n";
 
 #[derive(Clone)]
 enum SideBackend {
@@ -614,11 +615,14 @@ async fn pump_managed_events<R: Runtime>(
             },
             ProviderRuntimeEvent::RuntimeWarning { message, .. } => {
                 if message.starts_with(managed_bridge::LAG_WARNING_PREFIX) {
+                    // Keep going, but mark the gap so a truncated answer
+                    // never reads as complete.
                     log::warn!("Side chat {side_id}: {message}");
-                    continue;
+                    SideChatUpdate::Delta { text: LOST_OUTPUT_NOTE.into() }
+                } else {
+                    emit(app, side_id, SideChatUpdate::Failed { message });
+                    break;
                 }
-                emit(app, side_id, SideChatUpdate::Failed { message });
-                break;
             }
             ProviderRuntimeEvent::SessionStateChanged {
                 status: SessionStatus::Error { .. },
@@ -961,7 +965,10 @@ mod tests {
         pump_managed_events(app.handle(), "side", stream).await;
         let db = app.state::<DatabaseStore>();
         let chats = serde_json::to_value(db.list_side_chats("parent").unwrap()).unwrap();
-        assert_eq!(chats[0]["turns"][0]["answer"], "One answer.");
+        assert_eq!(
+            chats[0]["turns"][0]["answer"],
+            format!("One {LOST_OUTPUT_NOTE}answer."),
+        );
         assert_eq!(chats[0]["turns"][0]["status"], "done");
     }
 
