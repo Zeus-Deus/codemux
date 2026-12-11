@@ -1979,6 +1979,7 @@ async fn turn_revert_restores_workspace_provider_and_transcript_together() {
     app.manage(test_observability(true));
     app.manage(AppStateStore::default());
     app.manage(registry);
+    app.manage(SubagentTracker::default());
     let handle = app.handle().clone();
 
     let remaining =
@@ -2135,6 +2136,7 @@ async fn undo_turn_revert_refuses_after_a_newer_turn() {
     app.manage(test_observability(true));
     app.manage(AppStateStore::default());
     app.manage(registry);
+    app.manage(SubagentTracker::default());
     let handle = app.handle().clone();
 
     agent_chat_revert_turn_checkpoint(handle.clone(), THREAD.into(), 2, Some(true))
@@ -2233,6 +2235,7 @@ async fn failed_provider_rollback_compensates_workspace_and_keeps_local_history(
     app.manage(test_observability(true));
     app.manage(AppStateStore::default());
     app.manage(registry);
+    app.manage(SubagentTracker::default());
     let handle = app.handle().clone();
 
     let error = agent_chat_revert_turn_checkpoint(handle.clone(), "thread-compensate".into(), 1, Some(true))
