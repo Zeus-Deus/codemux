@@ -18,7 +18,9 @@ session.
 - `isolation: "worktree"` creates a branch and Git worktree from the parent's
   current commit. It also works when the parent is itself in a linked
   worktree. Uncommitted edits and untracked files stay in the parent checkout.
-  The parent needs a local Git workspace with at least one commit.
+  The parent needs a local Git workspace with at least one commit. Automatic
+  workspace setup is skipped so configured includes cannot copy local files
+  into the checkout.
 
 The isolated child runs in the new checkout and is asked to commit its
 changes on that branch. The task status and final report include the branch
