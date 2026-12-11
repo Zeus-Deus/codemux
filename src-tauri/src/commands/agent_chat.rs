@@ -3501,15 +3501,19 @@ async fn ensure_live_session_locked<R: Runtime>(
     let (env, native) = if let Some(import) = local_import {
         let native = match record.sdk_session_id.clone() {
             Some(id) => id,
-            None => {
+            None => if let Some(id) = import.native_id {
+                id.to_string()
+            } else {
+                let source = import.source_id.clone();
                 let import = import.clone();
-                tauri::async_runtime::spawn_blocking(move || {
+                let native_id = tauri::async_runtime::spawn_blocking(move || {
                     import.resolve_native_id(crate::local_session_import::configured_roots)
                 })
                 .await
-                .map_err(|error| error.to_string())??
-                .to_string()
-            }
+                .map_err(|error| error.to_string())??;
+                app.state::<DatabaseStore>().set_local_import_native_id(&thread_id.0, &source, native_id)?;
+                native_id.to_string()
+            },
         };
         // CLI imports live under the CLI's own login and transcript home.
         let env = env.map(|mut env| {

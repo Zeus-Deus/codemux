@@ -26,6 +26,27 @@ mod tests {
         }
     }
     #[test]
+    fn local_import_caches_a_resolved_legacy_id_for_the_next_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("imports.sqlite");
+        let db = DatabaseStore::test_file(&path);
+        let session = fixture();
+        let thread = session.thread_id();
+        db.write_local_imports(std::slice::from_ref(&session), |_| Ok("workspace".into())).unwrap();
+        db.conn.lock().unwrap().execute(
+            "UPDATE agent_chat_local_imports SET native_id=NULL WHERE thread_id=?1",
+            [&thread],
+        ).unwrap();
+        assert_eq!(db.local_import_resume(&thread).unwrap().unwrap().native_id, None);
+        db.set_local_import_native_id(&thread, &session.source_id, session.native_id).unwrap();
+        drop(db);
+
+        let db = DatabaseStore::test_file(&path);
+        let resume = db.local_import_resume(&thread).unwrap().unwrap();
+        assert_eq!(resume.resolve_native_id(|| panic!("must use cached id")).unwrap(), session.native_id);
+    }
+
+    #[test]
     fn local_import_sql_failure_rolls_back_workspace_and_all_rows() {
         let db = DatabaseStore::new_in_memory();
         let state = AppStateStore::default();
@@ -316,6 +337,15 @@ impl DatabaseStore {
             )
             .optional()
             .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn set_local_import_native_id(
+        &self, thread: &str, source: &str, native_id: uuid::Uuid,
+    ) -> Result<(), String> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE agent_chat_local_imports SET native_id=?3 WHERE thread_id=?1 AND source_id=?2",
+            params![thread, source, native_id.to_string()],
+        ).map(|_| ()).map_err(|error| error.to_string())
     }
 
     pub(crate) fn local_import_provider(&self, thread: &str) -> Result<Option<String>, String> {

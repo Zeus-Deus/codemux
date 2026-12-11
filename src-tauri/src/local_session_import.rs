@@ -436,6 +436,9 @@ fn scan_roots_matching(
     now: chrono::DateTime<chrono::Utc>,
     source_id: Option<&str>,
 ) -> ScanData {
+    // Resume searches for one known identity. Keep traversal and per-file
+    // limits, but don't stop because unrelated transcripts used the import budget.
+    let importing = source_id.is_none();
     let mut data = ScanData::default();
     let mut entries_seen = 0;
     let mut files_seen = 0;
@@ -447,7 +450,9 @@ fn scan_roots_matching(
         }
         let mut stack = vec![(root.clone(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
-            if entries_seen >= MAX_ENTRIES || files_seen >= MAX_FILES || bytes >= MAX_TOTAL_BYTES {
+            if entries_seen >= MAX_ENTRIES
+                || (importing && (files_seen >= MAX_FILES || bytes >= MAX_TOTAL_BYTES))
+            {
                 warning(
                     &mut data,
                     "Local session discovery reached safety limits; some sessions were not scanned",
@@ -506,7 +511,7 @@ fn scan_roots_matching(
                     continue;
                 }
                 files_seen += 1;
-                if files_seen > MAX_FILES {
+                if importing && files_seen > MAX_FILES {
                     warning(&mut data, "Local session file limit reached");
                     return data;
                 }
@@ -514,11 +519,12 @@ fn scan_roots_matching(
                     .metadata()
                     .map(|m| m.len())
                     .unwrap_or(MAX_FILE_BYTES + 1);
-                if size > MAX_FILE_BYTES || bytes.saturating_add(size) > MAX_TOTAL_BYTES {
+                let budget = if importing { MAX_TOTAL_BYTES - bytes } else { MAX_FILE_BYTES };
+                if size > MAX_FILE_BYTES.min(budget) {
                     warning(&mut data, "Skipped session exceeding byte limits");
                     continue;
                 }
-                match read_rows(&entry.path(), MAX_TOTAL_BYTES - bytes) {
+                match read_rows(&entry.path(), budget) {
                     Ok((rows, actual_bytes)) => {
                         bytes += actual_bytes;
                         match parse_rows(provider, &rows) {
@@ -774,6 +780,32 @@ mod tests {
             std::fs::rename(&file, folder.join("session.moved")).unwrap();
             assert!(resume.resolve_native_id(roots).unwrap_err().contains("could not be found"));
         }
+    }
+
+    #[test]
+    fn local_import_resume_searches_past_the_discovery_file_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        for index in 0..MAX_FILES {
+            std::fs::write(folder.join(format!("rollout-{index:04}.jsonl")), "").unwrap();
+        }
+        let native_id = Uuid::from_u128(42);
+        let cwd = folder.to_str().unwrap();
+        let rows = [
+            json!({"type": "session_meta", "timestamp": "2026-09-29T10:00:00Z",
+                "payload": {"id": native_id, "cwd": cwd}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Previous request"}}),
+        ];
+        let parsed = parse_rows("codex", &rows).unwrap();
+        let path = folder.join("rollout-target.jsonl");
+        std::fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        let resume = ImportResume {
+            source_id: parsed.source_id,
+            provider: "codex".into(),
+            cwd: cwd.into(),
+            native_id: None,
+        };
+        assert_eq!(resume.resolve_native_id(|| Ok(vec![("codex".into(), folder)])).unwrap(), native_id);
     }
 
     #[test]
