@@ -1,7 +1,7 @@
 //! Official Hermes ACP integration. Profile ownership and native history stay in Hermes.
 //! No Cursor/Grok authentication, fallback, full-access policy, or idle process reaping.
 pub mod binding;
-mod managed;
+pub(crate) mod managed;
 pub mod profile;
 
 use super::*;

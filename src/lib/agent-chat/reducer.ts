@@ -2297,6 +2297,7 @@ function applyEventInner(
         toModel: event.to_model ?? null,
         handoffKind: event.handoff_kind,
         truncated: event.truncated ?? false,
+        ...(event.copied_history && { copiedHistory: true }),
       };
       return {
         ...next,

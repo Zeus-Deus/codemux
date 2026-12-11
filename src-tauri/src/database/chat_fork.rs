@@ -74,6 +74,13 @@ pub struct NewChatFork<'a> {
     pub image_dirs: Option<(&'a [PathBuf], &'a Path)>,
 }
 
+pub(crate) struct FallbackFork<'a> {
+    pub provider: &'a str,
+    pub model: Option<&'a str>,
+    pub seed: &'a str,
+    pub truncated: bool,
+}
+
 /// An inherited image the fork's transcript now points at: copy `from` to
 /// `to` once the fork is written.
 pub type ForkedImage = (PathBuf, PathBuf);
@@ -87,6 +94,7 @@ pub struct ChatForkOrigin {
     pub source_title: Option<String>,
     pub source_exists: bool,
     pub boundary_message_id: Option<i64>,
+    pub copied_history: bool,
 }
 
 /// Rewrite one copied transcript row for the fork: the envelope's
@@ -223,9 +231,30 @@ impl DatabaseStore {
         &self,
         fork: &NewChatFork<'_>,
     ) -> Result<Vec<ForkedImage>, String> {
+        self.create_chat_fork(fork, None)
+    }
+
+    pub(crate) fn create_fallback_chat_fork(
+        &self,
+        fork: &NewChatFork<'_>,
+        fallback: FallbackFork<'_>,
+    ) -> Result<Vec<ForkedImage>, String> {
+        self.create_chat_fork(fork, Some(fallback))
+    }
+
+    fn create_chat_fork(
+        &self,
+        fork: &NewChatFork<'_>,
+        fallback: Option<FallbackFork<'_>>,
+    ) -> Result<Vec<ForkedImage>, String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let source = fork.source;
+        let (provider, model) = fallback.as_ref().map_or(
+            (source.provider.as_str(), source.model.as_deref()),
+            |target| (target.provider, target.model),
+        );
+        let same_provider = provider == source.provider;
         tx.execute(
             "INSERT INTO agent_chat_sessions
                  (thread_id, sdk_session_id, workspace_id, cwd, provider, title,
@@ -235,17 +264,21 @@ impl DatabaseStore {
                      datetime('now'), datetime('now'))",
             params![
                 fork.thread_id,
-                fork.sdk_session_id,
+                fallback.is_none().then_some(fork.sdk_session_id),
                 fork.workspace_id,
                 fork.cwd,
-                source.provider,
+                provider,
                 fork.title,
-                source.model,
-                source.effort,
-                source.context_window,
-                source.permission_mode,
-                source.fast_mode as i64,
-                source.service_tier,
+                model,
+                source.effort.as_deref().filter(|_| same_provider),
+                source.context_window.as_deref().filter(|_| same_provider),
+                source.permission_mode.as_deref().filter(|_| same_provider),
+                i64::from(same_provider && source.fast_mode),
+                if same_provider {
+                    source.service_tier.as_str()
+                } else {
+                    "default"
+                },
             ],
         )
         .map_err(|e| format!("Failed to create the fork's session: {e}"))?;
@@ -300,7 +333,72 @@ impl DatabaseStore {
             copied_ids.insert(id, copied);
             boundary = Some(copied);
         }
-        copy_forked_questions(&tx, source.thread_id.as_str(), fork, &copied_ids)?;
+        if let Some(target) = fallback {
+            let divider = serde_json::json!({
+                "type": "provider_switched",
+                "thread_id": fork.thread_id,
+                "from_provider": source.provider,
+                "to_provider": provider,
+                "from_model": source.model,
+                "to_model": model,
+                "handoff_kind": "direct",
+                "truncated": target.truncated,
+                "copied_history": true,
+            });
+            tx.execute(
+                "INSERT INTO agent_chat_messages (thread_id, payload) VALUES (?1, ?2)",
+                params![fork.thread_id, divider.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            super::provider_switch::put_seed(
+                &tx,
+                fork.thread_id,
+                provider,
+                target.seed,
+                tx.last_insert_rowid(),
+            )?;
+            match provider {
+                "acp" => {
+                    let inserted = tx.execute(
+                        "INSERT INTO custom_acp_bindings (thread_id, agent_id, binding)
+                         SELECT ?2, agent_id, json_set(binding, '$.thread_id', ?2, '$.cwd', ?3, '$.session_id', NULL)
+                         FROM custom_acp_bindings WHERE thread_id = ?1",
+                        params![source.thread_id, fork.thread_id, fork.cwd],
+                    ).map_err(|e| e.to_string())?;
+                    if inserted == 0 {
+                        return Err(
+                            "The original chat has no saved ACP agent configuration.".into()
+                        );
+                    }
+                }
+                "hermes" => {
+                    let cwd = Path::new(fork.cwd)
+                        .canonicalize()
+                        .map_err(|e| e.to_string())?;
+                    let inserted = tx.execute(
+                        "INSERT INTO hermes_bindings (thread_id, workspace_id, cwd, binding, cleanup_pending)
+                         SELECT ?2, ?3, ?4, json_set(binding, '$.thread_id', ?2, '$.workspace_id', ?3, '$.cwd', ?4,
+                             '$.acp_session_id', NULL, '$.current_native_id', NULL, '$.root_native_id', NULL,
+                             '$.compatibility', 'setup_required', '$.cleanup_pending', json('false')), 0
+                         FROM hermes_bindings WHERE thread_id = ?1",
+                        params![source.thread_id, fork.thread_id, fork.workspace_id, cwd.to_string_lossy()],
+                    ).map_err(|e| e.to_string())?;
+                    if inserted == 0 {
+                        return Err("The original chat has no saved Hermes profile.".into());
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            copy_forked_questions(&tx, source.thread_id.as_str(), fork, &copied_ids)?;
+        }
+        if same_provider {
+            tx.execute(
+                "INSERT INTO provider_account_bindings (thread_id, provider, account_id)
+                 SELECT ?2, provider, account_id FROM provider_account_bindings WHERE thread_id = ?1",
+                params![source.thread_id, fork.thread_id],
+            ).map_err(|e| e.to_string())?;
+        }
         tx.execute(
             "INSERT INTO agent_chat_forks
                  (thread_id, source_thread_id, source_title, source_cut_message_id, boundary_message_id)
@@ -342,7 +440,11 @@ impl DatabaseStore {
             .unwrap()
             .query_row(
                 "SELECT f.source_thread_id, COALESCE(s.title, f.source_title),
-                        s.thread_id IS NOT NULL, f.boundary_message_id
+                        s.thread_id IS NOT NULL, f.boundary_message_id,
+                        EXISTS(SELECT 1 FROM agent_chat_messages m
+                               WHERE m.thread_id = f.thread_id AND m.id > COALESCE(f.boundary_message_id, 0)
+                                 AND json_valid(m.payload)
+                                 AND json_extract(m.payload, '$.copied_history') = 1)
                  FROM agent_chat_forks f
                  LEFT JOIN agent_chat_sessions s ON s.thread_id = f.source_thread_id
                  WHERE f.thread_id = ?1",
@@ -353,12 +455,32 @@ impl DatabaseStore {
                         source_title: row.get(1)?,
                         source_exists: row.get(2)?,
                         boundary_message_id: row.get(3)?,
+                        copied_history: row.get(4)?,
                     })
                 },
             )
             .optional()
             .ok()
             .flatten()
+    }
+
+    pub(crate) fn chat_fork_cut_starts_turn(&self, thread: &str, before: i64) -> bool {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_chat_messages
+             WHERE thread_id = ?1 AND id = ?2 AND json_valid(payload)
+              AND json_extract(payload, '$.type') = 'user_message'
+              AND json_extract(payload, '$.steered_turn_id') IS NULL)",
+                params![thread, before],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn copied_history_boundary(&self, thread: &str) -> Option<i64> {
+        copied_history_boundary(&self.conn.lock().unwrap(), thread)
     }
 
     /// What a Claude cut before row `before` needs: the text of every user
@@ -376,13 +498,18 @@ impl DatabaseStore {
                 "SELECT id, payload FROM agent_chat_messages
                  WHERE thread_id = ?1
                    AND json_valid(payload) AND json_extract(payload, '$.type') = 'user_message'
+                   AND id > ?2
                  ORDER BY id ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![thread_id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
+            .query_map(
+                params![
+                    thread_id,
+                    copied_history_boundary(&conn, thread_id).unwrap_or(0)
+                ],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
@@ -390,7 +517,7 @@ impl DatabaseStore {
         let mut cut = None;
         for (id, payload) in rows {
             let value: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
-            if id == before && value.get("steered_turn_id").is_none() {
+            if id == before && value.get("steered_turn_id").is_none_or(serde_json::Value::is_null) {
                 cut = Some(prompts.len());
             }
             let text = value.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -399,6 +526,18 @@ impl DatabaseStore {
         let cut = cut.ok_or("That message doesn't start a turn, so the chat can't be forked there.")?;
         Ok((prompts, cut))
     }
+}
+
+fn copied_history_boundary(conn: &Connection, thread: &str) -> Option<i64> {
+    conn.query_row(
+        "SELECT MAX(id) FROM agent_chat_messages WHERE thread_id = ?1 AND json_valid(payload)
+         AND json_extract(payload, '$.type') = 'provider_switched'
+         AND json_extract(payload, '$.copied_history') = 1",
+        [thread],
+        |row| row.get(0),
+    )
+    .ok()
+    .flatten()
 }
 
 /// How much of each prompt a Claude cut compares: enough to tell turns

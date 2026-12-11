@@ -4503,7 +4503,6 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               provider={provider}
               workspaceId={workspaceIdForPane}
               messages={transcriptMessages}
-              checkpointByNonce={turnCheckpointByNonce}
               busy={transcriptStreaming}
               enabled={conversationWritable}
             >

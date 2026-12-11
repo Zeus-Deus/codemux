@@ -5109,7 +5109,7 @@ describe("AgentChatPane /btw", () => {
   });
 
   it("refuses unsupported providers and keeps the draft", async () => {
-    await submit("/btw anything", { provider: "cursor" as never });
+    await submit("/btw anything", { provider: "grok" as never });
     expect(sideChatMocks.start).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
     expect(setInputDraftMock).not.toHaveBeenCalledWith("thread-x", "");

@@ -52,13 +52,13 @@ describe("parseBtwCommand", () => {
 });
 
 describe("provider support", () => {
-  it("only Claude and Codex fork side chats", () => {
-    expect(sideChatSupported("claude")).toBe(true);
-    expect(sideChatSupported("codex")).toBe(true);
-    for (const provider of ["cursor", "grok", "opencode", "hermes", "acp"] as const) {
+  it("offers native and managed read-only side chats", () => {
+    for (const provider of ["claude", "codex", "cursor", "opencode", "hermes"] as const) {
+      expect(sideChatSupported(provider)).toBe(true);
+    }
+    for (const provider of ["grok", "antigravity", "acp"] as const) {
       expect(sideChatSupported(provider)).toBe(false);
     }
-    expect(sideChatUnavailableMessage("cursor")).toBe("Side chat isn't available for Cursor yet.");
     expect(sideChatUnavailableMessage("acp")).toBe("Side chat isn't available for this agent yet.");
   });
 });
@@ -95,8 +95,8 @@ describe("askSideQuestion", () => {
   });
 
   it("refuses unsupported providers, empty questions and unstarted chats", () => {
-    expect(askSideQuestion({ ...base, provider: "cursor", text: "/btw x" })).toBe("refused");
-    expect(toastInfo).toHaveBeenCalledWith("Side chat isn't available for Cursor yet.");
+    expect(askSideQuestion({ ...base, provider: "grok", text: "/btw x" })).toBe("refused");
+    expect(toastInfo).toHaveBeenCalledWith("Side chat isn't available for Grok yet.");
     expect(askSideQuestion({ ...base, text: "/btw" })).toBe("refused");
     expect(toastError).toHaveBeenCalled();
     expect(askSideQuestion({ ...base, threadId: null, text: "/btw x" })).toBe("refused");

@@ -3057,6 +3057,7 @@ fn build_core_app<R: tauri::Runtime>(
             commands::agent_chat_interrupt_turn,
             commands::agent_chat_stop_monitoring,
             commands::agent_chat_turn_active,
+            commands::side_chat::agent_chat_side_chat_list,
             commands::side_chat::agent_chat_side_chat_start,
             commands::side_chat::agent_chat_side_chat_send,
             commands::side_chat::agent_chat_side_chat_close,

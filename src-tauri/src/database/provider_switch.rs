@@ -141,7 +141,7 @@ pub struct ProviderSwitchSeed {
     pub sent_nonce: Option<String>,
 }
 
-fn put_seed(
+pub(super) fn put_seed(
     conn: &Connection,
     thread_id: &str,
     provider: &str,
