@@ -2944,13 +2944,13 @@ async fn route_notification(
         session.settle_turn_approvals(&p.thread_id, &p.turn_id).await;
     }
     let mut demux=session.notification_demux.lock().await;
-    // Codex never states a model on the usage
-    // notification, so the ledger has to learn it
-    // from session state. Refreshed only on the
-    // usage notification itself — reading it on
-    // every notification would take a mutex on the
-    // per-token `item/updated` stream for nothing.
-    if matches!(msg, NotificationMessage::ThreadTokenUsageUpdated(_)) {
+    // A native child can inherit the active model when spawned. Read
+    // session state on launches and usage reports, away from token deltas.
+    let spawns_agent = matches!(&msg,
+        NotificationMessage::ItemStarted(env) | NotificationMessage::ItemCompleted(env)
+            if env.item["type"] == "collabAgentToolCall" && env.item["tool"] == "spawnAgent"
+    );
+    if spawns_agent || matches!(msg, NotificationMessage::ThreadTokenUsageUpdated(_)) {
         let model = session.state.lock().await.model.clone();
         demux.set_active_model(model);
     }

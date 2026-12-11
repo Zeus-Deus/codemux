@@ -10257,6 +10257,7 @@ fn map_event_to_pane_status(
         // tool call). The sidebar dot must NOT change; the amber transcript
         // notice is the entire signal.
         | ProviderRuntimeEvent::RunStalled { .. }
+        | ProviderRuntimeEvent::SubagentsTimedOut { .. }
         // A usage-limit notice rides alongside the turn's own settlement,
         // which already moves the dot; the resume schedule is not liveness.
         | ProviderRuntimeEvent::UsageLimitReached { .. }
@@ -10662,17 +10663,9 @@ impl RunActivityTracker {
 /// running stays "Working" indefinitely, because the only exit is a
 /// terminal snapshot that never arrives.
 ///
-/// **Deliberately non-destructive.** The trigger is silence, and silence
-/// cannot distinguish a dead subagent from a live one sitting inside one
-/// long tool call. So the forced path only ever writes a pane status:
-///
-/// * it passes [`SettleOrigin::ForcedBackstop`], which withholds the
-///   detached-browser release — tearing down the browser under a live
-///   subagent would be unrecoverable, while a premature dot is repainted
-///   by the next real event;
-/// * `take_overdue_reviews` tombstones rather than removes the tracker
-///   entry, so a late real completion drains normally, publishes nothing,
-///   and leaves no orphaned entry behind.
+/// The watchdog settles the UI while retaining tracker state and detached
+/// browsers. Silence can also be a long-running tool call, so a later
+/// provider status still updates the child.
 ///
 /// `review_pending` is set exclusively by `TurnCompleted`, so a mid-flight
 /// turn can never be cut short here, and every remaining blocker must have
@@ -10696,6 +10689,16 @@ fn force_settle_overdue_reviews<R: Runtime>(app: &AppHandle<R>, now: SystemTime)
             PaneStatus::Review,
             SettleOrigin::ForcedBackstop,
         );
+        let thread_id = ThreadId(thread_id);
+        let payload = AgentChatEventPayload {
+            thread_id: thread_id.clone(),
+            event: ProviderRuntimeEvent::SubagentsTimedOut {
+                thread_id: thread_id.clone(),
+            },
+            persisted_id: None,
+            retained_images: Vec::new(),
+        };
+        fan_out_to_thread_channels(app, &thread_id, &payload);
     }
 }
 
@@ -10709,10 +10712,8 @@ fn force_settle_overdue_reviews<R: Runtime>(app: &AppHandle<R>, now: SystemTime)
 ///
 /// The same sweep also force-settles an **owed `Review`** that has gone
 /// silent for the same threshold (see [`force_settle_overdue_reviews`]).
-/// That case is not a stall — the turn already completed — so it does more
-/// than advise: it publishes the settled status the run never got. It stops
-/// there, though. It never releases the detached browser and never drops
-/// tracker state, because silence alone cannot prove the run is dead.
+/// The sweep settles the chat view and retains tracker state and any
+/// detached browser while waiting for a provider result.
 ///
 /// Spawned once from `lib.rs` right after `spawn_event_bridge`, inside the
 /// same `agent_chat_enabled` gate. Generic over the Tauri runtime so the
@@ -10999,6 +11000,7 @@ pub fn thread_id_for_event(event: &ProviderRuntimeEvent) -> Option<ThreadId> {
         | ProviderRuntimeEvent::PlanUsageUpdated { thread_id, .. }
         | ProviderRuntimeEvent::TurnModeSelected { thread_id, .. }
         | ProviderRuntimeEvent::RunStalled { thread_id, .. }
+        | ProviderRuntimeEvent::SubagentsTimedOut { thread_id }
         | ProviderRuntimeEvent::UsageLimitReached { thread_id, .. }
         | ProviderRuntimeEvent::UsageResumeCancelled { thread_id, .. }
         | ProviderRuntimeEvent::ProviderSwitched { thread_id, .. } => Some(thread_id.clone()),

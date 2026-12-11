@@ -15,6 +15,8 @@
 //! as [`ProviderRuntimeEvent::RuntimeWarning`] instead of silently
 //! dropping them — adapter drift must be observable.
 
+use crate::agent_provider::events::SubagentUsage;
+
 use std::collections::HashMap;
 
 use crate::agent_provider::context_usage::ContextUsageTracker;
@@ -207,6 +209,7 @@ pub struct OpenCodeUsageState {
     /// snapshot to the one tick that actually says something.
     subagent_models: HashMap<String, String>,
     native_costs: HashMap<String, f64>,
+    child_usage: HashMap<String, SubagentUsage>,
 }
 
 /// A non-overlapping token split, in the shape
@@ -249,6 +252,16 @@ impl UsageSplit {
             cache_read: self.cache_read.saturating_sub(previous.cache_read),
             cache_write: self.cache_write.saturating_sub(previous.cache_write),
             reasoning: self.reasoning.saturating_sub(previous.reasoning),
+        }
+    }
+
+    fn max(self, other: Self) -> Self {
+        Self {
+            input: self.input.max(other.input),
+            output: self.output.max(other.output),
+            cache_read: self.cache_read.max(other.cache_read),
+            cache_write: self.cache_write.max(other.cache_write),
+            reasoning: self.reasoning.max(other.reasoning),
         }
     }
 
@@ -388,27 +401,9 @@ pub fn v2_update_to_runtime(
             else {
                 return vec![];
             };
-            let mut events = translate_message_tokens(&info, ctx, subagent_id, usage);
-            if let Some(cost) = value["cost"]
-                .as_f64()
-                .filter(|c| c.is_finite() && *c >= 0.0)
-            {
-                let seen = usage.native_costs.entry(info.id).or_default();
-                let delta = (cost - *seen).max(0.0);
-                *seen = cost.max(*seen);
-                for event in &mut events {
-                    if let ProviderRuntimeEvent::UsageRecorded {
-                        cost_usd,
-                        cost_source,
-                        ..
-                    } = event
-                    {
-                        *cost_usd = Some(delta);
-                        *cost_source = Some(CostSource::Provider);
-                    }
-                }
-            }
-            events
+            translate_message_tokens_with_cost(
+                &info, ctx, subagent_id, usage, value["cost"].as_f64(),
+            )
         }
         U::Started | U::Terminal { .. } if subagent_id.is_some() => {
             let id = subagent_id.unwrap();
@@ -742,7 +737,7 @@ fn translate_part_updated(
         // card, not a generic tool row, so it is routed away from
         // `translate_tool_part` (whose generic card is suppressed for
         // it) and into the SubagentUpdated lifecycle.
-        PartPayload::Tool(tool) if tool.tool == "task" => translate_task_part(tool, ctx),
+        PartPayload::Tool(tool) if tool.tool == "task" => translate_task_part(tool, ctx, subagent_id),
         PartPayload::Tool(tool) => translate_tool_part(tool, ctx, subagent_id),
         // Decoded but inert: `@agent` mention chips and `subtask`
         // markers produce no runtime event (the paired `task` tool part
@@ -819,6 +814,7 @@ fn translate_tool_part(
 fn translate_task_part(
     tool: super::protocol::ToolPart,
     ctx: &EventContext,
+    parent_subagent_id: Option<&str>,
 ) -> Vec<ProviderRuntimeEvent> {
     match tool.state {
         // `pending` carries no metadata — we don't know the child
@@ -840,6 +836,7 @@ fn translate_task_part(
         task_id: None,
                     subagent_id: child.clone(),
                     parent_item_id: Some(tool.call_id),
+                    parent_subagent_id: parent_subagent_id.map(str::to_string),
                     name: task_name(title.as_deref(), &input),
                     agent_type: string_field(&input, "subagent_type"),
                     description: string_field(&input, "description"),
@@ -877,6 +874,7 @@ fn translate_task_part(
         task_id: None,
                     subagent_id: child.clone(),
                     parent_item_id: Some(tool.call_id),
+                    parent_subagent_id: parent_subagent_id.map(str::to_string),
                     name: task_name(title.as_deref(), &input),
                     agent_type: string_field(&input, "subagent_type"),
                     description: string_field(&input, "description"),
@@ -913,6 +911,7 @@ fn translate_task_part(
         task_id: None,
                     subagent_id: child.clone(),
                     parent_item_id: Some(tool.call_id),
+                    parent_subagent_id: parent_subagent_id.map(str::to_string),
                     agent_type: string_field(&input, "subagent_type"),
                     description: string_field(&input, "description"),
                     model: md.model_id(),
@@ -993,6 +992,7 @@ fn empty_snapshot(id: &str) -> SubagentSnapshot {
         task_id: None,
         subagent_id: id.to_string(),
         parent_item_id: None,
+        parent_subagent_id: None,
         name: None,
         agent_type: None,
         description: None,
@@ -1006,6 +1006,7 @@ fn empty_snapshot(id: &str) -> SubagentSnapshot {
         result_text: None,
         tool_use_count: None,
         total_tokens: None,
+        cost_usd: None,
         duration_ms: None,
         provider_ref: None,
         workflow_id: None,
@@ -1124,34 +1125,45 @@ fn translate_message_tokens(
     subagent_id: Option<&str>,
     usage: &mut OpenCodeUsageState,
 ) -> Vec<ProviderRuntimeEvent> {
-    // Ledger first, and for subagent messages too — the early return
-    // below is a context-meter hygiene rule, not an accounting one.
+    translate_message_tokens_with_cost(info, ctx, subagent_id, usage, None)
+}
+
+fn translate_message_tokens_with_cost(
+    info: &super::protocol::MessageInfo,
+    ctx: &EventContext,
+    subagent_id: Option<&str>,
+    usage: &mut OpenCodeUsageState,
+    native_cost: Option<f64>,
+) -> Vec<ProviderRuntimeEvent> {
     let mut events = record_usage(info, ctx, subagent_id.is_some(), usage);
+    if let Some(cost) = native_cost.filter(|c| c.is_finite() && *c >= 0.0) {
+        let seen = usage.native_costs.entry(info.id.clone()).or_default();
+        let delta = (cost - *seen).max(0.0);
+        *seen = cost.max(*seen);
+        for event in &mut events {
+            if let ProviderRuntimeEvent::UsageRecorded { cost_usd, cost_source, .. } = event {
+                *cost_usd = Some(delta);
+                *cost_source = Some(CostSource::Provider);
+            }
+        }
+    }
 
     if let Some(id) = subagent_id {
-        // Task metadata normally reports the child's model at launch, but
-        // some upstream agents omit it. Each assistant message carries the
-        // concrete federated model pair, so use that authoritative fallback
-        // to make model identity reliable across OpenCode providers.
-        //
-        // Once per (child, model): the same message is re-broadcast many
-        // times, and every repeat would be a `Running` snapshot that says
-        // nothing new — see [`OpenCodeUsageState::subagent_models`].
-        if let Some(model) = info.qualified_model_id() {
-            if usage.subagent_models.get(id) != Some(&model) {
-                usage.subagent_models.insert(id.to_string(), model.clone());
-                events.push(subagent_event(
-                    ctx,
-                    SubagentSnapshot {
-        task_id: None,
-                        subagent_id: id.to_string(),
-                        model: Some(model),
-                        status: SubagentStatus::Running,
-                        provider_ref: Some(id.to_string()),
-                        ..empty_snapshot(id)
-                    },
-                ));
-            }
+        let model = info.qualified_model_id().filter(|model| usage.subagent_models.get(id) != Some(model));
+        if let Some(model) = &model {
+            usage.subagent_models.insert(id.to_string(), model.clone());
+        }
+        let mut snapshot = empty_snapshot(id);
+        if let Some(event) = events.first() {
+            let child = usage.child_usage.entry(id.to_string()).or_default();
+            child.add_recorded(event);
+            snapshot.total_tokens = Some(child.tokens);
+            snapshot.cost_usd = child.cost_usd;
+        }
+        if model.is_some() || snapshot.total_tokens.is_some() {
+            snapshot.model = model;
+            snapshot.provider_ref = Some(id.to_string());
+            events.push(subagent_event(ctx, snapshot));
         }
         return events;
     }
@@ -1208,7 +1220,7 @@ fn record_usage(
         .copied()
         .unwrap_or_default();
     let delta = current.delta_since(&previous);
-    usage.ledger_per_message.insert(info.id.clone(), current);
+    usage.ledger_per_message.insert(info.id.clone(), current.max(previous));
 
     if delta.is_empty() {
         return Vec::new();
@@ -1219,7 +1231,7 @@ fn record_usage(
     // model, whereas the static table can only recognize families it has
     // heard of. The fallback still matters — the probe is fire-and-forget
     // and may not have landed yet.
-    let (cost_usd, cost_source) = match ctx.model_cost.as_ref() {
+    let (cost_usd, cost_source) = match ctx.model_cost.as_ref().filter(|_| !subagent) {
         Some(rates) => (
             Some(
                 pricing::ModelRates {
@@ -2702,15 +2714,15 @@ mod usage_ledger_tests {
         let r2 = rows(&second);
         assert_eq!(r2[0].0, 0);
         assert_eq!(r2[0].1, 70);
-        // …and the model snapshot fires once, not on every re-broadcast:
-        // a repeat carries `Running` and would re-track a child that has
-        // since finished.
-        assert!(
-            !second
-                .iter()
-                .any(|e| matches!(e, ProviderRuntimeEvent::SubagentUpdated { .. })),
-            "repeat message must not re-emit the model snapshot: {second:?}"
-        );
+        assert!(second.iter().any(|event| matches!(
+            event,
+            ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
+                if subagent.total_tokens == Some(290)
+                    && subagent.cost_usd.is_some_and(|cost| cost > 0.0)
+                    && subagent.model.is_none()
+                    && subagent.status == SubagentStatus::Pending
+        )));
+
     }
 
     /// OpenCode re-broadcasts a growing message, so reasoning needs the
