@@ -1871,6 +1871,10 @@ async fn delegation_task_answer_accepts_only_an_owned_child_question() {
         tool_use_id: None, subagent_id: None,
     });
     request("permission", "tool_approval", json!({"command": "npm run check"}));
+    request("mcp-approval", "user-input", json!({"questions": [{
+        "id": "mcp_tool_call_approval_call-1", "question": "Allow the deploy tool?",
+        "options": [{"label": "Approve Once"}, {"label": "Deny"}], "allowOther": false,
+    }]}));
     request("callback", "user-input", json!({"questions": [{
         "question": "Which database?", "options": [{"label": "SQLite"}], "allowOther": false,
     }]}));
@@ -1878,6 +1882,12 @@ async fn delegation_task_answer_accepts_only_an_owned_child_question() {
     args["client_request_id"] = json!("answer-callback");
     args["question_id"] = json!("permission");
     refused(answer(args.clone()).await, ErrorCode::PermissionDenied);
+    let mut mcp_approval = args.clone();
+    mcp_approval["client_request_id"] = json!("answer-mcp-approval");
+    mcp_approval["question_id"] = json!("mcp-approval");
+    mcp_approval["answers"] = json!(["Approve Once"]);
+    refused(answer(mcp_approval).await, ErrorCode::PermissionDenied);
+    assert!(app.state::<NativeControlState>().request_is_current(&child, "mcp-approval"));
     args["question_id"] = json!("callback");
     assert_eq!(answer(args.clone()).await.unwrap()["delivered"], true);
     assert_eq!(answer(args).await.unwrap()["delivered"], true);

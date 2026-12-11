@@ -1526,6 +1526,15 @@ struct TaskAnswerArgs {
     client_request_id: String,
 }
 
+/// Codex asks for MCP tool-call approval through its user-input request,
+/// with question ids prefixed `mcp_tool_call_approval`. Those are approvals,
+/// which stay with the person even though they arrive as "user-input".
+fn is_tool_approval_question(questions: Option<&Value>) -> bool {
+    questions.and_then(Value::as_array).into_iter().flatten().any(|question| {
+        question["id"].as_str().is_some_and(|id| id.starts_with("mcp_tool_call_approval"))
+    })
+}
+
 pub(crate) async fn task_answer<R: Runtime>(
     app: &AppHandle<R>, caller: &ControlCaller, mut args: Value,
 ) -> Result<Value, ControlError> {
@@ -1573,7 +1582,7 @@ pub(crate) async fn task_answer<R: Runtime>(
     let pending = native.thread_runtime(&target.thread_id)
         .and_then(|runtime| runtime.pending_approvals.into_iter().find(|request| request.request_id == input.question_id))
         .ok_or_else(|| ControlError::new(ErrorCode::QuestionNotFound, "No pending question has this ID in the task"))?;
-    if pending.request_kind != "user-input" {
+    if pending.request_kind != "user-input" || is_tool_approval_question(pending.questions.as_ref()) {
         return Err(ControlError::new(ErrorCode::PermissionDenied, "Only the user can respond to this approval"));
     }
     let (record, provider) = resolve_thread(app, &target, true)?;
