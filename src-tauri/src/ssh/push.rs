@@ -224,13 +224,14 @@ pub fn build_push_rsync_argv(opts: &PushOptions<'_>) -> Result<Vec<String>, Stri
 pub(crate) const PULL_EXCLUDED_DIRS: &[&str] = &["node_modules", "target", "dist", ".next"];
 
 /// Paths a pull neither copies from the host nor deletes in the destination.
-/// Hooks are among them: a host's hooks never arrive, and the destination
-/// keeps its own.
+/// Hooks are among them, for the checkout and its submodules: a host's hooks
+/// never arrive, and the destination keeps its own.
 fn pull_exclude_args() -> Vec<String> {
     let mut args: Vec<String> = vec![
         "--exclude=.git/index.lock".into(),
         "--exclude=.git/COMMIT_EDITMSG.swp".into(),
         "--exclude=.git/hooks/".into(),
+        "--exclude=.git/modules/**/hooks/".into(),
     ];
     args.extend(PULL_EXCLUDED_DIRS.iter().map(|dir| format!("--exclude={dir}/")));
     args
@@ -1033,8 +1034,12 @@ mod tests {
         let (_parent, local) = existing_destination();
         std::fs::create_dir_all(local.join(".git/hooks")).unwrap();
         std::fs::write(local.join(".git/hooks/pre-push"), "local\n").unwrap();
+        let submodule_hooks = local.join(".git/modules/dep/hooks");
+        std::fs::create_dir_all(&submodule_hooks).unwrap();
+        std::fs::write(submodule_hooks.join("pre-push"), "local\n").unwrap();
         let staging = PullStaging::create(&local).unwrap();
         write_host_git_dir(&staging.tree().join(".git"));
+        write_host_git_dir(&staging.tree().join(".git/modules/dep"));
 
         let result = finish_pull(staging, &local, Ok(String::new()), Duration::from_secs(60)).await;
 
@@ -1045,6 +1050,12 @@ mod tests {
             .collect();
         assert_eq!(hooks, ["pre-push"]);
         assert_eq!(std::fs::read_to_string(local.join(".git/hooks/pre-push")).unwrap(), "local\n");
+        let hooks: Vec<String> = std::fs::read_dir(&submodule_hooks)
+            .unwrap()
+            .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+            .collect();
+        assert_eq!(hooks, ["pre-push"]);
+        assert!(local.join(".git/modules/dep/HEAD").exists(), "the submodule's git directory is pulled");
     }
 
     #[tokio::test]
