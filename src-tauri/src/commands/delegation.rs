@@ -17,10 +17,10 @@ use crate::agent_provider::{
 use crate::database::delegation_tasks::{
     PendingRequest, PublishedResult, TaskRecord, TaskStatus, WorkState,
 };
-use crate::database::DatabaseStore;
+use crate::database::{AgentChatSessionConfig, DatabaseStore};
 use crate::mcp::registry::{HostCaller, HostTools};
 use crate::mcp::runtime::{prefix_tool_name, McpTool};
-use crate::state::{AppStateStore, InitialChatPane, WorkspacePresetLayout};
+use crate::state::{AppStateStore, PaneId, WorkspacePresetLayout};
 use crate::workspace_service::{Checkpoint, WorktreeBase, WorktreeRequest};
 
 use super::agent_chat::{
@@ -1401,26 +1401,15 @@ fn delegate_with_call<R: Runtime>(
             preset: None,
             pr_number: None,
             select: false,
-            initial_chat: Some(InitialChatPane { provider, thread_id: child }),
+            initial_chat: None,
             reserved_id: Some(child_workspace),
         };
         tauri::async_runtime::spawn(start_worktree(app.clone(), record.clone(), workspace_id, request));
         return Ok(task_receipt(&record));
     }
-    let tab_title = format!("{} · {}", provider_label(provider), task.title);
     let pane = app_state
         .create_chat_child_workspace(&child_workspace, &workspace_id, &cwd, &task.title)
-        .and_then(|_| {
-            app_state.create_background_chat_tab(
-                &child_workspace.0,
-                provider,
-                Some(cwd.clone()),
-                &child,
-                parent,
-                &[],
-                &tab_title,
-            )
-        });
+        .and_then(|_| open_delegated_child(app, &record, &child, provider));
     let pane_id = match pane {
         Ok(pane) => pane.0,
         Err(error) => {
@@ -1447,11 +1436,12 @@ fn delegate_with_call<R: Runtime>(
 
 async fn start_worktree<R: Runtime>(
     app: AppHandle<R>,
-    record: TaskRecord,
+    mut record: TaskRecord,
     parent_workspace_id: String,
     request: WorktreeRequest,
 ) {
     let Some(child) = record.child_thread_id.clone() else { return };
+    let Some(provider) = parse_provider(&record.provider) else { return };
     let state = app.state::<DelegationState>();
     let owned = app.clone();
     let intent = record.clone();
@@ -1475,20 +1465,20 @@ async fn start_worktree<R: Runtime>(
             return Err("The task branch already has an open workspace.".into());
         }
         let db = app.state::<DatabaseStore>();
+        record.cwd = created.cwd.clone();
         db.update_delegation_task(&record.task_id, |task| {
-            task.cwd = created.cwd.clone();
+            task.cwd = record.cwd.clone();
             if let Some(worktree) = &mut task.worktree {
-                worktree["path"] = json!(created.cwd);
+                worktree["path"] = json!(record.cwd);
             }
         })?;
         let app_state = app.state::<AppStateStore>();
         app_state.set_workspace_parent(&created.workspace_id, Some(parent_workspace_id));
         app_state.rename_workspace(&created.workspace_id, record.title.clone());
-        crate::state::emit_app_state(&app);
-        let pane = app_state.agent_chat_pane_id_for_thread(&child)
-            .ok_or("Codemux created the worktree but could not find its chat.")?;
         checkpoint.check()?;
-        Ok::<_, String>((pane, PathBuf::from(created.cwd)))
+        let pane = open_delegated_child(&app, &record, &child, provider)?;
+        crate::state::emit_app_state(&app);
+        Ok::<_, String>((pane.0, PathBuf::from(created.cwd)))
     }.await;
     match prepared {
         Ok((pane, cwd)) => run_starter(app.clone(), child, pane, cwd).await,
@@ -1497,6 +1487,33 @@ async fn start_worktree<R: Runtime>(
         }
         Err(_) => {}
     }
+}
+
+fn open_delegated_child<R: Runtime>(
+    app: &AppHandle<R>, record: &TaskRecord, child: &str, provider: ProviderKind,
+) -> Result<PaneId, String> {
+    let input = child_start_input(record, child, PathBuf::from(&record.cwd), provider);
+    let db = app.state::<DatabaseStore>();
+    // Save the admitted mode before a renderer or the guarded starter can
+    // open the chat. The guard checks this binding and configuration.
+    db.upsert_agent_chat_session(child, &record.workspace_id, Some(&record.cwd), &record.provider)?;
+    db.update_agent_chat_session_config(child, &AgentChatSessionConfig {
+        model: Some(input.model),
+        effort: Some(input.effort),
+        context_window: Some(input.context_window),
+        permission_mode: Some(input.permission_mode),
+        fast_mode: Some(input.fast_mode),
+        service_tier: input.service_tier,
+    })?;
+    db.set_agent_chat_title(child, &record.title)?;
+    if let Some(selection) = &record.selection {
+        crate::agent_control::selection::bind_new_thread(app, selection, child)
+            .map_err(|error| error.to_string())?;
+    }
+    app.state::<AppStateStore>().create_background_chat_tab(
+        &record.workspace_id, provider, Some(record.cwd.clone()), child,
+        &record.parent_thread_id, &[], &format!("{} · {}", provider_label(provider), record.title),
+    )
 }
 
 pub(crate) fn resume_followup<R:Runtime>(app:&AppHandle<R>,delivery:&str){
@@ -1559,6 +1576,21 @@ async fn select_opencode_plan<R: Runtime>(app: &AppHandle<R>, child: &str) -> Re
     }
 }
 
+fn child_start_input(
+    record: &TaskRecord, child: &str, cwd: PathBuf, provider: ProviderKind,
+) -> StartSessionInput {
+    let mut input = child_input(
+        child, cwd, provider, record.model.clone(), record.effort.clone(), record.permission_mode.clone(),
+    );
+    if let Some(selection) = &record.selection {
+        input.extra = selection.extra.clone();
+        input.context_window = selection.options.get("context_window").and_then(Value::as_str).map(str::to_string);
+        input.service_tier = selection.options.get("service_tier").and_then(Value::as_str).map(str::to_string);
+        input.fast_mode = selection.options.get("fast_mode").and_then(Value::as_bool).unwrap_or(false);
+    }
+    input
+}
+
 /// Start the child's session and send it the task. Holds the child's
 /// activity lock throughout, so a Stop that lands meanwhile interrupts the
 /// child only after the task text is in.
@@ -1590,35 +1622,13 @@ pub(crate) async fn run_starter<R: Runtime>(
     }
     let provider = task.provider;
     let record = match app.state::<DatabaseStore>().delegation_task_for_child(&child) { Ok(Some(record)) => record, _ => return };
-    let mut input = child_input(&child, cwd, provider, task.model, task.effort, record.permission_mode.clone());
     if let Some(selection) = &record.selection {
         if let Err(error) = crate::agent_control::selection::verify(&app, selection) {
             state.finish(&app, &child, Phase::Failed(error.to_string()));
             return;
         }
-        if let Err(error) =
-            crate::agent_control::selection::bind_new_thread(&app, selection, &child)
-        {
-            state.finish(&app, &child, Phase::Failed(error.to_string()));
-            return;
-        }
-        input.extra = selection.extra.clone();
-        input.context_window = selection
-            .options
-            .get("context_window")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        input.service_tier = selection
-            .options
-            .get("service_tier")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        input.fast_mode = selection
-            .options
-            .get("fast_mode")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
     }
+    let input = child_start_input(&record, &child, cwd, provider);
     // OpenCode starts in its default agent whatever the launch mode says, so
     // a Plan child selects the plan agent before its session and task start.
     if provider == ProviderKind::OpenCode && record.permission_mode.as_deref() == Some("plan") {
