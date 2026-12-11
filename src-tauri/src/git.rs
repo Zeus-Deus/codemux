@@ -139,15 +139,46 @@ pub(crate) const GIT_PROCESS_KIND: &str = "git-hook";
 /// `git add` or `git commit` then fails because the lock exists. Commands
 /// that change the repository still take every lock they need.
 ///
-/// Those two are the only changes to git's environment besides the AppImage
+/// App-run git also ignores `core.fsmonitor`, so reading a checkout never
+/// starts a program named in its config. The setting is appended to any
+/// `GIT_CONFIG_COUNT` entries inherited from the app's environment.
+/// Hooks are left alone: commits and pushes the user starts run their hooks.
+///
+/// Those are the only changes to git's environment besides the AppImage
 /// loader fixups of [`crate::execution::host_command`], so `GIT_*`, SSH
 /// agents and credential helpers work as before. A caller that clears the
 /// environment must set them again.
 pub(crate) fn git_command() -> Command {
     let mut cmd = crate::execution::host_command("git");
+    add_git_environment(&mut cmd);
+    cmd
+}
+
+fn add_git_environment(cmd: &mut Command) {
     cmd.env(crate::control_identity::AGENT_PROCESS_ENV, GIT_PROCESS_KIND);
     cmd.env("GIT_OPTIONAL_LOCKS", "0");
-    cmd
+    cmd.envs(fsmonitor_off_env(std::env::var_os("GIT_CONFIG_COUNT").as_deref()));
+}
+
+/// `GIT_CONFIG_*` entries that turn `core.fsmonitor` off, numbered after
+/// `inherited` entries. A malformed inherited count already makes git
+/// refuse to run, so it is left as it is.
+fn fsmonitor_off_env(inherited: Option<&std::ffi::OsStr>) -> Vec<(String, String)> {
+    // Git reads the count with `strtoul`: leading spaces are skipped and an
+    // empty value means none.
+    let index = match inherited.map(|count| count.to_str().map(str::trim_start)) {
+        None | Some(Some("")) => 0,
+        Some(Some(count)) => match count.parse::<usize>() {
+            Ok(count) => count,
+            Err(_) => return Vec::new(),
+        },
+        Some(None) => return Vec::new(),
+    };
+    vec![
+        ("GIT_CONFIG_COUNT".to_string(), (index + 1).to_string()),
+        (format!("GIT_CONFIG_KEY_{index}"), "core.fsmonitor".to_string()),
+        (format!("GIT_CONFIG_VALUE_{index}"), "false".to_string()),
+    ]
 }
 
 pub(crate) fn git_command_with_args(args: &[&str]) -> Command {
@@ -174,8 +205,7 @@ pub(crate) fn git_command_tokio() -> tokio::process::Command {
 /// reason [`git_command`]'s does.
 pub(crate) fn source_control_cli_command(program: &str) -> Command {
     let mut cmd = crate::execution::host_command(program);
-    cmd.env(crate::control_identity::AGENT_PROCESS_ENV, GIT_PROCESS_KIND);
-    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    add_git_environment(&mut cmd);
     cmd
 }
 
@@ -492,8 +522,11 @@ fn resolve_upstream_ref(repo_path: &Path) -> Option<String> {
 /// `git diff --numstat -z` between the index and the working tree. Plumbing,
 /// unlike porcelain `git diff`, never refreshes and rewrites the index, so a
 /// background read can't hold `.git/index.lock` while an agent commits.
+///
+/// Diffs the app reads on its own pass `--no-ext-diff --no-textconv`, so
+/// they never start a diff program named in repository config.
 fn unstaged_numstat(repo_path: &Path) -> Result<String, String> {
-    run_git(repo_path, &["diff-files", "--numstat", "-z"])
+    run_git(repo_path, &["diff-files", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])
 }
 
 /// `git diff --cached --numstat -z` in plumbing form (see
@@ -502,14 +535,15 @@ fn unstaged_numstat(repo_path: &Path) -> Result<String, String> {
 /// yet, and everything staged is new: compare against the empty tree, as
 /// porcelain does.
 fn staged_numstat(repo_path: &Path) -> Result<String, String> {
-    run_git(repo_path, &["diff-index", "--cached", "-M", "--numstat", "-z", "HEAD", "--"]).or_else(|head_error| {
+    const DIFF: [&str; 6] = ["diff-index", "--no-ext-diff", "--no-textconv", "--cached", "-M", "--numstat"];
+    run_git(repo_path, &[&DIFF[..], &["-z", "HEAD", "--"]].concat()).or_else(|head_error| {
         if run_git(repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
             return Err(head_error);
         }
         // Without `-w` nothing is written; the id follows the repository's
         // hash algorithm.
         let empty_tree = run_git(repo_path, &["hash-object", "-t", "tree", "--stdin"])?;
-        run_git(repo_path, &["diff-index", "--cached", "-M", "--numstat", "-z", &empty_tree, "--"])
+        run_git(repo_path, &[&DIFF[..], &["-z", &empty_tree, "--"]].concat())
     })
 }
 
@@ -631,9 +665,9 @@ fn read_lines_capped(
 
 pub fn git_diff(repo_path: &Path, file_path: &str, staged: bool) -> Result<FileDiff, String> {
     if staged {
-        run_git_diff_capped(repo_path, &["diff", "--cached", "--", file_path])
+        run_git_diff_capped(repo_path, &["diff", "--no-ext-diff", "--no-textconv", "--cached", "--", file_path])
     } else {
-        run_git_diff_capped(repo_path, &["diff", "--", file_path])
+        run_git_diff_capped(repo_path, &["diff", "--no-ext-diff", "--no-textconv", "--", file_path])
     }
 }
 
@@ -1208,8 +1242,8 @@ pub fn git_branch_change_text(repo_path: &Path, base: &str) -> Result<BranchChan
             repo_path,
             &["log", "--no-merges", "--format=- %s%n%w(0,2,2)%b", "-n", "50", &range],
         )?,
-        stat: run_git(repo_path, &["diff", "--stat", &range])?,
-        diff: run_git(repo_path, &["diff", &range])?,
+        stat: run_git(repo_path, &["diff", "--no-ext-diff", "--no-textconv", "--stat", &range])?,
+        diff: run_git(repo_path, &["diff", "--no-ext-diff", "--no-textconv", &range])?,
     })
 }
 
@@ -1427,6 +1461,7 @@ fn parse_name_status(output: &str) -> Vec<GitFileStatus> {
 
 /// Resolve a base branch ref, trying origin/<branch> first, then local.
 fn resolve_base_ref(repo_path: &Path, base_branch: &str) -> Result<String, String> {
+    check_refs(&[("base", base_branch)])?;
     let remote_ref = format!("origin/{}", base_branch);
     let (_, _, ok) = run_git_full(repo_path, &["rev-parse", "--verify", &remote_ref])?;
     if ok {
@@ -1450,7 +1485,8 @@ pub fn git_diff_base_branch(repo_path: &Path, base_branch: &str) -> Result<BaseB
     let name_status = run_git_permissive(repo_path, &["diff", "--name-status", "-z", &range]);
     let mut files = parse_name_status(&name_status);
 
-    let numstat = run_git_permissive(repo_path, &["diff", "--numstat", "-z", &range]);
+    let numstat =
+        run_git_permissive(repo_path, &["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", &range]);
     let stats = parse_numstat_per_file(&numstat, "");
     for file in &mut files {
         if let Some(&(a, d)) = stats.get(&file.path) {
@@ -1472,7 +1508,7 @@ pub fn git_diff_base_branch_file(repo_path: &Path, base_branch: &str, file_path:
         return Err("No common ancestor found".to_string());
     }
     let range = format!("{}..HEAD", merge_base);
-    run_git_diff_capped(repo_path, &["diff", &range, "--", file_path])
+    run_git_diff_capped(repo_path, &["diff", "--no-ext-diff", "--no-textconv", &range, "--", file_path])
 }
 
 pub fn git_default_branch(repo_path: &Path) -> Result<String, String> {
@@ -1555,9 +1591,19 @@ pub fn get_merge_state(repo_path: &Path) -> Result<MergeState, String> {
     Ok(MergeState { is_merging, is_rebasing, merge_head, conflicted_files })
 }
 
+/// Branch names that come from a picker, a remote's branch list or a
+/// resolver round-trip pass [`check_ref_text`] before git sees them, so none
+/// is read as an option.
+///
+/// [`check_ref_text`]: crate::workspace_service::check_ref_text
+fn check_refs(refs: &[(&str, &str)]) -> Result<(), String> {
+    refs.iter().try_for_each(|(field, value)| crate::workspace_service::check_ref_text(field, value))
+}
+
 /// Merge a source branch into the current branch.
 /// Returns: "merged" (new commits), "up_to_date" (nothing to merge), or "conflicts".
 pub fn merge_branch(repo_path: &Path, source_branch: &str) -> Result<String, String> {
+    check_refs(&[("branch", source_branch)])?;
     // Safety: refuse to run on dirty working tree
     let status = git_status(repo_path)?;
     if !status.is_empty() {
@@ -1568,7 +1614,7 @@ pub fn merge_branch(repo_path: &Path, source_branch: &str) -> Result<String, Str
 
     let (_stdout, _stderr, success) = run_git_full(
         repo_path,
-        &["merge", "--no-ff", source_branch],
+        &["merge", "--no-ff", "--", source_branch],
     )?;
 
     if success {
@@ -1593,6 +1639,7 @@ pub fn check_merge_conflicts(
     repo_path: &Path,
     target_branch: &str,
 ) -> Result<ConflictCheckResult, String> {
+    check_refs(&[("branch", target_branch)])?;
     // Safety: refuse to run on dirty working tree
     let status = git_status(repo_path)?;
     if !status.is_empty() {
@@ -1602,7 +1649,7 @@ pub fn check_merge_conflicts(
     // Attempt dry-run merge
     let (_stdout, _stderr, success) = run_git_full(
         repo_path,
-        &["merge", "--no-commit", "--no-ff", target_branch],
+        &["merge", "--no-commit", "--no-ff", "--", target_branch],
     )?;
 
     if success {
@@ -1774,6 +1821,7 @@ pub fn create_resolver_branch(
     repo_path: &Path,
     target_branch: &str,
 ) -> Result<ResolverBranchInfo, String> {
+    check_refs(&[("branch", target_branch)])?;
     // Get current branch
     let original_branch = run_git(repo_path, &["branch", "--show-current"])?;
     if original_branch.is_empty() {
@@ -1797,7 +1845,7 @@ pub fn create_resolver_branch(
     // Start the merge (will fail with conflicts — that's expected)
     let (_stdout, _stderr, _success) = run_git_full(
         repo_path,
-        &["merge", "--no-edit", target_branch],
+        &["merge", "--no-edit", "--", target_branch],
     )?;
 
     // Parse status for conflicted files
@@ -1825,6 +1873,7 @@ pub fn apply_resolution(
     original_branch: &str,
     message: &str,
 ) -> Result<(), String> {
+    check_refs(&[("branch", temp_branch), ("branch", original_branch)])?;
     // Verify all conflicts are resolved by git's index.
     let status = git_status(repo_path)?;
     let unresolved: Vec<_> = status.iter().filter(|f| f.status == FileStatus::Conflicted).collect();
@@ -1860,7 +1909,7 @@ pub fn apply_resolution(
     run_git(repo_path, &["checkout", original_branch])?;
 
     // Merge the temp branch (should be a fast-forward)
-    run_git(repo_path, &["merge", temp_branch])?;
+    run_git(repo_path, &["merge", "--", temp_branch])?;
 
     // Clean up temp branch
     let _ = run_git(repo_path, &["branch", "-d", temp_branch]);
@@ -1873,6 +1922,7 @@ pub fn abort_resolution(
     temp_branch: &str,
     original_branch: &str,
 ) -> Result<(), String> {
+    check_refs(&[("branch", temp_branch), ("branch", original_branch)])?;
     // Abort any in-progress merge
     let _ = run_git(repo_path, &["merge", "--abort"]);
 
@@ -1886,7 +1936,7 @@ pub fn abort_resolution(
 }
 
 pub fn get_resolution_diff(repo_path: &Path) -> Result<String, String> {
-    run_git(repo_path, &["diff", "--cached"])
+    run_git(repo_path, &["diff", "--no-ext-diff", "--no-textconv", "--cached"])
 }
 
 // ---- Merge into base (safe resolver-branch pattern) ----
@@ -2394,6 +2444,7 @@ fn advance_base_branch(repo_path: &Path, base_branch: &str, commit: &str) -> Res
 /// Safely merge the current branch into a base branch using a temporary resolver branch.
 /// Main is NEVER modified until the merge is proven clean.
 pub fn merge_into_base(repo_path: &Path, base_branch: &str, delete_source_branch: bool) -> Result<MergeIntoBaseResult, String> {
+    check_refs(&[("base", base_branch)])?;
     // Safety: refuse to run on dirty working tree
     let status = git_status(repo_path)?;
     if !status.is_empty() {
@@ -2454,7 +2505,7 @@ pub fn merge_into_base(repo_path: &Path, base_branch: &str, delete_source_branch
     // Merge source into temp branch
     let (_stdout, _stderr, success) = run_git_full(
         repo_path,
-        &["merge", "--no-ff", "-m", &format!("Merge {} into {}", source_branch, base_branch), &source_branch],
+        &["merge", "--no-ff", "-m", &format!("Merge {} into {}", source_branch, base_branch), "--", &source_branch],
     )?;
 
     if success {
@@ -2527,6 +2578,7 @@ pub fn complete_merge_into_base(
     source_branch: &str,
     delete_source_branch: bool,
 ) -> Result<Option<String>, String> {
+    check_refs(&[("base", base_branch), ("branch", temp_branch), ("branch", source_branch)])?;
     // Verify all conflicts are resolved
     let status = git_status(repo_path)?;
     let unresolved: Vec<_> = status.iter().filter(|f| f.status == FileStatus::Conflicted).collect();
@@ -2582,6 +2634,7 @@ pub fn abort_merge_into_base(
     source_branch: &str,
     temp_branch: &str,
 ) -> Result<(), String> {
+    check_refs(&[("branch", source_branch), ("branch", temp_branch)])?;
     // Abort any in-progress merge on temp branch
     let _ = run_git(repo_path, &["merge", "--abort"]);
 
@@ -4552,6 +4605,49 @@ mod tests {
         assert!(files.iter().all(|file| file.path != "touched.txt"), "{files:?}");
     }
 
+    /// The app's own diff and status reads never start a diff program named
+    /// in repository config: external diff and textconv drivers stay off.
+    #[cfg(unix)]
+    #[test]
+    fn app_diff_reads_skip_repository_diff_programs() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, repo) = setup_test_repo();
+        git_config(&repo);
+        let base = run_git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
+        let ran = dir.path().join("driver-ran");
+        let driver = dir.path().join("driver");
+        std::fs::write(&driver, format!("#!/bin/sh\ntouch '{}'\ncat \"$1\"\n", ran.display())).unwrap();
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(repo.join(".gitattributes"), "*.txt diff=probe\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        run_git(&repo, &["add", "."]).unwrap();
+        git_commit(&repo, "base").unwrap();
+        run_git(&repo, &["checkout", "-q", "-b", "topic"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        run_git(&repo, &["add", "a.txt"]).unwrap();
+        git_commit(&repo, "topic").unwrap();
+        std::fs::write(repo.join("a.txt"), "three\n").unwrap();
+        run_git(&repo, &["add", "a.txt"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "four\n").unwrap();
+        let driver = driver.to_str().unwrap();
+        run_git(&repo, &["config", "diff.external", driver]).unwrap();
+        run_git(&repo, &["config", "diff.probe.textconv", driver]).unwrap();
+
+        git_status(&repo).unwrap();
+        git_diff_stat(&repo).unwrap();
+        assert!(git_diff(&repo, "a.txt", false).unwrap().diff.contains("+four"));
+        assert!(git_diff(&repo, "a.txt", true).unwrap().diff.contains("+three"));
+        assert_eq!(git_diff_base_branch(&repo, &base).unwrap().files.len(), 1);
+        assert!(git_diff_base_branch_file(&repo, &base, "a.txt").unwrap().diff.contains("+two"));
+        git_branch_change_text(&repo, &base).unwrap();
+        get_resolution_diff(&repo).unwrap();
+        assert!(!ran.exists(), "an app diff read started the repository's diff program");
+
+        // The fixture's driver does run for a plain porcelain diff.
+        run_git(&repo, &["diff"]).unwrap();
+        assert!(ran.exists());
+    }
+
     /// A file diff past the line or byte limit is cut on a line boundary
     /// and says so; one inside both comes back whole.
     #[test]
@@ -4612,12 +4708,14 @@ mod tests {
         let (noisy, failing) = (tool("noisy-diff", 0), tool("failing-diff", 1));
 
         // Off the test thread, so a regression fails instead of hanging.
+        // `git_diff` never runs an external diff; the capped reader is
+        // driven with one explicitly to exercise its stderr drain.
         let read = |external: String| {
             let repo = repo.clone();
             let (sent, received) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 run_git(&repo, &["config", "diff.external", &external]).unwrap();
-                let _ = sent.send(git_diff(&repo, "a.txt", false));
+                let _ = sent.send(run_git_diff_capped(&repo, &["diff", "--ext-diff", "--", "a.txt"]));
             });
             received.recv_timeout(std::time::Duration::from_secs(30)).expect("the diff read hung")
         };
@@ -6657,6 +6755,39 @@ mod tests {
 
         let state = get_merge_state(&repo).unwrap();
         assert!(!state.is_merging, "no merge should be in progress after dry run");
+    }
+
+    /// Merge entry points refuse a branch name that git would read as an
+    /// option, before running git, and pass the rest after `--`.
+    #[test]
+    fn merge_entry_points_refuse_option_like_branch_names() {
+        let (_dir, repo) = setup_test_repo();
+        git_config(&repo);
+        let main = main_branch(&repo);
+        // A ref a remote could publish, as the branch list shows it.
+        let head = head_hash(&repo);
+        run_git(&repo, &["update-ref", "refs/heads/--no-commit", &head]).unwrap();
+        run_git(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
+        let refused = |result: Result<(), String>, what: &str| {
+            let error = result.expect_err(what);
+            assert!(error.starts_with("invalid_input:"), "{what}: {error}");
+        };
+        let name = "--no-commit";
+        refused(merge_branch(&repo, name).map(drop), "merge_branch");
+        refused(check_merge_conflicts(&repo, name).map(drop), "check_merge_conflicts");
+        refused(create_resolver_branch(&repo, name).map(drop), "create_resolver_branch");
+        refused(apply_resolution(&repo, name, "feature", "m"), "apply_resolution");
+        refused(abort_resolution(&repo, "bot/resolve-x", name), "abort_resolution");
+        refused(merge_into_base(&repo, name, false).map(drop), "merge_into_base");
+        refused(complete_merge_into_base(&repo, main, name, "feature", false).map(drop), "complete_merge_into_base");
+        refused(abort_merge_into_base(&repo, name, "merge/x"), "abort_merge_into_base");
+        refused(git_diff_base_branch(&repo, name).map(drop), "git_diff_base_branch");
+        assert_eq!(run_git(&repo, &["branch", "--show-current"]).unwrap(), "feature");
+        assert_eq!(head_hash(&repo), head);
+        assert!(run_git(&repo, &["branch", "--list", "bot/*"]).unwrap().is_empty());
+
+        // An ordinary name still merges with the separator in place.
+        assert_eq!(merge_branch(&repo, main).unwrap(), "up_to_date");
     }
 
     // ── merge_into_base comprehensive integration tests ──
