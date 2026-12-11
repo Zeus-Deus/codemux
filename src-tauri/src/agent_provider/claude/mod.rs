@@ -187,7 +187,7 @@ impl AgentProvider for ClaudeAgentProvider {
             supports_interrupt: true,
             supports_session_resume: true,
             // Truncating the adapter's local cursor is not an upstream rewind.
-            supports_conversation_rollback: false,
+            supports_conversation_rollback: true,
         }
     }
 

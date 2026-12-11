@@ -158,6 +158,7 @@ pub struct McpToolEntry {
 pub struct SendTurnParams {
     pub thread_id: String,
     pub text: String,
+    pub prompt_id: uuid::Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_override: Option<String>,
     /// Inline image attachments. Empty list serializes verbatim so the
@@ -557,12 +558,14 @@ mod tests {
         let p = SendTurnParams {
             thread_id: "t1".into(),
             text: "hi".into(),
+            prompt_id: uuid::Uuid::nil(),
             model_override: None,
             images: vec![],
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["threadId"], "t1");
         assert_eq!(v["text"], "hi");
+        assert_eq!(v["promptId"], uuid::Uuid::nil().to_string());
         // Empty list still serializes as a key — the sidecar's
         // strict shape validator branches on length, not presence.
         assert_eq!(v["images"], json!([]));
@@ -573,6 +576,7 @@ mod tests {
         let p = SendTurnParams {
             thread_id: "t1".into(),
             text: "describe this".into(),
+            prompt_id: uuid::Uuid::nil(),
             model_override: None,
             images: vec![
                 SendTurnImage {

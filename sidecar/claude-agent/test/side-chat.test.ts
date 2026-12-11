@@ -16,7 +16,7 @@ import {
   sideChatPrompt,
 } from "../src/side-chat.ts";
 import { buildMethods, _resetSessionsForTests } from "../src/methods/index.ts";
-import { asQuery, FakeQuery } from "./fake-query.ts";
+import { FakeQuery } from "./fake-query.ts";
 
 const START = {
   sideId: "side-1",
@@ -37,7 +37,7 @@ function harness() {
   let fake: FakeQuery | null = null;
   setQueryFactoryForTests((args) => {
     fake = new FakeQuery(args);
-    return asQuery(fake);
+    return fake;
   });
   return { methods: buildMethods(emit), events, fake: () => fake! };
 }
@@ -137,11 +137,11 @@ describe("side chat options", () => {
 
   test("canUseTool denies anything that would act", async () => {
     const signal = new AbortController().signal;
-    const ctx = { signal, suggestions: [] } as never;
+    const ctx = { signal, suggestions: [], toolUseID: "tool-1", requestId: "sdk-request-1" };
     for (const tool of [...SIDE_CHAT_DISALLOWED_TOOLS, "mcp__x__y"]) {
-      expect((await sideChatCanUseTool(tool, {}, ctx)).behavior).toBe("deny");
+      expect((await sideChatCanUseTool(tool, {}, ctx))?.behavior).toBe("deny");
     }
-    expect((await sideChatCanUseTool("Read", { file_path: "a" }, ctx)).behavior).toBe("allow");
+    expect((await sideChatCanUseTool("Read", { file_path: "a" }, ctx))?.behavior).toBe("allow");
   });
 });
 

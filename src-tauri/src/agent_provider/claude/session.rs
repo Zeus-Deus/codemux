@@ -1502,16 +1502,18 @@ impl ClaudeSession {
                 data_base64: base64::engine::general_purpose::STANDARD.encode(&img.data),
             })
             .collect();
+        let prompt_id = uuid::Uuid::new_v4();
         let params = SendTurnParams {
             thread_id: self.thread_id.0.clone(),
             text,
+            prompt_id,
             model_override,
             images: encoded_images,
         };
         if let Some(checkpoint) = &checkpoint { checkpoint.authorize_dispatch()?; }
         let stop_generation = checkpoint.as_ref().map(|c| c.native_stop_generation()).transpose()?.unwrap_or(0);
         let generation = self.native_authority.begin(stop_generation);
-        let turn_id = TurnId(format!("claude-turn-{}", uuid::Uuid::new_v4()));
+        let turn_id = TurnId(format!("claude-turn-{prompt_id}"));
         {
             let mut state = self.state.lock().await;
             if !self.native_authority.bind(generation, &turn_id.0) {

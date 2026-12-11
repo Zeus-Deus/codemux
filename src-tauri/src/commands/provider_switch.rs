@@ -581,7 +581,7 @@ mod tests {
         db.append_agent_chat_message("t", r#"{"type":"item_completed"}"#).unwrap();
         let (answered, none) = seed_turn(&db, "t", ProviderKind::Codex, "n2", "next".into());
         assert_eq!((answered.as_str(), none), ("next", None));
-        db.finalize_agent_chat_turn_revert("t", 0, row - 1).unwrap();
+        db.finalize_agent_chat_turn_revert("t", 0, row - 1, None).unwrap();
         let (text, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n2", "retry".into());
         assert_eq!(text, "SEED\n\nretry");
         assert!(seed.is_some());

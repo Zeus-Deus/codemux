@@ -2563,6 +2563,7 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
 }
 
 let mockChatRevertCutoff: number | null = null;
+let mockChatCanRestoreRevertedFiles = false;
 
 /** A settled turn's git diff for the mock chat, matching the seeded
  *  traceback fix: the edit the transcript shows, a regression test written
@@ -6550,6 +6551,7 @@ const handlers: Record<string, Handler> = {
       throw new Error("This turn checkpoint no longer exists.");
     }
     mockChatRevertCutoff = checkpoint.transcript_cutoff_id;
+    mockChatCanRestoreRevertedFiles = a.restoreFiles !== false;
     emitEvent("agent_chat_turn_checkpoint_reverted", {
       thread_id: MOCK_CHAT_THREAD_ID,
       turn_index: checkpoint.turn_index,
@@ -6561,9 +6563,10 @@ const handlers: Record<string, Handler> = {
   // The mock has no workspace files; restoring them leaves the rewound
   // transcript as it is, like the real command.
   agent_chat_undo_turn_revert: (a) => {
-    if (a.threadId !== MOCK_CHAT_THREAD_ID || mockChatRevertCutoff === null) {
+    if (a.threadId !== MOCK_CHAT_THREAD_ID || !mockChatCanRestoreRevertedFiles) {
       throw new Error("There is no revert to undo for this chat.");
     }
+    mockChatCanRestoreRevertedFiles = false;
     return undefined;
   },
   agent_chat_get_turn_diff: (a) =>

@@ -1,6 +1,6 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const workflowMocks = vi.hoisted(() => ({ launch: vi.fn(), available: true }));
 const sideChatMocks = vi.hoisted(() => ({ start: vi.fn(), setRightPanelTab: vi.fn() }));
@@ -1660,7 +1660,7 @@ describe("AgentChatPane turn revert", () => {
 
     fireEvent.click(document.querySelector('[data-testid="revert-turn-confirm"]')!);
     await waitFor(() => {
-      expect(vi.mocked(agentChatRevertTurnCheckpoint)).toHaveBeenCalledWith("thread-x", 1);
+      expect(vi.mocked(agentChatRevertTurnCheckpoint)).toHaveBeenCalledWith("thread-x", 1, true);
     });
     await waitFor(() => {
       expect(setInputDraftMock).toHaveBeenCalledWith("thread-x", "Rename the helper");
@@ -1676,6 +1676,33 @@ describe("AgentChatPane turn revert", () => {
     await waitFor(() => {
       expect(vi.mocked(agentChatUndoTurnRevert)).toHaveBeenCalledWith("thread-x");
     });
+  });
+
+  it("can rewind the conversation and keep the workspace changes", async () => {
+    const success = vi.spyOn(toast, "success");
+    const { container } = render(<AgentChatPane pane={pane} />);
+    const { agentChatRevertTurnCheckpoint, agentChatUndoTurnRevert } =
+      await import("@/tauri/commands");
+    await waitFor(() => {
+      fireEvent.click(container.querySelector('[data-testid="revert-turn"]')!);
+      expect(screen.getByRole("alertdialog")).toBeTruthy();
+    });
+    expect(screen.getByRole<HTMLInputElement>("radio", {
+      name: "Rewind conversation and files",
+    }).checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", {
+      name: "Rewind conversation only (keep file changes)",
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Revert turn" }));
+    await waitFor(() => {
+      expect(vi.mocked(agentChatRevertTurnCheckpoint)).toHaveBeenCalledWith("thread-x", 1, false);
+      expect(setInputDraftMock).toHaveBeenCalledWith("thread-x", "Rename the helper");
+      expect(success).toHaveBeenCalledWith("Turn reverted", expect.objectContaining({
+        description: "Prompt restored to the composer.",
+      }));
+    });
+    expect(success.mock.calls.find(([message]) => message === "Turn reverted")?.[1]?.action).toBeUndefined();
+    expect(agentChatUndoTurnRevert).not.toHaveBeenCalled();
   });
 
   it("keeps the prompt and the undo when the transcript refresh fails", async () => {

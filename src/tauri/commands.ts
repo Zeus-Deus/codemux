@@ -2516,15 +2516,16 @@ export const agentChatListTurnCheckpoints = (threadId: string) =>
     { threadId },
   );
 
-/** Rewind the workspace, provider conversation, and local transcript to just
- *  before `turnIndex`. Returns the checkpoints that remain addressable. */
+/** Rewind the provider conversation and local transcript to just before
+ *  `turnIndex`, optionally restoring workspace files. */
 export const agentChatRevertTurnCheckpoint = (
   threadId: string,
   turnIndex: number,
+  restoreFiles: boolean,
 ) =>
   invoke<AgentChatTurnCheckpointRecord[]>(
     "agent_chat_revert_turn_checkpoint",
-    { threadId, turnIndex },
+    { threadId, turnIndex, restoreFiles },
   );
 
 /** Bring back the workspace files the last turn revert replaced, from its

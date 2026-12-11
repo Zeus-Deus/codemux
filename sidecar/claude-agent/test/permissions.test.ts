@@ -37,6 +37,7 @@ function mkOptions(overrides: Partial<Parameters<ReturnType<typeof makeCanUseToo
   return {
     signal: controller.signal,
     toolUseID: "tu-1",
+    requestId: "sdk-request-1",
     ...overrides,
   };
 }
@@ -171,7 +172,7 @@ test("abort on signal rejects the pending decision, emits request-resolved deny,
   const promise = cb(
     "Bash",
     { command: "x" },
-    { signal: controller.signal, toolUseID: "tu" },
+    { signal: controller.signal, toolUseID: "tu", requestId: "sdk-request-1" },
   );
   await new Promise((r) => setTimeout(r, 0));
   const requestId = [...pending.keys()][0] as string;

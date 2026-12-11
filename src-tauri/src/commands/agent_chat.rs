@@ -34,7 +34,7 @@ use crate::commands::usage::PlanQuotaStore;
 use crate::database::{
     AgentChatCheckpointRecord, AgentChatSearchResult, AgentChatSessionConfig,
     AgentChatSessionMention, AgentChatSessionRecord, AgentChatTurnCheckpointRecord,
-    AgentChatVisibleMessage, DatabaseStore,
+    AgentChatVisibleMessage, ClaudeTurnRevert, DatabaseStore,
 };
 use crate::observability::ObservabilityStore;
 use crate::notifications::AgentNotice;
@@ -2360,7 +2360,7 @@ pub async fn agent_chat_list_turn_checkpoints(
     }
     if db
         .get_agent_chat_session(&thread_id)
-        .is_none_or(|session| session.provider != "codex")
+        .is_none_or(|session| !matches!(session.provider.as_str(), "claude" | "codex"))
     {
         return Ok(Vec::new());
     }
@@ -2661,90 +2661,181 @@ fn delete_referenced_chat_images_in(root: &std::path::Path, payloads: &[String])
     }
 }
 
+async fn revert_checkpoint_files(
+    target: &AgentChatTurnCheckpointRecord,
+    restore_files: bool,
+) -> Result<Option<crate::git::GitCheckpoint>, String> {
+    if !restore_files {
+        return Ok(None);
+    }
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || restore_turn_checkpoint_workspace_blocking(&target))
+        .await
+        .map_err(|error| format!("workspace revert task failed: {error}"))?
+        .map(Some)
+}
+
+async fn compensate_revert_files(
+    target: &AgentChatTurnCheckpointRecord,
+    safety: Option<&crate::git::GitCheckpoint>,
+) -> String {
+    let Some(safety) = safety.cloned() else {
+        return String::new();
+    };
+    let safety_ref = safety.ref_name.clone();
+    let target = target.clone();
+    match tokio::task::spawn_blocking(move || compensate_failed_provider_rollback(&target, &safety))
+        .await
+    {
+        Ok(Ok(())) => " The workspace was restored to its pre-revert state.".into(),
+        Ok(Err(error)) => {
+            format!(" Workspace compensation also failed: {error}. The safety ref is {safety_ref}.")
+        }
+        Err(error) => {
+            format!(" Workspace compensation task failed: {error}. The safety ref is {safety_ref}.")
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn agent_chat_revert_turn_checkpoint<R: Runtime>(
     app: AppHandle<R>,
     thread_id: String,
     turn_index: i64,
+    restore_files: Option<bool>,
 ) -> Result<Vec<AgentChatTurnCheckpointRecord>, String> {
     let observability: State<'_, ObservabilityStore> = app.state();
     feature_flag_on(&observability)?;
     if turn_index < 1 {
         return Err("turn_index must be positive".to_string());
     }
-    let session = {
-        let db: State<'_, DatabaseStore> = app.state();
-        db.get_agent_chat_session(&thread_id)
-            .ok_or_else(|| "Chat session not found.".to_string())?
-    };
+    let native_gate = native_thread_gate(&app, &thread_id);
+    let native_generation = native_gate.generation();
+    let _dispatch = native_gate.dispatch.clone().lock_owned().await;
+    super::provider_switch::refuse_while_switching(&thread_id)?;
+    crate::local_session_import::require_live_session(&app, &thread_id)?;
+    if thread_runs_on_device(&app, &thread_id) {
+        return Err("Rewind is unavailable for chats running on another device.".into());
+    }
+    let db: State<'_, DatabaseStore> = app.state();
+    let session = db
+        .get_agent_chat_session(&thread_id)
+        .ok_or("Chat session not found.")?;
     let provider_kind = stored_provider_kind(&session.provider)?;
-    ensure_live_session(&app, provider_kind, &ThreadId(thread_id.clone())).await?;
     let registry: State<'_, ProviderRegistry> = app.state();
     let provider = lookup_provider(&registry, provider_kind).await?;
     if !provider.capabilities().supports_conversation_rollback {
-        return Err("This provider cannot revert its durable conversation history.".to_string());
+        return Err("This provider cannot revert its durable conversation history.".into());
+    }
+    let thread = ThreadId(thread_id.clone());
+    if provider_kind != ProviderKind::Claude {
+        ensure_live_session_locked(
+            &app,
+            provider_kind,
+            &thread,
+            true,
+            None,
+            &native_gate,
+            native_generation,
+        )
+        .await?;
+    }
+    let live = provider.has_session(&thread).await;
+    let _timeline = turn_checkpoint_lock_for(&thread_id).lock_owned().await;
+    let subagents: State<'_, SubagentTracker> = app.state();
+    if let Some(busy) =
+        super::chat_fork::source_busy(&*provider, live, &db, &subagents, &thread_id).await?
+    {
+        return Err(busy.refusal("rewind the chat"));
     }
 
-    let _timeline_guard = turn_checkpoint_lock_for(&thread_id).lock_owned().await;
-    super::provider_switch::refuse_while_switching(&thread_id)?;
-    if provider.turn_active(&ThreadId(thread_id.clone())).await {
-        return Err("Wait for the active turn to finish before reverting.".to_string());
-    }
-    let checkpoints = {
-        let db: State<'_, DatabaseStore> = app.state();
-        db.list_agent_chat_turn_checkpoints(&thread_id)
-    };
+    let checkpoints = db.list_agent_chat_turn_checkpoints(&thread_id);
     let target_position = checkpoints
         .iter()
         .position(|checkpoint| checkpoint.turn_index == turn_index)
-        .ok_or_else(|| "That turn no longer has a valid checkpoint.".to_string())?;
-    let target = checkpoints[target_position].clone();
-    let rollback_count = u32::try_from(checkpoints.len() - target_position)
-        .map_err(|_| "Too many turns to revert safely.".to_string())?;
-
-    let restore_target = target.clone();
-    let safety = tokio::task::spawn_blocking(move || {
-        restore_turn_checkpoint_workspace_blocking(&restore_target)
-    })
-    .await
-    .map_err(|error| format!("workspace revert task failed: {error}"))??;
-
-    if let Err(error) = provider
-        .rollback_conversation(ThreadId(thread_id.clone()), rollback_count)
-        .await
-    {
-        let compensation_target = target.clone();
-        let compensation_safety = safety.clone();
-        let compensation = tokio::task::spawn_blocking(move || {
-            compensate_failed_provider_rollback(&compensation_target, &compensation_safety)
+        .ok_or("That turn no longer has a valid checkpoint.")?;
+    let target = &checkpoints[target_position];
+    let original_session_id = session.sdk_session_id.as_deref();
+    let claude_revert = if provider_kind == ProviderKind::Claude {
+        let session_id = original_session_id.ok_or("This chat has no Claude history to rewind.")?;
+        let prompt_id = db.claude_checkpoint_prompt_id(target)?;
+        let staged = super::chat_fork::rewind_claude(&app, &session, session_id, prompt_id).await?;
+        if live {
+            if let Some(busy) =
+                super::chat_fork::source_busy(&*provider, true, &db, &subagents, &thread_id).await?
+            {
+                return Err(busy.refusal("rewind the chat"));
+            }
+            // Evict the full-history query so the next send resumes the cursor
+            // committed below. On failure it can still resume the original.
+            provider
+                .stop_session(thread.clone())
+                .await
+                .map_err(provider_err)?;
+        }
+        Some(ClaudeTurnRevert {
+            original_session_id: session_id,
+            session_id: staged.session_id,
+            prompt_ids: staged.prompt_ids,
         })
-        .await;
-        let compensation_detail = match compensation {
-            Ok(Ok(())) => " The workspace was restored to its pre-revert state.".to_string(),
-            Ok(Err(compensation_error)) => format!(
-                " Workspace compensation also failed: {compensation_error}. The safety ref is {}.",
-                safety.ref_name
-            ),
-            Err(join_error) => format!(
-                " Workspace compensation task failed: {join_error}. The safety ref is {}.",
-                safety.ref_name
-            ),
-        };
-        return Err(format!(
-            "Provider conversation rollback failed: {}{}",
-            provider_err(error),
-            compensation_detail
-        ));
+    } else {
+        None
+    };
+
+    let safety = revert_checkpoint_files(target, restore_files.unwrap_or(true)).await?;
+    if claude_revert.is_none() {
+        let rollback_count = u32::try_from(checkpoints.len() - target_position)
+            .map_err(|_| "Too many turns to revert safely.")?;
+        if let Err(error) = provider
+            .rollback_conversation(thread.clone(), rollback_count)
+            .await
+        {
+            let compensation = compensate_revert_files(target, safety.as_ref()).await;
+            return Err(format!(
+                "Provider conversation rollback failed: {}{compensation}",
+                provider_err(error)
+            ));
+        }
     }
 
-    let outcome = {
-        let db: State<'_, DatabaseStore> = app.state();
-        db.finalize_agent_chat_turn_revert(
-            &thread_id,
-            target.turn_index,
-            target.transcript_cutoff_id,
-        )?
+    let new_cursor = claude_revert
+        .as_ref()
+        .map(|revert| match revert.session_id {
+            Some(id) => serde_json::json!({ "resume": id }),
+            None => serde_json::Value::Null,
+        });
+    let outcome = match db.finalize_agent_chat_turn_revert(
+        &thread_id,
+        target.turn_index,
+        target.transcript_cutoff_id,
+        claude_revert,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) if new_cursor.is_some() => {
+            let compensation = compensate_revert_files(target, safety.as_ref()).await;
+            return Err(format!("{error}{compensation}"));
+        }
+        Err(error) => return Err(error),
     };
+    if let Some(resume_cursor) = new_cursor {
+        fan_out_to_thread_channels(
+            &app,
+            &thread,
+            &AgentChatEventPayload {
+                thread_id: thread.clone(),
+                event: ProviderRuntimeEvent::ResumeCursorUpdated {
+                    thread_id: thread.clone(),
+                    resume_cursor,
+                },
+                persisted_id: None,
+                retained_images: Vec::new(),
+            },
+        );
+        let _ = app.emit(
+            "chat-shell-changed",
+            serde_json::json!({ "thread_ids": [&thread_id] }),
+        );
+    }
     for (repo_path, ref_name) in outcome.removed_refs {
         if let Err(error) =
             crate::git::git_checkpoint_delete_ref(std::path::Path::new(&repo_path), &ref_name)
@@ -2760,17 +2851,23 @@ pub async fn agent_chat_revert_turn_checkpoint<R: Runtime>(
         let db: State<'_, DatabaseStore> = app.state();
         db.list_agent_chat_turn_checkpoints(&thread_id)
     };
-    revert_undos().lock().unwrap().insert(
-        thread_id.clone(),
-        TurnRevertUndo {
-            repo_path: target.repo_path.clone(),
-            safety,
-            remaining_turns: remaining_checkpoints
-                .iter()
-                .map(|checkpoint| checkpoint.turn_index)
-                .collect(),
-        },
-    );
+    {
+        let mut undos = revert_undos().lock().unwrap();
+        undos.remove(&thread_id);
+        if let Some(safety) = safety {
+            undos.insert(
+                thread_id.clone(),
+                TurnRevertUndo {
+                    repo_path: target.repo_path.clone(),
+                    safety,
+                    remaining_turns: remaining_checkpoints
+                        .iter()
+                        .map(|checkpoint| checkpoint.turn_index)
+                        .collect(),
+                },
+            );
+        }
+    }
     let payload = AgentChatTurnCheckpointRevertedEventPayload {
         thread_id: ThreadId(thread_id),
         turn_index,
@@ -5442,8 +5539,8 @@ fn persist_and_deliver_user_message<R: Runtime>(
     if row_id.is_some() {
         crate::plugins::platform_transport::committed(app, thread_id);
     }
-    bind_turn_checkpoint_transcript(app, db, thread_id, client_nonce, row_id);
     if !steered {
+        bind_turn_checkpoint_transcript(app, db, thread_id, client_nonce, row_id);
         super::turn_diff::on_turn_bound(app, thread_id, client_nonce, &turn_id.0);
     }
     if deliver {
@@ -11295,8 +11392,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn undo_turn_revert_brings_back_the_reverted_files() {
+    #[tokio::test]
+    async fn turn_revert_files_can_be_kept_or_restored_with_undo() {
         let dir = tempfile::TempDir::new().unwrap();
         let repo = dir.path();
         let git = |args: &[&str]| {
@@ -11336,7 +11433,10 @@ mod tests {
             branch: baseline.branch,
             created_at: String::new(),
         };
-        let safety = restore_turn_checkpoint_workspace_blocking(&target).unwrap();
+        assert!(revert_checkpoint_files(&target, false).await.unwrap().is_none());
+        assert_eq!(std::fs::read_to_string(repo.join("code.txt")).unwrap(), "after turn");
+        assert!(repo.join("new.txt").exists());
+        let safety = revert_checkpoint_files(&target, true).await.unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(repo.join("code.txt")).unwrap(), "before turn");
         assert!(!repo.join("new.txt").exists());
 

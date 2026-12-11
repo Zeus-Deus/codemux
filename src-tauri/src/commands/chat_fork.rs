@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::json;
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::OwnedMutexGuard;
@@ -258,8 +259,9 @@ pub(crate) async fn source_busy(
 ) -> Result<Option<Busy>, String> {
     let id = ThreadId(thread.to_string());
     if live.turn_active(&id).await
-        // A plugin-requested compaction is rewriting the native history.
-        || live.runtime_status(&id).await.is_some_and(|status| status.compacting)
+        // A provider can be dispatching a queued turn or rewriting its
+        // native history before turn_active reports an active turn.
+        || live.runtime_status(&id).await.is_some_and(|status| status.busy || status.compacting)
         || (session_live && !db.control_unresolved_queued_ids(thread)?.is_empty())
     {
         return Ok(Some(Busy::Turn));
@@ -432,6 +434,50 @@ async fn fork_claude(plan: &ForkPlan) -> Result<String, String> {
         .await;
     let _ = child.shutdown().await;
     claude_fork_session_id(&reply.map_err(|error| fork_error(&error.to_string()))?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClaudeRewind {
+    pub session_id: Option<uuid::Uuid>,
+    pub prompt_ids: HashMap<uuid::Uuid, uuid::Uuid>,
+}
+
+/// Stage a truncated, resumable transcript using the account that owns it.
+/// The caller can still resume the original history until it commits the cut.
+pub(super) async fn rewind_claude<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &AgentChatSessionRecord,
+    session_id: &str,
+    prompt_id: uuid::Uuid,
+) -> Result<ClaudeRewind, String> {
+    let cwd = session
+        .cwd
+        .as_deref()
+        .filter(|cwd| !cwd.is_empty())
+        .ok_or("This chat has no working directory.")?;
+    let env = crate::provider_accounts::session_env_for_thread(
+        app,
+        ProviderKind::Claude,
+        &session.thread_id,
+    );
+    let child = spawn_claude_sidecar(Path::new(cwd), env).await?;
+    let result = child
+        .request(
+            "rewind-session",
+            json!({
+                "sessionId": session_id,
+                "promptId": prompt_id,
+                "dir": cwd,
+            }),
+        )
+        .await;
+    let _ = child.shutdown().await;
+    let reply = result.map_err(|error| format!("Could not rewind Claude history: {error}"))?;
+    if reply.get("sessionId").is_none() {
+        return Err("Claude returned a rewind without a resume cursor.".into());
+    }
+    serde_json::from_value(reply).map_err(|error| format!("Invalid Claude rewind result: {error}"))
 }
 
 // ── Codex ───────────────────────────────────────────────────────────────

@@ -367,7 +367,7 @@ export function createPluginPermissions(input: {
     if (name !== BRIDGE) {
       const started = generation;
       const result = await input.canUseTool(name, args, options);
-      if (result.behavior === "allow" && started === generation)
+      if (result?.behavior === "allow" && started === generation)
         remember(result.updatedPermissions);
       return result;
     }
@@ -411,9 +411,9 @@ export function createPluginPermissions(input: {
           },
         ],
       });
-      if (result.behavior !== "allow") {
+      if (result?.behavior !== "allow") {
         cancelCall(options.toolUseID);
-        return result;
+        return result ?? { behavior: "deny", message: NO_CHECK };
       }
       // Stop/rebuild invalidates an outstanding approval's old ticket too.
       if (tickets.get(options.toolUseID) !== ticket)
