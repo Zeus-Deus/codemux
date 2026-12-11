@@ -2055,6 +2055,11 @@ export interface AgentChatTurnDiff {
   truncated: boolean;
 }
 
+export interface ChatForkDestination {
+  provider: AgentChatProviderKind;
+  model: string | null;
+}
+
 /** A chat forked by `agent_chat_fork_thread`, ready to open. */
 export interface ChatForkCreated {
   thread_id: string;
@@ -2071,6 +2076,7 @@ export interface ChatForkOrigin {
   source_exists: boolean;
   /** The fork's last copied transcript row; later rows are its own. */
   boundary_message_id: number | null;
+  copied_history?: boolean;
 }
 
 /** A paired phone-app session registered for push through the relay

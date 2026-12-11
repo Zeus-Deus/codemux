@@ -726,6 +726,7 @@ export type ProviderRuntimeEvent =
        *  `failed` (the handoff couldn't be saved). */
       handoff_kind: string;
       truncated?: boolean;
+      copied_history?: boolean;
     };
 
 /** Canonical provider event payload as delivered to the frontend —

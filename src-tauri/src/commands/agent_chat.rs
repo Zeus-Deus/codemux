@@ -7113,7 +7113,7 @@ pub async fn agent_chat_list_session_mentions(
 /// Roughly 6k tokens for prose, which is enough for original intent plus
 /// recent progress without allowing three attached sessions to consume an
 /// entire modern model context window.
-const SESSION_HANDOFF_CHAR_BUDGET: usize = 24_000;
+pub(super) const SESSION_HANDOFF_CHAR_BUDGET: usize = 24_000;
 const SESSION_HANDOFF_OPENING_BUDGET: usize = 4_000;
 const SESSION_SUMMARY_CHUNK_BUDGET: usize = 60_000;
 const SESSION_SUMMARY_OUTPUT_BUDGET: usize = 12_000;
@@ -7204,14 +7204,14 @@ fn render_visible_message(message: &AgentChatVisibleMessage) -> String {
     } else {
         "User"
     };
-    format!("{role}:\n{}", message.content.trim())
+    format!("{role}:\n{}", message.content)
 }
 
 /// Preserve the opening task and pack the newest visible turns backwards into
 /// the remaining budget. This gives a receiving provider both the original
 /// goal and the current state of play; old middle turns are the least useful
 /// part of a handoff and are omitted first.
-fn build_session_handoff(
+pub(super) fn build_session_handoff(
     messages: &[AgentChatVisibleMessage],
     budget: usize,
 ) -> (String, u32, bool) {
@@ -7246,7 +7246,10 @@ fn build_session_handoff(
     let opening_text = clip_chars_start(&opening.1, opening_budget);
     let omission = "[… earlier conversation omitted …]";
     let fixed_chars = opening_text.chars().count() + omission.chars().count() + 4;
-    let mut remaining = budget.saturating_sub(fixed_chars);
+    if fixed_chars > budget {
+        return (clip_chars_start(&opening.1, budget), 1, true);
+    }
+    let mut remaining = budget - fixed_chars;
     let mut tail: Vec<(usize, String)> = Vec::new();
 
     for (index, entry) in rendered.iter().rev() {
@@ -11613,6 +11616,19 @@ mod tests {
         assert!(content.contains("earlier conversation omitted"));
         assert!(!content.contains("old investigation"));
         assert!(content.chars().count() <= 260);
+    }
+
+    #[test]
+    fn session_handoff_respects_unicode_character_budgets() {
+        let messages = vec![
+            AgentChatVisibleMessage { role: "user".into(), content: "Opening 🦀".into() },
+            AgentChatVisibleMessage { role: "assistant".into(), content: "進捗".repeat(160) },
+        ];
+        for budget in 0..=200 {
+            let (content, _, truncated) = build_session_handoff(&messages, budget);
+            assert!(truncated);
+            assert!(content.chars().count() <= budget, "exceeded the budget of {budget}");
+        }
     }
 
     #[test]

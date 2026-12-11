@@ -444,6 +444,7 @@ export interface ProviderSwitchItem {
    *  `failed` (the handoff couldn't be saved). */
   handoffKind: string;
   truncated: boolean;
+  copiedHistory?: boolean;
 }
 
 /**

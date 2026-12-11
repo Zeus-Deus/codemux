@@ -4950,18 +4950,26 @@ impl DatabaseStore {
         &self,
         thread_id: &str,
     ) -> Result<Vec<AgentChatVisibleMessage>, String> {
+        self.list_agent_chat_visible_messages_before(thread_id, None)
+    }
+
+    pub(crate) fn list_agent_chat_visible_messages_before(
+        &self,
+        thread_id: &str,
+        before: Option<i64>,
+    ) -> Result<Vec<AgentChatVisibleMessage>, String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT f.role, f.content
                  FROM agent_chat_search f
                  JOIN agent_chat_messages m ON m.id = f.rowid
-                 WHERE f.thread_id = ?1
+                 WHERE f.thread_id = ?1 AND (?2 IS NULL OR m.id < ?2)
                  ORDER BY m.id ASC",
             )
             .map_err(|e| format!("Failed to prepare visible session messages: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id], |row| {
+            .query_map(params![thread_id, before], |row| {
                 Ok(AgentChatVisibleMessage {
                     role: row.get(0)?,
                     content: row.get(1)?,

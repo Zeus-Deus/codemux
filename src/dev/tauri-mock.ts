@@ -8912,6 +8912,8 @@ const handlers: Record<string, Handler> = {
     const sourceThreadId = a.sourceThreadId as string;
     const before = (a.beforeMessageId as number | null) ?? null;
     const { source, kept } = mockForkPlan(sourceThreadId, before);
+    const destination = a.destination as import("@/tauri/types").ChatForkDestination | undefined;
+    const copiedHistory = !!destination || (source.provider !== "claude" && source.provider !== "codex");
     const workspace = a.workspaceId ? findWorkspace(a.workspaceId) : null;
     const threadId = `mock-fork-${mockForkRecords.size + 1}`;
     const title = `${source.title?.trim() || "Chat"} (fork)`;
@@ -8919,7 +8921,9 @@ const handlers: Record<string, Handler> = {
     const record: AgentChatSessionRecord = {
       ...source,
       thread_id: threadId,
-      sdk_session_id: `sdk-${threadId}`,
+      sdk_session_id: copiedHistory ? null : `sdk-${threadId}`,
+      provider: destination?.provider ?? source.provider,
+      model: destination ? destination.model : source.model,
       imported_from: null,
       workspace_id: workspace?.workspace_id ?? source.workspace_id,
       cwd: workspace?.cwd ?? source.cwd,
@@ -8932,13 +8936,27 @@ const handlers: Record<string, Handler> = {
       if (typeof value.thread_id === "string") value.thread_id = threadId;
       return JSON.stringify(value);
     });
+    const boundary = payloads.length || null;
+    if (copiedHistory) {
+      payloads.push(JSON.stringify({
+        type: "provider_switched",
+        thread_id: threadId,
+        from_provider: source.provider,
+        from_model: source.model,
+        to_provider: record.provider,
+        to_model: record.model,
+        handoff_kind: "direct",
+        copied_history: true,
+      }));
+    }
     mockForkRecords.set(threadId, record);
     mockForkPayloads.set(threadId, payloads);
     mockForkOrigins.set(threadId, {
       source_thread_id: sourceThreadId,
       source_title: source.title ?? null,
       source_exists: true,
-      boundary_message_id: payloads.length > 0 ? payloads.length : null,
+      boundary_message_id: boundary,
+      copied_history: copiedHistory,
     });
     return {
       thread_id: threadId,
@@ -9142,12 +9160,9 @@ function mockForkPlan(
     | null
     | undefined;
   if (!source) throw "This chat no longer exists.";
-  if (source.provider !== "claude" && source.provider !== "codex") {
-    throw `Forking isn't available for ${source.provider} chats yet.`;
-  }
   if (source.imported_from) throw "This chat was imported from a CLI session and can't be forked.";
-  if (!source.sdk_session_id) {
-    throw "This chat has no agent session yet. Wait for the first reply, then fork it.";
+  if (chatActiveTurns.has(sourceThreadId)) {
+    throw "Wait for the current turn and any queued messages to finish, then fork the chat.";
   }
   const visible = mockVisibleThreadRows(sourceThreadId).length;
   const payloads = mockThreadPayloads(sourceThreadId).slice(0, visible);

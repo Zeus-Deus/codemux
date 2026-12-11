@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 
+import type { ChatViewItem } from "@/lib/agent-chat/types";
 import type { ChatForkOrigin } from "@/tauri/types";
 
-import { useChatForkOrigin } from "./ChatFork";
+import { ChatForkButton, ChatForkProvider, useChatForkOrigin } from "./ChatFork";
 
 const commands = vi.hoisted(() => ({
   agentChatForkOrigin: vi.fn(),
@@ -66,3 +67,28 @@ describe("useChatForkOrigin", () => {
     await waitFor(() => expect(result.current?.source_thread_id).toBe("source-reopened"));
   });
 });
+
+const messages: ChatViewItem[] = [
+  { id: "prompt", kind: "user_message", text: "Check the parser.", seq: 1, source_event_id: 1 },
+  { id: "reply", kind: "assistant_message", text: "The parser tests pass.", seq: 2, turn_id: "turn", streaming: false },
+];
+
+it.each(["claude", "codex", "opencode", "cursor", "grok", "antigravity", "hermes", "acp"] as const)(
+  "offers the fork menu from a settled %s reply",
+  async (provider) => {
+    commands.agentChatForkOrigin.mockResolvedValue(null);
+    const view = render(
+      <ChatForkProvider threadId="t1" workspaceId="ws1" provider={provider} messages={messages} enabled busy={false}>
+        <ChatForkButton itemId="reply" />
+      </ChatForkProvider>,
+    );
+    expect(await screen.findByRole("button", { name: "Fork chat from here" })).toBeTruthy();
+
+    view.rerender(
+      <ChatForkProvider threadId="t1" workspaceId="ws1" provider={provider} messages={messages} enabled busy>
+        <ChatForkButton itemId="reply" />
+      </ChatForkProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Fork chat from here" })).toBeNull();
+  },
+);

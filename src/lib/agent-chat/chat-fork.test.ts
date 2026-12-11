@@ -14,7 +14,6 @@ vi.mock("@/lib/toast", () => ({
 vi.mock("@/lib/perf/instrumented-activate", () => ({ activateWorkspaceInteraction: activate }));
 
 import type { ChatViewItem } from "@/lib/agent-chat/types";
-import type { AgentChatTurnCheckpointRecord } from "@/tauri/commands";
 
 import { chatForkSupported, computeForkPoints, forkChat } from "./chat-fork";
 
@@ -37,7 +36,7 @@ const TRANSCRIPT: ChatViewItem[] = [
 
 describe("computeForkPoints", () => {
   it("offers the last reply of each finished turn, cut before the next turn", () => {
-    const points = computeForkPoints(TRANSCRIPT, "claude", undefined, false);
+    const points = computeForkPoints(TRANSCRIPT, "claude", false);
     expect([...points]).toEqual([
       ["a1", 10],
       ["a2b", 20],
@@ -45,25 +44,18 @@ describe("computeForkPoints", () => {
     ]);
   });
 
-  it("only cuts Codex turns that have a checkpoint for that user message", () => {
-    const checkpoints = new Map<string, AgentChatTurnCheckpointRecord>([
-      ["n-u3", { transcript_cutoff_id: 19 } as AgentChatTurnCheckpointRecord],
-      // A stale record that doesn't match the row is not trusted.
-      ["n-u2", { transcript_cutoff_id: 3 } as AgentChatTurnCheckpointRecord],
-    ]);
-    const points = computeForkPoints(TRANSCRIPT, "codex", checkpoints, false);
-    expect([...points]).toEqual([
-      ["a2b", 20],
-      ["a3", null],
-    ]);
-  });
-
-  it("offers nothing while busy or for providers that can't fork", () => {
-    expect(computeForkPoints(TRANSCRIPT, "claude", undefined, true).size).toBe(0);
-    expect(computeForkPoints(TRANSCRIPT, "opencode", undefined, false).size).toBe(0);
-    expect(chatForkSupported("hermes")).toBe(false);
-    expect(chatForkSupported("codex")).toBe(true);
-  });
+  it.each(["claude", "codex", "cursor", "grok", "antigravity", "hermes", "acp", "opencode"] as const)(
+    "offers fork points for %s and hides them while it is busy",
+    (provider) => {
+      expect(chatForkSupported(provider)).toBe(true);
+      expect([...computeForkPoints(TRANSCRIPT, provider, false)]).toEqual([
+        ["a1", 10],
+        ["a2b", 20],
+        ["a3", null],
+      ]);
+      expect(computeForkPoints(TRANSCRIPT, provider, true).size).toBe(0);
+    },
+  );
 
   it("reads the transcript in display order, not array order", () => {
     // U2 and U3 were queued, then promoted with later seqs in their old slots.
@@ -75,7 +67,7 @@ describe("computeForkPoints", () => {
       reply("a2", { seq: 4 }),
       reply("a3", { seq: 6 }),
     ];
-    expect([...computeForkPoints(items, "claude", undefined, false)]).toEqual([
+    expect([...computeForkPoints(items, "claude", false)]).toEqual([
       ["a1", 10],
       ["a2", 20],
       ["a3", null],
@@ -91,7 +83,7 @@ describe("computeForkPoints", () => {
       reply("a2", { streaming: true } as Partial<ChatViewItem>),
     ].map((item, seq) => ({ ...item, seq }));
     // a1 is followed by a sent prompt with no durable row yet: no cut.
-    expect([...computeForkPoints(items, "claude", undefined, false)]).toEqual([]);
+    expect([...computeForkPoints(items, "claude", false)]).toEqual([]);
   });
 });
 

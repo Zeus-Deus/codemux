@@ -19,6 +19,7 @@ import type {
   AgentChatProviderKind,
   AgentChatTurnDiff,
   ChatForkCreated,
+  ChatForkDestination,
   ChatForkOrigin,
   ModelSelection,
   OpenCodeAvailability,
@@ -4040,7 +4041,8 @@ export const agentSecretRequestAnswer = (
 export const agentChatForkCheck = (
   sourceThreadId: string,
   beforeMessageId: number | null,
-) => invoke<void>("agent_chat_fork_check", { sourceThreadId, beforeMessageId });
+  destination?: ChatForkDestination,
+) => invoke<void>("agent_chat_fork_check", { sourceThreadId, beforeMessageId, ...destination && { destination } });
 
 /** Fork a chat into a new, independent thread that continues the agent's
  *  own session. `workspaceId: null` keeps the fork in the source's folder. */
@@ -4048,11 +4050,13 @@ export const agentChatForkThread = (
   sourceThreadId: string,
   beforeMessageId: number | null,
   workspaceId: string | null,
+  destination?: ChatForkDestination,
 ) =>
   invoke<ChatForkCreated>("agent_chat_fork_thread", {
     sourceThreadId,
     beforeMessageId,
     workspaceId,
+    ...destination && { destination },
   });
 
 /** Where a forked chat came from; `null` for a chat that isn't a fork. */

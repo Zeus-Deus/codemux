@@ -9,7 +9,7 @@
  * transcript rows don't have to thread fork props through.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown, FolderGit2, Split } from "lucide-react";
+import { ChevronDown, FolderGit2, Split, ArrowRightLeft } from "lucide-react";
 
 import {
   canForkIntoWorktree,
@@ -20,6 +20,9 @@ import {
   type ForkBefore,
   type ForkTarget,
 } from "@/lib/agent-chat/chat-fork";
+import { sessionProviderLabel } from "@/lib/agent-chat/session-mentions";
+import { selectCapabilities, useProviderCapabilities } from "@/stores/provider-capabilities-store";
+import { healthBlocksSend, useProviderHealth } from "@/stores/provider-health-store";
 import type { ChatViewItem } from "@/lib/agent-chat/types";
 import { activateWorkspaceInteraction } from "@/lib/perf/instrumented-activate";
 import { toast } from "@/lib/toast";
@@ -30,14 +33,16 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
 import {
   agentChatForkOrigin,
   agentChatOpenSearchResult,
-  type AgentChatTurnCheckpointRecord,
 } from "@/tauri/commands";
 import { onAgentChatSessionsMerged } from "@/tauri/events";
-import type { AgentChatProviderKind, ChatForkOrigin } from "@/tauri/types";
+import type { AgentChatProviderKind, ChatForkDestination, ChatForkOrigin } from "@/tauri/types";
 
 import { MESSAGE_ACTION_CLASS } from "./message-action";
 
@@ -68,7 +73,8 @@ function createForkPointStore(): ForkPointStore {
 interface ChatForkContextValue {
   store: ForkPointStore;
   canUseWorktree: boolean;
-  fork: (before: ForkBefore, target: ForkTarget) => void;
+  provider: AgentChatProviderKind | null | undefined;
+  fork: (before: ForkBefore, target: ForkTarget, destination?: ChatForkDestination) => void;
   /** Where this chat was forked from; `null` when it isn't a fork. */
   origin: ChatForkOrigin | null;
 }
@@ -83,7 +89,6 @@ export function ChatForkProvider({
   provider,
   workspaceId,
   messages,
-  checkpointByNonce,
   busy,
   enabled,
   children,
@@ -92,7 +97,6 @@ export function ChatForkProvider({
   provider: AgentChatProviderKind | null | undefined;
   workspaceId: string | null | undefined;
   messages: readonly ChatViewItem[];
-  checkpointByNonce?: ReadonlyMap<string, AgentChatTurnCheckpointRecord>;
   busy: boolean;
   /** False for a read-only view of the chat. Paired browsers never fork. */
   enabled: boolean;
@@ -102,10 +106,10 @@ export function ChatForkProvider({
   useEffect(() => {
     store.set(
       enabled && threadId && workspaceId && !isRemoteClient()
-        ? computeForkPoints(messages, provider, checkpointByNonce, busy)
+        ? computeForkPoints(messages, provider, busy)
         : new Map(),
     );
-  }, [store, enabled, threadId, workspaceId, messages, provider, checkpointByNonce, busy]);
+  }, [store, enabled, threadId, workspaceId, messages, provider, busy]);
   const latest = useRef({ threadId, workspaceId });
   latest.current = { threadId, workspaceId };
   const canUseWorktree = useWorkspaceCanFork(workspaceId);
@@ -115,13 +119,14 @@ export function ChatForkProvider({
       store,
       canUseWorktree,
       origin,
-      fork: (before, target) => {
+      provider,
+      fork: (before, target, destination) => {
         const { threadId: source, workspaceId: workspace } = latest.current;
         if (!source || !workspace) return;
-        void forkChat({ sourceThreadId: source, workspaceId: workspace, before, target });
+        void forkChat({ sourceThreadId: source, workspaceId: workspace, before, target, destination });
       },
     }),
-    [store, canUseWorktree, origin],
+    [store, canUseWorktree, origin, provider],
   );
   return <ChatForkContext.Provider value={value}>{children}</ChatForkContext.Provider>;
 }
@@ -166,8 +171,8 @@ export function ChatForkButton({ itemId }: { itemId: string }) {
           <ChevronDown className="size-2.5 text-subtle-foreground" aria-hidden />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-56" data-testid="message-fork-menu">
-        <ForkMenuRows before={before} canUseWorktree={context.canUseWorktree} onFork={context.fork} />
+      <DropdownMenuContent align="start" className="w-64" data-testid="message-fork-menu">
+        <ForkMenuRows before={before} canUseWorktree={context.canUseWorktree} provider={context.provider} onFork={context.fork} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -176,11 +181,13 @@ export function ChatForkButton({ itemId }: { itemId: string }) {
 function ForkMenuRows({
   before,
   canUseWorktree,
+  provider,
   onFork,
 }: {
   before: ForkBefore;
   canUseWorktree: boolean;
-  onFork: (before: ForkBefore, target: ForkTarget) => void;
+  provider: AgentChatProviderKind | null | undefined;
+  onFork: (before: ForkBefore, target: ForkTarget, destination?: ChatForkDestination) => void;
 }) {
   return (
     <>
@@ -197,7 +204,45 @@ function ForkMenuRows({
         <FolderGit2 className="size-3.5" />
         Fork into new worktree
       </DropdownMenuItem>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>
+          <ArrowRightLeft className="size-3.5" />
+          Fork into another provider
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="w-48">
+          {FORK_DESTINATIONS.filter((destination) => destination !== provider).map((destination) => (
+            <ForkProviderModels
+              key={destination}
+              provider={destination}
+              onSelect={(model) => onFork(before, "here", { provider: destination, model })}
+            />
+          ))}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
     </>
+  );
+}
+
+const FORK_DESTINATIONS: AgentChatProviderKind[] = [
+  "claude", "codex", "opencode", "cursor", "grok", "antigravity",
+];
+
+function ForkProviderModels({ provider, onSelect }: {
+  provider: AgentChatProviderKind;
+  onSelect: (model: string | null) => void;
+}) {
+  const models = useProviderCapabilities((state) => selectCapabilities(state, provider)?.models);
+  const unavailable = useProviderHealth((state) => healthBlocksSend(state.slots[provider]?.report ?? null));
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger disabled={unavailable}>{sessionProviderLabel(provider)}</DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+        <DropdownMenuItem onSelect={() => onSelect(null)}>Default model</DropdownMenuItem>
+        {models?.filter((model) => model.id !== "default").map((model) => (
+          <DropdownMenuItem key={model.id} onSelect={() => onSelect(model.id)}>{model.label}</DropdownMenuItem>
+        ))}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 
@@ -220,8 +265,9 @@ export function ChatForkMenuItems({
     <ForkMenuRows
       before={null}
       canUseWorktree={canUseWorktree}
-      onFork={(before, target) =>
-        void forkChat({ sourceThreadId: threadId, workspaceId, before, target })
+      provider={provider}
+      onFork={(before, target, destination) =>
+        void forkChat({ sourceThreadId: threadId, workspaceId, before, target, destination })
       }
     />
   );
@@ -288,7 +334,7 @@ export function useChatForkOrigin(threadId: string | null): ChatForkOrigin | nul
  *  until the fork's own first turn. Links back to the source chat. */
 export function ChatForkMarker({ messages }: { messages: readonly ChatViewItem[] }) {
   const origin = useContext(ChatForkContext)?.origin;
-  if (!origin) return null;
+  if (!origin || origin.copied_history) return null;
   const boundary = origin.boundary_message_id ?? 0;
   const ownTurn = messages.some(
     (item) => item.kind === "user_message" && (item.source_event_id == null || item.source_event_id > boundary),
