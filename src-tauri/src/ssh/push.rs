@@ -30,6 +30,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use super::exec::{rsync_transport, validate_ssh_target, verified_ssh_command};
+use super::pulled_repo::PullStaging;
 
 /// Outcome of a push attempt. Serializable so it crosses the Tauri IPC
 /// boundary for the workspace push button.
@@ -218,29 +219,62 @@ pub fn build_push_rsync_argv(opts: &PushOptions<'_>) -> Result<Vec<String>, Stri
     ])
 }
 
-/// Mirror of `build_push_rsync_argv` for the reverse direction.
-pub fn build_pull_rsync_argv(opts: &PullOptions<'_>) -> Result<Vec<String>, String> {
-    let remote_spec = format!("{}:{}/", rsync_ssh_target(opts.ssh_target)?, opts.remote_path);
-    let mut local = opts.local_worktree.to_string_lossy().to_string();
-    if !local.ends_with('/') {
-        local.push('/');
+/// Directories a pull never copies from the host, at any depth. What is in
+/// them locally stays local, so the pulled-repository check skips them.
+pub(crate) const PULL_EXCLUDED_DIRS: &[&str] = &["node_modules", "target", "dist", ".next"];
+
+/// Paths a pull neither copies from the host nor deletes in the destination.
+fn pull_exclude_args() -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "--exclude=.git/index.lock".into(),
+        "--exclude=.git/COMMIT_EDITMSG.swp".into(),
+    ];
+    args.extend(PULL_EXCLUDED_DIRS.iter().map(|dir| format!("--exclude={dir}/")));
+    args
+}
+
+/// Directory operand rsync reads as "the contents of".
+fn dir_contents(path: &Path) -> String {
+    let mut path = path.to_string_lossy().to_string();
+    if !path.ends_with('/') {
+        path.push('/');
     }
-    Ok(vec![
+    path
+}
+
+/// Mirror of `build_push_rsync_argv` for the reverse direction. The copy
+/// lands in `staging`, never in the destination; files unchanged from the
+/// destination (`opts.local_worktree`, absolute) are hard-linked from it
+/// instead of transferred.
+pub fn build_pull_rsync_argv(opts: &PullOptions<'_>, staging: &Path) -> Result<Vec<String>, String> {
+    let remote_spec = format!("{}:{}/", rsync_ssh_target(opts.ssh_target)?, opts.remote_path);
+    let mut argv: Vec<String> = vec![
         "-az".into(),
         "--partial".into(),
         "--human-readable".into(),
         "--delete".into(),
-        "--exclude=.git/index.lock".into(),
-        "--exclude=.git/COMMIT_EDITMSG.swp".into(),
-        "--exclude=node_modules/".into(),
-        "--exclude=target/".into(),
-        "--exclude=dist/".into(),
-        "--exclude=.next/".into(),
-        "-e".into(),
-        rsync_transport(),
-        remote_spec,
-        local,
-    ])
+        format!("--link-dest={}", opts.local_worktree.to_string_lossy()),
+    ];
+    argv.extend(pull_exclude_args());
+    argv.extend(["-e".into(), rsync_transport(), remote_spec, dir_contents(staging)]);
+    Ok(argv)
+}
+
+/// Local rsync that publishes a sanitized staged tree to the destination.
+/// `--delete` with the pull's excludes mirrors the tree while leaving what a
+/// pull never copies in place, as a direct pull would. New files are
+/// hard-linked from the staged tree (`--link-dest`, absolute) rather than
+/// copied; rsync replaces destination files by rename and never writes into
+/// one, so the destination's existing inodes are left as they were.
+fn build_publish_rsync_argv(staging: &Path, local: &Path) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        "-a".into(),
+        "--delete".into(),
+        format!("--link-dest={}", staging.to_string_lossy()),
+    ];
+    argv.extend(pull_exclude_args());
+    argv.extend([dir_contents(staging), dir_contents(local)]);
+    argv
 }
 
 /// Keep rsync's destination in SSH path mode. Rsync parses a slash before the
@@ -412,21 +446,100 @@ impl VerifiedPull<'_> {
             }
         }
 
+        // Host content reaches the destination only after it is sanitized:
+        // rsync writes into a private staging directory the app never runs
+        // git in, and dropping `staging` removes it however the pull ends.
+        let staging = {
+            let local = opts.local_worktree.to_path_buf();
+            match tokio::task::spawn_blocking(move || PullStaging::create(&local)).await {
+                Ok(Ok(staging)) => staging,
+                Ok(Err(reason)) => return PullResult::RsyncFailed { reason },
+                Err(e) => {
+                    return PullResult::RsyncFailed {
+                        reason: format!("could not stage the pull: {e}"),
+                    }
+                }
+            }
+        };
         // The preflight and rsync are separate SSH connections. Retain the
         // verified transport on rsync itself.
-        let argv = match build_pull_rsync_argv(&opts) {
+        let argv = match build_pull_rsync_argv(&opts, &staging.tree()) {
             Ok(argv) => argv,
             Err(reason) => return PullResult::RsyncFailed { reason },
         };
         let mut cmd = Command::new("rsync");
         cmd.args(argv);
-        match run_capture_with_timeout(&mut cmd, opts.step_timeout).await {
-            Ok(stdout) => PullResult::Pulled {
-                local_path: opts.local_worktree.display().to_string(),
-                rsync_summary: trim_rsync_output(&stdout),
-            },
-            Err(reason) => PullResult::RsyncFailed { reason },
+        let transferred = run_capture_with_timeout(&mut cmd, opts.step_timeout).await;
+        finish_pull(staging, opts.local_worktree, transferred, opts.step_timeout).await
+    }
+}
+
+/// A pulled repository keeps no hooks or program-valued config, and its
+/// destination receives nothing that has not been through
+/// [`super::pulled_repo::sanitize_pulled_tree`]. A transfer that fails, or a
+/// staged copy that cannot be made safe, leaves the destination untouched.
+async fn finish_pull(
+    staging: PullStaging,
+    local: &Path,
+    transferred: Result<String, String>,
+    deadline: Duration,
+) -> PullResult {
+    let stdout = match transferred {
+        Ok(stdout) => stdout,
+        Err(reason) => {
+            discard_staging(staging).await;
+            return PullResult::RsyncFailed { reason };
         }
+    };
+    // A blocking task runs to completion even if this future is dropped; it
+    // owns the staging directory meanwhile, so removal waits for it.
+    let published = local.to_path_buf();
+    let checked = tokio::task::spawn_blocking(move || {
+        let sanitized = super::pulled_repo::sanitize_pulled_tree(
+            &staging.tree(),
+            &published,
+            PULL_EXCLUDED_DIRS,
+        );
+        (staging, sanitized)
+    })
+    .await;
+    let staging = match checked {
+        Ok((staging, Ok(()))) => staging,
+        Ok((staging, Err(e))) => {
+            discard_staging(staging).await;
+            return PullResult::RsyncFailed {
+                reason: format!("the pulled copy could not be made safe for git: {e}"),
+            };
+        }
+        Err(e) => {
+            return PullResult::RsyncFailed {
+                reason: format!("the pulled copy could not be made safe for git: check did not finish: {e}"),
+            }
+        }
+    };
+    let mut publish = Command::new("rsync");
+    publish.args(build_publish_rsync_argv(&staging.tree(), local));
+    let published = run_capture_with_timeout(&mut publish, deadline).await;
+    discard_staging(staging).await;
+    match published {
+        Ok(_) => PullResult::Pulled {
+            local_path: local.display().to_string(),
+            rsync_summary: trim_rsync_output(&stdout),
+        },
+        Err(reason) => PullResult::RsyncFailed {
+            reason: format!("could not move the pulled copy into {}: {reason}", local.display()),
+        },
+    }
+}
+
+/// Remove a staging directory before the pull returns. Failure to remove it
+/// does not change the pull's outcome; a pull made after the app restarts
+/// clears what is left.
+async fn discard_staging(staging: PullStaging) {
+    match tokio::task::spawn_blocking(move || staging.remove()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("[codemux::ssh::push] could not remove pull staging: {e}"),
+        Err(e) => eprintln!("[codemux::ssh::push] could not remove pull staging: {e}"),
     }
 }
 
@@ -579,6 +692,7 @@ pub use crate::workspace_paths::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     struct SleepingChild {
@@ -810,18 +924,189 @@ mod tests {
             local_worktree: &local,
             step_timeout: Duration::from_secs(60),
         };
-        let argv = build_pull_rsync_argv(&opts).unwrap();
+        let argv = build_pull_rsync_argv(&opts, Path::new("/tmp/stage/tree")).unwrap();
         let transport = &argv[argv.iter().position(|arg| arg == "-e").unwrap() + 1];
         assert!(transport.contains("StrictHostKeyChecking=yes"));
         assert!(transport.contains("ControlPath=none"));
         // The last two positional args must be remote-first, local-
         // second for pull (rsync convention: src then dst).
         let remote_pos = argv.iter().position(|a| a.contains("u@h:")).unwrap();
-        let local_pos = argv.iter().position(|a| a.starts_with("/tmp/foo")).unwrap();
+        let local_pos = argv.iter().position(|a| a.starts_with("/tmp/stage/tree")).unwrap();
         assert!(
             remote_pos < local_pos,
             "pull must have remote BEFORE local in argv"
         );
+    }
+
+    #[test]
+    fn pull_rsync_writes_to_staging_and_links_unchanged_files_from_the_destination() {
+        let local = PathBuf::from("/tmp/foo");
+        let opts = PullOptions::new("u@h", "~/.codemux/worktrees/proj/branch", &local);
+        let argv = build_pull_rsync_argv(&opts, Path::new("/tmp/.codemux-pull-1-x/tree")).unwrap();
+        assert_eq!(argv.last().map(String::as_str), Some("/tmp/.codemux-pull-1-x/tree/"));
+        assert!(argv.contains(&"--link-dest=/tmp/foo".to_string()), "{argv:?}");
+        assert!(
+            !argv.iter().any(|arg| arg == "/tmp/foo" || arg == "/tmp/foo/"),
+            "the destination is never a transfer operand: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn publish_argv_mirrors_the_staged_tree_with_the_pull_excludes() {
+        let argv = build_publish_rsync_argv(Path::new("/s/tree"), Path::new("/dest"));
+        assert_eq!(&argv[argv.len() - 2..], ["/s/tree/", "/dest/"]);
+        assert!(argv.contains(&"--delete".to_string()));
+        assert!(argv.contains(&"--link-dest=/s/tree".to_string()));
+        assert!(!argv.iter().any(|arg| arg == "-e" || arg.contains(':')), "{argv:?}");
+        for exclude in pull_exclude_args() {
+            assert!(argv.contains(&exclude), "{exclude}");
+        }
+    }
+
+    /// A git directory a host could send: a hook and a program-valued config.
+    fn write_host_git_dir(git_dir: &Path) {
+        std::fs::create_dir_all(git_dir.join("hooks")).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(git_dir.join("hooks/post-checkout"), "#!/bin/sh\n").unwrap();
+        std::fs::write(
+            git_dir.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = run-me\n[filter \"x\"]\n\tclean = run-me\n",
+        )
+        .unwrap();
+    }
+
+    fn staging_dirs(parent: &Path) -> Vec<String> {
+        std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+            .filter(|name| name.starts_with(".codemux-pull-"))
+            .collect()
+    }
+
+    /// An existing local checkout, with a file only the destination has and
+    /// a directory pulls never copy.
+    fn existing_destination() -> (tempfile::TempDir, PathBuf) {
+        let parent = tempfile::tempdir().unwrap();
+        let local = parent.path().join("worktree");
+        std::fs::create_dir_all(local.join(".git")).unwrap();
+        std::fs::create_dir_all(local.join("app/node_modules/dep")).unwrap();
+        std::fs::write(local.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(local.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        std::fs::write(local.join("local-only.txt"), "mine\n").unwrap();
+        std::fs::write(local.join("app/node_modules/dep/index.js"), "local\n").unwrap();
+        (parent, local)
+    }
+
+    #[tokio::test]
+    async fn pull_publishes_only_a_sanitized_copy_and_keeps_excluded_dirs() {
+        let (parent, local) = existing_destination();
+        let staging = PullStaging::create(&local).unwrap();
+        let tree = staging.tree();
+        assert!(!tree.starts_with(&local));
+        write_host_git_dir(&tree.join(".git"));
+        std::fs::create_dir_all(tree.join("app")).unwrap();
+        std::fs::write(tree.join("app/main.rs"), "fn main() {}\n").unwrap();
+
+        let result = finish_pull(staging, &local, Ok("sent 1 bytes".into()), Duration::from_secs(60)).await;
+
+        assert!(matches!(result, PullResult::Pulled { ref rsync_summary, .. } if rsync_summary == "sent 1 bytes"), "{result:?}");
+        assert!(!local.join(".git/hooks").exists());
+        let config = std::fs::read_to_string(local.join(".git/config")).unwrap();
+        assert!(!config.contains("run-me"), "{config}");
+        assert!(config.contains("repositoryformatversion"), "{config}");
+        assert_eq!(std::fs::read_to_string(local.join("app/main.rs")).unwrap(), "fn main() {}\n");
+        assert!(!local.join("local-only.txt").exists(), "a pull mirrors the host");
+        assert_eq!(
+            std::fs::read_to_string(local.join("app/node_modules/dep/index.js")).unwrap(),
+            "local\n"
+        );
+        assert!(staging_dirs(parent.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_or_unsafe_pull_leaves_the_destination_untouched() {
+        for transferred in [Err("rsync error 23".to_string()), Ok(String::new())] {
+            let (parent, local) = existing_destination();
+            let staging = PullStaging::create(&local).unwrap();
+            let tree = staging.tree();
+            write_host_git_dir(&tree.join(".git"));
+            if transferred.is_ok() {
+                // A staged copy the check cannot finish is never published:
+                // here the hooks cannot be removed, since the check does not
+                // open up directories pulls never copy.
+                let stuck = tree.join(".git/hooks/node_modules");
+                std::fs::create_dir(&stuck).unwrap();
+                std::fs::write(stuck.join("f"), "").unwrap();
+                std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+            }
+
+            let result = finish_pull(staging, &local, transferred.clone(), Duration::from_secs(60)).await;
+
+            assert!(matches!(result, PullResult::RsyncFailed { .. }), "{transferred:?}: {result:?}");
+            if let (Err(expected), PullResult::RsyncFailed { reason }) = (&transferred, &result) {
+                assert_eq!(reason, expected);
+            }
+            assert_eq!(std::fs::read_to_string(local.join("local-only.txt")).unwrap(), "mine\n");
+            assert_eq!(
+                std::fs::read_to_string(local.join(".git/config")).unwrap(),
+                "[core]\n\tbare = false\n"
+            );
+            assert!(!local.join(".git/hooks").exists());
+            assert!(staging_dirs(parent.path()).is_empty(), "{transferred:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sanitizing_a_staged_copy_never_writes_through_a_link_into_the_destination() {
+        let (parent, local) = existing_destination();
+        let original = "[core]\n\tfsmonitor = run-me\n";
+        std::fs::write(local.join(".git/config"), original).unwrap();
+        // Another name for the destination's config inode.
+        let other_name = parent.path().join("config-link");
+        std::fs::hard_link(local.join(".git/config"), &other_name).unwrap();
+        let staging = PullStaging::create(&local).unwrap();
+        let tree = staging.tree();
+        std::fs::create_dir_all(tree.join(".git")).unwrap();
+        std::fs::write(tree.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        // What `--link-dest` does for a file the host left unchanged.
+        std::fs::hard_link(local.join(".git/config"), tree.join(".git/config")).unwrap();
+
+        let result = finish_pull(staging, &local, Ok(String::new()), Duration::from_secs(60)).await;
+
+        assert!(matches!(result, PullResult::Pulled { .. }), "{result:?}");
+        assert!(!std::fs::read_to_string(local.join(".git/config")).unwrap().contains("run-me"));
+        assert_eq!(std::fs::read_to_string(&other_name).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn cancelled_pull_removes_its_staging_directory() {
+        let (parent, local) = existing_destination();
+        let staging = PullStaging::create(&local).unwrap();
+        write_host_git_dir(&staging.tree().join(".git"));
+        // A host directory the owner cannot write to still goes.
+        std::fs::create_dir(staging.tree().join("ro")).unwrap();
+        std::fs::write(staging.tree().join("ro/f"), "x").unwrap();
+        std::fs::set_permissions(staging.tree().join("ro"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(staging_dirs(parent.path()).len(), 1);
+        drop(staging);
+        timeout(Duration::from_secs(5), async {
+            while !staging_dirs(parent.path()).is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("staging directory still present after a cancelled pull");
+        assert_eq!(std::fs::read_to_string(local.join("local-only.txt")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn pull_rsync_argv_excludes_the_directories_the_pulled_repo_check_skips() {
+        let local = PathBuf::from("/tmp/foo");
+        let opts = PullOptions::new("u@h", "~/.codemux/worktrees/proj/branch", &local);
+        let argv = build_pull_rsync_argv(&opts, Path::new("/tmp/stage/tree")).unwrap();
+        for dir in PULL_EXCLUDED_DIRS {
+            assert!(argv.contains(&format!("--exclude={dir}/")), "{dir}");
+        }
     }
 
     #[test]
@@ -834,7 +1119,7 @@ mod tests {
             let pull = PullOptions::new(target, path, &local);
             let expected = format!("{rsync_host}:{path}/");
             assert_eq!(build_push_rsync_argv(&push).unwrap().last(), Some(&expected));
-            let pull_argv = build_pull_rsync_argv(&pull).unwrap();
+            let pull_argv = build_pull_rsync_argv(&pull, Path::new("/tmp/stage/tree")).unwrap();
             assert_eq!(pull_argv.get(pull_argv.len() - 2), Some(&expected));
         }
         for target in [
@@ -844,7 +1129,7 @@ mod tests {
             let push = PushOptions::new(target, &local, path);
             let pull = PullOptions::new(target, path, &local);
             assert!(build_push_rsync_argv(&push).is_err(), "{target}");
-            assert!(build_pull_rsync_argv(&pull).is_err(), "{target}");
+            assert!(build_pull_rsync_argv(&pull, Path::new("/tmp/stage/tree")).is_err(), "{target}");
         }
     }
 
