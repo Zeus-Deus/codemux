@@ -2123,7 +2123,7 @@ describe("agent-chat reducer — subagents", () => {
     expect(state.pendingRequestIds).toContain("req-1");
   });
 
-  it("caps a subagent's retained items", () => {
+  it("retains the beginning of a long subagent transcript", () => {
     const events: ProviderRuntimeEvent[] = [
       subagentUpdated({ subagent_id: "a", status: "running", name: "A" }),
     ];
@@ -2132,7 +2132,8 @@ describe("agent-chat reducer — subagents", () => {
     }
     const state = runEvents(events);
     const sub = cards(state)[0].subagents[0];
-    expect(sub.items.length).toBeLessThanOrEqual(500);
+    expect(sub.items).toHaveLength(600);
+    expect(sub.items[0]).toMatchObject({ text: "m0" });
   });
 
   it("survives a persisted replay unchanged (old rows still deserialize)", () => {
@@ -2201,6 +2202,30 @@ describe("agent-chat reducer — subagents", () => {
     expect(sub.status).toBe("running");
     expect(sub.statusAssumed).toBeUndefined();
   });
+
+  it.each(["ready", "watchdog", "interrupted", "budget"] as const)(
+    "interrupts orphaned native children at a %s boundary",
+    (boundary) => {
+      const completed: ProviderRuntimeEvent = {
+        type: "turn_completed", thread_id: "t1", turn_id: "turn-1", usage: null,
+        status: boundary === "interrupted"
+          ? { kind: "error", subtype: "interrupted", message: "Stopped" }
+          : { kind: boundary === "budget" ? "max_budget" : "success" },
+      };
+      const events: ProviderRuntimeEvent[] = [
+        subagentUpdated({ subagent_id: "parent", status: "running" }),
+        subagentUpdated({ subagent_id: "child", parent_subagent_id: "parent", status: "running" }),
+        completed,
+      ];
+      if (boundary === "ready") events.push({
+        type: "session_state_changed", thread_id: "t1", status: { status: "ready" },
+      });
+      if (boundary === "watchdog") events.push({ type: "subagents_timed_out", thread_id: "t1" });
+      const state = runEvents(events);
+      expect(cards(state)[0].subagents.map((view) => view.status)).toEqual(["interrupted", "interrupted"]);
+      expect(state.streaming).toBe(false);
+    },
+  );
 
   it("session_state_changed closed interrupts running subagents even when not streaming", () => {
     const running = runEvents([

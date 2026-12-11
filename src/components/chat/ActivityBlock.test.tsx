@@ -11,6 +11,7 @@ import type {
 import { useUIStore } from "@/stores/ui-store";
 
 import { ActivityBlock } from "./ActivityBlock";
+import { SubagentNavigationContext } from "./subagent-navigation";
 import type { WorkEntry } from "./transcript-slots";
 
 beforeEach(() => useUIStore.setState({ rightPanelTabs: {} }));
@@ -258,19 +259,33 @@ describe("ActivityBlock — subagent runs", () => {
     expect(container.querySelector("[data-subagent-run-id='run-1']")).not.toBeNull();
   });
 
-  it("lists the run in the history and opens the Subagents panel from it", () => {
-    const { container } = renderBlock(
-      [read(0, "/a"), review, bash(2, "npm test")],
-      false,
-      "ws-1",
+  it("opens a child from its transcript card and shows reported usage", () => {
+    const open = vi.fn();
+    render(
+      <SubagentNavigationContext.Provider value={{ open }}>
+        <ActivityBlock
+          items={[subagentRun(1, [
+            subagent({ id: "agent-1", name: "Explore", totalTokens: 12345, costUsd: 0.13 }),
+            subagent({ id: "agent-2", name: "Review" }),
+          ])]}
+          working={false}
+          workspaceId="ws-1"
+        />
+      </SubagentNavigationContext.Provider>,
     );
-    openLog(container);
-    const row = screen.getByRole("button", { name: "View 2 subagents" });
-    expect(row).toHaveTextContent("review diff · verify tests");
-    expect(row).toHaveTextContent("10 tools · 0m 22s");
-    fireEvent.click(row);
-    expect(useUIStore.getState().rightPanelTabs["ws-1"]).toBe("subagents");
-    expect(row).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "View 2 subagents" }));
+    const explore = screen.getByRole("button", { name: "Open Explore" });
+    fireEvent.click(explore);
+    fireEvent.click(explore, { ctrlKey: true });
+    fireEvent.click(explore, { metaKey: true });
+    fireEvent(explore, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    fireEvent(explore, new MouseEvent("auxclick", { bubbles: true, button: 2 }));
+    expect(open.mock.calls).toEqual([
+      ["agent-1", false], ["agent-1", true], ["agent-1", true], ["agent-1", true],
+    ]);
+    expect(explore).toHaveTextContent("12.3K tokens");
+    expect(explore).toHaveTextContent("$0.13");
+    expect(screen.getByRole("button", { name: "Open Review" })).not.toHaveTextContent("tokens");
   });
 
   it("shows a live subagent run as the newest line", () => {

@@ -269,6 +269,7 @@ export interface SubagentView {
    *  this row when the adapter's demux lost track and let the raw
    *  spawning `tool_result` through (the issue-#153 stuck-thread shape). */
   parentItemId?: string;
+  parentSubagentId?: string;
   /** True when `status` was settled by INFERENCE (a parent-scoped
    *  `tool_result` derivation, a forced settle on close/new-turn, or a
    *  hydrate reconciliation) rather than a real terminal snapshot. A real
@@ -287,6 +288,7 @@ export interface SubagentView {
   resultText?: string;
   toolUseCount?: number;
   totalTokens?: number;
+  costUsd?: number;
   durationMs?: number;
   /** Wall-clock ms (injected clock) when the row was first observed —
    *  drives the elapsed-time fallback when the provider sends no

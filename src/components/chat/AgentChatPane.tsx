@@ -64,9 +64,8 @@ import { useCustomAcp, selectedAcpCatalog } from "@/stores/custom-acp-store";
 import { selectActiveSkills, useSkillsStore } from "@/stores/skills-store";
 import type {
   ChatViewItem,
-  PermissionRequestItem,
 } from "@/lib/agent-chat/types";
-import { findSubagentView, subagentOrdinal } from "@/lib/agent-chat/subagents";
+import { findSubagentView, subagentLocations } from "@/lib/agent-chat/subagents";
 import { taskChipSummary } from "@/lib/agent-chat/task-summary";
 import { hasUltrathinkInBodyText } from "@/lib/agent-chat/ultrathink";
 import { basename } from "@/lib/path";
@@ -201,8 +200,8 @@ import {
   remoteTasksOccupant,
 } from "./use-composer-strip-occupants";
 import { openDelegatedChat, stopDelegatedTask } from "./delegation-actions";
-import { SubagentBreadcrumb } from "./SubagentBreadcrumb";
-import { SubagentView } from "./SubagentView";
+import { ThreadSubagentView } from "./SubagentView";
+import { openSubagent } from "./subagent-navigation";
 import { DebugCleanupBanner } from "./DebugCleanupBanner";
 import { DebugExitDialog, type DebugExitChoice } from "./DebugExitDialog";
 import {
@@ -815,49 +814,28 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     });
   }, [conversationWritable, messages.length]);
 
-  // Subagent drill-in view state (locked decision 3): the pane swaps its
-  // transcript body for a read-only sub-transcript and its sub-header for
-  // a breadcrumb, but the composer stays wired to the parent thread. Kept
-  // as local state; entering is triggered from the orchestration card, Esc
-  // returns.
-  const [enteredSubagentId, setEnteredSubagentId] = useState<string | null>(
-    null,
-  );
-  const enteredSubagent = useMemo(
-    () =>
-      enteredSubagentId ? findSubagentView(messages, enteredSubagentId) : null,
-    [messages, enteredSubagentId],
-  );
-  // The subagent vanished (thread switch / hydrate) — fall back to the
-  // orchestrator so we never render a dangling breadcrumb.
+  const [enteredSubagentId, setEnteredSubagentId] = useState<string | null>(null);
+  const [focusedChild, setFocusedChild] = useState<string>();
+  const [subagentJumpRequest, setSubagentJumpRequest] = useState<{
+    cardId: string;
+    subagentId?: string;
+    nonce: number;
+  } | null>(null);
+  const enteredSubagent = enteredSubagentId ? findSubagentView(messages, enteredSubagentId) : null;
   useEffect(() => {
     if (enteredSubagentId && !enteredSubagent) setEnteredSubagentId(null);
   }, [enteredSubagentId, enteredSubagent]);
-  // Approval requests that bubbled from the entered subagent, mirrored
-  // into the drill-in (locked decision 4).
-  const enteredSubagentRequests = useMemo<PermissionRequestItem[]>(() => {
-    if (!enteredSubagentId) return EMPTY_REQUESTS;
-    return messages.filter(
-      (m): m is PermissionRequestItem =>
-        m.kind === "permission_request" && m.subagent_id === enteredSubagentId,
-    );
-  }, [messages, enteredSubagentId]);
-  const handleEnterSubagent = useCallback((subagentId: string) => {
-    setEnteredSubagentId(subagentId);
-  }, []);
-  // The right panel's Subagents pane can't drill in on its own — the
-  // drill-in replaces this pane's transcript, so it's this pane's state.
-  // It raises a one-shot request instead; consume and clear it here.
-  const subagentEnterRequest = useUIStore((s) => s.subagentEnterRequest);
-  useEffect(() => {
-    if (!subagentEnterRequest || subagentEnterRequest.threadId !== threadId)
-      return;
-    setEnteredSubagentId(subagentEnterRequest.subagentId);
-    useUIStore.getState().clearSubagentEnterRequest();
-  }, [subagentEnterRequest, threadId]);
-  const handleExitSubagent = useCallback(() => {
-    setEnteredSubagentId(null);
-  }, []);
+
+  const handleEnterSubagent = useCallback((subagentId: string, inMain = false) => {
+    if (inMain || !paneWorkspaceId) {
+      setFocusedChild(undefined);
+      setSubagentJumpRequest(null);
+      setEnteredSubagentId(subagentId);
+    } else if (threadId) {
+      openSubagent(paneWorkspaceId, threadId, subagentId, false);
+    }
+  }, [paneWorkspaceId, threadId]);
+
   // Esc leaves the drill-in and returns to the orchestrator.
   useEffect(() => {
     if (!enteredSubagentId) return;
@@ -976,18 +954,34 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     },
     [transcriptStreaming, turnCheckpoints],
   );
-  const [subagentJumpRequest, setSubagentJumpRequest] = useState<{
-    cardId: string;
-    nonce: number;
-  } | null>(null);
   const handleJumpToSubagentCard = useCallback(
-    (cardId: string) =>
+    (cardId: string, subagentId?: string) =>
       setSubagentJumpRequest((current) => ({
         cardId,
+        subagentId,
         nonce: (current?.nonce ?? 0) + 1,
       })),
     [],
   );
+
+  const showSubagentParent = useCallback((parentId: string | null, childId?: string) => {
+    setEnteredSubagentId(parentId);
+    setFocusedChild(parentId ? childId : undefined);
+    if (parentId) setSubagentJumpRequest(null);
+    if (!parentId && childId) {
+      const location = subagentLocations(messages).get(childId);
+      if (location) handleJumpToSubagentCard(location.cardId, childId);
+    }
+  }, [messages, handleJumpToSubagentCard]);
+
+  const subagentEnterRequest = useUIStore((s) => s.subagentEnterRequest);
+  useEffect(() => {
+    if (!subagentEnterRequest || subagentEnterRequest.threadId !== threadId) return;
+    if (subagentEnterRequest.subagentId && !findSubagentView(messages, subagentEnterRequest.subagentId)) return;
+    showSubagentParent(subagentEnterRequest.subagentId, subagentEnterRequest.childId);
+    useUIStore.getState().clearSubagentEnterRequest();
+  }, [subagentEnterRequest, messages, showSubagentParent, threadId]);
+
   // Monitoring: this pane's own status, straight off the shared
   // `pane_statuses` map the sidebar reads, so the docked bar and the sidebar
   // badge can never disagree about whether a watch loop is live. The reason
@@ -4374,11 +4368,6 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       // focus across them. Existing-thread mounts have neither signal and
       // therefore do not steal focus.
       focusOnMount={isSending || localSendFocusRef.current || focusComposerAfterPromotion}
-      // In a subagent drill-in the composer stays parent-bound; only the
-      // placeholder changes to make that explicit (design copy).
-      placeholderOverride={
-        enteredSubagent ? "Steering goes to the orchestrator…" : undefined
-      }
       hasActiveGoal={hasGoal}
       zone1Override={zone1Override}
       belowComposerSlot={mobile ? undefined : contextRow}
@@ -4499,22 +4488,18 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       ) : (
         <>
           {enteredSubagent ? (
-            // Drill-in: breadcrumb sub-header + read-only sub-transcript.
-            // The composer below stays wired to the parent thread.
             <>
-              <SubagentBreadcrumb
-                subagent={enteredSubagent}
-                ordinal={subagentOrdinal(messages, enteredSubagent.id)}
-                onBack={handleExitSubagent}
+              <ThreadSubagentView
+                messages={messages}
+                subagentId={enteredSubagent.id}
+                workspaceId={workspaceIdForPane}
+                cwd={cwd}
+                inMain
+                focusedChild={focusedChild}
+                onOpenChild={handleEnterSubagent}
+                onOpenParent={showSubagentParent}
               />
-              <div className="flex-1 min-h-0 w-full overflow-y-auto">
-                <SubagentView
-                  subagent={enteredSubagent}
-                  requests={enteredSubagentRequests}
-                  workspaceId={workspaceIdForPane}
-                  cwd={cwd}
-                />
-              </div>
+              {stripEl}
             </>
           ) : transcriptMessages.length === 0 ? (
             <TranscriptSkeleton />
@@ -4574,15 +4559,9 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               `pointer-events-none` keeps the empty column gutters
               transparent to selection and clicks on the rows behind; the
               cards inside opt themselves back in. */}
-          <div
+          {!enteredSubagent && <div
             ref={composerRegionRef}
-            className={
-              // Only the parent transcript reserves space for an overlay.
-              // Keep drill-in in normal flow so its final rows remain visible.
-              enteredSubagent
-                ? "pt-3.5"
-                : "pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5"
-            }
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5"
           >
             {conversationWritable && pendingInputPanelEl}
             {conversationWritable && (
@@ -4609,7 +4588,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               <MobileComposerChips workspaceId={paneWorkspaceId} />
             )}
             {composerEl}
-          </div>
+          </div>}
         </>
       )}
       <DebugExitDialog
@@ -4655,6 +4634,5 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
 // SAME array every time or the `?? []` fallback silently defeats the
 // identity checks the memoized transcript depends on.
 const EMPTY_MESSAGES = Object.freeze([]) as unknown as ChatViewItem[];
-const EMPTY_REQUESTS = Object.freeze([]) as unknown as PermissionRequestItem[];
 const EMPTY_ATTACHMENTS = Object.freeze([]) as unknown as Attachment[];
 const NO_CHAT_WORKFLOWS: ChatWorkflowLink[] = [];

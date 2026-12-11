@@ -142,6 +142,7 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
     onAcceptPlan,
     onRejectPlan,
     onEnterSubagent,
+    subagentJumpRequest,
     onCancelQueued,
     onSendQueuedNow,
     onRevertTurn,
@@ -153,7 +154,8 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
     threadKey?: string | null;
     onAcceptPlan: (requestId: string) => void;
     onRejectPlan: (requestId: string) => void;
-    onEnterSubagent?: (subagentId: string) => void;
+    onEnterSubagent?: (subagentId: string, inMain?: boolean) => void;
+    subagentJumpRequest?: { cardId: string; subagentId?: string } | null;
     onCancelQueued?: (queuedId: string, text: string) => void;
     onSendQueuedNow?: (queuedId: string) => void;
     onRevertTurn?: (turnIndex: number) => void;
@@ -167,6 +169,8 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
       data-send-anchor-nonce={sendAnchor ? String(sendAnchor.nonce) : ""}
       data-send-anchor-client-nonce={sendAnchor?.clientNonce ?? ""}
       data-thread-key={threadKey ?? ""}
+      data-jump-card={subagentJumpRequest?.cardId}
+      data-jump-child={subagentJumpRequest?.subagentId}
       // Empty string encodes "no marker timestamp" (plain divider); a
       // numeric string is the parsed session `created_at` the pane wired
       // through for the D2 marker.
@@ -186,7 +190,7 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
           onEnterSubagent handler without mounting the full card. */}
       <button
         data-testid="enter-subagent"
-        onClick={() => onEnterSubagent?.("sub-1")}
+        onClick={(event) => onEnterSubagent?.("sub-1", event.ctrlKey || event.metaKey)}
       />
       {/* Dispatching a queued turn is a send, so it takes the same
           new-turn scroll contract as a composer submission. */}
@@ -1964,12 +1968,12 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
 
     // Enter the subagent via the real onEnterSubagent handler.
-    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!);
+    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
 
     // Drill-in mode: transcript gone, breadcrumb + read-only banner shown.
     expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
-    expect(container.textContent).toContain("Orchestrator");
-    expect(container.textContent).toContain("Read-only view of the");
+    expect(container.textContent).toContain("Open parent");
+    expect(container.textContent).toContain("Read-only. Message the parent");
     // The drill-in shows the subagent name in both the banner and breadcrumb.
     expect(container.textContent).toContain("Explore");
 
@@ -1978,20 +1982,24 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
   });
 
-  it("keeps the parent-bound composer mounted while entered", async () => {
-    const { container } = render(<AgentChatPane pane={pane} />);
+  it("opens the right-panel tab by default and jumps to the spawning card from the main view", async () => {
+    const { container, getByRole } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
-    expect(container.querySelector('[data-testid="composer"]')).not.toBeNull();
-    const region = () => container.querySelector('[data-testid="composer"]')!.parentElement!;
-    expect(region()).toHaveClass("absolute");
-    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!);
-    // Drill-in swaps the transcript body but the composer stays parent-bound
-    // (design: "steering goes to the orchestrator").
+    const spawn = () => container.querySelector('[data-testid="enter-subagent"]')!;
+    fireEvent.click(spawn());
+    expect(sideChatMocks.setRightPanelTab).toHaveBeenCalledWith(
+      "ws-home", "subagent:thread-x:sub-1",
+    );
+    expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
+
+    fireEvent.click(spawn(), { ctrlKey: true });
     expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
+    expect(container.querySelector('[data-testid="composer"]')).toBeNull();
+    fireEvent.click(getByRole("button", { name: "Open parent" }));
+    const transcript = container.querySelector('[data-testid="transcript"]');
+    expect(transcript).toHaveAttribute("data-jump-card", subagentMessage.id);
+    expect(transcript).toHaveAttribute("data-jump-child", "sub-1");
     expect(container.querySelector('[data-testid="composer"]')).not.toBeNull();
-    expect(region()).not.toHaveClass("absolute");
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(region()).toHaveClass("absolute");
   });
 
   it("hides the composer's running-subagents strip while drilled into a subagent, and shows it again on Esc", async () => {
@@ -2005,7 +2013,7 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
       container.querySelector(`[data-testid="composer-top-strip"] ${runningRow}`),
     ).not.toBeNull();
 
-    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!);
+    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
     // Design: the strip only shows in the conversation view.
     expect(container.querySelector('[data-testid="composer-strip"]')).toBeNull();
 
@@ -2019,7 +2027,7 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     const view = render(<AgentChatPane pane={pane} />);
     expect(await view.findByText("Remote task updates paused")).toBeInTheDocument();
 
-    fireEvent.click(view.container.querySelector('[data-testid="enter-subagent"]')!);
+    fireEvent.click(view.container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
     const rows = view.container.querySelectorAll('[data-testid="composer-strip-row"]');
     expect([...rows].map((row) => row.getAttribute("data-kind"))).toEqual(["error"]);
     fireEvent.click(view.getByRole("button", { name: "Retry remote task updates" }));

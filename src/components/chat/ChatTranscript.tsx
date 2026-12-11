@@ -50,7 +50,7 @@ interface Props {
    *  the pane switches threads. */
   threadKey?: string | null;
   /** Virtual-list jump request from the docked subagent activity bar. */
-  subagentJumpRequest?: { cardId: string; nonce: number } | null;
+  subagentJumpRequest?: { cardId: string; subagentId?: string; nonce: number } | null;
   /** One-shot deep link from global conversation search. */
   conversationSearchJumpRequest?: {
     messageId: number | null;
@@ -91,7 +91,7 @@ interface Props {
   onRevertTurn?: (turnIndex: number) => void;
   revertingTurnIndex?: number | null;
   /** Enter a subagent's read-only drill-in (design "Enter subagent"). */
-  onEnterSubagent?: (subagentId: string) => void;
+  onEnterSubagent?: (subagentId: string, inMain?: boolean) => void;
   /** Forwarded to MessageList for the WorkflowRunCard "Open panel"
    *  affordance and the GUI-mode background-browser chip lookup. */
   workspaceId?: string | null;
