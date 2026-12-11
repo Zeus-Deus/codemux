@@ -143,6 +143,8 @@ pub(crate) const GIT_PROCESS_KIND: &str = "git-hook";
 /// starts a program named in its config. The setting is appended to any
 /// `GIT_CONFIG_COUNT` entries inherited from the app's environment.
 /// Hooks are left alone: commits and pushes the user starts run their hooks.
+/// So are filter drivers (`filter.<name>.clean` and `.process`): git still
+/// runs the ones a checkout's config names when it reads changed files.
 ///
 /// Those are the only changes to git's environment besides the AppImage
 /// loader fixups of [`crate::execution::host_command`], so `GIT_*`, SSH
