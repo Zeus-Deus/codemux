@@ -4947,14 +4947,18 @@ if (outsideAssistantsFixture === "outside-assistants") {
   agentConnectorMock.failListener("bind 127.0.0.1:4378: Address already in use");
 }
 
-/** Live mock side chats and their pending stream timers. */
+type MockSavedSideChat = import("@/lib/agent-chat/side-chat").SavedSideChat & { parent: string };
 const mockSideChats = new Map<string, { timers: number[] }>();
+const savedMockSideChats = new Map<string, MockSavedSideChat>();
 
 /** Stream a scripted answer for a `/btw` question: a short "thinking"
  *  pause, then markdown in small chunks, then `turn_completed`. */
 function streamMockSideAnswer(sideId: string, question: string, first: boolean): void {
   const chat = mockSideChats.get(sideId);
-  if (!chat) return;
+  const saved = savedMockSideChats.get(sideId);
+  if (!chat || !saved) return;
+  const turn: MockSavedSideChat["turns"][number] = { question, answer: "", status: "streaming" };
+  saved.turns.push(turn);
   const answer = first
     ? `Short answer: it's the **retry loop** in \`sync/worker.ts\`.\n\nFrom what this chat has covered so far:\n\n- The main agent is still refactoring the queue, so nothing here has changed yet.\n- Retries back off from 250 ms up to 8 s, then give up after 6 attempts.\n- Failures are logged once per batch, not per item.\n\n> You asked: _${question.replace(/[_*`]/g, "")}_`
     : `Yes. The same fork keeps the context, so follow-ups like this one don't reach the main chat.\n\n\`\`\`ts\nconst delayMs = Math.min(8000, 250 * 2 ** attempt);\n\`\`\``;
@@ -4962,11 +4966,13 @@ function streamMockSideAnswer(sideId: string, question: string, first: boolean):
   let at = 700;
   for (const chunk of chunks) {
     chat.timers.push(window.setTimeout(() => {
+      turn.answer += chunk;
       emitEvent("agent-chat-side-chat", { side_id: sideId, kind: "delta", text: chunk });
     }, at));
     at += 45;
   }
   chat.timers.push(window.setTimeout(() => {
+    turn.status = "done";
     emitEvent("agent-chat-side-chat", { side_id: sideId, kind: "turn_completed", text: answer });
   }, at + 60));
 }
@@ -6447,17 +6453,18 @@ const handlers: Record<string, Handler> = {
   agent_chat_side_chat_start: (a) => {
     const { sideId, threadId, text } = a as { sideId: string; threadId: string; text: string };
     if (!threadId) throw new Error("This chat hasn't started a session yet.");
+    const record = handlers.agent_chat_get_session({ threadId }) as AgentChatSessionRecord | null;
+    const provider = record?.provider ?? "claude";
+    const model = record?.model ?? null;
+    const effort = record?.effort ?? null;
     mockSideChats.set(sideId, { timers: [] });
+    savedMockSideChats.set(sideId, { side_id: sideId, parent: threadId, provider, model, effort, turns: [] });
     streamMockSideAnswer(sideId, text, true);
-    // Like the backend: the model and effort read off the main chat's
-    // persisted row (null = provider default, so the pane keeps the
-    // thread's own picker value).
-    const record = handlers.agent_chat_get_session?.({ threadId }) as
-      | { model?: string | null; effort?: string | null }
-      | null
-      | undefined;
-    return { model: record?.model ?? null, effort: record?.effort ?? null };
+    return { model, effort };
   },
+  agent_chat_side_chat_list: (a) => [...savedMockSideChats.values()].reverse()
+    .filter((chat) => chat.parent === a.threadId)
+    .map(({ parent: _parent, ...chat }) => structuredClone(chat)),
   agent_chat_side_chat_send: (a) => {
     const { sideId, text } = a as { sideId: string; text: string };
     if (!mockSideChats.has(sideId)) throw new Error("This side chat has ended. Start a new one with /btw.");
@@ -6469,6 +6476,12 @@ const handlers: Record<string, Handler> = {
     if (!chat) return;
     chat.timers.forEach((t) => window.clearTimeout(t));
     mockSideChats.delete(sideId);
+    const turns = savedMockSideChats.get(sideId)?.turns;
+    const turn = turns?.[turns.length - 1];
+    if (turn?.status === "streaming") {
+      turn.status = "error";
+      turn.error = "The side chat ended before it answered.";
+    }
   },
   // Real backend hands the decision to the provider, which resolves the
   // request and echoes `request_resolved` back over the thread channel.

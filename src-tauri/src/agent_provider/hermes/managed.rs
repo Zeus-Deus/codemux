@@ -65,18 +65,35 @@ pub async fn start(
     context: Arc<ManagedSession>,
     events: broadcast::Sender<ProviderRuntimeEvent>,
 ) -> Result<Arc<ManagedBridgeSession>, ProviderError> {
+    start_with_profile(input, context, events, None).await
+}
+
+pub(crate) async fn start_with_profile(
+    input: StartSessionInput,
+    context: Arc<ManagedSession>,
+    events: broadcast::Sender<ProviderRuntimeEvent>,
+    profile: Option<&super::profile::Profile>,
+) -> Result<Arc<ManagedBridgeSession>, ProviderError> {
     let source = required_path(SOURCE_ENV, true)?;
     let python = required_path(PYTHON_ENV, false)?;
-    let profile_home = std::env::var_os(PROFILE_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(super::profile::default_root)
-        .canonicalize()
-        .map_err(|_| ProviderError::ValidationError {
-            message:
-                "managed-start-rejected: setup_required: managed Hermes profile home is unavailable"
-                    .into(),
-        })?;
+    let profile_home = match profile {
+        Some(profile) => {
+            let current = super::profile::resolve(&profile.installation, &profile.root, &profile.id)
+                .map_err(|message| ProviderError::ValidationError { message })?;
+            if current != *profile {
+                return Err(ProviderError::ValidationError {
+                    message: "The Hermes profile has changed. Reopen the parent chat to check its configuration.".into(),
+                });
+            }
+            current.home
+        }
+        None => std::env::var_os(PROFILE_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(super::profile::default_root),
+    }.canonicalize().map_err(|_| ProviderError::ValidationError {
+        message: "managed-start-rejected: setup_required: managed Hermes profile home is unavailable".into(),
+    })?;
     if !source.join("run_agent.py").is_file() || !profile_home.join("config.yaml").is_file() {
         return Err(ProviderError::ValidationError {
             message: "managed-start-rejected: setup_required: select a prepared Hermes source and profile with routing configuration".into(),

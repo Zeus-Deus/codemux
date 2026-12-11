@@ -12,6 +12,7 @@ pub mod custom_acp;
 pub mod provider_accounts;
 pub(crate) mod local_sessions;
 pub mod chat_fork;
+pub mod side_chat;
 pub mod provider_switch;
 mod delegation;
 pub mod pr_watch;
@@ -229,6 +230,7 @@ fn merge_agent_chat_session_rows(
     provider_switch::move_to_thread(tx, merged, survivor)?;
     pr_watch::move_to_thread(tx, merged, survivor)?;
     chat_fork::move_to_thread(tx, merged, survivor)?;
+    side_chat::move_to_thread(tx, merged, survivor)?;
     follow_ups::move_to_thread(tx, merged, survivor)?;
     message_delivery::move_to_thread(tx, merged, survivor)?;
     // Delete the non-survivors.
@@ -1634,6 +1636,7 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
     automation_triggers::create_schema(conn)?;
     turn_diffs::create_schema(conn)?;
     chat_fork::create_schema(conn)?;
+    side_chat::create_schema(conn)?;
     provider_accounts::create_schema(conn)?;
     mobile_push::create_schema(conn)?;
     queued_turns::create_schema(conn)?;
