@@ -2516,6 +2516,21 @@ describe("agent-chat reducer — workflows", () => {
     expect(wf.status).toBe("stopped");
   });
 
+  it("keeps a background workflow's agents running when its turn succeeds", () => {
+    let state = runEvents([
+      workflowUpdated({ workflow_id: "wf1", status: "running" }),
+      workflowSubagentUpdated({ subagent_id: "sub-a", status: "running", workflow_id: "wf1" }),
+    ]);
+    state = applyEvent(state, {
+      type: "turn_completed",
+      thread_id: "t1",
+      turn_id: "turn-1",
+      status: { kind: "success" },
+      usage: null,
+    });
+    expect(workflows(state)[0].phases[0].agents[0].status).toBe("running");
+  });
+
   it("stops a still-running workflow when its turn ends in error", () => {
     let state = runEvents([workflowUpdated({ workflow_id: "wf1", status: "running" })]);
     state = applyEvent(state, {

@@ -864,11 +864,12 @@ function mapItemSubagents(
 function mapAllSubagents(
   messages: ChatViewItem[],
   fn: (sub: SubagentView) => SubagentView,
+  includeItem: (item: ChatViewItem) => boolean = () => true,
 ): ChatViewItem[] {
   const removed: ChatViewItem[] = [];
   const added: ChatViewItem[] = [];
   const next = messages.map((m) => {
-    const nm = mapItemSubagents(m, fn);
+    const nm = includeItem(m) ? mapItemSubagents(m, fn) : m;
     if (nm !== m) {
       removed.push(m);
       added.push(nm);
@@ -932,6 +933,7 @@ export function interruptRunningSubagents(
   messages: ChatViewItem[],
   now?: number,
   includeBackground = true,
+  includeWorkflows = true,
 ): ChatViewItem[] {
   // The common case on a long thread — every new user turn, session close
   // and hydrate settle — is that nothing is running. Skip the map.
@@ -946,7 +948,7 @@ export function interruptRunningSubagents(
     };
     if (now != null) settled.finishedAt = now;
     return settled;
-  });
+  }, (item) => includeWorkflows || item.kind !== "workflow_run");
 }
 
 // ── Spawn waves (the Subagents pane's grouping) ──
