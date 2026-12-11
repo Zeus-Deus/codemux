@@ -519,6 +519,12 @@ fn scan_roots_matching(
                     warning(&mut data, "Local session file limit reached");
                     return data;
                 }
+                // One directory can hold a whole project's sessions, so the
+                // targeted cap is checked per file, not per directory.
+                if !importing && bytes >= MAX_TARGETED_TOTAL_BYTES {
+                    warning(&mut data, "Local session lookup reached its byte limit");
+                    return data;
+                }
                 let size = entry
                     .metadata()
                     .map(|m| m.len())
@@ -564,7 +570,9 @@ fn scan_roots_matching(
                         }
                     }
                     Err(message) => {
-                        bytes += MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - bytes);
+                        // `budget` is what this file was allowed to read; a
+                        // targeted lookup can be past the import total here.
+                        bytes += MAX_FILE_BYTES.min(budget);
                         warning(&mut data, message);
                     }
                 }
