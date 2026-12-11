@@ -1761,7 +1761,75 @@ async fn supervised_answer_cannot_change_permission_mode() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_answer_accepts_only_an_owned_child_question() {
+async fn delegation_worktree_launches_at_the_parent_commit_in_a_background_workspace() {
+    if isolated(&format!("{MODULE}delegation_worktree_launches_at_the_parent_commit_in_a_background_workspace")) {
+        return;
+    }
+    use crate::commands::delegation::DelegationHost;
+    use crate::mcp::registry::{HostCaller, HostTools};
+
+    let (app, provider, _root, workspace, parent, _authority, actor) = native_caller_fixture("default").await;
+    let control = super::native::qualify(app.handle(), &actor).await.unwrap();
+    let host = DelegationHost::with_install_check(app.handle().clone(), |_| true);
+    let caller = HostCaller {
+        control: Some(control),
+        thread_id: parent.clone(),
+        provider: ProviderKind::Claude,
+        workspace_id: Some(workspace.clone()),
+        permission_mode: Some("default".into()),
+    };
+    let args = json!({
+        "provider": "claude", "title": "Review the tree", "task": "Review the files in the exact checkout.",
+        "isolation": "worktree", "client_request_id": "worktree-test",
+    });
+    let call = || host.call_async(&caller, "mcp__codemux__delegate_task", &args, Some("tool-call"), None);
+    let refused = call().await.unwrap();
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("requires a Git repository"));
+    assert!(app.state::<DatabaseStore>().delegation_tasks(Some(&parent)).unwrap().is_empty());
+
+    let cwd = app.state::<DatabaseStore>().get_agent_chat_session(&parent).unwrap().cwd.unwrap();
+    let repo = Path::new(&cwd);
+    git(repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("input.txt"), "committed").unwrap();
+    git(repo, &["add", "input.txt"]);
+    git(repo, &["commit", "-m", "base"]);
+    git(repo, &["switch", "-c", "parent-branch"]);
+    git(repo, &["commit", "--allow-empty", "-m", "parent commit"]);
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("input.txt"), "local edit").unwrap();
+    std::fs::write(repo.join("local.txt"), "untracked").unwrap();
+
+    let focused = active(&app);
+    let result = call().await.unwrap();
+    assert_eq!(result["isError"], false, "{result}");
+    let receipt: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let child = receipt["child_thread_id"].as_str().unwrap();
+    let branch = receipt["worktree"]["branch"].as_str().unwrap();
+    let child_start = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(input) = provider.start_inputs().into_iter().find(|input| input.thread_id.0 == child) {
+                break input;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    let checkout = child_start.cwd;
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), branch);
+    assert_eq!(std::fs::read_to_string(checkout.join("input.txt")).unwrap(), "committed");
+    assert!(!checkout.join("local.txt").exists());
+    assert_eq!(active(&app), focused);
+    let record = app.state::<DatabaseStore>().delegation_task(receipt["task_id"].as_str().unwrap()).unwrap().unwrap();
+    let child_workspace = app.state::<AppStateStore>().find_workspace(&record.workspace_id).unwrap();
+    assert_eq!(child_workspace.worktree_path.as_deref(), checkout.to_str());
+    assert_eq!(child_workspace.parent_workspace_id.as_deref(), Some(workspace.as_str()));
+    assert_eq!(record.worktree.unwrap()["path"], checkout.to_str().unwrap());
+    assert_eq!(child_start.permission_mode.as_deref(), Some("default"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_task_answer_accepts_only_an_owned_child_question() {
     use crate::database::delegation_tasks::TaskRecord;
 
     let (app, _, _root, workspace, parent, _authority, actor) = native_caller_fixture("default").await;
@@ -1777,6 +1845,15 @@ async fn task_answer_accepts_only_an_owned_child_question() {
         db.admit_delegation_task(&task, None, &json!({})).unwrap();
     }
     ask(&app, &child, "t1", "storage");
+    let request = |id: &str, kind: &str, payload| forward_event(app.handle(), Event::RequestOpened {
+        thread_id: ThreadId(child.clone()), turn_id: TurnId("t1".into()),
+        request_id: RequestId(id.into()), request_kind: kind.into(), payload,
+        tool_use_id: None, subagent_id: None,
+    });
+    request("permission", "tool_approval", json!({"command": "npm run check"}));
+    request("callback", "user-input", json!({"questions": [{
+        "question": "Which database?", "options": [{"label": "SQLite"}], "allowOther": false,
+    }]}));
     let mut args = json!({
         "task_id": "local:foreign-question", "question_id": "storage",
         "client_request_id": "answer-storage", "answers": ["SQLite"],
@@ -1795,7 +1872,15 @@ async fn task_answer_accepts_only_an_owned_child_question() {
     let result = answer(args.clone()).await.unwrap();
     assert_eq!(result["resolution"]["status"], "answered", "{result}");
     assert_eq!(result["resolution"]["answers"], json!(["SQLite"]));
-    assert_eq!(answer(args).await.unwrap()["operation_id"], result["operation_id"]);
+    assert_eq!(answer(args.clone()).await.unwrap()["operation_id"], result["operation_id"]);
+
+    args["client_request_id"] = json!("answer-callback");
+    args["question_id"] = json!("permission");
+    refused(answer(args.clone()).await, ErrorCode::PermissionDenied);
+    args["question_id"] = json!("callback");
+    assert_eq!(answer(args.clone()).await.unwrap()["delivered"], true);
+    assert_eq!(answer(args).await.unwrap()["delivered"], true);
+    assert!(app.state::<NativeControlState>().request_is_current(&child, "permission"));
 }
 
 fn answer_in_background(app: &App, caller: &ControlCaller, args: Value) -> tokio::task::JoinHandle<Result<Value, ControlError>> {

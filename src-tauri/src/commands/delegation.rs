@@ -1847,6 +1847,8 @@ pub(super) fn observe<R: Runtime>(
                                 kind: if request_kind == "user-input" { "user_input" } else { "approval" }.into(),
                                 created_at: now_ms(),
                                 summary: Some(callback_summary(request_kind, payload)),
+                                questions: (request_kind == "user-input")
+                                    .then(|| crate::agent_control::service::approval_questions(&payload["questions"])),
                             };
                             task.pending_callbacks.retain(|pending| pending.id != request.id);
                             task.pending_callbacks.push(request.clone());
@@ -1858,6 +1860,7 @@ pub(super) fn observe<R: Runtime>(
                                 kind: "user_input".into(),
                                 created_at: now_ms(),
                                 summary: None,
+                                questions: None,
                             });
                         }
                         ProviderRuntimeEvent::RequestResolved { request_id, .. }
@@ -1876,10 +1879,23 @@ pub(super) fn observe<R: Runtime>(
                         log::warn!("Could not queue child question notification: {error}");
                     }
                 }
+                ProviderRuntimeEvent::RequestOpened { request_id, request_kind, payload, .. }
+                    if is_child && request_kind == "user-input" =>
+                {
+                    let prompts = crate::agent_control::service::approval_questions(&payload["questions"]);
+                    let summary = callback_summary(request_kind, payload);
+                    if let Err(error) = publish_question_notification(app, &record, &request_id.0, &summary, &prompts, true) {
+                        log::warn!("Could not queue child question notification: {error}");
+                    }
+                }
+                ProviderRuntimeEvent::RequestResolved { request_id, .. }
+                | ProviderRuntimeEvent::RequestResponseFailed { request_id, .. } => {
+                    clear_question_delivery(&app.state::<DatabaseStore>(), &record, &request_id.0, true);
+                }
                 ProviderRuntimeEvent::QuestionResolved { question_id, resolution, .. }
                     if matches!(resolution, crate::agent_provider::QuestionResolution::Answered {..} | crate::agent_provider::QuestionResolution::Dismissed) =>
                 {
-                    clear_question_delivery(&app.state::<DatabaseStore>(), &record, question_id);
+                    clear_question_delivery(&app.state::<DatabaseStore>(), &record, question_id, false);
                 }
                 _ => {}
             }
@@ -1969,6 +1985,7 @@ pub(crate) fn on_request_answered<R: Runtime>(
     if let Some(db) = app.try_state::<DatabaseStore>() {
         if let Ok(Some(task)) = db.delegation_task_for_child(thread_id) {
             let _ = db.update_delegation_task(&task.task_id, |task| clear_callback(task, request_id));
+            clear_question_delivery(&db, &task, request_id, true);
         }
     }
     if let Some(state) = app.try_state::<DelegationState>() {

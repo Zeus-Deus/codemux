@@ -290,8 +290,8 @@ pub(crate) fn restoration_held<R: Runtime>(app: &AppHandle<R>, child: &str, reas
     notify();
 }
 
-fn question_delivery_id(task: &TaskRecord, question_id: &str) -> String {
-    let identity = json!([task.task_id, question_id]).to_string();
+fn question_delivery_id(task: &TaskRecord, question_id: &str, callback: bool) -> String {
+    let identity = json!([task.task_id, question_id, callback]).to_string();
     let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, identity.as_bytes());
     format!("task-question:{}:{id}", task.task_id)
 }
@@ -299,18 +299,24 @@ fn question_delivery_id(task: &TaskRecord, question_id: &str) -> String {
 pub(super) fn publish_question<R: Runtime>(
     app: &AppHandle<R>, task: &TaskRecord, question: &crate::agent_provider::UserQuestionSet,
 ) -> Result<(), String> {
+    let prompts = serde_json::to_value(&question.questions).map_err(|error| error.to_string())?;
+    publish_question_notification(app, task, &question.id, &question.text, &prompts, false)
+}
+
+pub(super) fn publish_question_notification<R: Runtime>(
+    app: &AppHandle<R>, task: &TaskRecord, question_id: &str, text: &str, prompts: &Value, callback: bool,
+) -> Result<(), String> {
     let db = app.state::<DatabaseStore>();
     let parent = db.get_agent_chat_session(&task.parent_thread_id).ok_or("Parent binding missing")?;
     let provider = parse_provider(&parent.provider).ok_or("Parent provider unavailable")?;
-    let id = question_delivery_id(task, &question.id);
-    let prompts = serde_json::to_string(&question.questions).map_err(|error| error.to_string())?;
+    let id = question_delivery_id(task, question_id, callback);
     let mut input = queued_turn(ThreadId(task.parent_thread_id.clone()), format!(
-        "[Codemux: delegated task question]\nTask: {}\nQuestion ID: {}\n\n{}\n{}\n\nThis is a child agent’s question. Use task_answer to send one answer per prompt if you can decide within the user's instructions. Otherwise ask the user. Tool permissions require the user in the child chat.",
-        task.task_id, question.id, question.text, prompts,
+        "[Codemux: delegated task question]\nTask: {}\nQuestion ID: {question_id}\n\n{text}\n{prompts}\n\nThis is a child agent’s question. Use task_answer to send one answer per prompt if you can decide within the user's instructions. Otherwise ask the user. Tool permissions require the user in the child chat.",
+        task.task_id,
     ));
     input.delivery = crate::agent_provider::types::MessageDelivery::Auto;
     input.client_nonce = Some(id.clone());
-    input.display_text = Some(format!("{}\n{}", task.title, question.text));
+    input.display_text = Some(format!("{}\n{text}", task.title));
     let payload = serde_json::to_value(DeliveryPayload {
         provider,
         input,
@@ -335,13 +341,13 @@ pub(super) fn publish_question<R: Runtime>(
         caller: None,
         pr_watch: None,
     }).map_err(|error| error.to_string())?;
-    db.enqueue_delegation_question(&task.task_id, &question.id, &id, &payload, super::super::queued_turns::epoch())?;
+    db.enqueue_delegation_question(&task.task_id, question_id, callback, &id, &payload, super::super::queued_turns::epoch())?;
     notify();
     Ok(())
 }
 
-pub(super) fn clear_question_delivery(db: &DatabaseStore, task: &TaskRecord, question_id: &str) {
-    if let Err(error) = db.dismiss_delegation_question_delivery(&question_delivery_id(task, question_id)) {
+pub(super) fn clear_question_delivery(db: &DatabaseStore, task: &TaskRecord, question_id: &str, callback: bool) {
+    if let Err(error) = db.dismiss_delegation_question_delivery(&question_delivery_id(task, question_id, callback)) {
         log::warn!("Could not retire child question notification: {error}");
     }
 }
@@ -384,13 +390,15 @@ pub(super) fn task_answer_tool() -> McpTool {
         name: "task_answer".into(),
         prefixed_name: prefix_tool_name("codemux", "task_answer"),
         server_id: "codemux-host".into(),
-        description: Some("Answer a conversation question from a local task you delegated. Use its task_id and the question ID from the notification or task_status. Give one answer per prompt, in order. Only the user can respond to tool permissions and plans in the child's chat. Retry with the same client_request_id and unchanged arguments.".into()),
+        description: Some("Answer an open question from a local task you delegated. Use its task_id and the question ID from the notification or task_status. Give one text answer per prompt, in order. A multiple-choice callback may take an array of selected options. Only the user can respond to tool permissions and plans in the child's chat. Retry with the same client_request_id and unchanged arguments.".into()),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
                 "question_id": {"type": "string"},
-                "answers": {"type": "array", "items": {"type": "string"}},
+                "answers": {"type": "array", "items": {"anyOf": [
+                    {"type": "string"}, {"type": "array", "items": {"type": "string"}}
+                ]}},
                 "client_request_id": {"type": "string", "minLength": 1, "maxLength": 128}
             },
             "required": ["task_id", "question_id", "answers", "client_request_id"],
@@ -576,7 +584,7 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
                 TaskStatus::Failed => Phase::Failed(result.text.clone()),
                 TaskStatus::Cancelled => Phase::Stopped(
                     [StopReason::User, StopReason::AgentCancellation, StopReason::TabClosed, StopReason::WorkspaceClosed, StopReason::Parent]
-                        .into_iter().find(|reason| result.text == reason.note()).unwrap_or(StopReason::AppClosed)
+                        .into_iter().find(|reason| result.text.lines().next() == Some(reason.note())).unwrap_or(StopReason::AppClosed)
                 ),
                 _ => Phase::Stopped(StopReason::AppClosed),
             };

@@ -101,6 +101,8 @@ pub struct PendingRequest {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Value>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PublishedResult {
@@ -701,7 +703,7 @@ impl DatabaseStore {
         write(&conn, &task)
     }
     pub(crate) fn enqueue_delegation_question(
-        &self, task_id: &str, question_id: &str, delivery_id: &str, payload: &Value, epoch: &str,
+        &self, task_id: &str, question_id: &str, callback: bool, delivery_id: &str, payload: &Value, epoch: &str,
     ) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|error| error.to_string())?;
@@ -712,11 +714,15 @@ impl DatabaseStore {
         {
             return Ok(());
         }
-        let open: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_chat_questions WHERE thread_id=?1 AND question_id=?2
-             AND json_extract(resolution_json,'$.status') NOT IN ('answered','dismissed'))",
-            params![child, question_id], |row| row.get(0),
-        ).map_err(|error| error.to_string())?;
+        let open: bool = if callback {
+            task.pending_callbacks.iter().any(|request| request.id == question_id && request.kind == "user_input")
+        } else {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_chat_questions WHERE thread_id=?1 AND question_id=?2
+                 AND json_extract(resolution_json,'$.status') NOT IN ('answered','dismissed'))",
+                params![child, question_id], |row| row.get(0),
+            ).map_err(|error| error.to_string())?
+        };
         if !open { return Ok(()); }
         let generation: u64 = tx.query_row(
             "SELECT generation FROM agent_thread_delivery_state WHERE thread_id=?1",
@@ -902,6 +908,7 @@ impl DatabaseStore {
                     task.cancellation_generation += 1;
                 }
                 task.completion_delivery = "disposed_by_stop".into();
+                retire_task_questions(&tx, &task)?;
                 if !task.status.terminal() {
                     task.progress = Some("Stopping; provider confirmation pending".into());
                 }
@@ -1118,6 +1125,7 @@ mod tests {
                 kind: "user_input".into(),
                 created_at: 1,
                 summary: None,
+                questions: None,
             });
         })
         .unwrap();

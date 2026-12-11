@@ -1394,7 +1394,7 @@ pub(super) struct RespondArgs {
 
 /// What `thread_status` shows of a user-input request's questions: what an
 /// outside caller needs to answer them, in the order `answers` follows.
-fn approval_questions(questions: &Value) -> Value {
+pub(crate) fn approval_questions(questions: &Value) -> Value {
     let rows: Vec<Value> = questions.as_array().into_iter().flatten().take(20).map(|question| json!({
         "question": question["question"].as_str().unwrap_or_default(),
         "header": question["header"].as_str().unwrap_or_default(),
@@ -1522,7 +1522,7 @@ pub(super) struct AnswerArgs { workspace_id: String, thread_id: String, client_r
 struct TaskAnswerArgs {
     task_id: String,
     question_id: String,
-    answers: Vec<String>,
+    answers: Vec<Answer>,
     client_request_id: String,
 }
 
@@ -1536,6 +1536,8 @@ pub(crate) async fn task_answer<R: Runtime>(
     })?;
     let input: TaskAnswerArgs = parse(args.clone())?;
     identifier(&input.task_id, "task_id", 256)?;
+    identifier(&input.question_id, "question_id", 256)?;
+    identifier(&input.client_request_id, "client_request_id", 128)?;
     authorize(app, caller)?;
     let db = app.state::<DatabaseStore>();
     let denied = || ControlError::new(ErrorCode::PermissionDenied, "Task is not owned by this parent chat");
@@ -1547,14 +1549,58 @@ pub(crate) async fn task_answer<R: Runtime>(
         return Err(denied());
     }
     args["thread_id"] = json!(thread_id);
-    let input = AnswerArgs {
-        workspace_id: task.workspace_id,
-        thread_id,
-        client_request_id: input.client_request_id,
-        question_id: input.question_id,
-        answers: input.answers,
+    if let Some(done) = recorded(app, caller, "task_answer", &args)? { return Ok(done); }
+    let mut authority = caller.clone();
+    authority.admitted = Some(super::AdmittedAuthority::Task { task_id: task.task_id });
+    authorize(app, &authority)?;
+    let target = Target { workspace_id: task.workspace_id, thread_id };
+    if db.async_question(&target.thread_id, &input.question_id).is_ok() {
+        let answers = input.answers.into_iter().map(|answer| match answer {
+            Answer::Text(text) => Ok(text),
+            Answer::Choices(_) => Err(ControlError::new(ErrorCode::InvalidArguments, "This question expects one text answer per prompt")),
+        }).collect::<Result<Vec<_>, _>>()?;
+        let input = AnswerArgs {
+            workspace_id: target.workspace_id,
+            thread_id: target.thread_id,
+            client_request_id: input.client_request_id,
+            question_id: input.question_id,
+            answers,
+        };
+        return answer_question(app, caller, "task_answer", args, input, authority).await;
+    }
+
+    let native = app.state::<NativeControlState>();
+    let pending = native.thread_runtime(&target.thread_id)
+        .and_then(|runtime| runtime.pending_approvals.into_iter().find(|request| request.request_id == input.question_id))
+        .ok_or_else(|| ControlError::new(ErrorCode::QuestionNotFound, "No pending question has this ID in the task"))?;
+    if pending.request_kind != "user-input" {
+        return Err(ControlError::new(ErrorCode::PermissionDenied, "Only the user can respond to this approval"));
+    }
+    let (record, provider) = resolve_thread(app, &target, true)?;
+    permission_ceiling(caller, provider, record.permission_mode.as_deref())?;
+    let updated = user_input_answer(provider, &pending.questions.unwrap_or(Value::Null), input.answers)?;
+    let decision = crate::agent_provider::ApprovalDecision::Allow {
+        updated_input: Some(updated),
+        updated_permissions: None,
     };
-    answer_question(app, caller, "task_answer", args, input, Some(task.task_id)).await
+    let control = NativeControlGuard {
+        caller: authority, workspace_id: target.workspace_id.clone(), thread_id: target.thread_id.clone(),
+        provider, admission: None,
+    }.retain_admission(app);
+    let handle = pending.outside_handle;
+    let owned = app.clone();
+    let workspace_id = target.workspace_id.clone();
+    run_receipted(app, caller, "task_answer", &args, false, Some(&workspace_id), move |_| async move {
+        let current = owned.state::<NativeControlState>().pending_for_handle(&target.thread_id, &handle);
+        if !current.is_some_and(|request| request.request_id == input.question_id && request.request_kind == "user-input") {
+            return Err(ControlError::new(ErrorCode::QuestionClosed, "The question is no longer pending"));
+        }
+        let question_id = input.question_id;
+        agent_chat::agent_chat_respond_to_request_guarded(
+            owned, provider, ThreadId(target.thread_id.clone()), crate::agent_provider::RequestId(question_id.clone()), decision, Some(control),
+        ).await.map_err(|error| ControlError::from_text(error, ErrorCode::QuestionAnswerFailed))?;
+        Ok(json!({"workspace_id": target.workspace_id, "thread_id": target.thread_id, "question_id": question_id, "delivered": true}))
+    }).await
 }
 
 /// Deliver a conversation-owned answer through the question card's path.
@@ -1565,7 +1611,7 @@ pub(super) async fn thread_answer<R: Runtime>(app: &AppHandle<R>, caller: &Contr
         return Err(ControlError::new(ErrorCode::PermissionDenied, "Use task_answer to answer a task you delegated"));
     }
     let input: AnswerArgs = parse(args.clone())?;
-    answer_question(app, caller, "thread_answer", args, input, None).await
+    answer_question(app, caller, "thread_answer", args, input, caller.clone()).await
 }
 
 async fn answer_question<R: Runtime>(
@@ -1574,7 +1620,7 @@ async fn answer_question<R: Runtime>(
     tool: &'static str,
     args: Value,
     input: AnswerArgs,
-    task_id: Option<String>,
+    authority: ControlCaller,
 ) -> Result<Value, ControlError> {
     use crate::agent_provider::QuestionResolution;
     use crate::commands::async_questions::{answer_question_guarded, QuestionAction};
@@ -1582,12 +1628,7 @@ async fn answer_question<R: Runtime>(
     identifier(&input.client_request_id, "client_request_id", 128)?;
     identifier(&input.question_id, "question_id", 256)?;
     if let Some(done) = recorded(app, caller, tool, &args)? { return Ok(done); }
-    authorize(app, caller)?;
-    let mut authority = caller.clone();
-    if let Some(task_id) = task_id {
-        authority.admitted = Some(super::AdmittedAuthority::Task { task_id });
-        authorize(app, &authority)?;
-    }
+    authorize(app, &authority)?;
     let target = Target { workspace_id: input.workspace_id.clone(), thread_id: input.thread_id.clone() };
     let (record, provider) = resolve_thread(app, &target, true)?;
     permission_ceiling(caller, provider, record.permission_mode.as_deref())?;
