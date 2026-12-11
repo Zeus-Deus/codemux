@@ -3178,19 +3178,23 @@ fn spawn_incoming_requests_task(
                 maybe_req = incoming.recv() => {
                     let Some(req) = maybe_req else { break; };
                     let msg = ServerRequestMessage::from_raw(&req.method, req.params.clone());
-                    if let ServerRequestMessage::ToolCall(params) = msg {
-                        let asking = {
-                            let state = session.state.lock().await;
-                            let modes = session.turn_modes();
-                            modes.is_ask(params["turnId"].as_str())
-                                || modes.is_ask(state.active_turn.as_ref().map(|turn| turn.0.as_str()))
+                    let asking = {
+                        let state = session.state.lock().await;
+                        let modes = session.turn_modes();
+                        modes.is_ask(msg.payload()["turnId"].as_str())
+                            || modes.is_ask(state.active_turn.as_ref().map(|turn| turn.0.as_str()))
+                    };
+                    if asking && !matches!(&msg, ServerRequestMessage::FileReadApproval(_) | ServerRequestMessage::UserInputRequest(_)) {
+                        let message = "This tool or permission is unavailable in read-only Ask mode.".to_string();
+                        let result = if matches!(&msg, ServerRequestMessage::ToolCall(_)) {
+                            dynamic_tool_error(message)
+                        } else {
+                            msg.response(ApprovalDecision::Deny { message })
                         };
-                        if asking {
-                            let _ = child.respond(req.id, Ok(dynamic_tool_error(
-                                "Host tools are unavailable in read-only Ask mode.".into(),
-                            ))).await;
-                            continue;
-                        }
+                        let _ = child.respond(req.id, Ok(result)).await;
+                        continue;
+                    }
+                    if let ServerRequestMessage::ToolCall(params) = msg {
                         if let Some(context) = session.managed.clone() {
                             // Managed callbacks never touch the broad MCP
                             // registry, and cannot block the request reader.
