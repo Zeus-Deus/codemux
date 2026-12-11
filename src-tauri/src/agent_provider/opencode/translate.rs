@@ -1001,6 +1001,7 @@ fn empty_snapshot(id: &str) -> SubagentSnapshot {
         task_kind: None,
         model: None,
         effort: None,
+        metadata_only: false,
         status: SubagentStatus::Pending,
         activity: None,
         result_text: None,
@@ -1161,6 +1162,7 @@ fn translate_message_tokens_with_cost(
             snapshot.cost_usd = child.cost_usd;
         }
         if model.is_some() || snapshot.total_tokens.is_some() {
+            snapshot.metadata_only = true;
             snapshot.model = model;
             snapshot.provider_ref = Some(id.to_string());
             events.push(subagent_event(ctx, snapshot));

@@ -147,6 +147,9 @@ pub struct SubagentSnapshot {
     /// one was chosen. Only cross-provider delegation sets it today.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Carries identity or usage without making a lifecycle transition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metadata_only: bool,
     /// Current lifecycle status.
     #[serde(default)]
     pub status: SubagentStatus,
@@ -1108,6 +1111,7 @@ mod tests {
             task_kind: Some(SubagentTaskKind::Agent),
             model: Some("claude-sonnet-4".into()),
             effort: Some("high".into()),
+            metadata_only: false,
             status: SubagentStatus::Running,
             activity: Some("Reading files".into()),
             result_text: None,

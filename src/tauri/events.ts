@@ -288,6 +288,7 @@ export interface SubagentSnapshot {
    *  (`subagent_id` "delegate:<child thread>") report it, and only when the
    *  user named one. */
   effort?: string | null;
+  metadata_only?: boolean;
   status: SubagentStatus;
   /** Live "currently doing X" line pushed by the provider. */
   activity?: string | null;

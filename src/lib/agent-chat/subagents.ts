@@ -84,26 +84,27 @@ export function mergeSnapshot(
   now?: number,
 ): SubagentView {
   const next: SubagentView = { ...view };
+  const status = snap.metadata_only ? "pending" : snap.status;
   // Revive rule: a real `running` snapshot un-settles a row that was
   // inferred to have finished (interrupted, or any assumed status —
   // e.g. a Claude background task re-emitting `running` via task_progress
   // after its spawn tool_result was derived as settled).
   if (
-    snap.status === "running" &&
+    status === "running" &&
     (view.status === "interrupted" || view.statusAssumed)
   ) {
     next.status = "running";
     next.statusAssumed = false;
   } else {
-    next.status = mergeStatus(view.status, snap.status);
+    next.status = mergeStatus(view.status, status);
     // A REAL terminal snapshot (completed/failed/stopped) that wins by
     // rank clears a previously-assumed flag — the settlement is now
     // authoritative. Guarded on `view.statusAssumed` so a normal (never
     // assumed) view's shape stays byte-identical (no stray `false` key).
     if (
       view.statusAssumed &&
-      next.status === snap.status &&
-      snap.status !== "pending"
+      next.status === status &&
+      status !== "pending"
     ) {
       next.statusAssumed = false;
     }

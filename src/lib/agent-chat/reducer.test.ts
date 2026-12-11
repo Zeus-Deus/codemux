@@ -2227,6 +2227,15 @@ describe("agent-chat reducer — subagents", () => {
     },
   );
 
+  it("keeps a completed child terminal when its usage arrives late", () => {
+    const state = runEvents([
+      subagentUpdated({ subagent_id: "s1", status: "running" }),
+      subagentUpdated({ subagent_id: "s1", status: "completed" }),
+      subagentUpdated({ subagent_id: "s1", status: "pending", metadata_only: true, total_tokens: 51 }),
+    ]);
+    expect(cards(state)[0].subagents[0]).toMatchObject({ status: "completed", totalTokens: 51 });
+  });
+
   it("session_state_changed closed interrupts running subagents even when not streaming", () => {
     const running = runEvents([
       subagentUpdated({ subagent_id: "s1", status: "running", name: "A" }),

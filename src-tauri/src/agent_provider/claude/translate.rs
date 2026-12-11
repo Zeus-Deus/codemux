@@ -1012,6 +1012,7 @@ fn translate_assistant(
             }
             let mut snap = base_snapshot(id);
             snap.status = SubagentStatus::Pending;
+            snap.metadata_only = true;
             snap.model = model.map(str::to_string);
             stamp_task_classification(&mut snap, demux);
             stamp_workflow_attribution(&mut snap, demux);
@@ -1142,6 +1143,7 @@ fn snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -> Subagen
         task_kind: None,
         model: get("model"),
         effort: None,
+        metadata_only: false,
         status: SubagentStatus::Running,
         activity: None,
         result_text: None,
@@ -1358,6 +1360,7 @@ fn base_snapshot(subagent_id: &str) -> SubagentSnapshot {
         task_kind: None,
         model: None,
         effort: None,
+        metadata_only: false,
         status: SubagentStatus::Running,
         activity: None,
         result_text: None,
@@ -1622,11 +1625,14 @@ fn translate_result(
     demux: &mut SubagentDemux,
 ) -> Vec<ProviderRuntimeEvent> {
     if let Some(id) = parent_tool_use_id(msg) {
-        let Some(usage) = msg.get("usage").filter(|usage| usage.is_object()) else {
+        let Some(usage) = msg.get("usage").filter(|usage| {
+            usage.is_object() && demux.launches.contains_key(&id)
+        }) else {
             return warning(thread_id, "sdk inner subagent result", msg);
         };
         let mut snapshot = base_snapshot(&id);
         snapshot.status = SubagentStatus::Pending;
+        snapshot.metadata_only = true;
         snapshot.total_tokens = Some(usage["total_tokens"].as_u64().unwrap_or_else(|| usage_block_tokens(usage)));
         stamp_task_classification(&mut snapshot, demux);
         stamp_workflow_attribution(&mut snapshot, demux);
@@ -4926,7 +4932,7 @@ mod usage_ledger_tests {
     #[test]
     fn subagent_assistant_usage_is_counted_once_and_priced() {
         let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(&tid(), &launch_msg("Agent", "child", json!({})), &mut demux);
+        demux.register_launch("child", None);
         let msg = assistant("m1", "claude-haiku-4-5", usage(50, 5, 10, 0), Some("child"));
         let events = translate_sdk_message_with(&tid(), &msg, &mut demux);
         assert!(events.iter().any(|event| matches!(event,
@@ -4944,13 +4950,15 @@ mod usage_ledger_tests {
     #[test]
     fn subagent_inner_result_exposes_usage_without_completing_the_parent() {
         let mut demux = SubagentDemux::default();
-        translate_sdk_message_with(&tid(), &launch_msg("Agent", "child", json!({})), &mut demux);
+        demux.register_launch("child", None);
         let result = json!({
             "type": "result", "subtype": "success", "parent_tool_use_id": "child",
             "usage": {"total_tokens": 987}, "total_cost_usd": 0.02
         });
         let events = translate_sdk_message_with(&tid(), &result, &mut demux);
-        let snap = only_subagent(&events);
+        let [ProviderRuntimeEvent::SubagentUpdated { subagent: snap, .. }] = events.as_slice() else {
+            panic!("expected a child snapshot, got {events:?}");
+        };
         assert_eq!(snap.subagent_id, "child");
         assert_eq!(snap.total_tokens, Some(987));
         assert_eq!(snap.cost_usd, Some(0.02));

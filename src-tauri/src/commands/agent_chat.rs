@@ -9411,9 +9411,8 @@ enum SnapshotClass {
 ///
 /// 1. an explicit **monitor** wins over everything — a background bash
 ///    watch loop is exactly that case, and it must show the badge;
-/// 2. otherwise **background** wins over any agent claim, including a
-///    nested subagent's, because a row that is not a registered top-level
-///    launch must never be what holds the run open;
+/// 2. otherwise **background** wins over an agent claim. A detached
+///    shell job must never be what holds the run open;
 /// 3. otherwise the provider's explicit word, or silence.
 fn classify_snapshot(snapshot: &crate::agent_provider::SubagentSnapshot) -> SnapshotClass {
     if snapshot.task_kind == Some(SubagentTaskKind::Monitor) {
@@ -10158,6 +10157,7 @@ fn map_event_to_pane_status(
         | ProviderRuntimeEvent::RequestResolved { .. } => Some(PaneStatus::Working),
         ProviderRuntimeEvent::RequestOpened { .. } => Some(PaneStatus::Permission),
         ProviderRuntimeEvent::RequestResponseFailed { .. } => Some(PaneStatus::Review),
+        ProviderRuntimeEvent::SubagentUpdated { subagent, .. } if subagent.metadata_only => None,
         ProviderRuntimeEvent::SubagentUpdated { subagent, .. } => match subagent.status {
             SubagentStatus::Pending | SubagentStatus::Running => {
                 if subagent.subagent_id.is_empty() {
@@ -16539,6 +16539,22 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
             "and the pane falls to the settled status when it ends"
         );
         assert_eq!(tracker.tracked_thread_count(), 0);
+    }
+
+    #[test]
+    fn subagent_usage_after_completion_does_not_restore_liveness() {
+        let tracker = SubagentTracker::default();
+        let now = SystemTime::now();
+        tracker.decide("t", &subagent_event("s1", SubagentStatus::Running), now);
+        tracker.decide("t", &subagent_event("s1", SubagentStatus::Completed), now);
+        let mut usage = subagent_event("s1", SubagentStatus::Pending);
+        if let ProviderRuntimeEvent::SubagentUpdated { subagent, .. } = &mut usage {
+            subagent.metadata_only = true;
+            subagent.total_tokens = Some(42);
+        }
+        assert_eq!(tracker.decide("t", &usage, now), None);
+        assert!(!tracker.delegated_work_live("t"));
+        assert_eq!(tracker.decide("t", &turn_completed(), now), Some(PaneStatus::Review));
     }
 
     // A child that outlives its parent's turn holds forks and switches

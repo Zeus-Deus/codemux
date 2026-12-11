@@ -648,6 +648,7 @@ fn subagent_snapshot(subagent_id: &str, status: SubagentStatus) -> SubagentSnaps
         task_kind: None,
         model: None,
         effort: None,
+        metadata_only: false,
         status,
         activity: None,
         result_text: None,
@@ -951,6 +952,7 @@ fn handle_thread_token_usage(
         if total > 0 && demux.child_usage.get(&params.thread_id) != Some(&(total, cost)) {
             demux.child_usage.insert(params.thread_id.clone(), (total, cost));
             let mut snap = subagent_snapshot(&params.thread_id, SubagentStatus::Pending);
+            snap.metadata_only = true;
             snap.total_tokens = Some(total);
             snap.cost_usd = cost;
             events.push(ProviderRuntimeEvent::SubagentUpdated {
@@ -3026,35 +3028,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_subagent_usage_uses_the_child_model_and_provider_total() {
-        let mut demux = CodexSubagentDemux::new("root");
-        let parent = NotificationMessage::from_raw(
-            "thread/started", json!({"thread": {"id": "worker", "parentThreadId": "root"}}),
-        );
-        translate_notification_with(&mut demux, &tid(), parent);
-        let child = NotificationMessage::from_raw(
-            "item/completed",
-            json!({"threadId": "worker", "turnId": "turn", "item": {
-                "type": "collabAgentToolCall", "id": "launch", "tool": "spawnAgent",
-                "status": "completed", "receiverThreadIds": ["nested"], "model": "gpt-5.4"
-            }}),
-        );
-        let launched = translate_notification_with(&mut demux, &tid(), child);
-        assert!(matches!(&launched[..], [ProviderRuntimeEvent::SubagentUpdated { subagent, .. }]
-            if subagent.parent_subagent_id.as_deref() == Some("worker")));
-        let usage = usage_params("nested", breakdown(500, 400, 0, 0, 100, 0));
-        let events = handle_thread_token_usage(&mut demux, &tid(), &usage);
-        assert!(events.iter().any(|event| matches!(event,
-            ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
-                if subagent.subagent_id == "nested" && subagent.total_tokens == Some(500)
-                    && subagent.cost_usd.is_some_and(|cost| cost > 0.0)
-                    && subagent.status == SubagentStatus::Pending
-        )));
-        assert!(usage_snapshots(&events).is_empty());
-        assert!(handle_thread_token_usage(&mut demux, &tid(), &usage).is_empty());
-    }
-
-    #[test]
     fn structured_plan_maps_to_tasks_snapshot() {
         let events = translate_notification(
             &tid(),
@@ -3245,6 +3218,36 @@ mod usage_ledger_tests {
             &usage_params("thr-parent", breakdown(400, 300, 0, 0, 100, 0)),
         );
         assert!(recorded(&back).is_empty());
+    }
+
+    #[test]
+    fn nested_subagent_usage_uses_the_child_model_and_provider_total() {
+        let tid = ThreadId("local".into());
+        let mut demux = CodexSubagentDemux::new("root");
+        let parent = NotificationMessage::from_raw(
+            "thread/started", json!({"thread": {"id": "worker", "parentThreadId": "root"}}),
+        );
+        translate_notification_with(&mut demux, &tid, parent);
+        let child = NotificationMessage::from_raw(
+            "item/completed",
+            json!({"threadId": "worker", "turnId": "turn", "item": {
+                "type": "collabAgentToolCall", "id": "launch", "tool": "spawnAgent",
+                "status": "completed", "receiverThreadIds": ["nested"], "model": "gpt-5.4"
+            }}),
+        );
+        let launched = translate_notification_with(&mut demux, &tid, child);
+        assert!(matches!(&launched[..], [ProviderRuntimeEvent::SubagentUpdated { subagent, .. }]
+            if subagent.parent_subagent_id.as_deref() == Some("worker")));
+        let usage = usage_params("nested", breakdown(500, 400, 0, 0, 100, 0));
+        let events = handle_thread_token_usage(&mut demux, &tid, &usage);
+        assert!(events.iter().any(|event| matches!(event,
+            ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
+                if subagent.subagent_id == "nested" && subagent.total_tokens == Some(500)
+                    && subagent.cost_usd.is_some_and(|cost| cost > 0.0)
+                    && subagent.status == SubagentStatus::Pending
+        )));
+        assert!(!events.iter().any(|event| matches!(event, ProviderRuntimeEvent::ContextUsageUpdated { .. })));
+        assert!(handle_thread_token_usage(&mut demux, &tid, &usage).is_empty());
     }
 
     /// The context-meter guard drops subagent threads; the ledger must
