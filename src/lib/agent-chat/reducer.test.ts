@@ -2544,6 +2544,17 @@ describe("agent-chat reducer — workflows", () => {
     expect(wf.status).toBe("stopped");
   });
 
+  it.each(["max_turns", "max_budget"] as const)("stops an active workflow and its agents on %s", (kind) => {
+    const state = runEvents([
+      workflowUpdated({ workflow_id: "wf1", status: "running" }),
+      workflowSubagentUpdated({ subagent_id: "sub-a", status: "running", workflow_id: "wf1" }),
+      { type: "turn_completed", thread_id: "t1", turn_id: "turn-1", status: { kind }, usage: null },
+    ]);
+    const workflow = workflows(state)[0];
+    expect(workflow.status).toBe("stopped");
+    expect(workflow.phases[0].agents[0].status).toBe("interrupted");
+  });
+
   it("leaves a completed workflow's status alone when the turn later errors", () => {
     let state = runEvents([
       workflowUpdated({ workflow_id: "wf1", status: "running" }),

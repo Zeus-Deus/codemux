@@ -2002,12 +2002,12 @@ function applyEventInner(
       // those the boundary is reopened in hindsight by the first parent
       // output.
       const interim = event.status.kind === "success" && hasLiveDelegatedWork(messages);
-      // A successful turn can end while a native workflow keeps running in
-      // the background; its own terminal snapshot settles it. Failed turns
-      // already stop running workflows above.
+      // A successful turn can end while a workflow runs in the background.
+      // A turn that hits its limit settles the workflow along with its agents.
       if (!interim) {
+        const hitLimit = event.status.kind !== "success";
         messages = interruptRunningSubagents(
-          messages, now(), false, event.status.kind !== "success",
+          hitLimit ? stopRunningWorkflows(messages) : messages, now(), false, hitLimit,
         );
       }
       const { seq, next: seqBumped } = takeSeq({ ...state, messages });
