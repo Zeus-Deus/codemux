@@ -65,9 +65,10 @@ export async function getUsage(input: GetUsageInput): Promise<unknown> {
   });
   try {
     try {
-      return await handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+      const response = await handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
         skipBehaviors: true,
       });
+      return response ?? null;
     } catch (err) {
       if (isUnsupportedSubtypeRejection(err)) {
         throw new CliUnsupportedError(err instanceof Error ? err.message : String(err));
