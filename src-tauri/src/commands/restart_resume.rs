@@ -762,6 +762,7 @@ pub(crate) async fn test_drain_saved_queue<R: Runtime>(app: &AppHandle<R>, threa
 /// after the providers are registered and the delegation journal drained.
 pub async fn spawn_restart_resume<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
+        super::context_handoff::recover(&app).await;
         resume_after_restart(&app, super::queued_turns::epoch()).await;
     });
 }

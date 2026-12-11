@@ -61,7 +61,7 @@ fn switching() -> &'static Mutex<HashSet<String>> {
 pub(crate) struct SwitchMark(String);
 
 impl SwitchMark {
-    fn claim(thread_id: &str) -> Result<Self, String> {
+    pub(super) fn claim(thread_id: &str) -> Result<Self, String> {
         if !switching().lock().unwrap().insert(thread_id.to_string()) {
             return Err("This chat is already switching providers.".into());
         }
@@ -174,6 +174,7 @@ pub(crate) fn seed_turn(
     };
     let delivered = seed.sent_nonce.as_deref().is_some_and(|sent| {
         db.agent_chat_turn_answered_after(thread_id, sent, seed.anchor_id)
+            || db.context_retry_answered(thread_id, sent, seed.anchor_id)
     });
     if delivered || nonce.is_empty() {
         return (text, None);
@@ -369,7 +370,7 @@ async fn plan_switch<R: Runtime>(
 /// switch leaves the old provider's history revertible. Reverts are
 /// refused meanwhile ([`refuse_while_switching`]), so these are still the
 /// points the handoff was read against.
-async fn invalidate_checkpoints<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<(), String> {
+pub(super) async fn invalidate_checkpoints<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<(), String> {
     let _timeline = fork_timeline_guard(thread_id).await;
     let db: State<'_, DatabaseStore> = app.state();
     if !db.has_agent_chat_turn_checkpoints(thread_id) {

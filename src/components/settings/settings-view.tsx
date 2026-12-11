@@ -71,6 +71,7 @@ import {
   selectSidebarShowGitStats,
   selectAutoResumeUsageLimit,
   selectAutoResumeAfterRestart,
+  selectContinueWhenContextFull,
   selectCrossProviderDelegation,
   selectNewChatCheckout,
   selectDiffLayoutPreference,
@@ -1500,6 +1501,7 @@ export function SettingsView() {
         SETTINGS_DEFAULTS["sidebar.auto_settle_days"]!) as AutoSettleDays,
   );
   const autoResumeUsageLimit = useSettingsStore(selectAutoResumeUsageLimit);
+  const continueWhenContextFull = useSettingsStore(selectContinueWhenContextFull);
   const autoResumeAfterRestart = useSettingsStore(selectAutoResumeAfterRestart);
   const crossProviderDelegation = useSettingsStore(selectCrossProviderDelegation);
   const newChatCheckout = useSettingsStore(selectNewChatCheckout);
@@ -2681,6 +2683,18 @@ export function SettingsView() {
                             "agents.auto_resume_usage_limit",
                             checked ? "true" : "false",
                           )
+                        }
+                      />
+                    </SettingRow>
+                    <SettingRow
+                      label="Continue in a fresh session when context is full"
+                      description="Carry over recent history and retry the message once if the agent runs out of context."
+                      scope="device"
+                    >
+                      <Switch
+                        checked={continueWhenContextFull}
+                        onCheckedChange={(checked) =>
+                          storeSet("agents.continue_when_context_full", checked ? "true" : "false")
                         }
                       />
                     </SettingRow>

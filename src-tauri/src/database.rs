@@ -14,6 +14,7 @@ pub(crate) mod local_sessions;
 pub mod chat_fork;
 pub mod side_chat;
 pub mod provider_switch;
+pub(crate) mod context_handoff;
 mod delegation;
 pub mod pr_watch;
 pub mod turn_diffs;
@@ -1642,6 +1643,7 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
     queued_turns::create_schema(conn)?;
     message_delivery::migrate(conn)?;
     provider_switch::create_schema(conn)?;
+    context_handoff::create_schema(conn)?;
     restart_resumes::create_schema(conn)?;
     #[cfg(unix)]
     daemon_closes::create_schema(conn)?;

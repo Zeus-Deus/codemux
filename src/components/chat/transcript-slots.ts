@@ -225,7 +225,7 @@ function lastTurnEnd(segment: TurnSegment): TurnEndedItem | null {
 /** Success boundaries render nothing, and neither does the error that
  *  closed a usage-limited run: its `usage_limit` row is the record. */
 function silentTurnEnd(item: TurnEndedItem): boolean {
-  return item.status.kind !== "error" || item.usageLimited === true;
+  return item.status.kind !== "error" || item.usageLimited === true || item.contextRecovered === true;
 }
 
 function terminalAssistantId(segment: TurnSegment): string | null {

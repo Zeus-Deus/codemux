@@ -304,12 +304,13 @@ impl OpenCodeApiError {
                 _ => "unknown error".into(),
             });
         let payload = serde_json::json!({"name": self.name, "data": self.data});
-        let subtype =
-            if crate::agent_provider::usage_limit::is_usage_limit_error(&message, &payload) {
-                crate::agent_provider::events::RATE_LIMIT_SUBTYPE.into()
-            } else {
-                self.name.clone()
-            };
+        let subtype = if crate::agent_provider::context_exhaustion::opencode(&self.name, &self.data) {
+            crate::agent_provider::events::CONTEXT_EXHAUSTED_SUBTYPE.into()
+        } else if crate::agent_provider::usage_limit::is_usage_limit_error(&message, &payload) {
+            crate::agent_provider::events::RATE_LIMIT_SUBTYPE.into()
+        } else {
+            self.name.clone()
+        };
         (subtype, message)
     }
 }

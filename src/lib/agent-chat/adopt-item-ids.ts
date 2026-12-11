@@ -91,6 +91,8 @@ function sameItem(a: ChatViewItem, b: ChatViewItem): boolean {
       return b.kind === "workflow_run" && a.workflowId === b.workflowId;
     case "runtime_notice":
       return b.kind === "runtime_notice" && a.message === b.message;
+    case "context_handoff":
+      return b.kind === "context_handoff" && a.failedTurn === b.failedTurn;
     case "provider_switch":
       return (
         b.kind === "provider_switch" &&

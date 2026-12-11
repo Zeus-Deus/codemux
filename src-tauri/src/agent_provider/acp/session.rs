@@ -3461,7 +3461,9 @@ fn context_window_from_value(value: &Value) -> Option<u64> {
 fn turn_status_from_result(result: &Value, dialect: AcpDialect) -> TurnStatus {
     match result.get("stopReason").and_then(Value::as_str) {
         Some("error") => TurnStatus::Error {
-            subtype: if crate::agent_provider::usage_limit::is_usage_limit_error(
+            subtype: if crate::agent_provider::context_exhaustion::acp(result) {
+                crate::agent_provider::events::CONTEXT_EXHAUSTED_SUBTYPE.into()
+            } else if crate::agent_provider::usage_limit::is_usage_limit_error(
                 &agent_result_message(result).unwrap_or_default(), result,
             ) { "rate_limit".into() } else { format!("{}_acp", dialect.id_prefix()) },
             message: agent_result_message(result)
@@ -3489,7 +3491,9 @@ fn turn_status_from_rpc_error(error: &RpcChildError, dialect: AcpDialect) -> Tur
     };
     let rate_limited = crate::agent_provider::usage_limit::is_usage_limit_error(&message, payload);
     TurnStatus::Error {
-        subtype: if rate_limited {
+        subtype: if crate::agent_provider::context_exhaustion::acp(payload) {
+            crate::agent_provider::events::CONTEXT_EXHAUSTED_SUBTYPE.into()
+        } else if rate_limited {
             "rate_limit".into()
         } else {
             format!("{}_acp", dialect.id_prefix())

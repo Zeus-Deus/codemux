@@ -3437,6 +3437,7 @@ fn build_core_app<R: tauri::Runtime>(
             commands::queued_turns::agent_chat_send_saved_queued_turn,
             // Switch a chat to another provider in place.
             commands::provider_switch::agent_chat_switch_provider,
+            commands::context_handoff::agent_chat_start_fresh_with_summary,
         ])
 }
 

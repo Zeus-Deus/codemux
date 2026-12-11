@@ -15,6 +15,7 @@ pub use questions::{
     UserQuestionSet,
 };
 pub mod antigravity;
+pub(crate) mod context_exhaustion;
 pub mod context_usage;
 pub mod cursor;
 pub mod custom_acp;

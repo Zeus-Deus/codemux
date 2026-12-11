@@ -223,6 +223,7 @@ export interface TurnEndedItem {
   status: TurnStatus;
   /** Wall-clock completion boundary used by the settled-turn disclosure. */
   completed_at?: number;
+  contextRecovered?: boolean;
   /** True when the provider's main loop merely *yielded* here — it
    *  reported a successful completion while delegated work was still
    *  running, or parent output resumed afterwards without a new prompt
@@ -511,7 +512,8 @@ export type ChatViewItem =
   | WorkflowRunItem
   | RuntimeNoticeItem
   | UsageLimitItem
-  | ProviderSwitchItem;
+  | ProviderSwitchItem
+  | { kind: "context_handoff"; id: ChatItemId; seq: number; failedTurn: string };
 
 /**
  * A live provider event plus the durable row id it was persisted as
