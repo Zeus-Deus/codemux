@@ -249,10 +249,15 @@ describe("dynamic workflow panel", () => {
   });
 
   // Retry and apply are gated on the run being cancelled, whichever way it was recorded.
-  it.each(["cancel_requested", "cancelled status alone"])("keeps task and file evidence inspectable after cancellation (%s) without offering retry or apply", async (cancellation) => {
+  it.each([
+    ["cancel_requested", "cancelled"],
+    ["cancel_requested", "failed"],
+    ["cancel_requested", "blocked"],
+    ["cancelled status alone", "failed"],
+  ] as const)("keeps task and file evidence inspectable after cancellation (%s, %s task) without offering retry or apply", async (cancellation, taskStatus) => {
     const snapshot = retainedRun();
     snapshot.status = "cancelled"; snapshot.cancel_requested = cancellation === "cancel_requested";
-    const stopped = task("failed");
+    const stopped = task(taskStatus);
     stopped.spec.id = "stopped"; stopped.spec.title = "Stopped task";
     snapshot.tasks.push(stopped);
     showRun(snapshot);

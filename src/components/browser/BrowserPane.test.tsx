@@ -630,6 +630,8 @@ describe("BrowserPane start failures", () => {
       expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(10); });
       expect(FakeWebSocket.opened).toBe(1);
+      // The reconnect itself must not go looking for a confirmation prompt.
+      expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
       if (!cachedPreset) return;
       act(emitFrame);
       await act(async () => { await vi.advanceTimersByTimeAsync(350); });

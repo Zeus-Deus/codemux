@@ -889,16 +889,20 @@ describe("SidebarInbox — settle / un-settle", () => {
     ) as HTMLElement;
     // Title, project tag and PR badge all recede at rest, so the shelf reads
     // as one grey block; the badge's state color returns on hover and focus.
-    expect(within(row).getByText("Shipped").className).toContain(
-      "text-subtle-foreground",
-    );
-    expect(
-      within(row).getByRole("img", { name: "myapp" }).className,
-    ).toContain("opacity-60");
+    // Each recedes at rest and comes back on hover *and* keyboard focus.
+    const title = within(row).getByText("Shipped").className;
+    expect(title).toContain("text-subtle-foreground");
+    expect(title).toContain("group-hover/settled:text-foreground");
+    expect(title).toContain("group-focus-within/settled:text-foreground");
+    const tag = within(row).getByRole("img", { name: "myapp" }).className;
+    expect(tag).toContain("opacity-60");
+    expect(tag).toContain("group-hover/settled:opacity-100");
+    expect(tag).toContain("group-focus-within/settled:opacity-100");
     const badge = within(row).getByRole("button", {
       name: "Open PR #87 on GitHub — open",
     });
     expect(badge.className).not.toMatch(/(^|\s)text-status-open\b/);
+    expect(badge.className).toContain("group-hover/settled:text-status-open");
     expect(badge.className).toContain(
       "group-focus-within/settled:text-status-open",
     );

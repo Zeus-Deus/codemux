@@ -527,6 +527,9 @@ describe("SidebarInboxCard — bright and dim", () => {
     const title = screen.getByText("Ship it");
     expect(title.className).toMatch(/(^|\s)text-subtle-foreground(\s|$)/);
     expect(title.className).not.toMatch(/opacity/);
+    // Hover and keyboard focus both restore the full ink.
+    expect(title.className).toContain("group-hover/card:text-foreground");
+    expect(title.className).toContain("group-focus-within/card:text-foreground");
   });
 
   it("keeps the working word at full strength on a dim row", () => {
@@ -547,9 +550,11 @@ describe("SidebarInboxCard — bright and dim", () => {
       }),
     });
 
-    expect(screen.getByRole("img", { name: "myapp" }).className).toContain(
-      "opacity-60",
-    );
+    const tag = screen.getByRole("img", { name: "myapp" });
+    expect(tag.className).toContain("opacity-60");
+    // RESTORE_ON_ROW_HOVER: pointer and keyboard focus both bring it back.
+    expect(tag.className).toContain("group-hover/card:opacity-100");
+    expect(tag.className).toContain("group-focus-within/card:opacity-100");
     const pr = screen.getByRole("button", { name: "Pull request #87 — open" });
     expect(pr.className).toContain("group-hover/card:text-status-open");
     expect(pr.className).not.toMatch(/(^|\s)text-status-open\b/);
@@ -575,6 +580,9 @@ describe("SidebarInboxCard — bright and dim", () => {
     // The quiet ink, not an opacity: text is never faded.
     expect(chip.className).toContain("text-subtle-foreground");
     expect(chip.className).not.toMatch(/\bopacity-\d/);
+    // Hover and keyboard focus both bring it back to full prominence.
+    expect(chip.className).toContain("group-hover/card:text-muted-foreground");
+    expect(chip.className).toContain("group-focus-within/card:text-muted-foreground");
   });
 
   it("keeps every row that wants a human bright", () => {
@@ -827,7 +835,7 @@ describe("SidebarInboxCard — provider logos", () => {
     expect(trailing.querySelector('[data-slot="provider-logo-stack"]')).not.toBeNull();
   });
 
-  it("drains the colour from a dim row's logos only", () => {
+  it("drains the colour from a dim row's logos and gives it back on hover or focus", () => {
     const workspace = makeWorkspace({
       surfaces: [chatSurface],
     } as unknown as Partial<WorkspaceSnapshot>);
@@ -835,7 +843,11 @@ describe("SidebarInboxCard — provider logos", () => {
       renderCard({ status, workspace }).container.querySelector(
         '[data-slot="provider-logo-stack"]',
       )!.className;
-    expect(logos("working")).toMatch(/(^|\s)grayscale(\s|$)/);
+    const dim = logos("working");
+    expect(dim).toMatch(/(^|\s)grayscale(\s|$)/);
+    // Hover and keyboard focus both restore the colour.
+    expect(dim).toContain("group-hover/card:grayscale-0");
+    expect(dim).toContain("group-focus-within/card:opacity-100");
     cleanup();
     expect(logos("review")).not.toMatch(/(^|\s)grayscale(\s|$)/);
   });

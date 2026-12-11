@@ -2336,7 +2336,9 @@ mod landing_tests {
         assert_eq!(choose_landing(keyed, legacy.clone(), true), legacy);
         // project_uid = None ⇒ keyed == legacy ⇒ that path regardless of
         // what's on disk. Pre-re-key rows are unaffected.
-        assert_eq!(choose_landing(legacy.clone(), legacy.clone(), false), legacy);
+        for exists in [false, true] {
+            assert_eq!(choose_landing(legacy.clone(), legacy.clone(), exists), legacy, "exists={exists}");
+        }
     }
 
     // ── adopt_*_landing: two different same-basename projects disambiguate ──

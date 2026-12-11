@@ -280,7 +280,9 @@ describe("Composer image attach (Step 8 Stage 6)", () => {
       fireEvent.drop(wrapper, {
         dataTransfer: { files: [txtFile, file], types: ["Files"] },
       });
-      expect(onAttachImage.mock.calls).toEqual([[file]]);
+      // Identity, not toEqual: jsdom Files compare equal to each other.
+      expect(onAttachImage).toHaveBeenCalledTimes(1);
+      expect(onAttachImage.mock.calls[0][0]).toBe(file);
     });
 
     it("dragOver with Files calls preventDefault so the drop is accepted", () => {

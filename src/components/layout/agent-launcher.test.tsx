@@ -307,8 +307,14 @@ describe("AgentLauncher", () => {
     ).toHaveTextContent("terminal");
     // Hidden with opacity, never `display: none` — the toggle has to stay in
     // the tab order and the accessibility tree.
+    // It is revealed by pointer hover, cmdk selection and keyboard focus.
     const pin = screen.getByTestId("launcher-pin-toggle-builtin-claude");
-    expect(pin).toHaveClass("opacity-0");
+    expect(pin).toHaveClass(
+      "opacity-0",
+      "group-hover/command-item:opacity-100",
+      "group-data-selected/command-item:opacity-100",
+      "focus-visible:opacity-100",
+    );
     expect(pin).not.toHaveClass("hidden");
 
     const list = screen.getByTestId("agent-launcher-list");

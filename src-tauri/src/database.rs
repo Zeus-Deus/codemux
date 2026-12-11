@@ -8966,6 +8966,8 @@ mod tests {
         assert_eq!(rec.sdk_session_id, None);
         // A brand-new row has no nullable config yet and uses Standard speed.
         assert_eq!(rec.model, None);
+        assert_eq!(rec.effort, None);
+        assert_eq!(rec.context_window, None);
         assert_eq!(rec.permission_mode, None);
         assert!(!rec.fast_mode);
     }

@@ -987,6 +987,25 @@ mod tests {
     use super::*;
     use serial_test::serial;
 
+    /// Pins the hand-written `impl Default` (not a derive): what a fresh
+    /// account starts with. Field-level serde defaults differ on purpose.
+    #[test]
+    fn default_settings_have_expected_values() {
+        let s = UserSettings::default();
+        assert_eq!(s.appearance.theme, "default");
+        assert_eq!(s.appearance.typography_mode, "simple");
+        assert_eq!(s.appearance.interface_font_size, 16.0);
+        assert_eq!(s.appearance.conversation_font_size, 14.0);
+        assert_eq!(s.appearance.code_font_size, Some(13.0));
+        assert_eq!(s.appearance.terminal_font_size, 13.0);
+        assert_eq!(s.terminal.scrollback_limit, 10_000);
+        assert_eq!(s.terminal.cursor_style, "bar");
+        assert_eq!(s.git.default_base_branch, "main");
+        assert!(s.notifications.sound_enabled);
+        assert!(s.notifications.desktop_enabled);
+        assert!(!s.file_tree.show_hidden_files);
+    }
+
     #[test]
     fn deserialize_partial_json_fills_defaults() {
         let json = r#"{"appearance": {"theme": "dark"}}"#;
@@ -1167,7 +1186,7 @@ mod tests {
         assert_eq!(parse(r#"{"appearance":{"theme":"ocean","backdrop":"none"}}"#).appearance.backdrop, "none");
     }
 
-    /// Simulates the sign-out → sign-in flow:    /// Simulates the sign-out → sign-in flow:
+    /// Simulates the sign-out → sign-in flow:
     /// User A saves settings, sign_out clears cache, User B should get defaults (not A's).
     #[test]
     #[serial]

@@ -531,8 +531,10 @@ mod tests {
                 "claude --dangerously-skip-permissions",
                 "claude --dangerously-skip-permissions --system-prompt \"$env:CODEMUX_AGENT_CONTEXT\"",
             ),
+            ("claude -p test", "claude -p test --system-prompt \"$env:CODEMUX_AGENT_CONTEXT\""),
             ("codex --full-auto", "codex --full-auto -c instructions=\"$env:CODEMUX_AGENT_CONTEXT\""),
             ("pi", "pi --append-system-prompt \"$env:CODEMUX_AGENT_CONTEXT\""),
+            ("pi --model sonnet", "pi --model sonnet --append-system-prompt \"$env:CODEMUX_AGENT_CONTEXT\""),
         ] {
             assert_eq!(inject_agent_context(cmd, "ws-1"), expected, "{cmd}");
         }

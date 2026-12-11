@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import type { CategoryCost, FlatModelUsage, UsageComposition } from "@/tauri/commands";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { TermHint } from "./term-hint";
 import { UsageTokenTypes, modelTokenTypeRows, tokenTypeRows } from "./usage-token-types";
 
 afterEach(() => cleanup());
@@ -176,5 +177,14 @@ describe("UsageTokenTypes", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "Prompt text the model read fresh, at the full input price.",
     );
+  });
+});
+
+describe("TermHint", () => {
+  it("opens its hint on keyboard focus", async () => {
+    render(<TermHint hint="Explained.">Jargon</TermHint>, { wrapper: TooltipProvider });
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Jargon" })).toHaveFocus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Explained.");
   });
 });

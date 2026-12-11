@@ -2492,6 +2492,18 @@ mod tests {
     }
 
     #[test]
+    fn mark_disabled_turns_the_switch_off() {
+        // The config side of the remote-access kill switch shared by
+        // `web_remote_disable` and `codemux remote disable`.
+        let mut cfg = WebRemoteConfig {
+            enabled: true,
+            ..WebRemoteConfig::default()
+        };
+        mark_disabled(&mut cfg);
+        assert!(!cfg.enabled, "disable clears the master switch");
+    }
+
+    #[test]
     fn account_config_roundtrips_through_json() {
         // The opt-ins must survive a restart, not just load as defaults.
         let cfg = WebRemoteConfig {

@@ -1287,9 +1287,12 @@ describe("Settings search", () => {
     view.unmount();
   });
 
-  // The two extremes: every gated row present, and every gate closed.
+  // Every gate combination: the mixed rows are the only ones that prove
+  // each gate on its own (Skills sync is gated on both).
   it.each([
     { agentChat: true, signedIn: true },
+    { agentChat: false, signedIn: true },
+    { agentChat: true, signedIn: false },
     { agentChat: false, signedIn: false },
   ])("finds every searchable row on its rendered page (Agent Chat: $agentChat, signed in: $signedIn)", async ({ agentChat, signedIn }) => {
     // The index stands in for pages that are not rendered, so a renamed row

@@ -385,6 +385,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_wedged_probe_degrades_to_nothing_usable_rather_than_an_error() {
+        // The timeout / join-error fallback must fail closed.
+        let status = ProviderAuthStatus::unavailable();
+        assert_eq!(status.kind, "unknown");
+        assert!(!status.supported);
+        assert!(!status.installed);
+        assert!(!status.authenticated);
+    }
+
+    #[test]
     fn discovery_always_covers_every_named_product() {
         // Runs the real probes; the assertion is only about shape, so it
         // holds whether or not `gh`/`glab` exist on the test machine.
