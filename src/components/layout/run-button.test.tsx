@@ -111,7 +111,7 @@ describe("RunButton", () => {
     expect(screen.getByText("Run")).toBeInTheDocument();
   });
 
-  it('shows "Run" when run command is configured via file config', async () => {
+  it("treats a run command only in the repository file as unconfigured", async () => {
     mockGetWorkspaceConfig.mockResolvedValue({
       setup: [],
       teardown: [],
@@ -119,10 +119,10 @@ describe("RunButton", () => {
     });
     renderRunButton();
     await flushPromises();
-    expect(screen.getByText("Run")).toBeInTheDocument();
+    expect(screen.getByText("Set Run")).toBeInTheDocument();
   });
 
-  it("file config takes precedence over DB scripts", async () => {
+  it("shows the saved run command, not the repository file's", async () => {
     mockGetWorkspaceConfig.mockResolvedValue({
       setup: [],
       teardown: [],
@@ -135,8 +135,10 @@ describe("RunButton", () => {
     });
     renderRunButton();
     await flushPromises();
-    // Should show "Run" (configured), and the file command in the dropdown
-    expect(screen.getByText("Run")).toBeInTheDocument();
+    await userEvent.hover(screen.getByText("Run"));
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("db-cmd");
+    expect(tooltip).not.toHaveTextContent("file-cmd");
   });
 
   it('click "Set Run" opens settings to projects section', async () => {
@@ -390,32 +392,7 @@ describe("RunButton — titlebar variant", () => {
     expect(mockSetShowSettings).toHaveBeenCalledWith(true, "projects");
   });
 
-  it("points at the config file instead of offering commands it would override", async () => {
-    mockGetWorkspaceConfig.mockResolvedValue({
-      setup: [],
-      teardown: [],
-      run: null,
-      worktree_includes: [],
-    });
-    mockGetProjectScripts.mockResolvedValue({
-      setup: [],
-      teardown: [],
-      run: "db-cmd",
-      worktree_includes: [],
-    });
-    renderTitlebarRunButton();
-    await flushPromises();
-    // The backend ignores DB scripts once a config file exists.
-    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
-    expect(await screen.findByText(".codemux/config.json")).toBeInTheDocument();
-    // The file has no `run`, so the text asks for one instead of claiming
-    // it is set.
-    expect(screen.getByText(/Add a/)).toBeInTheDocument();
-    expect(screen.queryByLabelText("Run command")).toBeNull();
-    expect(mockDetectRunCandidates).not.toHaveBeenCalled();
-  });
-
-  it("says the config file sets the run command when it has one", async () => {
+  it("offers saving a run command when the repository file names one", async () => {
     mockGetWorkspaceConfig.mockResolvedValue({
       setup: [],
       teardown: [],
@@ -424,11 +401,11 @@ describe("RunButton — titlebar variant", () => {
     });
     renderTitlebarRunButton();
     await flushPromises();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Configure run command" }),
-    );
-    expect(await screen.findByText(/sets its run command in/)).toBeInTheDocument();
-    expect(screen.queryByText(/Add a/)).toBeNull();
+    // Only a saved command runs, so the file's command leaves Run unset.
+    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
+    expect(await screen.findByLabelText("Run command")).toBeInTheDocument();
+    expect(mockDetectRunCandidates).toHaveBeenCalledWith("/home/user/myapp");
+    expect(screen.queryByText(".codemux/config.json")).toBeNull();
   });
 
   it("re-reads the run command when the active project changes", async () => {
