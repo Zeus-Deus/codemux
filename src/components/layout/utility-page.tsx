@@ -45,7 +45,7 @@ export function UtilityPage({ title, backLabel, onBack, actions, children }: Uti
         <WindowChrome />
         {/* `mt-7` (= the 28px WindowChrome drag strip) keeps the back
             button's hit area entirely below the drag region. */}
-        <div className="flex h-11 shrink-0 items-center gap-1.5 pl-4 pr-6 mt-7">
+        <div data-mobile-page-header className="flex h-11 shrink-0 items-center gap-1.5 pl-4 pr-6 mt-7">
           <Button
             variant="ghost"
             size="icon-sm"

@@ -3228,14 +3228,14 @@ export function SettingsView() {
       {mobile && (
         <>
           <WindowChrome />
-          <div className="flex shrink-0 items-center gap-2 px-3 pt-7 pb-2">
+          <div data-mobile-page-header className="flex shrink-0 items-center gap-2 px-3 pt-7 pb-2">
             {closeButton}
             <span className="text-body font-semibold text-foreground">Settings</span>
             <SettingsSyncIndicator />
           </div>
           <select
             aria-label="Settings page"
-            className="mobile-pane-picker"
+            className="mobile-pane-picker self-start"
             value={activePage}
             onChange={(e) => setActivePage(e.target.value)}
           >

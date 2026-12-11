@@ -18,19 +18,189 @@ html[data-mobile] .max-h-screen {
 html[data-mobile] :is(input, textarea, select, [contenteditable="true"]) {
   font-size: max(16px, 1rem) !important;
 }
+/* Touch ergonomics. Controls keep their drawn size; the finger gets a 44px
+   target from an invisible ::after centred on the control. Controls that already draw their
+   own ::after (checkbox, switch, tab underlines, ModeTab) keep it: those
+   either expand the hit area already or paint something real. */
+html[data-mobile] {
+  -webkit-tap-highlight-color: transparent;
+}
 html[data-mobile]
   :is(
     button,
+    summary,
+    label,
+    a[href],
     [role="button"],
     [role="tab"],
     [role="menuitem"],
+    [role="menuitemcheckbox"],
+    [role="menuitemradio"],
     [role="option"]
   ) {
-  min-height: 44px;
   touch-action: manipulation;
 }
-html[data-mobile] button:has(> svg:only-child) {
+/* Chrome, not content: a long press shouldn't select a label or raise the
+   iOS callout. Text and inputs stay selectable. */
+html[data-mobile]
+  :is(
+    button,
+    summary,
+    [role="button"],
+    [role="tab"],
+    [role="tablist"],
+    [role="menuitem"],
+    [role="option"],
+    .mobile-header
+  ) {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html[data-mobile]
+  :is(
+      button,
+      [role="button"],
+      [role="tab"],
+      [role="menuitem"],
+      [role="option"]
+    ):not(
+      [class*="after:"],
+      [role="checkbox"],
+      [role="switch"],
+      [role="radio"]
+    )::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 100%;
+  height: 100%;
   min-width: 44px;
+  min-height: 44px;
+  translate: -50% -50%;
+}
+/* The ::after needs a containing block. Leave already-positioned controls
+   alone so absolute close buttons and sticky rows don't jump. */
+html[data-mobile]
+  :is(
+      button,
+      [role="button"],
+      [role="tab"],
+      [role="menuitem"],
+      [role="option"]
+    ):not(
+      [class*="after:"],
+      [role="checkbox"],
+      [role="switch"],
+      [role="radio"],
+      [class*="absolute"],
+      [class*="fixed"],
+      [class*="sticky"]
+    ) {
+  position: relative;
+}
+/* Now that controls are positioned, an unlayered sticky bar would paint
+   under them as they scroll past. */
+html[data-mobile] .sticky:not([class*="z-"]) {
+  z-index: 1;
+}
+/* Press feedback. Button primitives already shrink 3% on press; bare
+   buttons and rows dim, the way iOS dims a tapped control. Shell rows
+   light up instead (below). */
+html[data-mobile]
+  :is(
+    button,
+    summary,
+    [role="button"],
+    [role="menuitem"],
+    [role="option"],
+    [role="tab"]
+  ):not(
+    :disabled,
+    [data-slot="button"],
+    [role="checkbox"],
+    [role="switch"],
+    [role="radio"]
+  ):active {
+  opacity: 0.7;
+}
+/* Real 44px rows where the phone shell lays out its own controls. */
+html[data-mobile]
+  :is(
+    .mobile-header > button,
+    .mobile-actions > button,
+    .mobile-workspace-actions button,
+    .mobile-history-list > button,
+    .mobile-terminal-keys button,
+    .mobile-panel-header button,
+    .mobile-primary,
+    .mobile-install button:not([role="checkbox"], [role="switch"])
+  ) {
+  min-height: 44px;
+}
+.mobile-panel-header button,
+.mobile-header > button {
+  min-width: 44px;
+}
+.mobile-settle {
+  width: 44px;
+  height: 44px;
+}
+html[data-mobile]
+  :is(
+    .mobile-header > button,
+    .mobile-filters button,
+    .mobile-actions > button,
+    .mobile-workspace-actions button,
+    .mobile-history-list > button,
+    .mobile-tool-grid button,
+    .mobile-terminal-keys button,
+    .mobile-panel-header button,
+    .mobile-settle,
+    .mobile-more-actions summary
+  ):not(:disabled):active {
+  background: var(--accent);
+  opacity: 1;
+}
+html[data-mobile] .mobile-primary:active {
+  opacity: 0.85;
+  scale: 0.98;
+}
+/* The composer row is sized around 44px attach/send circles (see the
+   composer rules further down); keep those real targets. */
+html[data-mobile] [data-testid="composer-controls-row"] button {
+  min-height: 44px;
+}
+html[data-mobile]
+  [data-testid="composer-controls-row"]
+  button:has(> svg:only-child) {
+  min-width: 44px;
+}
+/* Hover-revealed row actions have no hover on a phone: show them. Not the
+   absolutely placed ones: those overlay the row's own text on hover (PR
+   rows, sidebar rows) and would cover it for good. */
+@media (hover: none) {
+  html[data-mobile]
+    [class~="opacity-0"]:is(
+      [class*="group-hover"],
+      [class*="group-focus-within"]
+    ):not(
+      [class*="absolute"],
+      [class~="pointer-events-none"],
+      [class*="pointer-coarse:opacity-0"]
+    ) {
+    opacity: 1;
+  }
+}
+/* Popover tap-through guard (popover.tsx): on touch, Radix closes a
+   non-modal popover on the outside tap's click, after the control under
+   the finger has already taken it. The backdrop takes that tap instead. */
+@media (pointer: coarse) {
+  html[data-mobile] [data-slot="popover-backdrop"] {
+    display: block;
+    pointer-events: auto;
+  }
 }
 html[data-mobile]
   :is([data-slot="dialog-content"], [data-slot="sheet-content"]) {
@@ -118,13 +288,19 @@ html[data-mobile] [data-terminal-pane-actions] {
 .mobile-search:focus-within {
   outline: 2px solid var(--ring);
 }
+/* The block padding holds the chips' 44px touch targets inside the
+   scroller, so it never gains a few pixels of vertical scroll. */
 .mobile-filters {
   display: flex;
   overflow-x: auto;
+  scrollbar-width: none;
   gap: 4px;
-  margin-bottom: 16px;
+  padding-block: 5px;
+  margin: -5px 0 11px;
 }
+/* Segmented-control height; the ::after still gives a 44px target. */
 .mobile-filters button {
+  min-height: 34px;
   padding: 0 12px;
   flex-shrink: 0;
   border-radius: var(--radius);
@@ -211,6 +387,8 @@ html[data-keyboard="true"] .mobile-nav {
 .mobile-pane-picker {
   min-width: 0;
   max-width: 50%;
+  /* Keep the native chevron beside the label rather than at a fixed width. */
+  field-sizing: content;
   min-height: 44px;
   background: var(--background);
   color: var(--foreground);
@@ -229,7 +407,7 @@ html[data-keyboard="true"] .mobile-nav {
   line-height: 1.6;
   margin: 8px 0;
 }
-.mobile-install button {
+.mobile-install button:not([role="checkbox"], [role="switch"]) {
   padding: 8px 12px;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -566,7 +744,7 @@ html[data-mobile] [data-slot="sheet-content"].mobile-bottom-sheet {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 72px !important;
+  min-height: 72px;
   min-width: 0;
   border-radius: 14px;
   font-size: 11px;
@@ -577,9 +755,12 @@ html[data-mobile] [data-slot="sheet-content"].mobile-bottom-sheet {
   color: var(--foreground);
   background: var(--accent);
 }
+/* Branch on the left, its status chips and Details on the right. */
 .mobile-workspace-context {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 16px 8px;
   border-bottom: 1px solid var(--border);
@@ -688,7 +869,7 @@ html[data-mobile] [data-terminal-pane-actions] :is([aria-label="Split right"], [
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px !important;
+  min-height: 36px;
   padding: 0 14px;
   border: 1px solid var(--border);
   border-radius: 9999px;
@@ -721,4 +902,82 @@ html[data-mobile] [data-device-sync-row] > :nth-child(3) {
 html[data-mobile] [data-device-sync-row] > :nth-child(4) {
   grid-column: 2 / -1;
   justify-self: start;
+}
+
+/* Under 640px, dialogs are bottom sheets: full
+   width, top-rounded, sliding up from the bottom of the visible viewport
+   and clearing the home indicator. Dialogs that pin themselves near the top
+   for the keyboard (command palette, search, new workspace, add project)
+   keep their own placement. */
+@media (max-width: 639px) {
+  html[data-mobile]
+    :is(
+      [data-slot="dialog-content"],
+      [data-slot="alert-dialog-content"]
+    ):not(
+      [data-mobile-workspace-dialog],
+      [data-mobile-add-project],
+      [class~="top-24"],
+      [class*="data-mobile]]:top-"]
+    ) {
+    top: auto;
+    bottom: max(
+      0px,
+      calc(100dvh - var(--mobile-height, 100dvh) - var(--mobile-top, 0px))
+    );
+    left: 0;
+    right: 0;
+    translate: none;
+    width: 100%;
+    max-width: none;
+    max-height: min(90dvh, calc(var(--mobile-height, 100dvh) - 16px));
+    margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 24px 24px 0 0;
+    border-top: 1px solid var(--border);
+    padding: 20px 16px calc(16px + env(safe-area-inset-bottom));
+    --tw-enter-scale: 1;
+    --tw-exit-scale: 1;
+    --tw-enter-opacity: 1;
+    --tw-exit-opacity: 1;
+    --tw-enter-translate-y: 100%;
+    --tw-exit-translate-y: 100%;
+  }
+  html[data-keyboard="true"]
+    :is(
+      [data-slot="dialog-content"],
+      [data-slot="alert-dialog-content"]
+    ) {
+    padding-bottom: 16px;
+  }
+  /* Full-width actions read as the sheet's buttons, not a toolbar. */
+  html[data-mobile]
+    :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"])
+    > :is(button, [data-slot="button"]) {
+    min-height: 44px;
+  }
+}
+
+/* The new-chat question fits one line on a phone instead of stranding its
+   serif "on?" on a second line. */
+html[data-mobile] [data-chat-landing] h1 {
+  font-size: clamp(1.5rem, 7vw, 2rem);
+  text-wrap: balance;
+}
+
+/* Settings and the utility pages (Automations, Devices, Pull requests)
+   reserve 28px for a desktop drag strip the phone doesn't have. Line their
+   header up with the shell's: same height, back arrow on the same axis. */
+html[data-mobile] [data-mobile-page-header] {
+  min-height: 53px;
+  height: auto;
+  margin-top: 0;
+  padding: 4px 8px 4px 16px;
+}
+
+/* Find and close sit at the panel header's far edge, like the shell
+   header's own actions. */
+.mobile-panel-header > select + button {
+  margin-left: auto;
 }

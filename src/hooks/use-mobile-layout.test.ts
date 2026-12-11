@@ -19,8 +19,13 @@ it("keeps a narrow native desktop window on desktop UI", () => {
   vi.stubGlobal("__CODEMUX_REMOTE__", true);
   expect(mobileLayoutAvailable()).toBe(true);
 });
-it("tracks the keyboard viewport, ignores pinch zoom, and cleans up on unmount", () => {
+it("tracks the keyboard viewport once per frame, ignores pinch zoom, and cleans up on unmount", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const flush = () => act(() => frames.splice(0).forEach((callback) => callback(0)));
   const viewport = Object.assign(new EventTarget(), {
+    width: 390,
     height: 844,
     offsetTop: 0,
     scale: 1,
@@ -30,11 +35,16 @@ it("tracks the keyboard viewport, ignores pinch zoom, and cleans up on unmount",
   const root = document.documentElement;
   const { unmount } = renderHook(useMobileViewport);
   expect(root.style.getPropertyValue("--mobile-height")).toBe("844px");
+  expect(root.dataset.keyboard).toBe("false");
   act(() => {
     viewport.height = 450;
     viewport.offsetTop = 30;
     viewport.dispatchEvent(new Event("resize"));
+    viewport.dispatchEvent(new Event("scroll"));
   });
+  // The resize and the iOS viewport scroll share one frame.
+  expect(frames).toHaveLength(1);
+  flush();
   expect(root.dataset.keyboard).toBe("true");
   expect(root.style.getPropertyValue("--mobile-height")).toBe("450px");
   expect(root.style.getPropertyValue("--mobile-top")).toBe("30px");
@@ -43,6 +53,7 @@ it("tracks the keyboard viewport, ignores pinch zoom, and cleans up on unmount",
     viewport.height = 200;
     viewport.dispatchEvent(new Event("resize"));
   });
+  flush();
   expect(root.style.getPropertyValue("--mobile-height")).toBe("450px");
   unmount();
   expect(root.dataset.mobile).toBeUndefined();

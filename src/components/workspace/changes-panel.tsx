@@ -76,6 +76,7 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import { Spinner } from "@/components/ui/spinner";
 import { useDelayedPending } from "@/hooks/use-delayed-pending";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 
 /** Which file sections the panel lists. Driven by the deck's pane-bar
  *  filter; `"all"` is the historic behavior. */
@@ -1242,8 +1243,12 @@ export function SmartCommitButton({
     if (behind > 0) {
       return { label: `Pull ${behind}`, icon: <ArrowDown className="size-3" />, action: onPull, disabled: busy !== null };
     }
-    return { label: "Fetch", icon: <Download className="size-3" />, action: onFetch, disabled: busy !== null };
+    return { label: "Fetch", icon: <Download className="size-3" />, action: onFetch, disabled: busy !== null, idle: true };
   })();
+  // On a phone a bright footer button reads as "act now"; a clean, synced
+  // tree has nothing pending, so its Fetch steps down to secondary.
+  const mobile = useMobileLayout();
+  const variant = mobile && primary && "idle" in primary ? "secondary" : "default";
 
   // A running action (from the primary or the menu) takes over the
   // primary's label in place, then briefly confirms; the box never moves.
@@ -1273,6 +1278,7 @@ export function SmartCommitButton({
     <div className="flex shrink-0 items-stretch gap-px">
       <Button
         size="sm"
+        variant={variant}
         className="rounded-r-none"
         onClick={primary.action}
         disabled={primary.disabled}
@@ -1285,6 +1291,7 @@ export function SmartCommitButton({
         <DropdownMenuTrigger asChild>
           <Button
             size="icon-sm"
+            variant={variant}
             className="rounded-l-none"
             aria-label="More actions"
             disabled={loading || busy !== null}
