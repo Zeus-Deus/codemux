@@ -3,6 +3,19 @@ use super::{ThreadId, TurnDispatchCheckpoint, TurnId};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Codex encodes some MCP tool approvals as user-input questions.
+pub(crate) fn is_tool_approval_question(questions: Option<&serde_json::Value>) -> bool {
+    questions
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|question| {
+            question["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("mcp_tool_call_approval"))
+        })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserQuestion {
     pub title: String,

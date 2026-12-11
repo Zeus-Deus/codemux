@@ -6093,7 +6093,7 @@ pub async fn agent_chat_respond_to_request_guarded<R: Runtime>(
     // An answer to a user-input request (AskUserQuestion and its kin) grants
     // no tool permission, so a supervised controller may send one.
     let is_question = || app.try_state::<NativeControlState>().is_some_and(|state| {
-        state.request_kind(&thread_id.0, &request_id.0).as_deref() == Some("user-input")
+        state.request_is_user_question(&thread_id.0, &request_id.0)
     });
     let answers_question = control.is_some()
         && matches!(decision, ApprovalDecision::Allow { updated_input: Some(_), updated_permissions: None })

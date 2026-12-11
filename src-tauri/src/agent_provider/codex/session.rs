@@ -22,6 +22,7 @@ mod queue_edits;
 pub(crate) use managed_runtime::read_model_catalog;
 use tokio::task::JoinHandle;
 
+use crate::agent_provider::questions::is_tool_approval_question;
 use crate::agent_provider::{
     ApprovalDecision, PlanAuthMode, ProviderError, ProviderRuntimeEvent, ProviderSessionId,
     RequestId, SendOutcome, SendTurnInput, SessionStatus, ThreadId, TurnId, UsageBaseline,
@@ -3177,6 +3178,16 @@ async fn fail_stalled_retry(
     })
 }
 
+fn ask_allows_server_request(message: &ServerRequestMessage) -> bool {
+    match message {
+        ServerRequestMessage::FileReadApproval(_) => true,
+        ServerRequestMessage::UserInputRequest(payload) => {
+            !is_tool_approval_question(payload.get("questions"))
+        }
+        _ => false,
+    }
+}
+
 /// Background task: consume server-initiated requests, record the
 /// JSON-RPC id for later resolution, and emit a `RequestOpened` event.
 fn spawn_incoming_requests_task(
@@ -3200,7 +3211,7 @@ fn spawn_incoming_requests_task(
                         modes.is_ask(msg.payload()["turnId"].as_str())
                             || modes.is_ask(state.active_turn.as_ref().map(|turn| turn.0.as_str()))
                     };
-                    if asking && !matches!(&msg, ServerRequestMessage::FileReadApproval(_) | ServerRequestMessage::UserInputRequest(_)) {
+                    if asking && !ask_allows_server_request(&msg) {
                         let message = "This tool or permission is unavailable in read-only Ask mode.".to_string();
                         let result = if matches!(&msg, ServerRequestMessage::ToolCall(_)) {
                             dynamic_tool_error(message)
@@ -3705,6 +3716,21 @@ mod in_flight_send_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_turn_policy_denies_mcp_tool_approval_questions() {
+        let question = |id| ServerRequestMessage::UserInputRequest(json!({
+            "questions": [{"id": id, "question": "Continue?"}],
+        }));
+        assert!(ask_allows_server_request(&question("clarify")));
+        let approval = question("mcp_tool_call_approval_1");
+        assert!(!ask_allows_server_request(&approval));
+        assert_eq!(
+            approval.response(ApprovalDecision::Deny { message: "Ask mode".into() }),
+            json!({"answers": {}})
+        );
+        assert!(ask_allows_server_request(&ServerRequestMessage::FileReadApproval(json!({}))));
+    }
 
     #[test]
     fn ask_turn_policy_disables_writes_and_escalation() {

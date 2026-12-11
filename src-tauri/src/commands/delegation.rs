@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+use crate::agent_provider::questions::is_tool_approval_question;
 use crate::agent_provider::{
     CompletedItem, ProviderKind, ProviderRuntimeEvent, SessionStatus, StartSessionInput,
     SubagentSnapshot, SubagentStatus, SubagentTaskKind, ThreadId, TurnStatus,
@@ -1811,6 +1812,10 @@ pub(super) fn observe<R: Runtime>(
         let is_parent = inner.tasks.values().any(|task| task.parent == thread);
         (thread, is_child, is_parent)
     };
+    let is_callback_question = matches!(event,
+        ProviderRuntimeEvent::RequestOpened { request_kind, payload, .. }
+            if request_kind == "user-input" && !is_tool_approval_question(payload.get("questions"))
+    );
     {
         if let Ok(Some(record)) = app
             .state::<DatabaseStore>()
@@ -1854,10 +1859,10 @@ pub(super) fn observe<R: Runtime>(
                         ProviderRuntimeEvent::RequestOpened { request_id, request_kind, payload, .. } => {
                             let request = PendingRequest {
                                 id: request_id.0.clone(),
-                                kind: if request_kind == "user-input" { "user_input" } else { "approval" }.into(),
+                                kind: if is_callback_question { "user_input" } else { "approval" }.into(),
                                 created_at: now_ms(),
                                 summary: Some(callback_summary(request_kind, payload)),
-                                questions: (request_kind == "user-input")
+                                questions: is_callback_question
                                     .then(|| crate::agent_control::service::approval_questions(&payload["questions"])),
                             };
                             task.pending_callbacks.retain(|pending| pending.id != request.id);
@@ -1890,7 +1895,7 @@ pub(super) fn observe<R: Runtime>(
                     }
                 }
                 ProviderRuntimeEvent::RequestOpened { request_id, request_kind, payload, .. }
-                    if is_child && request_kind == "user-input" =>
+                    if is_child && is_callback_question =>
                 {
                     let prompts = crate::agent_control::service::approval_questions(&payload["questions"]);
                     let summary = callback_summary(request_kind, payload);
@@ -2365,6 +2370,41 @@ mod tests {
         task.finished_at_ms = phase.is_terminal().then_some(373_000);
         task.phase = phase;
         task
+    }
+
+    #[test]
+    fn delegated_mcp_approval_waits_for_the_user_without_notifying_the_parent() {
+        use crate::agent_provider::{RequestId, TurnId};
+
+        let app = tauri::test::mock_app();
+        let db = DatabaseStore::new_in_memory();
+        let child = ThreadId("child".into());
+        db.upsert_agent_chat_session("parent", "ws", None, "claude").unwrap();
+        db.upsert_agent_chat_session(&child.0, "ws", None, "codex").unwrap();
+        let task = task(0, Phase::Running);
+        let task_id = task.task_id.clone();
+        db.admit_delegation_task(&record_of(&child.0, &task), None, &json!({})).unwrap();
+        let state = DelegationState::default();
+        state.lock().tasks.insert(child.0.clone(), task);
+        app.manage(db);
+        app.manage(state);
+
+        observe(app.handle(), &ProviderRuntimeEvent::RequestOpened {
+            thread_id: child,
+            turn_id: TurnId("run".into()),
+            request_id: RequestId("req".into()),
+            request_kind: "user-input".into(),
+            payload: json!({"questions": [{"id": "mcp_tool_call_approval_1", "question": "Allow tool?"}]}),
+            tool_use_id: None,
+            subagent_id: None,
+        }, None);
+
+        let db = app.state::<DatabaseStore>();
+        let task = db.delegation_task(&task_id).unwrap().unwrap();
+        let status = task_status_value(&db, &task).unwrap();
+        assert_eq!(status["has_pending_question"], false);
+        assert_eq!(status["has_pending_approval"], true);
+        assert!(db.pending_message_deliveries().unwrap().is_empty());
     }
 
     #[test]
