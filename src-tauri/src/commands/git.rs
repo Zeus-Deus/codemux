@@ -22,7 +22,7 @@ pub async fn check_is_git_repo(path: String) -> bool {
 // Bare-init variant behind the user-facing "Initialize Git" affordance:
 // runs ONLY `git init`, never staging or committing the user's existing
 // files. `create_empty_repo`'s new-project flow uses the commit-ful
-// `crate::git::git_init` instead — see `crate::git::git_init_no_commit`
+// `crate::git::git_init_repo` instead — see `crate::git::git_init_no_commit`
 // for the full rationale.
 #[tauri::command]
 pub async fn init_git_repo_no_commit(path: String) -> Result<String, String> {
