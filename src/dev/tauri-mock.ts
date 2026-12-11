@@ -5985,8 +5985,9 @@ const handlers: Record<string, Handler> = {
       }
       mockImportedRecords.set(threadId, { thread_id: threadId, imported_from: sourceId, sdk_session_id: null, workspace_id: workspace.workspace_id, cwd: session.cwd, provider: session.provider, title: session.title, created_at: session.last_active_at, last_active_at: session.last_active_at, model: null, effort: null, context_window: null, permission_mode: null });
       mockImportedPayloads.set(threadId, [
-        JSON.stringify({ type: "user_message", thread_id: threadId, client_nonce: `${threadId}-user`, text: `Please help with ${session.title.toLowerCase()}. This is a synthetic conversation.` }),
-        JSON.stringify({ type: "item_completed", thread_id: threadId, turn_id: `${threadId}-turn`, item: { kind: "assistant_text", id: `${threadId}-answer`, text: "Reviewed the synthetic example and captured the next steps. This is a read-only local copy." } }),
+        JSON.stringify({ type: "user_message", thread_id: threadId, client_nonce: `${threadId}-user`, turn_id: `${threadId}-turn`, text: `Please help with ${session.title.toLowerCase()}. This is a synthetic conversation.` }),
+        JSON.stringify({ type: "item_completed", thread_id: threadId, turn_id: `${threadId}-turn`, item: { kind: "assistant_text", id: `${threadId}-answer`, text: "Reviewed the synthetic example and captured the next steps." } }),
+        JSON.stringify({ type: "turn_completed", thread_id: threadId, turn_id: `${threadId}-turn`, status: { kind: "success" }, usage: null }),
       ]);
       session.already_imported = true;
       imported.push({ source_id: sourceId, thread_id: threadId, workspace_id: workspace.workspace_id });
@@ -6269,6 +6270,12 @@ const handlers: Record<string, Handler> = {
       client_nonce?: string | null;
     };
     const threadId = input.thread_id;
+    if (
+      sessionImportFixture && mockImportedRecords.has(threadId) &&
+      new URLSearchParams(window.location.search).get("resume") === "missing"
+    ) {
+      throw new Error("local_import_resume_failed: The original transcript could not be found on this computer.");
+    }
     if (input.delivery === "steer" && chatActiveTurns.has(threadId)) {
       if (a.provider !== "claude" && a.provider !== "codex" && a.provider !== "opencode") throw new Error("Safe steering is unavailable for this provider.");
       const turnId = chatActiveTurns.get(threadId)!;
@@ -9135,7 +9142,7 @@ function mockForkPlan(
   if (source.provider !== "claude" && source.provider !== "codex") {
     throw `Forking isn't available for ${source.provider} chats yet.`;
   }
-  if (source.imported_from) throw "This chat was imported read-only, so it can't be forked.";
+  if (source.imported_from) throw "This chat was imported from a CLI session and can't be forked.";
   if (!source.sdk_session_id) {
     throw "This chat has no agent session yet. Wait for the first reply, then fork it.";
   }

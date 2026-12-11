@@ -14,7 +14,7 @@ it("starts the importer demo with zero workspaces", async () => {
   const state = await invoke<AppStateSnapshot>("get_app_state");
   expect(state.workspaces).toEqual([]);
 });
-it("copies selected synthetic sessions, hydrates read-only text, and deduplicates", async () => {
+it("imports selected synthetic sessions, hydrates settled history, and deduplicates", async () => {
   const scan = await invoke<LocalChatScanResult>("agent_chat_scan_local_sessions");
   expect(scan.sessions).toHaveLength(3);
   const sourceIds = scan.sessions.slice(0, 2).map((s) => s.source_id);
@@ -26,8 +26,9 @@ it("copies selected synthetic sessions, hydrates read-only text, and deduplicate
   expect(record.imported_from).toBe(sourceIds[0]);
   const payloads = await invoke<string[]>("agent_chat_list_messages", { threadId: result.imported[0].thread_id });
   const slice = replayPayloads(payloads);
-  expect(slice.messages.map((m) => m.kind)).toEqual(["user_message", "assistant_message"]);
+  expect(slice.messages.map((m) => m.kind)).toEqual(["user_message", "assistant_message", "turn_ended"]);
   expect(JSON.stringify(slice.messages)).toContain("synthetic");
+  expect(slice.interrupted).toBe(false);
   const again = await invoke<LocalChatImportResult>("agent_chat_import_local_sessions", { sourceIds });
   expect(again.imported).toHaveLength(0);
   expect(again.skipped).toBe(2);

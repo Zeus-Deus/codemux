@@ -294,6 +294,8 @@ export function detectAnimatedGif(buffer: ArrayBuffer): boolean {
   return false;
 }
 
+const LOCAL_IMPORT_RESUME_ERROR = "local_import_resume_failed: ";
+
 export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   const mobile = useMobileLayout();
   const initialProvider: AgentChatProviderKind = pane.provider ?? "claude";
@@ -322,17 +324,19 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   // Thread-keyed and fail-closed: cached models are not proof of provenance.
   // Include the incoming pane binding so a switch cannot expose the old composer.
   const metadataReady = !threadId || (sessionMetadata?.threadId === threadId && !sessionMetadata.error);
-  const importedCopy = !!threadId && sessionMetadata?.threadId === threadId && sessionMetadata.imported;
-  const conversationWritable = metadataReady && !importedCopy && (!pane.thread_id || pane.thread_id === threadId);
+  const importedConversation = !!threadId && sessionMetadata?.threadId === threadId && sessionMetadata.imported;
+  const conversationWritable = metadataReady && (!pane.thread_id || pane.thread_id === threadId);
+  const allowRuntimeIntent = conversationWritable && !importedConversation;
+  const [importResumeFailure, setImportResumeFailure] = useState<{ threadId: string; message: string } | null>(null);
   // Intent on this pane is also intent to know the provider's catalog: warm
   // it here so the effort / permission / model controls are populated by the
   // time the user reaches for them, instead of only after a picker opens.
   // Persisted catalogs paint first; this is the background refresh behind
   // them, and it shares the picker's singleflight so nothing runs twice.
   useEffect(() => {
-    if (!conversationWritable || !providerRuntimeIntent) return;
+    if (!allowRuntimeIntent || !providerRuntimeIntent) return;
     void refreshProviderCapabilitiesForIntent(provider);
-  }, [conversationWritable, providerRuntimeIntent, provider]);
+  }, [allowRuntimeIntent, providerRuntimeIntent, provider]);
   // A fresh pane intentionally waits for explicit user intent before it
   // starts a provider session. Keep text typed during that async startup
   // locally, then move it into the authoritative thread slice as soon as the
@@ -561,6 +565,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         effort: match.effort,
         contextWindow: match.contextWindow,
         serviceTier: match.serviceTier ?? "default",
+        importedHistoryThreadId: match.importedHistoryThreadId,
       };
     }),
   );
@@ -777,7 +782,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   // is read through the remotely dispatchable delegation_local_context. A browser client
   // never subscribes rather than surfacing that refusal as an error.
   const delegationAvailable = !isRemoteClient();
-  const remoteParentReady = delegationAvailable && conversationWritable && !(starting && startupThreadRef.current === threadId);
+  const remoteParentReady = delegationAvailable && allowRuntimeIntent && !(starting && startupThreadRef.current === threadId);
   const remoteTasks = useDelegationTasks(remoteParentReady ? pane.pane_id : null, remoteParentReady ? threadId : null);
   const [delegateDialogThread, setDelegateDialogThread] = useState<string | null>(null);
   const [remoteTaskView, setRemoteTaskView] = useState<{ threadId: string; taskId: string } | null>(null);
@@ -1128,7 +1133,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       }
       if (cancelled) return;
       setSessionMetadata({ threadId: seedThreadId, imported: record?.imported_from != null, error: metadataError });
-      // Imported copies have no native resume cursor or writable configuration.
+      // The provider restores imported sessions' native configuration on send.
       if (record?.imported_from != null) return;
       // Never overwrite a value the user picked while the fetch was in
       // flight — the picker handlers write straight to the slice. The
@@ -1282,6 +1287,12 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       payload.event.message.startsWith(SERVICE_TIER_FALLBACK_PREFIX)
     ) {
       void useProviderCapabilities.getState().refresh("codex");
+    }
+    if (payload.event.type === "session_state_changed" && payload.event.status.status === "error") {
+      const message = payload.event.status.message;
+      if (message.startsWith(LOCAL_IMPORT_RESUME_ERROR)) {
+        setImportResumeFailure({ threadId: payload.thread_id, message: message.slice(LOCAL_IMPORT_RESUME_ERROR.length) });
+      }
     }
     enqueueAgentChatEvent(
       payload.thread_id,
@@ -1474,6 +1485,9 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         service_tier: draft.serviceTier ?? "default",
         additional_directories: [],
         env: null,
+        ...(draft.importedHistoryThreadId && {
+          extra: { imported_history_thread_id: draft.importedHistoryThreadId },
+        }),
       };
       agentChatStartSession(pane.pane_id, provider, startInput, expectedThread)
         .then((id) => {
@@ -1698,7 +1712,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         });
         return;
       }
-      const side = isContinue
+      const side = isContinue || importedConversation
         ? null
         : askSideQuestion({ text: rawText, threadId, provider, workspaceId: paneWorkspaceId });
       if (side) {
@@ -1707,7 +1721,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       }
       // `/workflow <goal>` starts a CodeMux workflow beside the chat instead
       // of a provider turn; it launches below, once attachments resolve.
-      const workflowCommand = isContinue ? null : parseWorkflowCommand(rawText);
+      const workflowCommand = isContinue || importedConversation ? null : parseWorkflowCommand(rawText);
       if (workflowCommand) {
         if (!workflowCommand.goal) {
           toast.error("Add a goal after /workflow", { description: "For example: /workflow review the auth module for security issues" });
@@ -2021,6 +2035,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         // that case the `turn_queued` event greys the optimistic bubble;
         // we do nothing extra here. An immediate start keeps the bubble
         // as a normal user message.
+        setImportResumeFailure(null);
         const result = await agentChatSendTurn(provider, input);
         if (!isContinue) {
           // Remove only the submitted snapshot. Attachments added while the
@@ -2066,7 +2081,13 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
             ),
           );
         }
-        toast.error(`Failed to send turn: ${formatProviderError(err)}`);
+        const reason = formatProviderError(err);
+        const resumeErrorAt = importedConversation ? reason.indexOf(LOCAL_IMPORT_RESUME_ERROR) : -1;
+        if (resumeErrorAt >= 0) {
+          setImportResumeFailure({ threadId, message: reason.slice(resumeErrorAt + LOCAL_IMPORT_RESUME_ERROR.length) });
+        } else {
+          toast.error(`Failed to send turn: ${reason}`);
+        }
         // A failed send may mean the provider runtime itself is broken —
         // re-probe (bypassing the TTL) so the status banner explains it.
         void useProviderHealth.getState().refresh(provider, { force: true });
@@ -2080,6 +2101,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     },
     [
     conversationWritable,
+    importedConversation,
     threadId,
     draft,
     provider,
@@ -4335,18 +4357,10 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
 
   const retainStartupComposer = startupThreadRef.current !== null &&
     (!threadId || startupThreadRef.current === threadId) &&
-    (!pane.thread_id || pane.thread_id === startupThreadRef.current) && !importedCopy;
+    (!pane.thread_id || pane.thread_id === startupThreadRef.current);
   const conversationCheckNotice = (
     <div className="pointer-events-auto mx-auto max-w-3xl px-4 py-4 text-body text-muted-foreground" role="status">
-      {importedCopy ? (
-        <>
-          <p>Imported conversation · Read-only copy</p>
-          <p className="mt-1 text-label">
-            Visible user and assistant text only. To use this as context,
-            attach it with @session in a new chat.
-          </p>
-        </>
-      ) : sessionMetadata?.threadId === threadId && sessionMetadata.error ? (
+      {sessionMetadata?.threadId === threadId && sessionMetadata.error ? (
         <>
           <p>Could not check conversation: {sessionMetadata.error}</p>
           <Button variant="ghost" size="sm" onClick={() => {
@@ -4359,6 +4373,16 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       ) : <p>Checking conversation…</p>}
     </div>
   );
+  const importResumeNotice = importedConversation && threadId && importResumeFailure?.threadId === threadId ? (
+    <div role="alert" className="space-y-1 px-3 py-2 text-body">
+      <p>Could not resume the CLI session. {importResumeFailure.message}</p>
+      <Button variant="ghost" size="sm" onClick={() => {
+        useChatDraftStore.getState().openImportedHistoryDraft(threadId, draft);
+      }}>
+        Start new chat with this history as context
+      </Button>
+    </div>
+  ) : null;
   const composerEl = !conversationWritable && !retainStartupComposer ? conversationCheckNotice : (
     <Composer
       draft={draft}
@@ -4386,7 +4410,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       onEditLastQueued={editLastQueued}
       submitHint={queueEditor.editingId ? "Enter to save the queued message · Esc to cancel" : null}
       submitWhenEmpty={queueEditor.editingHasImages}
-      stripSlot={conversationWritable ? stripEl : <>{stripEl}{conversationCheckNotice}</>}
+      stripSlot={<>{stripEl}{importResumeNotice}{!conversationWritable && conversationCheckNotice}</>}
       paneDragActive={paneDragDepth > 0}
       provider={provider}
       workspaceId={paneWorkspaceId}
@@ -4415,7 +4439,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       contextUsageProviderLabel={contextUsageProviderLabel}
       sessionReady={conversationWritable && sessionReady}
       sessionAwaitingIntent={sessionAwaitingIntent}
-      configurationReady={conversationWritable && !grokConfigurationBusy}
+      configurationReady={conversationWritable && !importedConversation && !grokConfigurationBusy}
       showProviderPicker={ENABLE_PROVIDER_PICKER}
       mode={mode}
       stagedAttachments={stagedAttachments}
@@ -4437,7 +4461,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       onAttachIssue={conversationWritable ? handleAttachIssue : undefined}
       onAttachPr={conversationWritable ? handleAttachPr : undefined}
       onAttachSession={conversationWritable ? handleAttachSession : undefined}
-      onDelegateTask={delegationAvailable && conversationWritable && threadId ? () => setDelegateDialogThread(threadId) : undefined}
+      onDelegateTask={delegationAvailable && allowRuntimeIntent && threadId ? () => setDelegateDialogThread(threadId) : undefined}
       onAttachImage={conversationWritable ? handleAttachImage : undefined}
       modelSupportsImages={provider === "acp" ? acpCatalog?.supports_images ?? false : activeModel?.supports_images ?? false}
       repoSupported={repoSupported}
@@ -4482,9 +4506,9 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       onDragEnter={handlePaneDragEnter}
       onDragLeave={handlePaneDragLeave}
       onDropCapture={resetPaneDrag}
-      onFocusCapture={() => { if (conversationWritable) observeProviderRuntimeIntent(provider); }}
-      onKeyDownCapture={() => { if (conversationWritable) observeProviderRuntimeIntent(provider); }}
-      onPointerDownCapture={() => { if (conversationWritable) observeProviderRuntimeIntent(provider); }}
+      onFocusCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
+      onKeyDownCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
+      onPointerDownCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
     >
       {/* Provider runtime health (probe-backed, TTL-cached): a dead CLI
           used to fail silently into a perpetual "Working…" spinner.
@@ -4544,8 +4568,8 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               messageJumpRequest={messageJumpRequest}
               sessionStartedAt={sessionStartedAt}
               provider={provider}
-              runtimeIntentAllowed={conversationWritable}
-              passive={!conversationWritable}
+              runtimeIntentAllowed={allowRuntimeIntent}
+              passive={!conversationWritable || importedConversation}
               remoteTaskScope={remoteTaskScope}
               onRespondToRequest={conversationWritable ? handleRespond : () => Promise.resolve()}
               onAcceptPlan={conversationWritable ? handleAcceptPlan : () => {}}
