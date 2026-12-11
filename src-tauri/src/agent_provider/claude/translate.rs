@@ -1763,6 +1763,23 @@ fn translate_result(
             out.push(notice);
         }
     }
+    // A top-level `ask_user_async` call whose receipt never came (an
+    // interrupt without a synthetic result, a crashed sidecar) was never
+    // confirmed shown: keep it in the transcript as its plain tool card.
+    // Subagent calls are left alone; a background subagent can outlive the turn.
+    let unconfirmed: Vec<String> = demux
+        .async_questions
+        .iter()
+        .filter(|(_, (_, tool_card))| {
+            matches!(tool_card, ProviderRuntimeEvent::ItemCompleted { subagent_id: None, .. })
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in unconfirmed {
+        if let Some((_, tool_card)) = demux.async_questions.remove(&id) {
+            out.push(tool_card);
+        }
+    }
     out.push(ProviderRuntimeEvent::TurnCompleted {
         thread_id: thread_id.clone(),
         turn_id,
@@ -2395,6 +2412,19 @@ mod tests {
             [ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { .. }, .. }]
         ), "{events:?}");
 
+        // A top-level call whose receipt never came stays visible as its
+        // tool card when the turn ends.
+        translate_sdk_message_with(&thread, &call("toolu_5", valid.clone(), None), &mut demux);
+        let events = translate_sdk_message_with(
+            &thread,
+            &json!({"type": "result", "subtype": "success", "duration_ms": 1, "num_turns": 1}),
+            &mut demux,
+        );
+        assert!(events.iter().any(|ev| matches!(ev,
+            ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { tool_use_id, .. }, .. } if tool_use_id == "toolu_5"
+        )), "{events:?}");
+        assert!(matches!(events.last(), Some(ProviderRuntimeEvent::TurnCompleted { .. })));
+
         // A subagent's question keeps its attribution.
         translate_sdk_message_with(&thread, &call("toolu_4", valid, Some("toolu_agent")), &mut demux);
         let events = translate_sdk_message_with(&thread, &receipt("toolu_4", false, Some("toolu_agent")), &mut demux);
@@ -2417,7 +2447,6 @@ mod tests {
             }
         })
     }
-
 
     #[test]
     fn assistant_text_emits_item_completed() {
