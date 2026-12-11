@@ -1679,13 +1679,13 @@ pub(crate) mod tests {
         // Discovery is independent of start mode; dispatch enforces ceilings.
         assert_eq!(
             names(&caller(ProviderKind::Codex, Some("workspace-write"))),
-            vec!["delegate_task", "task_status", "task_cancel", "suggest_tasks"]
+            vec!["delegate_task", "task_status", "task_cancel", "task_answer", "suggest_tasks"]
         );
         assert_eq!(
             names(&caller(ProviderKind::Claude, Some("plan"))),
-            vec!["delegate_task", "task_status", "task_cancel", "suggest_tasks"]
+            vec!["delegate_task", "task_status", "task_cancel", "task_answer", "suggest_tasks"]
         );
-        assert_eq!(names(&caller(ProviderKind::Cursor, None)), vec!["delegate_task", "task_status", "task_cancel"]);
+        assert_eq!(names(&caller(ProviderKind::Cursor, None)), vec!["delegate_task", "task_status", "task_cancel", "task_answer"]);
 
         let claude = caller(ProviderKind::Claude, Some("default"));
         let answer = host
@@ -1714,7 +1714,7 @@ pub(crate) mod tests {
             "parent",
             Task::new("grandparent", ProviderKind::Codex, "t", "b", 0),
         );
-        assert_eq!(names(&claude), vec!["delegate_task", "task_status", "task_cancel"]);
+        assert_eq!(names(&claude), vec!["delegate_task", "task_status", "task_cancel", "task_answer"]);
         let refused = host
             .call(
                 &claude,
