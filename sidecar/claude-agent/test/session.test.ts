@@ -1030,7 +1030,7 @@ test("local import resume surfaces a stale session without starting fresh", asyn
   setQueryFactoryForTests((args) => {
     const fake = new FakeQuery(args);
     fakes.push(fake);
-    return asQuery(fake);
+    return fake;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
