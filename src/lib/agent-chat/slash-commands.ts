@@ -14,6 +14,8 @@ import {
 
 import type { ChatMode } from "@/stores/agent-chat-store";
 import type { ProviderSlashCommand } from "@/tauri/commands";
+
+import { DEBUG_MODE_DESCRIPTION } from "./mode-compatibility";
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { sessionProviderLabel } from "./session-mentions";
 import type { ActivePillMode } from "@/components/chat/pickers/ModeTab";
@@ -520,7 +522,7 @@ export function buildModeCommands({
     {
       id: "mode:ask",
       label: "Ask",
-      description: "Read-only conversational mode",
+      description: "Ask a question about the code",
       command: "/ask",
       icon: MessageCircleQuestion,
       group: "MODES",
@@ -529,7 +531,7 @@ export function buildModeCommands({
     {
       id: "mode:debug",
       label: "Debug",
-      description: "Add diagnostic logs to find bugs",
+      description: DEBUG_MODE_DESCRIPTION,
       command: "/debug",
       icon: Bug,
       group: "MODES",

@@ -1176,8 +1176,10 @@ impl ClaudeSession {
         if let Some(checkpoint) = checkpoint.as_ref() {
             checkpoint.prepare().await;
         }
+        let read_only = input.is_ask();
         let sent = self
             .do_send(
+                read_only,
                 input.text,
                 input.images,
                 input.model_override,
@@ -1264,6 +1266,7 @@ impl ClaudeSession {
             }
             match self
                 .do_send(
+                    queued.input.is_ask(),
                     queued.input.text,
                     queued.input.images,
                     queued.input.model_override,
@@ -1482,6 +1485,7 @@ impl ClaudeSession {
     /// session is idle.
     async fn do_send(
         &self,
+        read_only: bool,
         text: String,
         images: Vec<ImageInput>,
         model_override: Option<String>,
@@ -1500,6 +1504,7 @@ impl ClaudeSession {
             })
             .collect();
         let params = SendTurnParams {
+            read_only,
             thread_id: self.thread_id.0.clone(),
             text,
             model_override,

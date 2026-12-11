@@ -301,6 +301,7 @@ struct GrokPromptUsage {
 pub(crate) struct AcpSessionState {
     pub status: SessionStatus,
     pub active_turn: Option<TurnId>,
+    ask_turn: bool,
     model: Option<String>,
     permission_mode: String,
     config_options: Vec<Value>,
@@ -401,6 +402,7 @@ impl AcpSessionState {
     /// generation being released so it cannot outlive its turn.
     fn release_turn(&mut self) {
         self.active_turn = None;
+        self.ask_turn = false;
         self.interrupt_generation = None;
     }
 }
@@ -779,6 +781,7 @@ impl AcpSession {
             state: Mutex::new(AcpSessionState {
                 status: SessionStatus::Ready,
                 active_turn: None,
+                ask_turn: false,
                 model: current_model_id(&setup).or_else(|| current_model_id(&initialized)),
                 permission_mode: permission_mode
                     .clone()
@@ -1185,6 +1188,7 @@ impl AcpSession {
             checkpoint.prepare().await;
         }
         let configured = async {
+            input.require_prompt_for_ask()?;
             if self.dialect.is_grok() {
                 let requested_model = input
                     .model_override
@@ -1228,8 +1232,8 @@ impl AcpSession {
                     self.set_effort_config(effort).await?;
                 }
             }
-            if let Some(mode) = input.permission_mode_override.clone() {
-                self.set_permission_mode(mode).await?;
+            if let Some(mode) = input.permission_mode_override.as_ref().filter(|_| !input.is_ask()) {
+                self.set_permission_mode(mode.clone()).await?;
             }
             if self.dialect.is_antigravity() {
                 // A prompt never runs in a native mode wider than the chat's.
@@ -1257,6 +1261,7 @@ impl AcpSession {
                 return Err(PrepareTurnError::Failed(ProviderError::SessionClosed { thread_id: self.thread_id.clone() }));
             }
             state.active_turn = Some(turn_id.clone());
+            state.ask_turn = input.is_ask();
             state.status = SessionStatus::Running {
                 active_turn: turn_id.clone(),
             };
@@ -1451,6 +1456,60 @@ impl AcpSession {
     /// still reaches the child second. `session/cancel` is a notification
     /// with no reply, so repeating it is harmless.
     async fn send_prompt(&self, turn: &TurnId, prompt: &[Value], generation: u64, checkpoint: Option<&Arc<dyn crate::agent_provider::types::TurnDispatchCheckpoint>>) -> Result<Value, RpcChildError> {
+        let use_native_mode = !self.dialect.is_grok() && self.state.lock().await.ask_turn;
+        if !use_native_mode {
+            return self.send_prompt_inner(turn, prompt, generation, checkpoint).await;
+        }
+        let (prior, configured) = {
+            let _serial = self.mode_lock.lock().await;
+            let prior = {
+                let state = self.state.lock().await;
+                if self.dialect.is_antigravity() {
+                    state.antigravity_native_mode.clone().unwrap_or_else(|| {
+                        antigravity_native_mode(&state.permission_mode).into()
+                    })
+                } else {
+                    state.permission_mode.clone()
+                }
+            };
+            let configured = if self.dialect.is_antigravity() {
+                self.set_antigravity_mode("plan").await
+            } else {
+                self.set_semantic_config(ConfigKind::Mode, "ask", true).await
+            };
+            (prior, configured)
+        };
+        let result = match configured {
+            Ok(()) => self.send_prompt_inner(turn, prompt, generation, checkpoint).await,
+            Err(error) => Err(RpcChildError::ProtocolError(error.to_string())),
+        };
+        self.await_child_messages_drained().await;
+        let _serial = self.mode_lock.lock().await;
+        let restored = if self.dialect.is_antigravity() {
+            self.state.lock().await.ask_turn = false;
+            self.set_antigravity_mode(&prior).await
+        } else {
+            let restored = self.set_semantic_config(ConfigKind::Mode, &prior, true).await;
+            self.await_child_messages_drained().await;
+            self.state.lock().await.ask_turn = false;
+            restored
+        };
+        if let Err(error) = restored {
+            // A rebuild can restore the configured mode after an unconfirmed
+            // native switch. No subsequent prompt uses this transport.
+            let _ = self.child.shutdown().await;
+            return Err(RpcChildError::ProtocolError(format!("Could not restore the chat permission mode: {error}")));
+        }
+        result
+    }
+
+    async fn send_prompt_inner(
+        &self,
+        turn: &TurnId,
+        prompt: &[Value],
+        generation: u64,
+        checkpoint: Option<&Arc<dyn crate::agent_provider::types::TurnDispatchCheckpoint>>,
+    ) -> Result<Value, RpcChildError> {
         let prompt_id = self.dialect.is_grok().then(|| self.opaque_id("prompt"));
         let fallback_rx = if let Some(prompt_id) = prompt_id.as_ref() {
             let (tx, rx) = watch::channel(None);
@@ -1480,6 +1539,10 @@ impl AcpSession {
             }
         }
         if let Some(mcp) = &self.mcp {
+            let state = self.state.lock().await;
+            let mode = if state.ask_turn { "plan" } else { &state.permission_mode };
+            mcp.session.set_mode(Some(mode.into()));
+            drop(state);
             mcp.session.begin(&turn.0, checkpoint).map_err(|error| {
                 RpcChildError::RpcError(RpcError {
                     code: -32001,
@@ -1763,6 +1826,10 @@ impl AcpSession {
         let next = {
             let mut state = self.state.lock().await;
             state.status = SessionStatus::Ready;
+            state.ask_turn = false;
+            if let Some(mcp) = &self.mcp {
+                mcp.session.set_mode(Some(state.permission_mode.clone()));
+            }
             // A Stop can also land in the gap between the two locked
             // sections above, where `active_turn` still names the turn
             // that just finished. Dropping it here — and claiming a fresh
@@ -2042,18 +2109,17 @@ impl AcpSession {
                     .into(),
             });
         }
-        // Callbacks never span the provider RPC; a failed change keeps the
-        // old policy for later calls.
+        let _serial = self.mode_lock.lock().await;
+        if self.state.lock().await.ask_turn {
+            return Err(ProviderError::ValidationError {
+                message: "Wait for the read-only Ask turn before changing session permissions.".into(),
+            });
+        }
+        // Keep callbacks fenced until the new policy is acknowledged.
         let _transition = self
             .mcp
             .as_ref()
             .map(|mcp| mcp.session.authority.policy_transition());
-        // Held until the new policy is committed below, so an Antigravity
-        // correction never sees the new native mode with the old policy.
-        let _serial = match self.dialect {
-            AcpDialect::Antigravity => Some(self.mode_lock.lock().await),
-            _ => None,
-        };
         if self.dialect.is_antigravity() {
             self.set_antigravity_mode(antigravity_native_mode(&mode)).await?;
         } else {
@@ -2086,7 +2152,7 @@ impl AcpSession {
             let mut state = self.state.lock().await;
             state.antigravity_native_mode = Some(native.to_string());
             state.antigravity_native_revision += 1;
-            antigravity_required_mode(native, &state.permission_mode).is_some()
+            antigravity_required_mode(native, if state.ask_turn { "plan" } else { &state.permission_mode }).is_some()
         };
         if !needs_correction {
             return;
@@ -2124,7 +2190,7 @@ impl AcpSession {
             state
                 .antigravity_native_mode
                 .as_deref()
-                .and_then(|native| antigravity_required_mode(native, &state.permission_mode))
+                .and_then(|native| antigravity_required_mode(native, if state.ask_turn { "plan" } else { &state.permission_mode }))
         };
         match target {
             Some(target) => self.set_antigravity_mode(target).await,
@@ -2358,7 +2424,16 @@ impl AcpSession {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let full_access = self.state.lock().await.permission_mode == "agent";
+        let (asking, full_access) = {
+            let state = self.state.lock().await;
+            (state.ask_turn, state.permission_mode == "agent")
+        };
+        if asking {
+            if let Some(denial) = super::protocol::ask_permission_denial(&request.params) {
+                let _ = self.child.respond(request.id, Ok(denial)).await;
+                return;
+            }
+        }
         // Antigravity's "allow always" can outlive this chat as a rule in the
         // user's own Antigravity settings, so Full access only ever answers
         // "allow once"; a request without one goes to the user instead.
@@ -2863,6 +2938,9 @@ impl AcpSession {
                 }
                 return;
             }
+            if self.state.lock().await.ask_turn {
+                return;
+            }
             if let Some(mcp) = &self.mcp {
                 mcp.session.set_mode(mode.clone());
             }
@@ -2885,7 +2963,7 @@ impl AcpSession {
             if let Some(native) = native {
                 self.apply_antigravity_native_mode(&native).await;
             }
-        } else if kind == "config_option_update" {
+        } else if kind == "config_option_update" && !self.state.lock().await.ask_turn {
             for option in config_options(update) {
                 if option.get("id").and_then(Value::as_str) == Some("mode")
                     || option.get("category").and_then(Value::as_str) == Some("mode")
@@ -5484,6 +5562,7 @@ mod tests {
         AcpSessionState {
             status: SessionStatus::Ready,
             active_turn: None,
+                ask_turn: false,
             model: None,
             permission_mode: "agent".into(),
             config_options: vec![],

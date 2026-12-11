@@ -60,7 +60,25 @@ use crate::execution::sanitize_gui_env_tokio;
 /// Agent rules in the user's config take precedence over this, so it is not
 /// what isolates chats: the gateway accepts a call only from the session its
 /// credential is bound to.
-pub(crate) const CONFIG_CONTENT: &str = r#"{"permission":{"codemux_*":"deny"}}"#;
+pub(crate) const LEGACY_ASK_AGENT: &str = "codemux-ask";
+pub(crate) const CONFIG_CONTENT: &str = r#"{
+    "permission": {"codemux_*": "deny"},
+    "agent": {
+        "codemux-ask": {
+            "mode": "primary",
+            "hidden": true,
+            "permission": {
+                "*": "deny",
+                "read": {"*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example": "allow"},
+                "grep": "allow",
+                "glob": "allow",
+                "list": "allow",
+                "webfetch": "allow",
+                "websearch": "allow"
+            }
+        }
+    }
+}"#;
 
 /// Crash recovery. Each server is recorded with the Codemux process that owns
 /// it; a later spawn kills the process group of any recorded server whose

@@ -22,6 +22,7 @@
 import {
   query as defaultQuery,
   type CanUseTool,
+  type HookCallback,
   type Options,
   type PermissionMode,
   type Query,
@@ -39,6 +40,7 @@ import {
   type RegisteredMcpTool,
 } from "./mcp-bridge.ts";
 import {
+  askToolDenial,
   makeCanUseTool,
   type ApprovalDecision,
   type PendingApprovals,
@@ -111,6 +113,7 @@ export interface SessionStartInput {
 
 /** Parameters for `send-turn`. */
 export interface SendTurnInput {
+  readOnly?: boolean;
   /** User text. */
   text: string;
   /** Per-turn model override (falls back to the session default). */
@@ -445,6 +448,22 @@ export class ClaudeSession {
   /** The `canUseTool` bridge, retained so a rebuilt query reuses the
    *  same closure over `pendingApprovals` and the emitter. */
   private readonly canUseTool: CanUseTool;
+  private readOnlyTurn = false;
+
+  // Auto-approved tools can skip canUseTool. The SDK runs PreToolUse before
+  // permission evaluation, including in sessions launched with Full access.
+  private readonly askPermissionHook: HookCallback = async (input) => {
+    if (!this.readOnlyTurn || input.hook_event_name !== "PreToolUse") return {};
+    const reason = askToolDenial(input.tool_name);
+    if (!reason) return {};
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+      },
+    };
+  };
   private readonly pluginPermissionHook: ReturnType<
     typeof createPluginPermissions
   >["hook"];
@@ -576,20 +595,17 @@ export class ClaudeSession {
         void this.flushMcpTools();
       },
     });
-    this.canUseTool = permissions.canUseTool;
+    this.canUseTool = async (name, toolInput, options) => {
+      const message = this.readOnlyTurn ? askToolDenial(name) : undefined;
+      return message
+        ? { behavior: "deny", message }
+        : permissions.canUseTool(name, toolInput, options);
+    };
     this.pluginPermissionHook = permissions.hook;
     this.resetPluginSessionRules = permissions.resetSessionRules;
     this.pluginBridgeGuard = permissions;
     const options = buildQueryOptions(input, this.canUseTool, permissions);
-    if (!input.managed)
-      options.hooks = {
-        PreToolUse: [
-          {
-            matcher: "^mcp__codemux__codemux_call_plugin_tool$",
-            hooks: [this.pluginPermissionHook],
-          },
-        ],
-      };
+    if (!input.managed) options.hooks = this.toolHooks();
     options.abortController = this.queryAbort;
 
     this.query = queryFactory({
@@ -605,6 +621,18 @@ export class ClaudeSession {
     });
 
     this.iterationTask = this.consumeMessages();
+  }
+
+  private toolHooks(): NonNullable<Options["hooks"]> {
+    return {
+      PreToolUse: [
+        {
+          matcher: "^mcp__codemux__codemux_call_plugin_tool$",
+          hooks: [async (...args) => this.readOnlyTurn ? {} : this.pluginPermissionHook(...args)],
+        },
+        { hooks: [this.askPermissionHook] },
+      ],
+    };
   }
 
   /** Drive the SDK's async iterator, forwarding every message to the
@@ -658,6 +686,7 @@ export class ClaudeSession {
               this.pluginBridgeGuard.cancelCall(block.tool_use_id);
         this.observeSdkSessionId(message);
         this.settleSteers(message);
+        if (message.type === "result" && !parentToolUseId) this.readOnlyTurn = false;
         this.emitter.notification("sdk-message", {
           threadId: this.threadId,
           message,
@@ -868,6 +897,9 @@ export class ClaudeSession {
     if (this.closed) {
       throw new Error("session is closed");
     }
+    if (input.readOnly && /^\/[\w:.-]+(?:\s|$)/.test(input.text.trimStart())) {
+      throw new Error("Leave Ask mode to run a native command.");
+    }
     // If a prior interrupt killed the query, transparently rebuild a
     // resumed one before enqueuing this turn.
     this.ensureLiveQuery(input.modelOverride);
@@ -889,12 +921,13 @@ export class ClaudeSession {
         });
       }
     }
-    this.mcpTurnActive = true;
     const msg = this.buildUserMessage(input.text, input.images);
+    this.readOnlyTurn = input.readOnly === true;
+    this.mcpTurnActive = true;
     // The CLI echoes a prompt's uuid in `user_message_uuids` only when the
     // prompt carries one; the host relies on that echo to steer.
     msg.uuid = crypto.randomUUID();
-    this.acceptsSteers = true;
+    this.acceptsSteers = !this.readOnlyTurn;
     // Retain the turn and grant it one stale-resume recovery attempt
     // before it's dispatched, so a self-heal can replay it verbatim.
     this.lastUserMessage = msg;
@@ -978,6 +1011,7 @@ export class ClaudeSession {
         });
       }
     } finally {
+      this.readOnlyTurn = false;
       this.interrupting = false;
     }
   }
@@ -1052,7 +1086,9 @@ export class ClaudeSession {
     this.acceptsSteers = false;
     this.pluginBridgeGuard.clearTickets();
     const stop =
-      this.pendingSteers.size > 0 ? this.retireForStop() : this.softInterrupt();
+      this.readOnlyTurn || this.pendingSteers.size > 0
+        ? this.retireForStop()
+        : this.softInterrupt();
     this.stopTask = stop;
     try {
       await stop;
@@ -1174,15 +1210,7 @@ export class ClaudeSession {
       this.canUseTool,
       this.pluginBridgeGuard,
     );
-    if (!rebuildInput.managed)
-      options.hooks = {
-        PreToolUse: [
-          {
-            matcher: "^mcp__codemux__codemux_call_plugin_tool$",
-            hooks: [this.pluginPermissionHook],
-          },
-        ],
-      };
+    if (!rebuildInput.managed) options.hooks = this.toolHooks();
     this.queryAbort = new AbortController();
     options.abortController = this.queryAbort;
     this.query = queryFactory({ prompt: this.promptQueue, options });

@@ -3685,20 +3685,20 @@ describe("AgentChatPane Grok live capability reconciliation", () => {
     );
   });
 
-  it("does not expose Plan or Ask as client-controlled Grok modes", async () => {
+  it("keeps the existing native permission mode when activating Ask", async () => {
     currentSliceOverrides = {
       "thread-x": { model: "grok-4.6", permissionMode: "agent" },
     };
     const { getByTestId } = render(<AgentChatPane pane={grokPane} />);
     await act(async () => {});
 
-    fireEvent.click(getByTestId("mode-activate-plan"));
-    fireEvent.click(getByTestId("mode-activate-ask"));
+    await act(async () => fireEvent.click(getByTestId("mode-activate-plan")));
+    await act(async () => fireEvent.click(getByTestId("mode-activate-ask")));
 
     expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatStopSession).not.toHaveBeenCalled();
-    expect(setModeMock).not.toHaveBeenCalled();
+    expect(setModeMock).toHaveBeenCalledExactlyOnceWith("thread-x", "ask");
     expect(setPermissionModeMock).not.toHaveBeenCalled();
   });
 
@@ -4074,45 +4074,20 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
   });
   afterEach(() => cleanup());
 
-  it("removing Ask pill with prior bypassPermissions restarts the session — does NOT call agentChatSetPermissionMode", async () => {
+  it("removing Ask keeps the chat's normal permissions and session", async () => {
     currentSliceOverrides = {
-      "thread-x": {
-        mode: "ask",
-        modePriorPermissionMode: "bypassPermissions",
-        permissionMode: "plan", // session is currently in plan
-        sessionLaunchMode: "plan",
-      },
+      "thread-x": { mode: "ask", permissionMode: "bypassPermissions" },
     };
 
-    const { container } = render(<AgentChatPane pane={pane} />);
+    const { getByTestId } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
-    const removeBtn = container.querySelector(
-      '[data-testid="mode-remove"]',
-    ) as HTMLButtonElement;
-    removeBtn.click();
-    // restartSessionWith fires-and-forgets an async IIFE — yield once
-    // to let the agentChatStartSession await resolve.
-    await Promise.resolve();
-    await Promise.resolve();
+    fireEvent.click(getByTestId("mode-remove"));
 
-    // The bug we are guarding against: live setter would reject with
-    // "Cannot set permission mode to bypassPermissions because the
-    // session was not launched with --dangerously-skip-permissions".
-    expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
-    // Silent restart re-launches with the prior mode in launch params
-    // so the SDK re-applies `--dangerously-skip-permissions`.
-    expect(agentChatStartSession).toHaveBeenCalled();
-    const startInput = vi.mocked(agentChatStartSession).mock.calls[0][2];
-    expect(startInput.thread_id).toBe("thread-x");
-    expect(startInput.permission_mode).toBe("bypassPermissions");
-    // UI snap: slice.permissionMode flips immediately, slice.mode
-    // returns to "default", priorPermissionMode is cleared.
-    expect(setPermissionModeMock).toHaveBeenCalledWith(
-      "thread-x",
-      "bypassPermissions",
-    );
     expect(setModeMock).toHaveBeenCalledWith("thread-x", "default");
-    expect(setModePriorMock).toHaveBeenCalledWith("thread-x", null);
+    expect(setPermissionModeMock).not.toHaveBeenCalled();
+    expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
+    expect(agentChatStartSession).not.toHaveBeenCalled();
+    expect(agentChatStopSession).not.toHaveBeenCalled();
   });
 
   it("removing Plan pill with prior 'default' uses the same restart pattern", async () => {
@@ -4215,7 +4190,7 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
     );
     cleanup();
 
-    const sendWith = async (mode: "plan" | "default") => {
+    const sendWith = async (mode: "plan" | "ask" | "default") => {
       currentSliceOverrides = {
         "thread-x": { mode, permissionMode: "workspace-write" },
       };
@@ -4233,6 +4208,7 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
         .permission_mode_override;
     };
     expect(await sendWith("plan")).toBe("plan");
+    expect(await sendWith("ask")).toBe("ask");
     // With the pill off the send names the thread's own mode, leaving Plan.
     expect(await sendWith("default")).toBe("workspace-write");
 
@@ -4337,9 +4313,9 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
     it("ignores a second mode change while the first waits on the provider", async () => {
       currentSliceOverrides = {
         "thread-x": {
-          mode: "ask",
+          mode: "plan",
           modePriorPermissionMode: "bypassPermissions",
-          permissionMode: "bypassPermissions",
+          permissionMode: "plan",
         },
       };
       liveSlice();
@@ -4360,7 +4336,7 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
       expect(currentSliceOverrides["thread-x"]?.mode).toBe("debug");
     });
 
-    it("OpenCode: Ask → Debug (the Shift+Tab cycle) leaves Plan first", async () => {
+    it("OpenCode: Ask → Debug keeps the restored chat permissions", async () => {
       currentSliceOverrides = {
         "thread-x": { permissionMode: "bypassPermissions" },
       };

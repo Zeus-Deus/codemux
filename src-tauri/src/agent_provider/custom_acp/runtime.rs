@@ -151,6 +151,7 @@ struct Pending {
 struct State {
     status: SessionStatus,
     active: Option<TurnId>,
+    ask_turn: bool,
     interrupted: bool,
     pending: HashMap<RequestId, Pending>,
     queued: VecDeque<Queued>,
@@ -614,6 +615,7 @@ impl Session {
             state: Mutex::new(State {
                 status: SessionStatus::Starting,
                 active: None,
+                ask_turn: false,
                 interrupted: false,
                 pending: HashMap::new(),
                 queued: VecDeque::new(),
@@ -1178,6 +1180,15 @@ impl Session {
             }
             return;
         };
+        if state.ask_turn {
+            if let Some(denial) = crate::agent_provider::acp::protocol::ask_permission_denial(&request.params) {
+                drop(state);
+                if !self.answer(request.id, Ok(denial)).await {
+                    self.fail_without_callbacks("ACP callback response transport failed").await;
+                }
+                return;
+            }
+        }
         if state.pending.len() >= PENDING_LIMIT {
             drop(state);
             let _ = self.answer(request.id, Ok(cancelled)).await;
@@ -1679,7 +1690,10 @@ impl Session {
         Ok(())
     }
     async fn validate_turn(&self, input: &SendTurnInput) -> Result<(), ProviderError> {
-        host_policy(input.permission_mode_override.as_deref())?;
+        input.require_prompt_for_ask()?;
+        if !input.is_ask() {
+            host_policy(input.permission_mode_override.as_deref())?;
+        }
         if !input.skill_invocations.is_empty() {
             return Err(invalid("Custom ACP does not support Codemux skill injection; use the agent's own cwd skills"));
         }
@@ -1809,6 +1823,7 @@ impl Session {
         mut claim: Option<HoldClaim>,
     ) {
         loop {
+            self.state.lock().await.ask_turn = input.is_ask();
             let queued_id = match &claim { Some(HoldClaim::Release(id)) => Some(id.clone()), _ => None };
             let disposed = input.queued_delivery_state() == crate::agent_provider::types::QueuedDeliveryState::Disposed;
             if !disposed && self.turn_admitted(&turn).await {
@@ -2043,6 +2058,7 @@ impl Session {
                 });
             }
             state.active = None;
+            state.ask_turn = false;
             state.interrupted = false;
             if !self.child.is_alive() {
                 drop(state);

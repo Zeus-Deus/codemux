@@ -55,7 +55,7 @@ import {
 } from "@/lib/agent-chat/event-batcher";
 import { contextUsageForProvider, resolveContextWindowTokens } from "@/lib/agent-chat/context-usage";
 import { applyAllPrefixes } from "@/lib/agent-chat/mode-prefix";
-import { codexTurnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
+import { turnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
 import {
   resolveSkillSelection,
   skillsForProvider,
@@ -2008,7 +2008,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         images: imageRefs,
         model_override: null,
         effort_override: plan.effortOverride,
-        permission_mode_override: codexTurnPermissionOverride(
+        permission_mode_override: turnPermissionOverride(
           provider,
           mode,
           permissionMode,
@@ -3027,20 +3027,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     [threadId, provider, handleRespond, markRequestResolved],
   );
 
-  // Composer-level mode pill activation. Plan and Ask both flip the
-  // live session to `permission_mode: "plan"` via `setPermissionMode`
-  // (no restart per Research 1) — Plan because the SDK enforces the
-  // read-only contract via the picker semantics, Ask because we want
-  // the same SDK-level write enforcement under the hood (the per-turn
-  // prompt wrapper handled in `applyAllPrefixes` tells the model to
-  // answer conversationally instead of calling ExitPlanMode). The
-  // prior picker value is stashed so toggle-off can restore it.
-  // Debug doesn't override permission_mode — it's prompt-wrapper-only
-  // enforcement, so the slice flip is the entire activation.
-  /** Turn the Plan or Ask pill off and put the session back in the mode the
-   *  pill was turned on from. Resolves false, leaving the pill on, when the
-   *  provider refuses. Shared by the pill's remove button and by moving from
-   *  Plan or Ask to Debug, which must not leave the session read-only. */
+  /** Restore the session setting when leaving the Plan pill. */
   const leavePlanPill = useCallback(async (): Promise<boolean> => {
     if (!threadId) return false;
     const currentSlice = useAgentChatStore.getState().threads[threadId];
@@ -3091,40 +3078,26 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     async (newMode: ActivePillMode) => {
       if (!threadId) return;
       if (grokConfigurationBusy || restartInFlightRef.current) return;
-      if (provider === "grok" && (newMode === "plan" || newMode === "ask")) {
-        toast.error("Grok does not expose a client-controlled read-only mode.");
+      if (provider === "grok" && newMode === "plan") {
+        toast.error("Plan mode is unavailable for this provider.");
         return;
       }
       const currentSlice = useAgentChatStore.getState().threads[threadId];
-      if (!currentSlice) return;
-      if (currentSlice.mode === newMode) return;
-      const inPlan = currentSlice.mode === "plan" || currentSlice.mode === "ask";
-      if (inPlan && (newMode === "plan" || newMode === "ask")) {
-        // Plan and Ask share the session's read-only mode: only the pill
-        // changes, and the mode to restore stays the one Plan came from.
-        setStoreMode(threadId, newMode);
-        return;
-      }
-      if (provider === "codex" && (newMode === "plan" || newMode === "ask")) {
-        // Codex plans per turn: each send carries the pill (see the send
-        // path), so its session and permission mode stay as they are.
-        setStoreMode(threadId, newMode);
-        return;
-      }
-      if (newMode === "plan" || newMode === "ask") {
+      if (!currentSlice || currentSlice.mode === newMode) return;
+      if (currentSlice.mode === "plan" && !(await leavePlanPill())) return;
+      if (newMode === "plan" && provider !== "codex") {
         const priorMode = currentSlice.permissionMode;
         try {
           await agentChatSetPermissionMode(provider, threadId, "plan");
         } catch (err) {
-          const label = newMode === "plan" ? "Plan" : "Ask";
-          toast.error(`Failed to activate ${label} mode: ${err}`);
+          toast.error(`Failed to activate Plan mode: ${err}`);
           return;
         }
         setStoreModePriorPermissionMode(threadId, priorMode);
         setStorePermissionMode(threadId, "plan");
         setSessionLaunchMode(threadId, "plan");
         setStoreMode(threadId, newMode);
-        // The Plan/Ask pill is a TRANSIENT, session-live override that
+        // The Plan pill is a TRANSIENT, session-live override that
         // lives only in the in-memory slice (`mode` +
         // `modePriorPermissionMode`) — neither is persisted. But
         // `agent_chat_set_permission_mode` just wrote "plan" to the DB
@@ -3142,8 +3115,6 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
           );
         });
       } else {
-        // Debug edits code, so Plan or Ask is left before it turns on.
-        if (inPlan && !(await leavePlanPill())) return;
         setStoreMode(threadId, newMode);
       }
     },
@@ -3192,7 +3163,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         model_override: null,
         effort_override: null,
         // Cleanup edits files, so it never runs in a Codex Plan turn.
-        permission_mode_override: codexTurnPermissionOverride(
+        permission_mode_override: turnPermissionOverride(
           provider,
           "default",
           permissionMode,
@@ -3221,24 +3192,12 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     });
   }, []);
 
-  // Composer-level mode pill removal. Plan and Ask both restore the
-  // stashed prior `permissionMode` via a silent session restart
-  // rather than the live `setPermissionMode` setter — the SDK only
-  // honours `--dangerously-skip-permissions` at launch time, so a
-  // live switch BACK to `bypassPermissions` is rejected even though
-  // the session was originally launched with the flag. Restarting
-  // with the prior mode in launch params re-applies the flag
-  // correctly. Transcript + pickers carry across via
-  // `migrateThreadId`. Debug pops the cleanup-or-leave dialog when
-  // markers exist; otherwise it just flips the slice back to default.
-  // Missing prior falls back to the provider's default mode so the
-  // session is never left in an orphan state.
   const removeMode = useCallback(async () => {
     if (!threadId) return;
     if (grokConfigurationBusy || restartInFlightRef.current) return;
     const currentSlice = useAgentChatStore.getState().threads[threadId];
     if (!currentSlice) return;
-    if (currentSlice.mode === "plan" || currentSlice.mode === "ask") {
+    if (currentSlice.mode === "plan") {
       await leavePlanPill();
       return;
     }

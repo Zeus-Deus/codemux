@@ -54,7 +54,11 @@ import { parseSqliteTimestamp } from "@/lib/agent-chat/session-history";
 import { useAppStore } from "@/stores/app-store";
 import { useCustomAcpThread } from "@/hooks/use-custom-acp-thread";
 import { useCustomAcp } from "@/stores/custom-acp-store";
-import { isChatModeSupported } from "@/lib/agent-chat/mode-compatibility";
+import {
+  askModeDescription,
+  DEBUG_MODE_DESCRIPTION,
+  isChatModeSupported,
+} from "@/lib/agent-chat/mode-compatibility";
 import { buildSkillCommands } from "@/lib/agent-chat/skill-commands";
 import { skillsForProvider } from "@/lib/agent-chat/skill-tokens";
 import {
@@ -788,12 +792,14 @@ export function Composer({
         onDeactivate: onModeRemove,
       }).map((item) => ({
         ...item,
+        description: item.id === "mode:ask"
+          ? askModeDescription(provider, sessionProviderLabel(provider))
+          : item.description,
         disabled:
-          item.disabled || provider === "acp" ||
+          item.disabled ||
           !configurationEnabled ||
-          (item.id === "mode:plan" &&
-            !isChatModeSupported(provider, "plan")) ||
-          (item.id === "mode:ask" && !isChatModeSupported(provider, "ask")),
+          (item.id === "mode:plan" && !isChatModeSupported(provider, "plan")) ||
+          (item.id === "mode:debug" && !isChatModeSupported(provider, "debug")),
       })),
     [
       mode,
@@ -1934,20 +1940,17 @@ export function Composer({
         {
           id: "mode:debug",
           label: "Debug",
-          description: "Add diagnostic logs to find bugs",
+          description: DEBUG_MODE_DESCRIPTION,
           command: "/debug",
           icon: Bug,
           group: "MODES",
-          disabled: !configurationEnabled || mode === "debug",
+          disabled: !configurationEnabled || mode === "debug" || !isChatModeSupported(provider, "debug"),
           onSelect: () => {},
         },
         {
           id: "mode:ask",
           label: "Ask",
-          description:
-            provider === "grok"
-              ? "Grok does not expose a client-controlled read-only mode"
-              : "Read-only conversational mode",
+          description: askModeDescription(provider, sessionProviderLabel(provider)),
           command: "/ask",
           icon: MessageCircleQuestion,
           group: "MODES",
@@ -2937,16 +2940,9 @@ export function Composer({
     // textarea via native tab navigation.
     if (e.shiftKey && e.key === "Tab") {
       e.preventDefault();
-      if (!configurationEnabled || provider === "acp") return;
-      // Grok exposes ask/agent as restart-scoped permissions, not the
-      // client-controlled Plan/Ask chat modes. Keep keyboard cycling useful
-      // by skipping those two unsupported states.
-      const next =
-        !isChatModeSupported(provider, "plan")
-          ? mode === "debug"
-            ? "default"
-            : "debug"
-          : nextModeInCycle(mode);
+      if (!configurationEnabled) return;
+      let next = nextModeInCycle(mode);
+      while (!isChatModeSupported(provider, next)) next = nextModeInCycle(next);
       if (next === "default") {
         onModeRemove();
       } else {
@@ -3182,6 +3178,7 @@ export function Composer({
         {/* The active mode's tab rides the box's top edge, so the stack
             reads strip → tab → box. */}
         <ModeTab
+          provider={provider}
           mode={mode === "default" ? null : (mode as ActivePillMode)}
           onRemove={handleModeTabLeave}
         />
@@ -3318,7 +3315,7 @@ export function Composer({
               // Shift+Tab in the textarea cycles these modes; nothing
               // else names that shortcut.
               groupShortcuts={
-                configurationEnabled && provider !== "acp" ? MODE_CYCLE_SHORTCUT : undefined
+                configurationEnabled ? MODE_CYCLE_SHORTCUT : undefined
               }
               headerSlot={
                 footerLadder.configInMenu && provider !== "acp" && attachSubmode === "main" ? (
@@ -3864,7 +3861,7 @@ function placeholderForMode(mode: ChatMode, isDraft: boolean): string {
     case "plan":
       return "Plan and design before coding…";
     case "ask":
-      return "Ask questions without making changes…";
+      return "Ask about the code…";
     case "debug":
       return "Debug and troubleshoot issues…";
     case "default":

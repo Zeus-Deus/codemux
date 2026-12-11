@@ -239,6 +239,8 @@ const sendTurn: MethodHandler = async (params) => {
   const session = getSession(threadId);
   const text = asString(p["text"], "text");
   const input: SendTurnInput = { text };
+  const readOnly = optBoolean(p["readOnly"], "readOnly");
+  if (readOnly !== undefined) input.readOnly = readOnly;
   const modelOverride = optString(p["modelOverride"], "modelOverride");
   if (modelOverride !== undefined) input.modelOverride = modelOverride;
   // Stage 6 — image attachments. Bytes arrive base64-encoded so the

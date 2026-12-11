@@ -1827,9 +1827,7 @@ export interface AgentChatSendTurnInput {
   model_override: string | null;
   /** Codex only — per-turn effort. Claude ignores this. */
   effort_override?: string | null;
-  /** Codex only (future) — per-turn permission-mode override via
-   *  `sandboxPolicy` on `turn/start`. Wired in the backend struct;
-   *  MVP Codex UI still round-trips mode via session restart. */
+  /** Per-turn mode, including the Ask policy captured on queued sends. */
   permission_mode_override?: string | null;
   /** Follow-up queueing — optimistic-send correlation token. When the
    *  turn is queued behind an active turn the backend echoes this on the

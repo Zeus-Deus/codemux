@@ -214,6 +214,10 @@ pub enum ThreadStartResponse {
         /// mode its last turn ran in. Absent from older servers.
         #[serde(default, rename = "collaborationMode")]
         collaboration_mode: Option<ReportedCollaborationMode>,
+        #[serde(default, rename = "approvalPolicy")]
+        approval_policy: Option<Value>,
+        #[serde(default)]
+        sandbox: Option<Value>,
     },
     /// Legacy shape: flat `threadId` string.
     Flat {
@@ -238,6 +242,17 @@ impl ThreadStartResponse {
         match self {
             Self::Nested { model, .. } => model.as_deref(),
             Self::Flat { .. } => None,
+        }
+    }
+
+    pub fn turn_policy(&self) -> Option<(Value, Value)> {
+        match self {
+            Self::Nested { sandbox: Some(sandbox), approval_policy: Some(approval), .. }
+                if sandbox["type"].is_string() && (approval.is_string() || approval.is_object()) =>
+            {
+                Some((approval.clone(), sandbox.clone()))
+            }
+            _ => None,
         }
     }
 

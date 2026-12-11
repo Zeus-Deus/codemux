@@ -10,6 +10,26 @@ use serde_json::{json, Value};
 
 use crate::agent_provider::TaskStatus;
 
+/// A read-only turn can only grant approvals for known read operations.
+pub(crate) fn ask_permission_denial(params: &Value) -> Option<Value> {
+    match params.pointer("/toolCall/kind").and_then(Value::as_str) {
+        Some("read" | "search" | "fetch" | "think") => return None,
+        _ => {}
+    }
+    let reject = params["options"].as_array().and_then(|options| {
+        options.iter().find_map(|option| {
+            (option["kind"] == "reject_once")
+                .then(|| option["optionId"].as_str())
+                .flatten()
+        })
+    });
+    let outcome = match reject {
+        Some(option_id) => json!({"outcome": "selected", "optionId": option_id}),
+        None => json!({"outcome": "cancelled"}),
+    };
+    Some(json!({"outcome": outcome}))
+}
+
 /// ACP initialize payload shared by every Codemux ACP driver.
 ///
 /// `configOptions.boolean` lets newer agents advertise boolean selectors,
@@ -424,6 +444,29 @@ pub fn plan_entry_status(status: Option<&str>) -> TaskStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_turn_policy_rejects_mutations_without_remembering_a_rule() {
+        let params = |kind| json!({
+            "toolCall": {"kind": kind},
+            "options": [
+                {"kind": "allow_once", "optionId": "allow"},
+                {"kind": "reject_always", "optionId": "remember"},
+                {"kind": "reject_once", "optionId": "deny"}
+            ]
+        });
+        for kind in ["edit", "execute", "delete", "move", "other"] {
+            assert_eq!(
+                ask_permission_denial(&params(kind)),
+                Some(json!({"outcome": {"outcome": "selected", "optionId": "deny"}})),
+            );
+        }
+        assert!(ask_permission_denial(&params("search")).is_none());
+        assert_eq!(
+            ask_permission_denial(&json!({"options": []})),
+            Some(json!({"outcome": {"outcome": "cancelled"}})),
+        );
+    }
 
     #[test]
     fn cancelled_tool_calls_and_plan_steps_settle() {

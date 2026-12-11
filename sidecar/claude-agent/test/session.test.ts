@@ -417,6 +417,64 @@ test("sendTurn enqueues a user message that the fake query receives", async () =
   await session.close();
 });
 
+describe("read-only Ask turns", () => {
+  const signal = new AbortController().signal;
+  const toolOptions = { signal, toolUseID: "ask-test" };
+  const preToolUse = (toolName: string) => {
+    const hook = fake.capturedOptions?.hooks?.PreToolUse?.find(({ matcher }) => !matcher)?.hooks[0];
+    if (!hook) throw new Error("Missing read-only permission hook");
+    return hook({
+      hook_event_name: "PreToolUse",
+      tool_name: toolName,
+      tool_input: {},
+      tool_use_id: "ask-test",
+      session_id: "session",
+      transcript_path: "/fixture",
+      cwd: "/fixture",
+    }, "ask-test", { signal });
+  };
+
+  test("denies writes and shell before approval, including in Full access", async () => {
+    const { emit, events } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+
+    for (const name of ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash", "Agent", "mcp__example__write"]) {
+      expect(await preToolUse(name)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("read-only") },
+      });
+      expect(await fake.capturedOptions?.canUseTool?.(name, {}, toolOptions)).toMatchObject({
+        behavior: "deny",
+        message: expect.stringContaining("read-only"),
+      });
+    }
+    for (const name of ["Read", "Grep", "Glob", "WebFetch"]) {
+      expect(await preToolUse(name)).toEqual({});
+    }
+    expect(events.some(({ method }) => method === "request-opened")).toBe(false);
+
+    fake.emit(mkSuccessResult());
+    await Bun.sleep(0);
+    expect(await preToolUse("Write")).toEqual({});
+    expect(fake.setPermissionModeCalls).toEqual([]);
+    await session.close();
+  });
+
+  test("interrupt retires the Ask query and the next ordinary turn keeps Full access", async () => {
+    const { emit } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    fake.emit(mkAssistant("ask-session"));
+    await Bun.sleep(0);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+    await session.interrupt();
+    await session.sendTurn({ text: "Make the change" });
+
+    expect(fake.capturedOptions?.permissionMode).toBe("bypassPermissions");
+    expect(await preToolUse("Write")).toEqual({});
+    await session.close();
+  });
+});
+
 test("unchanged first-turn model does not block on the uninitialized SDK control channel", async () => {
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput({ model: "configured-model" }), emit);
