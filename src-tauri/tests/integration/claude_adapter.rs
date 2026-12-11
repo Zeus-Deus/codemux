@@ -3593,6 +3593,17 @@ fn ask_after_send(thread: &str, session: &str) -> serde_json::Value {
             }] } } } })
 }
 
+/// The host's immediate "shown to the user" receipt for that call.
+fn ask_receipt_after_send(thread: &str, session: &str) -> serde_json::Value {
+    json!({ "after": "send-turn", "delay_ms": 15, "emit": "notification",
+        "method": "sdk-message",
+        "params": { "threadId": thread, "message": {
+            "type": "user", "session_id": session,
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "toolu_ask", "content": "Shown to the user"
+            }] } } } })
+}
+
 fn answer_input(
     thread: &str,
     question: &codemux_lib::agent_provider::UserQuestionSet,
@@ -3638,6 +3649,7 @@ async fn ask_user_async_answer_steers_into_the_running_turn_then_starts_a_turn_w
         session_id_after_send(thread, "sess-1"),
         echo_after_send(thread),
         ask_after_send(thread, "sess-1"),
+        ask_receipt_after_send(thread, "sess-1"),
         result_after("steer-turn", 20, thread, json!("$steered")),
     ]));
     let script_path = script.path.to_string_lossy().into_owned();
@@ -3654,6 +3666,7 @@ async fn ask_user_async_answer_steers_into_the_running_turn_then_starts_a_turn_w
     let question = asked_question(&mut stream).await;
     assert_eq!(question.id, "claude:sess-1:toolu_ask");
     assert_eq!(question.target, "sess-1");
+    assert_eq!(question.source_turn_id, first.turn_id.0, "the asking turn is stamped");
     assert_eq!(question.questions[0].title, "Which database?");
     assert_eq!(question.questions[0].options, vec!["SQLite", "Postgres"]);
 
@@ -3701,6 +3714,7 @@ async fn ask_user_async_answer_queues_behind_a_turn_that_cannot_be_steered() {
     let script = write_script(json!([
         session_id_after_send(thread, "sess-q"),
         ask_after_send(thread, "sess-q"),
+        ask_receipt_after_send(thread, "sess-q"),
         result_after("send-turn", 300, thread, json!([])),
     ]));
     let script_path = script.path.to_string_lossy().into_owned();
@@ -3722,5 +3736,44 @@ async fn ask_user_async_answer_queues_behind_a_turn_that_cannot_be_steered() {
         matches!(&delivery, QuestionDelivery::NewTurn { turn_id } if *turn_id != first.turn_id && !turn_id.0.is_empty()),
         "{delivery:?}"
     );
+    provider.stop_session(ThreadId(thread.into())).await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_user_async_answers_the_resumed_conversation_until_a_resume_fallback() {
+    use codemux_lib::agent_provider::{QuestionDelivery, QuestionDeliveryError, UserQuestion, UserQuestionSet};
+    // After an app restart the SDK session id is unknown until the first
+    // message, so the resumed id stands in. A resume fallback replaces it.
+    let thread = "t-ask-async-resume";
+    let script = write_script(json!([
+        { "after": "send-turn", "delay_ms": 0, "emit": "notification", "method": "resume-fallback",
+          "params": { "threadId": thread, "staleSessionId": "sess-old" } },
+        session_id_after_send(thread, "sess-new"),
+        result_after("send-turn", 30, thread, json!([])),
+    ]));
+    let script_path = script.path.to_string_lossy().into_owned();
+    let wrapper = wrapper_with_env(&[("FAKE_CLAUDE_SIDECAR_SCRIPT", script_path.as_str())]);
+    let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
+    let mut input = start_input(thread);
+    input.resume_cursor = Some(json!({ "resume": "sess-old" }));
+    provider.start_session(input).await.unwrap();
+    let mut stream = provider.event_stream();
+    let question = UserQuestionSet {
+        id: "claude:sess-old:toolu_old".into(),
+        target: "sess-old".into(),
+        source_item_id: "toolu_old".into(),
+        source_turn_id: "turn-old".into(),
+        text: String::new(),
+        questions: vec![UserQuestion { title: "Which database?".into(), options: vec![] }],
+        subagent_id: None,
+    };
+
+    let first = provider.answer_question(answer_input(thread, &question, "SQLite")).await.unwrap();
+    let QuestionDelivery::NewTurn { turn_id } = first else { panic!("{first:?}") };
+    let _ = lifecycle_until(&mut stream, 2000, |ev| matches!(ev,
+        ProviderRuntimeEvent::TurnCompleted { turn_id: done, .. } if *done == turn_id)).await;
+
+    let refused = provider.answer_question(answer_input(thread, &question, "Postgres")).await;
+    assert!(matches!(refused, Err(QuestionDeliveryError::Rejected(_))), "{refused:?}");
     provider.stop_session(ThreadId(thread.into())).await.ok();
 }

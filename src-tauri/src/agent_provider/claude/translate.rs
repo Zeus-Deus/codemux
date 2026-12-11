@@ -98,9 +98,10 @@ pub struct SubagentDemux {
     /// The context meter never needed this because it treats usage as an
     /// occupancy *level* it overwrites, not a sum.
     usage_by_message: HashMap<String, UsageSplit>,
-    /// `ask_user_async` calls shown as question cards; their immediate
-    /// "shown to the user" tool results are not rendered.
-    async_questions: std::collections::HashSet<String>,
+    /// Valid `ask_user_async` calls awaiting the host's receipt, by
+    /// tool_use_id: the question card, and the tool card shown instead if
+    /// the call fails (a deny rule, a hook, a transport error).
+    async_questions: HashMap<String, (ProviderRuntimeEvent, ProviderRuntimeEvent)>,
 }
 
 /// A non-overlapping token split, in the shape
@@ -919,6 +920,8 @@ fn translate_assistant(
         .get("message")
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_array());
+    // A block held back until a later message, not an unrecognized one.
+    let mut deferred = false;
     if let Some(blocks) = content {
         for block in blocks {
             let Some(bty) = block.get("type").and_then(|v| v.as_str()) else {
@@ -977,7 +980,8 @@ fn translate_assistant(
                             );
                         }
                     }
-                    // A valid `ask_user_async` call is the question card itself.
+                    // A valid `ask_user_async` call becomes the question card
+                    // once the host confirms it was shown (`translate_user`).
                     if crate::commands::async_questions::is_ask_user_async_name(&tool_name) {
                         if let Some(event) = async_question_event(
                             thread_id,
@@ -987,8 +991,18 @@ fn translate_assistant(
                             &input,
                             subagent_id.clone(),
                         ) {
-                            demux.async_questions.insert(tool_use_id.clone());
-                            out.push(event);
+                            let tool_card = ProviderRuntimeEvent::ItemCompleted {
+                                thread_id: thread_id.clone(),
+                                turn_id: turn_id.clone(),
+                                item: CompletedItem::ToolUse {
+                                    tool_name,
+                                    input,
+                                    tool_use_id: tool_use_id.clone(),
+                                },
+                                subagent_id: subagent_id.clone(),
+                            };
+                            demux.async_questions.insert(tool_use_id, (event, tool_card));
+                            deferred = true;
                             continue;
                         }
                     }
@@ -1043,7 +1057,7 @@ fn translate_assistant(
             }
         }
     }
-    if out.is_empty() {
+    if out.is_empty() && !deferred {
         // Nothing mapped — emit a warning so we know the variant
         // was seen.
         out = warning(thread_id, "assistant message with no recognized blocks", msg);
@@ -1525,10 +1539,14 @@ fn translate_user(
                     out.push(event);
                 }
             }
-            // The host's "shown to the user" receipt for a question card.
-            // A failure still renders, so the user sees why it went wrong.
-            if demux.async_questions.remove(&tool_use_id) && !is_error {
-                continue;
+            // The host's receipt for `ask_user_async`: shown, so the card
+            // appears; refused, so the call renders as a failed tool.
+            if let Some((card, tool_card)) = demux.async_questions.remove(&tool_use_id) {
+                if !is_error {
+                    out.push(card);
+                    continue;
+                }
+                out.push(tool_card);
             }
             // Parent-level completion of the active Workflow tool run.
             if parent.is_none() && demux.active_workflow.as_deref() == Some(tool_use_id.as_str())
@@ -2330,54 +2348,56 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn ask_user_async_becomes_a_question_card_and_hides_its_receipt() {
+    fn ask_user_async_becomes_a_question_card_once_the_host_shows_it() {
         let thread = ThreadId("t".into());
         let mut demux = SubagentDemux::default();
-        let call = |input: serde_json::Value, parent: Option<&str>| json!({
-            "type": "assistant", "session_id": "sess", "turn_id": "turn-1",
-            "parent_tool_use_id": parent,
+        // Real SDK messages carry no turn id; the session stamps the active turn.
+        let call = |id: &str, input: serde_json::Value, parent: Option<&str>| json!({
+            "type": "assistant", "session_id": "sess", "parent_tool_use_id": parent,
             "message": { "role": "assistant", "content": [{
-                "type": "tool_use", "id": "toolu_1",
+                "type": "tool_use", "id": id,
                 "name": "mcp__codemux__mcp__codemux__ask_user_async", "input": input }] } });
-        let events = translate_sdk_message_with(
-            &thread,
-            &call(json!({"context": "Picking storage.", "questions": [{"question": "Which DB?"}]}), None),
-            &mut demux,
-        );
+        let receipt = |id: &str, is_error: bool, parent: Option<&str>| json!({
+            "type": "user", "parent_tool_use_id": parent,
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": id, "content": "Shown", "is_error": is_error }] } });
+        let valid = json!({"context": "Picking storage.", "questions": [{"question": "Which DB?"}]});
+
+        // Nothing renders until the host confirms; no warning either.
+        assert!(translate_sdk_message_with(&thread, &call("toolu_1", valid.clone(), None), &mut demux).is_empty());
+        let events = translate_sdk_message_with(&thread, &receipt("toolu_1", false, None), &mut demux);
         let [ProviderRuntimeEvent::QuestionsAsked { question, .. }] = events.as_slice() else {
             panic!("{events:?}");
         };
         assert_eq!(question.id, "claude:sess:toolu_1");
         assert_eq!(question.target, "sess");
         assert_eq!(question.source_item_id, "toolu_1");
-        assert_eq!(question.source_turn_id, "turn-1");
         assert_eq!(question.text, "Picking storage.");
         assert!(question.questions[0].options.is_empty());
         assert!(question.subagent_id.is_none());
 
-        // The host's immediate receipt is not shown; an error result is.
-        let result = |is_error: bool| json!({
-            "type": "user", "message": { "role": "user", "content": [{
-                "type": "tool_result", "tool_use_id": "toolu_1", "content": "Shown", "is_error": is_error }] } });
-        assert!(translate_sdk_message_with(&thread, &result(false), &mut demux).is_empty());
+        // A call the host never showed (deny rule, hook, transport) is a
+        // failed tool call, never an answerable card.
+        translate_sdk_message_with(&thread, &call("toolu_2", valid.clone(), None), &mut demux);
+        let events = translate_sdk_message_with(&thread, &receipt("toolu_2", true, None), &mut demux);
         assert!(matches!(
-            translate_sdk_message_with(&thread, &result(true), &mut demux).as_slice(),
-            [ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolResult { .. }, .. }]
-        ));
+            events.as_slice(),
+            [
+                ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { .. }, .. },
+                ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolResult { is_error: true, .. }, .. },
+            ]
+        ), "{events:?}");
 
         // Invalid input stays an ordinary tool card beside the host's refusal.
-        let events = translate_sdk_message_with(&thread, &call(json!({"questions": []}), None), &mut demux);
+        let events = translate_sdk_message_with(&thread, &call("toolu_3", json!({"questions": []}), None), &mut demux);
         assert!(matches!(
             events.as_slice(),
             [ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { .. }, .. }]
         ), "{events:?}");
 
         // A subagent's question keeps its attribution.
-        let events = translate_sdk_message_with(
-            &thread,
-            &call(json!({"questions": [{"question": "Which DB?"}]}), Some("toolu_agent")),
-            &mut demux,
-        );
+        translate_sdk_message_with(&thread, &call("toolu_4", valid, Some("toolu_agent")), &mut demux);
+        let events = translate_sdk_message_with(&thread, &receipt("toolu_4", false, Some("toolu_agent")), &mut demux);
         assert!(matches!(
             events.first(),
             Some(ProviderRuntimeEvent::QuestionsAsked { question, .. }) if question.subagent_id.as_deref() == Some("toolu_agent")
@@ -2397,6 +2417,7 @@ mod tests {
             }
         })
     }
+
 
     #[test]
     fn assistant_text_emits_item_completed() {

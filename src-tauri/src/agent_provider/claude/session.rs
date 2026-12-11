@@ -1948,6 +1948,11 @@ fn stamp_turn_id(event: &mut ProviderRuntimeEvent, active: Option<&TurnId>) {
                 *turn_id = active.clone();
             }
         }
+        ProviderRuntimeEvent::QuestionsAsked { question, .. } => {
+            if question.source_turn_id.is_empty() {
+                question.source_turn_id = active.0.clone();
+            }
+        }
         _ => {}
     }
 }

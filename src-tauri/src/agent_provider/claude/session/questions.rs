@@ -29,6 +29,9 @@ const REMEMBERED_ANSWERS: usize = 64;
 /// How often a queued answer rechecks that it is still queued, in case its
 /// dispatch event was missed.
 const QUEUE_RECHECK: Duration = Duration::from_secs(5);
+/// Consecutive rechecks that must miss a queued answer before it is
+/// reported lost.
+const MISSING_RECHECKS: u32 = 3;
 
 const SUBAGENT_PREFIX: &str = "Answer to a question one of your subagents asked with ask_user_async. Pass it on if that subagent still needs it.\n\n";
 const OTHER_CONVERSATION: &str = "This question came from a Claude conversation that is no longer the live one, so the answer was not sent. Your answer has been kept; continue in the chat instead.";
@@ -127,6 +130,10 @@ impl ClaudeSession {
         queued_id: &str,
     ) -> Result<QuestionDelivery, QuestionDeliveryError> {
         use QuestionDeliveryError::Unknown;
+        // Rechecks in a row that found the item neither queued nor
+        // dispatching. A steered queue item is briefly in neither state
+        // while its steer RPC is in flight, so one miss is not proof.
+        let mut missing = 0;
         loop {
             let event = match tokio::time::timeout(QUEUE_RECHECK, events.recv()).await {
                 Ok(Ok(event)) => event,
@@ -140,19 +147,22 @@ impl ClaudeSession {
                     let state = self.state.lock().await;
                     let queued = state.queued_turns.iter().any(|q| q.queued_id == queued_id);
                     if queued || state.dispatching {
+                        missing = 0;
                         continue;
                     }
                     drop(state);
                     // Gone from the queue: its outcome is either still in the
-                    // channel or was missed.
-                    match drain_outcome(events, queued_id) {
-                        Some(outcome) => return outcome,
-                        None => {
-                            return Err(Unknown(
-                                "Lost track of the queued answer. Check the conversation before sending it again.".into(),
-                            ))
-                        }
+                    // channel, still on its way, or was missed.
+                    if let Some(outcome) = drain_outcome(events, queued_id) {
+                        return outcome;
                     }
+                    missing += 1;
+                    if missing < MISSING_RECHECKS {
+                        continue;
+                    }
+                    return Err(Unknown(
+                        "Lost track of the queued answer. Check the conversation before sending it again.".into(),
+                    ));
                 }
             };
             if let Some(outcome) = queued_outcome(&event, queued_id) {
