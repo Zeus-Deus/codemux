@@ -113,6 +113,8 @@ export interface SessionStartInput {
 export interface SendTurnInput {
   /** User text. */
   text: string;
+  /** Matches the host turn journal so a checkpoint can find this prompt. */
+  promptId?: NonNullable<SDKUserMessage["uuid"]>;
   /** Per-turn model override (falls back to the session default). */
   modelOverride?: string;
   /** Inline image attachments. Bytes arrive base64-encoded so the
@@ -901,7 +903,7 @@ export class ClaudeSession {
     const msg = this.buildUserMessage(input.text, input.images);
     // The CLI echoes a prompt's uuid in `user_message_uuids` only when the
     // prompt carries one; the host relies on that echo to steer.
-    msg.uuid = crypto.randomUUID();
+    msg.uuid = input.promptId ?? crypto.randomUUID();
     this.acceptsSteers = true;
     // Retain the turn and grant it one stale-resume recovery attempt
     // before it's dispatched, so a self-heal can replay it verbatim.

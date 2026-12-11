@@ -74,6 +74,64 @@ export async function forkClaudeSession(
   return { sessionId };
 }
 
+/** Rewind uses the UUID that Codemux assigned to the prompt at dispatch.
+ * The SDK forks inclusively, so the prompt's parent is the last kept entry,
+ * including when it is a transcript-only attachment or tool result. */
+export async function rewindClaudeSession(
+  input: { sessionId: string; dir: string; promptId: string },
+  deps: ForkSessionDeps = defaultDeps,
+): Promise<{ sessionId: string | null; promptIds: Record<string, string> }> {
+  const { sessionId, dir, promptId } = input;
+  const messages = await deps.getSessionMessages(sessionId, { dir, includeSystemMessages: true });
+  const targetIndex = messages.findIndex((message) => message.type === "user" && message.uuid === promptId);
+  if (targetIndex < 0) throw new Error(NOT_FOUND);
+
+  const entries = await transcriptEntries(deps.configDir(), sessionId);
+  const target = entries.find((entry) => entry.uuid === promptId && entry.type === "user");
+  if (target?.parentUuid === null && targetIndex === 0) {
+    return { sessionId: null, promptIds: {} };
+  }
+  if (typeof target?.parentUuid !== "string") throw new Error(NOT_FOUND);
+
+  const fork = await deps.forkSession(sessionId, { dir, upToMessageId: target.parentUuid });
+  const kept = await transcriptEntries(deps.configDir(), fork.sessionId);
+  const origins = new Map<string, Record<string, unknown>>();
+  for (const entry of kept) {
+    const origin = transcriptObject(entry.forkedFrom);
+    if (origin?.sessionId === sessionId && typeof origin.messageUuid === "string") {
+      origins.set(origin.messageUuid, entry);
+    }
+  }
+  const lastKept = messages[targetIndex - 1];
+  if (origins.has(promptId) || !lastKept || !origins.has(lastKept.uuid)) {
+    throw new Error("Claude did not preserve the expected history at the rewind point.");
+  }
+  const promptIds = Object.fromEntries([...origins].flatMap(([original, entry]) =>
+    entry.type === "user" && typeof entry.uuid === "string" ? [[original, entry.uuid]] : [],
+  ));
+  return { sessionId: fork.sessionId, promptIds };
+}
+
+function transcriptObject(value: unknown): Record<string, unknown> | undefined {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+}
+
+async function transcriptEntries(configDir: string, sessionId: string): Promise<Record<string, unknown>[]> {
+  const path = await findSessionFile(configDir, sessionId);
+  if (!path) throw new Error(NOT_FOUND);
+  return (await readFile(path, "utf8")).split("\n").flatMap((line) => {
+    try {
+      const entry = transcriptObject(JSON.parse(line));
+      return entry ? [entry] : [];
+    } catch {
+      // The CLI can still be flushing an unrelated trailing entry.
+      return [];
+    }
+  });
+}
+
 /** A user message that is a prompt: typed text or images, not a tool
  *  result, not the CLI's own "[Request interrupted by user]" marker, and not
  *  the output a local slash command echoes back. */

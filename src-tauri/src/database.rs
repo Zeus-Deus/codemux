@@ -703,6 +703,14 @@ pub struct AgentChatTurnRevertOutcome {
     pub retained_image_payloads: Vec<String>,
 }
 
+/// Staged Claude history. The old cursor remains usable until the SQLite cut
+/// and the replacement cursor commit together.
+pub(crate) struct ClaudeTurnRevert<'a> {
+    pub original_session_id: &'a str,
+    pub session_id: Option<uuid::Uuid>,
+    pub prompt_ids: HashMap<uuid::Uuid, uuid::Uuid>,
+}
+
 /// Filesystem state whose owning session rows were removed while duplicate
 /// provider sessions were collapsed. The command layer uses this after the
 /// database transaction commits to remove external image directories and Git
@@ -6195,7 +6203,9 @@ impl DatabaseStore {
 
     /// Bind a committed checkpoint to the durable user-message row that
     /// materialized its accepted turn. The row immediately before that user
-    /// message is the exact transcript boundary retained by revert.
+    /// message is the exact transcript boundary retained by revert. Claude
+    /// can stream under the host's turn ID before the user row is written, so
+    /// the first such event may delimit the turn instead.
     pub fn bind_agent_chat_turn_checkpoint_transcript(
         &self,
         thread_id: &str,
@@ -6205,7 +6215,18 @@ impl DatabaseStore {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE agent_chat_turn_checkpoints
-             SET transcript_cutoff_id = ?3
+             SET transcript_cutoff_id = MIN(?3, COALESCE((
+                 SELECT MIN(m.id) - 1
+                 FROM agent_chat_messages AS m
+                 JOIN agent_chat_messages AS c ON c.thread_id = m.thread_id
+                   AND json_valid(c.payload)
+                   AND json_extract(c.payload, '$.type') = 'native_user_control'
+                   AND json_extract(c.payload, '$.user_message_id') = ?3 + 1
+                   AND json_extract(c.payload, '$.turn_id') LIKE 'claude-turn-%'
+                 WHERE m.thread_id = ?1 AND m.id > agent_chat_turn_checkpoints.transcript_cutoff_id
+                   AND m.id <= ?3 AND json_valid(m.payload)
+                   AND json_extract(m.payload, '$.turn_id') = json_extract(c.payload, '$.turn_id')
+             ), ?3))
              WHERE thread_id = ?1 AND turn_index = (
                  SELECT MAX(turn_index) FROM agent_chat_turn_checkpoints
                  WHERE thread_id = ?1 AND client_nonce = ?2
@@ -6349,11 +6370,12 @@ impl DatabaseStore {
     /// Atomically trim the local transcript and checkpoint timeline after the
     /// provider rollback succeeds. Returns what the caller must clean up
     /// outside SQLite (see [`AgentChatTurnRevertOutcome`]).
-    pub fn finalize_agent_chat_turn_revert(
+    pub(crate) fn finalize_agent_chat_turn_revert(
         &self,
         thread_id: &str,
         turn_index: i64,
         transcript_cutoff_id: i64,
+        claude_revert: Option<ClaudeTurnRevert<'_>>,
     ) -> Result<AgentChatTurnRevertOutcome, String> {
         let mut conn = self.conn.lock().unwrap();
         let transaction = conn
@@ -6399,6 +6421,40 @@ impl DatabaseStore {
         };
         let removed_image_payloads = image_payloads(">")?;
         let retained_image_payloads = image_payloads("<=")?;
+        if let Some(revert) = claude_revert {
+            let updated = transaction
+                .execute(
+                    "UPDATE agent_chat_sessions SET sdk_session_id = ?3
+                     WHERE thread_id = ?1 AND provider = 'claude' AND sdk_session_id = ?2",
+                    params![
+                        thread_id,
+                        revert.original_session_id,
+                        revert.session_id.map(|id| id.to_string())
+                    ],
+                )
+                .map_err(|error| format!("Failed to update Claude's resume cursor: {error}"))?;
+            if updated != 1 {
+                return Err("The Claude session changed while it was being rewound.".into());
+            }
+
+            // The SDK fork assigns fresh UUIDs. Keep app turn IDs stable and
+            // update only the private journal's checkpoint correspondence.
+            let prompt_ids =
+                serde_json::to_string(&revert.prompt_ids).map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "UPDATE agent_chat_messages AS m
+                     SET payload = json_set(m.payload, '$.claude_prompt_id', ids.value)
+                     FROM json_each(?3) AS ids
+                     WHERE m.thread_id = ?1 AND m.id <= ?2 AND json_valid(m.payload)
+                       AND json_extract(m.payload, '$.type') = 'native_user_control'
+                       AND json_extract(m.payload, '$.steered') = 0
+                       AND ids.key = COALESCE(json_extract(m.payload, '$.claude_prompt_id'),
+                           substr(json_extract(m.payload, '$.turn_id'), length('claude-turn-') + 1))",
+                    params![thread_id, transcript_cutoff_id, prompt_ids],
+                )
+                .map_err(|error| format!("Failed to update Claude checkpoint identities: {error}"))?;
+        }
         transaction
             .execute(
                 "DELETE FROM agent_chat_messages WHERE thread_id = ?1 AND id > ?2",
@@ -6421,6 +6477,41 @@ impl DatabaseStore {
             retained_image_payloads,
         })
     }
+
+    /// Resolve a checkpoint's bound user row to the UUID its prompt has in
+    /// the current Claude transcript, accounting for an earlier rewind.
+    pub(crate) fn claude_checkpoint_prompt_id(
+        &self,
+        checkpoint: &AgentChatTurnCheckpointRecord,
+    ) -> Result<uuid::Uuid, String> {
+        let conn = self.conn.lock().unwrap();
+        let id = conn
+            .query_row(
+                "SELECT COALESCE(json_extract(c.payload, '$.claude_prompt_id'),
+                           substr(json_extract(c.payload, '$.turn_id'), length('claude-turn-') + 1))
+                 FROM agent_chat_messages AS u
+                 JOIN agent_chat_messages AS c ON c.thread_id = u.thread_id AND json_valid(c.payload)
+                   AND json_extract(c.payload, '$.type') = 'native_user_control'
+                   AND json_extract(c.payload, '$.user_message_id') = u.id
+                   AND json_extract(c.payload, '$.steered') = 0
+                   AND json_extract(c.payload, '$.turn_id') LIKE 'claude-turn-%'
+                 WHERE u.thread_id = ?1 AND u.id > ?2 AND json_valid(u.payload)
+                   AND json_extract(u.payload, '$.type') = 'user_message'
+                   AND json_extract(u.payload, '$.client_nonce') = ?3
+                 ORDER BY u.id ASC LIMIT 1",
+                params![
+                    checkpoint.thread_id,
+                    checkpoint.transcript_cutoff_id,
+                    checkpoint.client_nonce
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| format!("Failed to find the Claude checkpoint prompt: {error}"))?;
+        id.and_then(|id| uuid::Uuid::parse_str(&id).ok())
+            .ok_or_else(|| "That checkpoint does not identify a Claude prompt.".into())
+    }
+
 }
 
 // ── Auth Tokens ──
@@ -7582,6 +7673,103 @@ mod tests {
     }
 
     #[test]
+    fn claude_turn_revert_commits_cursor_and_checkpoint_identities_together() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("chat.sqlite");
+        let db = DatabaseStore::test_file(&path);
+        let thread = "claude-thread";
+        db.upsert_agent_chat_session(thread, "ws", Some("/repo"), "claude")
+            .unwrap();
+        let original = uuid::Uuid::new_v4().to_string();
+        let forked = uuid::Uuid::new_v4();
+        db.set_agent_chat_sdk_session_id(thread, &original).unwrap();
+        let add_turn = |index, nonce| {
+            let id = uuid::Uuid::new_v4();
+            let turn_id = format!("claude-turn-{id}");
+            let before = db.agent_chat_transcript_cutoff(thread).unwrap();
+            db.upsert_agent_chat_turn_checkpoint(&sample_turn_checkpoint(thread, index, nonce, before))
+                .unwrap();
+            if index == 2 {
+                let early_reply = serde_json::json!({"type": "item_completed", "turn_id": turn_id});
+                db.append_agent_chat_message(thread, &early_reply.to_string())
+                    .unwrap();
+            }
+            let payload =
+                serde_json::json!({"type": "user_message", "client_nonce": nonce, "text": "same"});
+            let row = db
+                .control_append_user_message(thread, &payload.to_string(), &turn_id, false)
+                .unwrap()
+                .unwrap();
+            let record = db
+                .bind_agent_chat_turn_checkpoint_transcript(thread, nonce, row)
+                .unwrap()
+                .unwrap();
+            assert_eq!(record.transcript_cutoff_id, before);
+            assert_eq!(db.claude_checkpoint_prompt_id(&record).unwrap(), id);
+            (record, id)
+        };
+        let (first, first_id) = add_turn(1, "one");
+        let (second, _) = add_turn(2, "two");
+        let new_first_id = uuid::Uuid::new_v4();
+        let stage = |original_session_id| ClaudeTurnRevert {
+            original_session_id,
+            session_id: Some(forked),
+            prompt_ids: HashMap::from([(first_id, new_first_id)]),
+        };
+        let cut = |revert| {
+            db.finalize_agent_chat_turn_revert(thread, 2, second.transcript_cutoff_id, Some(revert))
+        };
+        assert!(cut(stage("outdated cursor")).is_err());
+        assert_eq!(
+            db.get_agent_chat_session(thread).unwrap().sdk_session_id,
+            Some(original.clone())
+        );
+        assert_eq!(db.list_agent_chat_turn_checkpoints(thread).len(), 2);
+        assert_eq!(db.claude_checkpoint_prompt_id(&first).unwrap(), first_id);
+        cut(stage(&original)).unwrap();
+        drop(db);
+
+        let reopened = DatabaseStore::test_file(&path);
+        let forked = forked.to_string();
+        assert_eq!(
+            reopened
+                .get_agent_chat_session(thread)
+                .unwrap()
+                .sdk_session_id
+                .as_deref(),
+            Some(forked.as_str())
+        );
+        assert_eq!(reopened.list_agent_chat_turn_checkpoints(thread).len(), 1);
+        assert_eq!(
+            reopened.agent_chat_transcript_cutoff(thread).unwrap(),
+            second.transcript_cutoff_id
+        );
+        assert_eq!(
+            reopened.claude_checkpoint_prompt_id(&first).unwrap(),
+            new_first_id
+        );
+        assert!(reopened.claude_checkpoint_prompt_id(&second).is_err());
+        reopened
+            .finalize_agent_chat_turn_revert(
+                thread,
+                1,
+                first.transcript_cutoff_id,
+                Some(ClaudeTurnRevert {
+                    original_session_id: &forked,
+                    session_id: None,
+                    prompt_ids: HashMap::new(),
+                }),
+            )
+            .unwrap();
+        assert!(reopened
+            .get_agent_chat_session(thread)
+            .unwrap()
+            .sdk_session_id
+            .is_none());
+        assert!(reopened.list_agent_chat_turn_checkpoints(thread).is_empty());
+    }
+
+    #[test]
     fn turn_checkpoint_timeline_binds_prunes_and_finalizes_exactly() {
         let db = init_test_database();
         let thread_id = "turn-timeline";
@@ -7686,7 +7874,7 @@ mod tests {
         );
 
         let removed = db
-            .finalize_agent_chat_turn_revert(thread_id, 2, second.transcript_cutoff_id)
+            .finalize_agent_chat_turn_revert(thread_id, 2, second.transcript_cutoff_id, None)
             .unwrap();
         assert_eq!(
             removed.removed_refs,

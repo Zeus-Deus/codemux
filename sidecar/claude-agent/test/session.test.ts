@@ -158,6 +158,27 @@ test("start-session RPC appends Codemux instructions to Claude Code's prompt", a
   }
 });
 
+test("send-turn RPC preserves the host's checkpoint prompt UUID", async () => {
+  const { emit } = recordingEmitter();
+  const methods = buildMethods(emit);
+  const threadId = "checkpoint-prompt";
+  const promptId = crypto.randomUUID();
+  try {
+    await methods["start-session"]!({
+      threadId,
+      cwd: "/tmp/fake-checkout",
+      pathToClaudeCodeExecutable: "/fake/claude",
+    });
+    await expect(methods["send-turn"]!({ threadId, text: "same prompt", promptId: "invalid" }))
+      .rejects.toThrow("promptId must be a UUID");
+    await methods["send-turn"]!({ threadId, text: "same prompt", promptId });
+    await Bun.sleep(0);
+    expect(fake.capturedPrompts.map((prompt) => prompt.uuid)).toEqual([promptId]);
+  } finally {
+    _resetSessionsForTests();
+  }
+});
+
 test("authenticated orchestration callbacks are available in supervised and plan modes", async () => {
   const { emit } = recordingEmitter();
   const tool = (prefixedName: string) => ({

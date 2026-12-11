@@ -22,7 +22,7 @@ import {
 import type { ApprovalDecision } from "../permissions.ts";
 import { currentQueryFactory } from "../session.ts";
 import { SideChat, type SideChatStartInput } from "../side-chat.ts";
-import { forkClaudeSession, type ForkSessionInput } from "../fork-session.ts";
+import { forkClaudeSession, rewindClaudeSession, type ForkSessionInput } from "../fork-session.ts";
 import { getUsage } from "./get-usage.ts";
 import { listCommands } from "./list-commands.ts";
 import { listModels } from "./list-models.ts";
@@ -239,6 +239,7 @@ const sendTurn: MethodHandler = async (params) => {
   const session = getSession(threadId);
   const text = asString(p["text"], "text");
   const input: SendTurnInput = { text };
+  if (p["promptId"] !== undefined) input.promptId = asUuid(p["promptId"], "promptId");
   const modelOverride = optString(p["modelOverride"], "modelOverride");
   if (modelOverride !== undefined) input.modelOverride = modelOverride;
   // Stage 6 — image attachments. Bytes arrive base64-encoded so the
@@ -499,6 +500,26 @@ const stopSideChat: MethodHandler = async () => {
   return {};
 };
 
+function asUuid(value: unknown, name: string): `${string}-${string}-${string}-${string}-${string}` {
+  if (
+    typeof value !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+  ) {
+    throw new InvalidParamsError(`${name} must be a UUID`);
+  }
+  const [a, b, c, d, e] = value.split("-");
+  return `${a}-${b}-${c}-${d}-${e}`;
+}
+
+const rewindSessionMethod: MethodHandler = async (params) => {
+  const p = asObject(params, "rewind-session");
+  return rewindClaudeSession({
+    sessionId: asUuid(p["sessionId"], "sessionId"),
+    promptId: asUuid(p["promptId"], "promptId"),
+    dir: asString(p["dir"], "dir"),
+  });
+};
+
 const forkSessionMethod: MethodHandler = async (params) => {
   const p = asObject(params, "fork-session");
   const sessionId = asString(p["sessionId"], "sessionId");
@@ -552,6 +573,7 @@ export function buildMethods(emit: EventEmitter): Record<string, MethodHandler> 
     "side-chat-send": sideChatSend,
     "stop-side-chat": stopSideChat,
     "fork-session": forkSessionMethod,
+    "rewind-session": rewindSessionMethod,
   };
 }
 
