@@ -662,6 +662,8 @@ vi.mock("@/stores/app-store", async (importOriginal) => ({
     ),
 }));
 
+const openImportedHistoryDraftMock = vi.fn();
+
 vi.mock("@/stores/chat-draft-store", () => ({
   useChatDraftStore: Object.assign(
     vi.fn((selector) =>
@@ -678,6 +680,7 @@ vi.mock("@/stores/chat-draft-store", () => ({
         setActiveDraft: setActiveDraftMock,
         markPromoted: markDraftPromotedMock,
         clearDraft: clearDraftMock,
+        openImportedHistoryDraft: openImportedHistoryDraftMock,
       }),
     },
   ),
@@ -995,10 +998,10 @@ describe("AgentChatPane real cached provenance", () => {
       expect(markdown.querySelectorAll("img")).toHaveLength(0);
       expect(markdown.textContent).toContain("Remote");
       expect(markdown.textContent).toContain("Local");
-      expect(view.queryByTestId("composer")).toBeNull();
     };
     await waitFor(() => expect(view.container.querySelector('[data-message-id="user"]')).not.toBeNull());
     assertPassive();
+    expect(view.queryByTestId("composer")).toBeNull();
     interactWithCachedTranscript(view.container);
     expect(observeIntent).not.toHaveBeenCalled();
     await act(async () => metadata({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
@@ -1026,13 +1029,13 @@ describe("AgentChatPane real cached provenance", () => {
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     vi.mocked(agentChatGetSession).mockResolvedValueOnce({ imported_from: "claude:fixture" } as AgentChatSessionRecord);
     fireEvent.click(view.getByRole("button", { name: "Retry conversation check" }));
-    await waitFor(() => expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument());
+    await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
     interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
-  it("does not unlock an imported warm slice when stale live metadata completes after a switch", async () => {
+  it("keeps imported history passive when stale live metadata completes after a switch", async () => {
     let resolveOld!: (record: AgentChatSessionRecord | null) => void;
     let resolveCurrent!: (record: AgentChatSessionRecord | null) => void;
     useProviderRuntimeIntent.getState().observe("claude");
@@ -1044,8 +1047,8 @@ describe("AgentChatPane real cached provenance", () => {
     await act(async () => resolveCurrent({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
     await act(async () => resolveOld(null));
     interactWithCachedTranscript(view.container);
-    expect(view.queryByTestId("composer")).toBeNull();
-    expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument();
+    expect(view.getByTestId("composer")).toBeInTheDocument();
+    expect(useProviderRuntimeIntent.getState().providers.claude).toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
@@ -1067,15 +1070,15 @@ describe("AgentChatPane real startup composer", () => {
     });
   });
   afterEach(() => { setInputDraftMock.mockReset(); });
-  it("never mounts a writable real composer for unknown imported history even with upstream intent", async () => {
+  it("enables the real composer after identifying imported history", async () => {
     useProviderRuntimeIntent.getState().observe("claude");
     let metadata!: (record: AgentChatSessionRecord | null) => void;
     vi.mocked(agentChatGetSession).mockImplementationOnce(() => new Promise((r) => { metadata = r; }));
     const view = render(<TooltipProvider><AgentChatPane pane={pane} /></TooltipProvider>);
     expect(view.queryByRole("textbox")).toBeNull();
     await act(async () => metadata({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
-    expect(view.queryByRole("textbox")).toBeNull();
-    expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument();
+    expect(view.getByRole("textbox")).not.toHaveAttribute("readonly");
+    expect(view.queryByText(/Read-only copy/)).toBeNull();
     expect(agentChatStartSession).not.toHaveBeenCalled();
   });
   it("keeps the focused startup composer readonly on metadata failure and re-enables it after retry", async () => {
@@ -1194,7 +1197,7 @@ describe("AgentChatPane imported provenance", () => {
     useProviderRuntimeIntent.getState().reset();
   });
   afterEach(() => { vi.mocked(agentChatGetSession).mockReset().mockResolvedValue(null); });
-  it("blocks interaction while metadata loads, then shows a read-only imported copy even with a seeded model", async () => {
+  it("blocks interaction until metadata loads, then enables the imported composer", async () => {
     let resolve!: (record: AgentChatSessionRecord) => void;
     vi.mocked(agentChatGetSession).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
     const view = render(<AgentChatPane pane={pane} />);
@@ -1203,13 +1206,34 @@ describe("AgentChatPane imported provenance", () => {
     fireEvent.pointerDown(view.container.firstElementChild!);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     await act(async () => resolve({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
-    expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument();
-    expect(view.queryByTestId("composer")).toBeNull();
+    expect(view.getByTestId("composer")).toHaveAttribute("data-session-ready", "true");
+    expect(view.queryByText(/Read-only copy/)).toBeNull();
     fireEvent.pointerDown(view.container.firstElementChild!);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
+  it("sends to the imported thread and offers a new draft with history on resume failure", async () => {
+    vi.mocked(agentChatGetSession).mockResolvedValueOnce({ imported_from: "claude" } as AgentChatSessionRecord);
+    vi.mocked(agentChatSendTurn).mockRejectedValueOnce(
+      "local_import_resume_failed: The original working directory is unavailable.",
+    );
+    currentSliceOverrides["thread-x"].inputDraft = "Continue the parser change";
+    const view = render(<AgentChatPane pane={pane} />);
+    fireEvent.click(await view.findByTestId("composer-submit"));
+    expect(agentChatSendTurn).toHaveBeenCalledWith("claude", expect.objectContaining({
+      thread_id: "thread-x",
+      display_text: "Continue the parser change",
+    }));
+    expect(await view.findByText(/The original working directory is unavailable/)).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: "Start new chat with this history as context" }));
+    expect(openImportedHistoryDraftMock).toHaveBeenCalledWith(
+      "thread-x",
+      "Continue the parser change",
+    );
+    expect(agentChatStartSession).not.toHaveBeenCalled();
+  });
+
   it("rechecks provenance when the thread changes, and fails closed with a retry", async () => {
     vi.mocked(agentChatGetSession).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Metadata unavailable")).mockResolvedValueOnce({ imported_from: "codex:fixture" } as AgentChatSessionRecord);
     const view = render(<AgentChatPane pane={pane} />);
@@ -1219,7 +1243,7 @@ describe("AgentChatPane imported provenance", () => {
     await waitFor(() => expect(view.getByText(/Metadata unavailable/)).toBeInTheDocument());
     expect(view.queryByTestId("composer")).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Retry conversation check" }));
-    await waitFor(() => expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument());
+    await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
   });
 });
 

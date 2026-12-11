@@ -419,7 +419,7 @@ pub struct AgentChatSessionRecord {
     /// Older rows have no key and must start a fresh native thread.
     #[serde(default)]
     pub codex_tool_catalog_key: Option<String>,
-    /// Local imports are read-only snapshots, not provider-native resumes.
+    /// Original provider for a locally imported conversation.
     #[serde(default)]
     pub imported_from: Option<String>,
     pub workspace_id: String,
@@ -1495,6 +1495,7 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
         "ALTER TABLE agent_chat_sessions ADD COLUMN fast_mode INTEGER",
         "ALTER TABLE agent_chat_sessions ADD COLUMN service_tier TEXT",
         "ALTER TABLE agent_chat_sessions ADD COLUMN codex_tool_catalog_key TEXT",
+        "ALTER TABLE agent_chat_local_imports ADD COLUMN native_id TEXT",
         // Web-remote account mode (Stage A): how a session was admitted and,
         // for account-minted sessions, the verified Codemux account user id.
         // `source` defaults to 'pair' so every pre-existing (pairing-token) row

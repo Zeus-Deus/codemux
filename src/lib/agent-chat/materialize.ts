@@ -434,6 +434,9 @@ export async function materializeAndSend(
       service_tier: draft.serviceTier ?? "default",
       additional_directories: [],
       env: null,
+      ...(draft.importedHistoryThreadId && {
+        extra: { imported_history_thread_id: draft.importedHistoryThreadId },
+      }),
     });
   } catch (err) {
     const message = errorMessage(err);

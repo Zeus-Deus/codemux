@@ -236,10 +236,14 @@ impl AgentProvider for CodexAgentProvider {
             dead.shutdown().await?;
         }
 
-        let spawn = CodexSpawnConfig {
+        let mut spawn = CodexSpawnConfig {
             remote: input.remote,
             ..self.spawn_config()
         };
+        if session::is_local_import_cursor(input.resume_cursor.as_ref()) {
+            spawn.chatgpt_owner = None;
+            spawn.codex_home = None;
+        }
         let session = CodexSession::spawn_and_initialize(
             thread_id.clone(),
             input.cwd,

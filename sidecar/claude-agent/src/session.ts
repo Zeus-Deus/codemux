@@ -88,6 +88,7 @@ export interface SessionStartInput {
   settings?: Record<string, unknown>;
   /** SDK session uuid to resume from. */
   resume?: string;
+  localImport?: boolean;
   /** Explicit uuid for a brand-new session. */
   sessionId?: string;
   /** Absolute path to the user's local `claude` binary. Required. */
@@ -480,6 +481,7 @@ export class ClaudeSession {
    *  Reset to false at the start of each `sendTurn` so every new turn
    *  earns a fresh recovery chance; set true once recovery fires so a
    *  retry that fails the same way surfaces normally instead of looping. */
+  private importResumeFailure: Error | undefined;
   private resumeFallbackAttempted = false;
   /** True while a stale-resume rebuild is in flight, so the OLD
    *  `consumeMessages` loop unwinds silently (no `session-ended` /
@@ -625,6 +627,9 @@ export class ClaudeSession {
         // (the replay inside `recoverFromStaleResume` is conditional).
         // One attempt per turn/eager-start; the error result is never
         // forwarded to the host while a recovery is possible.
+        if (this.startInput.localImport && this.isStaleResumeResult(message)) {
+          throw new Error("No conversation found with session ID");
+        }
         if (
           this.isStaleResumeResult(message) &&
           !this.resumeFallbackAttempted &&
@@ -703,6 +708,7 @@ export class ClaudeSession {
       // Stale-resume can also surface as a thrown error from the
       // iterator rather than a `result` message. Same self-heal.
       if (
+        !this.startInput.localImport &&
         !this.resumeFallbackAttempted &&
         !this.closed &&
         !this.interrupting &&
@@ -724,6 +730,11 @@ export class ClaudeSession {
         this.queryDead = true;
         return;
       }
+      if (this.startInput.localImport && this.isStaleResumeError(err)) {
+        this.importResumeFailure = new Error(
+          "local_import_resume_failed: The original session could not be found in its working directory.",
+        );
+      }
       if (isAbortLikeError(err)) {
         this.emitter.notification("session-ended", {
           threadId: this.threadId,
@@ -733,7 +744,8 @@ export class ClaudeSession {
         this.emitter.notification("session-error", {
           threadId: this.threadId,
           error: {
-            message: err instanceof Error ? err.message : String(err),
+            message: this.importResumeFailure?.message ??
+              (err instanceof Error ? err.message : String(err)),
             stack: err instanceof Error ? err.stack ?? null : null,
           },
         });
@@ -870,8 +882,10 @@ export class ClaudeSession {
     }
     // If a prior interrupt killed the query, transparently rebuild a
     // resumed one before enqueuing this turn.
+    if (this.importResumeFailure) throw this.importResumeFailure;
     this.ensureLiveQuery(input.modelOverride);
     await this.flushMcpTools();
+    if (this.importResumeFailure) throw this.importResumeFailure;
     this.ensureLiveQuery(input.modelOverride);
     // If a per-turn model override was supplied, apply it before the
     // turn is dispatched. The SDK applies `setModel` to subsequent
@@ -1393,7 +1407,9 @@ export class ClaudeSession {
     if (this.closed) {
       throw new Error("session is closed");
     }
-    return this.query.initializationResult();
+    const result = await this.query.initializationResult();
+    if (this.importResumeFailure) throw this.importResumeFailure;
+    return result;
   }
 
   /** A managed first prompt must not race SDK initialization or its MCP

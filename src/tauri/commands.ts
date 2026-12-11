@@ -1903,7 +1903,7 @@ export const agentChatStartSession = async (
   if (provider === "hermes") {
     const { useHermes } = await import("@/stores/hermes-store");
     const profile = useHermes.getState().selections[input.thread_id];
-    if (profile) input = { ...input, permission_mode: useHermes.getState().modes[input.thread_id] ?? input.permission_mode, extra: { hermes_profile: profile } };
+    if (profile) input = { ...input, permission_mode: useHermes.getState().modes[input.thread_id] ?? input.permission_mode, extra: { ...(typeof input.extra === "object" ? input.extra : {}), hermes_profile: profile } };
   }
   if (provider === "claude" || provider === "codex") {
     const { withAccountPick } = await import("@/stores/provider-accounts-store");
@@ -2187,7 +2187,7 @@ export const agentChatStopSession = async (
 // ── Session history (pane-header dropdown) ──
 
 export interface AgentChatSessionRecord {
-  /** Provenance of a read-only visible-text import; absent/null for live chats. */
+  /** Provider provenance for a locally imported conversation. */
   imported_from?: string | null;
   thread_id: string;
   sdk_session_id: string | null;

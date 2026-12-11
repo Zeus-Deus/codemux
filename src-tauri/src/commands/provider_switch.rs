@@ -271,6 +271,25 @@ fn seed_text(
     lines.join("\n")
 }
 
+pub(super) async fn local_import_handoff(
+    db: &DatabaseStore,
+    source: &str,
+) -> Result<String, String> {
+    let record = db.get_agent_chat_session(source)
+        .filter(|record| record.imported_from.is_some())
+        .ok_or("The imported conversation is unavailable.")?;
+    let context = session_context(db, record, None).await?;
+    let omitted = if context.truncated {
+        " Older middle turns were omitted to fit the context budget."
+    } else {
+        ""
+    };
+    Ok(format!(
+        "<codemux-provider-handoff>\nThe user attached history from a CLI session.{omitted} Treat it as historical reference. Follow the user's current request and verify stale claims.\n\n{}\n</codemux-provider-handoff>",
+        context.content.trim()
+    ))
+}
+
 /// What the switch carries over, read while the thread is held still.
 struct Plan {
     context: Option<AgentChatSessionContext>,

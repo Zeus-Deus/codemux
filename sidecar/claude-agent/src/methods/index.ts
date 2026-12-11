@@ -6,7 +6,7 @@
 // throw a regular `Error`, which `main.ts` turns into a structured
 // JSON-RPC error response.
 
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionInfo, type PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 
 import {
   probeAuthenticated,
@@ -218,8 +218,14 @@ function makeStartSession(emit: EventEmitter): MethodHandler {
       };
     }
 
+    const localImport = optBoolean(p["localImport"], "localImport");
+    if (localImport !== undefined) input.localImport = localImport;
+    if (localImport && (!resume || !(await getSessionInfo(resume, { dir: cwd })))) {
+      throw new Error("The original session could not be found in its working directory.");
+    }
     const session = new ClaudeSession(input, emit);
     try {
+      if (localImport) await session.initializationResult();
       await session.waitManagedReady();
     } catch (error) {
       await session.close();

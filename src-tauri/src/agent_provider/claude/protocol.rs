@@ -70,6 +70,8 @@ pub struct StartSessionParams {
     pub settings: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_import: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub path_to_claude_code_executable: PathBuf,
@@ -607,6 +609,7 @@ mod tests {
             additional_directories: None,
             settings: None,
             resume: None,
+            local_import: false,
             session_id: None,
             path_to_claude_code_executable: "/usr/bin/claude".into(),
             extra_args: None,

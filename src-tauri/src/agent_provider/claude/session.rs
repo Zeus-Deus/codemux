@@ -529,6 +529,9 @@ impl ClaudeSession {
                 Some(input.additional_directories.clone())
             },
             settings: input.extra.get("settings").cloned(),
+            local_import: input.resume_cursor.as_ref()
+                .and_then(|cursor| cursor.get("localImport"))
+                .and_then(Value::as_bool) == Some(true),
             resume: input
                 .resume_cursor
                 .as_ref()
@@ -2701,6 +2704,9 @@ async fn mutate_state_from_notification(
                 .remove(&RequestId(request_id.clone()));
         }
         SidecarNotification::SessionError { error, .. } => {
+            if error.message.starts_with(crate::local_session_import::RESUME_ERROR) {
+                session.dead.store(true, Ordering::Relaxed);
+            }
             session.native_authority.finish_current();
             let mut state = session.state.lock().await;
             state.steer.drop_pending();

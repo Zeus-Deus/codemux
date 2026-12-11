@@ -144,6 +144,8 @@ export interface ChatDraft {
    *  this device. Ignored for `existing_workspace` targets, whose own
    *  `host_id` decides. Optional so older persisted drafts deserialize
    *  unchanged. */
+  /** Imported conversation to carry into this new chat's first turn. */
+  importedHistoryThreadId?: string;
   hostId?: number | null;
 }
 
@@ -163,6 +165,7 @@ export interface ChatDraftStore {
    *  effect have already kicked in. */
   getOrCreateHomeDraft: (opts?: { lockedToHome?: boolean }) => ChatDraft;
   getOrCreateProjectDraft: (projectPath: string) => ChatDraft;
+  openImportedHistoryDraft: (threadId: string, prompt: string) => void;
   /** Keep a terminal launch's exact unsent prompt beside its workspace. */
   saveWorkspacePrompt: (workspaceId: string, prompt: string, commandDelivered: boolean) => DraftId;
 
@@ -287,7 +290,7 @@ export function chatDraftHasUserContent(
   draft: ChatDraft | null | undefined,
   attachmentCount = 0,
 ): boolean {
-  return !!draft && (draft.inputDraft.trim().length > 0 || attachmentCount > 0);
+  return !!draft && (!!draft.importedHistoryThreadId || draft.inputDraft.trim().length > 0 || attachmentCount > 0);
 }
 
 function liveDraftAttachmentCount(draft: ChatDraft): number {
@@ -540,6 +543,18 @@ export const useChatDraftStore = create<ChatDraftStore>()(
           },
         });
         return draft;
+      },
+
+      openImportedHistoryDraft: (threadId, prompt) => {
+        const draft = {
+          ...makeDraft({ kind: "home" }, { lockedToHome: true }),
+          importedHistoryThreadId: threadId,
+          inputDraft: prompt,
+        };
+        set((state) => ({
+          draftsById: { ...state.draftsById, [draft.draftId]: draft },
+          activeDraftId: draft.draftId,
+        }));
       },
 
       saveWorkspacePrompt: (workspaceId, prompt, commandDelivered) => {

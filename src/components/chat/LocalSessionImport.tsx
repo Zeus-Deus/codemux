@@ -146,7 +146,7 @@ function ImportDialog() {
           <div className="space-y-2 text-body text-muted-foreground">
             <p>Selected user and assistant text is copied to your local Codemux database. Original files remain unchanged.</p>
             <p>Tool output, system prompts, images, and hidden reasoning are excluded. User and assistant text may contain secrets — review your selection.</p>
-            <p>The import itself does not upload or run an agent. Copies are read-only, not provider-native sessions you can resume.</p>
+            <p>Importing stays local. Sending a message resumes the original session when it is available on this computer.</p>
           </div>
         )}
         {error && <p role="alert" className="text-body text-bad">{error}</p>}
