@@ -22,6 +22,21 @@ use uuid::Uuid;
 /// Released before launching/waiting on a runtime; foreground queues remain independent.
 pub(crate) static WORKTREE_LIFECYCLE: Mutex<()> = Mutex::const_new(());
 
+/// Apply a gateway mode change, or defer it until an Ask turn ends.
+async fn set_gateway_mode(
+    state: &Mutex<ChatState>,
+    session: &crate::mcp::thread_gateway::GatewaySession,
+    mode: Option<String>,
+) {
+    let mut state = state.lock().await;
+    if let Some(restore) = state.ask_restore_mode.as_mut() {
+        *restore = mode;
+    } else {
+        drop(state);
+        session.set_mode(mode);
+    }
+}
+
 fn invalid(message: impl Into<String>) -> ProviderError {
     ProviderError::ValidationError {
         message: message.into(),
@@ -149,6 +164,9 @@ struct Chat {
 struct ChatState {
     active: Option<TurnId>,
     ask_turn: bool,
+    /// Gateway mode to restore once an Ask turn ends. While set, the gateway
+    /// runs Codemux tools under `plan` and mode changes land here instead.
+    ask_restore_mode: Option<Option<String>>,
     active_checkpoint: Option<Arc<dyn crate::agent_provider::TurnDispatchCheckpoint>>,
     cancelled: bool,
     cancel_epoch: u64,
@@ -632,8 +650,8 @@ impl Inner {
         };
         if text(update, "sessionUpdate") == Some("current_mode_update") {
             if let Some(mcp) = &chat.mcp {
-                mcp.session
-                    .set_mode(text(update, "currentModeId").map(str::to_string));
+                let mode = text(update, "currentModeId").map(str::to_string);
+                set_gateway_mode(&chat.state, &mcp.session, mode).await;
             }
             return;
         }
@@ -896,6 +914,14 @@ impl Inner {
                     }
                 }
                 if let Some(mcp) = &chat.mcp {
+                    if job.input.is_ask() {
+                        let mut state = chat.state.lock().await;
+                        if state.ask_restore_mode.is_none() {
+                            state.ask_restore_mode = Some(mcp.session.mode());
+                        }
+                        drop(state);
+                        mcp.session.set_mode(Some("plan".into()));
+                    }
                     mcp.session.begin(&turn.0, job.input.turn_checkpoint.as_ref())?;
                 }
                 dispatched = true;
@@ -933,6 +959,10 @@ impl Inner {
             }
             if let Some(mcp) = &chat.mcp {
                 mcp.session.authority.finish(&turn.0);
+                let restore = chat.state.lock().await.ask_restore_mode.take();
+                if let Some(previous) = restore {
+                    mcp.session.set_mode(previous);
+                }
             }
             let mut state = chat.state.lock().await;
             state.active_checkpoint = None;
@@ -1857,7 +1887,7 @@ impl AgentProvider for HermesProvider {
             ));
         }
         if let Some(mcp) = &chat.mcp {
-            mcp.session.set_mode(Some(mode.clone()));
+            set_gateway_mode(&chat.state, &mcp.session, Some(mode.clone())).await;
         }
         if let Ok(catalog) = &checked {
             self.inner
