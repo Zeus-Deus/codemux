@@ -135,6 +135,28 @@ impl DatabaseStore {
         ).optional().map_err(|error| error.to_string())
     }
 
+    /// The native receipt can be committed before the visible envelope.
+    /// Recover that exact prompt if a crash interrupted its transcript write.
+    pub(crate) fn unwritten_context_prompt(
+        &self,
+        thread: &str,
+        turn: &str,
+    ) -> Result<Option<String>, String> {
+        self.conn.lock().unwrap().query_row(
+            "SELECT d.message_id FROM agent_message_deliveries d
+             JOIN agent_chat_messages r ON r.thread_id=d.thread_id
+               AND json_extract(r.payload,'$.type')='native_prompt_accepted'
+               AND json_extract(r.payload,'$.delivery_id')=d.id
+               AND json_extract(r.payload,'$.turn_id')=?2
+             WHERE d.thread_id=?1 AND d.turn_id=?2 AND json_extract(d.payload,'$.origin')='user'
+               AND NOT EXISTS (SELECT 1 FROM agent_chat_messages u WHERE u.thread_id=?1
+                    AND (u.message_id=d.message_id OR (u.id>r.id AND json_extract(u.payload,'$.type')='user_message')))
+               AND NOT EXISTS (SELECT 1 FROM agent_chat_context_handoffs h WHERE h.retry_nonce=d.message_id)
+             ORDER BY r.id DESC LIMIT 1",
+            params![thread, turn], |row| row.get(0),
+        ).optional().map_err(|error| error.to_string())
+    }
+
     pub(crate) fn context_handoff_history(
         &self,
         thread: &str,
@@ -319,6 +341,29 @@ mod tests {
         assert!(db
             .record_context_handoff("chat", "different-turn", "old-epoch")
             .unwrap());
+    }
+
+    #[test]
+    fn context_handoff_recovers_an_accepted_prompt_without_an_envelope() {
+        let db = store();
+        admit_retry(&db, "initial-message");
+        db.message_delivery_submitting("retry-delivery").unwrap();
+        db.accept_message_delivery_prompt("retry-delivery", "overflow")
+            .unwrap();
+        assert_eq!(
+            db.unwritten_context_prompt("chat", "overflow")
+                .unwrap()
+                .as_deref(),
+            Some("initial-message"),
+        );
+        let envelope =
+            r#"{"type":"user_message","text":"Keep going","message_id":"initial-message"}"#;
+        db.control_append_user_message("chat", envelope, "overflow", false)
+            .unwrap();
+        assert_eq!(
+            db.unwritten_context_prompt("chat", "overflow").unwrap(),
+            None
+        );
     }
 
     #[test]

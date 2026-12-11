@@ -5563,6 +5563,42 @@ fn persist_and_deliver_user_message<R: Runtime>(
     }
 }
 
+/// The native writer can acknowledge a prompt before its transcript write.
+pub(super) fn persist_recovered_context_prompt<R: Runtime>(
+    app: &AppHandle<R>,
+    db: &DatabaseStore,
+    input: &SendTurnCommandInput,
+    turn: &TurnId,
+    provenance: &crate::agent_provider::message::MessageProvenance,
+) {
+    let mut images = Vec::new();
+    if let (Some(staging), Some(thread_dir)) = (
+        chat_images_staging_dir(),
+        chat_images_dir(&input.thread_id.0),
+    ) {
+        for image in &input.images {
+            // The original send finalized its images before the receipt.
+            let finalized = match classify_chat_image_ref(&staging, &thread_dir, &image.path) {
+                Ok(ChatImageRefLocation::ThreadLocal(path)) => Some(path),
+                Ok(ChatImageRefLocation::Staged(path)) => path.file_name().map(|name| thread_dir.join(name)),
+                Err(_) => None,
+            };
+            if let Some(path) = finalized.filter(|path| path.is_file()) {
+                images.push(PersistedChatImage {
+                    path: path.to_string_lossy().into_owned(),
+                    media_type: image.media_type.clone(),
+                });
+            }
+        }
+    }
+    persist_and_deliver_user_message(
+        app, db, &input.thread_id.0,
+        input.display_text.as_deref().unwrap_or(&input.text),
+        &images, input.client_nonce.as_deref(), turn, false, provenance,
+        Some(&input.text), true,
+    );
+}
+
 /// Derive a short dropdown title from the first user turn's text.
 /// Takes the first non-empty line, trims, and caps at 60 chars. Returns
 /// None for empty input so the DB column stays null.

@@ -110,16 +110,63 @@ async fn run<R: Runtime>(app: &AppHandle<R>, handoff: Handoff, recovering: bool)
     }
 }
 
+async fn restore_prompt_envelope<R: Runtime>(
+    app: &AppHandle<R>,
+    db: &DatabaseStore,
+    handoff: &Handoff,
+) -> Result<(), String> {
+    let _dispatch = agent_chat::fork_dispatch_guard(app, &handoff.thread_id).await;
+    db.verify_delivery_generation(&handoff.thread_id, handoff.generation)?;
+    let Some(id) = db.unwritten_context_prompt(&handoff.thread_id, &handoff.failed_turn)? else {
+        return Ok(());
+    };
+    let Some(delivery) = db.message_delivery_for_message(&handoff.thread_id, &id)? else {
+        return Ok(());
+    };
+    if delivery.generation != handoff.generation {
+        return Ok(());
+    }
+    let payload: DeliveryPayload =
+        serde_json::from_value(delivery.dispatch_payload.unwrap_or(delivery.payload))
+            .map_err(|error| error.to_string())?;
+    if payload.origin != TurnOrigin::User
+        || super::provider_switch::slug(payload.provider) != handoff.provider
+    {
+        return Ok(());
+    }
+    let mut provenance = payload.provenance;
+    provenance.message_id = Some(id);
+    provenance.delivery_id = Some(delivery.id);
+    agent_chat::persist_recovered_context_prompt(
+        app,
+        db,
+        &payload.input,
+        &TurnId(handoff.failed_turn.clone()),
+        &provenance,
+    );
+    Ok(())
+}
+
 async fn retry<R: Runtime>(
     app: &AppHandle<R>,
     db: &DatabaseStore,
     handoff: &Handoff,
     recovering: bool,
 ) -> Result<(), String> {
-    if super::queued_turns::exiting() || db.get_setting(SETTING).as_deref() == Some("false") {
+    if super::queued_turns::exiting() {
         return Ok(());
     }
     db.verify_delivery_generation(&handoff.thread_id, handoff.generation)?;
+    if recovering
+        && db
+            .context_retry_prompt(&handoff.thread_id, &handoff.failed_turn)?
+            .is_none()
+    {
+        restore_prompt_envelope(app, db, handoff).await?;
+    }
+    if db.get_setting(SETTING).as_deref() == Some("false") {
+        return Ok(());
+    }
     let Some((_, message_id, envelope)) =
         db.context_retry_prompt(&handoff.thread_id, &handoff.failed_turn)?
     else {
