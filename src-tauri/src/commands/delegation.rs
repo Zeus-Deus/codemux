@@ -2348,16 +2348,6 @@ pub fn drain_journal<R: Runtime>(app: &AppHandle<R>) {
 mod tests {
     use super::*;
 
-    fn caller(provider: ProviderKind, mode: Option<&str>) -> HostCaller {
-        HostCaller {
-            control: None,
-            thread_id: "parent".into(),
-            provider,
-            workspace_id: Some("ws".into()),
-            permission_mode: mode.map(str::to_string),
-        }
-    }
-
     fn task(round: u64, phase: Phase) -> Task {
         let mut task = Task::new(
             "parent",
