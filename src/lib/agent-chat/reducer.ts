@@ -949,6 +949,17 @@ function applyWorkflowUpdated(
  *  first (a workflow-attributed subagent's own snapshot always lands
  *  before its content), falling back to the generic `subagent_run` card
  *  path unchanged. */
+/** Bound on one subagent's retained transcript. The head item (the brief
+ *  the child was started with) is always kept so its view still explains
+ *  the work; older middle items are dropped in batches. */
+const MAX_SUBAGENT_ITEMS = 2_000;
+const TRIM_TARGET_SUBAGENT_ITEMS = 1_600;
+
+function capSubagentItems(items: ChatViewItem[]): ChatViewItem[] {
+  if (items.length <= MAX_SUBAGENT_ITEMS) return items;
+  return [items[0], ...items.slice(items.length - (TRIM_TARGET_SUBAGENT_ITEMS - 1))];
+}
+
 function routeSubagentItem(
   state: ChatThreadState,
   subagentId: string,
@@ -963,7 +974,7 @@ function routeSubagentItem(
     const sub = item.phases[wfLoc.phaseIndex].agents[wfLoc.subIndex];
     const ctx = build({ messages: sub.items, nextSeq: state.nextSeq });
     if (ctx.messages === sub.items && ctx.nextSeq === state.nextSeq) return state;
-    const nextView: SubagentView = { ...sub, items: ctx.messages };
+    const nextView: SubagentView = { ...sub, items: capSubagentItems(ctx.messages) };
     return {
       ...state,
       nextSeq: ctx.nextSeq,
@@ -989,7 +1000,7 @@ function routeSubagentItem(
   }
   const nextView: SubagentView = {
     ...sub,
-    items: ctx.messages,
+    items: capSubagentItems(ctx.messages),
   };
   return {
     ...state,

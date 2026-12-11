@@ -2136,6 +2136,19 @@ describe("agent-chat reducer — subagents", () => {
     expect(sub.items[0]).toMatchObject({ text: "m0" });
   });
 
+  it("bounds a very long subagent transcript but keeps its first item", () => {
+    const events: ProviderRuntimeEvent[] = [
+      subagentUpdated({ subagent_id: "a", status: "running", name: "A" }),
+    ];
+    for (let i = 0; i < 2_001; i++) {
+      events.push(subItem("a", { kind: "assistant_text", text: `m${i}` }));
+    }
+    const sub = cards(runEvents(events))[0].subagents[0];
+    expect(sub.items).toHaveLength(1_600);
+    expect(sub.items[0]).toMatchObject({ text: "m0" });
+    expect(sub.items[1_599]).toMatchObject({ text: "m2000" });
+  });
+
   it("survives a persisted replay unchanged (old rows still deserialize)", () => {
     // subagent_updated without a `type`-less payload — replay path uses
     // applyEvent; here we just confirm the reducer is a pure function of
