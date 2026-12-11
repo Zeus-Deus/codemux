@@ -91,6 +91,7 @@ describe("resolveConversationSearchTargetIndex", () => {
       tool_name: "Command",
       input: { command: "npm run check" },
       status: "running",
+      result_content: null,
       approval_request_id: "approval",
       started_at: 0,
     })];
