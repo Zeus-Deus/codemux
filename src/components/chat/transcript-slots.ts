@@ -465,6 +465,8 @@ function buildPresentationEntries(
   return { entries, workingEntryId, commentaryIds };
 }
 
+const filteredSubagentRuns = new WeakMap<SubagentRunItem, SubagentRunItem>();
+
 export function buildTranscriptSlots(
   messages: ChatViewItem[],
   streaming = false,
@@ -495,7 +497,17 @@ export function buildTranscriptSlots(
     const subagents = item.subagents.filter((view) => !subagentDepth(view, locations));
     if (subagents.length === item.subagents.length) continue;
     if (rootMessages === messages) rootMessages = messages.slice();
-    rootMessages[index] = { ...item, subagents };
+    const cached = filteredSubagentRuns.get(item);
+    // A parent can appear in another row as history loads, changing which
+    // children are nested even when this source item stays the same.
+    if (cached?.subagents.length === subagents.length &&
+        cached.subagents.every((view, i) => view === subagents[i])) {
+      rootMessages[index] = cached;
+    } else {
+      const filtered = { ...item, subagents };
+      filteredSubagentRuns.set(item, filtered);
+      rootMessages[index] = filtered;
+    }
   }
   if (rootMessages !== messages) {
     rootMessages = rootMessages.filter((item) => item.kind !== "subagent_run" || item.subagents.length > 0);
