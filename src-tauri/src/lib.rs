@@ -591,7 +591,8 @@ pub fn run() {
                 }
                 // Side chats own their own provider processes; reap them.
                 tauri::async_runtime::block_on(
-                    app.state::<commands::side_chat::SideChatStore>().shutdown_all(),
+                    app.state::<commands::side_chat::SideChatStore>()
+                        .shutdown_all(&app.state::<database::DatabaseStore>()),
                 );
                 // Remote-workspace ssh tunnels otherwise outlive the app.
                 #[cfg(unix)]
