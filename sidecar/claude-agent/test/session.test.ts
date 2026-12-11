@@ -1004,6 +1004,33 @@ test("allowDangerouslySkipPermissions only set when permissionMode=bypass", () =
 // Stale-resume self-heal
 // ---------------------------------------------------------------------------
 
+test("local import resume surfaces a stale session without starting fresh", async () => {
+  const fakes: FakeQuery[] = [];
+  setQueryFactoryForTests((args) => {
+    const fake = new FakeQuery(args);
+    fakes.push(fake);
+    return asQuery(fake);
+  });
+  const { emit, events } = recordingEmitter();
+  const session = new ClaudeSession(
+    minimalInput({ resume: "original-session", localImport: true }),
+    emit,
+  );
+  expect(fakes[0]?.capturedOptions?.resume).toBe("original-session");
+  fakes[0]?.emit(mkStaleResumeResult("original-session"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(fakes).toHaveLength(1);
+  expect(events).toContainEqual({
+    method: "session-error",
+    params: expect.objectContaining({
+      error: expect.objectContaining({
+        message: expect.stringContaining("local_import_resume_failed:"),
+      }),
+    }),
+  });
+  await session.close();
+});
+
 test("stale-resume error result fires resume-fallback and replays the turn on a fresh query", async () => {
   const fakes: FakeQuery[] = [];
   setQueryFactoryForTests((args) => {

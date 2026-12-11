@@ -21,6 +21,8 @@ for line in sys.stdin:
  if method=='account/read': result={'account':None,'requiresOpenaiAuth':False}
  elif method=='thread/start': result={'thread':{'id':'fixture-thread'},'model':'fixture-model'}
  elif method=='thread/resume':
+  if (root/'unknown-session').exists():
+   output({'id':m['id'],'error':{'code':-32602,'message':'thread not found'}}); continue
   result={'thread':{'id':'fixture-thread'},'model':'fixture-model'}
   # Older servers do not report the resumed thread's mode.
   reported='default' if (root/'reports-default').exists() else 'plan'
@@ -343,6 +345,35 @@ async fn a_recovering_mcp_catalog_resumes_only_when_its_saved_key_matches() {
     let messages = std::fs::read_to_string(dir.path().join("wire.jsonl")).unwrap();
     assert!(!messages.contains("\"method\": \"thread/start\""));
     assert!(!messages.contains("\"method\": \"thread/resume\""));
+}
+
+#[tokio::test]
+async fn local_import_resume_uses_thread_resume_without_a_saved_key() {
+    for unknown_session in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        if unknown_session {
+            std::fs::write(dir.path().join("unknown-session"), "").unwrap();
+        }
+        let provider = CodexAgentProvider::new(CodexProviderConfig {
+            codex_binary: fixture_binary(dir.path()),
+            ..Default::default()
+        });
+        let thread = ThreadId("local-import-fixture".into());
+        let mut input = start_input(dir.path(), &thread);
+        input.resume_cursor = Some(json!({
+            "resume": "fixture-thread", "requireOriginal": true, "localImport": true,
+        }));
+        let started = provider.start_session(input).await;
+        if unknown_session {
+            assert!(started.unwrap_err().to_string().contains("thread not found"));
+        } else {
+            assert_eq!(started.unwrap().resume_cursor.unwrap()["threadId"], "fixture-thread");
+            provider.stop_session(thread).await.unwrap();
+        }
+        let wire = std::fs::read_to_string(dir.path().join("wire.jsonl")).unwrap();
+        assert!(wire.contains("\"method\": \"thread/resume\""));
+        assert!(!wire.contains("\"method\": \"thread/start\""));
+    }
 }
 
 #[tokio::test]

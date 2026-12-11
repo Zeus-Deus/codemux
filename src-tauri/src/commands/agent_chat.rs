@@ -1199,6 +1199,11 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
     expected_thread: Option<String>,
     control: Option<NativeControlGuard>,
 ) -> Result<ThreadId, String> {
+    if let Some(cursor) = input.resume_cursor.as_mut().and_then(serde_json::Value::as_object_mut) {
+        cursor.remove("localImport");
+    }
+    let import_handoff = input.extra.as_object_mut()
+        .and_then(|extra| extra.remove("imported_history_thread_id"));
     let native_gate = native_thread_gate(&app, &input.thread_id.0);
     let generation = native_gate.generation();
     verify_native_control(
@@ -1573,6 +1578,22 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
         )?;
         if let Some(control) = &control {
             control.verify_start(&app, &input)?;
+        }
+        if let Some(source) = import_handoff.as_ref() {
+            if control.is_some() {
+                return Err("Start a chat with imported history from the chat composer.".into());
+            }
+            let source = source.as_str().ok_or("Invalid imported conversation reference.")?;
+            let workspace_id = workspace.as_deref().ok_or("The destination workspace is unavailable.")?;
+            let db = app.state::<DatabaseStore>();
+            let seed = super::provider_switch::local_import_handoff(&db, source).await?;
+            db.prepare_local_import_handoff(
+                &requested_thread_id,
+                workspace_id,
+                &input.cwd.to_string_lossy(),
+                super::delegation::provider_id(provider),
+                &seed,
+            )?;
         }
         Ok::<(), String>(())
     }.await;
@@ -3259,6 +3280,7 @@ pub(super) async fn ensure_live_session_guarded<R: Runtime>(
         control,
         &gate,
         generation,
+        None,
     )
     .await
 }
@@ -3271,9 +3293,13 @@ async fn ensure_live_session_locked<R: Runtime>(
     control: Option<&NativeControlGuard>,
     gate: &ThreadGate,
     generation: u64,
+    local_import: Option<&crate::local_session_import::ImportResume>,
 ) -> Result<(), String> {
+    let require_original = require_original || local_import.is_some();
     verify_native_control(app, provider_kind, &thread_id.0, control, gate, generation)?;
-    crate::local_session_import::require_live_session(app, &thread_id.0)?;
+    if local_import.is_none() {
+        crate::local_session_import::require_live_session(app, &thread_id.0)?;
+    }
     let registry: State<'_, ProviderRegistry> = app.state();
     let impl_ = lookup_provider(&registry, provider_kind).await?;
     // Fast path: a live session already exists, so no need to serialize
@@ -3338,6 +3364,9 @@ async fn ensure_live_session_locked<R: Runtime>(
         app,
         Some(pane_workspace.as_deref().unwrap_or(&record.workspace_id)),
     )?;
+    if let Some(import) = local_import {
+        import.validate_location(super::delegation::provider_id(provider_kind), device.is_some())?;
+    }
     let (cwd, remote) = match device.as_ref() {
         Some(device) => {
             ensure_provider_runs_on_devices(provider_kind)?;
@@ -3347,9 +3376,7 @@ async fn ensure_live_session_locked<R: Runtime>(
             )
         }
         None => (
-            record
-                .cwd
-                .as_deref()
+            local_import.map(|import| import.cwd.as_str()).or(record.cwd.as_deref())
                 .filter(|s| !s.is_empty())
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
@@ -3373,15 +3400,38 @@ async fn ensure_live_session_locked<R: Runtime>(
         }
         None => (None, None),
     };
-    let rebuild = crate::provider_accounts::rebuild_env(
-        app,
-        provider_kind,
-        &thread_id.0,
-        record.sdk_session_id.as_deref(),
-        env,
-        device.is_some(),
-    );
-    let env = rebuild.env;
+    let (env, native) = if let Some(import) = local_import {
+        let native = match record.sdk_session_id.clone() {
+            Some(id) => id,
+            None => {
+                let import = import.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    import.resolve_native_id(crate::local_session_import::configured_roots)
+                })
+                .await
+                .map_err(|error| error.to_string())??
+                .to_string()
+            }
+        };
+        // CLI imports live under the CLI's own login and transcript home.
+        let env = env.map(|mut env| {
+            env.remove("CLAUDE_CONFIG_DIR");
+            env.remove("CODEX_HOME");
+            env.remove(crate::provider_accounts::SESSION_ACCOUNT_ENV);
+            env
+        });
+        (env, Some(native))
+    } else {
+        let rebuild = crate::provider_accounts::rebuild_env(
+            app,
+            provider_kind,
+            &thread_id.0,
+            record.sdk_session_id.as_deref(),
+            env,
+            device.is_some(),
+        );
+        (rebuild.env, rebuild.native)
+    };
 
     // A cold process has not discovered this checkout's MCP tools yet. A
     // Codex resume compares its saved catalog against the live registry, so
@@ -3402,7 +3452,7 @@ async fn ensure_live_session_locked<R: Runtime>(
             tokio::time::timeout(std::time::Duration::from_secs(8), prime).await,
             Ok(Ok(true))
         );
-        if !ready && provider_kind == ProviderKind::Codex && rebuild.native.is_some() {
+        if !ready && provider_kind == ProviderKind::Codex && native.is_some() {
             return Err("MCP tools are still starting; retry this chat when discovery completes.".into());
         }
     }
@@ -3413,9 +3463,10 @@ async fn ensure_live_session_locked<R: Runtime>(
     // dead id. Best-effort clear the column so no later rebuild reuses it.
     // Codex / OpenCode carry their own cursor shapes and are untouched, and
     // a device's session files aren't on this computer to check.
-    let resume_cursor = match rebuild.native.as_ref() {
+    let mut resume_cursor = match native.as_ref() {
         Some(id)
-            if provider_kind == ProviderKind::Claude
+            if local_import.is_none()
+                && provider_kind == ProviderKind::Claude
                 && device.is_none()
                 && crate::provider_accounts::claude_session_missing(env.as_ref(), id) =>
         {
@@ -3442,6 +3493,9 @@ async fn ensure_live_session_locked<R: Runtime>(
         None => None,
     };
 
+    if let Some(cursor) = resume_cursor.as_mut().filter(|_| local_import.is_some()) {
+        cursor["localImport"] = true.into();
+    }
     if require_original && resume_cursor.is_none() {
         return Err("The original conversation cannot be resumed.".into());
     }
@@ -3543,6 +3597,7 @@ async fn ensure_live_session_locked<R: Runtime>(
             }
             impl_.start_session_with_cancellation(fresh, Some(cancellation)).await.map_err(provider_err)?
         }
+        Err(err) if local_import.is_some() => return Err(err.to_string()),
         Err(err) => return Err(provider_err(err)),
     };
     if let Some(cursor) = session.resume_cursor.as_ref() {
@@ -3983,7 +4038,21 @@ async fn send_turn_internal<R: Runtime>(
             control.verify_mode(Some(mode))?;
         }
     }
-    crate::local_session_import::require_live_session(&app, &input.thread_id.0)?;
+    let local_import = if human {
+        app.state::<DatabaseStore>().local_import_resume(&input.thread_id.0)?
+    } else {
+        None
+    };
+    if local_import.is_none() {
+        crate::local_session_import::require_live_session(&app, &input.thread_id.0)?;
+    } else if let Some(import) = &local_import {
+        // Check before the live-session fast path, including a stale provider on
+        // a client or a workspace that has moved since the previous send.
+        import.validate_location(
+            super::delegation::provider_id(provider),
+            thread_runs_on_device(&app, &input.thread_id.0),
+        ).map_err(|error| format!("{}{error}", crate::local_session_import::RESUME_ERROR))?;
+    }
     if provider == ProviderKind::Hermes && !input.skill_ids.is_empty() {
         return Err("unsupported: Hermes owns its native skills; projected Codemux skills cannot be injected".into());
     }
@@ -4073,10 +4142,15 @@ async fn send_turn_internal<R: Runtime>(
         control.as_ref(),
         &native_gate,
         native_generation,
+        local_import.as_ref(),
     )
     .await;
-    if let Err(error)=restored {
-        return Err(error);
+    if let Err(error) = restored {
+        return Err(if local_import.is_some() {
+            format!("{}{error}", crate::local_session_import::RESUME_ERROR)
+        } else {
+            error
+        });
     }
     verify_native_control(
         &app,
@@ -6732,7 +6806,7 @@ pub(crate) async fn restart_session_holding_gate<R: Runtime, T>(
         });
     }
     let value = between.await?;
-    ensure_live_session_locked(app, provider, thread_id, false, None, &gate, generation).await?;
+    ensure_live_session_locked(app, provider, thread_id, false, None, &gate, generation, None).await?;
     Ok(value)
 }
 
@@ -13378,6 +13452,65 @@ mod tests {
         app.manage(state);
         app.manage(registry);
         (app, workspace)
+    }
+
+    #[tokio::test]
+    async fn local_import_resume_uses_native_cursor_and_never_retries_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = uuid::Uuid::from_u128(42);
+        let source = crate::local_session_import::ParsedSession {
+            source_id: "resume-fixture".into(),
+            native_id: native,
+            cwd: dir.path().to_str().unwrap().into(),
+            provider: "codex".into(),
+            last_active_at: "2026-01-01T12:00:00Z".into(),
+            messages: vec![("user".into(), "Prior request".into())],
+        };
+        let db = DatabaseStore::new_in_memory();
+        db.write_local_imports(&[source.clone()], |_| Ok("import-workspace".into())).unwrap();
+        let provider = Arc::new(PlacementProvider {
+            returned_cursor: Some(json!({"threadId": native, "toolCatalogKey": "fixture"})),
+            fail_resume_once: true.into(),
+            ..Default::default()
+        });
+        let app = tauri::test::mock_app();
+        let registry = ProviderRegistry::new();
+        registry.set_codex(provider.clone()).await;
+        app.manage(db);
+        app.manage(AppStateStore::default());
+        app.manage(registry);
+        app.manage(ObservabilityStore::default());
+        let handle = app.handle();
+        let thread = ThreadId(source.thread_id());
+        let db = handle.state::<DatabaseStore>();
+        let import = db.local_import_resume(&thread.0).unwrap().unwrap();
+        let old_history = db.list_agent_chat_messages(&thread.0);
+        let gate = native_thread_gate(handle, &thread.0);
+        let resume = || ensure_live_session_locked(
+            handle, ProviderKind::Codex, &thread, false, None, &gate, gate.generation(), Some(&import),
+        );
+        let input = serde_json::from_value(json!({
+            "thread_id": thread.0, "text": "Follow-up request",
+        })).unwrap();
+        let error = send_desktop_turn(handle.clone(), ProviderKind::Codex, input).await.unwrap_err();
+        assert!(error.starts_with(crate::local_session_import::RESUME_ERROR));
+        assert!(error.contains("test resume failed"));
+        assert_eq!(*provider.started_cursors.lock().unwrap(), vec![Some(json!({
+            "resume": native, "requireOriginal": true, "localImport": true,
+        }))]);
+        assert!(db.get_agent_chat_session(&thread.0).unwrap().sdk_session_id.is_none());
+        resume().await.unwrap();
+        assert_eq!(db.get_agent_chat_session(&thread.0).unwrap().sdk_session_id, Some(native.to_string()));
+        assert_eq!(db.list_agent_chat_messages(&thread.0), old_history);
+
+        let seed = super::super::provider_switch::local_import_handoff(&db, &thread.0).await.unwrap();
+        db.prepare_local_import_handoff("fallback", "ws", &source.cwd, "claude", &seed).unwrap();
+        let (prompt, _) = super::super::provider_switch::seed_turn(
+            &db, "fallback", ProviderKind::Claude, "nonce", "Follow-up request".into(),
+        );
+        assert!(prompt.contains("Prior request"));
+        assert!(prompt.ends_with("Follow-up request"));
+        assert!(db.list_agent_chat_messages("fallback").is_empty());
     }
 
     #[tokio::test]

@@ -830,11 +830,13 @@ impl CodexSession {
             }
             None => false,
         };
+        let local_import = is_local_import_cursor(resume_cursor.as_ref());
         let resume_cursor = match resume_cursor {
             Some(cursor)
                 if codex_thread_id_from_resume_cursor(&cursor).is_some()
                     && cursor.get("toolCatalogKey").and_then(Value::as_str)
-                        != Some(tool_catalog_key.as_str()) =>
+                        != Some(tool_catalog_key.as_str())
+                    && !(local_import && cursor.get("toolCatalogKey").is_none()) =>
             {
                 if catalog_recovering {
                     return Err(ProviderError::ValidationError {
@@ -882,6 +884,11 @@ impl CodexSession {
                         let params_value = serde_json::to_value(&params).unwrap();
                         match child.request("thread/resume", params_value).await {
                             Ok(resp) => match serde_json::from_value::<ThreadStartResponse>(resp) {
+                                Ok(r) if require_original && r.thread_id() != rid => {
+                                    return Err(ProviderError::RpcError {
+                                        message: "The provider returned a different thread when resuming the original.".into(),
+                                    });
+                                }
                                 Ok(r) => r,
                                 Err(e) => {
                                     return Err(ProviderError::RpcError {
@@ -919,6 +926,11 @@ impl CodexSession {
                                 })
                             }
                         }
+                    }
+                    None if require_original => {
+                        return Err(ProviderError::ValidationError {
+                            message: "The original thread identifier is unavailable.".into(),
+                        });
                     }
                     None => {
                         start_fresh_thread(
@@ -2842,6 +2854,10 @@ fn codex_tool_catalog_key(checkout: &Path, tools: Option<&[DynamicToolSpec]>) ->
         digest.update(spec);
     }
     digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(super) fn is_local_import_cursor(cursor: Option<&Value>) -> bool {
+    cursor.is_some_and(|cursor| cursor.get("localImport").and_then(Value::as_bool) == Some(true))
 }
 
 fn codex_thread_id_from_resume_cursor(cursor: &Value) -> Option<String> {

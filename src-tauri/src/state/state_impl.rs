@@ -12437,6 +12437,7 @@ mod tests {
         store.clear_workspaces();
         let db = crate::database::DatabaseStore::new_in_memory();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: "/synthetic/project".into(),
@@ -12636,6 +12637,7 @@ mod tests {
             }
             let db = crate::database::DatabaseStore::new_in_memory();
             let session = crate::local_session_import::ParsedSession {
+                native_id: uuid::Uuid::from_u128(42),
                 source_id: "11111111-1111-4111-8111-111111111111".into(),
                 provider: "claude".into(),
                 cwd: path.parent().unwrap().display().to_string(),
@@ -12696,6 +12698,7 @@ mod tests {
             .unwrap();
         let db = crate::database::DatabaseStore::new_in_memory();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: path.parent().unwrap().display().to_string(),
@@ -12755,6 +12758,7 @@ mod tests {
         });
         captured_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: "/synthetic/project".into(),
@@ -12814,6 +12818,7 @@ mod tests {
         let path = persisted_layout_path().unwrap();
         let old = fs::read(&path).unwrap();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: "/synthetic/project".into(),
