@@ -102,7 +102,6 @@ vi.mock("@/stores/settings-store", () => {
       { getState: state },
     ),
     selectTerminalColorTheme: () => "app",
-    selectPalette: () => "cool",
     selectDensity: () => "comfortable",
     selectSidebarShowGitStats: () => true,
     selectChatCodeWrap: () => false,

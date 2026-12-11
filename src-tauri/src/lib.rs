@@ -770,7 +770,7 @@ fn build_core_app<R: tauri::Runtime>(
         .manage(commands::delegation::DelegationState::default())
         // Step 12 Stage 2 — singleton supervisor for the lazily
         // spawned `opencode serve` child. `ensure_running()` is the
-        // entry point used by `opencode_list_models`; the server is
+        // entry point used by the OpenCode capability harvest; the server is
         // not spawned until the first call. Normal GUI quit explicitly
         // shuts this manager down in RunEvent::Exit; Drop is only a fallback.
         .manage(std::sync::Arc::new(
@@ -2917,7 +2917,6 @@ fn build_core_app<R: tauri::Runtime>(
             diagnostics::get_performance_diagnostics,
             commands::get_current_theme,
             commands::get_omarchy_theme,
-            commands::get_shell_appearance,
             commands::get_app_state,
             commands::create_workspace,
             commands::create_empty_workspace,

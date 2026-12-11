@@ -65,7 +65,6 @@ import type {
   PrDraftComment,
   MergeState,
   SearchResult,
-  ShellAppearance,
   TabKind,
   TerminalStatusPayload,
   ThemeColors,
@@ -1055,10 +1054,8 @@ export const dbGetRecentProjects = (limit?: number) =>
 export const checkIsGitRepo = (path: string) =>
   invoke<boolean>("check_is_git_repo", { path });
 
-/** No-stage/no-commit variant behind the "Initialize Git" affordance —
- *  runs a bare `git init` only, never staging or committing the user's
- *  existing files (contrast `initGitRepo`, which also adds + makes an
- *  initial commit for the new-empty-project flow). */
+/** Bare `git init` behind the "Initialize Git" affordance — never stages
+ *  or commits the user's existing files. */
 export const initGitRepoNoCommit = (path: string) =>
   invoke<string>("init_git_repo_no_commit", { path });
 
@@ -1255,9 +1252,6 @@ export const clearAllBrowserData = () =>
 
 export const getCurrentTheme = () =>
   invoke<ThemeColors>("get_current_theme");
-
-export const getShellAppearance = () =>
-  invoke<ShellAppearance>("get_shell_appearance");
 
 // ── Presets ──
 
@@ -2363,16 +2357,6 @@ export const detachAgentChatOutput = (
   threadId: string,
   generation: number,
 ) => invoke<void>("detach_agent_chat_output", { threadId, generation });
-
-// ── OpenCode (Step 12 Stage 1) ──
-//
-// Wrappers for the discovery + ping commands that land alongside the
-// `ProviderKind::OpenCode` enum variant. Stage 1 has no UI consumers
-// yet — the picker rebuild lives in Stage 4 — but the typed surface
-// is locked here so future callers don't depend on stringly-typed
-// `invoke()`s spread across the codebase. Stage 2 adds a sibling
-// `opencodeListModels` wrapper here without changing this section's
-// shape.
 
 // ── Tool permissions ──
 

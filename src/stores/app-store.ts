@@ -730,7 +730,7 @@ export const useAppStore = create<AppStore>((set) => ({
 //    that is deep-equal — so a no-op backend tick returns the *same*
 //    top-level ref (zero selector fan-out), and a change to one workspace
 //    leaves all other workspaces', surfaces', and pane subtrees' refs
-//    untouched. This is what makes `useActiveWorkspace` / `useActiveSurface`
+//    untouched. This is what makes `useActiveWorkspace` and similar selectors
 //    stable across no-op ticks, and it is what makes the `React.memo`
 //    boundaries on the pane tree (added in the same change) actually pay off
 //    — an unchanged pane subtree keeps its identity, so memo short-circuits.

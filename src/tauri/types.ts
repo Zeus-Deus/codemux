@@ -1060,48 +1060,6 @@ export interface ModelSelection {
   context: string | null;
 }
 
-/** Step 12 Stage 1 — diagnostic snapshot returned by
- *  `opencode_check_availability`. Mirrors the Rust struct in
- *  `src-tauri/src/agent_provider/opencode/discovery.rs` field for
- *  field. The picker surface in later stages reads this verbatim;
- *  Stage 1 only wires the wrapper so consumers can land without
- *  schema churn when the live integration ships. */
-export interface OpenCodeAvailability {
-  installed: boolean;
-  binary_path: string | null;
-  version: string | null;
-  server_running: boolean;
-  server_url: string | null;
-}
-
-/** Step 12 Stage 2 — one model entry as returned by
- *  `opencode_list_models`. Mirrors the Rust `OpenCodeModel`
- *  struct in `src-tauri/src/agent_provider/opencode/client.rs`
- *  and is itself a flattened view over OpenCode's `/provider`
- *  envelope (the wire-format `Model` carries far more — cost,
- *  capabilities, release date — that Codemux does not need
- *  yet). Stage 3 maps each entry into `ChatModelInfo`. */
-export interface OpenCodeModel {
-  id: string;
-  name: string;
-  description: string | null;
-  variants: string[];
-  context_window: number | null;
-}
-
-/** Step 12 Stage 2 — one provider entry from
- *  `opencode_list_models`. Each entry is a flattened view over
- *  one `Provider` block from the `GET /provider` response, with
- *  `connected` derived from the top-level `connected: string[]`
- *  array. The picker rebuild (Stage 4) treats this list as the
- *  source of truth for the OpenCode model menu. */
-export interface OpenCodeProviderEntry {
-  id: string;
-  name: string;
-  connected: boolean;
-  models: Record<string, OpenCodeModel>;
-}
-
 /** Probe-backed health snapshot for one chat provider's local runtime,
  *  as returned by `agent_chat_provider_health`. Mirrors the Rust
  *  `ProviderHealthReport` in `src-tauri/src/agent_provider/health.rs`
@@ -1659,10 +1617,6 @@ export interface ThemeColors {
   color13: string;
   color14: string;
   color15: string;
-}
-
-export interface ShellAppearance {
-  font_family: string;
 }
 
 // ── Search / Files ──

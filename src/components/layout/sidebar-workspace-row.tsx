@@ -1343,8 +1343,7 @@ export function SidebarWorkspaceRow({ workspace, isActive, projectChip }: Props)
   const issueOnTitleLine = isWorking || reviewExpanded;
 
   // Living row (README "The living row"): while the row is a live card
-  // (working / permission / unseen-review — the isWorkspaceLive set, which
-  // `isCard` mirrors), the title IS the work — the linked issue title, with
+  // (working / permission / unseen-review, as `isCard` computes it), the title IS the work — the linked issue title, with
   // the issue chip beside it — not the worktree name. The worktree/branch
   // name stays on the mono git line (working cards) and, so it is never
   // orphaned on the 2-line permission/review cards, in the row's title

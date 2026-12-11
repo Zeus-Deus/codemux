@@ -1,9 +1,7 @@
 use crate::agent_browser::AgentBrowserManager;
 use crate::config::{
-    read_shell_appearance_or_default,
     read_theme_colors_or_default,
     workspace_config::{LifecyclePaths, WorkspaceConfig},
-    ShellAppearance,
     ThemeColors,
 };
 use crate::git::{CommitLoss, Kept};
@@ -390,11 +388,6 @@ pub fn get_current_theme() -> Result<ThemeColors, String> {
 #[tauri::command]
 pub fn get_omarchy_theme() -> Option<crate::config::omarchy::OmarchyTheme> {
     crate::config::omarchy::read_theme(&crate::config::omarchy::theme_paths())
-}
-
-#[tauri::command]
-pub fn get_shell_appearance() -> Result<ShellAppearance, String> {
-    Ok(read_shell_appearance_or_default())
 }
 
 #[tauri::command]

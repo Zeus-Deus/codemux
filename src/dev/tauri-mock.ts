@@ -171,7 +171,6 @@ import type {
   ProviderHealthReport,
   ResourceMetricsSnapshot,
   RevisionedDelta,
-  ShellAppearance,
   ThemeColors,
   UserSettings,
   WebRemoteBindScope,
@@ -4309,10 +4308,6 @@ const THEME: ThemeColors = {
   color15: "#f9fafb",
 };
 
-const SHELL_APPEARANCE: ShellAppearance = {
-  font_family: "'JetBrains Mono Variable', monospace",
-};
-
 // Opt-in desktop palette for Appearance previews (?omarchy=dark). Keep the
 // fixture distinct from the mock terminal's amber default.
 const OMARCHY_THEME: ThemeColors = {
@@ -5423,7 +5418,6 @@ const handlers: Record<string, Handler> = {
       surfaces: { dark_background: "#13141c", selection: "#292e42", muted: "#414868" },
     }
     : null,
-  get_shell_appearance: () => SHELL_APPEARANCE,
   // Repaints the native window behind the webview on the desktop. A browser
   // has no such window, so this is a no-op here — present only to keep the
   // "no handler" warning off the console on every theme change.

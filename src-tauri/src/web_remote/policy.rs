@@ -274,7 +274,6 @@ pub(super) fn allowed(cmd: &str) -> bool {
             | "get_pull_request_checks"
             | "get_renderer_mode"
             | "get_resource_metrics"
-            | "get_shell_appearance"
             | "get_synced_settings"
             | "get_terminal_scrollback"
             | "get_terminal_status"

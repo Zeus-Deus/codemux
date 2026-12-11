@@ -3,7 +3,7 @@
 //! Spawns the singleton `opencode serve` child via
 //! `OpenCodeServerManager`, hits `GET /provider`, and prints a
 //! summary. Used as the deliverable evidence that
-//! `opencode_list_models` returns real data on a developer box.
+//! `OpenCodeClient::list_models` returns real data on a developer box.
 //!
 //! Invocation:
 //!
