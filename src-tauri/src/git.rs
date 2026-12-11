@@ -1110,10 +1110,9 @@ pub fn git_discard_file(repo_path: &Path, file: &str) -> Result<(), String> {
 
 /// The commits this branch has that `base` does not, newest first.
 ///
-/// Separate from [`git_log`] because the create-pull-request form needs
-/// two things that one cannot give it: the set bounded by the base
-/// branch (not the last N commits, which on a one-commit branch is
-/// mostly someone else's history), and each commit's body as well as its
+/// The create-pull-request form needs the set bounded by the base branch
+/// (not the last N commits, which on a one-commit branch is mostly
+/// someone else's history), and each commit's body as well as its
 /// subject (the form drafts a description out of them).
 ///
 /// Fields are joined with US (`\x1f`) and records with RS (`\x1e`),

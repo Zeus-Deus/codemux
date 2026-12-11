@@ -6886,6 +6886,17 @@ fn capture_screenshot_with_binary(session: &str, port: u16, bin: &str) -> Result
     Ok((stdout, status_success))
 }
 
+fn execute_agent_browser_action_with_status(
+    browser_id: &str,
+    action: &str,
+    params: serde_json::Value,
+    stream_port: u16,
+    expected_identity: Option<BrowserStreamIdentity>,
+) -> Result<(BrowserAutomationResult, BrowserActionOutcome), BrowserActionFailure> {
+    let bin = resolve_binary().map_err(BrowserActionFailure::before_launch)?;
+    execute_agent_browser_action_with_binary(browser_id, action, params, stream_port, expected_identity, bin)
+}
+
 fn execute_agent_browser_action_with_binary(
     browser_id: &str,
     action: &str,
@@ -7062,6 +7073,17 @@ fn execute_agent_browser_action_with_binary(
         data,
         message: None,
     }, browser_action_outcome(status_success, &stdout)))
+}
+
+fn execute_agent_browser_action(browser_id: &str, action: &str, params: serde_json::Value, stream_port: u16) -> Result<BrowserAutomationResult, String> {
+    execute_agent_browser_action_with_status(browser_id, action, params, stream_port, None)
+        .map(|(result, _)| result)
+        .map_err(|error| error.message)
+}
+
+/// Used by `scripts/browser-benchmark`, which compiles this file directly.
+pub fn run_cli_action(browser_id: &str, action: &str, params: serde_json::Value, stream_port: u16) -> Result<BrowserAutomationResult, String> {
+    execute_agent_browser_action(browser_id, action, params, stream_port)
 }
 
 impl Default for AgentBrowserManager {

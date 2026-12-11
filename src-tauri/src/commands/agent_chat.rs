@@ -6141,8 +6141,8 @@ pub async fn agent_chat_set_permission_mode<R: Runtime>(
 /// Originally gated on `enable_agent_chat` (Step 13) so non-Beta users
 /// couldn't trigger `opencode serve` or `codex app-server` harvest.
 /// That gate was lifted because the same capabilities bundle is now
-/// consumed by the merge-resolver settings panel — a non-Beta surface
-/// that legitimately needs the model list. The harvest is still safe:
+/// consumed by the commit-message agent picker in Git settings — a
+/// non-Beta surface that legitimately needs the model list. The harvest is still safe:
 /// Claude returns its static fallback (no spawning); Codex/OpenCode
 /// each shell out only if their binary is on PATH and bubble a typed
 /// "not installed" / "not authenticated" error otherwise, which the

@@ -723,6 +723,8 @@ fn abort_merge_restores_state() {
     let dir = TempDir::new().expect("temp dir");
     let repo = create_conflict_scenario(&dir);
 
+    let pre_merge_head = run_git(&repo, &["rev-parse", "HEAD"]);
+
     let _ = std::process::Command::new("git")
         .args(["merge", "conflict-branch", "--no-edit"])
         .current_dir(&repo)
@@ -734,12 +736,66 @@ fn abort_merge_restores_state() {
 
     abort_merge(&repo).expect("abort");
 
+    // HEAD and content are back to the pre-merge commit
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]), pre_merge_head);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+        "main change\n"
+    );
+
     // Should be clean
     let state = get_merge_state(&repo).expect("state after abort");
     assert!(!state.is_merging);
+    assert!(!state.is_rebasing);
 
     let status = git_status(&repo).expect("status after abort");
     assert!(status.is_empty(), "should be clean after abort");
+}
+
+#[test]
+fn merge_state_lists_every_conflicted_file() {
+    let dir = TempDir::new().expect("temp dir");
+    let repo = dir.path().to_path_buf();
+    run_git(&repo, &["init"]);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "original\n");
+    }
+    run_git(&repo, &["add", "."]);
+    commit(&repo, "add three files");
+
+    run_git(&repo, &["checkout", "-b", "feature"]);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "feature\n");
+    }
+    run_git(&repo, &["add", "."]);
+    commit(&repo, "feature edits all");
+
+    run_git(&repo, &["checkout", "-"]);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "main\n");
+    }
+    run_git(&repo, &["add", "."]);
+    commit(&repo, "main edits all");
+
+    let output = std::process::Command::new("git")
+        .args(["merge", "feature", "--no-edit"])
+        .current_dir(&repo)
+        .output()
+        .expect("run merge");
+    assert!(!output.status.success(), "merge should conflict");
+
+    let state = get_merge_state(&repo).expect("merge state");
+    let mut conflicted: Vec<_> = state.conflicted_files.iter().map(|f| f.path.as_str()).collect();
+    conflicted.sort();
+    assert_eq!(conflicted, ["a.txt", "b.txt", "c.txt"]);
+
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "resolved\n");
+    }
+    run_git(&repo, &["add", "."]);
+    continue_merge(&repo, "merge all three").expect("continue merge");
+    assert!(!get_merge_state(&repo).expect("state").is_merging);
+    assert!(git_status(&repo).expect("status").is_empty());
 }
 
 // ── Base Branch Diff Tests ──
