@@ -40,12 +40,14 @@ export function AsyncQuestionPanel({
   working,
   focusRequest,
   onFocusHandled,
+  hydrating = false,
 }: {
   items: AsyncQuestionItem[];
   threadId: string;
   working: boolean;
   focusRequest?: ConversationSearchTarget | null;
   onFocusHandled?: (nonce: number) => void;
+  hydrating?: boolean;
 }) {
   const pending = items.filter(
     (i) =>
@@ -54,18 +56,21 @@ export function AsyncQuestionPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const index = Math.max(
     0,
-    pending.findIndex((i) => i.question.id === (focusRequest?.pendingInput?.id ?? selectedId)),
+    pending.findIndex((i) => i.question.id === selectedId),
   );
   const selected = pending[index];
   const sectionRef = useRef<HTMLElement>(null);
-  const questionId = selected?.question.id;
+  const focusId = pending.find((item) => item.question.id === focusRequest?.pendingInput?.id)?.question.id;
   useEffect(() => {
-    if (!focusRequest || !questionId || questionId !== focusRequest.pendingInput?.id ||
-        !sectionRef.current) return;
-    sectionRef.current.focus({ preventScroll: true });
-    setSelectedId(questionId);
+    if (!focusRequest) return;
+    if (focusId && sectionRef.current) {
+      setSelectedId(focusId);
+      sectionRef.current.focus({ preventScroll: true });
+    } else if (hydrating) {
+      return;
+    }
     onFocusHandled?.(focusRequest.nonce);
-  }, [focusRequest, questionId, onFocusHandled]);
+  }, [focusRequest, focusId, hydrating, onFocusHandled]);
   const [error, setError] = useState<string | null>(null);
   const act = useCallback(
     async (id: string, action: QuestionAction) => {

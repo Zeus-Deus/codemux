@@ -4564,6 +4564,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               <AsyncQuestionPanel
                 threadId={threadId}
                 working={streaming}
+                hydrating={hydrating}
                 focusRequest={inputLink?.kind === "question" ? conversationSearchJumpRequest : null}
                 onFocusHandled={clearConversationSearchJump}
                 items={messages.filter(

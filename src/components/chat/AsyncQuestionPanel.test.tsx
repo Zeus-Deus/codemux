@@ -134,7 +134,7 @@ describe("async question panel", () => {
       nonce: 42,
     };
     const onFocusHandled = vi.fn();
-    const view = render(<AsyncQuestionPanel threadId="thread" items={[item()]} working
+    const view = render(<AsyncQuestionPanel threadId="thread" items={[item()]} working hydrating
       focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
     expect(onFocusHandled).not.toHaveBeenCalled();
     view.rerender(<AsyncQuestionPanel threadId="thread" items={[item(), second]} working
@@ -144,6 +144,31 @@ describe("async question panel", () => {
     expect(onFocusHandled).toHaveBeenCalledWith(42);
     view.rerender(<AsyncQuestionPanel threadId="thread" items={[item(), second]} working />);
     expect(screen.getByText("Which theme?")).toBeVisible();
+  });
+  it("consumes a stale focus link after loading and keeps question navigation working", () => {
+    const first = item("q1");
+    const second = item("q2");
+    second.question.questions[0].title = "Which theme?";
+    const dismissed: AsyncQuestionItem = { ...item("q3"), resolution: { status: "dismissed" } };
+    const focusRequest = {
+      threadId: "thread",
+      messageId: null,
+      turnId: null,
+      pendingInput: { id: "q3", kind: "question" as const },
+      nonce: 43,
+    };
+    const onFocusHandled = vi.fn();
+    const view = render(<AsyncQuestionPanel threadId="thread" items={[]} working hydrating
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(onFocusHandled).not.toHaveBeenCalled();
+    view.rerender(<AsyncQuestionPanel threadId="thread" items={[first, second, dismissed]} working
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(onFocusHandled).toHaveBeenCalledWith(43);
+
+    fireEvent.click(screen.getByLabelText("Next question set"));
+    expect(screen.getByText("Which theme?")).toBeVisible();
+    fireEvent.click(screen.getByLabelText("Previous question set"));
+    expect(screen.getByText("Which storage?")).toBeVisible();
   });
   it("supports free-text-only questions and leaves the normal composer keyboard alone", () => {
     const q = item();
