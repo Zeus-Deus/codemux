@@ -84,26 +84,27 @@ export function mergeSnapshot(
   now?: number,
 ): SubagentView {
   const next: SubagentView = { ...view };
+  const status = snap.metadata_only ? "pending" : snap.status;
   // Revive rule: a real `running` snapshot un-settles a row that was
   // inferred to have finished (interrupted, or any assumed status —
   // e.g. a Claude background task re-emitting `running` via task_progress
   // after its spawn tool_result was derived as settled).
   if (
-    snap.status === "running" &&
+    status === "running" &&
     (view.status === "interrupted" || view.statusAssumed)
   ) {
     next.status = "running";
     next.statusAssumed = false;
   } else {
-    next.status = mergeStatus(view.status, snap.status);
+    next.status = mergeStatus(view.status, status);
     // A REAL terminal snapshot (completed/failed/stopped) that wins by
     // rank clears a previously-assumed flag — the settlement is now
     // authoritative. Guarded on `view.statusAssumed` so a normal (never
     // assumed) view's shape stays byte-identical (no stray `false` key).
     if (
       view.statusAssumed &&
-      next.status === snap.status &&
-      snap.status !== "pending"
+      next.status === status &&
+      status !== "pending"
     ) {
       next.statusAssumed = false;
     }
@@ -115,6 +116,7 @@ export function mergeSnapshot(
   if (snap.background_task) next.backgroundTask = true;
   if (snap.task_id != null) next.taskId = snap.task_id;
   if (snap.parent_item_id != null) next.parentItemId = snap.parent_item_id;
+  if (snap.parent_subagent_id != null) next.parentSubagentId = snap.parent_subagent_id;
   if (snap.name != null) next.name = snap.name;
   if (snap.agent_type != null) next.agentType = snap.agent_type;
   if (snap.description != null) next.description = snap.description;
@@ -127,6 +129,7 @@ export function mergeSnapshot(
   if (snap.result_text != null) next.resultText = snap.result_text;
   if (snap.tool_use_count != null) next.toolUseCount = snap.tool_use_count;
   if (snap.total_tokens != null) next.totalTokens = snap.total_tokens;
+  if (snap.cost_usd != null) next.costUsd = snap.cost_usd;
   if (snap.duration_ms != null) next.durationMs = snap.duration_ms;
   return stampSettle(view, next, now);
 }
@@ -542,16 +545,47 @@ export function countRunningSubagents(
   return n;
 }
 
-/** Locate a subagent view by id anywhere in the transcript. */
-export function findSubagentView(
-  messages: ChatViewItem[],
-  id: string,
-): SubagentView | null {
-  for (const card of subagentRunItems(messages)) {
-    const sub = card.subagents.find((s) => s.id === id);
-    if (sub) return sub;
+interface SubagentLocation {
+  view: SubagentView;
+  cardId: string;
+}
+
+const locationsByTranscript = new WeakMap<readonly ChatViewItem[], Map<string, SubagentLocation>>();
+
+export function subagentLocations(messages: readonly ChatViewItem[]): ReadonlyMap<string, SubagentLocation> {
+  const cached = locationsByTranscript.get(messages);
+  if (cached) return cached;
+  const locations = new Map<string, SubagentLocation>();
+  for (const item of messages) {
+    const views = item.kind === "subagent_run" ? item.subagents
+      : item.kind === "workflow_run" ? item.phases.flatMap((phase) => phase.agents)
+      : [];
+    for (const view of views) {
+      if (!locations.has(view.id)) locations.set(view.id, { view, cardId: item.id });
+    }
   }
-  return null;
+  locationsByTranscript.set(messages, locations);
+  return locations;
+}
+
+export function subagentDepth(
+  view: SubagentView,
+  locations: ReadonlyMap<string, SubagentLocation>,
+): number {
+  const seen = new Set([view.id]);
+  let parent = view.parentSubagentId;
+  while (parent) {
+    if (seen.has(parent)) return 0;
+    const location = locations.get(parent);
+    if (!location) break;
+    seen.add(parent);
+    parent = location.view.parentSubagentId;
+  }
+  return seen.size - 1;
+}
+
+export function findSubagentView(messages: readonly ChatViewItem[], id: string): SubagentView | null {
+  return subagentLocations(messages).get(id)?.view ?? null;
 }
 
 /** 1-based ordinal of a subagent within its card (for the breadcrumb
@@ -897,12 +931,14 @@ export function settleSubagentsForToolResult(
 export function interruptRunningSubagents(
   messages: ChatViewItem[],
   now?: number,
+  includeBackground = true,
 ): ChatViewItem[] {
   // The common case on a long thread — every new user turn, session close
   // and hydrate settle — is that nothing is running. Skip the map.
   if (!hasRunningSubagents(messages)) return messages;
   return mapAllSubagents(messages, (sub) => {
     if (!isRunning(sub) || isDelegatedRow(sub)) return sub;
+    if (!includeBackground && (sub.backgroundTask || isMonitorTask(sub))) return sub;
     const settled: SubagentView = {
       ...sub,
       status: "interrupted",
@@ -981,7 +1017,29 @@ export function subagentWaves(messages: ChatViewItem[]): SubagentWave[] {
       waves.push({ id: item.id, promptId, prompt, subagents });
     }
   }
-  return waves;
+  if (!waves.some((wave) => wave.subagents.some((view) => view.parentSubagentId))) return waves;
+  const links = subagentLocations(messages);
+  const children = new Map<string, SubagentView[]>();
+  for (const wave of waves) {
+    wave.subagents = wave.subagents.filter((view) => {
+      const parent = view.parentSubagentId;
+      if (!parent || !home.has(parent) || !subagentDepth(view, links)) return true;
+      const siblings = children.get(parent) ?? [];
+      siblings.push(view);
+      children.set(parent, siblings);
+      return false;
+    });
+  }
+  const append = (rows: SubagentView[], view: SubagentView) => {
+    rows.push(view);
+    for (const child of children.get(view.id) ?? []) append(rows, child);
+  };
+  return waves.filter((wave) => wave.subagents.length > 0).map((wave) => {
+    if (!children.size) return wave;
+    const subagents: SubagentView[] = [];
+    for (const view of wave.subagents) append(subagents, view);
+    return { ...wave, subagents };
+  });
 }
 
 /**

@@ -10744,6 +10744,58 @@ mod tests {
     }
 
     #[test]
+    fn subagent_transcript_and_usage_replay_from_parent_history() {
+        use crate::agent_provider::{CompletedItem, ProviderRuntimeEvent, SubagentSnapshot, SubagentStatus, ThreadId, TurnId};
+        use crate::commands::agent_chat::should_persist_event;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("chat.sqlite");
+        let db = init_test_file_database(&path);
+        seed_session(&db, "parent");
+        let thread_id = ThreadId("parent".into());
+        let events = [
+            ProviderRuntimeEvent::SubagentUpdated {
+                thread_id: thread_id.clone(),
+                subagent: SubagentSnapshot {
+                    subagent_id: "grandchild".into(),
+                    parent_subagent_id: Some("child".into()),
+                    status: SubagentStatus::Running,
+                    ..Default::default()
+                },
+            },
+            ProviderRuntimeEvent::ItemCompleted {
+                thread_id: thread_id.clone(),
+                turn_id: TurnId("turn".into()),
+                subagent_id: Some("grandchild".into()),
+                item: CompletedItem::AssistantText { text: "The test passed.".into() },
+            },
+            ProviderRuntimeEvent::SubagentUpdated {
+                thread_id: thread_id.clone(),
+                subagent: SubagentSnapshot {
+                    subagent_id: "grandchild".into(),
+                    status: SubagentStatus::Completed,
+                    total_tokens: Some(1234),
+                    cost_usd: Some(0.01),
+                    ..Default::default()
+                },
+            },
+        ];
+        for event in &events {
+            assert!(should_persist_event(event));
+            assert!(db.append_agent_chat_message(&thread_id.0, &serde_json::to_string(event).unwrap())
+                .unwrap().is_some());
+        }
+        drop(db);
+        let db = init_test_file_database(&path);
+        let rows = db.list_agent_chat_messages_tail(&thread_id.0, 20).unwrap().rows;
+        let replayed: Vec<serde_json::Value> = rows.iter()
+            .map(|(_, payload, _)| serde_json::from_str(payload).unwrap())
+            .collect();
+        assert_eq!(replayed, events.iter().map(|event| serde_json::to_value(event).unwrap()).collect::<Vec<_>>());
+        assert!(db.list_agent_chat_messages("grandchild").is_empty());
+    }
+
+    #[test]
     fn agent_chat_messages_tail_cuts_at_a_user_turn_boundary() {
         let db = init_test_database();
         seed_session(&db, "t");

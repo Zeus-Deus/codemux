@@ -1,3 +1,4 @@
+import { subagentDepth, subagentLocations } from "@/lib/agent-chat/subagents";
 import { isWorkspaceLaunchCall } from "@/lib/agent-chat/workspace-launch";
 import {
   isDelegatedRun,
@@ -436,7 +437,7 @@ function buildPresentationEntries(
     // first entry is still running (a background subagent) stays out of
     // `hidden`, yet the rest of that log would fold away under the reader.
     const pinnedBy = segment.items
-      .filter((item) => isWorkEntry(item) && expandedTurnIds.has(item.id))
+      .filter((item) => (isWorkEntry(item) || item.kind === "workflow_run") && expandedTurnIds.has(item.id))
       .map((item) => item.id);
     const expanded = expandedTurnIds.has(turnId) || pinnedBy.length > 0;
     const body: TurnFoldBody = {
@@ -487,8 +488,20 @@ export function buildTranscriptSlots(
     }
   }
 
+  let rootMessages = messages;
+  for (const [index, item] of messages.entries()) {
+    if (item.kind !== "subagent_run" || !item.subagents.some((view) => view.parentSubagentId)) continue;
+    const locations = subagentLocations(messages);
+    const subagents = item.subagents.filter((view) => !subagentDepth(view, locations));
+    if (subagents.length === item.subagents.length) continue;
+    if (rootMessages === messages) rootMessages = messages.slice();
+    rootMessages[index] = { ...item, subagents };
+  }
+  if (rootMessages !== messages) {
+    rootMessages = rootMessages.filter((item) => item.kind !== "subagent_run" || item.subagents.length > 0);
+  }
   const { entries, workingEntryId, commentaryIds } = buildPresentationEntries(
-    messages,
+    rootMessages,
     streaming,
     expandedTurnIds,
   );

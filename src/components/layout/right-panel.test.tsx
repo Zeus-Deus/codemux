@@ -1012,6 +1012,28 @@ describe("RightPanel while the chat streams", () => {
     useAgentChatStore.setState({ threads: {} });
   });
 
+  it("shows a native subagent as its own tab and routes Open parent back to the chat", () => {
+    const threadId = "thread-1";
+    const store = useAgentChatStore.getState();
+    store.ensureThread(threadId);
+    store.applyEvent(threadId, {
+      type: "subagent_updated", thread_id: threadId,
+      subagent: {
+        subagent_id: "native-review", name: "Review", status: "completed", total_tokens: 5400,
+      },
+    });
+    const pane = "subagent:thread-1:native-review";
+    useUIStore.getState().setRightPanelTab("ws-1", pane);
+    renderDeck({ activeTab: pane });
+    expect(screen.getByTestId("subagent-view-tab")).toHaveTextContent("Review");
+    expect(screen.getByTestId("subagent-view")).toHaveTextContent("5.4K tokens");
+    fireEvent.click(screen.getByRole("button", { name: "Open parent" }));
+    expect(useUIStore.getState().subagentEnterRequest).toMatchObject({
+      threadId, subagentId: null, childId: "native-review",
+    });
+    useUIStore.getState().clearSubagentEnterRequest();
+  });
+
   // The token total moved to the workspace details card; the deck keeps no
   // copy of it, and a provider switch still drops the old provider's total
   // from the thread it reads.

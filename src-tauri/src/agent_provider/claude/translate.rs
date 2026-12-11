@@ -20,6 +20,8 @@
 //! `std::panic::catch_unwind` so a translation bug cannot silently
 //! kill the notification task.
 
+use crate::agent_provider::events::SubagentUsage;
+
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -56,11 +58,12 @@ pub struct SubagentDemux {
     /// carry both ids; consulted for `task_updated`, which carries only a
     /// `task_id`.
     task_to_tool_use: HashMap<String, String>,
-    /// Maps any Agent tool_use id to the ROOT (top-level) subagent id its
-    /// stream flattens into. Top-level launches map to themselves;
-    /// grandchildren map to their ancestor so v1 flattens nested
-    /// subagents into the child's stream (no recursive drill-in yet).
-    root_of: HashMap<String, String>,
+    /// Each known launch and its immediate parent, if it was nested.
+    launches: HashMap<String, Option<String>>,
+    child_usage: HashMap<String, SubagentUsage>,
+    child_models: HashMap<String, String>,
+    reported_child_totals: HashMap<String, u64>,
+    reported_child_costs: HashMap<String, f64>,
     /// The `tool_use_id` (== `workflow_id`) of the currently in-flight
     /// top-level `Workflow` tool call, when one is active. `None` when no
     /// workflow is running. While `Some`, every top-level subagent
@@ -156,6 +159,16 @@ impl UsageSplit {
         }
     }
 
+    fn max(self, other: Self) -> Self {
+        Self {
+            input: self.input.max(other.input),
+            output: self.output.max(other.output),
+            cache_read: self.cache_read.max(other.cache_read),
+            cache_write: self.cache_write.max(other.cache_write),
+            cache_write_1h: self.cache_write_1h.max(other.cache_write_1h),
+        }
+    }
+
     /// `1h` if any cache write in this split was at the 1-hour tier,
     /// else `5m` if there were cache writes at all.
     fn cache_write_ttl(&self) -> Option<CacheWriteTtl> {
@@ -174,41 +187,22 @@ impl UsageSplit {
 }
 
 impl SubagentDemux {
-    /// Record a top-level `Agent`/`Task` launch (a `tool_use` block in a
-    /// message with `parent_tool_use_id == null`). It becomes its own
-    /// root.
-    fn register_top_level_launch(&mut self, tool_use_id: &str) {
-        self.root_of
-            .insert(tool_use_id.to_string(), tool_use_id.to_string());
+    fn register_launch(&mut self, tool_use_id: &str, parent: Option<&str>) {
+        self.launches
+            .insert(tool_use_id.to_string(), parent.map(str::to_string));
     }
 
-    /// Record a nested (grandchild) launch seen inside a sub-transcript.
-    /// It flattens into `root` — the top-level subagent that ultimately
-    /// contains it.
-    fn register_nested_launch(&mut self, tool_use_id: &str, root: &str) {
-        self.root_of
-            .insert(tool_use_id.to_string(), root.to_string());
-    }
-
-    /// Resolve the root subagent id for a `parent_tool_use_id`. Falls
-    /// back to the id itself when unseen (defensive: a mid-session attach
-    /// that missed the launch still routes inner items under a stable
-    /// key).
-    fn root_for(&self, parent_tool_use_id: &str) -> String {
-        self.root_of
-            .get(parent_tool_use_id)
-            .cloned()
-            .unwrap_or_else(|| parent_tool_use_id.to_string())
-    }
-
-    /// Whether `tool_use_id` is a known top-level subagent launch (as
-    /// opposed to a grandchild, or an ordinary tool). Only top-level
-    /// launches get a completion card; grandchild results flatten.
-    fn is_top_level_launch(&self, tool_use_id: &str) -> bool {
-        self.root_of
-            .get(tool_use_id)
-            .map(|r| r == tool_use_id)
-            .unwrap_or(false)
+    fn stamp_child_usage(&mut self, snap: &mut SubagentSnapshot) {
+        let id = &snap.subagent_id;
+        if let Some(tokens) = snap.total_tokens {
+            self.reported_child_totals.insert(id.clone(), tokens);
+        }
+        if let Some(cost) = snap.cost_usd {
+            self.reported_child_costs.insert(id.clone(), cost);
+        }
+        let usage = self.child_usage.get(id);
+        snap.total_tokens = self.reported_child_totals.get(id).copied().or_else(|| usage.map(|usage| usage.tokens));
+        snap.cost_usd = self.reported_child_costs.get(id).copied().or_else(|| usage.and_then(|usage| usage.cost_usd));
     }
 
     /// Remember `task_id → tool_use_id` so a later `task_updated` (which
@@ -704,7 +698,7 @@ pub fn translate_sdk_message_with(
         }
         "result" => translate_result(thread_id, msg, demux),
         "system" => translate_system(thread_id, msg, demux),
-        "stream_event" => translate_stream_event(thread_id, msg, demux),
+        "stream_event" => translate_stream_event(thread_id, msg),
         "auth_status" => warning(thread_id, "auth status changed", msg),
         "tool_progress" | "tool_use_summary" => {
             warning(thread_id, &format!("sdk {ty}"), msg)
@@ -847,15 +841,9 @@ fn warning(
 /// blocks. Each is emitted as an `ItemCompleted`. The assistant
 /// `error` field identifies a usage-limit stop or a runtime warning.
 ///
-/// Subagent handling:
-/// * A top-level `Agent`/`Task` `tool_use` block (in a message with
-///   `parent_tool_use_id == null`) becomes a [`SubagentUpdated`] card
-///   and its generic `ToolUse` item is suppressed.
-/// * When the message itself carries a non-null `parent_tool_use_id`,
-///   every item is tagged with the resolved subagent id so it lands in
-///   that subagent's sub-transcript. A nested `Agent`/`Task` launch is
-///   registered so its own children flatten into the same root, and it
-///   renders as an ordinary (flattened) tool item.
+/// Agent and Task launches become snapshots. The SDK's
+/// `parent_tool_use_id` identifies the immediate subagent for ordinary
+/// items and identifies the parent for nested launches.
 fn translate_assistant(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
@@ -864,34 +852,7 @@ fn translate_assistant(
     let mut out = Vec::new();
     let turn_id = extract_turn_id(msg);
     let parent = parent_tool_use_id(msg);
-    let subagent_id = parent.as_ref().map(|p| demux.root_for(p));
-    // The launch tool's `model` input is optional when a Claude subagent
-    // inherits its model. The child assistant envelope is authoritative and
-    // always describes the model that actually produced this message, so
-    // merge it into the row as soon as it arrives. This is the same in-band
-    // source the usage ledger relies on below and avoids guessing from parent
-    // session state (which can differ from an explicitly-routed child).
-    //
-    // Gated on the *direct* parent being the top-level launch: a grandchild's
-    // messages flatten into the root's transcript, but their `message.model`
-    // describes the grandchild, and the consumer's merge is
-    // last-non-`None`-wins — so emitting for them would relabel the root row
-    // with a nested agent's model.
-    if let (Some(id), Some(model)) = (
-        parent.as_deref().filter(|p| demux.is_top_level_launch(p)),
-        msg.get("message")
-            .and_then(|message| message.get("model"))
-            .and_then(|model| model.as_str())
-            .filter(|model| !model.is_empty()),
-    ) {
-        let mut snapshot = base_snapshot(id);
-        snapshot.model = Some(model.to_string());
-        stamp_task_classification(&mut snapshot, demux);
-        out.push(ProviderRuntimeEvent::SubagentUpdated {
-            thread_id: thread_id.clone(),
-            subagent: snapshot,
-        });
-    }
+    let subagent_id = parent.clone();
     let error = msg.get("error").and_then(|v| v.as_str());
     if let Some(err) = error {
         // The SDK can omit rate_limit_event. The enumerated assistant error
@@ -988,27 +949,15 @@ fn translate_assistant(
                         continue;
                     }
                     if is_agent_tool(&tool_name) {
-                        match subagent_id.as_ref() {
-                            // Top-level launch: emit the card, suppress the
-                            // generic ToolUse (the card replaces it).
-                            None => {
-                                demux.register_top_level_launch(&tool_use_id);
-                                let mut snap = snapshot_from_launch(&tool_use_id, &input);
-                                stamp_workflow_attribution(&mut snap, demux);
-                                out.push(ProviderRuntimeEvent::SubagentUpdated {
-                                    thread_id: thread_id.clone(),
-                                    subagent: snap,
-                                });
-                                continue;
-                            }
-                            // Nested (grandchild) launch: register so its
-                            // own children flatten into the same root, then
-                            // fall through to render it as an ordinary
-                            // flattened tool item.
-                            Some(root) => {
-                                demux.register_nested_launch(&tool_use_id, root);
-                            }
-                        }
+                        demux.register_launch(&tool_use_id, subagent_id.as_deref());
+                        let mut snap = snapshot_from_launch(&tool_use_id, &input);
+                        snap.parent_subagent_id = subagent_id.clone();
+                        stamp_workflow_attribution(&mut snap, demux);
+                        out.push(ProviderRuntimeEvent::SubagentUpdated {
+                            thread_id: thread_id.clone(),
+                            subagent: snap,
+                        });
+                        continue;
                     }
                     out.push(ProviderRuntimeEvent::ItemCompleted {
                         thread_id: thread_id.clone(),
@@ -1049,14 +998,32 @@ fn translate_assistant(
         }
     }
 
-    // The ledger, by contrast, counts subagent work — flagged, not
-    // dropped. Deliberately NOT inside the guard above.
-    out.extend(record_usage(
-        thread_id,
-        msg,
-        demux,
-        subagent_id.is_some(),
-    ));
+    let recorded = record_usage(thread_id, msg, demux, subagent_id.is_some());
+    if let Some(id) = subagent_id.as_deref().filter(|id| demux.launches.contains_key(*id)) {
+        let model = msg.pointer("/message/model").and_then(|v| v.as_str()).filter(|model| {
+            !model.is_empty() && demux.child_models.get(id).map(String::as_str) != Some(*model)
+        });
+        if let Some(model) = model {
+            demux.child_models.insert(id.to_string(), model.to_string());
+        }
+        if !recorded.is_empty() || model.is_some() {
+            if let Some(event) = recorded.first() {
+                demux.child_usage.entry(id.to_string()).or_default().add_recorded(event);
+            }
+            let mut snap = base_snapshot(id);
+            snap.status = SubagentStatus::Pending;
+            snap.metadata_only = true;
+            snap.model = model.map(str::to_string);
+            stamp_task_classification(&mut snap, demux);
+            stamp_workflow_attribution(&mut snap, demux);
+            demux.stamp_child_usage(&mut snap);
+            out.insert(0, ProviderRuntimeEvent::SubagentUpdated {
+                thread_id: thread_id.clone(),
+                subagent: snap,
+            });
+        }
+    }
+    out.extend(recorded);
     out
 }
 
@@ -1088,7 +1055,7 @@ fn record_usage(
         Some(id) => {
             let previous = demux.usage_by_message.get(id).copied().unwrap_or_default();
             let delta = current.delta_since(&previous);
-            demux.usage_by_message.insert(id.to_string(), current);
+            demux.usage_by_message.insert(id.to_string(), current.max(previous));
             delta
         }
         None => current,
@@ -1167,6 +1134,7 @@ fn snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -> Subagen
         task_id: None,
         subagent_id: tool_use_id.to_string(),
         parent_item_id: Some(tool_use_id.to_string()),
+        parent_subagent_id: None,
         name,
         agent_type: get("subagent_type"),
         description: get("description"),
@@ -1175,11 +1143,13 @@ fn snapshot_from_launch(tool_use_id: &str, input: &serde_json::Value) -> Subagen
         task_kind: None,
         model: get("model"),
         effort: None,
+        metadata_only: false,
         status: SubagentStatus::Running,
         activity: None,
         result_text: None,
         tool_use_count: None,
         total_tokens: None,
+        cost_usd: None,
         duration_ms: None,
         provider_ref: None,
         workflow_id: None,
@@ -1324,6 +1294,9 @@ fn extract_phase_hint(text: &str) -> Option<String> {
 /// a top-level subagent snapshot. No-op when no workflow is active, so
 /// existing subagent behavior is byte-identical outside a workflow run.
 fn stamp_workflow_attribution(snap: &mut SubagentSnapshot, demux: &SubagentDemux) {
+    if snap.parent_subagent_id.is_some() {
+        return;
+    }
     let Some(workflow_id) = demux.active_workflow.clone() else {
         return;
     };
@@ -1380,17 +1353,20 @@ fn base_snapshot(subagent_id: &str) -> SubagentSnapshot {
         task_id: None,
         subagent_id: subagent_id.to_string(),
         parent_item_id: Some(subagent_id.to_string()),
+        parent_subagent_id: None,
         name: None,
         agent_type: None,
         description: None,
         task_kind: None,
         model: None,
         effort: None,
+        metadata_only: false,
         status: SubagentStatus::Running,
         activity: None,
         result_text: None,
         tool_use_count: None,
         total_tokens: None,
+        cost_usd: None,
         duration_ms: None,
         provider_ref: None,
         workflow_id: None,
@@ -1408,23 +1384,8 @@ fn base_snapshot(subagent_id: &str) -> SubagentSnapshot {
 /// `translate_task_*` fn, rather than by two stamps that could drift out of
 /// step:
 ///
-/// * **`background_task`** — the row is not a registered top-level
-///   `Agent`/`Task` launch. Claude emits the same `system.task_*` family for
-///   a real delegated subagent **and** for a background tool run
-///   (`Bash { run_in_background: true }`), keyed by the spawning
-///   `tool_use_id`. Only a real launch is registered in the demux
-///   ([`SubagentDemux::register_top_level_launch`]), so "not a top-level
-///   launch" is the exact discriminator: those rows can outlive the turn
-///   forever (a dev server never exits, so its terminal `task_notification`
-///   never arrives) and must never pin the workspace to `Working` after
-///   `TurnCompleted`.
-///
-///   The discriminator is *top-level* launch, so a **nested** subagent — one
-///   an already-delegated agent spawns — is also stamped `background_task`,
-///   since only the root launch is registered. That is deliberate and benign:
-///   the root stays in the run-blocking set for as long as the whole subtree
-///   is alive, so the nested row has nothing left to hold open, and the flag
-///   only ever means "do not let this row block settlement on its own".
+/// * **`background_task`** — task events for a tool other than a known
+///   Agent/Task launch, such as a background shell command.
 ///
 /// * **`task_kind`** — the watch-loop-vs-agent classification learned from
 ///   `task_started`'s optional `task_type`. This is the sibling of
@@ -1439,7 +1400,8 @@ fn base_snapshot(subagent_id: &str) -> SubagentSnapshot {
 /// needs the SDK to say so. A background bash watch loop is both: it settles
 /// the run (background) *and* shows the calm Monitoring badge (monitor).
 fn stamp_task_classification(snap: &mut SubagentSnapshot, demux: &SubagentDemux) {
-    snap.background_task = !demux.is_top_level_launch(&snap.subagent_id);
+    snap.background_task = !demux.launches.contains_key(&snap.subagent_id);
+    snap.parent_subagent_id = demux.launches.get(&snap.subagent_id).cloned().flatten();
     if let Some(kind) = demux.task_kind_for(&snap.subagent_id) {
         snap.task_kind = Some(kind);
     }
@@ -1453,8 +1415,7 @@ fn stamp_task_classification(snap: &mut SubagentSnapshot, demux: &SubagentDemux)
 /// * Synthetic `origin: { kind: "task-notification" }` user messages are
 ///   suppressed entirely — the card already reflects the state and they
 ///   must not render as user bubbles.
-/// * A parent-level `tool_result` whose `tool_use_id` is a known
-///   top-level subagent launch is a completion: the wire message's
+/// * A `tool_result` for a known child launch carries completion. Its
 ///   structured `tool_use_result` (`AgentOutput`) drives a
 ///   [`SubagentUpdated`] and the raw `ToolResult` item is suppressed.
 ///   The **background** variant (`status: "async_launched"`) is NOT a
@@ -1473,7 +1434,7 @@ fn translate_user(
     }
     let turn_id = extract_turn_id(msg);
     let parent = parent_tool_use_id(msg);
-    let subagent_id = parent.as_ref().map(|p| demux.root_for(p));
+    let subagent_id = parent.clone();
     let Some(blocks) = msg
         .get("message")
         .and_then(|m| m.get("content"))
@@ -1524,14 +1485,14 @@ fn translate_user(
                 // Suppress the raw ToolResult item.
                 continue;
             }
-            // Parent-level completion of a top-level subagent.
-            if parent.is_none() && demux.is_top_level_launch(&tool_use_id) {
+            if demux.launches.get(&tool_use_id) == Some(&parent) {
                 let tur = msg.get("tool_use_result");
                 match completion_from_agent_output(&tool_use_id, tur, is_error, demux) {
                     // Background launch: do not mark done; card stays
                     // Running until task_notification arrives.
                     CompletionOutcome::Pending => {}
-                    CompletionOutcome::Done(snapshot) => {
+                    CompletionOutcome::Done(mut snapshot) => {
+                        demux.stamp_child_usage(&mut snapshot);
                         out.push(ProviderRuntimeEvent::SubagentUpdated {
                             thread_id: thread_id.clone(),
                             subagent: snapshot,
@@ -1604,6 +1565,7 @@ fn completion_from_agent_output(
         } else {
             SubagentStatus::Completed
         };
+        stamp_task_classification(&mut snap, demux);
         stamp_workflow_attribution(&mut snap, demux);
         return CompletionOutcome::Done(snap);
     };
@@ -1629,6 +1591,7 @@ fn completion_from_agent_output(
     snap.total_tokens = tur.get("totalTokens").and_then(|v| v.as_u64());
     snap.duration_ms = tur.get("totalDurationMs").and_then(|v| v.as_u64());
     snap.result_text = agent_output_text(tur);
+    stamp_task_classification(&mut snap, demux);
     stamp_workflow_attribution(&mut snap, demux);
     CompletionOutcome::Done(snap)
 }
@@ -1661,11 +1624,24 @@ fn translate_result(
     msg: &serde_json::Value,
     demux: &mut SubagentDemux,
 ) -> Vec<ProviderRuntimeEvent> {
-    // Opaque SDK payloads share the outer parent thread. An inner result
-    // is not parent completion or parent context usage. Retain it as data;
-    // existing assistant/user/task messages still own subagent demux.
-    if parent_tool_use_id(msg).is_some() {
-        return warning(thread_id, "sdk inner subagent result", msg);
+    if let Some(id) = parent_tool_use_id(msg) {
+        let Some(usage) = msg.get("usage").filter(|usage| {
+            usage.is_object() && demux.launches.contains_key(&id)
+        }) else {
+            return warning(thread_id, "sdk inner subagent result", msg);
+        };
+        let mut snapshot = base_snapshot(&id);
+        snapshot.status = SubagentStatus::Pending;
+        snapshot.metadata_only = true;
+        snapshot.total_tokens = Some(usage["total_tokens"].as_u64().unwrap_or_else(|| usage_block_tokens(usage)));
+        stamp_task_classification(&mut snapshot, demux);
+        stamp_workflow_attribution(&mut snapshot, demux);
+        snapshot.cost_usd = msg["total_cost_usd"].as_f64().filter(|cost| cost.is_finite() && *cost >= 0.0);
+        demux.stamp_child_usage(&mut snapshot);
+        return vec![ProviderRuntimeEvent::SubagentUpdated {
+            thread_id: thread_id.clone(),
+            subagent: snapshot,
+        }];
     }
     let turn_id = extract_turn_id(msg);
     let subtype = msg
@@ -1987,6 +1963,7 @@ fn translate_task_progress(
     snap.status = SubagentStatus::Running;
     snap.activity = opt_str_field(msg, "summary").or_else(|| opt_str_field(msg, "last_tool_name"));
     apply_task_usage(&mut snap, msg.get("usage"));
+    demux.stamp_child_usage(&mut snap);
     stamp_task_classification(&mut snap, demux);
     stamp_workflow_attribution(&mut snap, demux);
     vec![ProviderRuntimeEvent::SubagentUpdated {
@@ -2069,6 +2046,7 @@ fn translate_task_notification(
         snap.result_text = Some(summary);
     }
     apply_task_usage(&mut snap, msg.get("usage"));
+    demux.stamp_child_usage(&mut snap);
     stamp_task_classification(&mut snap, demux);
     stamp_workflow_attribution(&mut snap, demux);
     vec![ProviderRuntimeEvent::SubagentUpdated {
@@ -2115,11 +2093,10 @@ fn opt_str_field(msg: &serde_json::Value, key: &str) -> Option<String> {
 fn translate_stream_event(
     thread_id: &ThreadId,
     msg: &serde_json::Value,
-    demux: &mut SubagentDemux,
 ) -> Vec<ProviderRuntimeEvent> {
     let turn_id = extract_turn_id(msg);
     let parent = parent_tool_use_id(msg);
-    let subagent_id = parent.as_ref().map(|p| demux.root_for(p));
+    let subagent_id = parent.clone();
     let Some(event) = msg.get("event") else {
         return warning(thread_id, "stream_event without event payload", msg);
     };
@@ -3533,8 +3510,6 @@ mod tests {
             &launch_msg("Agent", "toolu_root", json!({"subagent_type": "Explore"})),
             &mut demux,
         );
-        // The root subagent spawns a nested Agent — registered so its own
-        // items flatten into `toolu_root`.
         translate_sdk_message_with(
             &tid(),
             &json!({
@@ -3550,9 +3525,6 @@ mod tests {
             }),
             &mut demux,
         );
-        // The grandchild's own assistant envelope reports the grandchild's
-        // model. It flattens into the root transcript, but must NOT restamp
-        // the root row's badge.
         let grandchild = json!({
             "type": "assistant",
             "parent_tool_use_id": "toolu_nested",
@@ -3562,17 +3534,16 @@ mod tests {
             ]}
         });
         let events = translate_sdk_message_with(&tid(), &grandchild, &mut demux);
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, ProviderRuntimeEvent::SubagentUpdated { .. })),
-            "grandchild model must not emit a snapshot: {events:?}"
-        );
-        // …while still routing its transcript under the root.
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
+                if subagent.subagent_id == "toolu_nested"
+                    && subagent.model.as_deref() == Some("claude-haiku-4-5")
+        )));
         assert!(events.iter().any(|e| matches!(
             e,
             ProviderRuntimeEvent::ItemCompleted { subagent_id, .. }
-                if subagent_id.as_deref() == Some("toolu_root")
+                if subagent_id.as_deref() == Some("toolu_nested")
         )));
     }
 
@@ -3746,7 +3717,7 @@ mod tests {
     #[test]
     fn background_shell_task_events_are_flagged_as_background_tasks() {
         let mut demux = SubagentDemux::default();
-        // No `register_top_level_launch` — a Bash tool_use never registers.
+        // No `register_launch` — a Bash tool_use never registers.
         let started = json!({
             "type": "system", "subtype": "task_started",
             "task_id": "task_bg", "tool_use_id": "toolu_bash",
@@ -3975,7 +3946,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_grandchild_flattens_into_root_subagent_stream() {
+    fn nested_subagent_keeps_its_own_transcript_and_completion() {
         let mut demux = SubagentDemux::default();
         // Top-level launch.
         translate_sdk_message_with(
@@ -3994,32 +3965,29 @@ mod tests {
             }]}
         });
         let events = translate_sdk_message_with(&tid(), &nested_launch, &mut demux);
-        // A nested launch does NOT create a second card — it flattens as
-        // an ordinary tool item tagged with the ROOT subagent id.
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ProviderRuntimeEvent::ItemCompleted {
-                subagent_id, item, ..
-            } => {
-                assert_eq!(subagent_id.as_deref(), Some("toolu_root"));
-                assert!(matches!(item, CompletedItem::ToolUse { .. }));
-            }
-            other => panic!("expected flattened ItemCompleted, got {other:?}"),
-        }
-        // The grandchild's OWN messages (parent = toolu_child) flatten
-        // into the root's stream too.
+        let snap = only_subagent(&events);
+        assert_eq!(snap.subagent_id, "toolu_child");
+        assert_eq!(snap.parent_subagent_id.as_deref(), Some("toolu_root"));
         let grandchild_msg = json!({
             "type": "assistant",
             "parent_tool_use_id": "toolu_child",
             "message": { "content": [{"type": "text", "text": "deep work"}]}
         });
         let events = translate_sdk_message_with(&tid(), &grandchild_msg, &mut demux);
-        match &events[0] {
-            ProviderRuntimeEvent::ItemCompleted { subagent_id, .. } => {
-                assert_eq!(subagent_id.as_deref(), Some("toolu_root"));
-            }
-            other => panic!("expected ItemCompleted, got {other:?}"),
-        }
+        assert!(matches!(&events[..], [ProviderRuntimeEvent::ItemCompleted { subagent_id, .. }]
+            if subagent_id.as_deref() == Some("toolu_child")));
+        let result = json!({
+            "type": "user",
+            "parent_tool_use_id": "toolu_root",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_child"}]},
+            "tool_use_result": {"totalTokens": 1234}
+        });
+        let events = translate_sdk_message_with(&tid(), &result, &mut demux);
+        let snap = only_subagent(&events);
+        assert_eq!(snap.status, SubagentStatus::Completed);
+        assert_eq!(snap.parent_subagent_id.as_deref(), Some("toolu_root"));
+        assert_eq!(snap.total_tokens, Some(1234));
+
     }
 
     #[test]
@@ -4959,6 +4927,41 @@ mod usage_ledger_tests {
                 .any(|e| matches!(e, ProviderRuntimeEvent::ContextUsageUpdated { .. })),
             "subagent usage must not move the composer meter"
         );
+    }
+
+    #[test]
+    fn subagent_assistant_usage_is_counted_once_and_priced() {
+        let mut demux = SubagentDemux::default();
+        demux.register_launch("child", None);
+        let msg = assistant("m1", "claude-haiku-4-5", usage(50, 5, 10, 0), Some("child"));
+        let events = translate_sdk_message_with(&tid(), &msg, &mut demux);
+        assert!(events.iter().any(|event| matches!(event,
+            ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
+                if subagent.subagent_id == "child" && subagent.total_tokens == Some(65)
+                    && subagent.cost_usd.is_some_and(|cost| cost > 0.0)
+                    && subagent.status == SubagentStatus::Pending
+        )));
+        let duplicate = translate_sdk_message_with(&tid(), &msg, &mut demux);
+        assert!(!duplicate.iter().any(|event| matches!(event,
+            ProviderRuntimeEvent::SubagentUpdated { .. } | ProviderRuntimeEvent::UsageRecorded { .. }
+        )));
+    }
+
+    #[test]
+    fn subagent_inner_result_exposes_usage_without_completing_the_parent() {
+        let mut demux = SubagentDemux::default();
+        demux.register_launch("child", None);
+        let result = json!({
+            "type": "result", "subtype": "success", "parent_tool_use_id": "child",
+            "usage": {"total_tokens": 987}, "total_cost_usd": 0.02
+        });
+        let events = translate_sdk_message_with(&tid(), &result, &mut demux);
+        let [ProviderRuntimeEvent::SubagentUpdated { subagent: snap, .. }] = events.as_slice() else {
+            panic!("expected a child snapshot, got {events:?}");
+        };
+        assert_eq!(snap.subagent_id, "child");
+        assert_eq!(snap.total_tokens, Some(987));
+        assert_eq!(snap.cost_usd, Some(0.02));
     }
 
     /// A parent message still drives the meter — the ledger addition

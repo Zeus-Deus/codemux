@@ -1,3 +1,4 @@
+import { SubagentNavigationContext, type OpenSubagent } from "./subagent-navigation";
 import { isDelegationResultsMessage } from "@/lib/agent-chat/message-provenance";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useContributions } from "@/contrib/react/use-contributions";
@@ -163,7 +164,7 @@ interface Props {
    *  hydrated open rather than resuming a stale follow/anchor decision. */
   threadKey?: string | null;
   /** Index-capable request from the docked subagent activity bar. */
-  subagentJumpRequest?: { cardId: string; nonce: number } | null;
+  subagentJumpRequest?: { cardId: string; subagentId?: string; nonce: number } | null;
   /** Global conversation-search deep link. `turnId` is the fallback when a
    * settled turn folded the exact assistant block out of the presentation. */
   conversationSearchJumpRequest?: (ConversationSearchJumpTarget & { nonce: number }) | null;
@@ -199,7 +200,7 @@ interface Props {
   /** Enter a subagent's read-only drill-in (design "Enter subagent").
    *  Wired by AgentChatPane's viewMode state; absent → the card's Enter
    *  affordance is inert. */
-  onEnterSubagent?: (subagentId: string) => void;
+  onEnterSubagent?: OpenSubagent;
   /** This pane's workspace id (sourced via `findWorkspaceIdForPane`).
    *  Two consumers: (a) threaded down to `WorkflowRunCard` so its
    *  "Open panel" affordance can flip the right panel to the
@@ -256,6 +257,7 @@ export const MessageList = memo(function MessageList({
   turnCheckpointByNonce,
   onRevertTurn,
   revertingTurnIndex,
+  onEnterSubagent,
   workspaceId,
   cwd,
   onReadingBackChange,
@@ -1442,13 +1444,22 @@ export const MessageList = memo(function MessageList({
     };
   }, [onReadingBackChange, threadKey]);
 
+  const subagentNavigation = useMemo(
+    () => ({ open: onEnterSubagent, jump: subagentJumpRequest }),
+    [onEnterSubagent, subagentJumpRequest],
+  );
+  useEffect(() => {
+    if (subagentJumpRequest?.subagentId) keepWorkLogOpen(subagentJumpRequest.cardId, true);
+  }, [keepWorkLogOpen, subagentJumpRequest]);
+
   const subagentTargetIndex = useMemo(() => {
     const cardId = subagentJumpRequest?.cardId;
     if (!cardId) return -1;
     return slots.findIndex(
       (slot) =>
-        slot.body.kind === "activity" &&
-        slot.body.items.some((entry) => entry.id === cardId),
+        (slot.body.kind === "activity" &&
+          slot.body.items.some((entry) => entry.id === cardId)) ||
+        (slot.body.kind === "item" && slot.body.item.id === cardId),
     );
   }, [slots, subagentJumpRequest?.cardId]);
 
@@ -1479,13 +1490,18 @@ export const MessageList = memo(function MessageList({
       .then(() => {
         if (cancelled) return;
         frame = requestAnimationFrame(() => {
-          const row = listRef.current
-            ?.getState()
-            .elementAtIndex(subagentTargetIndex);
-          const card = row?.matches("[data-subagent-card]")
-            ? row
-            : (row?.querySelector("[data-subagent-card]") as HTMLElement | null);
+          const row = listRef.current?.getState().elementAtIndex(subagentTargetIndex) as HTMLElement | undefined;
+          const targetId = subagentJumpRequest.subagentId;
+          const button = targetId && row
+            ? Array.from(row.querySelectorAll<HTMLButtonElement>("[data-subagent-id]"))
+                .find((element) => element.dataset.subagentId === targetId)
+            : undefined;
+          const card = button ?? row?.querySelector<HTMLElement>("[data-subagent-card]") ?? row;
           if (!card) return;
+          if (button) {
+            button.scrollIntoView?.({ block: "nearest" });
+            button.focus({ preventScroll: true });
+          }
           card.classList.add("subagent-card-highlight");
           highlightedCard = card;
           timer = window.setTimeout(
@@ -1723,6 +1739,7 @@ export const MessageList = memo(function MessageList({
   );
 
   return (
+    <SubagentNavigationContext.Provider value={subagentNavigation}>
     <ChatFileLinkContext.Provider value={fileLinkContext}>
       <div
         className="group/transcript-list @container/transcript relative size-full min-h-0 overflow-hidden"
@@ -1854,6 +1871,7 @@ export const MessageList = memo(function MessageList({
         />
       ) : null}
     </ChatFileLinkContext.Provider>
+    </SubagentNavigationContext.Provider>
   );
 });
 

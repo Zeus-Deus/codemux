@@ -586,16 +586,6 @@ function applyCompletedItemToList(
   }
 }
 
-/** Hard cap on retained items inside a single subagent's sub-transcript,
- *  mirroring the main transcript cap. */
-const MAX_SUBAGENT_ITEMS = 500;
-const TRIM_TARGET_SUBAGENT_ITEMS = 400;
-
-function capSubagentItems(items: ChatViewItem[]): ChatViewItem[] {
-  if (items.length <= MAX_SUBAGENT_ITEMS) return items;
-  return items.slice(items.length - TRIM_TARGET_SUBAGENT_ITEMS);
-}
-
 /**
  * Locate a subagent view by id, or create it. New subagents join the
  * trailing `subagent_run` card when it is the transcript tail (one card
@@ -785,10 +775,6 @@ function applyWorkflowSubagentUpdated(
   snap: SubagentSnapshot,
   now: Clock,
 ): ChatThreadState {
-  const workflowId = snap.workflow_id;
-  if (!workflowId) return applyGenericSubagentUpdated(state, snap, now);
-  const found = findWorkflow(state.messages, workflowId);
-  if (!found) return applyGenericSubagentUpdated(state, snap, now);
   const existing = findSubagentInWorkflows(state.messages, snap.subagent_id);
   if (existing) {
     const item = state.messages[existing.itemIndex];
@@ -808,6 +794,8 @@ function applyWorkflowSubagentUpdated(
       ),
     };
   }
+  const found = snap.workflow_id ? findWorkflow(state.messages, snap.workflow_id) : null;
+  if (!found) return applyGenericSubagentUpdated(state, snap, now);
   const phaseKey = workflowPhaseKeyFor(found.item, snap.phase);
   const view = mergeSnapshot(
     newSubagentView(snap.subagent_id, now()),
@@ -975,7 +963,7 @@ function routeSubagentItem(
     const sub = item.phases[wfLoc.phaseIndex].agents[wfLoc.subIndex];
     const ctx = build({ messages: sub.items, nextSeq: state.nextSeq });
     if (ctx.messages === sub.items && ctx.nextSeq === state.nextSeq) return state;
-    const nextView: SubagentView = { ...sub, items: capSubagentItems(ctx.messages) };
+    const nextView: SubagentView = { ...sub, items: ctx.messages };
     return {
       ...state,
       nextSeq: ctx.nextSeq,
@@ -1001,7 +989,7 @@ function routeSubagentItem(
   }
   const nextView: SubagentView = {
     ...sub,
-    items: capSubagentItems(ctx.messages),
+    items: ctx.messages,
   };
   return {
     ...state,
@@ -1158,10 +1146,7 @@ function applySubagentUpdated(
   snap: SubagentSnapshot,
   now: Clock,
 ): ChatThreadState {
-  if (snap.workflow_id) {
-    return applyWorkflowSubagentUpdated(state, snap, now);
-  }
-  return applyGenericSubagentUpdated(state, snap, now);
+  return applyWorkflowSubagentUpdated(state, snap, now);
 }
 
 function applyGenericSubagentUpdated(
@@ -1668,6 +1653,16 @@ function applyEventInner(
       return state;
     }
 
+    case "subagents_timed_out": {
+      const settled = settleInterimTurnEnd(state.messages);
+      if (settled === state.messages) return state;
+      return {
+        ...state,
+        streaming: false,
+        messages: interruptRunningSubagents(settled, now(), false),
+      };
+    }
+
     case "session_state_changed": {
       const status = event.status;
       if (status.status === "running") {
@@ -1683,7 +1678,13 @@ function applyEventInner(
         // fold. Settle even when `streaming` is already false.
         const settled = settleInterimTurnEnd(state.messages);
         if (!state.streaming && settled === state.messages) return state;
-        return { ...state, streaming: false, messages: settled };
+        return {
+          ...state,
+          streaming: false,
+          messages: settled !== state.messages
+            ? interruptRunningSubagents(settled, now(), false)
+            : settled,
+        };
       }
       if (status.status === "closed" || status.status === "error") {
         // Session teardown is a hard boundary with no further terminal
@@ -1927,7 +1928,7 @@ function applyEventInner(
         // A workflow still running/pending-approval when its turn dies
         // has no other terminal signal coming (the sidecar tears the
         // session down) — stop it here so it doesn't spin forever.
-        messages = stopRunningWorkflows(messages);
+        messages = interruptRunningSubagents(stopRunningWorkflows(messages), now(), false);
         // Its running tool calls end with it (a Stop, a crash, a failure),
         // and the provider may never report their result, so settle them
         // rather than leave a spinner. A late result still overwrites the
@@ -1989,7 +1990,8 @@ function applyEventInner(
       // (see `hasLiveDelegatedWork`); if the model resumes after one of
       // those the boundary is reopened in hindsight by the first parent
       // output.
-      const interim = hasLiveDelegatedWork(messages);
+      const interim = event.status.kind === "success" && hasLiveDelegatedWork(messages);
+      if (!interim) messages = interruptRunningSubagents(messages, now(), false);
       const { seq, next: seqBumped } = takeSeq({ ...state, messages });
       return {
         ...seqBumped,

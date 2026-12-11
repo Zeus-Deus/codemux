@@ -30,7 +30,9 @@
  */
 import { Ban, ChevronLeft } from "lucide-react";
 import {
+  createContext,
   Fragment,
+  useContext,
   useCallback,
   useEffect,
   useMemo,
@@ -41,6 +43,8 @@ import {
 import { openDelegatedChat } from "@/components/chat/delegation-actions";
 import { ProviderLogo } from "@/components/chat/provider-logo";
 import { TickingText } from "@/components/chat/TickingText";
+import { SubagentUsage } from "@/components/chat/SubagentUsage";
+import { openSubagent, subagentClickProps, type OpenSubagent } from "@/components/chat/subagent-navigation";
 import { StatusSymbol } from "@/components/ui/status-indicator";
 import {
   childThreadIdOf,
@@ -58,6 +62,8 @@ import {
   subagentGroupRollup,
   subagentHistoryGroups,
   subagentPaneModel,
+  subagentDepth,
+  subagentLocations,
   subagentRowTitle,
   subagentWaveSettledAt,
   subagentWaveStatus,
@@ -80,14 +86,37 @@ const COLLAPSE_MS = 300;
 
 type LingerPhase = "hold" | "collapsing";
 
+const SubagentHierarchy = createContext<ReturnType<typeof subagentLocations>>(new Map());
+
+function useSubagentIndent(view: SubagentView) {
+  const locations = useContext(SubagentHierarchy);
+  const depth = subagentDepth(view, locations);
+  return depth === 0 ? undefined : { marginInlineStart: `${Math.min(depth, 4) * 0.875}rem` };
+}
+
+function parentsFirst(rows: readonly SubagentView[]) {
+  const byId = new Map(rows.map((view) => [view.id, view]));
+  const ordered = new Set<SubagentView>();
+  const append = (view: SubagentView, visiting: Set<string>) => {
+    if (ordered.has(view) || visiting.has(view.id)) return;
+    visiting.add(view.id);
+    const parent = view.parentSubagentId ? byId.get(view.parentSubagentId) : undefined;
+    if (parent) append(parent, visiting);
+    ordered.add(view);
+  };
+  for (const row of rows) append(row, new Set());
+  return [...ordered];
+}
+
 export function SubagentsPane({
   threadId,
+  workspaceId,
   messages,
 }: {
   threadId: string | null;
+  workspaceId?: string;
   messages: ChatViewItem[];
 }) {
-  const requestEnterSubagent = useUIStore((s) => s.requestEnterSubagent);
   const dismissSubagentAttention = useUIStore(
     (s) => s.dismissSubagentAttention,
   );
@@ -134,7 +163,7 @@ export function SubagentsPane({
   }, [threadId, setHistoryOpen]);
 
   const openThread = useCallback(
-    (subagentId: string) => {
+    (subagentId: string, inMain = false) => {
       // A delegated task is a real chat of its own: open its tab rather
       // than the read-only drill-in, which has nothing to show for it.
       const childThread = childThreadIdOf(subagentId);
@@ -142,11 +171,12 @@ export function SubagentsPane({
         void openDelegatedChat(childThread);
         return;
       }
-      if (threadId) requestEnterSubagent(threadId, subagentId);
+      if (threadId) openSubagent(workspaceId, threadId, subagentId, inMain);
     },
-    [threadId, requestEnterSubagent],
+    [threadId, workspaceId],
   );
   const canOpen = threadId != null;
+  const locations = subagentLocations(messages);
 
   // Idle only: the receipt's "settled 4m ago" needs a clock, but a coarse
   // one — nothing here changes faster than a minute.
@@ -164,6 +194,7 @@ export function SubagentsPane({
 
   if (historyOpen) {
     return (
+      <SubagentHierarchy.Provider value={locations}>
       <div
         data-testid="subagents-pane"
         className="h-full min-h-0 overflow-y-auto pt-1 pr-2.5 pb-4 pl-2.5"
@@ -176,6 +207,7 @@ export function SubagentsPane({
           onBack={() => setHistoryOpen(false)}
         />
       </div>
+      </SubagentHierarchy.Provider>
     );
   }
 
@@ -191,6 +223,7 @@ export function SubagentsPane({
     model.lastWave;
 
   return (
+    <SubagentHierarchy.Provider value={locations}>
     <div
       data-testid="subagents-pane"
       className="flex h-full min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-2.5 pb-4 pl-2.5"
@@ -202,13 +235,13 @@ export function SubagentsPane({
             Needs you
             <span className="font-normal tabular-nums">{model.attention.length}</span>
           </span>
-          {model.attention.map((view) => (
+          {parentsFirst(model.attention).map((view) => (
             <AttentionCard
               key={view.id}
               view={view}
               title={titleOf(view)}
               canOpen={canOpen}
-              onOpen={() => openThread(view.id)}
+              onOpen={(inMain) => openThread(view.id, inMain)}
               onDismiss={() => dismissSubagentAttention(view.id)}
             />
           ))}
@@ -240,7 +273,7 @@ export function SubagentsPane({
               }}
             />
           </div>
-          {liveRows.map((view) => (
+          {parentsFirst(liveRows).map((view) => (
             <SubagentRow
               key={view.id}
               view={view}
@@ -250,7 +283,7 @@ export function SubagentsPane({
               onMouseEnter={() => linger.pause(view.id)}
               onMouseLeave={() => linger.resume(view.id)}
               canOpen={canOpen}
-              onOpen={() => openThread(view.id)}
+              onOpen={(inMain) => openThread(view.id, inMain)}
             />
           ))}
         </section>
@@ -266,6 +299,7 @@ export function SubagentsPane({
         )
       )}
     </div>
+    </SubagentHierarchy.Provider>
   );
 }
 
@@ -433,15 +467,17 @@ function SubagentRow({
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
   canOpen: boolean;
-  onOpen: () => void;
+  onOpen: (inMain: boolean) => void;
 }) {
   const running = isRunning(view);
   const activity = subagentActivityLine(view);
+  const indent = useSubagentIndent(view);
   return (
     <div
       data-testid={testId}
       data-linger={phase}
       data-subagent-id={view.id}
+      style={indent}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       className={cn(
@@ -454,7 +490,7 @@ function SubagentRow({
       <button
         type="button"
         disabled={!canOpen}
-        onClick={onOpen}
+        {...subagentClickProps(onOpen)}
         aria-label={`Open ${title} thread`}
         className="flex w-full flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left transition-colors duration-100 hover:bg-sel disabled:cursor-default disabled:hover:bg-transparent"
       >
@@ -464,6 +500,7 @@ function SubagentRow({
           <span className="min-w-0 flex-1 truncate text-body-sm font-semibold text-foreground">
             {title}
           </span>
+          <SubagentUsage view={view} className="text-caption text-subtle-foreground" />
           <SubagentModelBadge model={modelEffortLabel(view) ?? undefined} />
           <TickingText
             active={running}
@@ -498,14 +535,16 @@ function AttentionCard({
   view: SubagentView;
   title: string;
   canOpen: boolean;
-  onOpen: () => void;
+  onOpen: (inMain: boolean) => void;
   onDismiss: () => void;
 }) {
   const activity = subagentActivityLine(view);
+  const indent = useSubagentIndent(view);
   return (
     <div
       data-testid="attention-card"
       data-subagent-id={view.id}
+      style={indent}
       className="rounded-lg bg-popover px-2 py-2 shadow-[inset_0_0_0_1px_var(--color-line-strong)]"
     >
       <div className="flex w-full items-center gap-2">
@@ -519,6 +558,7 @@ function AttentionCard({
         ) : (
           <span className="shrink-0 text-label font-medium text-bad">Failed</span>
         )}
+        <SubagentUsage view={view} className="text-caption text-subtle-foreground" />
         <SubagentModelBadge model={modelEffortLabel(view) ?? undefined} />
         <TickingText
           active={false}
@@ -548,7 +588,7 @@ function CardAction({
   strong = false,
   children,
 }: {
-  onClick: () => void;
+  onClick: (inMain: boolean) => void;
   disabled?: boolean;
   strong?: boolean;
   children: string;
@@ -557,7 +597,7 @@ function CardAction({
     <button
       type="button"
       disabled={disabled}
-      onClick={onClick}
+      {...subagentClickProps(onClick)}
       className={cn(
         "h-6 rounded-sm px-2 text-label transition-colors duration-100 hover:bg-sel hover:text-foreground disabled:cursor-default disabled:text-subtle-foreground",
         strong ? "font-semibold text-foreground" : "font-medium text-muted-foreground",
@@ -580,7 +620,7 @@ function IdleReceipt({
   now: number;
   titleOf: (view: SubagentView) => string;
   canOpen: boolean;
-  onOpen: (id: string) => void;
+  onOpen: OpenSubagent;
 }) {
   const settledAt = subagentWaveSettledAt(wave);
   return (
@@ -606,7 +646,7 @@ function IdleReceipt({
           title={titleOf(view)}
           testId="receipt-row"
           canOpen={canOpen}
-          onOpen={() => onOpen(view.id)}
+          onOpen={(inMain) => onOpen(view.id, inMain)}
         />
       ))}
     </section>
@@ -631,7 +671,7 @@ function HistoryView({
 }: {
   waves: SubagentWave[];
   titleOf: (view: SubagentView) => string;
-  onOpen: (id: string) => void;
+  onOpen: OpenSubagent;
   canOpen: boolean;
   onBack: () => void;
 }) {
@@ -706,7 +746,7 @@ function HistoryView({
                       title={titleOf(view)}
                       testId="history-row"
                       canOpen={canOpen}
-                      onOpen={() => onOpen(view.id)}
+                      onOpen={(inMain) => onOpen(view.id, inMain)}
                     />
                   ))}
                 </section>

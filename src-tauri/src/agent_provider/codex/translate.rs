@@ -85,6 +85,8 @@ pub struct CodexSubagentDemux {
     /// them would make every child's first report look like a huge
     /// parent-side jump.
     usage_totals: HashMap<String, UsageSplit>,
+    child_models: HashMap<String, String>,
+    child_usage: HashMap<String, (u64, Option<f64>)>,
     /// Ledger totals already recorded for the ROOT thread, seeded from
     /// the database at session build and consumed on that thread's first
     /// usage report.
@@ -219,6 +221,8 @@ impl CodexSubagentDemux {
             subagents: HashSet::new(),
             context: ContextUsageTracker::default(),
             usage_totals: HashMap::new(),
+            child_models: HashMap::new(),
+            child_usage: HashMap::new(),
             pending_baseline: None,
             active_model: None,
         }
@@ -260,7 +264,7 @@ impl CodexSubagentDemux {
     /// session: every later parent item is routed as a child transcript
     /// and the parent's `turn/completed` becomes a `SubagentUpdated`
     /// instead of a `TurnCompleted`, so the run never settles.
-    fn register(&mut self, child: &str, _parent: &str) {
+    fn register(&mut self, child: &str) {
         if child.is_empty() || child == self.parent_thread_id {
             return;
         }
@@ -346,7 +350,7 @@ pub fn translate_notification_with(
             _ => unreachable!("special_subagent_item_type only matches item envelopes"),
         };
         return match item_type {
-            "collabAgentToolCall" => handle_collab_agent_tool_call(demux, thread_id, &env.item),
+            "collabAgentToolCall" => handle_collab_agent_tool_call(demux, thread_id, &env.thread_id, &env.item),
             "subAgentActivity" => handle_sub_agent_activity(demux, thread_id, &env.item),
             _ => vec![],
         };
@@ -635,6 +639,7 @@ fn subagent_snapshot(subagent_id: &str, status: SubagentStatus) -> SubagentSnaps
         task_id: None,
         subagent_id: subagent_id.to_string(),
         parent_item_id: None,
+        parent_subagent_id: None,
         name: None,
         agent_type: None,
         description: None,
@@ -643,11 +648,13 @@ fn subagent_snapshot(subagent_id: &str, status: SubagentStatus) -> SubagentSnaps
         task_kind: None,
         model: None,
         effort: None,
+        metadata_only: false,
         status,
         activity: None,
         result_text: None,
         tool_use_count: None,
         total_tokens: None,
+        cost_usd: None,
         duration_ms: None,
         provider_ref: Some(subagent_id.to_string()),
         workflow_id: None,
@@ -719,6 +726,7 @@ fn fallback_collab_status(tool: &str, call_status: &str) -> SubagentStatus {
 fn handle_collab_agent_tool_call(
     demux: &mut CodexSubagentDemux,
     thread_id: &ThreadId,
+    wire_thread_id: &str,
     item: &serde_json::Value,
 ) -> Vec<ProviderRuntimeEvent> {
     let call: CollabAgentToolCallItem = match serde_json::from_value(item.clone()) {
@@ -730,9 +738,9 @@ fn handle_collab_agent_tool_call(
 
     let parent = call
         .sender_thread_id
-        .clone()
+        .as_deref()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| demux.parent_thread_id.clone());
+        .unwrap_or(wire_thread_id);
 
     // Every receiver and every agent mentioned in `agentsStates` is a
     // sub-agent of `parent` — except the session's own thread, which a
@@ -745,9 +753,9 @@ fn handle_collab_agent_tool_call(
         .receiver_thread_ids
         .iter()
         .chain(call.agents_states.keys())
-        .filter(|id| **id != own)
+        .filter(|id| **id != own && id.as_str() != parent)
     {
-        demux.register(id, &parent);
+        demux.register(id);
         affected.insert(id.clone());
     }
 
@@ -759,18 +767,23 @@ fn handle_collab_agent_tool_call(
                 None => (fallback_collab_status(&call.tool, &call.status), None),
             };
             let mut snap = subagent_snapshot(&tid, status);
-            snap.parent_item_id = Some(call.id.clone());
-            // An explicit child override wins. `model` is only ever set on
-            // `spawnAgent`, so the inherit-from-parent fallback is scoped to
-            // that tool: a later `wait`/`sendInput`/`closeAgent` on the same
-            // child must leave the slot `None` (the merge keeps the last
-            // known value) instead of stamping the parent's *current* model
-            // over an explicitly-routed child.
-            snap.model = match (call.model.clone(), call.tool.as_str()) {
-                (Some(model), _) => Some(model),
-                (None, "spawnAgent") => demux.active_model.clone(),
-                (None, _) => None,
-            };
+            if call.tool == "spawnAgent" {
+                snap.parent_item_id = Some(call.id.clone());
+                if !parent.is_empty() && parent != own {
+                    snap.parent_subagent_id = Some(parent.to_string());
+                }
+                snap.description = call.prompt.clone();
+                snap.model = call.model.clone().or_else(|| {
+                    if parent == own {
+                        demux.active_model.clone()
+                    } else {
+                        demux.child_models.get(parent).cloned()
+                    }
+                });
+                if let Some(model) = &snap.model {
+                    demux.child_models.insert(tid.clone(), model.clone());
+                }
+            }
             snap.activity = activity;
             ProviderRuntimeEvent::SubagentUpdated {
                 thread_id: thread_id.clone(),
@@ -800,7 +813,7 @@ fn handle_sub_agent_activity(
     if act.agent_thread_id == parent {
         return vec![];
     }
-    demux.register(&act.agent_thread_id, &parent);
+    demux.register(&act.agent_thread_id);
     let status = match act.kind.as_str() {
         "started" | "interacted" => SubagentStatus::Running,
         "interrupted" => SubagentStatus::Stopped,
@@ -833,13 +846,11 @@ fn handle_thread_started(
         };
 
     if is_child {
-        let parent = p
-            .parent_thread_id
-            .clone()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| demux.parent_thread_id.clone());
-        demux.register(&p.thread_id, &parent);
+        demux.register(&p.thread_id);
         let mut snap = subagent_snapshot(&p.thread_id, SubagentStatus::Running);
+        snap.parent_subagent_id = p.parent_thread_id.as_ref()
+            .filter(|parent| demux.is_subagent(parent))
+            .cloned();
         snap.name = p.agent_nickname.clone().or_else(|| p.agent_role.clone());
         snap.agent_type = p.agent_role.clone();
         return vec![ProviderRuntimeEvent::SubagentUpdated {
@@ -916,9 +927,7 @@ fn handle_subagent_error(
 ///
 /// Usage hygiene: a sub-agent runs as its own Codex thread against its
 /// own context window and reports usage under its own `threadId`.
-/// Those reports are dropped rather than folded into the parent's
-/// meter, matching the rule the Claude adapter applies to subagent
-/// messages.
+/// Child totals are published on their own rows and stay out of the parent meter.
 fn handle_thread_token_usage(
     demux: &mut CodexSubagentDemux,
     thread_id: &ThreadId,
@@ -932,10 +941,27 @@ fn handle_thread_token_usage(
     // return rather than after it.
     let mut events = record_usage(demux, thread_id, params, is_subagent);
 
+    let usage = &params.token_usage;
     if is_subagent {
+        let total = usage.total.tokens();
+        let split = UsageSplit::from_breakdown(&usage.total);
+        let cost = (!split.is_empty()).then(|| pricing::cost_for(
+            demux.child_models.get(&params.thread_id).map(String::as_str),
+            split.input, split.output, split.cache_read, split.cache_write,
+        )).flatten();
+        if total > 0 && demux.child_usage.get(&params.thread_id) != Some(&(total, cost)) {
+            demux.child_usage.insert(params.thread_id.clone(), (total, cost));
+            let mut snap = subagent_snapshot(&params.thread_id, SubagentStatus::Pending);
+            snap.metadata_only = true;
+            snap.total_tokens = Some(total);
+            snap.cost_usd = cost;
+            events.push(ProviderRuntimeEvent::SubagentUpdated {
+                thread_id: thread_id.clone(),
+                subagent: snap,
+            });
+        }
         return events;
     }
-    let usage = &params.token_usage;
     let (last, total, window) = (
         usage.last.tokens(),
         usage.total.tokens(),
@@ -1099,7 +1125,11 @@ fn record_usage(
         return Vec::new();
     }
 
-    let model = demux.active_model.clone();
+    let model = if is_subagent {
+        demux.child_models.get(&params.thread_id).cloned()
+    } else {
+        demux.active_model.clone()
+    };
     let cost_usd = pricing::cost_for(
         model.as_deref(),
         delta.input,
@@ -1623,7 +1653,7 @@ mod tests {
     #[test]
     fn context_compaction_in_child_does_not_change_parent() {
         let mut demux = CodexSubagentDemux::default();
-        demux.register("child", "parent");
+        demux.register("child");
         for method in ["item/started", "item/completed"] {
             let events = translate_notification_with(&mut demux, &ThreadId("parent".into()),
                 NotificationMessage::from_raw(method, json!({
@@ -2993,7 +3023,7 @@ mod tests {
         );
         assert!(
             usage_snapshots(&events).is_empty(),
-            "child-thread usage must be dropped"
+            "child-thread usage must stay out of the parent meter"
         );
     }
 
@@ -3190,12 +3220,42 @@ mod usage_ledger_tests {
         assert!(recorded(&back).is_empty());
     }
 
+    #[test]
+    fn nested_subagent_usage_uses_the_child_model_and_provider_total() {
+        let tid = ThreadId("local".into());
+        let mut demux = CodexSubagentDemux::new("root");
+        let parent = NotificationMessage::from_raw(
+            "thread/started", json!({"thread": {"id": "worker", "parentThreadId": "root"}}),
+        );
+        translate_notification_with(&mut demux, &tid, parent);
+        let child = NotificationMessage::from_raw(
+            "item/completed",
+            json!({"threadId": "worker", "turnId": "turn", "item": {
+                "type": "collabAgentToolCall", "id": "launch", "tool": "spawnAgent",
+                "status": "completed", "receiverThreadIds": ["nested"], "model": "gpt-5.4"
+            }}),
+        );
+        let launched = translate_notification_with(&mut demux, &tid, child);
+        assert!(matches!(&launched[..], [ProviderRuntimeEvent::SubagentUpdated { subagent, .. }]
+            if subagent.parent_subagent_id.as_deref() == Some("worker")));
+        let usage = usage_params("nested", breakdown(500, 400, 0, 0, 100, 0));
+        let events = handle_thread_token_usage(&mut demux, &tid, &usage);
+        assert!(events.iter().any(|event| matches!(event,
+            ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
+                if subagent.subagent_id == "nested" && subagent.total_tokens == Some(500)
+                    && subagent.cost_usd.is_some_and(|cost| cost > 0.0)
+                    && subagent.status == SubagentStatus::Pending
+        )));
+        assert!(!events.iter().any(|event| matches!(event, ProviderRuntimeEvent::ContextUsageUpdated { .. })));
+        assert!(handle_thread_token_usage(&mut demux, &tid, &usage).is_empty());
+    }
+
     /// The context-meter guard drops subagent threads; the ledger must
     /// not. This is the whole reason the two paths are separate.
     #[test]
     fn subagent_threads_are_recorded_and_flagged_but_move_no_meter() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.register("thr-child", "thr-parent");
+        demux.register("thr-child");
         let tid = ThreadId("local".into());
 
         let events = handle_thread_token_usage(
@@ -3219,7 +3279,7 @@ mod usage_ledger_tests {
     #[test]
     fn parent_and_child_totals_do_not_interfere() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.register("thr-child", "thr-parent");
+        demux.register("thr-child");
         let tid = ThreadId("local".into());
 
         handle_thread_token_usage(
@@ -3426,7 +3486,7 @@ mod usage_ledger_tests {
     #[test]
     fn baseline_never_applies_to_subagent_threads() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.register("thr-child", "thr-parent");
+        demux.register("thr-child");
         demux.set_recorded_usage_baseline(UsageBaseline {
             input_tokens: 10_000,
             output_tokens: 10_000,
@@ -3588,7 +3648,7 @@ mod plan_quota_tests {
     #[test]
     fn dispatch_emits_plan_usage_for_any_thread() {
         let mut demux = CodexSubagentDemux::new("thr-parent");
-        demux.register("thr-child", "thr-parent");
+        demux.register("thr-child");
         let events = translate_notification_with(
             &mut demux,
             &ThreadId("t".into()),

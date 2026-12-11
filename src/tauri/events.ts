@@ -271,6 +271,7 @@ export interface SubagentSnapshot {
   subagent_id: string;
   /** tool_use / call id of the block that spawned this subagent. */
   parent_item_id?: string | null;
+  parent_subagent_id?: string | null;
   /** Display name — "Explore", nickname, or agent name. */
   name?: string | null;
   /** subagent_type / role / agent. */
@@ -287,6 +288,7 @@ export interface SubagentSnapshot {
    *  (`subagent_id` "delegate:<child thread>") report it, and only when the
    *  user named one. */
   effort?: string | null;
+  metadata_only?: boolean;
   status: SubagentStatus;
   /** Live "currently doing X" line pushed by the provider. */
   activity?: string | null;
@@ -294,6 +296,7 @@ export interface SubagentSnapshot {
   result_text?: string | null;
   tool_use_count?: number | null;
   total_tokens?: number | null;
+  cost_usd?: number | null;
   duration_ms?: number | null;
   /** Provider-native id (codex threadId, opencode sessionID, claude agentId). */
   provider_ref?: string | null;
@@ -685,6 +688,7 @@ export type ProviderRuntimeEvent =
       /** Seconds since the last observed runtime event for this thread. */
       silent_for_secs: number;
     }
+  | { type: "subagents_timed_out"; thread_id: string }
   // Subscription usage limit (mirrors `ProviderRuntimeEvent::UsageLimitReached`
   // in src-tauri/src/agent_provider/events.rs). The provider stopped the run
   // because the user's plan limit is exhausted. Persisted, so hydrate replays
