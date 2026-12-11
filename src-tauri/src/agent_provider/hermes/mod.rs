@@ -148,6 +148,7 @@ struct Chat {
 #[derive(Default)]
 struct ChatState {
     active: Option<TurnId>,
+    ask_turn: bool,
     active_checkpoint: Option<Arc<dyn crate::agent_provider::TurnDispatchCheckpoint>>,
     cancelled: bool,
     cancel_epoch: u64,
@@ -766,6 +767,13 @@ impl Inner {
                 .clone()
                 .filter(|_| !s.cancelled && !s.closed && s.error.is_none())
             {
+                if s.ask_turn {
+                    if let Some(denial) = crate::agent_provider::acp::protocol::ask_permission_denial(&request.params) {
+                        drop(s);
+                        let _ = runtime.child.respond(request.id, Ok(denial)).await;
+                        return;
+                    }
+                }
                 let options = request
                     .params
                     .get("options")
@@ -846,6 +854,7 @@ impl Inner {
                     continue;
                 }
                 state.active = Some(turn.clone());
+                state.ask_turn = job.input.is_ask();
                 state.active_checkpoint = job.input.turn_checkpoint.clone();
                 state.cancelled = false;
             }
@@ -1446,8 +1455,9 @@ impl AgentProvider for HermesProvider {
         if let Some(session) = self.managed_chat(&input.thread_id).await {
             return session.send_turn(input).await;
         }
+        input.require_prompt_for_ask()?;
         if input.effort_override.is_some()
-            || input.permission_mode_override.is_some()
+            || (input.permission_mode_override.is_some() && !input.is_ask())
             || !input.images.is_empty()
             || !input.skill_invocations.is_empty()
         {

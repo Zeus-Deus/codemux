@@ -493,9 +493,9 @@ async fn a_resumed_thread_calls_host_tools_in_its_resumed_mode() {
 fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     let mut modes = TurnModes::default();
     // A confirmed turn keeps its own mode after later turns start.
-    let plan = modes.begin(Some(true));
+    let plan = modes.begin(Some(true), false);
     modes.confirm("t1", plan);
-    let plan = modes.begin(Some(false));
+    let plan = modes.begin(Some(false), false);
     // An unknown id during a pending start may be a late call from a turn
     // whose start was never confirmed.
     assert!(modes.is_plan(Some("unknown")));
@@ -506,7 +506,7 @@ fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     assert!(modes.is_plan(Some("unknown")) && modes.is_plan(None));
 
     // A start that names no mode keeps the thread's.
-    assert!(!modes.begin(None));
+    assert!(!modes.begin(None, false));
     assert!(modes.is_plan(Some("pending")), "unconfirmed, so not trusted yet");
     modes.confirm("t3", false);
     assert!(!modes.is_plan(Some("t3")));
@@ -514,32 +514,32 @@ fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     // A rejected Default start leaves an inherited Plan alone, so a later
     // start that names no mode is still Plan.
     let mut modes = TurnModes { inherited: true, ..Default::default() };
-    modes.begin(Some(false));
+    modes.begin(Some(false), false);
     modes.fail();
-    assert!(modes.begin(None));
+    assert!(modes.begin(None, false));
     modes.confirm("t4", true);
     assert!(modes.is_plan(Some("t4")));
 
     // A Plan start whose answer was lost may have run: the thread counts as
     // Plan until a start is confirmed.
     let mut modes = TurnModes::default();
-    modes.begin(Some(true));
+    modes.begin(Some(true), false);
     modes.fail();
-    assert!(modes.begin(None));
+    assert!(modes.begin(None, false));
     modes.fail();
-    let plan = modes.begin(Some(false));
+    let plan = modes.begin(Some(false), false);
     assert!(modes.is_plan(Some("lost-plan-turn")));
     modes.confirm("t5", plan);
     assert!(!modes.is_plan(Some("t5")));
     assert!(modes.is_plan(Some("lost-plan-turn")));
     // ...and while yet another Default start is pending.
-    modes.begin(Some(false));
+    modes.begin(Some(false), false);
     assert!(modes.is_plan(Some("lost-plan-turn")));
 
     // Old turns are forgotten, and then read as Plan.
     let mut modes = TurnModes::default();
     for turn in 0..=RECENT_TURN_MODES {
-        let plan = modes.begin(Some(false));
+        let plan = modes.begin(Some(false), false);
         modes.confirm(&format!("t{turn}"), plan);
     }
     assert!(modes.is_plan(Some("t0")));

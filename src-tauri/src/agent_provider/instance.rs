@@ -1,58 +1,17 @@
-//! Per-instance identifier shim for forward-compatible multi-instance
-//! support.
-//!
-//! v1 (Stage 1) collapses the reference distinction between
-//! `ProviderDriverKind` and `ProviderInstanceId` so each driver has
-//! exactly one instance and the instance id is just the driver slug
-//! (`"claude"`, `"codex"`, `"opencode"`). This is intentional:
-//!
-//! * The picker, capabilities store, and chat-pane provider field all
-//!   currently key off `ProviderKind`. Lifting them to a richer
-//!   `(driver, instance)` tuple ripples through every chat surface and
-//!   the Step 10 settings-sync schema, which is way out of scope for
-//!   the OpenCode scaffold.
-//! * For OpenCode specifically, upstream credentials live in
-//!   `~/.config/opencode/`, not in Codemux. Multi-instance would only
-//!   differentiate the optional server password, which a typical user
-//!   never changes — so the v2 lift has near-zero user-visible
-//!   payoff today.
-//!
-//! Stage 1 lands the type so future call sites can already speak
-//! `ProviderInstanceId` without exporting a richer model. v2 changes
-//! the constructor to read from a per-driver config map; the public
-//! struct stays the same.
-//!
-//! # Why the type and not just a `String`?
-//!
-//! Because every payload that crosses the IPC boundary has to make a
-//! choice between "raw string" and "newtype". Locking the newtype now
-//! means future callers can't accidentally swap an instance id for a
-//! free-form provider label. The serialization format
-//! (`#[serde(transparent)]`) stays string so JSON wire compatibility is
-//! preserved when v2 lands.
+//! Typed provider instance identifiers used in settings and IPC. Each
+//! provider currently has one instance identified by its driver slug.
 
 use serde::{Deserialize, Serialize};
 
 use crate::agent_provider::types::ProviderKind;
 
-/// User-named instance routing turns. v1 maps 1:1 with [`ProviderKind`]
-/// (driver === instance) so this is effectively a typed alias for the
-/// driver slug, but every site that needs to disambiguate `(driver,
-/// instance)` tuples in v2 can already accept this type.
-///
-/// Serialized as a transparent string so the wire format is
-/// `"claude"` / `"codex"` / `"opencode"` and not a struct envelope.
+/// A provider instance identifier, serialized as a transparent string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ProviderInstanceId(pub String);
 
 impl ProviderInstanceId {
-    /// Stage 1 mapping: instance id is the driver slug.
-    ///
-    /// Lowercase strings match `ProviderKind`'s
-    /// `#[serde(rename_all = "lowercase")]` so the serialized
-    /// representations are identical and JSON payloads carrying
-    /// either field decode interchangeably while v2 isn't shipped.
+    /// Map a driver to its instance using the same slug as `ProviderKind`.
     pub fn from_driver(driver: ProviderKind) -> Self {
         let slug = match driver {
             ProviderKind::Claude => "claude",

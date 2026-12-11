@@ -156,6 +156,7 @@ pub struct McpToolEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendTurnParams {
+    pub read_only: bool,
     pub thread_id: String,
     pub text: String,
     pub prompt_id: uuid::Uuid,
@@ -556,6 +557,7 @@ mod tests {
     #[test]
     fn send_turn_serializes_empty_images_array_when_no_images() {
         let p = SendTurnParams {
+            read_only: false,
             thread_id: "t1".into(),
             text: "hi".into(),
             prompt_id: uuid::Uuid::nil(),
@@ -574,6 +576,7 @@ mod tests {
     #[test]
     fn send_turn_serializes_image_block_in_camel_case() {
         let p = SendTurnParams {
+            read_only: true,
             thread_id: "t1".into(),
             text: "describe this".into(),
             prompt_id: uuid::Uuid::nil(),
@@ -590,6 +593,7 @@ mod tests {
             ],
         };
         let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["readOnly"], true);
         let imgs = v["images"].as_array().expect("images must be an array");
         assert_eq!(imgs.len(), 2);
         assert_eq!(imgs[0]["mediaType"], "image/png");

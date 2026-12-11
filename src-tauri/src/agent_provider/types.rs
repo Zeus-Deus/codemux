@@ -12,6 +12,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use super::ProviderError;
+
 /// The set of CLI-backed coding agents the chat runtime can drive.
 ///
 /// Serialized as lowercase strings (`"claude"`, `"codex"`, `"cursor"`,
@@ -34,9 +36,7 @@ pub enum ProviderKind {
     Hermes,
     /// User-configured instances speaking the standard Agent Client Protocol.
     Acp,
-    /// OpenCode via the `opencode` HTTP server. Step 12 Stage 1 scaffold —
-    /// the runtime adapter is not implemented yet and command dispatch
-    /// returns a placeholder error.
+    /// OpenCode chats via the local HTTP server and its SSE event stream.
     OpenCode,
 }
 
@@ -344,9 +344,8 @@ pub struct SendTurnInput {
     /// into the session).
     #[serde(default)]
     pub effort_override: Option<String>,
-    /// Optional per-turn permission-mode override. Used by Codex
-    /// (sandboxPolicy on `turn/start`). Claude ignores this — its
-    /// permission mode is session-scoped and changes require restart.
+    /// Optional per-turn permission-mode override. `ask` requests the
+    /// provider's read-only policy without changing the saved chat mode.
     #[serde(default)]
     pub permission_mode_override: Option<String>,
     /// Optional client-generated correlation token for the follow-up
@@ -367,6 +366,28 @@ pub struct SendTurnInput {
 }
 
 impl SendTurnInput {
+    pub(crate) fn is_ask(&self) -> bool {
+        self.permission_mode_override.as_deref() == Some("ask")
+    }
+
+    pub(crate) fn require_prompt_for_ask(&self) -> Result<(), ProviderError> {
+        if self.is_ask() && super::slash_commands::leading_command(&self.text).is_some() {
+            return Err(ProviderError::ValidationError {
+                message: "Leave Ask mode to run a native command.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn require_steerable_mode(&self) -> Result<(), ProviderError> {
+        if self.is_ask() {
+            return Err(ProviderError::ValidationError {
+                message: "Ask needs a new turn. Queue the message or choose Interrupt and send.".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn releases_queue_hold(&self) -> bool {
         self.turn_checkpoint.as_ref().is_none_or(|c| c.releases_queue_hold())
     }

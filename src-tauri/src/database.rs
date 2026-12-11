@@ -5984,17 +5984,18 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Text of the thread's most recent persisted user turn whose text does
-    /// not start with `exclude_prefix`. Used to rebuild the interrupted
-    /// request for a usage-limit resume while skipping earlier resume notes.
-    pub fn latest_agent_chat_user_message_text(
+    /// The latest user prompt and whether it ran in Ask. Resume notes are
+    /// excluded so repeated retries keep the original turn's tool policy.
+    pub fn latest_agent_chat_user_prompt(
         &self,
         thread_id: &str,
         exclude_prefix: &str,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT json_extract(payload, '$.text') FROM agent_chat_messages
+            "SELECT COALESCE(json_extract(payload, '$.text'), ''),
+                    COALESCE(json_extract(payload, '$.ask_turn'), 0)
+             FROM agent_chat_messages
              WHERE thread_id = ?1
                AND instr(payload, '\"user_message\"') > 0
                AND json_valid(payload)
@@ -6002,11 +6003,10 @@ impl DatabaseStore {
                AND substr(COALESCE(json_extract(payload, '$.text'), ''), 1, length(?2)) != ?2
              ORDER BY id DESC LIMIT 1",
             params![thread_id, exclude_prefix],
-            |row| row.get::<_, Option<String>>(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .ok()
-        .flatten()
         .flatten()
     }
 }
@@ -7646,12 +7646,12 @@ mod tests {
     }
 
     #[test]
-    fn latest_user_message_text_skips_excluded_prefix() {
+    fn ask_turn_policy_survives_usage_resume_lookup() {
         let db = init_test_database();
         let thread_id = "usage-resume-text";
         db.upsert_agent_chat_session(thread_id, "ws", None, "claude")
             .unwrap();
-        assert_eq!(db.latest_agent_chat_user_message_text(thread_id, "[Resumed"), None);
+        assert_eq!(db.latest_agent_chat_user_prompt(thread_id, "[Resumed"), None);
         db.append_agent_chat_message(
             thread_id,
             r#"{"type":"user_message","thread_id":"usage-resume-text","text":"do the thing"}"#,
@@ -7668,8 +7668,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.latest_agent_chat_user_message_text(thread_id, "[Resumed"),
-            Some("do the thing".into())
+            db.latest_agent_chat_user_prompt(thread_id, "[Resumed"),
+            Some(("do the thing".into(), false))
+        );
+        db.append_agent_chat_message(
+            thread_id,
+            r#"{"type":"user_message","thread_id":"usage-resume-text","text":"explain the code","ask_turn":true}"#,
+        ).unwrap();
+        db.append_agent_chat_message(
+            thread_id,
+            r#"{"type":"user_message","thread_id":"usage-resume-text","text":"[Resumed automatically ...]"}"#,
+        ).unwrap();
+        assert_eq!(
+            db.latest_agent_chat_user_prompt(thread_id, "[Resumed"),
+            Some(("explain the code".into(), true)),
         );
     }
 

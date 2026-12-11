@@ -555,12 +555,8 @@ impl ClaudeSession {
                 .get("extraArgs")
                 .and_then(|v| v.as_object())
                 .cloned(),
-            // Stage 3 — snapshot every running MCP tool from the
-            // registry and pass it through to the sidecar so the SDK
-            // can register the in-process `codemux` virtual MCP
-            // server. Tools added after session start aren't visible
-            // until the chat is restarted (Stage 4 polish will add a
-            // `setMcpServers` push path so dynamic refreshes work).
+            // Seed the sidecar's in-process MCP server with the live tool
+            // catalogue. Registry changes refresh it between turns.
             mcp_tools: match managed.as_ref() {
                 Some(context) => context
                     .handler
@@ -1179,8 +1175,10 @@ impl ClaudeSession {
         if let Some(checkpoint) = checkpoint.as_ref() {
             checkpoint.prepare().await;
         }
+        let read_only = input.is_ask();
         let sent = self
             .do_send(
+                read_only,
                 input.text,
                 input.images,
                 input.model_override,
@@ -1267,6 +1265,7 @@ impl ClaudeSession {
             }
             match self
                 .do_send(
+                    queued.input.is_ask(),
                     queued.input.text,
                     queued.input.images,
                     queued.input.model_override,
@@ -1485,6 +1484,7 @@ impl ClaudeSession {
     /// session is idle.
     async fn do_send(
         &self,
+        read_only: bool,
         text: String,
         images: Vec<ImageInput>,
         model_override: Option<String>,
@@ -1504,6 +1504,7 @@ impl ClaudeSession {
             .collect();
         let prompt_id = uuid::Uuid::new_v4();
         let params = SendTurnParams {
+            read_only,
             thread_id: self.thread_id.0.clone(),
             text,
             prompt_id,

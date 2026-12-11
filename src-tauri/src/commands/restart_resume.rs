@@ -586,7 +586,13 @@ async fn dispatch<R: Runtime>(
         abandon();
         return Err("the app is quitting".into());
     }
-    let input = queued_turn(thread_id, resume_note(row.quit_at_ms.is_some()));
+    let ask = app.state::<DatabaseStore>()
+        .latest_agent_chat_user_prompt(&thread_id.0, super::usage_resume::AUTOMATIC_RESUME_PREFIX)
+        .is_some_and(|(_, ask)| ask);
+    let mut input = queued_turn(thread_id, resume_note(row.quit_at_ms.is_some()));
+    if ask {
+        input.permission_mode_override = Some("ask".into());
+    }
     let result = send_turn_with_origin(app.clone(), provider, input, TurnOrigin::RestartResume).await;
     if result.is_err() {
         abandon();

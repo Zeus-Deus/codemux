@@ -21,7 +21,8 @@ import {
   type StartedTaskState,
   type SuggestedTask,
 } from "@/lib/agent-chat/follow-ups";
-import { codexTurnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
+import { turnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
+import { applyModePrefix } from "@/lib/agent-chat/mode-prefix";
 import { sessionProviderLabel } from "@/lib/agent-chat/session-mentions";
 import type { SubagentView, ToolCallItem } from "@/lib/agent-chat/types";
 import { toast } from "@/lib/toast";
@@ -224,17 +225,18 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
     if (!threadId || !chatProvider) return;
     const turn = doItHereTurn(tasks[index]);
     const slice = useAgentChatStore.getState().threads[threadId];
+    const mode = slice?.mode ?? "default";
     try {
       await agentChatSendTurn(chatProvider, {
         thread_id: threadId,
-        text: turn.text,
+        text: applyModePrefix(turn.text, mode),
         display_text: turn.displayText,
         model_override: null,
         effort_override: null,
         // Runs in the chat's current mode, like a message sent by hand.
-        permission_mode_override: codexTurnPermissionOverride(
+        permission_mode_override: turnPermissionOverride(
           chatProvider,
-          slice?.mode ?? "default",
+          mode,
           slice?.permissionMode ?? null,
         ),
       });

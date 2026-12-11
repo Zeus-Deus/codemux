@@ -24,6 +24,16 @@ import type {
 
 import { logger } from "./logger.ts";
 
+const ASK_READ_TOOLS = new Set([
+  "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "AskUserQuestion",
+]);
+
+export function askToolDenial(toolName: string): string | undefined {
+  if (!ASK_READ_TOOLS.has(toolName)) {
+    return `Ask mode is read-only. The ${toolName} tool is unavailable for this turn.`;
+  }
+}
+
 /** Decisions the Rust side can hand back. Modelled on the SDK's
  *  `PermissionResult` but shaped for JSON transport. */
 export type ApprovalDecision =

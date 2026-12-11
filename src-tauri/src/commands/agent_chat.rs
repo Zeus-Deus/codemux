@@ -4114,10 +4114,9 @@ async fn send_turn_internal<R: Runtime>(
     let control = context.control.clone();
     let native_gate = native_thread_gate(&app, &input.thread_id.0);
     let native_generation = native_gate.generation();
-    // ACP applies this option to the whole live session (including queued
-    // turns), not a turn sandbox. The existing permission setter owns that
-    // mutation and its live/persisted witness.
-    if input.permission_mode_override.is_some()
+    // ACP session settings use the permission setter. Ask travels with
+    // the turn and is handled separately by the adapter.
+    if input.permission_mode_override.as_deref().is_some_and(|mode| mode != "ask")
         && matches!(provider, ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Antigravity)
     {
         return Err("unsupported_permission_override: use the native session permission setter for ACP providers".into());
@@ -4587,6 +4586,7 @@ async fn send_turn_internal<R: Runtime>(
                 result.steered,
                 &provenance,
                 Some(&input.text),
+                input.permission_mode_override.as_deref() == Some("ask"),
                 true,
             );
         }
@@ -5481,6 +5481,7 @@ fn persist_user_message(
     steered: bool,
     provenance: &crate::agent_provider::message::MessageProvenance,
     agent_text: Option<&str>,
+    ask: bool,
 ) -> Option<i64> {
     let mut user_msg = serde_json::json!({
         "type": "user_message",
@@ -5489,6 +5490,9 @@ fn persist_user_message(
     });
     if let Some(agent_text) = agent_text.filter(|agent_text|*agent_text != text) {
         user_msg["agent_text"] = serde_json::json!(agent_text);
+    }
+    if ask {
+        user_msg["ask_turn"] = serde_json::Value::Bool(true);
     }
     if steered {
         user_msg["steered_turn_id"] = serde_json::json!(turn_id);
@@ -5529,12 +5533,13 @@ fn persist_and_deliver_user_message<R: Runtime>(
     steered: bool,
     provenance: &crate::agent_provider::message::MessageProvenance,
     agent_text: Option<&str>,
+    ask: bool,
     deliver: bool,
 ) {
     let gate = native_thread_gate(app, thread_id);
     let _delivery = gate.transcript_delivery.lock().unwrap();
     let row_id = persist_user_message(
-        db, thread_id, text, images, client_nonce, turn_id, steered, provenance, agent_text,
+        db, thread_id, text, images, client_nonce, turn_id, steered, provenance, agent_text, ask,
     );
     if row_id.is_some() {
         crate::plugins::platform_transport::committed(app, thread_id);
@@ -9217,6 +9222,7 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
                 *steered,
                 &pending.provenance,
                 pending.replay.as_ref().map(|r|r.prompt.as_str()),
+                pending.replay.as_ref().and_then(|replay| replay.permission_mode_override.as_deref()) == Some("ask"),
                 deliver,
             );
         }
@@ -14102,7 +14108,7 @@ mod tests {
                 if send_prompt {
                     persist_and_deliver_user_message(
                         handle, &db, &thread.0, "continue", &[], None,
-                        &TurnId("prompt".into()), false, &Default::default(), None, true,
+                        &TurnId("prompt".into()), false, &Default::default(), None, false, true,
                     );
                 } else {
                     forward_event(handle, ProviderRuntimeEvent::ProviderSwitched {
