@@ -310,8 +310,14 @@ pub(super) fn publish_question_notification<R: Runtime>(
     let parent = db.get_agent_chat_session(&task.parent_thread_id).ok_or("Parent binding missing")?;
     let provider = parse_provider(&parent.provider).ok_or("Parent provider unavailable")?;
     let id = question_delivery_id(task, question_id, callback);
+    let suggestion = task.child_thread_id.as_deref().is_some_and(|child| db.get_follow_up_task(child).is_some());
+    let action = if suggestion {
+        "Ask the user to answer in the child chat."
+    } else {
+        "Use task_answer to send one answer per prompt if you can decide within the user's instructions. Otherwise ask the user."
+    };
     let mut input = queued_turn(ThreadId(task.parent_thread_id.clone()), format!(
-        "[Codemux: delegated task question]\nTask: {}\nQuestion ID: {question_id}\n\n{text}\n{prompts}\n\nThis is a child agent’s question. Use task_answer to send one answer per prompt if you can decide within the user's instructions. Otherwise ask the user. Tool permissions require the user in the child chat.",
+        "[Codemux: delegated task question]\nTask: {}\nQuestion ID: {question_id}\n\n{text}\n{prompts}\n\nThis is a child agent’s question. {action} Tool permissions require the user in the child chat.",
         task.task_id,
     ));
     input.delivery = crate::agent_provider::types::MessageDelivery::Auto;
@@ -623,6 +629,9 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
                 task.observe(event, None, false);
             }
             let durable_question = db.has_open_async_question(child);
+            for callback in record.pending_callbacks.iter().filter(|request| request.kind == "user_input") {
+                clear_question_delivery(&db, &record, &callback.id, true);
+            }
             db.update_delegation_task(&record.task_id, |r| {
                 r.latest_terminal_run_id = if completed_current_run { current_run.clone() } else { latest_terminal_run.clone() };
                 // Provider callbacks belong to the previous process.

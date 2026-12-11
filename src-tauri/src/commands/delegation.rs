@@ -1892,6 +1892,12 @@ pub(super) fn observe<R: Runtime>(
                 | ProviderRuntimeEvent::RequestResponseFailed { request_id, .. } => {
                     clear_question_delivery(&app.state::<DatabaseStore>(), &record, &request_id.0, true);
                 }
+                ProviderRuntimeEvent::TurnCompleted { status, .. } if !matches!(status, TurnStatus::Success) => {
+                    let db = app.state::<DatabaseStore>();
+                    for callback in record.pending_callbacks.iter().filter(|request| request.kind == "user_input") {
+                        clear_question_delivery(&db, &record, &callback.id, true);
+                    }
+                }
                 ProviderRuntimeEvent::QuestionResolved { question_id, resolution, .. }
                     if matches!(resolution, crate::agent_provider::QuestionResolution::Answered {..} | crate::agent_provider::QuestionResolution::Dismissed) =>
                 {
