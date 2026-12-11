@@ -3570,3 +3570,157 @@ async fn orchestration_message_claude_blocked_promotion_cannot_interrupt_for_ano
     }}).await.is_err(),"idempotent promotion must not send B twice or interrupt it for D");
     provider.stop_session(thread).await.unwrap();
 }
+
+// ── ask_user_async ──────────────────────────────────────────────────────
+
+/// The sidecar reports the SDK session once the first SDK message arrives.
+fn session_id_after_send(thread: &str, session: &str) -> serde_json::Value {
+    json!({ "after": "send-turn", "delay_ms": 0, "emit": "notification",
+        "method": "sdk-session-id",
+        "params": { "threadId": thread, "sessionId": session } })
+}
+
+/// Claude calling Codemux's `ask_user_async` host tool in the running turn.
+fn ask_after_send(thread: &str, session: &str) -> serde_json::Value {
+    json!({ "after": "send-turn", "delay_ms": 10, "emit": "notification",
+        "method": "sdk-message",
+        "params": { "threadId": thread, "message": {
+            "type": "assistant", "session_id": session,
+            "message": { "role": "assistant", "content": [{
+                "type": "tool_use", "id": "toolu_ask",
+                "name": "mcp__codemux__mcp__codemux__ask_user_async",
+                "input": { "questions": [{ "question": "Which database?", "options": ["SQLite", "Postgres"] }] }
+            }] } } } })
+}
+
+fn answer_input(
+    thread: &str,
+    question: &codemux_lib::agent_provider::UserQuestionSet,
+    answer: &str,
+) -> codemux_lib::agent_provider::AnswerQuestionInput {
+    codemux_lib::agent_provider::AnswerQuestionInput {
+        thread_id: ThreadId(thread.into()),
+        question: question.clone(),
+        answers: vec![answer.into()],
+        submission_id: uuid::Uuid::new_v4().to_string(),
+        checkpoint: None,
+        permission_mode_override: None,
+    }
+}
+
+async fn asked_question(
+    stream: &mut (impl futures_util::Stream<Item = ProviderRuntimeEvent> + Unpin),
+) -> codemux_lib::agent_provider::UserQuestionSet {
+    timeout(Duration::from_secs(3), async {
+        while let Some(ev) = stream.next().await {
+            match ev {
+                ProviderRuntimeEvent::QuestionsAsked { question, .. } => return question,
+                ProviderRuntimeEvent::ItemCompleted {
+                    item: codemux_lib::agent_provider::CompletedItem::ToolUse { tool_name, .. },
+                    ..
+                } => panic!("the question rendered as a tool card: {tool_name}"),
+                _ => {}
+            }
+        }
+        panic!("stream ended")
+    })
+    .await
+    .expect("question card")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_user_async_answer_steers_into_the_running_turn_then_starts_a_turn_when_idle() {
+    use codemux_lib::agent_provider::{QuestionDelivery, QuestionDeliveryError};
+    let thread = "t-ask-async";
+    let capture = tempfile::NamedTempFile::new().unwrap();
+    let capture_path = capture.path().to_string_lossy().into_owned();
+    let script = write_script(json!([
+        session_id_after_send(thread, "sess-1"),
+        echo_after_send(thread),
+        ask_after_send(thread, "sess-1"),
+        result_after("steer-turn", 20, thread, json!("$steered")),
+    ]));
+    let script_path = script.path.to_string_lossy().into_owned();
+    let wrapper = wrapper_with_env(&[
+        ("FAKE_CLAUDE_SIDECAR_SCRIPT", script_path.as_str()),
+        ("FAKE_CLAUDE_SIDECAR_CAPTURE", capture_path.as_str()),
+    ]);
+    let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
+    assert!(provider.supports_async_questions());
+    provider.start_session(start_input(thread)).await.unwrap();
+    let mut stream = provider.event_stream();
+    let first = provider.send_turn(turn_input(thread, "build it")).await.unwrap();
+
+    let question = asked_question(&mut stream).await;
+    assert_eq!(question.id, "claude:sess-1:toolu_ask");
+    assert_eq!(question.target, "sess-1");
+    assert_eq!(question.questions[0].title, "Which database?");
+    assert_eq!(question.questions[0].options, vec!["SQLite", "Postgres"]);
+
+    // Answered while the turn runs: guidance in that same turn.
+    let steered = answer_input(thread, &question, "SQLite");
+    let submission = steered.submission_id.clone();
+    let delivery = provider.answer_question(steered).await.unwrap();
+    assert_eq!(delivery, QuestionDelivery::Inflight { turn_id: first.turn_id.clone() });
+    let captured = std::fs::read_to_string(capture.path()).unwrap();
+    let steer = captured
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|record| record["method"] == "steer-turn")
+        .expect("steer-turn RPC");
+    assert_eq!(steer["params"]["text"], "Question: Which database?\nAnswer: SQLite");
+    // "Check delivery" finds it; the same submission is never sent twice.
+    assert_eq!(
+        provider
+            .find_question_answer(ThreadId(thread.into()), "sess-1".into(), submission)
+            .await
+            .unwrap(),
+        Some(delivery)
+    );
+
+    // Answered after the turn ended: a turn of its own.
+    let _ = lifecycle_until(&mut stream, 2000, |ev| matches!(ev,
+        ProviderRuntimeEvent::TurnCompleted { turn_id, .. } if *turn_id == first.turn_id)).await;
+    let late = provider.answer_question(answer_input(thread, &question, "Postgres")).await.unwrap();
+    assert!(matches!(&late, QuestionDelivery::NewTurn { turn_id } if *turn_id != first.turn_id), "{late:?}");
+
+    // A question from another conversation is never answered into this one.
+    let mut foreign = question.clone();
+    foreign.target = "sess-other".into();
+    let refused = provider.answer_question(answer_input(thread, &foreign, "SQLite")).await;
+    assert!(matches!(refused, Err(QuestionDeliveryError::Rejected(_))), "{refused:?}");
+    provider.stop_session(ThreadId(thread.into())).await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_user_async_answer_queues_behind_a_turn_that_cannot_be_steered() {
+    use codemux_lib::agent_provider::QuestionDelivery;
+    // No prompt echo: steering is off, so the answer waits in the queue and
+    // reports the turn that actually carries it.
+    let thread = "t-ask-async-queued";
+    let script = write_script(json!([
+        session_id_after_send(thread, "sess-q"),
+        ask_after_send(thread, "sess-q"),
+        result_after("send-turn", 300, thread, json!([])),
+    ]));
+    let script_path = script.path.to_string_lossy().into_owned();
+    let wrapper = wrapper_with_env(&[("FAKE_CLAUDE_SIDECAR_SCRIPT", script_path.as_str())]);
+    let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
+    provider.start_session(start_input(thread)).await.unwrap();
+    let mut stream = provider.event_stream();
+    let first = provider.send_turn(turn_input(thread, "build it")).await.unwrap();
+    let question = asked_question(&mut stream).await;
+
+    let delivery = timeout(
+        Duration::from_secs(5),
+        provider.answer_question(answer_input(thread, &question, "SQLite")),
+    )
+    .await
+    .expect("delivered once the turn ended")
+    .unwrap();
+    assert!(
+        matches!(&delivery, QuestionDelivery::NewTurn { turn_id } if *turn_id != first.turn_id && !turn_id.0.is_empty()),
+        "{delivery:?}"
+    );
+    provider.stop_session(ThreadId(thread.into())).await.ok();
+}

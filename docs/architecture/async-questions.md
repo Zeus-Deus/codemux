@@ -1,6 +1,6 @@
 # Asynchronous user questions
 
-CodeMux exposes shared question presentation and durable state, with native delivery owned by the provider adapter. Only Codex opts in. There is no model-name allowlist: a runtime must actually emit an asynchronous question before the UI appears. Older Codex runtimes and other providers keep their existing question and approval paths.
+CodeMux exposes shared question presentation and durable state, with native delivery owned by the provider adapter. Codex and Claude opt in. There is no model-name allowlist: a runtime must actually emit an asynchronous question before the UI appears. Older Codex runtimes and other providers keep their existing question and approval paths.
 
 ## Native Codex contract
 
@@ -9,6 +9,12 @@ Codex 0.153 introduced `request_user_input_async`. Its app-server emits an `agen
 An answer is a new user message, not a response to an approval callback. The adapter reads the original conversation's current state and uses `turn/steer` with `expectedTurnId` and `clientUserMessageId` while a turn is active. A known turn-completion rejection allows one state refresh; if the root conversation is idle, the answer starts a normal follow-up turn. Neither path uses interruption or the existing “send now” queue operation.
 
 Answers to a child conversation are directed to that child. If it is no longer active, CodeMux reports that limitation and keeps the answer; it never substitutes the parent conversation. Answer recovery requires the original native conversation and cannot silently fall back to a fresh session.
+
+## Claude contract
+
+Claude has no native asynchronous question; its built-in `AskUserQuestion` holds the whole turn. CodeMux therefore serves an `ask_user_async` host tool to Claude chats only. The call validates and returns at once, telling Claude the answer will arrive later as a user message. The Claude stream translator turns the same `tool_use` block into the question card, using the same validation, so a card appears exactly when the call succeeds; the tool card and its receipt are not rendered. The question records the SDK session that asked it.
+
+An answer is an ordinary user message. While a turn runs and can take guidance, it is steered into that turn. When Claude is idle it starts a turn. When the running turn cannot take guidance yet (for example a CLI that does not report consumed prompts), the answer joins the follow-up queue and the answer command waits until it dispatches, so the question records the turn that actually carries it; removing it from the queue fails the answer and the card offers it again. Answers wait for a pending approval to be resolved first. An answer whose SDK session is no longer the live one (a resume fallback, a forked chat) is refused rather than delivered elsewhere. Claude subagents cannot be steered, so a subagent's question is answered in the main conversation, labelled for Claude to pass on. "Check delivery" knows only the answers this process delivered.
 
 ## Ownership and recovery
 

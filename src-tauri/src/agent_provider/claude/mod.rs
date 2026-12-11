@@ -290,6 +290,37 @@ impl AgentProvider for ClaudeAgentProvider {
         })
     }
 
+    /// Claude asks through Codemux's `ask_user_async` host tool; see
+    /// `commands::async_questions` and `session::questions`.
+    fn supports_async_questions(&self) -> bool {
+        true
+    }
+
+    async fn answer_question(
+        &self,
+        input: crate::agent_provider::AnswerQuestionInput,
+    ) -> Result<crate::agent_provider::QuestionDelivery, crate::agent_provider::QuestionDeliveryError>
+    {
+        let session = self.sessions.read().await.get(&input.thread_id).cloned();
+        let session = session.ok_or_else(|| {
+            crate::agent_provider::QuestionDeliveryError::Rejected(
+                "The Claude session is not available.".into(),
+            )
+        })?;
+        session.answer_question(input).await
+    }
+
+    async fn find_question_answer(
+        &self,
+        thread_id: ThreadId,
+        _target: String,
+        submission_id: String,
+    ) -> Result<Option<crate::agent_provider::QuestionDelivery>, String> {
+        let session = self.sessions.read().await.get(&thread_id).cloned();
+        let session = session.ok_or("The Claude session is not available.")?;
+        Ok(session.find_question_answer(&submission_id).await)
+    }
+
     async fn steer_turn(&self, input: SendTurnInput) -> Result<TurnStartResult, ProviderError> {
         let session = {
             let sessions = self.sessions.read().await;

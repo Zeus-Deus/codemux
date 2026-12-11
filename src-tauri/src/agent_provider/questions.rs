@@ -42,6 +42,75 @@ impl UserQuestionSet {
     }
 }
 
+pub const MAX_ASYNC_QUESTIONS: usize = 4;
+pub const MAX_ASYNC_OPTIONS: usize = 6;
+const MAX_QUESTION_CHARS: usize = 1_000;
+const MAX_OPTION_CHARS: usize = 200;
+const MAX_CONTEXT_CHARS: usize = 4_000;
+
+#[derive(Deserialize)]
+struct AskArgs {
+    questions: Vec<AskArg>,
+    #[serde(default)]
+    context: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AskArg {
+    question: String,
+    #[serde(default)]
+    options: Vec<String>,
+}
+
+/// Validate the arguments of Codemux's `ask_user_async` tool. The host tool
+/// and the stream translator share it, so a card appears exactly when the
+/// call succeeds. `Err` is the one-sentence refusal the model sees.
+pub fn parse_async_question_args(
+    arguments: &serde_json::Value,
+) -> Result<(String, Vec<UserQuestion>), String> {
+    let args: AskArgs = serde_json::from_value(arguments.clone()).map_err(|_| {
+        "Pass `questions`: an array of { question, options? } objects, and optionally `context`."
+            .to_string()
+    })?;
+    if args.questions.is_empty() || args.questions.len() > MAX_ASYNC_QUESTIONS {
+        return Err(format!("Ask between 1 and {MAX_ASYNC_QUESTIONS} questions at a time."));
+    }
+    let context = args.context.unwrap_or_default().trim().to_string();
+    if context.chars().count() > MAX_CONTEXT_CHARS {
+        return Err(format!("Keep `context` under {MAX_CONTEXT_CHARS} characters."));
+    }
+    let questions = args
+        .questions
+        .into_iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            let title = arg.question.trim();
+            if title.is_empty() || title.chars().count() > MAX_QUESTION_CHARS {
+                return Err(format!(
+                    "Question {} must be non-empty and under {MAX_QUESTION_CHARS} characters.",
+                    index + 1
+                ));
+            }
+            let options: Vec<String> = arg
+                .options
+                .iter()
+                .map(|option| option.trim().to_string())
+                .filter(|option| !option.is_empty())
+                .collect();
+            if options.len() > MAX_ASYNC_OPTIONS
+                || options.iter().any(|option| option.chars().count() > MAX_OPTION_CHARS)
+            {
+                return Err(format!(
+                    "Question {} may have at most {MAX_ASYNC_OPTIONS} options of under {MAX_OPTION_CHARS} characters.",
+                    index + 1
+                ));
+            }
+            Ok(UserQuestion { title: title.into(), options })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((context, questions))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QuestionDelivery {
