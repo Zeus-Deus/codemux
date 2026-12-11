@@ -108,9 +108,6 @@ async fn plan_fork<R: Runtime>(
         .ok_or("This chat no longer exists.")?;
     let provider = serde_json::from_value::<ProviderKind>(json!(source.provider))
         .map_err(|_| format!("Forking isn't available for {} chats.", source.provider))?;
-    if source.imported_from.is_some() {
-        return Err("This chat was imported read-only, so it can't be forked.".into());
-    }
     let explicit_destination = destination.is_some();
     let destination = destination.unwrap_or_else(|| ForkDestination {
         provider,
@@ -190,6 +187,7 @@ async fn plan_fork<R: Runtime>(
         crate::agent_provider::codex::chatgpt::owner().managed_selected_now(),
     );
     let cut = if explicit_destination
+        || source.imported_from.is_some()
         || !supports_native_fork(provider)
         || native_id.trim().is_empty()
         || crosses_copied_history
@@ -710,6 +708,50 @@ mod tests {
     fn stops(provider: &MockAgentProvider) -> usize {
         let calls = provider.calls.snapshot();
         calls.iter().filter(|call| matches!(call, MockCall::StopSession(_))).count()
+    }
+
+    #[tokio::test]
+    async fn an_imported_chat_forks_its_visible_history_into_an_independent_chat() {
+        let app = tauri::test::mock_app();
+        let root = tempfile::tempdir().unwrap();
+        let source = crate::local_session_import::ParsedSession {
+            source_id: "source".into(),
+            native_id: uuid::Uuid::new_v4(),
+            provider: "claude".into(),
+            cwd: root.path().to_string_lossy().into_owned(),
+            last_active_at: "2026-01-01T00:00:00Z".into(),
+            messages: vec![
+                ("user".into(), "Review the parser".into()),
+                ("assistant".into(), "The parser handles blank lines.".into()),
+            ],
+        };
+        let thread = source.thread_id();
+        let db = DatabaseStore::new_in_memory();
+        db.write_local_imports(&[source], |_| Ok("workspace".into())).unwrap();
+        let original = db.list_agent_chat_messages(&thread);
+        let observability = ObservabilityStore::default();
+        let mut flags = observability.feature_flags();
+        flags.enable_agent_chat = true;
+        observability.set_feature_flags(flags);
+        app.manage(db);
+        app.manage(observability);
+        app.manage(AppStateStore::default());
+        app.manage(SubagentTracker::default());
+        app.manage(ProviderRegistry::new());
+        app.state::<ProviderRegistry>()
+            .set_claude(Arc::new(MockAgentProvider::new(ProviderKind::Claude))).await;
+
+        let handle = app.handle().clone();
+        agent_chat_fork_check(handle.clone(), thread.clone(), None, None).await.unwrap();
+        let fork = agent_chat_fork_thread(handle, thread.clone(), None, None, None).await.unwrap();
+        let db = app.state::<DatabaseStore>();
+        let fork_record = db.get_agent_chat_session(&fork.thread_id).unwrap();
+        assert!(fork_record.imported_from.is_none());
+        assert!(fork_record.sdk_session_id.is_none());
+        assert_eq!(db.list_agent_chat_messages(&thread), original);
+        let copied = db.list_agent_chat_messages(&fork.thread_id);
+        assert!(copied.iter().any(|message| message.contains("The parser handles blank lines.")));
+        assert_eq!(db.agent_chat_fork_origin(&fork.thread_id).unwrap().source_thread_id, thread);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
