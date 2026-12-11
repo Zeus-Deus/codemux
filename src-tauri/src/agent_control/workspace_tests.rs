@@ -1760,6 +1760,44 @@ async fn supervised_answer_cannot_change_permission_mode() {
     refused(super::service::thread_answer(app.handle(), &chat, answer(&workspace, &thread, "chat-answer", "q")).await, ErrorCode::PermissionDenied);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_answer_accepts_only_an_owned_child_question() {
+    use crate::database::delegation_tasks::TaskRecord;
+
+    let (app, _, _root, workspace, parent, _authority, actor) = native_caller_fixture("default").await;
+    let caller = super::native::qualify(app.handle(), &actor).await.unwrap();
+    let mut asking = MockAgentProvider::new(ProviderKind::Claude);
+    asking.async_questions = true;
+    app.state::<crate::commands::agent_chat::ProviderRegistry>().set_claude(Arc::new(asking)).await;
+    let child = launched(&app, "delegated-question-child", &workspace, "default").await;
+    let db = app.state::<DatabaseStore>();
+    for (id, owner) in [("local:foreign-question", "another-parent"), ("local:owned-question", parent.as_str())] {
+        let mut task = TaskRecord::new(id.into(), owner.into(), Some(child.clone()), "claude".into(), "Review storage".into(), "Review the storage plan.".into(), 1);
+        task.workspace_id = workspace.clone();
+        db.admit_delegation_task(&task, None, &json!({})).unwrap();
+    }
+    ask(&app, &child, "t1", "storage");
+    let mut args = json!({
+        "task_id": "local:foreign-question", "question_id": "storage",
+        "client_request_id": "answer-storage", "answers": ["SQLite"],
+    });
+    let answer = |args| super::service::task_answer(app.handle(), &caller, args);
+    refused(answer(args.clone()).await, ErrorCode::PermissionDenied);
+    refused(super::service::task_answer(app.handle(), &named(ControlAccess::FullAccess), args.clone()).await, ErrorCode::PermissionDenied);
+    args["task_id"] = json!("local:owned-question");
+    let mut approval = args.clone();
+    approval["decision"] = json!("allow");
+    refused(answer(approval).await, ErrorCode::InvalidArguments);
+    let mut wrong = args.clone();
+    wrong["question_id"] = json!("approval-id");
+    refused(answer(wrong).await, ErrorCode::QuestionNotFound);
+
+    let result = answer(args.clone()).await.unwrap();
+    assert_eq!(result["resolution"]["status"], "answered", "{result}");
+    assert_eq!(result["resolution"]["answers"], json!(["SQLite"]));
+    assert_eq!(answer(args).await.unwrap()["operation_id"], result["operation_id"]);
+}
+
 fn answer_in_background(app: &App, caller: &ControlCaller, args: Value) -> tokio::task::JoinHandle<Result<Value, ControlError>> {
     let (handle, caller) = (app.handle().clone(), caller.clone());
     tokio::spawn(async move { execute(&handle, &caller, "thread_answer", args).await })

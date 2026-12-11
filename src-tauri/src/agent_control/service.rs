@@ -1517,23 +1517,77 @@ pub(super) async fn thread_respond<R: Runtime>(app: &AppHandle<R>, caller: &Cont
 #[serde(deny_unknown_fields)]
 pub(super) struct AnswerArgs { workspace_id: String, thread_id: String, client_request_id: String, question_id: String, answers: Vec<String> }
 
-/// Answers a worker's open question for the person, through the same path as
-/// the question card. The answer never carries a permission-mode change: on
-/// the card the person can approve a plan and leave plan mode in one go, but
-/// an outside answer leaves the thread's mode as it is. The caller's
-/// authority travels with the answer and is rechecked until it reaches the
-/// worker, as a sent message's is. When Codemux, not the worker, refuses the
-/// answer for that authority, the caller gets the authority's code, not
-/// `question_answer_failed`: answering again would be refused the same way.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskAnswerArgs {
+    task_id: String,
+    question_id: String,
+    answers: Vec<String>,
+    client_request_id: String,
+}
+
+pub(crate) async fn task_answer<R: Runtime>(
+    app: &AppHandle<R>, caller: &ControlCaller, mut args: Value,
+) -> Result<Value, ControlError> {
+    use crate::database::delegation_tasks::TaskBackend;
+
+    let parent = caller.thread_id().ok_or_else(|| {
+        ControlError::new(ErrorCode::PermissionDenied, "Only the parent chat can answer a delegated task")
+    })?;
+    let input: TaskAnswerArgs = parse(args.clone())?;
+    identifier(&input.task_id, "task_id", 256)?;
+    authorize(app, caller)?;
+    let db = app.state::<DatabaseStore>();
+    let denied = || ControlError::new(ErrorCode::PermissionDenied, "Task is not owned by this parent chat");
+    let task = db.delegation_task(&input.task_id)?
+        .filter(|task| task.backend == TaskBackend::Local && task.parent_thread_id == parent)
+        .ok_or_else(denied)?;
+    let thread_id = task.child_thread_id.ok_or_else(denied)?;
+    if db.get_follow_up_task(&thread_id).is_some() {
+        return Err(denied());
+    }
+    args["thread_id"] = json!(thread_id);
+    let input = AnswerArgs {
+        workspace_id: task.workspace_id,
+        thread_id,
+        client_request_id: input.client_request_id,
+        question_id: input.question_id,
+        answers: input.answers,
+    };
+    answer_question(app, caller, "task_answer", args, input, Some(task.task_id)).await
+}
+
+/// Deliver a conversation-owned answer through the question card's path.
+/// The answer carries no permission override. Authority is rechecked through
+/// provider dispatch, including the task's ownership and Stop disposition.
 pub(super) async fn thread_answer<R: Runtime>(app: &AppHandle<R>, caller: &ControlCaller, args: Value) -> Result<Value, ControlError> {
+    if caller.thread_id().is_some() {
+        return Err(ControlError::new(ErrorCode::PermissionDenied, "Use task_answer to answer a task you delegated"));
+    }
+    let input: AnswerArgs = parse(args.clone())?;
+    answer_question(app, caller, "thread_answer", args, input, None).await
+}
+
+async fn answer_question<R: Runtime>(
+    app: &AppHandle<R>,
+    caller: &ControlCaller,
+    tool: &'static str,
+    args: Value,
+    input: AnswerArgs,
+    task_id: Option<String>,
+) -> Result<Value, ControlError> {
     use crate::agent_provider::QuestionResolution;
     use crate::commands::async_questions::{answer_question_guarded, QuestionAction};
-    if caller.thread_id().is_some() { return Err(ControlError::new(ErrorCode::PermissionDenied, "Agents cannot answer questions meant for the person")); }
-    let input: AnswerArgs = parse(args.clone())?;
+
     identifier(&input.client_request_id, "client_request_id", 128)?;
     identifier(&input.question_id, "question_id", 256)?;
-    if let Some(done) = recorded(app, caller, "thread_answer", &args)? { return Ok(done); }
+    if let Some(done) = recorded(app, caller, tool, &args)? { return Ok(done); }
     authorize(app, caller)?;
+    let mut authority = caller.clone();
+    if let Some(task_id) = task_id {
+        authority.admitted = Some(super::AdmittedAuthority::Task { task_id });
+        authorize(app, &authority)?;
+    }
     let target = Target { workspace_id: input.workspace_id.clone(), thread_id: input.thread_id.clone() };
     let (record, provider) = resolve_thread(app, &target, true)?;
     permission_ceiling(caller, provider, record.permission_mode.as_deref())?;
@@ -1549,14 +1603,14 @@ pub(super) async fn thread_answer<R: Runtime>(app: &AppHandle<R>, caller: &Contr
     }
     question.answer_text(&input.answers).map_err(|e| ControlError::new(ErrorCode::InvalidArguments, e))?;
     // The provider dedupes on the submission id, so a key keeps one.
-    let submission = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, json!(["codemux:thread_answer", caller.principal, input.client_request_id]).to_string().as_bytes()).to_string();
+    let submission = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, json!([format!("codemux:{tool}"), caller.principal, input.client_request_id]).to_string().as_bytes()).to_string();
     let AnswerArgs { workspace_id, thread_id, question_id, answers, .. } = input;
     let receipt_workspace = workspace_id.clone();
     let owned = app.clone();
     // Without this answer's Stop fence: the authority a new answer would meet.
-    let standing = NativeControlGuard { caller: caller.clone(), workspace_id: workspace_id.clone(), thread_id: thread_id.clone(), provider, admission: None };
+    let standing = NativeControlGuard { caller: authority, workspace_id: workspace_id.clone(), thread_id: thread_id.clone(), provider, admission: None };
     let control = standing.clone().retain_admission(app);
-    run_receipted(app, caller, "thread_answer", &args, false, Some(&receipt_workspace), move |_| async move {
+    run_receipted(app, caller, tool, &args, false, Some(&receipt_workspace), move |_| async move {
         let action = QuestionAction::Answer { answers, submission_id: submission.clone(), retry_unknown: false, permission_mode_override: None };
         let failed = |error: ControlError| authority_refusal(&owned, &standing).unwrap_or(error);
         let resolution = answer_question_guarded(owned.clone(), ThreadId(thread_id.clone()), question_id.clone(), action, Some(control))

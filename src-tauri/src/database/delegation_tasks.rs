@@ -99,6 +99,8 @@ pub struct PendingRequest {
     pub id: String,
     pub kind: String,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PublishedResult {
@@ -157,6 +159,8 @@ pub struct TaskRecord {
     pub delivery_id: Option<String>,
     pub delivered_at: Option<i64>,
     pub pending_request: Option<PendingRequest>,
+    #[serde(default)]
+    pub pending_callbacks: Vec<PendingRequest>,
     pub tool_call_id: Option<String>,
     pub created_at: i64,
     pub started_at: Option<i64>,
@@ -215,6 +219,7 @@ impl TaskRecord {
             delivery_id: None,
             delivered_at: None,
             pending_request: None,
+            pending_callbacks: Vec::new(),
             tool_call_id: None,
             created_at: now,
             started_at: None,
@@ -306,6 +311,16 @@ fn message_context(conn: &Connection, thread: &str) -> Result<RootContext, Strin
 pub(super) fn activate_message_causation(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("INSERT INTO agent_message_active_causation(thread_id,root_id,hop,causation_id) SELECT target,root_id,hop,id FROM agent_message_causation WHERE id=?1 ON CONFLICT(thread_id) DO UPDATE SET root_id=excluded.root_id,hop=excluded.hop,causation_id=excluded.causation_id",[id]).map(drop).map_err(|e|e.to_string())
 }
+fn retire_task_questions(conn: &Connection, task: &TaskRecord) -> Result<(), String> {
+    let prefix = format!("task-question:{}:", task.task_id);
+    conn.execute(
+        "UPDATE agent_message_deliveries SET state='cancelled', error='Child task ended'
+         WHERE thread_id=?1 AND substr(id,1,length(?2))=?2 AND attempted=0
+           AND state IN ('pending','preparing','queued','held')",
+        params![task.parent_thread_id, prefix],
+    ).map(drop).map_err(|error| error.to_string())
+}
+
 fn waiting_on_children(conn: &Connection, parent: &str) -> Result<bool, String> {
     conn.query_row("SELECT EXISTS(SELECT 1 FROM agent_delegation_tasks WHERE parent_thread_id=?1 AND json_extract(record,'$.wait_until')>?2)",params![parent,chrono::Utc::now().timestamp_millis()],|r|r.get(0)).map_err(|e|e.to_string())
 }
@@ -685,6 +700,45 @@ impl DatabaseStore {
         if task == original { return Ok(()); }
         write(&conn, &task)
     }
+    pub(crate) fn enqueue_delegation_question(
+        &self, task_id: &str, question_id: &str, delivery_id: &str, payload: &Value, epoch: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let task = read(&tx, task_id)?.ok_or("Unknown task")?;
+        let Some(child) = task.child_thread_id.as_deref() else { return Ok(()) };
+        if task.status.terminal() || task.completion_delivery.starts_with("disposed_by_")
+            || task.cancellation_generation > 0
+        {
+            return Ok(());
+        }
+        let open: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_chat_questions WHERE thread_id=?1 AND question_id=?2
+             AND json_extract(resolution_json,'$.status') NOT IN ('answered','dismissed'))",
+            params![child, question_id], |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
+        if !open { return Ok(()); }
+        let generation: u64 = tx.query_row(
+            "SELECT generation FROM agent_thread_delivery_state WHERE thread_id=?1",
+            [&task.parent_thread_id], |row| row.get(0),
+        ).optional().map_err(|error| error.to_string())?.unwrap_or(0);
+        if task.admission_generation.is_some_and(|admitted| admitted != generation) {
+            return Ok(());
+        }
+        message_delivery::admit_in_transaction(
+            &tx, delivery_id, &task.parent_thread_id, delivery_id, payload, epoch, generation, None, false,
+        )?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn dismiss_delegation_question_delivery(&self, delivery_id: &str) -> Result<(), String> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE agent_message_deliveries SET state='cancelled', error='Child question closed'
+             WHERE id=?1 AND attempted=0 AND state IN ('pending','preparing','queued','held')",
+            [delivery_id],
+        ).map(drop).map_err(|error| error.to_string())
+    }
+
     /// The result and its durable delivery membership commit before any UI event.
     pub fn publish_delegation_result(
         &self,
@@ -719,7 +773,9 @@ impl DatabaseStore {
                 Some(result.published_at)
             };
             task.pending_request = None;
+            task.pending_callbacks.clear();
             task.has_pending_child_runs = false;
+            retire_task_questions(&tx, &task)?;
         }
         let generation: u64 = tx
             .query_row(
@@ -781,6 +837,7 @@ impl DatabaseStore {
             task.cancellation_generation += 1;
         }
         task.completion_delivery = reason.into();
+        retire_task_questions(&tx, &task)?;
         if let Some(delivery) = &task.delivery_id {
             tx.execute("UPDATE agent_message_deliveries SET state=CASE WHEN attempted=1 THEN 'held_unknown' ELSE 'cancelled' END,error=?2 WHERE id=?1 AND state<>'accepted'",params![delivery, reason]).map_err(|e|e.to_string())?;
         }
@@ -1060,6 +1117,7 @@ mod tests {
                 id: "question".into(),
                 kind: "user_input".into(),
                 created_at: 1,
+                summary: None,
             });
         })
         .unwrap();

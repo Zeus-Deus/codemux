@@ -138,6 +138,7 @@ pub(super) fn ingest<R: Runtime>(
                     .pending_requests
                     .first()
                     .map(|request| PendingRequest {
+                        summary: None,
                         id: request.request_id.clone(),
                         kind: if request.request_kind == "user-input" {
                             "user_input"

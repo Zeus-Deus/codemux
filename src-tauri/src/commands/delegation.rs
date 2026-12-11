@@ -63,7 +63,7 @@ const CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: another coding agent handed y
 /// The footer for a started suggested task, which runs on its own branch.
 pub(crate) const WORKTREE_CHILD_FOOTER: &str = "\n\n---\nFrom Codemux: this task came from another chat, which will read your final message. You are in your own git worktree on a new branch made from that chat's latest commit (its uncommitted edits are not here). Work independently. Ask a question if truly blocked; it reaches the coordinator. Otherwise choose a safe option and explain it. When done, COMMIT all of your work on this branch (do not push, do not switch branches) so it can be merged back; leave nothing uncommitted. End with a short report: what you changed (files), the commit(s), how you checked it, and anything left undone.";
 
-const TOOL_DESCRIPTION: &str = "Delegate a self-contained task to another installed coding agent in a background chat on this device. Each child gets its own background workspace. Use isolation=worktree for a new branch at your current Git commit; uncommitted edits are not carried over. The default isolation=shared uses your working directory. The child sees only the brief. Results arrive independently through durable automatic delivery. Use client_request_id for retries: the same key and unchanged task arguments return the same task and child; async/wait controls may change on a retry. mode defaults to async; wait waits at most 20 seconds without cancelling on timeout. Use task_status/task_cancel with task_id; child_thread_id is a different identity. Read a complete terminal result with task_status to acknowledge its automatic delivery. Chat links use codemux-chat://v1/<threadId>. For another independent review round, delegate again with a fresh key and complete brief. End your turn after async delegation; do not poll. If the brief asks you to report to a coordinator, use thread_send to that chat.";
+const TOOL_DESCRIPTION: &str = "Delegate a self-contained task to another installed coding agent in a background chat on this device. Each child gets its own background workspace. Use isolation=worktree for a new branch at your current Git commit; uncommitted edits are not carried over. The default isolation=shared uses your working directory. The child sees only the brief. Results arrive independently through durable automatic delivery. Use client_request_id for retries: the same key and unchanged task arguments return the same task and child; async/wait controls may change on a retry. mode defaults to async; wait waits at most 20 seconds without cancelling on timeout. Use task_status, task_cancel or task_answer with task_id; child_thread_id is a different identity. Read a complete terminal result with task_status to acknowledge its automatic delivery. Chat links use codemux-chat://v1/<threadId>. For another independent review round, delegate again with a fresh key and complete brief. End your turn after async delegation; do not poll. If the brief asks you to report to a coordinator, use thread_send to that chat.";
 
 mod durable;
 #[cfg(test)]
@@ -861,6 +861,7 @@ impl<R: Runtime> DelegationHost<R> {
                 delegate_tool(&agents),
                 task_tool("task_status"),
                 task_tool("task_cancel"),
+                task_answer_tool(),
             ]
         }
     }
@@ -884,6 +885,15 @@ impl<R: Runtime> HostTools for DelegationHost<R> {
         run_id: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Value>> + Send + 'a>> {
         Box::pin(async move {
+            if name == prefix_tool_name("codemux", "task_answer") {
+                let result = match &caller.control {
+                    Some(control) => crate::agent_control::service::task_answer(&self.app, control, args.clone())
+                        .await
+                        .map_err(|error| error.to_string()),
+                    None => Err("Native parent chat authority is required to answer a task question.".into()),
+                };
+                return Some(mcp_result(result));
+            }
             if name != prefix_tool_name("codemux", TOOL_NAME) {
                 return self.call(caller, name, args);
             }
@@ -1029,6 +1039,19 @@ impl<R: Runtime> HostTools for DelegationHost<R> {
                                     receipt["result"] = Value::Null;
                                     receipt["wait_released"] = json!(true);
                                     break;
+                                }
+                                if task.status == TaskStatus::Waiting {
+                                    match task_status_value(&self.app.state::<DatabaseStore>(), &task) {
+                                        Ok(attention) if attention["has_pending_question"] == true || attention["has_pending_approval"] == true => {
+                                            receipt = task_receipt(&task);
+                                            for key in ["has_pending_question", "has_pending_approval", "pending_questions", "pending_callbacks"] {
+                                                receipt[key] = attention[key].clone();
+                                            }
+                                            break;
+                                        }
+                                        Err(error) => return Some(mcp_result(Err(error))),
+                                        _ => {}
+                                    }
                                 }
                                 if task.result.is_some() {
                                     let acknowledge=||self.app.state::<DatabaseStore>().acknowledge_delegation_result(&caller.thread_id,&id);
@@ -1695,7 +1718,10 @@ pub(super) enum ObservationEffect {
 impl ObservationEffect {
     pub(super) fn run<R: Runtime>(self, app: &AppHandle<R>) {
         match self {
-            Self::RefreshCard(child) => app.state::<DelegationState>().emit_card(app, &child),
+            Self::RefreshCard(child) => {
+                task_changes().notify_waiters();
+                app.state::<DelegationState>().emit_card(app, &child);
+            }
             Self::DeliverResults(parent) => {
                 task_changes().notify_waiters();
                 spawn_deliver(app, &parent, SETTLE_DELAY);
@@ -1813,45 +1839,50 @@ pub(super) fn observe<R: Runtime>(
                     ) {
                         task.has_pending_child_runs = true;
                     }
+                    if task.status.terminal() { return; }
                     match event {
-                        ProviderRuntimeEvent::RequestOpened {
-                            request_id,
-                            request_kind,
-                            ..
-                        } => {
-                            task.pending_request = Some(PendingRequest {
+                        ProviderRuntimeEvent::RequestOpened { request_id, request_kind, payload, .. } => {
+                            let request = PendingRequest {
                                 id: request_id.0.clone(),
-                                kind: if request_kind.contains("input") {
-                                    "user_input"
-                                } else {
-                                    "approval"
-                                }
-                                .into(),
+                                kind: if request_kind == "user-input" { "user_input" } else { "approval" }.into(),
                                 created_at: now_ms(),
-                            })
+                                summary: Some(callback_summary(request_kind, payload)),
+                            };
+                            task.pending_callbacks.retain(|pending| pending.id != request.id);
+                            task.pending_callbacks.push(request.clone());
+                            task.pending_request = Some(request);
                         }
                         ProviderRuntimeEvent::QuestionsAsked { question, .. } => {
                             task.pending_request = Some(PendingRequest {
                                 id: question.id.clone(),
                                 kind: "user_input".into(),
                                 created_at: now_ms(),
-                            })
+                                summary: None,
+                            });
                         }
                         ProviderRuntimeEvent::RequestResolved { request_id, .. }
-                        | ProviderRuntimeEvent::RequestResponseFailed { request_id, .. }
-                            if task
-                                .pending_request
-                                .as_ref()
-                                .is_some_and(|r| r.id == request_id.0) =>
-                        {
-                            task.pending_request = None
+                        | ProviderRuntimeEvent::RequestResponseFailed { request_id, .. } => {
+                            clear_callback(task, &request_id.0);
                         }
-                        ProviderRuntimeEvent::QuestionResolved { .. } => {
-                            task.pending_request = None
+                        ProviderRuntimeEvent::TurnCompleted { status, .. } if !matches!(status, TurnStatus::Success) => {
+                            task.pending_callbacks.clear();
                         }
                         _ => {}
                     }
                 });
+            match event {
+                ProviderRuntimeEvent::QuestionsAsked { question, .. } if is_child => {
+                    if let Err(error) = publish_question(app, &record, question) {
+                        log::warn!("Could not queue child question notification: {error}");
+                    }
+                }
+                ProviderRuntimeEvent::QuestionResolved { question_id, resolution, .. }
+                    if matches!(resolution, crate::agent_provider::QuestionResolution::Answered {..} | crate::agent_provider::QuestionResolution::Dismissed) =>
+                {
+                    clear_question_delivery(&app.state::<DatabaseStore>(), &record, question_id);
+                }
+                _ => {}
+            }
         }
     }
     if is_parent && matches!(event, ProviderRuntimeEvent::TurnCompleted { .. }) {
@@ -1879,7 +1910,11 @@ pub(super) fn observe<R: Runtime>(
     }) else {
         return effects;
     };
-    if changed {
+    if changed || matches!(event,
+        ProviderRuntimeEvent::RequestOpened { .. } | ProviderRuntimeEvent::RequestResolved { .. }
+            | ProviderRuntimeEvent::RequestResponseFailed { .. } | ProviderRuntimeEvent::QuestionsAsked { .. }
+            | ProviderRuntimeEvent::QuestionResolved { .. })
+    {
         effects.push(ObservationEffect::RefreshCard(thread.clone()));
     }
     if let Some(reason) = failure {
@@ -1904,6 +1939,25 @@ pub(crate) fn on_user_turn<R: Runtime>(app: &AppHandle<R>, thread_id: &str) {
     }
 }
 
+fn callback_summary(kind: &str, payload: &Value) -> String {
+    let detail = match kind {
+        "user-input" => payload["questions"][0]["question"].as_str().unwrap_or("The child needs an answer"),
+        "plan" => "Review the child’s plan",
+        _ => ["command", "tool_name", "tool", "path", "file_path", "title"]
+            .iter().find_map(|field| payload[*field].as_str())
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or("The child needs permission to use a tool"),
+    };
+    one_line(detail)
+}
+
+fn clear_callback(task: &mut TaskRecord, id: &str) {
+    task.pending_callbacks.retain(|request| request.id != id);
+    if task.pending_request.as_ref().is_some_and(|request| request.id == id) {
+        task.pending_request = task.pending_callbacks.last().cloned();
+    }
+}
+
 /// The user answered a request in a child's tab. Codex never reports that
 /// as `RequestResolved`, so without this its card would keep asking for an
 /// answer until the turn ends.
@@ -1912,8 +1966,17 @@ pub(crate) fn on_request_answered<R: Runtime>(
     thread_id: &str,
     request_id: &str,
 ) {
+    if let Some(db) = app.try_state::<DatabaseStore>() {
+        if let Ok(Some(task)) = db.delegation_task_for_child(thread_id) {
+            let _ = db.update_delegation_task(&task.task_id, |task| clear_callback(task, request_id));
+        }
+    }
     if let Some(state) = app.try_state::<DelegationState>() {
-        state.update(app, thread_id, |task| task.open_requests.remove(request_id));
+        if let Some((removed, _)) = state.update_state(app, thread_id, |task| task.open_requests.remove(request_id)) {
+            if removed {
+                state.emit_card(app, thread_id);
+            }
+        }
     }
 }
 
@@ -2346,6 +2409,15 @@ mod tests {
             let (event, waiting) = rx.recv_timeout(timeout).unwrap();
             assert!(matches!(event, ProviderRuntimeEvent::QuestionsAsked { .. }));
             assert!(waiting, "the task must be waiting when the question reaches the pane");
+            let db = handle.state::<DatabaseStore>();
+            let status = local_task_call(handle, "parent", &task_id, false).unwrap().unwrap().finish(handle).unwrap();
+            assert_eq!(status["has_pending_question"], true);
+            assert_eq!(status["has_pending_approval"], false);
+            assert_eq!(status["pending_questions"][0]["questions"][0]["title"], "Which storage?");
+            let deliveries = db.pending_message_deliveries().unwrap();
+            assert_eq!(deliveries.len(), 1);
+            assert_eq!(deliveries[0].thread_id, "parent");
+            assert!(deliveries[0].payload["input"]["text"].as_str().unwrap().contains("Which storage?"));
             let deadline = std::time::Instant::now() + timeout;
             while Arc::strong_count(&parent) < 2 {
                 assert!(std::time::Instant::now() < deadline, "the deferred card was never published");
