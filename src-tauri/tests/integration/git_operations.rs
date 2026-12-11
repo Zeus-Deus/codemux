@@ -301,6 +301,21 @@ fn status_and_merge_state_report_conflict_during_merge() {
 }
 
 #[test]
+fn check_conflicts_detects_conflicts() {
+    let dir = TempDir::new().expect("temp dir");
+    let repo = create_conflict_scenario(&dir);
+
+    let result = check_merge_conflicts(&repo, "conflict-branch").expect("check");
+    assert!(result.has_conflicts, "should detect conflicts");
+    let paths: Vec<&str> = result.conflicting_files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["conflict.txt"]);
+
+    // The dry run must leave the repo clean and out of merge state.
+    assert!(git_status(&repo).expect("status after check").is_empty(), "repo should be clean after dry-run check");
+    assert!(!get_merge_state(&repo).expect("state after check").is_merging, "should not be merging after dry-run");
+}
+
+#[test]
 fn check_conflicts_clean_merge() {
     let dir = TempDir::new().expect("temp dir");
     let repo = dir.path().to_path_buf();

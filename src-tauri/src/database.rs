@@ -9286,9 +9286,13 @@ mod tests {
         // created_at carried forward to the earliest value.
         assert_eq!(survivor.created_at, "2025-01-01");
 
-        // An id no row carries touches nothing.
+        // An id no row carries touches nothing, including a chat that has
+        // no sdk_session_id bound yet.
+        db.upsert_agent_chat_session("unbound", "ws", None, "claude")
+            .unwrap();
         db.collapse_duplicate_agent_chat_sessions("sdk-missing").unwrap();
         assert!(db.get_agent_chat_session("newest").is_some());
+        assert!(db.get_agent_chat_session("unbound").is_some());
     }
 
     #[test]

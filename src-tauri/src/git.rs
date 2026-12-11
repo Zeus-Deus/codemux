@@ -9025,6 +9025,9 @@ TARGET version
         assert_eq!(cur, source);
         let content = std::fs::read_to_string(repo.join("shared.txt")).unwrap();
         assert_eq!(content, "RESOLVED version\n");
+        // The caller's commit message is kept.
+        let subject = run_git(&repo, &["log", "-1", "--format=%s"]).unwrap();
+        assert!(subject.contains("resolved"), "commit message should be kept, got {subject:?}");
     }
 
     // ---- checkout_default_branch ----

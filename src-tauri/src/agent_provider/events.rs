@@ -1136,9 +1136,12 @@ mod tests {
         assert_eq!(v["thread_id"], "t1");
         assert_eq!(v["subagent"]["subagent_id"], "toolu_root");
         assert_eq!(v["subagent"]["status"], "running");
-        // Round-trips back to a SubagentUpdated.
+        // Round-trips back to a SubagentUpdated with every populated field.
         let back: ProviderRuntimeEvent = serde_json::from_value(v).unwrap();
-        assert!(matches!(back, ProviderRuntimeEvent::SubagentUpdated { .. }));
+        let ProviderRuntimeEvent::SubagentUpdated { subagent, .. } = back else {
+            panic!("expected SubagentUpdated, got {back:?}");
+        };
+        assert_eq!(subagent, full_snapshot());
     }
 
     // ── Additive serde on the tagged variants ──

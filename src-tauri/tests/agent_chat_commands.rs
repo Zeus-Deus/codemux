@@ -34,7 +34,7 @@ use codemux_lib::agent_provider::{
     StartSessionInput, ThreadId, TurnId, TurnStatus,
 };
 use codemux_lib::commands::agent_chat::{
-    agent_chat_respond_to_request, feature_flag_on, forward_event,
+    agent_chat_respond_to_request, feature_flag_on, forward_event, thread_id_for_event,
     AgentChatChannelRegistry, AgentChatEventPayload, GrokUsageLedgerBridge, ProviderRegistry,
     RunActivityTracker, SubagentTracker, AGENT_CHAT_EVENT, FEATURE_DISABLED_ERROR,
 };
@@ -219,6 +219,36 @@ async fn response_on_dead_nonresumable_session_persists_terminal_stale_event() {
 }
 
 // ── Event bridge ──
+
+/// Routing key for the per-thread channels: a thread-scoped runtime
+/// warning must go to its thread, a threadless one to the global bus.
+#[test]
+fn thread_id_for_event_extracts_bound_threads() {
+    let delta = ProviderRuntimeEvent::ContentDelta {
+        subagent_id: None,
+        thread_id: ThreadId("th-1".into()),
+        turn_id: TurnId("tn-1".into()),
+        delta: codemux_lib::agent_provider::ContentDelta::Text { text: "hi".into() },
+    };
+    assert_eq!(thread_id_for_event(&delta), Some(ThreadId("th-1".into())));
+
+    let warn = ProviderRuntimeEvent::RuntimeWarning {
+        thread_id: None,
+        message: "x".into(),
+        original_payload: None,
+    };
+    assert_eq!(thread_id_for_event(&warn), None);
+
+    let warn_scoped = ProviderRuntimeEvent::RuntimeWarning {
+        thread_id: Some(ThreadId("th-2".into())),
+        message: "y".into(),
+        original_payload: None,
+    };
+    assert_eq!(
+        thread_id_for_event(&warn_scoped),
+        Some(ThreadId("th-2".into()))
+    );
+}
 
 /// Build a MockRuntime app with the managed state `forward_event`
 /// touches: an in-memory DatabaseStore (transcript persistence), the

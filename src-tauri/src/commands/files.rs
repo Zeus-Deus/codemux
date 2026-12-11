@@ -1028,7 +1028,12 @@ mod tests {
     async fn grep_count_pattern_catches_all_comment_syntaxes() {
         let dir = tempfile::tempdir().unwrap();
         // JS / TS / Rust / C / C++ / Java / Go / Swift
-        fs::write(dir.path().join("a.rs"), "// CODEMUX_DEBUG slash style\n").unwrap();
+        // Two markers in one file: the count is matching lines, not files.
+        fs::write(
+            dir.path().join("a.rs"),
+            "// CODEMUX_DEBUG slash style\n// CODEMUX_DEBUG second marker\n",
+        )
+        .unwrap();
         // Python / Ruby / shell / Make
         fs::write(dir.path().join("b.py"), "# CODEMUX_DEBUG hash style\n").unwrap();
         // SQL / Lua / Haskell / Ada
@@ -1039,7 +1044,6 @@ mod tests {
             "<!-- CODEMUX_DEBUG html style -->\n",
         )
         .unwrap();
-        fs::write(dir.path().join("e.rs"), "// CODEMUX_DEBUG second marker\n").unwrap();
         fs::write(dir.path().join("clean.txt"), "ordinary file\n").unwrap();
         let path = dir.path().to_string_lossy().to_string();
         let count = grep_count_pattern(path, "CODEMUX_DEBUG".to_string())

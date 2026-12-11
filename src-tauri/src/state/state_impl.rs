@@ -13806,6 +13806,21 @@ mod archived_workspace_tests {
         );
     }
 
+    #[test]
+    fn archived_entries_round_trip_through_snapshot_serde() {
+        // The persistence path serializes the WHOLE snapshot; entries
+        // must survive the round trip in the fields that matter for
+        // restore, including the pin.
+        let store = AppStateStore::default();
+        let mut archived = sample_entry("/tmp/repo/wt", Some("/tmp/repo/wt"));
+        archived.pinned_at = Some(1_700_000_000_123);
+        store.add_archived_workspace(archived.clone());
+
+        let json = serde_json::to_string(&store.snapshot()).expect("serialize");
+        let restored: AppStateSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored.archived_workspaces, [archived]);
+    }
+
 }
 
 /// Coverage for the backend-owned workspace activity stamps
@@ -14437,7 +14452,7 @@ mod workspace_activity_tests {
     }
 
     #[test]
-    fn old_snapshot_without_activity_stamps_deserializes() {
+    fn old_snapshot_without_activity_stamps_deserializes_and_persists_new_ones() {
         // Old layout.json files have neither key. Simulate one by
         // serializing a current snapshot and deleting them.
         let snapshot = default_app_state();
@@ -14455,6 +14470,16 @@ mod workspace_activity_tests {
             serde_json::from_value(value).expect("old-shape snapshot must deserialize");
         assert_eq!(restored.workspaces[0].last_active_at, None);
         assert_eq!(restored.workspaces[0].last_visited_at, None);
+
+        // And a stamped workspace survives the persistence round trip —
+        // these are durable history, not runtime state like pane_statuses.
+        let mut stamped = restored;
+        stamped.workspaces[0].last_active_at = Some(1_700_000_000_000);
+        stamped.workspaces[0].last_visited_at = Some(1_700_000_001_000);
+        let json = serde_json::to_string(&stamped).expect("serialize");
+        let round_tripped: AppStateSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(round_tripped.workspaces[0].last_active_at, Some(1_700_000_000_000));
+        assert_eq!(round_tripped.workspaces[0].last_visited_at, Some(1_700_000_001_000));
     }
 
 }

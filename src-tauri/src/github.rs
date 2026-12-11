@@ -4946,6 +4946,8 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(checks[0].conclusion.as_deref(), Some("SUCCESS"));
         assert_eq!(checks[0].elapsed_time.as_deref(), Some("2m30s"));
         assert_eq!(checks[0].detail_url.as_deref(), Some("https://github.com/u/r/actions/1"));
+        assert_eq!(checks[0].started_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(checks[0].completed_at.as_deref(), Some("2026-01-01T00:02:30Z"));
         assert!(checks[1].elapsed_time.is_none());
         assert!(checks[2].conclusion.is_none());
     }

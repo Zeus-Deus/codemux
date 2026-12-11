@@ -2492,6 +2492,22 @@ mod tests {
     }
 
     #[test]
+    fn account_config_roundtrips_through_json() {
+        // The opt-ins must survive a restart, not just load as defaults.
+        let cfg = WebRemoteConfig {
+            account_mode_enabled: true,
+            trust_account_browsers: true,
+            relay_mode_enabled: true,
+            ..WebRemoteConfig::default()
+        };
+        let back: WebRemoteConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(back.account_mode_enabled);
+        assert!(back.trust_account_browsers);
+        assert!(back.relay_mode_enabled, "relay mode round-trips through JSON");
+    }
+
+    #[test]
     fn account_session_approval_follows_trust_opt_out() {
         // Pending by default (approval on for account sessions), even when the
         // pairing-path `require_approval` is off.

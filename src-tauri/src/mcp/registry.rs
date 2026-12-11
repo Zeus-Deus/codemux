@@ -2846,6 +2846,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_server_unknown_id_errors() {
+        let reg = McpRegistry::new();
+        let err = reg
+            .stop_server(None::<&tauri::AppHandle<tauri::Wry>>, "nope")
+            .await
+            .unwrap_err();
+        assert!(err.contains("no such server"));
+    }
+
+    #[tokio::test]
     async fn list_runtime_is_sorted_by_name() {
         let reg = McpRegistry::new();
         {
