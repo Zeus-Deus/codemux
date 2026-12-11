@@ -1478,32 +1478,37 @@ describe("DraftChatSurface", () => {
   });
 
   describe("config handlers", () => {
-    it.each(["plan", "ask"] as const)(
-      "heals a stale Grok %s draft mode to default",
-      async (mode) => {
-        const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-        useChatDraftStore.getState().updateDraftConfig(draft.draftId, {
-          provider: "grok",
-          mode,
-        });
-        useChatDraftStore.getState().setActiveDraft(draft.draftId);
+    it("heals a stale Grok Plan draft mode to default", async () => {
+      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
+      useChatDraftStore.getState().updateDraftConfig(draft.draftId, {
+        provider: "grok",
+        mode: "plan",
+      });
+      useChatDraftStore.getState().setActiveDraft(draft.draftId);
 
-        const { queryByRole } = renderSurface();
+      const { queryByRole } = renderSurface();
 
-        // Rendering uses the normalized mode immediately, before the healing
-        // effect has persisted it back into the debounced draft store.
-        expect(
-          queryByRole("status", {
-            name: `${mode === "plan" ? "Plan" : "Ask"} mode active`,
-          }),
-        ).toBeNull();
-        await vi.waitFor(() => {
-          expect(
-            useChatDraftStore.getState().draftsById[draft.draftId]?.mode,
-          ).toBe("default");
-        });
-      },
-    );
+      expect(queryByRole("status", { name: "Plan mode active" })).toBeNull();
+      await vi.waitFor(() => {
+        expect(useChatDraftStore.getState().draftsById[draft.draftId]?.mode).toBe("default");
+      });
+    });
+
+    it("keeps Ask selected and describes approval-only enforcement on a Grok draft", () => {
+      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
+      useChatDraftStore.getState().updateDraftConfig(draft.draftId, {
+        provider: "grok",
+        mode: "ask",
+      });
+      useChatDraftStore.getState().setActiveDraft(draft.draftId);
+
+      const { getByRole } = renderSurface();
+
+      expect(getByRole("status", { name: "Ask mode active" })).toHaveAccessibleDescription(
+        /can run some tools without asking/i,
+      );
+      expect(useChatDraftStore.getState().draftsById[draft.draftId]?.mode).toBe("ask");
+    });
 
     it("provider change resets model/effort/contextWindow/permissionMode", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
