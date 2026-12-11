@@ -481,6 +481,44 @@ describe("read-only Ask turns", () => {
     await session.close();
   });
 
+  test("only the Ask prompt's own result ends the guard", async () => {
+    const { emit } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+    await Bun.sleep(10);
+    const askPrompt = fake.capturedPrompts.at(-1)?.uuid;
+    expect(askPrompt).toBeString();
+
+    fake.emit({ ...mkSuccessResult(), user_message_uuids: ["cli-follow-up"] } as unknown as SDKMessage);
+    await Bun.sleep(0);
+    expect(await preToolUse("Write")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+
+    fake.emit({ ...mkSuccessResult(), user_message_uuids: [askPrompt] } as unknown as SDKMessage);
+    await Bun.sleep(0);
+    expect(await preToolUse("Write")).toEqual({});
+    await session.close();
+  });
+
+  test("leaves earlier background subagents on their own policy", async () => {
+    const { emit } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+    const hook = fake.capturedOptions?.hooks?.PreToolUse?.find(({ matcher }) => !matcher)?.hooks[0];
+    expect(await hook?.({
+      hook_event_name: "PreToolUse",
+      tool_name: "Write",
+      tool_input: {},
+      tool_use_id: "bg-write",
+      session_id: "session",
+      transcript_path: "/fixture",
+      cwd: "/fixture",
+      agent_id: "background-agent",
+    }, "bg-write", { signal })).toEqual({});
+    expect(await fake.capturedOptions?.canUseTool?.("Write", {}, { ...toolOptions, agentID: "background-agent" }))
+      .not.toMatchObject({ message: expect.stringContaining("read-only") });
+    await session.close();
+  });
+
   test("interrupt retires the Ask query and the next ordinary turn keeps Full access", async () => {
     const { emit } = recordingEmitter();
     const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);

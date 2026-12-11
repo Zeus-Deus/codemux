@@ -460,11 +460,16 @@ export class ClaudeSession {
    *  same closure over `pendingApprovals` and the emitter. */
   private readonly canUseTool: CanUseTool;
   private readOnlyTurn = false;
+  /** Prompt uuid of the Ask turn, so only its own `result` ends the guard. */
+  private readOnlyPromptId: string | undefined;
 
   // Auto-approved tools can skip canUseTool. The SDK runs PreToolUse before
   // permission evaluation, including in sessions launched with Full access.
   private readonly askPermissionHook: HookCallback = async (input) => {
     if (!this.readOnlyTurn || input.hook_event_name !== "PreToolUse") return {};
+    // Ask turns cannot start subagents (Agent is denied), so a subagent call
+    // belongs to background work from an earlier turn and keeps its policy.
+    if (input.agent_id) return {};
     const reason = askToolDenial(input.tool_name);
     if (!reason) return {};
     return {
@@ -608,7 +613,7 @@ export class ClaudeSession {
       },
     });
     this.canUseTool = async (name, toolInput, options) => {
-      const message = this.readOnlyTurn ? askToolDenial(name) : undefined;
+      const message = this.readOnlyTurn && !options.agentID ? askToolDenial(name) : undefined;
       return message
         ? { behavior: "deny", message }
         : permissions.canUseTool(name, toolInput, options);
@@ -701,7 +706,7 @@ export class ClaudeSession {
               this.pluginBridgeGuard.cancelCall(block.tool_use_id);
         this.observeSdkSessionId(message);
         this.settleSteers(message);
-        if (message.type === "result" && !parentToolUseId) this.readOnlyTurn = false;
+        if (message.type === "result" && !parentToolUseId) this.settleReadOnlyTurn(message);
         this.emitter.notification("sdk-message", {
           threadId: this.threadId,
           message,
@@ -946,11 +951,12 @@ export class ClaudeSession {
       }
     }
     const msg = this.buildUserMessage(input.text, input.images);
-    this.readOnlyTurn = input.readOnly === true;
     this.mcpTurnActive = true;
     // The CLI echoes a prompt's uuid in `user_message_uuids` only when the
     // prompt carries one; the host relies on that echo to steer.
     msg.uuid = input.promptId ?? crypto.randomUUID();
+    this.readOnlyTurn = input.readOnly === true;
+    this.readOnlyPromptId = this.readOnlyTurn ? msg.uuid : undefined;
     this.acceptsSteers = !this.readOnlyTurn;
     // Retain the turn and grant it one stale-resume recovery attempt
     // before it's dispatched, so a self-heal can replay it verbatim.
@@ -982,6 +988,17 @@ export class ClaudeSession {
     this.mcpTurnActive = true;
     this.pendingSteers.add(input.uuid);
     this.promptQueue.push(msg);
+  }
+
+  /** End the Ask guard on its own prompt's `result`. A result for another
+   *  prompt (e.g. a CLI-started follow-up) leaves it armed. Results without
+   *  `user_message_uuids` cannot be attributed and end it as before. */
+  private settleReadOnlyTurn(message: SDKMessage): void {
+    if (!this.readOnlyTurn) return;
+    const uuids = (message as unknown as { user_message_uuids?: unknown }).user_message_uuids;
+    if (Array.isArray(uuids) && this.readOnlyPromptId && !uuids.includes(this.readOnlyPromptId)) return;
+    this.readOnlyTurn = false;
+    this.readOnlyPromptId = undefined;
   }
 
   /** Forget steers a top-level `result` reports as consumed. */
@@ -1036,6 +1053,7 @@ export class ClaudeSession {
       }
     } finally {
       this.readOnlyTurn = false;
+      this.readOnlyPromptId = undefined;
       this.interrupting = false;
     }
   }
