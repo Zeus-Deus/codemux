@@ -64,6 +64,7 @@ import { useCustomAcp, selectedAcpCatalog } from "@/stores/custom-acp-store";
 import { selectActiveSkills, useSkillsStore } from "@/stores/skills-store";
 import type {
   ChatViewItem,
+  PermissionRequestItem,
 } from "@/lib/agent-chat/types";
 import { findSubagentView, subagentLocations } from "@/lib/agent-chat/subagents";
 import { taskChipSummary } from "@/lib/agent-chat/task-summary";
