@@ -552,12 +552,8 @@ impl ClaudeSession {
                 .get("extraArgs")
                 .and_then(|v| v.as_object())
                 .cloned(),
-            // Stage 3 — snapshot every running MCP tool from the
-            // registry and pass it through to the sidecar so the SDK
-            // can register the in-process `codemux` virtual MCP
-            // server. Tools added after session start aren't visible
-            // until the chat is restarted (Stage 4 polish will add a
-            // `setMcpServers` push path so dynamic refreshes work).
+            // Seed the sidecar's in-process MCP server with the live tool
+            // catalogue. Registry changes refresh it between turns.
             mcp_tools: match managed.as_ref() {
                 Some(context) => context
                     .handler

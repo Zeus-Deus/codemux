@@ -32,10 +32,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// All fields are independently meaningful so the UI can render
 /// granular states (installed but server down, server up but version
-/// too old, etc.) without re-probing. JSON shape is locked at Stage 1
-/// — Stage 2/3 may add fields but must not rename existing ones, since
-/// the frontend wrapper in `src/tauri/commands.ts` consumes this
-/// verbatim.
+/// too old, etc.) without re-probing. The frontend consumes these
+/// field names through the wrapper in `src/tauri/commands.ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenCodeAvailability {
     /// True when a prepared OpenCode executable was resolved from the explicit
@@ -48,9 +46,8 @@ pub struct OpenCodeAvailability {
     /// emitted an unparseable banner.
     pub version: Option<String>,
     /// True when an HTTP server was reachable at the URL the caller
-    /// supplied. Always `false` when `server_url` is `None` — Stage 1
-    /// does not spawn its own server, so a true value here only
-    /// happens when discovery was given a URL to probe.
+    /// supplied. A missing URL leaves this false. The server manager
+    /// handles startup independently of discovery.
     pub server_running: bool,
     /// URL the caller asked us to probe. Echoed back so the frontend
     /// does not need to keep two copies of the value in sync.
@@ -85,9 +82,8 @@ impl OpenCodeAvailability {
 ///    token out of the first line. A non-zero exit or unparseable
 ///    banner leaves `version` as `None` but keeps `installed: true`.
 /// 3. If `server_url` was supplied, send a `GET` and treat any HTTP
-///    response (including 401/403) as "server is up". The caller's
-///    auth credentials are not validated here — that's the eventual
-///    Stage 2 job.
+///    response (including 401/403) as "server is up". The probe
+///    reports reachability without authenticating.
 ///
 /// `server_url` is **always echoed back** in the response, independent
 /// of whether the binary was found — a user could point the integration

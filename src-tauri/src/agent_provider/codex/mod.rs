@@ -1,10 +1,9 @@
 //! Codex [`AgentProvider`](crate::agent_provider::AgentProvider)
 //! implementation.
 //!
-//! Wraps the `codex app-server` subprocess (JSON-RPC 2.0 over stdio) as a
-//! first-class provider. Everything in this module is scaffolding — no
-//! Tauri commands, no UI wiring — but it is complete enough to drive
-//! through the trait surface once later tasks hook it up.
+//! Runs chat sessions and turns through the app-server subprocess over
+//! JSON-RPC stdio. The adapter routes approvals, usage, and streaming
+//! notifications into the shared chat runtime.
 //!
 //! # Architectural notes
 //!

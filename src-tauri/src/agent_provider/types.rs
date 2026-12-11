@@ -36,9 +36,7 @@ pub enum ProviderKind {
     Hermes,
     /// User-configured instances speaking the standard Agent Client Protocol.
     Acp,
-    /// OpenCode via the `opencode` HTTP server. Step 12 Stage 1 scaffold —
-    /// the runtime adapter is not implemented yet and command dispatch
-    /// returns a placeholder error.
+    /// OpenCode chats via the local HTTP server and its SSE event stream.
     OpenCode,
 }
 

@@ -1,8 +1,7 @@
 //! Provider-agnostic trait and shared types for CLI-backed coding agents.
 //!
-//! This module is the seam between the chat runtime and any concrete agent
-//! integration (Claude Code, Codex, …). It is currently scaffolding — no
-//! user-visible behaviour is wired to it yet.
+//! The chat runtime uses this interface to start provider sessions, send
+//! turns, and consume provider events across Tauri's chat commands.
 
 pub mod message;
 pub mod acp;
