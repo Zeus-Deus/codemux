@@ -245,3 +245,41 @@ test("rewind uses native prompt UUIDs and the persisted fork supports another cu
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("rewind handles a transcript attachment before the first prompt and discards invalid forks", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codemux-claude-rewind-"));
+  const project = join(root, "projects", "-repo");
+  mkdirSync(project, { recursive: true });
+  const dir = "/repo";
+  const sessionId = "source";
+  const first = user("first", "start");
+  const second = user("second", "continue");
+  const source = [
+    { type: "attachment", uuid: "hook", parentUuid: null },
+    { ...first, parentUuid: "hook" },
+    { ...second, parentUuid: first.uuid },
+  ].map((entry) => JSON.stringify(entry)).join("\n");
+  writeFileSync(join(project, "source.jsonl"), source);
+  let forkCalls = 0;
+  const deps: ForkSessionDeps = {
+    configDir: () => root,
+    getSessionMessages: async () => [first, second],
+    forkSession: async () => {
+      forkCalls++;
+      writeFileSync(join(project, "forked.jsonl"), "{}\n");
+      return { sessionId: "forked" };
+    },
+  };
+  try {
+    expect(await rewindClaudeSession({ sessionId, dir, promptId: first.uuid }, deps))
+      .toEqual({ sessionId: null, promptIds: {} });
+    expect(forkCalls).toBe(0);
+    await expect(rewindClaudeSession({ sessionId, dir, promptId: second.uuid }, deps))
+      .rejects.toThrow("did not preserve the expected history");
+    expect(forkCalls).toBe(1);
+    expect(readdirSync(project)).toEqual(["source.jsonl"]);
+    expect(readFileSync(join(project, "source.jsonl"), "utf8")).toBe(source);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

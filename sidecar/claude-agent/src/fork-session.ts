@@ -21,6 +21,7 @@ import {
 import { copyFile, mkdir, readFile, readdir, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { logger } from "./logger.ts";
 
 /** Every user prompt the chat holds, as typed (Codemux keeps the text
  *  before skills and attachments expand it), and the position of the first
@@ -86,30 +87,44 @@ export async function rewindClaudeSession(
   const targetIndex = messages.findIndex((message) => message.type === "user" && message.uuid === promptId);
   if (targetIndex < 0) throw new Error(NOT_FOUND);
 
-  const entries = await transcriptEntries(deps.configDir(), sessionId);
+  if (targetIndex === 0) return { sessionId: null, promptIds: {} };
+
+  const configDir = deps.configDir();
+  const sourcePath = await findSessionFile(configDir, sessionId);
+  if (!sourcePath) throw new Error(NOT_FOUND);
+  const entries = await transcriptEntries(sourcePath);
   const target = entries.find((entry) => entry.uuid === promptId && entry.type === "user");
-  if (target?.parentUuid === null && targetIndex === 0) {
-    return { sessionId: null, promptIds: {} };
-  }
   if (typeof target?.parentUuid !== "string") throw new Error(NOT_FOUND);
 
   const fork = await deps.forkSession(sessionId, { dir, upToMessageId: target.parentUuid });
-  const kept = await transcriptEntries(deps.configDir(), fork.sessionId);
-  const origins = new Map<string, Record<string, unknown>>();
-  for (const entry of kept) {
-    const origin = transcriptObject(entry.forkedFrom);
-    if (origin?.sessionId === sessionId && typeof origin.messageUuid === "string") {
-      origins.set(origin.messageUuid, entry);
+  const forkPath = await findSessionFile(configDir, fork.sessionId);
+  if (!forkPath) throw new Error(NOT_FOUND);
+  try {
+    const kept = await transcriptEntries(forkPath);
+    const origins = new Map<string, Record<string, unknown>>();
+    for (const entry of kept) {
+      const origin = transcriptObject(entry.forkedFrom);
+      if (origin?.sessionId === sessionId && typeof origin.messageUuid === "string") {
+        origins.set(origin.messageUuid, entry);
+      }
     }
+    const lastKept = messages[targetIndex - 1];
+    if (origins.has(promptId) || !lastKept || !origins.has(lastKept.uuid)) {
+      throw new Error("Claude did not preserve the expected history at the rewind point.");
+    }
+    const promptIds = Object.fromEntries([...origins].flatMap(([original, entry]) =>
+      entry.type === "user" && typeof entry.uuid === "string" ? [[original, entry.uuid]] : [],
+    ));
+    return { sessionId: fork.sessionId, promptIds };
+  } catch (error) {
+    await unlink(forkPath).catch((err) => {
+      logger.warn("Could not remove the failed rewind transcript", {
+        sessionId: fork.sessionId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    });
+    throw error;
   }
-  const lastKept = messages[targetIndex - 1];
-  if (origins.has(promptId) || !lastKept || !origins.has(lastKept.uuid)) {
-    throw new Error("Claude did not preserve the expected history at the rewind point.");
-  }
-  const promptIds = Object.fromEntries([...origins].flatMap(([original, entry]) =>
-    entry.type === "user" && typeof entry.uuid === "string" ? [[original, entry.uuid]] : [],
-  ));
-  return { sessionId: fork.sessionId, promptIds };
 }
 
 function transcriptObject(value: unknown): Record<string, unknown> | undefined {
@@ -118,9 +133,7 @@ function transcriptObject(value: unknown): Record<string, unknown> | undefined {
   }
 }
 
-async function transcriptEntries(configDir: string, sessionId: string): Promise<Record<string, unknown>[]> {
-  const path = await findSessionFile(configDir, sessionId);
-  if (!path) throw new Error(NOT_FOUND);
+async function transcriptEntries(path: string): Promise<Record<string, unknown>[]> {
   return (await readFile(path, "utf8")).split("\n").flatMap((line) => {
     try {
       const entry = transcriptObject(JSON.parse(line));
