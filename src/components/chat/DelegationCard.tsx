@@ -19,8 +19,11 @@ import {
   type DelegationPhase,
 } from "@/lib/agent-chat/delegation";
 import { delegationElapsedLabel } from "@/lib/agent-chat/subagents";
+import { Button } from "@/components/ui/button";
 import { StatusSymbol, type StatusKind } from "@/components/ui/status-indicator";
 import { cn } from "@/lib/utils";
+import type { DurableTask } from "@/lib/agent-chat/durable-tasks";
+import type { PendingChatInput } from "@/stores/conversation-search-store";
 import { openDelegatedChat } from "./delegation-actions";
 import { ProviderLogo } from "./provider-logo";
 import { TickingText } from "./TickingText";
@@ -42,6 +45,22 @@ const PHASE_STATUS: Record<DelegationPhase, StatusKind> = {
   failed: "failed",
   stopped: "idle",
 };
+
+function pendingTaskInput(task: DurableTask | undefined): (PendingChatInput & { summary: string })[] {
+  if (!task || (task.status !== "running" && task.status !== "waiting")) return [];
+  return [
+    ...(task.pending_questions ?? []).map((question) => ({
+      id: question.id,
+      kind: "question" as const,
+      summary: question.questions.map((prompt) => prompt.title).join(" · ") || question.text,
+    })),
+    ...(task.pending_callbacks ?? []).map((request) => ({
+      id: request.id,
+      kind: request.kind === "user_input" ? "callback_question" as const : "approval" as const,
+      summary: request.summary ?? (request.kind === "user_input" ? "The child needs an answer" : "The child needs permission to use a tool"),
+    })),
+  ];
+}
 
 export const DelegationCard = memo(function DelegationCard({
   entries,
@@ -75,10 +94,15 @@ export const DelegationCard = memo(function DelegationCard({
                 : task.completed_at - (task.started_at ?? task.created_at),
           }
         : entry.view;
+    const pending = pendingTaskInput(task);
+    const row = delegationRow(entry.call, view);
     return {
       entry: { ...entry, view },
-      row: delegationRow(entry.call, view),
+      row: pending.length && isLivePhase(row.phase)
+        ? { ...row, phase: "waiting" as const }
+        : row,
       task,
+      pending,
     };
   });
   if (!rows.length) return null;
@@ -149,14 +173,15 @@ export const DelegationCard = memo(function DelegationCard({
           />
         </button>
       )}
-      {(rows.length === 1 || open) && (
+      {(rows.length === 1 || open || rows.some(({ pending }) => pending.length > 0)) && (
         <ul
           className={cn(
             "flex flex-col",
             rows.length > 1 && "mt-1 pl-2",
           )}
         >
-          {rows.map(({ entry, row, task }) => {
+          {rows.map(({ entry, row, task, pending }) => {
+            if (rows.length > 1 && !open && pending.length === 0) return null;
             const child = row.childThreadId;
             const content = (
               <>
@@ -188,12 +213,14 @@ export const DelegationCard = memo(function DelegationCard({
                       {DELEGATION_PHASE_LABEL[row.phase]}
                     </span>
                   </span>
-                  <span
-                    data-testid="delegation-row-line"
-                    className="block truncate text-label leading-relaxed text-subtle-foreground"
-                  >
-                    {plainTaskDetail(row.line)}
-                  </span>
+                  {pending.length === 0 && (
+                    <span
+                      data-testid="delegation-row-line"
+                      className="block truncate text-label leading-relaxed text-subtle-foreground"
+                    >
+                      {plainTaskDetail(row.line)}
+                    </span>
+                  )}
                 </span>
                 <TickingText
                   active={isLivePhase(row.phase)}
@@ -271,11 +298,11 @@ export const DelegationCard = memo(function DelegationCard({
                             </span>
                           </div>
                         )}
-                        {(task.worktree?.path || task.cwd) && (
+                        {task.worktree?.path && (
                           <div className="flex items-center gap-1.5">
                             <FolderGit2 className="size-3.5 shrink-0" />
                             <span className="truncate">
-                              {task.worktree?.path || task.cwd}
+                              {task.worktree.path}
                             </span>
                           </div>
                         )}
@@ -289,6 +316,26 @@ export const DelegationCard = memo(function DelegationCard({
                     )}
                   </HoverCardContent>
                 </HoverCard>
+                {child && pending.length > 0 && (
+                  <ul className="flex flex-col gap-1 pb-1 pl-10 pr-2">
+                    {pending.map(({ id, kind, summary }) => (
+                      <li key={`${kind}:${id}`} className="flex items-start gap-2">
+                        <p className="min-w-0 flex-1 break-words py-1 text-label text-muted-foreground">
+                          {summary}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="shrink-0"
+                          onClick={() => void openDelegatedChat(child, { id, kind })}
+                        >
+                          {kind === "approval" ? "Review approval" : "Open question"}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             );
           })}

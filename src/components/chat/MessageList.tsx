@@ -80,6 +80,7 @@ import { RemoteTaskRow } from "./remote-task-context";
 import { ChatWorkflowCard } from "@/components/workflows/chat-workflow-card";
 import { WorkflowRunCard } from "./WorkflowRunCard";
 import { ChatFileLinkContext } from "./chat-file-link-context";
+import type { ConversationSearchJumpTarget } from "./conversation-search-target";
 import { resolveConversationSearchTargetIndex } from "./conversation-search-target";
 import { lookupApproval } from "./always-render-keys";
 import {
@@ -165,11 +166,7 @@ interface Props {
   subagentJumpRequest?: { cardId: string; nonce: number } | null;
   /** Global conversation-search deep link. `turnId` is the fallback when a
    * settled turn folded the exact assistant block out of the presentation. */
-  conversationSearchJumpRequest?: {
-    messageId: number | null;
-    turnId: string | null;
-    nonce: number;
-  } | null;
+  conversationSearchJumpRequest?: (ConversationSearchJumpTarget & { nonce: number }) | null;
   onConversationSearchJumpHandled?: (nonce: number) => void;
   /** Scroll to one transcript row by item id (the goal row's Jump). */
   messageJumpRequest?: {
@@ -1533,6 +1530,10 @@ export const MessageList = memo(function MessageList({
           if (row instanceof HTMLElement) {
             row.classList.add("conversation-search-highlight");
             highlightedRow = row;
+            if (conversationSearchJumpRequest.pendingInput) {
+              row.tabIndex = -1;
+              row.focus({ preventScroll: true });
+            }
           }
           timer = window.setTimeout(() => {
             highlightedRow?.classList.remove("conversation-search-highlight");

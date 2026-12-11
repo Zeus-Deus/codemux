@@ -2,9 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
+import type { DurableTask } from "@/lib/agent-chat/durable-tasks";
+import { useConversationSearchStore } from "@/stores/conversation-search-store";
 import type { SubagentView, ToolCallItem } from "@/lib/agent-chat/types";
 
 import { DelegationCard } from "./DelegationCard";
+import { DurableTasksContext } from "./durable-task-context";
 import type { DelegationEntry } from "./transcript-slots";
 
 vi.mock("@/assets/preset-icons/claude.svg", () => ({ default: "/mock/claude.svg" }));
@@ -27,6 +30,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useConversationSearchStore.setState({ target: null });
 });
 
 function call(overrides: Partial<ToolCallItem> = {}): ToolCallItem {
@@ -98,6 +102,51 @@ describe("DelegationCard", () => {
     expect(group).toHaveTextContent("2 subagents");
     fireEvent.click(group);expect(screen.getAllByTestId("delegation-row")).toHaveLength(2);
     expect(screen.getByRole("button", {name:"Open Review parser"})).toBeInTheDocument();
+  });
+  it("shows questions and approvals in a collapsed group and opens the exact child item", () => {
+    const task: DurableTask = {
+      task_id: "local:storage",
+      backend: "local",
+      parent_thread_id: "parent",
+      child_thread_id: "child-1",
+      title: "Add slugify helper",
+      provider: "codex",
+      status: "waiting",
+      created_at: 1000,
+      pending_questions: [{
+        id: "storage",
+        text: "Pick the storage",
+        questions: [{ title: "Which database?", options: ["SQLite"] }],
+      }],
+      pending_callbacks: [{
+        id: "permission",
+        kind: "approval",
+        created_at: 1001,
+        summary: "npm run check",
+      }],
+    };
+    const entries = [entry(call(), view()), entry(null, view({ id: "delegate:child-2" }))];
+    const { rerender } = render(
+      <DurableTasksContext.Provider value={{ tasks: [task], origin: null }}>
+        <DelegationCard entries={entries} />
+      </DurableTasksContext.Provider>,
+    );
+    expect(screen.getByText("Which database?")).toBeVisible();
+    expect(screen.getByText("npm run check")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Open question" }));
+    expect(openSearchResult).toHaveBeenLastCalledWith("child-1");
+    expect(useConversationSearchStore.getState().target?.pendingInput).toEqual({ id: "storage", kind: "question" });
+    fireEvent.click(screen.getByRole("button", { name: "Review approval" }));
+    expect(openSearchResult).toHaveBeenLastCalledWith("child-1");
+    expect(useConversationSearchStore.getState().target?.pendingInput).toEqual({ id: "permission", kind: "approval" });
+
+    rerender(
+      <DurableTasksContext.Provider value={{ tasks: [{ ...task, status: "completed" }], origin: null }}>
+        <DelegationCard entries={entries} />
+      </DurableTasksContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Open question" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review approval" })).toBeNull();
   });
   it("shows failed admission without inventing a child link", () => {
     render(<DelegationCard entries={[entry(call({status:"error",result_content:"Mode denied"}),null)]} />);

@@ -3915,24 +3915,29 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       ? handleCurrentCheckoutFirstSubmit
       : handleSubmit;
 
-  // AskUserQuestion prompts render as a composer-attached panel
-  // (one-question-per-card pattern, similar to Claude.ai) rather
-  // than inline in the transcript. Only the first pending
-  // user-input request surfaces; MessageList
-  // reduces user-input items to a tiny marker so the transcript
-  // doesn't duplicate the prompt.
-  const pendingUserInput = useMemo<ChatViewItem | null>(() => {
-    for (const m of messages) {
-      if (
-        m.kind === "permission_request" &&
-        m.request_kind === "user-input" &&
-        m.resolution.state === "pending"
-      ) {
-        return m;
-      }
-    }
-    return null;
-  }, [messages]);
+  // Legacy callbacks render their question above the composer. Honor a
+  // delegated question link before falling back to the first open request.
+  const inputLink = conversationSearchJumpRequest?.pendingInput;
+  const [selectedInputId, setSelectedInputId] = useState<string | null>(null);
+  const pendingInputRef = useRef<HTMLDivElement>(null);
+  const callbackLink = inputLink?.kind === "callback_question" ? inputLink.id : null;
+  const pendingUserInput = useMemo(() => {
+    const pending = messages.filter(
+      (item): item is PermissionRequestItem =>
+        item.kind === "permission_request" &&
+        item.request_kind === "user-input" && item.resolution.state === "pending",
+    );
+    return pending.find((item) => item.request_id === (callbackLink ?? selectedInputId))
+      ?? pending[0] ?? null;
+  }, [messages, callbackLink, selectedInputId]);
+
+  useEffect(() => {
+    if (!callbackLink || pendingUserInput?.request_id !== callbackLink ||
+        !conversationSearchJumpRequest || !pendingInputRef.current) return;
+    pendingInputRef.current.focus({ preventScroll: true });
+    setSelectedInputId(callbackLink);
+    clearConversationSearchJump(conversationSearchJumpRequest.nonce);
+  }, [callbackLink, pendingUserInput, conversationSearchJumpRequest, clearConversationSearchJump]);
 
   const handleSubmitUserInput = useCallback(
     (output: AskUserQuestionOutput) => {
@@ -3984,6 +3989,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         // prompt instead of leaking from the previous one.
         key={pendingUserInput.request_id}
         item={pendingUserInput}
+        panelRef={pendingInputRef}
         onSubmit={handleSubmitUserInput}
         onSkip={handleSkipUserInput}
       />
@@ -4592,6 +4598,8 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               <AsyncQuestionPanel
                 threadId={threadId}
                 working={streaming}
+                focusRequest={inputLink?.kind === "question" ? conversationSearchJumpRequest : null}
+                onFocusHandled={clearConversationSearchJump}
                 items={messages.filter(
                   (
                     m,
