@@ -1763,10 +1763,11 @@ fn translate_result(
             out.push(notice);
         }
     }
-    // A top-level `ask_user_async` call whose receipt never came (an
-    // interrupt without a synthetic result, a crashed sidecar) was never
-    // confirmed shown: keep it in the transcript as its plain tool card.
-    // Subagent calls are left alone; a background subagent can outlive the turn.
+    // A top-level `ask_user_async` call whose receipt never came (for
+    // example an interrupt without a synthetic result) was never confirmed
+    // shown: keep it in the transcript as its plain tool card. A crashed
+    // sidecar sends no result, so its call is not recovered here. Subagent
+    // calls are left alone; a background subagent can outlive the turn.
     let unconfirmed: Vec<String> = demux
         .async_questions
         .iter()
