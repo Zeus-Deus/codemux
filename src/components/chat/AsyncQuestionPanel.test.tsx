@@ -83,6 +83,20 @@ describe("async question panel", () => {
     );
     delete threads.thread;
   });
+  it("keeps an answer given in Ask mode read-only", async () => {
+    threads.thread = { mode: "ask", permissionMode: "danger-full-access" };
+    render(<AsyncQuestionPanel threadId="thread" items={[item()]} working />);
+    fireEvent.click(screen.getByText("SQLite"));
+    fireEvent.submit(screen.getByText("SQLite").closest("form")!);
+    await waitFor(() =>
+      expect(agentChatAnswerQuestion).toHaveBeenCalledWith(
+        "thread",
+        "q1",
+        expect.objectContaining({ permission_mode_override: "ask" }),
+      ),
+    );
+    delete threads.thread;
+  });
   it("retains typed drafts across remounts and does not steal focus", () => {
     const input = document.createElement("textarea");
     document.body.append(input);

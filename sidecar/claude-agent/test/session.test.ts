@@ -469,7 +469,7 @@ describe("read-only Ask turns", () => {
         message: expect.stringContaining("read-only"),
       });
     }
-    for (const name of ["Read", "Grep", "Glob", "WebFetch"]) {
+    for (const name of ["Read", "Grep", "Glob", "WebFetch", "mcp__codemux__mcp__codemux__ask_user_async"]) {
       expect(await preToolUse(name)).toEqual({});
     }
     expect(events.some(({ method }) => method === "request-opened")).toBe(false);

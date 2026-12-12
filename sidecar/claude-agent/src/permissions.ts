@@ -26,6 +26,9 @@ import { logger } from "./logger.ts";
 
 const ASK_READ_TOOLS = new Set([
   "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "AskUserQuestion",
+  // Codemux's question card, as the SDK names the host tool. It only shows
+  // the card; the answer starts a turn in the composer's mode, Ask included.
+  "mcp__codemux__mcp__codemux__ask_user_async",
 ]);
 
 export function askToolDenial(toolName: string): string | undefined {
