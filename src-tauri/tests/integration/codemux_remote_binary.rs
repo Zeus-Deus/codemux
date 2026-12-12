@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 /// Locate the just-built `codemux-remote` binary. Skips the test if
 /// the binary hasn't been built yet — running `cargo test --bin` will
@@ -101,6 +101,8 @@ async fn daemon_subcommand_accepts_client_connections() {
         .arg("pty-daemon")
         .arg("--socket")
         .arg(&socket)
+        .env("HOME", tmp.path())
+        .env("XDG_DATA_HOME", tmp.path())
         .env("CODEMUX_PTY_DAEMON_DIR", tmp.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -162,6 +164,109 @@ async fn daemon_subcommand_accepts_client_connections() {
     // Clean shutdown so we don't leak the child process.
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[tokio::test]
+async fn desktop_daemon_checks_the_build_and_preserves_local_shells() {
+    let tmp = TempDir::new().unwrap();
+    let socket = tmp.path().join("ptyd.sock");
+    let start = |build: &str| {
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_codemux-remote"))
+            .arg("pty-daemon")
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--desktop-build")
+            .arg(build)
+            .env("HOME", tmp.path())
+            .env("XDG_DATA_HOME", tmp.path())
+            .env("CODEMUX_PTY_DAEMON_DIR", tmp.path())
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let limit = Duration::from_secs(5);
+
+    // A stale helper must exit before the server unlinks a socket.
+    std::fs::write(&socket, b"sentinel").unwrap();
+    let status = timeout(limit, start("incompatible").wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!status.success());
+    assert_eq!(std::fs::read(&socket).unwrap(), b"sentinel");
+    std::fs::remove_file(&socket).unwrap();
+
+    let mut daemon = start(&codemux_lib::pty_daemon::desktop_build_id());
+    let client = timeout(limit, async {
+        loop {
+            if let Ok(client) = PtyDaemonClient::connect(&socket).await {
+                return client;
+            }
+            assert!(
+                daemon.try_wait().unwrap().is_none(),
+                "desktop helper exited"
+            );
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("desktop daemon did not listen");
+    let ((pid, _, protocol), host_plugin) = client.hello_with_host_plugin().await.unwrap();
+    assert_eq!(Some(pid), daemon.id());
+    assert_eq!(protocol, codemux_lib::pty_daemon::PROTOCOL_VERSION);
+    assert!(!host_plugin, "only an SSH daemon installs a host plugin");
+
+    let id = String::from("desktop-shell");
+    let shell = client
+        .spawn(
+            id.clone(),
+            "workspace".into(),
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"printf '%s\n' "$CLAUDE_CODE_PLUGIN_DIRS"; read line"#.into(),
+            ],
+            tmp.path().to_string_lossy().into_owned(),
+            vec![(
+                codemux_lib::claude_plugin::PLUGIN_DIRS_ENV.into(),
+                "desktop-plugin".into(),
+            )],
+            24,
+            80,
+        )
+        .await
+        .unwrap();
+    drop(client);
+
+    let client = PtyDaemonClient::connect(&socket).await.unwrap();
+    let sessions = client.list().await.unwrap();
+    assert!(sessions
+        .iter()
+        .any(|s| s.session_id == id && s.pid == shell));
+    let mut output = client.attach(id.clone()).await.unwrap();
+    let replay = timeout(limit, async {
+        let mut bytes = Vec::new();
+        while !bytes.contains(&b'\n') {
+            bytes.extend(
+                output
+                    .recv()
+                    .await
+                    .expect("shell exited before printing plugin"),
+            );
+        }
+        String::from_utf8(bytes).unwrap()
+    })
+    .await
+    .expect("missing shell output");
+    assert_eq!(replay.trim(), "desktop-plugin");
+    client.close(id).await.unwrap();
+    client.shutdown().await.unwrap();
+    assert!(timeout(limit, daemon.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
 }
 
 /// `codemux-remote workspace list` reads the daemon's SQLite registry

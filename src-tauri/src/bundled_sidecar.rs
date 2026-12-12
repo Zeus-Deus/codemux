@@ -142,10 +142,21 @@ pub fn dev_binaries_dir() -> PathBuf {
 static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Record Tauri's resource dir at startup so spawn sites without an
-/// `AppHandle` (the managed workflow adapters) find the bundled binary.
+/// `AppHandle` can find their bundled binaries.
 /// Later calls are ignored.
 pub fn set_resource_dir(dir: PathBuf) {
     let _ = RESOURCE_DIR.set(dir);
+}
+
+/// The packaged headless binary contains the same PTY server as the desktop.
+/// Never search a workspace or PATH for an automatically launched daemon.
+#[cfg(unix)]
+pub(crate) fn desktop_pty_binary() -> Option<PathBuf> {
+    let path = RESOURCE_DIR
+        .get()?
+        .join("binaries")
+        .join(format!("codemux-remote-{}", target_triple()));
+    crate::ssh::bootstrap::plausible_remote_binary(&path).then_some(path)
 }
 
 fn non_empty_env(name: &str) -> Option<OsString> {
