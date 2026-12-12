@@ -447,6 +447,8 @@ pub struct JsonRpcChild {
     managed_group: Option<u32>,
     /// The process id at spawn, when the OS reported one.
     pid: Option<u32>,
+    // Closed on stdout EOF, even if the child has not yet exited.
+    reader_done: watch::Receiver<()>,
     // Published only after actual child wait and all owned pipe joins.
     reaped_rx: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
 }
@@ -690,6 +692,7 @@ impl JsonRpcChild {
         // Reader task: parses stdout lines and routes them. The JoinHandle
         // is handed to the watchdog so it can await EOF before failing
         // pending requests (the module-level "Exit-drain guarantee").
+        let (reader_lifetime, reader_done) = watch::channel(());
         let reader_handle = {
             let pending_reader = Arc::clone(&pending);
             let notifications_tx_reader = notifications_tx.clone();
@@ -704,6 +707,7 @@ impl JsonRpcChild {
             #[cfg(test)]
             let reader_gate_reader = reader_gate.clone();
             tokio::spawn(async move {
+                let _reader_lifetime = reader_lifetime;
                 let mut reader = BufReader::new(stdout);
                 let mut line = String::new();
                 let mut sequence = 0u64;
@@ -977,6 +981,7 @@ impl JsonRpcChild {
             exit_info,
             shutdown_tx,
             shutdown_started,
+            reader_done,
             reaped_rx,
             managed_group,
             pid,
@@ -1240,6 +1245,12 @@ impl JsonRpcChild {
     /// The child's process id at spawn, when the OS reported one.
     pub(crate) fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Closes after the last stdout frame is routed, even for late subscribers.
+    /// A receiver does not keep the child alive.
+    pub(crate) fn disconnect_signal(&self) -> watch::Receiver<()> {
+        self.reader_done.clone()
     }
 
     /// Whether the child process is still running (best-effort).

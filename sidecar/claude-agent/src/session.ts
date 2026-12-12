@@ -30,6 +30,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 
+import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -63,6 +64,11 @@ export interface EventEmitter extends PermissionsEmitter {
 export interface SessionStartInput {
   /** Set only by a host-owned workflow attempt registration. */
   managed?: boolean;
+  /** Local workspace pane. Each query owns its CLI's routing environment,
+   *  even when several queries share the same SDK helper. */
+  paneId?: string;
+  workspaceName?: string;
+  agentContext?: string;
   /** Runtime-owned thread identifier (not the SDK's session uuid). */
   threadId: string;
   /** Absolute working directory for the session. Required. */
@@ -279,6 +285,29 @@ const AUTO_ALLOWED_HOST_TOOLS = new Set([
   "thread_search", "thread_interrupt", "operation_status",
 ].map((name) => `mcp__codemux__${name}`));
 
+// EOF from a crashed helper doesn't cancel an in-flight HTTP request. A late
+// response can otherwise write to a transcript after another query resumed it.
+// Linux clears the parent-death signal on fork, so shell jobs keep their own
+// lifetime. Only the SDK's direct child gets the same signal as an SDK abort.
+const parentGuard = "/usr/bin/setpriv";
+const guardArgs = ["--pdeathsig=TERM", "--"];
+let guardAvailable: boolean | undefined;
+
+function guardLocalQuery(options: Options): void {
+  if (process.platform !== "linux" || options.env?.DEBUG_CLAUDE_AGENT_SDK) return;
+  // Older util-linux builds and some containers lack this option. Keep the
+  // SDK's default launcher in those environments and for SDK debug logging.
+  guardAvailable ??= spawnSync(parentGuard, [...guardArgs, "/usr/bin/true"], {
+    stdio: "ignore",
+    timeout: 1000,
+  }).status === 0;
+  if (!guardAvailable) return;
+  options.spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }) =>
+    spawn(parentGuard, [...guardArgs, command, ...args], {
+      cwd, env, signal, stdio: ["pipe", "pipe", "ignore"],
+    });
+}
+
 /** Build the full SDK `Options` object from our public `SessionStartInput`.
  *  Every field is set conditionally except the hardcoded infrastructure
  *  flags (`settingSources`, `includePartialMessages`, `systemPrompt`) and
@@ -288,7 +317,7 @@ function buildQueryOptions(
   canUseTool: CanUseTool,
   pluginGuard?: ReturnType<typeof createPluginPermissions>,
 ): Options {
-  const opts: Partial<Options> = {
+  const opts: Options = {
     // Always.
     cwd: input.cwd,
     pathToClaudeCodeExecutable: input.pathToClaudeCodeExecutable,
@@ -311,9 +340,15 @@ function buildQueryOptions(
     // The sidecar's env, labelled as Codemux (see `claude-env.ts`). The
     // SDK itself is responsible for reading the user's Claude
     // credentials — the sidecar never peeks.
-    env: claudeProcessEnv({ cwd: input.cwd }),
+    env: {
+      ...claudeProcessEnv({ cwd: input.cwd }),
+      ...(input.paneId !== undefined ? { CODEMUX_PANE_ID: input.paneId } : {}),
+      ...(input.workspaceName !== undefined ? { CODEMUX_WORKSPACE_NAME: input.workspaceName } : {}),
+      ...(input.agentContext !== undefined ? { CODEMUX_AGENT_CONTEXT: input.agentContext } : {}),
+    },
   };
 
+  if (input.paneId && !input.managed) guardLocalQuery(opts);
   if (input.model !== undefined) opts.model = input.model;
   if (input.maxBudgetUsd !== undefined) opts.maxBudgetUsd = input.maxBudgetUsd;
   if (input.maxTurns !== undefined) opts.maxTurns = input.maxTurns;
@@ -381,7 +416,7 @@ function buildQueryOptions(
   );
   if (mcpTools.length > 0) {
     opts.mcpServers = {
-      codemux: buildCodemuxMcpServer(mcpTools, pluginGuard),
+      codemux: buildCodemuxMcpServer(mcpTools, pluginGuard, input.threadId),
     };
     // The host rechecks the live caller and permission ceiling. Keep these
     // schemas callable in Supervised and Plan without a second SDK grant.
@@ -432,7 +467,7 @@ function buildQueryOptions(
     delete opts.sessionId;
   }
 
-  return opts as Options;
+  return opts;
 }
 
 // ---------------------------------------------------------------------------
@@ -446,6 +481,7 @@ export class ClaudeSession {
   private promptQueue: AsyncPromptQueue<SDKUserMessage>;
   /** Rebuilt by `ensureLiveQuery` after an interrupt, so mutable. */
   private query: ChatQuery;
+  private waitingForArtifacts: AsyncPromptQueue<SDKUserMessage> | null = null;
   private currentQueryModel: string | undefined;
   private readonly emitter: EventEmitter;
   private readonly pendingApprovals: PendingApprovals;
@@ -497,7 +533,7 @@ export class ClaudeSession {
    *  awaited by `sendTurn` so a new turn never lands on a query the Stop
    *  is about to end. */
   private stopTask: Promise<void> | null = null;
-  /** True once an interrupt has killed the SDK query. The next
+  /** True once the SDK query has ended. The next
    *  `sendTurn` rebuilds a resumed query via `ensureLiveQuery`. */
   private queryDead = false;
   /** SDK-assigned session id, observed from the first incoming SDK
@@ -517,11 +553,6 @@ export class ClaudeSession {
    *  retry that fails the same way surfaces normally instead of looping. */
   private importResumeFailure: Error | undefined;
   private resumeFallbackAttempted = false;
-  /** True while a stale-resume rebuild is in flight, so the OLD
-   *  `consumeMessages` loop unwinds silently (no `session-ended` /
-   *  `session-error`) without clobbering the NEW query's state. Mirrors
-   *  the `interrupting` handling. */
-  private recoveringResume = false;
   /** Session-level effort, captured at start. Used by `sendTurn` to
    *  apply the ultrathink prompt-prepend defensively. The canonical
    *  prepend lives in the frontend; this one fires only when a caller
@@ -621,14 +652,7 @@ export class ClaudeSession {
     this.pluginPermissionHook = permissions.hook;
     this.resetPluginSessionRules = permissions.resetSessionRules;
     this.pluginBridgeGuard = permissions;
-    const options = buildQueryOptions(input, this.canUseTool, permissions);
-    if (!input.managed) options.hooks = this.toolHooks();
-    options.abortController = this.queryAbort;
-
-    this.query = queryFactory({
-      prompt: this.promptQueue,
-      options,
-    });
+    this.query = this.startQuery(input);
 
     // Announce the session to subscribers up front.
     emit.notification("session-configured", {
@@ -638,6 +662,57 @@ export class ClaudeSession {
     });
 
     this.iterationTask = this.consumeMessages();
+  }
+
+  private startQuery(input: SessionStartInput): ChatQuery {
+    const options = buildQueryOptions(input, this.canUseTool, this.pluginBridgeGuard);
+    if (!input.managed) options.hooks = this.toolHooks();
+    options.abortController = this.queryAbort;
+    const env = options.env;
+    const checkArtifacts =
+      input.paneId && !input.managed &&
+      env?.MCP_CONNECTION_NONBLOCKING === undefined &&
+      env?.CLAUDE_CODE_MCP_STARTUP_WAIT_MS === undefined &&
+      env?.MCP_CONNECT_TIMEOUT_MS === undefined;
+    const prompt = checkArtifacts
+      ? this.localPrompts(this.promptQueue, performance.now() + 1200)
+      : this.promptQueue;
+    return queryFactory({ prompt, options });
+  }
+
+  /** Sending before Claude's artifacts connector is ready can put both its
+   *  large built-in fallback and the connector in context. Hold only an
+   *  early first prompt. The RPC loop stays available for Stop and steers. */
+  private async *localPrompts(queue: AsyncPromptQueue<SDKUserMessage>, deadline: number) {
+    let first = true;
+    for await (const message of queue) {
+      if (first && performance.now() < deadline) {
+        await this.waitForArtifacts(queue, deadline);
+      }
+      first = false;
+      if (queue.isClosed()) return;
+      yield message;
+    }
+  }
+
+  private async waitForArtifacts(queue: AsyncPromptQueue<SDKUserMessage>, deadline: number): Promise<void> {
+    this.waitingForArtifacts = queue;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), deadline - performance.now());
+    });
+    try {
+      while (!queue.isClosed() && performance.now() < deadline) {
+        const servers = await Promise.race([this.query.mcpServerStatus(), timeout]);
+        if (!servers?.some(s => s.name === "claude-artifacts" && s.status === "pending")) return;
+        await new Promise(resolve => setTimeout(resolve, Math.min(60, deadline - performance.now())));
+      }
+    } catch {
+      // Older CLIs may not support status. Keep Claude's native fallback.
+    } finally {
+      clearTimeout(timer);
+      if (this.waitingForArtifacts === queue) this.waitingForArtifacts = null;
+    }
   }
 
   private toolHooks(): NonNullable<Options["hooks"]> {
@@ -725,54 +800,27 @@ export class ClaudeSession {
           void this.flushMcpTools();
         }
       }
-      // A Stop retired this query; `retireForStop` reports the outcome.
-      if (this.retiredQueries.has(query)) return;
-      // A stale-resume recovery rebuilt the query on a fresh iteration
-      // task; this OLD loop must unwind without emitting anything and
-      // without touching the NEW query's state.
-      if (this.recoveringResume) {
-        this.recoveringResume = false;
-        return;
-      }
-      // An interrupt makes the SDK iterator exit — sometimes cleanly
-      // like this, sometimes via an abort-like throw below. Mark the
-      // query dead so the next `sendTurn` rebuilds a resumed query, and
-      // stay silent: `interrupt()` fires the `turn-interrupted` event.
-      if (this.interrupting && !this.closed) {
-        this.queryDead = true;
-        return;
-      }
-      if (!this.closed) {
+      // Stop owns its notification. A stale-resume replacement owns a
+      // different iterator and must never be retired by this one's exit.
+      if (this.closed || this.retiredQueries.has(query) || query !== this.query) return;
+      this.endQuery();
+      if (!this.interrupting) {
         this.emitter.notification("session-ended", {
           threadId: this.threadId,
           reason: "iteration-complete",
         });
       }
     } catch (err) {
-      if (this.retiredQueries.has(query)) return;
+      if (this.closed || this.retiredQueries.has(query) || query !== this.query) return;
       // Stale-resume can also surface as a thrown error from the
       // iterator rather than a `result` message. Same self-heal.
       if (
         !this.startInput.localImport &&
         !this.resumeFallbackAttempted &&
-        !this.closed &&
         !this.interrupting &&
         this.isStaleResumeError(err)
       ) {
         this.recoverFromStaleResume();
-        this.recoveringResume = false;
-        return;
-      }
-      // Breaking out of the loop after recovery can make the old
-      // iterator's teardown reject; stay silent, the NEW loop is live.
-      if (this.recoveringResume) {
-        this.recoveringResume = false;
-        return;
-      }
-      // Interrupt-driven abort: same silent, mark-dead handling as the
-      // clean-exit path above.
-      if (this.interrupting && !this.closed && isAbortLikeError(err)) {
-        this.queryDead = true;
         return;
       }
       if (this.startInput.localImport && this.isStaleResumeError(err)) {
@@ -780,6 +828,8 @@ export class ClaudeSession {
           "local_import_resume_failed: The original session could not be found in its working directory.",
         );
       }
+      this.endQuery();
+      if (this.interrupting && isAbortLikeError(err)) return;
       if (isAbortLikeError(err)) {
         this.emitter.notification("session-ended", {
           threadId: this.threadId,
@@ -796,6 +846,16 @@ export class ClaudeSession {
         });
       }
     }
+  }
+
+  /** The helper may be healthy after an individual CLI exits. Retire
+   *  only that prompt queue before reporting the exit. A later user
+   *  send resumes the conversation without replaying the failed turn. */
+  private endQuery(): void {
+    this.queryDead = true;
+    this.promptQueue.close();
+    this.pluginBridgeGuard.clearTickets();
+    this.denyPendingApprovals("Claude process ended");
   }
 
   /** Watch incoming SDK messages for a `session_id` field. Emit a
@@ -851,12 +911,9 @@ export class ClaudeSession {
   /** Self-heal a stale resume: announce the fallback, drop every scrap
    *  of resume state, rebuild a FRESH (non-resumed) query, and replay
    *  the pending user turn so the send transparently retries. Marks the
-   *  attempt so a same-turn repeat surfaces normally instead of looping,
-   *  and sets `recoveringResume` so the OLD `consumeMessages` loop
-   *  unwinds silently. */
+   *  attempt so a same-turn repeat surfaces normally instead of looping. */
   private recoverFromStaleResume(): void {
     this.resumeFallbackAttempted = true;
-    this.recoveringResume = true;
     // The resume id that was in effect for the failed attempt — surfaced
     // so the host can drop it from its persisted cursor.
     const staleSessionId =
@@ -928,12 +985,13 @@ export class ClaudeSession {
     if (input.readOnly && /^\/[\w:.-]+(?:\s|$)/.test(input.text.trimStart())) {
       throw new Error("Leave Ask mode to run a native command.");
     }
-    // If a prior interrupt killed the query, transparently rebuild a
+    // If the previous query ended, transparently rebuild a
     // resumed one before enqueuing this turn.
     if (this.importResumeFailure) throw this.importResumeFailure;
     this.ensureLiveQuery(input.modelOverride);
     await this.flushMcpTools();
     if (this.importResumeFailure) throw this.importResumeFailure;
+    if (this.closed) throw new Error("session is closed");
     this.ensureLiveQuery(input.modelOverride);
     // If a per-turn model override was supplied, apply it before the
     // turn is dispatched. The SDK applies `setModel` to subsequent
@@ -951,6 +1009,10 @@ export class ClaudeSession {
         });
       }
     }
+    // A close can now cancel the control request above. Never acknowledge
+    // a prompt that could not be delivered to the retired query.
+    if (this.closed) throw new Error("session is closed");
+    if (this.queryDead) throw new Error("Claude process ended before receiving the prompt");
     const msg = this.buildUserMessage(input.text, input.images);
     this.mcpTurnActive = true;
     // The CLI echoes a prompt's uuid in `user_message_uuids` only when the
@@ -1017,8 +1079,8 @@ export class ClaudeSession {
     }
   }
 
-  /** Stop with guidance still unread. `query.interrupt()` is soft: the CLI
-   *  keeps queued prompts and runs the guidance as its next turn, so Stop
+  /** Stop with prompts still unread. `query.interrupt()` is soft: the CLI
+   *  keeps queued prompts and runs them as its next turn, so Stop
    *  would not win. End the CLI process instead; the next `sendTurn`
    *  rebuilds a resumed query, as after any interrupt that killed it. */
   private async retireForStop(): Promise<void> {
@@ -1026,6 +1088,7 @@ export class ClaudeSession {
     const query = this.query;
     const iterationTask = this.iterationTask;
     this.retiredQueries.add(query);
+    this.promptQueue.close();
     this.pendingSteers.clear();
     try {
       try {
@@ -1128,10 +1191,9 @@ export class ClaudeSession {
     if (this.closed || this.queryDead) return;
     this.acceptsSteers = false;
     this.pluginBridgeGuard.clearTickets();
-    const stop =
-      this.readOnlyTurn || this.pendingSteers.size > 0
-        ? this.retireForStop()
-        : this.softInterrupt();
+    const unread = this.pendingSteers.size > 0 || !this.promptQueue.isEmpty() ||
+      this.waitingForArtifacts === this.promptQueue;
+    const stop = this.readOnlyTurn || unread ? this.retireForStop() : this.softInterrupt();
     this.stopTask = stop;
     try {
       await stop;
@@ -1185,7 +1247,7 @@ export class ClaudeSession {
     }
   }
 
-  /** Rebuild the SDK query after an interrupt marked it dead. No-op
+  /** Rebuild the SDK query after its iterator ended. No-op
    *  while the query is live or the session is closed. The rebuilt
    *  query resumes the SDK session so history is preserved; the SDK
    *  issues a fresh session id which `observeSdkSessionId` re-emits so
@@ -1216,6 +1278,7 @@ export class ClaudeSession {
     modelOverride?: string;
   }): void {
     // Best-effort reap of the dead subprocess.
+    this.promptQueue.close();
     try {
       this.query.close();
     } catch (err) {
@@ -1248,15 +1311,8 @@ export class ClaudeSession {
     } else {
       rebuildInput.resume = opts.resume;
     }
-    const options = buildQueryOptions(
-      rebuildInput,
-      this.canUseTool,
-      this.pluginBridgeGuard,
-    );
-    if (!rebuildInput.managed) options.hooks = this.toolHooks();
     this.queryAbort = new AbortController();
-    options.abortController = this.queryAbort;
-    this.query = queryFactory({ prompt: this.promptQueue, options });
+    this.query = this.startQuery(rebuildInput);
     this.currentQueryModel = rebuildInput.model;
     this.iterationTask = this.consumeMessages();
   }
@@ -1327,6 +1383,7 @@ export class ClaudeSession {
                         codemux: buildCodemuxMcpServer(
                           tools,
                           this.pluginBridgeGuard,
+                          this.threadId,
                         ),
                       }
                     : {},
@@ -1335,7 +1392,10 @@ export class ClaudeSession {
               new Promise<never>((_, reject) => {
                 timer = setTimeout(() => {
                   this.retiredQueries.add(query);
-                  if (this.query === query) this.queryDead = true;
+                  if (this.query === query) {
+                    this.queryDead = true;
+                    this.promptQueue.close();
+                  }
                   try {
                     queryAbort.abort();
                     query.close();
@@ -1510,6 +1570,13 @@ export class ClaudeSession {
     }
   }
 
+  private denyPendingApprovals(message: string): void {
+    for (const resolver of this.pendingApprovals.values()) {
+      resolver({ behavior: "deny", message, interrupt: true });
+    }
+    this.pendingApprovals.clear();
+  }
+
   /** Close the session: stop the iteration loop, close the prompt
    *  queue, tear down the SDK subprocess, reject pending approvals. */
   async close(): Promise<void> {
@@ -1517,15 +1584,7 @@ export class ClaudeSession {
     this.closed = true;
     this.pluginBridgeGuard.clearTickets();
 
-    // Reject any pending tool approvals so they don't dangle.
-    for (const [, resolver] of this.pendingApprovals) {
-      resolver({
-        behavior: "deny",
-        message: "session closed",
-        interrupt: true,
-      });
-    }
-    this.pendingApprovals.clear();
+    this.denyPendingApprovals("session closed");
 
     // Stop accepting new user turns. The iterator may still yield
     // buffered messages; that's fine.

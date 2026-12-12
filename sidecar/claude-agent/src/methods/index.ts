@@ -31,6 +31,11 @@ import { ping } from "./ping.ts";
 /** The live sessions this process is managing, keyed by `threadId`. */
 const sessions = new Map<string, ClaudeSession>();
 
+/** A stop can overtake a blocked control request only after startup. */
+export function hasSession(threadId: string): boolean {
+  return sessions.has(threadId);
+}
+
 /** A sidecar launched for a `/btw` side chat hosts exactly one fork. */
 let sideChat: SideChat | null = null;
 
@@ -127,6 +132,14 @@ function makeStartSession(emit: EventEmitter): MethodHandler {
       cwd,
       pathToClaudeCodeExecutable,
     };
+    const paneId = optString(p["paneId"], "paneId");
+    if (paneId !== undefined) {
+      input.paneId = paneId;
+      const workspaceName = optString(p["workspaceName"], "workspaceName");
+      const agentContext = optString(p["agentContext"], "agentContext");
+      if (workspaceName !== undefined) input.workspaceName = workspaceName;
+      if (agentContext !== undefined) input.agentContext = agentContext;
+    }
     const managed = optBoolean(p["managed"], "managed");
     if (managed !== undefined) input.managed = managed;
     const model = optString(p["model"], "model");
@@ -235,6 +248,8 @@ function makeStartSession(emit: EventEmitter): MethodHandler {
     return {
       threadId,
       pathToClaudeCodeExecutable,
+      // Older binaries omit this acknowledgement and keep a private helper.
+      ...(input.paneId && !input.managed ? { routedSessions: true } : {}),
     };
   };
 }

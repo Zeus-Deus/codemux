@@ -1124,6 +1124,161 @@ async fn multiple_concurrent_sessions_are_isolated() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_starts_of_the_same_thread_leave_one_live_session() {
+    let provider = provider_with_fake().await;
+    let (a, b) = tokio::join!(
+        provider.start_session(start_input("same-thread")),
+        provider.start_session(start_input("same-thread")),
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(ProviderError::ValidationError { .. }))
+            | (Err(ProviderError::ValidationError { .. }), Ok(_))
+    ));
+    let thread = ThreadId("same-thread".into());
+    provider
+        .set_permission_mode(thread.clone(), "plan".into())
+        .await
+        .unwrap();
+    provider.stop_session(thread.clone()).await.unwrap();
+    provider
+        .start_session(start_input("same-thread"))
+        .await
+        .unwrap();
+    provider.stop_session(thread).await.unwrap();
+}
+
+fn local_input(thread: &str) -> StartSessionInput {
+    let mut start = start_input(thread);
+    start.workspace_id = Some("local".into());
+    start.env = Some(std::collections::HashMap::from([
+        ("CODEMUX_WORKSPACE_ID".into(), "local".into()),
+        ("CODEMUX_PANE_ID".into(), format!("pane-{thread}")),
+    ]));
+    start
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_helper_shares_only_after_ack_and_recovers_after_exit() {
+    for routed in [false, true] {
+        let mut env = vec![("FAKE_CLAUDE_SIDECAR_EXIT_AFTER", "set-model")];
+        if routed {
+            env.push(("FAKE_CLAUDE_ROUTED_SESSIONS", "1"));
+        }
+        let wrapper = wrapper_with_env(&env);
+        let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
+        for id in ["first", "second", "third"] {
+            provider.start_session(local_input(id)).await.unwrap();
+        }
+        let second = ThreadId("second".into());
+        let third = ThreadId("third".into());
+        provider
+            .stop_session(ThreadId("first".into()))
+            .await
+            .unwrap();
+        provider
+            .set_permission_mode(third.clone(), "plan".into())
+            .await
+            .unwrap();
+        // Only a helper that opted in should take both remaining queries
+        // down when it exits. Old helpers must stay dedicated.
+        provider
+            .set_model(second.clone(), "claude-opus-4-7".into())
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), async {
+            while provider.has_session(&second).await
+                || (routed && provider.has_session(&third).await)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("watchdog retires every query on a disconnected helper");
+        assert_eq!(provider.has_session(&third).await, !routed);
+        provider.start_session(local_input("second")).await.unwrap();
+        if routed {
+            provider.start_session(local_input("third")).await.unwrap();
+        }
+        for thread in [second, third] {
+            provider
+                .set_permission_mode(thread.clone(), "default".into())
+                .await
+                .unwrap();
+            provider.stop_session(thread).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn helper_exit_cannot_overtake_the_last_turn_result() {
+    // A burst can leave the final result buffered when stdout closes.
+    // The result should settle the turn exactly once, with its original id.
+    let mut burst = vec![
+        json!({
+            "after": "send-turn", "delay_ms": 0, "emit": "notification",
+            "method": "sdk-message",
+            "params": {"threadId": "last", "message": {
+                "type": "stream_event", "event": {
+                    "type": "content_block_delta", "delta": {"type": "text_delta", "text": "x"}
+                }
+            }}
+        });
+        180
+    ];
+    burst.push(json!({
+        "after": "send-turn", "delay_ms": 0, "emit": "notification",
+        "method": "sdk-message",
+        "params": {"threadId": "last", "message": {"type": "result", "subtype": "success"}}
+    }));
+    let script = write_script(json!(burst));
+    let wrapper = wrapper_with_env(&[
+        ("FAKE_CLAUDE_SIDECAR_SCRIPT", &script.path.to_string_lossy()),
+        ("FAKE_CLAUDE_SIDECAR_EXIT_AFTER", "send-turn"),
+        ("FAKE_CLAUDE_ROUTED_SESSIONS", "1"),
+    ]);
+    for input in [local_input("last"), start_input("last")] {
+        let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
+        provider.start_session(input).await.unwrap();
+        let mut stream = provider.event_stream();
+        let turn = provider
+            .send_turn(turn_input("last", "test"))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), async {
+            let mut completed = false;
+            while let Some(event) = stream.next().await {
+                match event {
+                    ProviderRuntimeEvent::TurnCompleted {
+                        turn_id, status, ..
+                    } => {
+                        assert!(!completed, "duplicate turn completion");
+                        assert_eq!(turn_id, turn.turn_id);
+                        assert!(matches!(status, TurnStatus::Success), "{status:?}");
+                        completed = true;
+                    }
+                    ProviderRuntimeEvent::SessionStateChanged {
+                        status: SessionStatus::Error { .. },
+                        ..
+                    } => {
+                        assert!(completed, "exit overtook the final result");
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("event stream closed without the exit event");
+        })
+        .await
+        .expect("terminal error after the buffered result");
+        provider
+            .stop_session(ThreadId("last".into()))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sidecar_exit_mid_session_emits_error_state() {
     let wrapper = wrapper_with_env(&[("FAKE_CLAUDE_SIDECAR_EXIT_AFTER", "send-turn")]);
     let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
@@ -1202,7 +1357,7 @@ async fn dead_sidecar_is_evicted_and_start_session_rebuilds() {
         .send_turn(turn_input(&thread.0, "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
-    // Wait for the watchdog (100ms poll) to observe the dead child.
+    // Wait for the last sidecar messages and exit event.
     let went_absent = timeout(Duration::from_secs(4), async {
         loop {
             if !provider.has_session(&thread).await {
@@ -1408,7 +1563,7 @@ async fn turn_active_false_when_session_dead() {
         .send_turn(turn_input(&thread.0, "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
-    // Wait for the watchdog (100ms poll) to observe the dead child.
+    // Wait for the last sidecar messages and exit event.
     let went_absent = timeout(Duration::from_secs(4), async {
         loop {
             if !provider.has_session(&thread).await {
@@ -1489,10 +1644,20 @@ async fn session_ended_with_interrupted_emits_turn_error_interrupted() {
     })
     .await;
     assert!(saw);
+    // An unsolicited abort ends the query and revokes its native tool
+    // authority. The next send must be able to acquire a fresh session.
+    let id = ThreadId("t-end-int".into());
+    assert!(!provider.has_session(&id).await);
+    assert!(matches!(
+        provider.send_turn(turn_input("t-end-int", "late")).await,
+        Err(ProviderError::SessionClosed { .. })
+    ));
     provider
-        .stop_session(ThreadId("t-end-int".into()))
+        .start_session(start_input("t-end-int"))
         .await
-        .ok();
+        .unwrap();
+    assert!(provider.has_session(&id).await);
+    provider.stop_session(id).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2452,6 +2617,91 @@ async fn a_compaction_result_does_not_release_an_interrupt_with_an_unknown_outco
     assert_no_turn_ran_after_compaction(&events);
     // The session is gone; the app's next send rebuilds it.
     assert!(!provider.has_session(&ThreadId(thread.into())).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_compaction_timeout_retires_only_the_affected_chat() {
+    let thread = "shared-timeout";
+    let home = compaction_home(&[]);
+    let start = |name| {
+        let mut input = local_input(name);
+        input.cwd = home.project.path().to_path_buf();
+        input.env.as_mut().unwrap().extend(home.env.clone());
+        input
+    };
+    let script = write_script(json!([
+        compaction_sdk(
+            thread,
+            5,
+            "send-turn",
+            json!({"type": "result", "subtype": "success", "num_turns": 1})
+        ),
+        compaction_sdk(
+            thread,
+            5,
+            "compact-idle",
+            json!({"type": "system", "subtype": "status", "status": "compacting"})
+        ),
+    ]));
+    let wrapper = wrapper_with_env(&[
+        ("FAKE_CLAUDE_SIDECAR_SCRIPT", &script.path.to_string_lossy()),
+        ("FAKE_CLAUDE_ROUTED_SESSIONS", "1"),
+        ("FAKE_CLAUDE_INTERRUPT_ERROR", "stop failed"),
+    ]);
+    let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
+    let id = ThreadId(thread.into());
+    let sibling = ThreadId("sibling".into());
+    provider.start_session(start(thread)).await.unwrap();
+    provider.start_session(start("sibling")).await.unwrap();
+    assert!(
+        provider
+            .set_compaction_timeout_for_tests(&id, Duration::from_millis(200))
+            .await
+    );
+    let mut stream = provider.event_stream();
+    provider
+        .send_turn(turn_input(thread, "big task"))
+        .await
+        .unwrap();
+    wait_turn_completed(&mut stream).await;
+    provider.request_compaction(&id).await.unwrap();
+    let follow_up = provider
+        .send_turn(turn_input(thread, "follow-up"))
+        .await
+        .unwrap();
+    assert!(follow_up.queued_id.is_some());
+    let events = timeout(Duration::from_secs(5), async {
+        let mut events = Vec::new();
+        let (mut cancelled, mut retired) = (false, false);
+        while let Some(event) = stream.next().await {
+            match &event {
+                ProviderRuntimeEvent::SessionStateChanged {
+                    thread_id,
+                    status: SessionStatus::Error { .. },
+                } if thread_id == &id => retired = true,
+                ProviderRuntimeEvent::QueuedTurnCancelled { thread_id, .. } if thread_id == &id => {
+                    cancelled = true;
+                }
+                _ => {}
+            }
+            events.push(event);
+            if retired && cancelled {
+                break;
+            }
+        }
+        events
+    })
+    .await
+    .expect("a detached chat must settle even if the helper stays alive");
+    assert_no_turn_ran_after_compaction(&events);
+    assert!(!provider.has_session(&id).await);
+    provider
+        .set_permission_mode(sibling.clone(), "plan".into())
+        .await
+        .unwrap();
+    provider.start_session(start(thread)).await.unwrap();
+    provider.stop_session(id).await.unwrap();
+    provider.stop_session(sibling).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

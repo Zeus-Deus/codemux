@@ -17,6 +17,47 @@ callbacks from the SDK are bridged to the Rust side as
 `request-opened` notifications; the Rust side answers with
 `respond-to-request`.
 
+### Local chat isolation
+
+The host can reuse a helper after `start-session` acknowledges
+`routedSessions`. Up to six chats in the same workspace, working
+directory and account environment share one copy of the SDK. Each chat
+keeps its own CLI process, permissions, MCP callbacks and history. The
+limit counts all admissions over the helper's lifetime. Retired thread
+IDs cannot be reused in that helper. Managed workflows, SSH devices and
+older sidecars keep dedicated processes.
+
+An individual CLI failure leaves sibling chats running. A helper crash
+interrupts its group. The next user message resumes the affected chat
+without automatically resending the interrupted action.
+
+On Linux the SDK's `spawnClaudeCodeProcess` hook can run its supplied
+command through `/usr/bin/setpriv --pdeathsig=TERM`. This asks the kernel
+to stop the direct CLI if its helper exits during a request. It leaves
+permissions and the lifetime of user-started subprocesses unchanged.
+When the option is unavailable or SDK debug logging is enabled, the SDK
+uses its normal launcher and a pending request can outlive the helper.
+
+### Claude artifacts and inline HTML
+
+If the first prompt arrives while a local workspace chat is starting,
+the sidecar checks whether Claude's `claude-artifacts` connector is still
+pending. It gives that connector up to 1.2 seconds from query creation
+to register before handing over the prompt. This avoids sending Claude's
+large built-in fallback when the connector is ready. Missing or failed
+connectors and unsupported status requests fall back to Claude Code.
+
+Claude Code keeps its normal startup behavior for other servers, including
+those marked `alwaysLoad`. An explicit `MCP_CONNECTION_NONBLOCKING`,
+`CLAUDE_CODE_MCP_STARTUP_WAIT_MS` or `MCP_CONNECT_TIMEOUT_MS` in the
+launch environment skips this check. Managed workflows keep their separate
+required-tool checks.
+
+The connector depends on the user's Claude account and configuration.
+Codemux's `html_render` independently shows a self-contained page in the
+chat without publishing it. Both work with the standard Claude Code system
+prompt and the selected model ID.
+
 ## Requirements
 
 - [Bun](https://bun.sh) ≥ 1.3. Not Node / npm / pnpm: Bun is the
@@ -121,8 +162,9 @@ officially supported SDK:
 
 1. No reads of `.claude.json` or `~/.anthropic/`.
 2. No references to `api.anthropic.com` or `anthropic.com`.
-3. No spawning the `claude` binary outside `src/auth-probe.ts` (which
-   is allow-listed for `--version` and `auth status` probes).
+3. All inference goes through the SDK's `query()`, including when the SDK
+   uses the Linux child-lifetime hook above. Only `src/auth-probe.ts` may
+   invoke the CLI independently, for `--version` and `auth status`.
 4. No reads of `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
 
 Run the check:

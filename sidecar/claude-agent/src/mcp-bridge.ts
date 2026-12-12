@@ -85,10 +85,11 @@ export function setMcpBridgeWriter(fn: (line: string) => void): void {
 export function buildCodemuxMcpServer(
   tools: RegisteredMcpTool[],
   guard?: PluginBridgeGuard,
+  threadId?: string,
 ): McpSdkServerConfigWithInstance {
   const directPluginTools = tools.filter(tool => tool.serverId.startsWith("plugin:")).map(tool => tool.prefixedName).slice(0, 512);
   const sdkTools: Array<SdkMcpToolDefinition> = tools.map((t) =>
-    toolToSdkDefinition(t, directPluginTools, guard),
+    toolToSdkDefinition(t, directPluginTools, guard, threadId),
   );
 
   return createSdkMcpServer({
@@ -102,6 +103,7 @@ function toolToSdkDefinition(
   tool: RegisteredMcpTool,
   directPluginTools: string[],
   guard?: PluginBridgeGuard,
+  threadId?: string,
 ): SdkMcpToolDefinition {
   const inputSchema = jsonSchemaToZodShape(tool.inputSchema);
   // Cast through `unknown`: the SDK's `SdkMcpToolDefinition<Schema>`
@@ -127,7 +129,8 @@ function toolToSdkDefinition(
       const result = await sendUpstreamRequest(
         METHOD_MCP_TOOL_CALL,
         {
-          name: tool.prefixedName, arguments: args ?? {},
+          // Route from the owning session, never from tool-controlled input.
+          threadId, name: tool.prefixedName, arguments: args ?? {},
           ...(tool.prefixedName === "codemux_list_plugin_tools" ? { directPluginTools } : {}),
         },
         writeLine,
