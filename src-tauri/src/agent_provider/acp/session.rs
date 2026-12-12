@@ -434,12 +434,22 @@ impl AcpSessionState {
         self.sync_gateway_mode(mcp);
     }
 
+    /// End an Ask turn that switched the agent's native mode, once the
+    /// agent is back in `restored`. The switch's own echo was ignored
+    /// during the turn, so record `restored` as the agent's mode here.
+    fn end_native_ask_turn(&mut self, restored: &str, mcp: Option<&super::mcp::ChatMcp>) {
+        self.ask_turn = false;
+        self.reported_mode = (restored != self.permission_mode).then(|| restored.to_string());
+        self.sync_gateway_mode(mcp);
+    }
+
     /// Done under the state lock, so the gateway never holds a mode older
-    /// than the state it was computed from.
+    /// than the state it was computed from. An Ask turn is read-only
+    /// whatever the agent reports during it.
     fn sync_gateway_mode(&self, mcp: Option<&super::mcp::ChatMcp>) {
         if let Some(mcp) = mcp {
-            mcp.session
-                .set_mode(Some(self.enforced_permission_mode().to_string()));
+            let mode = if self.ask_turn { "plan" } else { self.enforced_permission_mode() };
+            mcp.session.set_mode(Some(mode.to_string()));
         }
     }
 }
@@ -1527,7 +1537,9 @@ impl AcpSession {
                         antigravity_native_mode(&state.permission_mode).into()
                     })
                 } else {
-                    state.permission_mode.clone()
+                    // The mode the agent was bounded to before the turn,
+                    // which a mode it entered itself may have narrowed.
+                    state.enforced_permission_mode().to_string()
                 }
             };
             let configured = if self.dialect.is_antigravity() {
@@ -1549,7 +1561,12 @@ impl AcpSession {
         } else {
             let restored = self.set_semantic_config(ConfigKind::Mode, &prior, true).await;
             self.await_child_messages_drained().await;
-            self.state.lock().await.ask_turn = false;
+            let mut state = self.state.lock().await;
+            if restored.is_ok() {
+                state.end_native_ask_turn(&prior, self.mcp.as_ref());
+            } else {
+                state.ask_turn = false;
+            }
             restored
         };
         if let Err(error) = restored {
@@ -1597,10 +1614,7 @@ impl AcpSession {
             }
         }
         if let Some(mcp) = &self.mcp {
-            let state = self.state.lock().await;
-            let mode = if state.ask_turn { "plan" } else { state.enforced_permission_mode() };
-            mcp.session.set_mode(Some(mode.into()));
-            drop(state);
+            self.state.lock().await.sync_gateway_mode(Some(mcp));
             mcp.session.begin(&turn.0, checkpoint).map_err(|error| {
                 RpcChildError::RpcError(RpcError {
                     code: -32001,
@@ -2994,8 +3008,10 @@ impl AcpSession {
                 }
                 return;
             }
-            // An ask turn pins the agent to plan mode until it ends.
-            if self.state.lock().await.ask_turn {
+            // A native Ask turn switches the agent's mode itself and records
+            // the restored mode when it ends. Grok's Ask turns leave its mode
+            // alone, so its reports still count (the gateway stays at plan).
+            if !self.dialect.is_grok() && self.state.lock().await.ask_turn {
                 return;
             }
             // Cursor and Grok report their own mode (entering or leaving
@@ -3022,7 +3038,9 @@ impl AcpSession {
             if let Some(native) = native {
                 self.apply_antigravity_native_mode(&native).await;
             }
-        } else if kind == "config_option_update" && !self.state.lock().await.ask_turn {
+        } else if kind == "config_option_update"
+            && (self.dialect.is_grok() || !self.state.lock().await.ask_turn)
+        {
             for option in config_options(update) {
                 if option.get("id").and_then(Value::as_str) == Some("mode")
                     || option.get("category").and_then(Value::as_str) == Some("mode")
@@ -5846,6 +5864,46 @@ mod tests {
             assert_eq!(state.enforced_permission_mode(), "ask", "{dialect:?}");
             assert_eq!(gateway_mode(&mcp).as_deref(), Some("ask"), "{dialect:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_ask_turn_returns_the_agent_to_the_mode_it_was_bounded_to() {
+        // Cursor entered plan mode itself before the Ask turn.
+        let (mut state, mcp) = mode_test_chat(AcpDialect::Cursor, "agent");
+        state.observe_reported_mode("plan".into(), Some(&mcp));
+        state.ask_turn = true;
+        let prior = state.enforced_permission_mode().to_string();
+        assert_eq!(prior, "plan");
+        state.end_native_ask_turn(&prior, Some(&mcp));
+        assert_eq!(state.permission_mode, "agent");
+        assert_eq!(state.reported_mode.as_deref(), Some("plan"));
+        assert!(!state.auto_approves());
+        assert_eq!(gateway_mode(&mcp).as_deref(), Some("plan"));
+
+        // Back in the user's own mode, no agent report is left over.
+        let (mut state, mcp) = mode_test_chat(AcpDialect::Cursor, "agent");
+        state.ask_turn = true;
+        let prior = state.enforced_permission_mode().to_string();
+        state.end_native_ask_turn(&prior, Some(&mcp));
+        assert_eq!(state.reported_mode, None);
+        assert!(state.auto_approves());
+        assert_eq!(gateway_mode(&mcp).as_deref(), Some("agent"));
+    }
+
+    #[tokio::test]
+    async fn reports_during_an_ask_turn_keep_the_gateway_read_only() {
+        // Grok keeps its native mode for Ask turns, so its reports still
+        // count, but they cannot open the gateway until the turn ends.
+        let (mut state, mcp) = mode_test_chat(AcpDialect::Grok, "agent");
+        state.ask_turn = true;
+        state.sync_gateway_mode(Some(&mcp));
+        state.observe_reported_mode("agent".into(), Some(&mcp));
+        assert_eq!(gateway_mode(&mcp).as_deref(), Some("plan"));
+        state.observe_reported_mode("plan".into(), Some(&mcp));
+        state.release_turn();
+        state.sync_gateway_mode(Some(&mcp));
+        assert!(!state.auto_approves());
+        assert_eq!(gateway_mode(&mcp).as_deref(), Some("plan"));
     }
 
     #[tokio::test]
