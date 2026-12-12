@@ -33,11 +33,11 @@ import {
   selectSidebarShowGitStats,
   getTimeFormat,
 } from "@/stores/settings-store";
-import { formatElapsed } from "@/stores/sidebar-density-store";
 import { getWorkspaceProviders, getWorkspaceStatus } from "@/lib/pane-status";
 import { useCoarseClock } from "@/lib/use-coarse-clock";
 import { useProjectAppearance } from "./use-project-appearance";
 import {
+  InboxElapsed,
   SidebarInboxCard,
   metaClusterWidth,
   type DelegatedChild,
@@ -408,8 +408,7 @@ interface SettledRowProps {
    *  running (e.g. a "review" agent stays settled), so the row must not hard-
    *  code idle. */
   status: ActivePaneStatus | null;
-  /** Elapsed-since-work-ended label ("2h"), or null when unknown. */
-  time: string | null;
+  settledAt: number;
   /** Unseen output on the row — same derivation the active cards use. Kept as
    *  a prop rather than re-derived here so a row and its card can never
    *  disagree, and so "Mark unread" has a visible effect on this shelf. */
@@ -429,7 +428,7 @@ const SettledRow = memo(function SettledRow({
   isActive,
   selected,
   status,
-  time,
+  settledAt,
   unread,
   justSettled,
   onUnsettle,
@@ -632,11 +631,9 @@ const SettledRow = memo(function SettledRow({
         data-settled-meta-slot
         className="relative h-5 overflow-hidden whitespace-nowrap"
       >
-        {time && (
-          <span className="absolute inset-y-0 right-0 flex items-center text-caption tabular-nums text-subtle-foreground group-hover/settled:hidden group-focus-within/settled:hidden">
-            {time}
-          </span>
-        )}
+        <span className="absolute inset-y-0 right-0 flex items-center text-caption tabular-nums text-subtle-foreground group-hover/settled:hidden group-focus-within/settled:hidden">
+          <InboxElapsed since={settledAt} />
+        </span>
         <button
           type="button"
           onClick={(e) => {
@@ -672,12 +669,22 @@ interface SnoozeRowProps {
    *  A snoozed "review" agent stays snoozed (only working/permission wake it
    *  early), so the row must not hard-code idle. */
   status: ActivePaneStatus | null;
-  /** Time until the workspace comes back ("3h", "2d") — a snoozed row's whole
-   *  story is its return ticket, so it shows time-until, not time-since. */
-  timeUntil: string;
+  until: number;
   onWake: (workspaceId: string) => void;
   onSelect: (workspaceId: string, mode: SelectMode) => void;
   onMarkUnread: (workspaceId: string) => void;
+}
+
+function SnoozeCountdown({ until }: { until: number }) {
+  const timeUntil = formatTimeUntil(until - useCoarseClock(true));
+  return (
+    <span
+      aria-label={`Wakes in ${timeUntil}`}
+      className="shrink-0 text-caption tabular-nums text-subtle-foreground group-hover/snoozed:hidden group-focus-within/snoozed:hidden"
+    >
+      in {timeUntil}
+    </span>
+  );
 }
 
 /** One deferred workspace on the Snoozed shelf. Deliberately the same one-line
@@ -689,7 +696,7 @@ const SnoozeRow = memo(function SnoozeRow({
   isActive,
   selected,
   status,
-  timeUntil,
+  until,
   onWake,
   onSelect,
   onMarkUnread,
@@ -766,12 +773,7 @@ const SnoozeRow = memo(function SnoozeRow({
         </span>
         {/* A snoozed row's whole story is its return ticket, so it shows the
             time until it wakes; under the pointer, the way to wake it now. */}
-        <span
-          aria-label={`Wakes in ${timeUntil}`}
-          className="shrink-0 text-caption tabular-nums text-subtle-foreground group-hover/snoozed:hidden group-focus-within/snoozed:hidden"
-        >
-          in {timeUntil}
-        </span>
+        <SnoozeCountdown until={until} />
         <button
           type="button"
           onClick={(e) => {
@@ -940,10 +942,6 @@ export function SidebarInbox() {
     frozenActiveDraftRow,
   );
 
-  // One coarse (~30s) clock for every elapsed label in the list. The
-  // lifecycle effects keep their own subscription to the same shared tick.
-  const now = useCoarseClock(true);
-
   useEffect(() => {
     void load();
   }, [load]);
@@ -955,6 +953,7 @@ export function SidebarInbox() {
   const [justUnsettledId, setJustUnsettledId] = useState<string | null>(null);
   const [wrappingPreviewId, setWrappingPreviewId] = useState<string | null>(null);
   const inboxRef = useRef<HTMLDivElement>(null);
+  const shelfTogglesRef = useRef<HTMLDivElement>(null);
 
   // Shelf disclosure. Settled starts closed: it is finished history that
   // grows without bound, so an open shelf buries the live work above it. The
@@ -1345,19 +1344,9 @@ export function SidebarInbox() {
   const topTier: WorkspaceSnapshot[] = [];
   const wrappingUpTier: WorkspaceSnapshot[] = [];
   for (const ws of activeCards) {
-    // Both inputs come from the whole PR set, not the scalar head: a stack
-    // with four PRs merged and five open is still open work, and judging it
-    // by whichever PR happens to be primary would demote or settle it on the
-    // strength of one ninth of the evidence.
-    const prs = workspacePrs(ws);
-    const tier = isWrappingUp(
-      prSetSummary(prs).state,
-      statusOf(ws),
-      isUnread(ws),
-      prsDescribeThisCheckout(prs, ws.git_branch),
-    )
-      ? wrappingUpTier
-      : topTier;
+    // Share the whole-stack decision with the drag targets. A single pane
+    // status update should only walk each workspace's PRs once.
+    const tier = wrappingIds.has(ws.workspace_id) ? wrappingUpTier : topTier;
     tier.push(ws);
   }
   // Wrapping up retains its automatic creation order, independent of ranks.
@@ -1812,20 +1801,25 @@ export function SidebarInbox() {
     const inbox = inboxRef.current;
     const scroller = inbox?.closest<HTMLElement>('[data-sidebar="content"]');
     if (!inbox || !scroller || !activeWorkspaceId || typeof ResizeObserver === "undefined") return;
+    const header = inbox.querySelector("[data-sidebar-sticky-header]");
+    // Scrolling can fire every frame. Reuse the row until a move to a
+    // different section replaces it, without scanning the entire inbox.
+    let row: HTMLElement | null = null;
     const inView = () => {
-      const row = activeRowIn(inbox, activeWorkspaceId);
+      if (!row || !inbox.contains(row)) row = activeRowIn(inbox, activeWorkspaceId);
       if (!row) return false;
       const rect = row.getBoundingClientRect();
-      const header = inbox.querySelector("[data-sidebar-sticky-header]");
       const top = header?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top;
       // The shelf toggles stick over the bottom of the list, so a row under
       // them is out of view too.
-      const foot = scroller.querySelector("[data-sidebar-sticky-foot]");
+      const foot = shelfTogglesRef.current;
       const bottom = foot?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
       return rect.top >= top - 1 && rect.bottom <= bottom + 1;
     };
     followUntilRef.current = performance.now() + ACTIVE_FOLLOW_MS;
-    let wasInView = inView();
+    // ResizeObserver delivers the initial measurement after layout. Reading
+    // here would force a synchronous layout on every workspace switch.
+    let wasInView = false;
     const track = () => {
       wasInView = inView();
     };
@@ -1838,10 +1832,13 @@ export function SidebarInbox() {
     // last saw it.
     const observer = new ResizeObserver(() => {
       const following = performance.now() < followUntilRef.current;
-      if ((wasInView || following) && !inView()) {
-        activeRowIn(inbox, activeWorkspaceId)?.scrollIntoView?.({ block: "nearest" });
+      const visible = inView();
+      if ((wasInView || following) && !visible && row) {
+        row.scrollIntoView?.({ block: "nearest" });
+        track();
+      } else {
+        wasInView = visible;
       }
-      track();
     });
     observer.observe(inbox);
     scroller.addEventListener("scroll", track, { passive: true });
@@ -1896,15 +1893,15 @@ export function SidebarInbox() {
     const repo = repoByWorkspace.get(ws.workspace_id);
     if (!repo) return null;
     const id = ws.workspace_id;
-    const card = (
-      <SidebarInboxCard
+    const Card = sortable ? SortableInboxCard : SidebarInboxCard;
+    return (
+      <Card
         key={id}
         workspace={ws}
         repo={repo}
         isActive={id === activeWorkspaceId}
         status={statusOf(ws)}
         showGitStats={showGitStats}
-        now={now}
         leaving={leavingId === id}
         justUnsettled={justUnsettledId === id}
         arrival={arrivalOf(id)}
@@ -1934,7 +1931,6 @@ export function SidebarInbox() {
         }
       />
     );
-    return sortable ? <SortableInboxCard key={id} id={id} title={ws.title}>{card}</SortableInboxCard> : card;
   };
 
   return (
@@ -1980,7 +1976,7 @@ export function SidebarInbox() {
           pinned={pinnedCards.map((ws) => ws.workspace_id)}
           active={topTier.map((ws) => ws.workspace_id)}
           allPinned={allPinnedCards.map((ws) => ws.workspace_id)}
-          allActive={allActiveCards.filter((ws) => !wouldWrap(ws)).map((ws) => ws.workspace_id)}
+          allActive={allActiveCards.filter((ws) => !wrappingIds.has(ws.workspace_id)).map((ws) => ws.workspace_id)}
           allIds={allWorkspaces.map((ws) => ws.workspace_id)}
           wraps={wrappingIds} filter={filter} hasContentBelow={hasContentBelowPinned}
           activeLeading={visibleCreating.map(({ draft, project }) => <SidebarCreatingCard key={draft.draftId}
@@ -2006,7 +2002,6 @@ export function SidebarInbox() {
             isActive={false}
             status={r.status}
             showGitStats={showGitStats}
-            now={now}
             leaving={false}
             justUnsettled={false}
             metaClusterMinWidth={metaClusterMinWidth}
@@ -2069,7 +2064,7 @@ export function SidebarInbox() {
                           isActive={workspace.workspace_id === activeWorkspaceId}
                           selected={selectedIds.has(workspace.workspace_id)}
                           status={statusOf(workspace)}
-                          timeUntil={formatTimeUntil(entry.until - now)}
+                          until={entry.until}
                           onWake={handleWake}
                           onSelect={handleSelect}
                           onMarkUnread={handleMarkUnread}
@@ -2096,7 +2091,7 @@ export function SidebarInbox() {
                           isActive={workspace.workspace_id === activeWorkspaceId}
                           selected={selectedIds.has(workspace.workspace_id)}
                           status={statusOf(workspace)}
-                          time={formatElapsed(now - resolveSettledTimestamp(entry))}
+                          settledAt={resolveSettledTimestamp(entry)}
                           unread={isUnread(workspace)}
                           justSettled={justSettledId === workspace.workspace_id}
                           onUnsettle={handleUnsettle}
@@ -2130,6 +2125,7 @@ export function SidebarInbox() {
           </div>
 
             <div
+              ref={shelfTogglesRef}
               data-shelf-toggles
               data-sidebar-sticky-foot
               className={SHELF_TOGGLE_LINE}

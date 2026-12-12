@@ -79,6 +79,23 @@ it("preserves Composer ancestry when adding another compatible tab", () => {
   expect(view.getByTestId("thread-a")).toBe(row);
 });
 
+it("does not re-scan parked workspaces on pane status changes", () => {
+  const active = workspace();
+  const parked = workspace();
+  let visits = 0;
+  const other = { ...parked, workspace_id: "other", get tabs() { visits++; return parked.tabs; } };
+  const workspaces = [active, other];
+  setWorkspaces(workspaces);
+  const view = render(tree(active));
+  expect(visits).toBeGreaterThan(0);
+  visits = 0;
+  act(() => useAppStore.setState((state) => ({
+    appState: { ...state.appState!, pane_statuses: { "pane-b": "working" } },
+  })));
+  expect(visits).toBe(0);
+  expect(view.getByTestId("thread-a")).toBeTruthy();
+});
+
 it("keeps parked transcripts while visiting a noncacheable tab", () => {
   const a = workspace();
   const editor = select(structuredClone(a), "b");
