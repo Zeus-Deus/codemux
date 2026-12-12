@@ -1,8 +1,7 @@
 //! Provider-agnostic trait and shared types for CLI-backed coding agents.
 //!
-//! This module is the seam between the chat runtime and any concrete agent
-//! integration (Claude Code, Codex, …). It is currently scaffolding — no
-//! user-visible behaviour is wired to it yet.
+//! The chat runtime uses this interface to start provider sessions, send
+//! turns, and consume provider events across Tauri's chat commands.
 
 pub mod message;
 pub mod acp;
@@ -16,6 +15,7 @@ pub use questions::{
     UserQuestionSet,
 };
 pub mod antigravity;
+pub(crate) mod context_exhaustion;
 pub mod context_usage;
 pub mod cursor;
 pub mod custom_acp;
@@ -24,7 +24,6 @@ pub mod events;
 pub mod grok;
 pub mod health;
 pub mod hermes;
-pub mod instance;
 pub mod managed;
 pub mod managed_bridge;
 pub mod opencode;
@@ -43,10 +42,9 @@ pub use events::{
     PlanAuthMode, PlanUsageWindow, PlanWindowKind, ProviderRuntimeEvent, RequestResponseFailureReason, SubagentSnapshot, SubagentStatus,
     SubagentTaskKind, TaskSnapshotItem, TaskStatus, TasksSnapshot, TurnStatus, TurnUsage,
     UserMessageImage, WorkflowPhaseSnapshot, WorkflowSnapshot, CHILD_EXITED_SUBTYPE,
-    FIVE_HOUR_WINDOW_MINS, SEVEN_DAY_WINDOW_MINS, WATCH_LOOP_TASK_TYPES,
+    FIVE_HOUR_WINDOW_MINS, SEVEN_DAY_WINDOW_MINS,
 };
-pub use health::{ProviderHealthReport, ProviderHealthStatus};
-pub use instance::ProviderInstanceId;
+pub use health::ProviderHealthReport;
 pub use provider::{AgentProvider, ProviderEventStream};
 pub use types::{
     ApprovalDecision, ChatModelInfo, ContextWindowOption, EffortGranularity, ImageInput,

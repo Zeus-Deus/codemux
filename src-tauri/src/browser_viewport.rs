@@ -115,13 +115,6 @@ pub fn resolve_default_setting(raw: Option<&str>) -> Option<ViewportSpec> {
         .and_then(|s| parse_spec(s, None).ok())
 }
 
-/// Convenience over [`resolve_default_setting`]: same resolution, but
-/// falls back to the built-in [`RESET_SPEC`] baseline when the setting
-/// is unset or invalid — documenting the fallback contract in one place.
-pub fn resolve_default(raw: Option<&str>) -> ViewportSpec {
-    resolve_default_setting(raw).unwrap_or(RESET_SPEC)
-}
-
 /// Cache-reading wrapper around [`resolve_default_setting`]: reads the
 /// user's `browser.default_viewport` from the synced-settings cache and
 /// resolves it. `Some` means the user explicitly chose a default (e.g.
@@ -340,20 +333,8 @@ mod tests {
         assert_eq!(names.len(), total, "duplicate preset name in PRESETS");
     }
 
-    /// Bad synced values (typos, other-device garbage) must degrade to
-    /// the baseline, never error — and a literal "reset" would be
-    /// self-referential as a default, so it's treated as unset too.
-    #[test]
-    fn resolve_default_falls_back_to_reset_spec() {
-        for value in [None, Some(""), Some("   "), Some("not-a-preset"), Some("0x0"), Some("reset")] {
-            assert_eq!(resolve_default(value), RESET_SPEC, "{value:?}");
-        }
-        let spec = resolve_default(Some("2560x1440"));
-        assert_eq!((spec.width, spec.height, spec.dpr), (2560, 1440, 1.0));
-    }
-
-    /// Exercises the shared pure core directly — `resolve_default`,
-    /// `configured_default_viewport`, and `configured_default_spec` all
+    /// Exercises the shared pure core directly —
+    /// `configured_default_viewport` and `configured_default_spec` both
     /// delegate here, so this covers the logic that actually ships.
     #[test]
     fn resolve_default_setting_some_or_none() {

@@ -1,14 +1,7 @@
 //! Thin HTTP wrapper around the OpenCode local server.
 //!
-//! Stage 1 lands the request shape and a single `ping()` round-trip.
-//! Stage 2 will replace the placeholder model harvest with the real
-//! `provider.list` + `app.agents` calls and introduce streaming subscriptions
-//! on top.
-//!
-//! The shape is deliberately Rust-direct-HTTP rather than a Bun /
-//! Node sidecar — option (a) from the plan, locked because porting
-//! the SDK call surface to `reqwest` is straightforward and avoids
-//! shipping a second sidecar binary.
+//! Fetches live provider and model catalogues and reads native chat data
+//! over the server's HTTP API.
 
 use std::time::Duration;
 
@@ -16,9 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::protocol::{SessionInfo, SessionMessage};
 
-/// Configuration knobs for [`OpenCodeClient`]. Plain struct so callers
-/// can override fields one at a time; `Default` populates the values
-/// shared by every Stage 1 callsite.
+/// Connection and request settings for [`OpenCodeClient`].
 #[derive(Debug, Clone)]
 pub struct OpenCodeClientConfig {
     /// Base URL of the OpenCode HTTP server, e.g.
@@ -54,10 +45,7 @@ impl OpenCodeClientConfig {
     }
 }
 
-/// Stage 1 HTTP client for the OpenCode server. Wraps a
-/// `reqwest::Client` with the OpenCode-specific URL + auth concerns
-/// so the rest of the codebase can stay unaware of the underlying
-/// transport.
+/// HTTP client with server-specific routes and authentication.
 #[derive(Debug, Clone)]
 pub struct OpenCodeClient {
     config: OpenCodeClientConfig,
@@ -82,20 +70,6 @@ impl OpenCodeClient {
         &self.config
     }
 
-    /// Send a `GET /` against the server and return `Ok` for any
-    /// response status — the goal is "is something listening", not
-    /// "is the user authenticated", which matches the behaviour of
-    /// the discovery probe.
-    pub async fn ping(&self) -> Result<(), String> {
-        let url = self.url("/");
-        let request = self.attach_auth(self.http.get(&url));
-        request
-            .send()
-            .await
-            .map(|_| ())
-            .map_err(format_request_error)
-    }
-
     /// List the providers + models exposed by the running OpenCode
     /// server.
     ///
@@ -115,9 +89,8 @@ impl OpenCodeClient {
     /// Record<string,string>, connected: string[] }`, where each
     /// `Provider` carries `{ id, name, source, models: Record<string,
     /// Model>, … }`. We decode that envelope and flatten it into
-    /// the Stage-1-locked [`OpenCodeProviderEntry`] / [`OpenCodeModel`]
-    /// shape so the eventual Stage 3 frontend types only care about
-    /// the trimmed-down view.
+    /// [`OpenCodeProviderEntry`] and [`OpenCodeModel`] so the chat can
+    /// consume the same catalogue shape across server versions.
     ///
     /// Returns `Err` for connect failures, non-2xx responses, and
     /// JSON parse errors. Error strings follow the same stable
@@ -390,22 +363,19 @@ pub struct OpenCodeSkill {
 
 /// One provider entry surfaced by [`OpenCodeClient::list_models`].
 ///
-/// Stable Stage-1-locked shape — Stage 2 wires the actual decode but
-/// does NOT change these fields. The upstream wire envelope is
-/// flattened (see [`flatten_provider_list`]) so callers see one
-/// uniform list regardless of how OpenCode chooses to group them
-/// internally.
+/// A flattened view of the upstream wire envelope used by both server
+/// versions (see [`flatten_provider_list`]).
 ///
 /// Field semantics:
 ///
 /// * `id` — stable upstream provider id (`"openai"`, `"anthropic"`,
 ///   `"openrouter"`, …). Used as the slug prefix in
-///   `${provider_id}/${model_id}` model identifiers (Stage 3).
+///   `${provider_id}/${model_id}` model identifiers.
 /// * `name` — human-readable label as OpenCode reports it.
 /// * `connected` — true when this upstream is in the wire-level
 ///   `connected: string[]` array (i.e. the user has supplied
-///   credentials and OpenCode validated them at startup). Stage 4's
-///   picker uses this as a filter.
+///   credentials and OpenCode validated them at startup). The picker
+///   filters on this field.
 /// * `models` — keyed by model id, values pulled from OpenCode's
 ///   `Provider.models[]` map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -426,10 +396,10 @@ pub struct OpenCodeProviderEntry {
 /// * `name` — human-readable label.
 /// * `description` — short tag derived from the upstream `family`
 ///   field (e.g. `"gpt-5"` family → `"gpt-5"` description). `None`
-///   when no family is reported. Stage 4's picker can render this
+///   when no family is reported. The picker can render this
 ///   below the model name.
-/// * `variants` — upstream `variants` keys advertised for this
-///   model. Stage 3 maps these into `ChatModelInfo.effort_levels`.
+/// * `variants` — advertised reasoning variants, exposed to the picker
+///   through `ChatModelInfo.effort_levels`.
 /// * `context_window` — upstream `limit.context`. Wired verbatim;
 ///   the frontend already knows how to format token counts.
 /// * `supports_images` — upstream `capabilities.input.image`. Drives
@@ -767,9 +737,8 @@ fn flatten_model(raw: RawModel) -> OpenCodeModel {
 }
 
 /// Convert a raw `reqwest::Error` into the small error string that
-/// the Tauri command surface forwards to the UI. Pulled out of
-/// [`OpenCodeClient::ping`] so unit tests can pin the formatting
-/// without spinning a real network call.
+/// callers forward to the UI. A free function so unit tests can pin the
+/// formatting without spinning a real network call.
 pub fn format_request_error(err: reqwest::Error) -> String {
     if err.is_timeout() {
         "request_timed_out".to_string()
@@ -1433,68 +1402,6 @@ mod tests {
         assert_eq!(children.len(), 2);
         assert_eq!(children[0].id, "ses_child");
         assert_eq!(children[0].parent_id.as_deref(), Some("ses_root"));
-    }
-
-    #[tokio::test]
-    async fn ping_treats_any_http_answer_as_server_up() {
-        // 401 matches the discovery probe semantics — auth is the next
-        // layer's problem; we just want "is something listening".
-        for status in [200, 401] {
-            let mut server = mockito::Server::new_async().await;
-            let mock = server
-                .mock("GET", "/")
-                .with_status(status)
-                .create_async()
-                .await;
-
-            let cfg = OpenCodeClientConfig::new(server.url());
-            let client = OpenCodeClient::new(cfg).expect("client builds");
-            let result = client.ping().await;
-
-            mock.assert_async().await;
-            assert!(result.is_ok(), "{status}: {result:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn ping_attaches_basic_auth_when_configured() {
-        let mut server = mockito::Server::new_async().await;
-        // Expect HTTP Basic header `opencode:secret` =>
-        // `Authorization: Basic b3BlbmNvZGU6c2VjcmV0`.
-        let mock = server
-            .mock("GET", "/")
-            .match_header("authorization", "Basic b3BlbmNvZGU6c2VjcmV0")
-            .with_status(204)
-            .create_async()
-            .await;
-
-        let mut cfg = OpenCodeClientConfig::new(server.url());
-        cfg.server_password = Some("secret".to_string());
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let result = client.ping().await;
-
-        mock.assert_async().await;
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn ping_reports_connect_failure_for_unreachable_url() {
-        // RFC 5737 documentation block — never routable.
-        let cfg = OpenCodeClientConfig {
-            base_url: "http://192.0.2.1:1".to_string(),
-            api: super::super::api::OpenCodeApi::Legacy,
-            server_password: None,
-            request_timeout: Duration::from_millis(200),
-        };
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let err = client.ping().await.expect_err("should fail");
-        // Either timeout or connect — both signal "not reachable".
-        assert!(
-            err == "connect_failed"
-                || err == "request_timed_out"
-                || err.starts_with("request_error"),
-            "unexpected error shape: {err}"
-        );
     }
 
     #[test]

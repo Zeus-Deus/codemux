@@ -17,17 +17,12 @@ import { pickFolderDialog, pickFilesDialog } from "@/tauri/commands";
 import { toast } from "@/lib/toast";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { openRemotePathPicker } from "@/components/remote/remote-path-picker-store";
+import { describeError } from "@/lib/describe-error";
 
 /** Marker prefix the Rust preflight puts on the error when no file
  *  picker backend exists. Kept in sync with `NO_BACKEND_MARKER` in
  *  `src-tauri/src/dialog_preflight.rs`. */
 export const NO_FILE_PICKER_BACKEND = "NO_FILE_PICKER_BACKEND";
-
-function describeError(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err instanceof Error) return err.message;
-  return String(err);
-}
 
 function surfaceDialogError(err: unknown): void {
   const message = describeError(err);

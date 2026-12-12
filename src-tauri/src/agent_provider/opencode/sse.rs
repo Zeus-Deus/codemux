@@ -520,8 +520,14 @@ async fn handle_record(
     } else {
         false
     };
+    let nested_link = match &event {
+        OpenCodeEvent::Known(KnownEvent::SessionCreated(created)) => created.info.parent_id.as_deref()
+            .and_then(|parent| nested_subagent_link(&ctx.thread_id, &peer.session_id, parent, &created.info.id)),
+        _ => None,
+    };
     let mut events =
         opencode_event_to_runtime_with(event, &ctx, subagent_id.as_deref(), &mut usage);
+    events.extend(nested_link);
     if subagent_id.is_none() && !root_idle {
         // v1 sends session.error, then idle, then often repeats the same
         // error on message.updated. Idle is the execution boundary; retain
@@ -619,6 +625,22 @@ fn admit_native_root(ctx: &mut EventContext) {
     }
 }
 
+fn nested_subagent_link(
+    thread_id: &crate::agent_provider::ThreadId,
+    root: &str,
+    parent: &str,
+    child: &str,
+) -> Option<ProviderRuntimeEvent> {
+    (parent != root && parent != child).then(|| ProviderRuntimeEvent::SubagentUpdated {
+        thread_id: thread_id.clone(),
+        subagent: crate::agent_provider::SubagentSnapshot {
+            subagent_id: child.into(),
+            parent_subagent_id: Some(parent.into()),
+            ..Default::default()
+        },
+    })
+}
+
 pub(super) async fn handle_native(
     event: super::v2::Event,
     peer: &SsePeer,
@@ -635,10 +657,13 @@ pub(super) async fn handle_native(
     // queue drain cannot enter between an accepted start and its Running state.
     let mut live = peer.event_ctx.lock().await;
     let mut router = peer.router.lock().await;
+    let mut nested_link = None;
     if event.kind == "session.created" {
         if let Some(parent) = event.data["parentID"].as_str() {
             if router.is_watched(parent) {
-                router.watched.insert(session.clone());
+                if router.watched.insert(session.clone()) {
+                    nested_link = nested_subagent_link(&live.thread_id, &peer.session_id, parent, &session);
+                }
             }
         }
     }
@@ -692,7 +717,7 @@ pub(super) async fn handle_native(
     }
     drop(router);
     let mut usage = peer.usage.lock().await;
-    let mut events = Vec::new();
+    let mut events: Vec<_> = nested_link.into_iter().collect();
     for update in updates {
         if subagent.is_none() {
             if let super::v2::Update::UserDelivered(turn) = &update {
@@ -899,7 +924,13 @@ async fn reconcile_native(
                 .ok_or("missing child-session snapshot")?;
             for child in children {
                 let id = child["id"].as_str().ok_or("missing child id")?;
-                peer.router.lock().await.watched.insert(id.into());
+                let added = peer.router.lock().await.watched.insert(id.into());
+                if added {
+                    let ctx = peer.event_ctx.lock().await;
+                    if let Some(link) = nested_subagent_link(&ctx.thread_id, &peer.session_id, &parent, id) {
+                        let _ = event_tx.send(link);
+                    }
+                }
                 parents.push(id.into());
                 if active["data"].get(id).is_some() {
                     peer.router.lock().await.native.mark_running(id);
@@ -4670,7 +4701,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_reconnect_recovers_descendants_without_settling_root() {
+    async fn native_reconnect_recovers_subagent_descendants_without_settling_root() {
         for (root_active, live_terminal_first) in
             [(false, false), (true, false), (false, true), (true, true)]
         {
@@ -4746,6 +4777,11 @@ mod tests {
                 .await
                 .unwrap();
             let mut events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert!(events.iter().any(|event| matches!(event,
+                ProviderRuntimeEvent::SubagentUpdated { subagent, .. }
+                    if subagent.subagent_id == "grandchild"
+                        && subagent.parent_subagent_id.as_deref() == Some("child")
+            )));
             assert_eq!(
                 events
                     .iter()

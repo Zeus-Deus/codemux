@@ -241,7 +241,6 @@ export function automationMockHandlers(): Record<string, Handler> {
       secrets.unshift(meta);
       return { ...meta };
     },
-    secrets_list: () => secrets.map((secret) => ({ ...secret })),
     secrets_delete: (a) => {
       const user = automations.find((x) => x.webhook?.secret_ref === a.id);
       if (user) {

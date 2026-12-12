@@ -6,7 +6,7 @@
 // throw a regular `Error`, which `main.ts` turns into a structured
 // JSON-RPC error response.
 
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionInfo, type PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 
 import {
   probeAuthenticated,
@@ -22,7 +22,7 @@ import {
 import type { ApprovalDecision } from "../permissions.ts";
 import { currentQueryFactory } from "../session.ts";
 import { SideChat, type SideChatStartInput } from "../side-chat.ts";
-import { forkClaudeSession, type ForkSessionInput } from "../fork-session.ts";
+import { forkClaudeSession, rewindClaudeSession, type ForkSessionInput } from "../fork-session.ts";
 import { getUsage } from "./get-usage.ts";
 import { listCommands } from "./list-commands.ts";
 import { listModels } from "./list-models.ts";
@@ -218,8 +218,14 @@ function makeStartSession(emit: EventEmitter): MethodHandler {
       };
     }
 
+    const localImport = optBoolean(p["localImport"], "localImport");
+    if (localImport !== undefined) input.localImport = localImport;
+    if (localImport && (!resume || !(await getSessionInfo(resume, { dir: cwd })))) {
+      throw new Error("The original session could not be found in its working directory.");
+    }
     const session = new ClaudeSession(input, emit);
     try {
+      if (localImport) await session.initializationResult();
       await session.waitManagedReady();
     } catch (error) {
       await session.close();
@@ -239,6 +245,9 @@ const sendTurn: MethodHandler = async (params) => {
   const session = getSession(threadId);
   const text = asString(p["text"], "text");
   const input: SendTurnInput = { text };
+  if (p["promptId"] !== undefined) input.promptId = asUuid(p["promptId"], "promptId");
+  const readOnly = optBoolean(p["readOnly"], "readOnly");
+  if (readOnly !== undefined) input.readOnly = readOnly;
   const modelOverride = optString(p["modelOverride"], "modelOverride");
   if (modelOverride !== undefined) input.modelOverride = modelOverride;
   // Stage 6 — image attachments. Bytes arrive base64-encoded so the
@@ -499,6 +508,26 @@ const stopSideChat: MethodHandler = async () => {
   return {};
 };
 
+function asUuid(value: unknown, name: string): `${string}-${string}-${string}-${string}-${string}` {
+  if (
+    typeof value !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+  ) {
+    throw new InvalidParamsError(`${name} must be a UUID`);
+  }
+  const [a, b, c, d, e] = value.split("-");
+  return `${a}-${b}-${c}-${d}-${e}`;
+}
+
+const rewindSessionMethod: MethodHandler = async (params) => {
+  const p = asObject(params, "rewind-session");
+  return rewindClaudeSession({
+    sessionId: asUuid(p["sessionId"], "sessionId"),
+    promptId: asUuid(p["promptId"], "promptId"),
+    dir: asString(p["dir"], "dir"),
+  });
+};
+
 const forkSessionMethod: MethodHandler = async (params) => {
   const p = asObject(params, "fork-session");
   const sessionId = asString(p["sessionId"], "sessionId");
@@ -552,6 +581,7 @@ export function buildMethods(emit: EventEmitter): Record<string, MethodHandler> 
     "side-chat-send": sideChatSend,
     "stop-side-chat": stopSideChat,
     "fork-session": forkSessionMethod,
+    "rewind-session": rewindSessionMethod,
   };
 }
 

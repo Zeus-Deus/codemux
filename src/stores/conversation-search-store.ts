@@ -1,9 +1,15 @@
 import { create } from "zustand";
 
+export interface PendingChatInput {
+  id: string;
+  kind: "approval" | "callback_question" | "question";
+}
+
 export interface ConversationSearchTarget {
   threadId: string;
   messageId: number | null;
   turnId: string | null;
+  pendingInput?: PendingChatInput;
   nonce: number;
 }
 

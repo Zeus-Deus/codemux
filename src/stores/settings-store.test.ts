@@ -39,6 +39,7 @@ import {
   getDefaultBaseBranch,
   selectSidebarShowGitStats,
   selectSidebarAutoSettleDays,
+  selectContinueWhenContextFull,
 } from "./settings-store";
 
 function stateWith(settings: Record<string, string>) {
@@ -46,6 +47,13 @@ function stateWith(settings: Record<string, string>) {
     typeof selectSidebarShowGitStats
   >[0];
 }
+
+describe("context handoff setting", () => {
+  it("defaults on and respects an explicit device preference", () => {
+    expect(selectContinueWhenContextFull(stateWith({}))).toBe(true);
+    expect(selectContinueWhenContextFull(stateWith({ "agents.continue_when_context_full": "false" }))).toBe(false);
+  });
+});
 
 describe("settings-store", () => {
   beforeEach(() => {

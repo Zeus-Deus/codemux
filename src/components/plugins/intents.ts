@@ -5,6 +5,7 @@
  * never writes into whatever became active.
  */
 import type { PluginClientIntent, PluginInvokeResult, PluginManifest } from "./contract";
+import { isRecord } from "@/lib/is-record";
 
 /** Where the user invoked a plugin, captured before the request goes out. */
 export interface PluginInvocationOrigin {
@@ -129,8 +130,6 @@ export function pluginUnsupportedIntentNotice(pluginName: string, count: number)
   };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const boundedText = (value: unknown, max: number): value is string =>
   typeof value === "string" && value.length <= max;
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;

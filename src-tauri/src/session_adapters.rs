@@ -362,23 +362,6 @@ impl AdapterState {
             .map(|s| (s.adapter_id.clone(), s.captures.clone()))
     }
 
-    /// Remove the scanner for a session (e.g. when the session is closed).
-    pub fn remove_scanner(&self, session_id: &str) {
-        self.scanners.lock().unwrap().remove(session_id);
-    }
-
-    /// Build a resume command from an adapter's resume_args template and captured values.
-    pub fn build_resume_command(
-        &self,
-        adapter_id: &str,
-        captures: &HashMap<String, String>,
-    ) -> Option<String> {
-        let config = self.config.lock().unwrap();
-        let adapter = config.adapters.get(adapter_id)?;
-        let template = adapter.resume_args.as_ref()?;
-        Some(substitute_placeholders(template, captures))
-    }
-
     /// Get adapter match info for a restored pane, using saved metadata.
     /// If `resume_args` has unresolved `{key}` placeholders after substitution,
     /// falls back to `fallback_resume_args`.
@@ -471,72 +454,6 @@ fn has_unresolved_placeholders(s: &str) -> bool {
 }
 
 // ── Tauri Commands ─────────────────────────────────────────────
-
-/// Validate whether a resume is possible by running the adapter's validate command.
-#[tauri::command]
-pub async fn validate_resume(
-    adapter_id: String,
-    captures: HashMap<String, String>,
-    adapter_state: tauri::State<'_, AdapterState>,
-) -> Result<bool, String> {
-    let config = adapter_state.config.lock().unwrap().clone();
-    let Some(adapter) = config.adapters.get(&adapter_id) else {
-        return Ok(false);
-    };
-    let Some(validate_template) = &adapter.validate else {
-        // No validation command — assume resume is possible
-        return Ok(true);
-    };
-
-    let validate_cmd = substitute_placeholders(validate_template, &captures);
-
-    // Timeout after 5 seconds — a hanging validate command must not block
-    // the entire restore flow.
-    let child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&validate_cmd)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn validate command: {e}"))?;
-
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Ok(Ok(output)) => Ok(output.status.success()),
-        Ok(Err(e)) => {
-            eprintln!("[codemux::session_adapters] validate command error: {e}");
-            Ok(false)
-        }
-        Err(_) => {
-            eprintln!("[codemux::session_adapters] validate command timed out after 5s");
-            Ok(false) // Timeout → assume resume not possible
-        }
-    }
-}
-
-/// Get the adapter match info for a restored pane.
-#[tauri::command]
-pub fn get_adapter_info(
-    adapter_id: String,
-    captures: HashMap<String, String>,
-    adapter_state: tauri::State<'_, AdapterState>,
-) -> Result<Option<AdapterMatch>, String> {
-    Ok(adapter_state.get_adapter_match(&adapter_id, &captures))
-}
-
-/// Get the current scanner captures for a live session.
-/// Returns (adapter_id, captures) or null if no scanner is active.
-#[tauri::command]
-pub fn get_scanner_captures(
-    session_id: String,
-    adapter_state: tauri::State<'_, AdapterState>,
-) -> Result<Option<(String, HashMap<String, String>)>, String> {
-    Ok(adapter_state.get_captures(&session_id))
-}
 
 // ── Tests ──────────────────────────────────────────────────────
 
@@ -662,26 +579,6 @@ mod tests {
 
         let result = substitute_placeholders("--resume {session_id} --run {run_id}", &captures);
         assert_eq!(result, "--resume abc-123 --run run-456");
-    }
-
-    #[test]
-    fn build_resume_command_works() {
-        let state = AdapterState {
-            scanners: Arc::new(Mutex::new(HashMap::new())),
-            config: Arc::new(Mutex::new(default_config())),
-        };
-
-        // With session ID captured → uses --resume
-        let mut caps = HashMap::new();
-        caps.insert("claude_session_id".into(), "abc-123".into());
-        let cmd = state.build_resume_command("claude-code", &caps).unwrap();
-        assert_eq!(cmd, "--resume abc-123");
-
-        // Without session ID → raw template (fallback handled by get_adapter_match)
-        let cmd = state
-            .build_resume_command("claude-code", &HashMap::new())
-            .unwrap();
-        assert_eq!(cmd, "--resume {claude_session_id}");
     }
 
     #[test]

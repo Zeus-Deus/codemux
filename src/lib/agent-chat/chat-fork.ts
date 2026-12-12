@@ -1,16 +1,4 @@
-/**
- * Fork a chat into a new, independent thread (`agent_chat_fork_thread`).
- *
- * The fork continues the agent's own session, so the model keeps its full
- * context, and then lives on as an ordinary chat: it opens in a new tab and
- * resumes on its first send. Only providers that fork natively offer it
- * (the same set as `/btw` side chats); for the others the action is hidden.
- *
- * A fork from an earlier assistant reply keeps the transcript up to that
- * turn. It is addressed by the user message that starts the next turn.
- * Codex can only cut where that turn has a checkpoint (the same turns
- * Revert is offered on); Claude cuts at any finished turn.
- */
+/** Fork an independent chat with a native session or a copied-history handoff. */
 import { resolveWorktreeBranchName } from "@/lib/agent-chat/materialize";
 import { waitForWorkspaceCwd } from "@/lib/agent-chat/wait-for-workspace-cwd";
 import { launchAgentChatPane } from "@/lib/agent-chat/launch-pane";
@@ -23,9 +11,8 @@ import {
   agentChatForkThread,
   agentChatGetSession,
   createWorktreeWorkspaceResult,
-  type AgentChatTurnCheckpointRecord,
 } from "@/tauri/commands";
-import type { AgentChatProviderKind, WorkspaceSnapshot } from "@/tauri/types";
+import type { AgentChatProviderKind, ChatForkDestination, WorkspaceSnapshot } from "@/tauri/types";
 
 /** Where a fork runs: the source chat's folder, or a new worktree. */
 export type ForkTarget = "here" | "worktree";
@@ -34,11 +21,11 @@ export type ForkTarget = "here" | "worktree";
  *  otherwise the row of the user message the fork leaves out. */
 export type ForkBefore = number | null;
 
-/** Providers that fork their own session (mirrors `supports_native_fork`). */
+/** Every configured provider can fork its visible chat history. */
 export function chatForkSupported(
   provider: AgentChatProviderKind | null | undefined,
 ): boolean {
-  return provider === "claude" || provider === "codex";
+  return provider != null;
 }
 
 /** A user message that starts a turn: not parked in the queue and not
@@ -51,14 +38,13 @@ function startsTurn(item: ChatViewItem): item is Extract<ChatViewItem, { kind: "
  * The fork point each settled assistant reply offers, keyed by item id:
  * the last reply of every finished turn. The newest turn forks from the
  * latest message; an earlier one cuts before the next turn's user
- * message, which needs a durable row id (and, for Codex, a checkpoint).
+ * message, which needs a durable row id.
  * Nothing is offered while the chat is busy: the backend only forks a
  * chat between turns. Items are read in display order (`seq`, then id).
  */
 export function computeForkPoints(
   items: readonly ChatViewItem[],
   provider: AgentChatProviderKind | null | undefined,
-  checkpointByNonce: ReadonlyMap<string, AgentChatTurnCheckpointRecord> | undefined,
   busy: boolean,
 ): Map<string, ForkBefore> {
   const points = new Map<string, ForkBefore>();
@@ -74,11 +60,7 @@ export function computeForkPoints(
     }
     if (!startsTurn(item) || lastReply === null) continue;
     const row = item.source_event_id;
-    const checkpointed =
-      provider !== "codex" ||
-      (!!item.clientNonce &&
-        checkpointByNonce?.get(item.clientNonce)?.transcript_cutoff_id === (row ?? 0) - 1);
-    if (row != null && checkpointed) points.set(lastReply, row);
+    if (row != null) points.set(lastReply, row);
     lastReply = null;
   }
   if (lastReply !== null) points.set(lastReply, null);
@@ -130,6 +112,7 @@ export interface ForkChatInput {
   workspaceId: string;
   before: ForkBefore;
   target: ForkTarget;
+  destination?: ChatForkDestination;
 }
 
 /**
@@ -145,11 +128,11 @@ export async function forkChat(input: ForkChatInput): Promise<string | null> {
         throw new Error("This chat's workspace can't get a new worktree.");
       }
       // Refuse before creating a worktree the fork could never use.
-      await agentChatForkCheck(input.sourceThreadId, input.before);
+      await agentChatForkCheck(input.sourceThreadId, input.before, input.destination);
       const source = await agentChatGetSession(input.sourceThreadId).catch(() => null);
       worktreeId = await createForkWorktree(workspace, source?.title ?? "fork");
     }
-    const fork = await agentChatForkThread(input.sourceThreadId, input.before, worktreeId);
+    const fork = await agentChatForkThread(input.sourceThreadId, input.before, worktreeId, input.destination);
     // A new worktree's workspace is empty, so the fork fills it (as a first
     // send does); beside the source it gets its own tab.
     await launchAgentChatPane(

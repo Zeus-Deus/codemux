@@ -3,9 +3,9 @@ pub mod catalog;
 pub mod config;
 mod runtime;
 
-pub use catalog::{AcpAuthMethod, AcpBinding, AcpCatalog, AcpConfigOption, AcpConfigValue};
+pub use catalog::{AcpBinding, AcpCatalog, AcpConfigOption};
 pub use config::{AcpAgent, AcpAgentInput, AcpLaunchConfig};
-pub use runtime::{AcpCatalogChanged, AcpStore, GenericAcpProvider};
+pub use runtime::{AcpStore, GenericAcpProvider};
 
 #[cfg(test)]
 mod tests;

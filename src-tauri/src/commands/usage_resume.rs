@@ -397,12 +397,13 @@ async fn dispatch_resume<R: Runtime>(
     thread_id: &ThreadId,
     release_queue: bool,
 ) -> Result<(), String> {
-    let text = {
-        let db: State<'_, DatabaseStore> = app.state();
-        let last = db.latest_agent_chat_user_message_text(&thread_id.0, AUTOMATIC_RESUME_PREFIX);
-        build_usage_resume_text(last.as_deref())
-    };
-    let input = queued_turn(thread_id.clone(), text);
+    let last = app.state::<DatabaseStore>()
+        .latest_agent_chat_user_prompt(&thread_id.0, AUTOMATIC_RESUME_PREFIX);
+    let text = build_usage_resume_text(last.as_ref().map(|(text, _)| text.as_str()));
+    let mut input = queued_turn(thread_id.clone(), text);
+    if last.is_some_and(|(_, ask)| ask) {
+        input.permission_mode_override = Some("ask".into());
+    }
     let mut context = crate::agent_control::delivery::SendContext::new(TurnOrigin::UsageResume);
     context.release_queue = release_queue;
     super::agent_chat::send_turn_with_context(app.clone(), provider, input, context)

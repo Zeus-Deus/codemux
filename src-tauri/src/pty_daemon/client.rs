@@ -32,7 +32,6 @@ pub enum PtyDaemonError {
     Daemon(String),
     Closed,
     Timeout,
-    Base64(String),
 }
 
 impl std::fmt::Display for PtyDaemonError {
@@ -43,7 +42,6 @@ impl std::fmt::Display for PtyDaemonError {
             Self::Daemon(m) => write!(f, "daemon: {m}"),
             Self::Closed => write!(f, "client closed before response"),
             Self::Timeout => write!(f, "daemon RPC timed out"),
-            Self::Base64(m) => write!(f, "base64 decode: {m}"),
         }
     }
 }

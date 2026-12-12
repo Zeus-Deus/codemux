@@ -52,6 +52,7 @@ import {
 } from "@/tauri/commands";
 import { launchAgentChatPane } from "@/lib/agent-chat/launch-pane";
 import type { TerminalPreset, WorkspaceSnapshot } from "@/tauri/types";
+import { describeError } from "@/lib/describe-error";
 
 /**
  * Hover-revealed pin toggle rendered inside a GUI/CLI preset row in the
@@ -269,15 +270,6 @@ interface AgentLauncherProps {
   mobile?: boolean;
 }
 
-/** Extract a human error string from a Tauri reject (string | Error). */
-function errorMessage(err: unknown): string {
-  return typeof err === "string"
-    ? err
-    : err instanceof Error
-      ? err.message
-      : String(err);
-}
-
 /**
  * Open the launcher when the `openLauncher` keybind fires. Only requests made
  * after mount count, so switching workspaces (which remounts the launcher)
@@ -333,7 +325,7 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
   const launchChat = () => {
     setOpen(false);
     launchAgentChatPane(workspaceId, "claude", null, "new_tab").catch((err) => {
-      toast.error(`Chat Agent: ${errorMessage(err)}`);
+      toast.error(`Chat Agent: ${describeError(err)}`);
       console.error("[agent-launcher] chat launch failed:", err);
     });
   };
@@ -350,7 +342,7 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
       null,
       modelSelection,
     ).catch((err) => {
-      toast.error(`${preset.name}: ${errorMessage(err)}`);
+      toast.error(`${preset.name}: ${describeError(err)}`);
       console.error("[agent-launcher] applyPreset failed:", err);
     });
   };

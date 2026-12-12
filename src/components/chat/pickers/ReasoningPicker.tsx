@@ -38,23 +38,7 @@ import {
   PICKER_SEPARATOR,
   type PickerPlacement,
 } from "./footer-trigger";
-
-// Short description lines for each effort level. Verbs match
-// PermissionModePicker's density (two-line rows).
-const DEFAULT_EFFORT_DESCRIPTIONS: Record<string, string> = {
-  none: "No extra reasoning",
-  minimal: "Fastest, minimal reasoning",
-  low: "Light reasoning",
-  medium: "Balanced default",
-  high: "Thorough reasoning",
-  xhigh: "Extra-thorough reasoning",
-  max: "Deepest reasoning",
-  ultra: "Deepest reasoning with automatic task delegation",
-  ultracode:
-    "Extra-thorough reasoning plus standing multi-agent workflow orchestration",
-  ultrathink:
-    'Prepends "Ultrathink:" to your prompt for extra-thorough reasoning',
-};
+import { effortDescription, effortLabel } from "./reasoning-strip";
 
 interface Props {
   /** Active chat model, or null when capabilities haven't loaded. */
@@ -87,20 +71,6 @@ interface Props {
   iconOnly?: boolean;
   /** Footer row (default) or the context row under the composer. */
   placement?: PickerPlacement;
-}
-
-function effortLabel(labelMap: Record<string, string>, id: string): string {
-  return labelMap[id] ?? id;
-}
-
-// The provider's own catalog text wins when it ships one (Codex reports
-// a blurb per effort level over `model/list`), so a level added upstream
-// reads correctly without a frontend bump. The built-in map covers
-// providers that report nothing.
-function effortDescription(model: ChatModelInfo, id: string): string {
-  return (
-    model.effort_descriptions?.[id] ?? DEFAULT_EFFORT_DESCRIPTIONS[id] ?? ""
-  );
 }
 
 /**

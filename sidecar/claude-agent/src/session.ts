@@ -22,6 +22,7 @@
 import {
   query as defaultQuery,
   type CanUseTool,
+  type HookCallback,
   type Options,
   type PermissionMode,
   type Query,
@@ -39,6 +40,7 @@ import {
   type RegisteredMcpTool,
 } from "./mcp-bridge.ts";
 import {
+  askToolDenial,
   makeCanUseTool,
   type ApprovalDecision,
   type PendingApprovals,
@@ -88,6 +90,7 @@ export interface SessionStartInput {
   settings?: Record<string, unknown>;
   /** SDK session uuid to resume from. */
   resume?: string;
+  localImport?: boolean;
   /** Explicit uuid for a brand-new session. */
   sessionId?: string;
   /** Absolute path to the user's local `claude` binary. Required. */
@@ -111,8 +114,11 @@ export interface SessionStartInput {
 
 /** Parameters for `send-turn`. */
 export interface SendTurnInput {
+  readOnly?: boolean;
   /** User text. */
   text: string;
+  /** Matches the host turn journal so a checkpoint can find this prompt. */
+  promptId?: NonNullable<SDKUserMessage["uuid"]>;
   /** Per-turn model override (falls back to the session default). */
   modelOverride?: string;
   /** Inline image attachments. Bytes arrive base64-encoded so the
@@ -135,11 +141,19 @@ export interface SteerTurnInput {
 // tests swap in a `FakeQuery` factory.
 // ---------------------------------------------------------------------------
 
-/** Signature of the SDK's `query` function, pinned for DI. */
+/** Query operations used by chat sessions. Initialization data is passed
+ *  through to Rust, which also handles older CLI response shapes. */
+export type ChatQuery = AsyncIterable<SDKMessage> &
+  Pick<Query, "close" | "interrupt" | "setModel" | "setPermissionMode" |
+    "setMcpServers" | "mcpServerStatus"> & {
+    initializationResult(): Promise<unknown>;
+  };
+
+/** Active SDK query or the test implementation. */
 export type QueryFactory = (args: {
   prompt: string | AsyncIterable<SDKUserMessage>;
   options?: Options;
-}) => Query;
+}) => ChatQuery;
 
 let queryFactory: QueryFactory = defaultQuery;
 
@@ -431,7 +445,7 @@ export class ClaudeSession {
   /** Rebuilt by `ensureLiveQuery` after an interrupt, so mutable. */
   private promptQueue: AsyncPromptQueue<SDKUserMessage>;
   /** Rebuilt by `ensureLiveQuery` after an interrupt, so mutable. */
-  private query: Query;
+  private query: ChatQuery;
   private currentQueryModel: string | undefined;
   private readonly emitter: EventEmitter;
   private readonly pendingApprovals: PendingApprovals;
@@ -445,6 +459,27 @@ export class ClaudeSession {
   /** The `canUseTool` bridge, retained so a rebuilt query reuses the
    *  same closure over `pendingApprovals` and the emitter. */
   private readonly canUseTool: CanUseTool;
+  private readOnlyTurn = false;
+  /** Prompt uuid of the Ask turn, so only its own `result` ends the guard. */
+  private readOnlyPromptId: string | undefined;
+
+  // Auto-approved tools can skip canUseTool. The SDK runs PreToolUse before
+  // permission evaluation, including in sessions launched with Full access.
+  private readonly askPermissionHook: HookCallback = async (input) => {
+    if (!this.readOnlyTurn || input.hook_event_name !== "PreToolUse") return {};
+    // Ask turns cannot start subagents (Agent is denied), so a subagent call
+    // belongs to background work from an earlier turn and keeps its policy.
+    if (input.agent_id) return {};
+    const reason = askToolDenial(input.tool_name);
+    if (!reason) return {};
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+      },
+    };
+  };
   private readonly pluginPermissionHook: ReturnType<
     typeof createPluginPermissions
   >["hook"];
@@ -480,6 +515,7 @@ export class ClaudeSession {
    *  Reset to false at the start of each `sendTurn` so every new turn
    *  earns a fresh recovery chance; set true once recovery fires so a
    *  retry that fails the same way surfaces normally instead of looping. */
+  private importResumeFailure: Error | undefined;
   private resumeFallbackAttempted = false;
   /** True while a stale-resume rebuild is in flight, so the OLD
    *  `consumeMessages` loop unwinds silently (no `session-ended` /
@@ -504,7 +540,7 @@ export class ClaudeSession {
   private readonly pendingSteers = new Set<string>();
   /** Queries a Stop ended; see `retireForStop`. Their consumer loops may
    *  outlive the Stop, so they must stay silent once a replacement runs. */
-  private readonly retiredQueries = new WeakSet<Query>();
+  private readonly retiredQueries = new WeakSet<ChatQuery>();
   /** Aborting it sends the query's CLI process SIGTERM at once; `close()`
    *  alone only schedules that two seconds later. */
   private queryAbort = new AbortController();
@@ -576,20 +612,17 @@ export class ClaudeSession {
         void this.flushMcpTools();
       },
     });
-    this.canUseTool = permissions.canUseTool;
+    this.canUseTool = async (name, toolInput, options) => {
+      const message = this.readOnlyTurn && !options.agentID ? askToolDenial(name) : undefined;
+      return message
+        ? { behavior: "deny", message }
+        : permissions.canUseTool(name, toolInput, options);
+    };
     this.pluginPermissionHook = permissions.hook;
     this.resetPluginSessionRules = permissions.resetSessionRules;
     this.pluginBridgeGuard = permissions;
     const options = buildQueryOptions(input, this.canUseTool, permissions);
-    if (!input.managed)
-      options.hooks = {
-        PreToolUse: [
-          {
-            matcher: "^mcp__codemux__codemux_call_plugin_tool$",
-            hooks: [this.pluginPermissionHook],
-          },
-        ],
-      };
+    if (!input.managed) options.hooks = this.toolHooks();
     options.abortController = this.queryAbort;
 
     this.query = queryFactory({
@@ -605,6 +638,19 @@ export class ClaudeSession {
     });
 
     this.iterationTask = this.consumeMessages();
+  }
+
+  private toolHooks(): NonNullable<Options["hooks"]> {
+    return {
+      PreToolUse: [
+        {
+          matcher: "^mcp__codemux__codemux_call_plugin_tool$",
+          hooks: [async (input, ...args) =>
+            this.readOnlyTurn && !input.agent_id ? {} : this.pluginPermissionHook(input, ...args)],
+        },
+        { hooks: [this.askPermissionHook] },
+      ],
+    };
   }
 
   /** Drive the SDK's async iterator, forwarding every message to the
@@ -625,6 +671,9 @@ export class ClaudeSession {
         // (the replay inside `recoverFromStaleResume` is conditional).
         // One attempt per turn/eager-start; the error result is never
         // forwarded to the host while a recovery is possible.
+        if (this.startInput.localImport && this.isStaleResumeResult(message)) {
+          throw new Error("No conversation found with session ID");
+        }
         if (
           this.isStaleResumeResult(message) &&
           !this.resumeFallbackAttempted &&
@@ -658,6 +707,7 @@ export class ClaudeSession {
               this.pluginBridgeGuard.cancelCall(block.tool_use_id);
         this.observeSdkSessionId(message);
         this.settleSteers(message);
+        if (message.type === "result" && !parentToolUseId) this.settleReadOnlyTurn(message);
         this.emitter.notification("sdk-message", {
           threadId: this.threadId,
           message,
@@ -703,6 +753,7 @@ export class ClaudeSession {
       // Stale-resume can also surface as a thrown error from the
       // iterator rather than a `result` message. Same self-heal.
       if (
+        !this.startInput.localImport &&
         !this.resumeFallbackAttempted &&
         !this.closed &&
         !this.interrupting &&
@@ -724,6 +775,11 @@ export class ClaudeSession {
         this.queryDead = true;
         return;
       }
+      if (this.startInput.localImport && this.isStaleResumeError(err)) {
+        this.importResumeFailure = new Error(
+          "local_import_resume_failed: The original session could not be found in its working directory.",
+        );
+      }
       if (isAbortLikeError(err)) {
         this.emitter.notification("session-ended", {
           threadId: this.threadId,
@@ -733,7 +789,8 @@ export class ClaudeSession {
         this.emitter.notification("session-error", {
           threadId: this.threadId,
           error: {
-            message: err instanceof Error ? err.message : String(err),
+            message: this.importResumeFailure?.message ??
+              (err instanceof Error ? err.message : String(err)),
             stack: err instanceof Error ? err.stack ?? null : null,
           },
         });
@@ -868,10 +925,15 @@ export class ClaudeSession {
     if (this.closed) {
       throw new Error("session is closed");
     }
+    if (input.readOnly && /^\/[\w:.-]+(?:\s|$)/.test(input.text.trimStart())) {
+      throw new Error("Leave Ask mode to run a native command.");
+    }
     // If a prior interrupt killed the query, transparently rebuild a
     // resumed one before enqueuing this turn.
+    if (this.importResumeFailure) throw this.importResumeFailure;
     this.ensureLiveQuery(input.modelOverride);
     await this.flushMcpTools();
+    if (this.importResumeFailure) throw this.importResumeFailure;
     this.ensureLiveQuery(input.modelOverride);
     // If a per-turn model override was supplied, apply it before the
     // turn is dispatched. The SDK applies `setModel` to subsequent
@@ -889,12 +951,14 @@ export class ClaudeSession {
         });
       }
     }
-    this.mcpTurnActive = true;
     const msg = this.buildUserMessage(input.text, input.images);
+    this.mcpTurnActive = true;
     // The CLI echoes a prompt's uuid in `user_message_uuids` only when the
     // prompt carries one; the host relies on that echo to steer.
-    msg.uuid = crypto.randomUUID();
-    this.acceptsSteers = true;
+    msg.uuid = input.promptId ?? crypto.randomUUID();
+    this.readOnlyTurn = input.readOnly === true;
+    this.readOnlyPromptId = this.readOnlyTurn ? msg.uuid : undefined;
+    this.acceptsSteers = !this.readOnlyTurn;
     // Retain the turn and grant it one stale-resume recovery attempt
     // before it's dispatched, so a self-heal can replay it verbatim.
     this.lastUserMessage = msg;
@@ -925,6 +989,17 @@ export class ClaudeSession {
     this.mcpTurnActive = true;
     this.pendingSteers.add(input.uuid);
     this.promptQueue.push(msg);
+  }
+
+  /** End the Ask guard on its own prompt's `result`. A result for another
+   *  prompt (e.g. a CLI-started follow-up) leaves it armed. Results without
+   *  `user_message_uuids` cannot be attributed and end it as before. */
+  private settleReadOnlyTurn(message: SDKMessage): void {
+    if (!this.readOnlyTurn) return;
+    const uuids = (message as unknown as { user_message_uuids?: unknown }).user_message_uuids;
+    if (Array.isArray(uuids) && this.readOnlyPromptId && !uuids.includes(this.readOnlyPromptId)) return;
+    this.readOnlyTurn = false;
+    this.readOnlyPromptId = undefined;
   }
 
   /** Forget steers a top-level `result` reports as consumed. */
@@ -978,6 +1053,8 @@ export class ClaudeSession {
         });
       }
     } finally {
+      this.readOnlyTurn = false;
+      this.readOnlyPromptId = undefined;
       this.interrupting = false;
     }
   }
@@ -1052,7 +1129,9 @@ export class ClaudeSession {
     this.acceptsSteers = false;
     this.pluginBridgeGuard.clearTickets();
     const stop =
-      this.pendingSteers.size > 0 ? this.retireForStop() : this.softInterrupt();
+      this.readOnlyTurn || this.pendingSteers.size > 0
+        ? this.retireForStop()
+        : this.softInterrupt();
     this.stopTask = stop;
     try {
       await stop;
@@ -1174,15 +1253,7 @@ export class ClaudeSession {
       this.canUseTool,
       this.pluginBridgeGuard,
     );
-    if (!rebuildInput.managed)
-      options.hooks = {
-        PreToolUse: [
-          {
-            matcher: "^mcp__codemux__codemux_call_plugin_tool$",
-            hooks: [this.pluginPermissionHook],
-          },
-        ],
-      };
+    if (!rebuildInput.managed) options.hooks = this.toolHooks();
     this.queryAbort = new AbortController();
     options.abortController = this.queryAbort;
     this.query = queryFactory({ prompt: this.promptQueue, options });
@@ -1393,7 +1464,9 @@ export class ClaudeSession {
     if (this.closed) {
       throw new Error("session is closed");
     }
-    return this.query.initializationResult();
+    const result = await this.query.initializationResult();
+    if (this.importResumeFailure) throw this.importResumeFailure;
+    return result;
   }
 
   /** A managed first prompt must not race SDK initialization or its MCP

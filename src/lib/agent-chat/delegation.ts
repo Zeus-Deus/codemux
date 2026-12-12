@@ -9,6 +9,7 @@ import type {
   SubagentView,
   ToolCallItem,
 } from "./types";
+import { isRecord } from "@/lib/is-record";
 
 /**
  * Cross-provider delegation, frontend half of the shared contract.
@@ -49,10 +50,6 @@ const PROVIDER_KINDS: readonly string[] = [
 
 function isProviderKind(value: string): value is AgentChatProviderKind {
   return PROVIDER_KINDS.includes(value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function nonEmpty(value: unknown): string | null {

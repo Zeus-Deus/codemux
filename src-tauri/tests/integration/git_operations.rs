@@ -196,20 +196,6 @@ fn push_and_pull_with_nothing_to_do_succeed() {
     git_pull(&local).expect("pull with nothing should succeed");
 }
 
-#[test]
-fn log_respects_limit() {
-    let (_dir, repo) = create_test_repo();
-    for i in 1..=5 {
-        add_and_commit(&repo, &format!("lim{i}.txt"), "c", &format!("c{i}"));
-    }
-
-    let entries = git_log(&repo, 2).expect("log with limit");
-    assert_eq!(entries.len(), 2, "should respect limit=2");
-    assert_eq!(entries[0].message, "c5");
-    assert_eq!(entries[1].message, "c4");
-    assert!(!entries[0].time_ago.is_empty(), "time_ago should not be empty");
-}
-
 // ═══════════════════════════════════════
 // Worktree isolation
 // ═══════════════════════════════════════
@@ -231,13 +217,13 @@ fn worktree_status_and_log_are_isolated_from_main_checkout() {
 
     run_git(&wt_path, &["add", "wt-file.txt"]);
     commit(&wt_path, "wt-only-commit");
-    let main_log = git_log(&repo, 10).expect("main log");
+    let main_log = run_git(&repo, &["log", "--format=%s", "-10"]);
     assert!(
-        !main_log.iter().any(|e| e.message == "wt-only-commit"),
+        !main_log.lines().any(|message| message == "wt-only-commit"),
         "main log should not contain worktree's commit"
     );
-    let wt_log = git_log(&wt_path, 10).expect("wt log");
-    assert!(wt_log.iter().any(|e| e.message == "wt-only-commit"));
+    let wt_log = run_git(&wt_path, &["log", "--format=%s", "-10"]);
+    assert!(wt_log.lines().any(|message| message == "wt-only-commit"));
 
     git_remove_worktree(Path::new(&wt_path_str), Some("wt-iso"), true).expect("cleanup");
 }
@@ -301,102 +287,108 @@ fn status_and_merge_state_report_conflict_during_merge() {
 }
 
 #[test]
-fn check_conflicts_detects_conflicts() {
+fn mark_resolved_and_continue() {
     let dir = TempDir::new().expect("temp dir");
     let repo = create_conflict_scenario(&dir);
 
-    let result = check_merge_conflicts(&repo, "conflict-branch").expect("check");
-    assert!(result.has_conflicts, "should detect conflicts");
-    let paths: Vec<&str> = result.conflicting_files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(paths, ["conflict.txt"]);
+    let _ = std::process::Command::new("git")
+        .args(["merge", "conflict-branch", "--no-edit"])
+        .current_dir(&repo)
+        .output();
 
-    // The dry run must leave the repo clean and out of merge state.
-    assert!(git_status(&repo).expect("status after check").is_empty(), "repo should be clean after dry-run check");
-    assert!(!get_merge_state(&repo).expect("state after check").is_merging, "should not be merging after dry-run");
+    // Manually resolve by writing the file
+    write_file(&repo, "conflict.txt", "manually resolved\n");
+    run_git(&repo, &["add", "conflict.txt"]);
+
+    // Complete the merge
+    continue_merge(&repo, "merge complete").expect("continue merge");
+
+    // Should be clean now
+    let state = get_merge_state(&repo).expect("state");
+    assert!(!state.is_merging, "should not be merging after continue");
+
+    let log = run_git(&repo, &["log", "--oneline", "-1"]);
+    assert!(log.contains("merge complete"), "commit message should match");
 }
 
 #[test]
-fn check_conflicts_clean_merge() {
+fn abort_merge_restores_state() {
+    let dir = TempDir::new().expect("temp dir");
+    let repo = create_conflict_scenario(&dir);
+
+    let pre_merge_head = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    let _ = std::process::Command::new("git")
+        .args(["merge", "conflict-branch", "--no-edit"])
+        .current_dir(&repo)
+        .output();
+
+    // Verify we're in a merge state
+    let state = get_merge_state(&repo).expect("state during merge");
+    assert!(state.is_merging);
+
+    abort_merge(&repo).expect("abort");
+
+    // HEAD and content are back to the pre-merge commit
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]), pre_merge_head);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+        "main change\n"
+    );
+
+    // Should be clean
+    let state = get_merge_state(&repo).expect("state after abort");
+    assert!(!state.is_merging);
+    assert!(!state.is_rebasing);
+
+    let status = git_status(&repo).expect("status after abort");
+    assert!(status.is_empty(), "should be clean after abort");
+}
+
+#[test]
+fn merge_state_lists_every_conflicted_file() {
     let dir = TempDir::new().expect("temp dir");
     let repo = dir.path().to_path_buf();
     run_git(&repo, &["init"]);
-    write_file(&repo, "base.txt", "base\n");
-    run_git(&repo, &["add", "base.txt"]);
-    run_git(&repo, &[
-        "-c", "user.name=Test", "-c", "user.email=test@test.com",
-        "commit", "-m", "base",
-    ]);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "original\n");
+    }
+    run_git(&repo, &["add", "."]);
+    commit(&repo, "add three files");
 
-    // Create branch with non-conflicting change
-    run_git(&repo, &["checkout", "-b", "clean-branch"]);
-    write_file(&repo, "new-file.txt", "new content\n");
-    run_git(&repo, &["add", "new-file.txt"]);
-    commit(&repo, "add new file");
+    run_git(&repo, &["checkout", "-b", "feature"]);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "feature\n");
+    }
+    run_git(&repo, &["add", "."]);
+    commit(&repo, "feature edits all");
+
     run_git(&repo, &["checkout", "-"]);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "main\n");
+    }
+    run_git(&repo, &["add", "."]);
+    commit(&repo, "main edits all");
 
-    let result = check_merge_conflicts(&repo, "clean-branch").expect("check");
-    assert!(!result.has_conflicts, "should not have conflicts");
-    assert!(result.conflicting_files.is_empty());
+    let output = std::process::Command::new("git")
+        .args(["merge", "feature", "--no-edit"])
+        .current_dir(&repo)
+        .output()
+        .expect("run merge");
+    assert!(!output.status.success(), "merge should conflict");
 
-    // Repo should be clean
-    let status = git_status(&repo).expect("status");
-    assert!(status.is_empty(), "repo should be clean after dry-run");
-}
+    let state = get_merge_state(&repo).expect("merge state");
+    let mut conflicted: Vec<_> = state.conflicted_files.iter().map(|f| f.path.as_str()).collect();
+    conflicted.sort();
+    assert_eq!(conflicted, ["a.txt", "b.txt", "c.txt"]);
 
-#[test]
-fn check_conflicts_dirty_tree_errors() {
-    let (_dir, repo) = create_test_repo();
-    write_file(&repo, "dirty.txt", "uncommitted");
-
-    let result = check_merge_conflicts(&repo, "some-branch");
-    assert!(result.is_err(), "should refuse on dirty tree");
-    let err = result.unwrap_err();
-    assert!(err.contains("uncommitted"), "error should mention uncommitted changes: {}", err);
-}
-
-// ═══════════════════════════════════════
-// Resolver branch tests
-// ═══════════════════════════════════════
-
-#[test]
-fn create_resolver_branch_checks_out_named_temp_branch_without_moving_original() {
-    let dir = TempDir::new().expect("temp dir");
-    let repo = create_conflict_scenario(&dir);
-    let original_head = run_git(&repo, &["rev-parse", "HEAD"]);
-
-    let info = create_resolver_branch(&repo, "conflict-branch").expect("create resolver branch");
-
-    assert!(info.temp_branch.starts_with("bot/resolve-"), "branch name should start with bot/resolve-: {}", info.temp_branch);
-    assert!(info.temp_branch.contains("-into-"), "branch name should contain -into-: {}", info.temp_branch);
-    assert_eq!(run_git(&repo, &["branch", "--show-current"]), info.temp_branch);
-    assert!(info.conflicting_files.iter().any(|f| f.path == "conflict.txt"));
-    assert_eq!(
-        run_git(&repo, &["rev-parse", &info.original_branch]),
-        original_head,
-        "original branch should not have moved"
-    );
-}
-
-#[test]
-fn abort_resolution_cleans_up() {
-    let dir = TempDir::new().expect("temp dir");
-    let repo = create_conflict_scenario(&dir);
-
-    let info = create_resolver_branch(&repo, "conflict-branch").expect("create");
-
-    abort_resolution(&repo, &info.temp_branch, &info.original_branch).expect("abort");
-
-    // Should be back on original branch
-    let current = run_git(&repo, &["branch", "--show-current"]);
-    assert_eq!(current, info.original_branch);
-
-    // Temp branch should be deleted
-    let branches = run_git(&repo, &["branch"]);
-    assert!(!branches.contains(&info.temp_branch), "temp branch should be deleted");
-
-    // Repo should be clean
-    let status = git_status(&repo).expect("status");
-    assert!(status.is_empty(), "should be clean after abort");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        write_file(&repo, name, "resolved\n");
+    }
+    run_git(&repo, &["add", "."]);
+    continue_merge(&repo, "merge all three").expect("continue merge");
+    assert!(!get_merge_state(&repo).expect("state").is_merging);
+    assert!(git_status(&repo).expect("status").is_empty());
 }
 
 // ── Base Branch Diff Tests ──

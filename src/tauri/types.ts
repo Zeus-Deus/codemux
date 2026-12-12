@@ -625,7 +625,6 @@ export interface HandoffPacket {
 
 // ── Workspace & Layout ──
 
-export type LayoutPreset = "single" | "pair" | "quad" | "six" | "shell_browser";
 export type FileStatus =
   | "added"
   | "modified"
@@ -655,21 +654,6 @@ export interface MergeState {
   is_rebasing: boolean;
   merge_head: string | null;
   conflicted_files: ConflictFile[];
-}
-
-export interface ConflictCheckResult {
-  has_conflicts: boolean;
-  conflicting_files: ConflictFile[];
-  target_branch: string;
-}
-
-export interface MergeIntoBaseResult {
-  status: string;  // "merged", "conflicts", "already_up_to_date"
-  temp_branch: string | null;
-  source_branch: string;
-  conflicted_files: ConflictFile[];
-  /** A relative recovery path starts at the directory printed by `git rev-parse --git-common-dir`. */
-  recovery_dir: string | null;
 }
 
 export interface BaseBranchDiff {
@@ -1061,55 +1045,6 @@ export interface ModelSelection {
   context: string | null;
 }
 
-/** Step 12 Stage 1 — driver-equals-instance shim (`"claude"` /
- *  `"codex"` / `"opencode"`). v2 lifts this to a richer
- *  `(driver, instance)` map; today it round-trips with
- *  `AgentChatProviderKind` so any payload carrying either field
- *  decodes interchangeably. */
-export type ProviderInstanceId = AgentChatProviderKind;
-
-/** Step 12 Stage 1 — diagnostic snapshot returned by
- *  `opencode_check_availability`. Mirrors the Rust struct in
- *  `src-tauri/src/agent_provider/opencode/discovery.rs` field for
- *  field. The picker surface in later stages reads this verbatim;
- *  Stage 1 only wires the wrapper so consumers can land without
- *  schema churn when the live integration ships. */
-export interface OpenCodeAvailability {
-  installed: boolean;
-  binary_path: string | null;
-  version: string | null;
-  server_running: boolean;
-  server_url: string | null;
-}
-
-/** Step 12 Stage 2 — one model entry as returned by
- *  `opencode_list_models`. Mirrors the Rust `OpenCodeModel`
- *  struct in `src-tauri/src/agent_provider/opencode/client.rs`
- *  and is itself a flattened view over OpenCode's `/provider`
- *  envelope (the wire-format `Model` carries far more — cost,
- *  capabilities, release date — that Codemux does not need
- *  yet). Stage 3 maps each entry into `ChatModelInfo`. */
-export interface OpenCodeModel {
-  id: string;
-  name: string;
-  description: string | null;
-  variants: string[];
-  context_window: number | null;
-}
-
-/** Step 12 Stage 2 — one provider entry from
- *  `opencode_list_models`. Each entry is a flattened view over
- *  one `Provider` block from the `GET /provider` response, with
- *  `connected` derived from the top-level `connected: string[]`
- *  array. The picker rebuild (Stage 4) treats this list as the
- *  source of truth for the OpenCode model menu. */
-export interface OpenCodeProviderEntry {
-  id: string;
-  name: string;
-  connected: boolean;
-  models: Record<string, OpenCodeModel>;
-}
-
 /** Probe-backed health snapshot for one chat provider's local runtime,
  *  as returned by `agent_chat_provider_health`. Mirrors the Rust
  *  `ProviderHealthReport` in `src-tauri/src/agent_provider/health.rs`
@@ -1412,13 +1347,6 @@ export interface CodemuxConfigSnapshot {
   ai_resolver_strategy: string;
 }
 
-export interface ResolverBranchInfo {
-  temp_branch: string;
-  original_branch: string;
-  target_branch: string;
-  conflicting_files: ConflictFile[];
-}
-
 export interface PortInfoSnapshot {
   port: number;
   pid: number;
@@ -1669,10 +1597,6 @@ export interface ThemeColors {
   color15: string;
 }
 
-export interface ShellAppearance {
-  font_family: string;
-}
-
 // ── Search / Files ──
 
 export interface SearchResult {
@@ -1780,31 +1704,6 @@ export interface FileAttachmentInfo {
 // `src-tauri/src/web_remote/` exactly — serde serializes them
 // snake_case, so every field name below matches the Rust field name.
 // The `web-remote-state-changed` event payload is `WebRemoteStatus`.
-
-/** Persisted, user-controlled server config. Mirrors
- *  `web_remote::WebRemoteConfig`. */
-export interface WebRemoteConfig {
-  enabled: boolean;
-  port: number;
-  require_approval: boolean;
-  /** Which interfaces the server binds: `all` (0.0.0.0) | `tailscale`
-   *  (tailnet + loopback) | `loopback` (this device only). Optional so a
-   *  config persisted before the field existed loads as `all`; the Rust
-   *  payload always sends it. */
-  bind_scope?: WebRemoteBindScope;
-  /** Account mode (Stage A) master toggle. When on, a browser can sign in with
-   *  the desktop's Codemux account via `POST /api/pair-account` instead of a
-   *  pairing code. Optional so legacy configs load as off. */
-  account_mode_enabled?: boolean;
-  /** "Trust browsers on my account without approval" opt-out. When off
-   *  (default), account-minted sessions start pending approval regardless of
-   *  `require_approval`; when on they connect immediately. */
-  trust_account_browsers?: boolean;
-  /** Master toggle for the from-anywhere iroh (relay) transport. When on and
-   *  the server is enabled, the desktop binds an iroh endpoint reachable by
-   *  `node_id`. Optional so legacy configs load as off. */
-  relay_mode_enabled?: boolean;
-}
 
 /** Bind-scope choices for the remote server. Mirrors the `BIND_SCOPE_*`
  *  constants in `web_remote::mod`. */
@@ -2055,6 +1954,11 @@ export interface AgentChatTurnDiff {
   truncated: boolean;
 }
 
+export interface ChatForkDestination {
+  provider: AgentChatProviderKind;
+  model: string | null;
+}
+
 /** A chat forked by `agent_chat_fork_thread`, ready to open. */
 export interface ChatForkCreated {
   thread_id: string;
@@ -2071,6 +1975,7 @@ export interface ChatForkOrigin {
   source_exists: boolean;
   /** The fork's last copied transcript row; later rows are its own. */
   boundary_message_id: number | null;
+  copied_history?: boolean;
 }
 
 /** A paired phone-app session registered for push through the relay

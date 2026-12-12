@@ -1,6 +1,6 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const workflowMocks = vi.hoisted(() => ({ launch: vi.fn(), available: true }));
 const sideChatMocks = vi.hoisted(() => ({ start: vi.fn(), setRightPanelTab: vi.fn() }));
@@ -142,6 +142,7 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
     onAcceptPlan,
     onRejectPlan,
     onEnterSubagent,
+    subagentJumpRequest,
     onCancelQueued,
     onSendQueuedNow,
     onRevertTurn,
@@ -153,7 +154,8 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
     threadKey?: string | null;
     onAcceptPlan: (requestId: string) => void;
     onRejectPlan: (requestId: string) => void;
-    onEnterSubagent?: (subagentId: string) => void;
+    onEnterSubagent?: (subagentId: string, inMain?: boolean) => void;
+    subagentJumpRequest?: { cardId: string; subagentId?: string } | null;
     onCancelQueued?: (queuedId: string, text: string) => void;
     onSendQueuedNow?: (queuedId: string) => void;
     onRevertTurn?: (turnIndex: number) => void;
@@ -167,6 +169,8 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
       data-send-anchor-nonce={sendAnchor ? String(sendAnchor.nonce) : ""}
       data-send-anchor-client-nonce={sendAnchor?.clientNonce ?? ""}
       data-thread-key={threadKey ?? ""}
+      data-jump-card={subagentJumpRequest?.cardId}
+      data-jump-child={subagentJumpRequest?.subagentId}
       // Empty string encodes "no marker timestamp" (plain divider); a
       // numeric string is the parsed session `created_at` the pane wired
       // through for the D2 marker.
@@ -186,7 +190,7 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
           onEnterSubagent handler without mounting the full card. */}
       <button
         data-testid="enter-subagent"
-        onClick={() => onEnterSubagent?.("sub-1")}
+        onClick={(event) => onEnterSubagent?.("sub-1", event.ctrlKey || event.metaKey)}
       />
       {/* Dispatching a queued turn is a send, so it takes the same
           new-turn scroll contract as a composer submission. */}
@@ -662,6 +666,8 @@ vi.mock("@/stores/app-store", async (importOriginal) => ({
     ),
 }));
 
+const openImportedHistoryDraftMock = vi.fn();
+
 vi.mock("@/stores/chat-draft-store", () => ({
   useChatDraftStore: Object.assign(
     vi.fn((selector) =>
@@ -678,6 +684,7 @@ vi.mock("@/stores/chat-draft-store", () => ({
         setActiveDraft: setActiveDraftMock,
         markPromoted: markDraftPromotedMock,
         clearDraft: clearDraftMock,
+        openImportedHistoryDraft: openImportedHistoryDraftMock,
       }),
     },
   ),
@@ -995,10 +1002,10 @@ describe("AgentChatPane real cached provenance", () => {
       expect(markdown.querySelectorAll("img")).toHaveLength(0);
       expect(markdown.textContent).toContain("Remote");
       expect(markdown.textContent).toContain("Local");
-      expect(view.queryByTestId("composer")).toBeNull();
     };
     await waitFor(() => expect(view.container.querySelector('[data-message-id="user"]')).not.toBeNull());
     assertPassive();
+    expect(view.queryByTestId("composer")).toBeNull();
     interactWithCachedTranscript(view.container);
     expect(observeIntent).not.toHaveBeenCalled();
     await act(async () => metadata({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
@@ -1026,13 +1033,13 @@ describe("AgentChatPane real cached provenance", () => {
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     vi.mocked(agentChatGetSession).mockResolvedValueOnce({ imported_from: "claude:fixture" } as AgentChatSessionRecord);
     fireEvent.click(view.getByRole("button", { name: "Retry conversation check" }));
-    await waitFor(() => expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument());
+    await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
     interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
-  it("does not unlock an imported warm slice when stale live metadata completes after a switch", async () => {
+  it("keeps imported history passive when stale live metadata completes after a switch", async () => {
     let resolveOld!: (record: AgentChatSessionRecord | null) => void;
     let resolveCurrent!: (record: AgentChatSessionRecord | null) => void;
     useProviderRuntimeIntent.getState().observe("claude");
@@ -1044,8 +1051,8 @@ describe("AgentChatPane real cached provenance", () => {
     await act(async () => resolveCurrent({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
     await act(async () => resolveOld(null));
     interactWithCachedTranscript(view.container);
-    expect(view.queryByTestId("composer")).toBeNull();
-    expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument();
+    expect(view.getByTestId("composer")).toBeInTheDocument();
+    expect(useProviderRuntimeIntent.getState().providers.claude).toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
@@ -1067,15 +1074,15 @@ describe("AgentChatPane real startup composer", () => {
     });
   });
   afterEach(() => { setInputDraftMock.mockReset(); });
-  it("never mounts a writable real composer for unknown imported history even with upstream intent", async () => {
+  it("enables the real composer after identifying imported history", async () => {
     useProviderRuntimeIntent.getState().observe("claude");
     let metadata!: (record: AgentChatSessionRecord | null) => void;
     vi.mocked(agentChatGetSession).mockImplementationOnce(() => new Promise((r) => { metadata = r; }));
     const view = render(<TooltipProvider><AgentChatPane pane={pane} /></TooltipProvider>);
     expect(view.queryByRole("textbox")).toBeNull();
     await act(async () => metadata({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
-    expect(view.queryByRole("textbox")).toBeNull();
-    expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument();
+    expect(view.getByRole("textbox")).not.toHaveAttribute("readonly");
+    expect(view.queryByText(/Read-only copy/)).toBeNull();
     expect(agentChatStartSession).not.toHaveBeenCalled();
   });
   it("keeps the focused startup composer readonly on metadata failure and re-enables it after retry", async () => {
@@ -1194,7 +1201,7 @@ describe("AgentChatPane imported provenance", () => {
     useProviderRuntimeIntent.getState().reset();
   });
   afterEach(() => { vi.mocked(agentChatGetSession).mockReset().mockResolvedValue(null); });
-  it("blocks interaction while metadata loads, then shows a read-only imported copy even with a seeded model", async () => {
+  it("blocks interaction until metadata loads, then enables the imported composer", async () => {
     let resolve!: (record: AgentChatSessionRecord) => void;
     vi.mocked(agentChatGetSession).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
     const view = render(<AgentChatPane pane={pane} />);
@@ -1203,13 +1210,34 @@ describe("AgentChatPane imported provenance", () => {
     fireEvent.pointerDown(view.container.firstElementChild!);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     await act(async () => resolve({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
-    expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument();
-    expect(view.queryByTestId("composer")).toBeNull();
+    expect(view.getByTestId("composer")).toHaveAttribute("data-session-ready", "true");
+    expect(view.queryByText(/Read-only copy/)).toBeNull();
     fireEvent.pointerDown(view.container.firstElementChild!);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
   });
+  it("sends to the imported thread and offers a new draft with history on resume failure", async () => {
+    vi.mocked(agentChatGetSession).mockResolvedValueOnce({ imported_from: "claude" } as AgentChatSessionRecord);
+    vi.mocked(agentChatSendTurn).mockRejectedValueOnce(
+      "local_import_resume_failed: The original working directory is unavailable.",
+    );
+    currentSliceOverrides["thread-x"].inputDraft = "Continue the parser change";
+    const view = render(<AgentChatPane pane={pane} />);
+    fireEvent.click(await view.findByTestId("composer-submit"));
+    expect(agentChatSendTurn).toHaveBeenCalledWith("claude", expect.objectContaining({
+      thread_id: "thread-x",
+      display_text: "Continue the parser change",
+    }));
+    expect(await view.findByText(/The original working directory is unavailable/)).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: "Start new chat with this history as context" }));
+    expect(openImportedHistoryDraftMock).toHaveBeenCalledWith(
+      "thread-x",
+      "Continue the parser change",
+    );
+    expect(agentChatStartSession).not.toHaveBeenCalled();
+  });
+
   it("rechecks provenance when the thread changes, and fails closed with a retry", async () => {
     vi.mocked(agentChatGetSession).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Metadata unavailable")).mockResolvedValueOnce({ imported_from: "codex:fixture" } as AgentChatSessionRecord);
     const view = render(<AgentChatPane pane={pane} />);
@@ -1219,7 +1247,7 @@ describe("AgentChatPane imported provenance", () => {
     await waitFor(() => expect(view.getByText(/Metadata unavailable/)).toBeInTheDocument());
     expect(view.queryByTestId("composer")).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Retry conversation check" }));
-    await waitFor(() => expect(view.getByText("Imported conversation · Read-only copy")).toBeInTheDocument());
+    await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
   });
 });
 
@@ -1592,7 +1620,7 @@ describe("AgentChatPane turn revert", () => {
 
     fireEvent.click(document.querySelector('[data-testid="revert-turn-confirm"]')!);
     await waitFor(() => {
-      expect(vi.mocked(agentChatRevertTurnCheckpoint)).toHaveBeenCalledWith("thread-x", 1);
+      expect(vi.mocked(agentChatRevertTurnCheckpoint)).toHaveBeenCalledWith("thread-x", 1, true);
     });
     await waitFor(() => {
       expect(setInputDraftMock).toHaveBeenCalledWith("thread-x", "Rename the helper");
@@ -1608,6 +1636,33 @@ describe("AgentChatPane turn revert", () => {
     await waitFor(() => {
       expect(vi.mocked(agentChatUndoTurnRevert)).toHaveBeenCalledWith("thread-x");
     });
+  });
+
+  it("can rewind the conversation and keep the workspace changes", async () => {
+    const success = vi.spyOn(toast, "success");
+    const { container } = render(<AgentChatPane pane={pane} />);
+    const { agentChatRevertTurnCheckpoint, agentChatUndoTurnRevert } =
+      await import("@/tauri/commands");
+    await waitFor(() => {
+      fireEvent.click(container.querySelector('[data-testid="revert-turn"]')!);
+      expect(screen.getByRole("alertdialog")).toBeTruthy();
+    });
+    expect(screen.getByRole<HTMLInputElement>("radio", {
+      name: "Rewind conversation and files",
+    }).checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", {
+      name: "Rewind conversation only (keep file changes)",
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Revert turn" }));
+    await waitFor(() => {
+      expect(vi.mocked(agentChatRevertTurnCheckpoint)).toHaveBeenCalledWith("thread-x", 1, false);
+      expect(setInputDraftMock).toHaveBeenCalledWith("thread-x", "Rename the helper");
+      expect(success).toHaveBeenCalledWith("Turn reverted", expect.objectContaining({
+        description: "Prompt restored to the composer.",
+      }));
+    });
+    expect(success.mock.calls.find(([message]) => message === "Turn reverted")?.[1]?.action).toBeUndefined();
+    expect(agentChatUndoTurnRevert).not.toHaveBeenCalled();
   });
 
   it("keeps the prompt and the undo when the transcript refresh fails", async () => {
@@ -1892,33 +1947,46 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     vi.mocked(agentChatListMessages).mockResolvedValue([]);
   });
 
-  it("swaps the transcript for the breadcrumb + read-only drill-in on enter, keeps the parent-bound composer, and Esc returns", async () => {
+  it("swaps the transcript for the breadcrumb + read-only drill-in on enter, and Esc returns", async () => {
     const { container } = render(<AgentChatPane pane={pane} />);
     await act(async () => {});
 
     // Orchestrator mode: the (mocked) transcript is shown, no breadcrumb.
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
-    const region = () => container.querySelector('[data-testid="composer"]')!.parentElement!;
-    expect(region()).toHaveClass("absolute");
 
     // Enter the subagent via the real onEnterSubagent handler.
-    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!);
+    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
 
     // Drill-in mode: transcript gone, breadcrumb + read-only banner shown.
     expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
-    expect(container.textContent).toContain("Orchestrator");
-    expect(container.textContent).toContain("Read-only view of the");
+    expect(container.textContent).toContain("Open parent");
+    expect(container.textContent).toContain("Read-only. Message the parent");
     // The drill-in shows the subagent name in both the banner and breadcrumb.
     expect(container.textContent).toContain("Explore");
-    // The composer stays parent-bound (design: "steering goes to the
-    // orchestrator").
-    expect(container.querySelector('[data-testid="composer"]')).not.toBeNull();
-    expect(region()).not.toHaveClass("absolute");
 
     // Esc returns to the orchestrator transcript.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
-    expect(region()).toHaveClass("absolute");
+  });
+
+  it("opens the right-panel tab by default and jumps to the spawning card from the main view", async () => {
+    const { container, getByRole } = render(<AgentChatPane pane={pane} />);
+    await act(async () => {});
+    const spawn = () => container.querySelector('[data-testid="enter-subagent"]')!;
+    fireEvent.click(spawn());
+    expect(sideChatMocks.setRightPanelTab).toHaveBeenCalledWith(
+      "ws-home", "subagent:thread-x:sub-1",
+    );
+    expect(container.querySelector('[data-testid="transcript"]')).not.toBeNull();
+
+    fireEvent.click(spawn(), { ctrlKey: true });
+    expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
+    expect(container.querySelector('[data-testid="composer"]')).toBeNull();
+    fireEvent.click(getByRole("button", { name: "Open parent" }));
+    const transcript = container.querySelector('[data-testid="transcript"]');
+    expect(transcript).toHaveAttribute("data-jump-card", subagentMessage.id);
+    expect(transcript).toHaveAttribute("data-jump-child", "sub-1");
+    expect(container.querySelector('[data-testid="composer"]')).not.toBeNull();
   });
 
   it("hides the composer's running-subagents strip while drilled into a subagent, and shows it again on Esc", async () => {
@@ -1932,7 +2000,7 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
       container.querySelector(`[data-testid="composer-top-strip"] ${runningRow}`),
     ).not.toBeNull();
 
-    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!);
+    fireEvent.click(container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
     // Design: the strip only shows in the conversation view.
     expect(container.querySelector('[data-testid="composer-strip"]')).toBeNull();
 
@@ -1946,7 +2014,7 @@ describe("AgentChatPane subagent drill-in (viewMode swap)", () => {
     const view = render(<AgentChatPane pane={pane} />);
     expect(await view.findByText("Remote task updates paused")).toBeInTheDocument();
 
-    fireEvent.click(view.container.querySelector('[data-testid="enter-subagent"]')!);
+    fireEvent.click(view.container.querySelector('[data-testid="enter-subagent"]')!, { ctrlKey: true });
     const rows = view.container.querySelectorAll('[data-testid="composer-strip-row"]');
     expect([...rows].map((row) => row.getAttribute("data-kind"))).toEqual(["error"]);
     fireEvent.click(view.getByRole("button", { name: "Retry remote task updates" }));
@@ -3385,20 +3453,20 @@ describe("AgentChatPane Grok live capability reconciliation", () => {
     );
   });
 
-  it("does not expose Plan or Ask as client-controlled Grok modes", async () => {
+  it("keeps the existing native permission mode when activating Ask", async () => {
     currentSliceOverrides = {
       "thread-x": { model: "grok-4.6", permissionMode: "agent" },
     };
     const { getByTestId } = render(<AgentChatPane pane={grokPane} />);
     await act(async () => {});
 
-    fireEvent.click(getByTestId("mode-activate-plan"));
-    fireEvent.click(getByTestId("mode-activate-ask"));
+    await act(async () => fireEvent.click(getByTestId("mode-activate-plan")));
+    await act(async () => fireEvent.click(getByTestId("mode-activate-ask")));
 
     expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatStopSession).not.toHaveBeenCalled();
-    expect(setModeMock).not.toHaveBeenCalled();
+    expect(setModeMock).toHaveBeenCalledExactlyOnceWith("thread-x", "ask");
     expect(setPermissionModeMock).not.toHaveBeenCalled();
   });
 
@@ -3765,15 +3833,28 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
   });
   afterEach(() => cleanup());
 
-  it.each([
-    ["ask", "bypassPermissions"],
-    ["plan", "default"],
-  ] as const)("removing the %s pill with prior %s restarts the session — does NOT call agentChatSetPermissionMode", async (mode, prior) => {
+  it("removing Ask keeps the chat's normal permissions and session", async () => {
+    currentSliceOverrides = {
+      "thread-x": { mode: "ask", permissionMode: "bypassPermissions" },
+    };
+
+    const { getByTestId } = render(<AgentChatPane pane={pane} />);
+    await act(async () => {});
+    fireEvent.click(getByTestId("mode-remove"));
+
+    expect(setModeMock).toHaveBeenCalledWith("thread-x", "default");
+    expect(setPermissionModeMock).not.toHaveBeenCalled();
+    expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
+    expect(agentChatStartSession).not.toHaveBeenCalled();
+    expect(agentChatStopSession).not.toHaveBeenCalled();
+  });
+
+  it("removing Plan pill with prior 'default' uses the same restart pattern", async () => {
     currentSliceOverrides = {
       "thread-x": {
-        mode,
-        modePriorPermissionMode: prior,
-        permissionMode: "plan", // session is currently in plan
+        mode: "plan",
+        modePriorPermissionMode: "default",
+        permissionMode: "plan",
         sessionLaunchMode: "plan",
       },
     };
@@ -3784,26 +3865,15 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
       '[data-testid="mode-remove"]',
     ) as HTMLButtonElement;
     removeBtn.click();
-    // restartSessionWith fires-and-forgets an async IIFE — yield once
-    // to let the agentChatStartSession await resolve.
     await Promise.resolve();
     await Promise.resolve();
 
-    // The bug we are guarding against: live setter would reject with
-    // "Cannot set permission mode to bypassPermissions because the
-    // session was not launched with --dangerously-skip-permissions".
     expect(agentChatSetPermissionMode).not.toHaveBeenCalled();
-    // Silent restart re-launches with the prior mode in launch params
-    // so the SDK re-applies `--dangerously-skip-permissions`.
     expect(agentChatStartSession).toHaveBeenCalled();
     const startInput = vi.mocked(agentChatStartSession).mock.calls[0][2];
-    expect(startInput.thread_id).toBe("thread-x");
-    expect(startInput.permission_mode).toBe(prior);
-    // UI snap: slice.permissionMode flips immediately, slice.mode
-    // returns to "default", priorPermissionMode is cleared.
-    expect(setPermissionModeMock).toHaveBeenCalledWith("thread-x", prior);
+    expect(startInput.permission_mode).toBe("default");
+    expect(setPermissionModeMock).toHaveBeenCalledWith("thread-x", "default");
     expect(setModeMock).toHaveBeenCalledWith("thread-x", "default");
-    expect(setModePriorMock).toHaveBeenCalledWith("thread-x", null);
   });
 
   it("OpenCode enters and leaves Plan through the live setter, never a restart", async () => {
@@ -3879,7 +3949,7 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
     );
     cleanup();
 
-    const sendWith = async (mode: "plan" | "default") => {
+    const sendWith = async (mode: "plan" | "ask" | "default") => {
       currentSliceOverrides = {
         "thread-x": { mode, permissionMode: "workspace-write" },
       };
@@ -3897,6 +3967,7 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
         .permission_mode_override;
     };
     expect(await sendWith("plan")).toBe("plan");
+    expect(await sendWith("ask")).toBe("ask");
     // With the pill off the send names the thread's own mode, leaving Plan.
     expect(await sendWith("default")).toBe("workspace-write");
 
@@ -4001,9 +4072,9 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
     it("ignores a second mode change while the first waits on the provider", async () => {
       currentSliceOverrides = {
         "thread-x": {
-          mode: "ask",
+          mode: "plan",
           modePriorPermissionMode: "bypassPermissions",
-          permissionMode: "bypassPermissions",
+          permissionMode: "plan",
         },
       };
       liveSlice();
@@ -4024,7 +4095,7 @@ describe("AgentChatPane handleModeRemove silent-restart", () => {
       expect(currentSliceOverrides["thread-x"]?.mode).toBe("debug");
     });
 
-    it("OpenCode: Ask → Debug (the Shift+Tab cycle) leaves Plan first", async () => {
+    it("OpenCode: Ask → Debug keeps the restored chat permissions", async () => {
       currentSliceOverrides = {
         "thread-x": { permissionMode: "bypassPermissions" },
       };
@@ -4705,7 +4776,7 @@ describe("AgentChatPane /btw", () => {
   });
 
   it("refuses unsupported providers and keeps the draft", async () => {
-    await submit("/btw anything", { provider: "cursor" as never });
+    await submit("/btw anything", { provider: "grok" as never });
     expect(sideChatMocks.start).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
     expect(setInputDraftMock).not.toHaveBeenCalledWith("thread-x", "");

@@ -117,7 +117,6 @@ pub struct PlatformManifest {
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
-pub type PluginManifest = PlatformManifest;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformCompatibility {

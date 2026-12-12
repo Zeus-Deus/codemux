@@ -1,7 +1,7 @@
-import { ArrowRight, Bot, HelpCircle, Lightbulb, ListTree, X } from "lucide-react";
+import { ArrowRight, Bot, ChevronDown, HelpCircle, Lightbulb, ListTree, X } from "lucide-react";
 import { ContribBoundary, ContribRender } from "@/contrib/react/boundary";
 import { usePluginToolRenderer } from "@/contrib/tool-renderers";
-import { memo, useState } from "react";
+import { memo, useContext, useEffect, useState } from "react";
 
 import {
   Trace,
@@ -15,10 +15,14 @@ import {
   type TraceStatus,
 } from "@/components/ui/trace";
 import { presentationToolName } from "@/lib/agent-chat/native-tool-call";
-import type { SubagentRunItem } from "@/lib/agent-chat/types";
+import type { SubagentRunItem, SubagentView } from "@/lib/agent-chat/types";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
+import { subagentMetaLine, subagentRowTitle } from "@/lib/agent-chat/subagents";
+
+import { SubagentUsage } from "./SubagentUsage";
+import { SubagentNavigationContext, subagentClickProps, type OpenSubagent } from "./subagent-navigation";
 
 import type { ActivityStep, WorkEntry } from "./transcript-slots";
 import { TickingText } from "./TickingText";
@@ -91,6 +95,14 @@ export const ActivityBlock = memo(function ActivityBlock({
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
+  const { jump } = useContext(SubagentNavigationContext);
+  const targeted = jump && items.some((item) => item.id === jump.cardId);
+  useEffect(() => {
+    if (targeted && jump?.subagentId) {
+      setOpen(true);
+      setShowAll(true);
+    }
+  }, [targeted, jump]);
 
   const latest = items[items.length - 1];
   if (!latest) return null;
@@ -403,8 +415,7 @@ function StepBody({ step }: { step: Extract<ActivityStep, { kind: "tool_call" }>
   return <ToolCallBody item={step} />;
 }
 
-/** A subagent run inside the work log. Its detail lives in the Subagents
- *  panel, so the line opens that panel instead of expanding inline. */
+/** One spawn wave in the work log. An individual row opens its transcript. */
 function SubagentRunLine({
   run,
   workspaceId,
@@ -412,35 +423,74 @@ function SubagentRunLine({
   run: SubagentRunItem;
   workspaceId?: string | null;
 }) {
-  const selected = useUIStore((state) =>
-    workspaceId ? state.rightPanelTabs[workspaceId] === "subagents" : false,
-  );
+  const { open: openSubagent, jump } = useContext(SubagentNavigationContext);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (jump?.cardId === run.id && jump.subagentId) setExpanded(true);
+  }, [jump, run.id]);
+
   const setRightPanelTab = useUIStore((state) => state.setRightPanelTab);
   const status = subagentRunStatus(run);
   const count = run.subagents.length;
+  const open: OpenSubagent | undefined = openSubagent ?? (workspaceId
+    ? () => setRightPanelTab(workspaceId, "subagents")
+    : undefined);
+  const groupUsage = run.subagents.reduce<Pick<SubagentView, "totalTokens" | "costUsd">>((usage, agent) => ({
+    totalTokens: agent.totalTokens == null ? usage.totalTokens : (usage.totalTokens ?? 0) + agent.totalTokens,
+    costUsd: agent.costUsd == null ? usage.costUsd : (usage.costUsd ?? 0) + agent.costUsd,
+  }), {});
+
+  if (count === 1) return <SubagentRunButton view={run.subagents[0]} open={open} />;
+  return (
+    <TraceCollapsible
+      open={expanded}
+      onOpenChange={setExpanded}
+    >
+      <TraceCollapsibleTrigger aria-label={`View ${count} subagents`}>
+        <TraceLine status={traceStatus(status)}>
+          <TraceIcon><Bot /></TraceIcon>
+          <TraceTitle>
+            {status === "running" ? "Running" : "Ran"} {count} subagents{" "}
+            <span className="text-subtle-foreground">{subagentPreview(run.subagents)}</span>
+          </TraceTitle>
+          <SubagentUsage view={groupUsage} className={cn(META_CLASS, "text-subtle-foreground")} />
+          <TickingText
+            active={status === "running"}
+            className={cn(META_CLASS, "shrink-0 whitespace-nowrap text-subtle-foreground")}
+            compute={(now) => subagentRunMeta(run, now)}
+          />
+          <TraceIcon><ChevronDown className={cn(expanded && "rotate-180")} /></TraceIcon>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className={NESTED_CONTENT_CLASS}>
+        <Trace>
+          {run.subagents.map((view) => <SubagentRunButton key={view.id} view={view} open={open} />)}
+        </Trace>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+function SubagentRunButton({ view, open }: { view: SubagentView; open?: OpenSubagent }) {
+  const status = subagentRunStatus({ subagents: [view] });
+  const title = subagentRowTitle(view);
   return (
     <button
       type="button"
-      onClick={() => {
-        if (workspaceId) setRightPanelTab(workspaceId, "subagents");
-      }}
-      disabled={!workspaceId}
-      aria-pressed={selected}
-      aria-label={`View ${count} subagent${count === 1 ? "" : "s"}`}
-      className={cn("group/subagents disabled:cursor-default", selected && "text-foreground")}
+      disabled={!open}
+      aria-label={`Open ${title}`}
+      data-subagent-id={view.id}
+      className="group/subagents rounded-sm disabled:cursor-default"
+      {...subagentClickProps((inMain) => open?.(view.id, inMain))}
     >
-      <TraceLine status={traceStatus(status)} className={cn(selected && "text-foreground")}>
-        <TraceIcon>
-          <Bot />
-        </TraceIcon>
-        <TraceTitle>
-          {status === "running" ? "Running" : "Ran"} {count} subagent{count === 1 ? "" : "s"}{" "}
-          <span className="text-subtle-foreground">{subagentPreview(run.subagents)}</span>
-        </TraceTitle>
+      <TraceLine status={traceStatus(status)}>
+        <TraceIcon><Bot /></TraceIcon>
+        <TraceTitle>{title}</TraceTitle>
+        <SubagentUsage view={view} className={cn(META_CLASS, "text-subtle-foreground")} />
         <TickingText
           active={status === "running"}
-          className={cn(META_CLASS, "shrink-0 whitespace-nowrap text-subtle-foreground tabular-nums")}
-          compute={(now) => subagentRunMeta(run, now)}
+          className={cn(META_CLASS, "shrink-0 whitespace-nowrap text-subtle-foreground")}
+          compute={(now) => subagentMetaLine(view, now)}
         />
         <TraceIcon>
           <ArrowRight className="size-3 transition-transform duration-150 group-hover/subagents:translate-x-0.5" />

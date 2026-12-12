@@ -184,7 +184,6 @@ vi.mock("@/stores/settings-store", () => ({
     { getState: () => ({ load: vi.fn(), set: setLocalSetting }) },
   ),
   // Appearance selectors read by AppShell to apply palette/density attrs.
-  selectPalette: () => "cool",
   selectDensity: () => "comfortable",
   selectReduceMotion: () => false,
 }));

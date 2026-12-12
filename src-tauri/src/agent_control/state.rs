@@ -61,6 +61,13 @@ pub struct PendingApproval {
     #[serde(skip)]
     pub(crate) questions: Option<Value>,
 }
+impl PendingApproval {
+    pub(crate) fn is_user_question(&self) -> bool {
+        self.request_kind == "user-input"
+            && !crate::agent_provider::questions::is_tool_approval_question(self.questions.as_ref())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ThreadRuntimeView {
     pub phase: String,
@@ -532,11 +539,12 @@ impl NativeControlState {
         self.runtime.lock().unwrap().get(thread)?
             .view.pending_approvals.iter().find(|p| p.outside_handle == handle).cloned()
     }
-    /// The kind of a current request, by its provider id.
-    pub(crate) fn request_kind(&self, thread: &str, request: &str) -> Option<String> {
-        self.runtime.lock().unwrap().get(thread)?
-            .view.pending_approvals.iter().find(|p| p.request_id == request)
-            .map(|p| p.request_kind.clone())
+    /// Whether a current provider request accepts a clarification answer.
+    pub(crate) fn request_is_user_question(&self, thread: &str, request: &str) -> bool {
+        self.runtime.lock().unwrap().get(thread).is_some_and(|entry| {
+            entry.view.pending_approvals.iter()
+                .any(|pending| pending.request_id == request && pending.is_user_question())
+        })
     }
     pub(crate) fn provider_request_for_handle(&self, thread: &str, handle: &str) -> Option<String> {
         self.runtime.lock().unwrap().get(thread)?

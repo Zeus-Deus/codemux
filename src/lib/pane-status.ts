@@ -5,6 +5,7 @@ import type {
   PaneNodeSnapshot,
   SurfaceSnapshot,
 } from "@/tauri/types";
+import { leafPaneIds } from "@/lib/pane-navigation";
 
 /** The one priority ladder, shared verbatim with `state_impl.rs::PaneStatus`.
  *
@@ -81,21 +82,13 @@ export function getHighestPriorityStatus(
   return best === "idle" ? null : (best as ActivePaneStatus);
 }
 
-/** Collect all pane IDs from a surface's layout tree. */
-function collectPaneIds(node: PaneNodeSnapshot): string[] {
-  if (node.kind === "split") {
-    return node.children.flatMap(collectPaneIds);
-  }
-  return [node.pane_id];
-}
-
 /** Get the highest priority status across all panes in surfaces. */
 export function getWorkspaceStatus(
   surfaces: SurfaceSnapshot[],
   paneStatuses: Record<string, PaneStatus>,
 ): ActivePaneStatus | null {
   const statuses = surfaces.flatMap((s) =>
-    collectPaneIds(s.root).map((id) => paneStatuses[id]),
+    leafPaneIds(s.root).map((id) => paneStatuses[id]),
   );
   return getHighestPriorityStatus(statuses);
 }

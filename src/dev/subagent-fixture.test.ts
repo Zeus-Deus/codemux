@@ -23,7 +23,7 @@ import { subagentTurnEnvelopes } from "./mock-fixtures";
  * reconciliation).
  */
 describe("subagentTurnEnvelopes seed", () => {
-  it("replays into the two-subagent design card", () => {
+  it("replays into the two-subagent design card with one nested child", () => {
     const payloads = subagentTurnEnvelopes("t-mock", "turn-mock").map((e) =>
       JSON.stringify(e),
     );
@@ -33,7 +33,13 @@ describe("subagentTurnEnvelopes seed", () => {
       (m): m is SubagentRunItem => m.kind === "subagent_run",
     );
     expect(card).toBeDefined();
-    expect(card!.subagents.map((s) => s.id)).toEqual(["impl", "verify"]);
+    // Nested children share the card, linked to the subagent that spawned them.
+    expect(
+      card!.subagents.filter((s) => !s.parentSubagentId).map((s) => s.id),
+    ).toEqual(["impl", "verify"]);
+    const review = findSubagentView(state.messages, "allowlist-review")!;
+    expect(review.parentSubagentId).toBe("impl");
+    expect(review.status).toBe("completed");
 
     const impl = findSubagentView(state.messages, "impl")!;
     expect(impl.status).toBe("completed");

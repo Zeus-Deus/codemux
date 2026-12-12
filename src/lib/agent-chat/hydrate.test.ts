@@ -734,6 +734,33 @@ describe("replayPayloads", () => {
     expect(runningSubagentEntries(state.messages)).toHaveLength(0);
   });
 
+  it("restores nested child transcripts, usage and terminal status", () => {
+    const state = replayPayloads([
+      user("Delegate"),
+      event({
+        type: "subagent_updated", thread_id: "t",
+        subagent: { subagent_id: "parent", status: "running" },
+      }),
+      event({
+        type: "subagent_updated", thread_id: "t",
+        subagent: { subagent_id: "nested", parent_subagent_id: "parent", status: "running" },
+      }),
+      event({
+        type: "item_completed", thread_id: "t", turn_id: "turn-1", subagent_id: "nested",
+        item: { kind: "assistant_text", text: "Nested report" },
+      }),
+      event({
+        type: "subagent_updated", thread_id: "t",
+        subagent: { subagent_id: "nested", status: "completed", total_tokens: 4321, cost_usd: 0.02 },
+      }),
+    ]);
+    expect(findSubagentView(state.messages, "parent")).toMatchObject({ status: "interrupted", items: [] });
+    expect(findSubagentView(state.messages, "nested")).toMatchObject({
+      parentSubagentId: "parent", totalTokens: 4321, costUsd: 0.02, status: "completed",
+      items: [{ text: "Nested report" }],
+    });
+  });
+
   it("stamps the forced settle with the last persisted row time, not mount time", () => {
     // A thread rebuilt from disk has real timestamps for when it started
     // and for when it stopped producing — mount time is neither. Stamping

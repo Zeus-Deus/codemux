@@ -1,6 +1,6 @@
 //! Tunnel auto-reconnect supervisor.
 //!
-//! Wraps `TunnelHandle` with retry logic so a transient SSH failure
+//! Owns the SSH tunnel process with retry logic so a transient SSH failure
 //! (WiFi flap, laptop sleep/wake, remote sshd restart) doesn't strand
 //! a workspace's daemon. Matches the cadence superset-sh uses in
 //! their `tunnel-client.ts`:

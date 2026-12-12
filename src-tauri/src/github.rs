@@ -334,15 +334,6 @@ pub struct PrReviewThread {
     pub comments: Vec<PrThreadComment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeploymentInfo {
-    pub id: u64,
-    pub environment: String,
-    pub state: String,
-    pub url: Option<String>,
-    pub created_at: String,
-}
-
 // ── PR timeline ──
 //
 // The host's own history of a pull request, mapped to the handful of
@@ -2520,9 +2511,10 @@ fn promote_primary_pr(prs: &mut [SourcedPr]) {
     }
 }
 
-/// What a workspace-wide PR lookup should do to the stored set. Mirrors
-/// [`BranchPrOutcome`] arm for arm, for the same reason: an unanswerable
-/// lookup must never be mistaken for an authoritative empty set.
+/// What a workspace-wide PR lookup should do to the stored set. The three
+/// arms are load-bearing: an unanswerable lookup must never be mistaken for
+/// an authoritative empty set, or a dropped network / expired `gh` token
+/// would wipe every badge in the sidebar.
 #[derive(Debug, Clone)]
 pub enum WorkspacePrsOutcome {
     Write(Vec<SourcedPr>),
@@ -2549,7 +2541,7 @@ pub fn workspace_prs_outcome(lookup: Result<Vec<SourcedPr>, String>) -> Workspac
 /// work. The fallback badges **open PRs only**, so a `gh pr checkout` of
 /// somebody's merged PR cannot leave its badge behind.
 ///
-/// The three-way [`BranchPrOutcome`] contract is preserved exactly: an
+/// The three-way [`WorkspacePrsOutcome`] contract is preserved exactly: an
 /// unanswerable *current-branch* lookup is still `Err` (preserve the badge),
 /// while a failure inside the fallback collapses to `Ok(None)` — the current
 /// branch already answered "no PR" authoritatively, and a missing bonus badge
@@ -2563,33 +2555,6 @@ pub fn get_workspace_pr(repo_path: &Path) -> Result<Option<PullRequestInfo>, Str
         return Ok(None);
     }
     Ok(get_side_branch_pr(repo_path, &lookup).unwrap_or(None))
-}
-
-/// What a branch-PR lookup should do to a workspace's stored association.
-///
-/// The three arms are load-bearing and deliberately not collapsible: an
-/// unanswerable lookup must not be mistaken for an authoritative "no PR", or a
-/// dropped network / expired `gh` token would wipe every badge in the sidebar.
-#[derive(Debug, Clone)]
-pub enum BranchPrOutcome {
-    /// A PR is associated with the branch — store it.
-    Write(PullRequestInfo),
-    /// The lookup succeeded and the branch genuinely has no PR — clear any
-    /// stored association, including a merged/closed one.
-    Clear,
-    /// The lookup could not answer (gh failed or timed out, detached HEAD) —
-    /// keep whatever is already stored.
-    Preserve,
-}
-
-/// Single decision point shared by `refresh_workspace_pr` and both background
-/// pollers, so the match/empty/error matrix can't drift between them.
-pub fn branch_pr_outcome(lookup: Result<Option<PullRequestInfo>, String>) -> BranchPrOutcome {
-    match lookup {
-        Ok(Some(pr)) => BranchPrOutcome::Write(pr),
-        Ok(None) => BranchPrOutcome::Clear,
-        Err(_) => BranchPrOutcome::Preserve,
-    }
 }
 
 pub fn create_pull_request(
@@ -3838,78 +3803,6 @@ fn is_stale_anchor_error(error: &str) -> bool {
         || error.contains("must be part of the same hunk")
 }
 
-pub fn get_pr_deployments(
-    repo_path: &Path,
-    pr_number: u32,
-) -> Result<Vec<DeploymentInfo>, String> {
-    let nwo = get_repo_nwo(repo_path)?;
-
-    // Get the PR head SHA to filter deployments
-    let pr_json = run_gh_optional(
-        repo_path,
-        &["pr", "view", &pr_number.to_string(), "--json", "headRefOid", "--jq", ".headRefOid"],
-    );
-
-    let endpoint = if let Some(sha) = &pr_json {
-        format!("repos/{}/deployments?per_page=5&sha={}", nwo, sha)
-    } else {
-        format!("repos/{}/deployments?per_page=5", nwo)
-    };
-
-    let output = run_gh_optional(repo_path, &["api", &endpoint]);
-    let Some(json_str) = output else {
-        return Ok(Vec::new());
-    };
-    if json_str.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let v: serde_json::Value =
-        serde_json::from_str(&json_str).map_err(|e| format!("Failed to parse deployments JSON: {e}"))?;
-    let arr = v.as_array().ok_or("Expected JSON array from deployments API")?;
-
-    let mut deployments = Vec::new();
-    for d in arr {
-        let dep_id = d["id"].as_u64().unwrap_or(0);
-        let environment = d["environment"].as_str().unwrap_or("").to_string();
-        let created_at = d["created_at"].as_str().unwrap_or("").to_string();
-
-        // Fetch the latest status to get target_url
-        let status_endpoint = format!("repos/{}/deployments/{}/statuses?per_page=1", nwo, dep_id);
-        let status_output = run_gh_optional(repo_path, &["api", &status_endpoint]);
-
-        let (state, url) = if let Some(status_json) = status_output {
-            if let Ok(sv) = serde_json::from_str::<serde_json::Value>(&status_json) {
-                if let Some(first) = sv.as_array().and_then(|a| a.first()) {
-                    let st = first["state"].as_str().unwrap_or("unknown").to_string();
-                    let u = first["target_url"]
-                        .as_str()
-                        .or_else(|| first["environment_url"].as_str())
-                        .map(|s| s.to_string())
-                        .filter(|s| !s.is_empty());
-                    (st, u)
-                } else {
-                    ("unknown".to_string(), None)
-                }
-            } else {
-                ("unknown".to_string(), None)
-            }
-        } else {
-            ("unknown".to_string(), None)
-        };
-
-        deployments.push(DeploymentInfo {
-            id: dep_id,
-            environment,
-            state,
-            url,
-            created_at,
-        });
-    }
-
-    Ok(deployments)
-}
-
 fn parse_pr_json(v: &serde_json::Value) -> PullRequestInfo {
     // `author` may live at top level (`gh pr view --json author`) as
     // `{login: …}` or be omitted entirely on list rows that didn't
@@ -4850,24 +4743,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
 
         let succeeded = gh_exit_result("pr", true, "[]\n".to_string(), "");
         assert_eq!(succeeded, Ok("[]".to_string()));
-    }
-
-    #[test]
-    fn test_branch_pr_outcome_matrix() {
-        // match → write, successful empty → clear, error → preserve.
-        let pr = branch_pr(70, "MERGED", "feature/popup", "2026-08-01T10:00:00Z", None);
-        assert!(matches!(
-            branch_pr_outcome(Ok(Some(pr))),
-            BranchPrOutcome::Write(written) if written.number == 70
-        ));
-        assert!(matches!(
-            branch_pr_outcome(Ok(None)),
-            BranchPrOutcome::Clear
-        ));
-        assert!(matches!(
-            branch_pr_outcome(Err("gh pr failed: network unreachable".to_string())),
-            BranchPrOutcome::Preserve
-        ));
     }
 
     #[test]

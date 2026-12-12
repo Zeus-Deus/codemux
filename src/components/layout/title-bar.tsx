@@ -73,6 +73,7 @@ import {
   selectShowResourceMonitor,
   useSyncedSettingsStore,
 } from "@/stores/synced-settings-store";
+import { describeError } from "@/lib/describe-error";
 
 // ── IDE Launcher (legacy bar) ──
 //
@@ -256,14 +257,6 @@ function RightPanelChromeCluster({
 // Shift-click still splits for CLI presets. `+` remains the only way to
 // reach everything else (and the only way to pin/unpin).
 
-function errorMessage(err: unknown): string {
-  return typeof err === "string"
-    ? err
-    : err instanceof Error
-      ? err.message
-      : String(err);
-}
-
 function PinnedPresetTile({
   preset,
   onClick,
@@ -316,7 +309,7 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
   // signature so each mapped tile still gets its own bound handler.
   const launchChat = (_preset: TerminalPreset) => () => {
     launchAgentChatPane(workspaceId, "claude", null, "new_tab").catch((err) => {
-      toast.error(`Chat Agent: ${errorMessage(err)}`);
+      toast.error(`Chat Agent: ${describeError(err)}`);
       console.error("[title-bar] chat favorite launch failed:", err);
     });
   };
@@ -328,7 +321,7 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
     const modelSelection = preset.launch_config?.model_selection ?? null;
     applyPreset(workspaceId, preset.id, mode, null, modelSelection).catch(
       (err) => {
-        toast.error(`${preset.name}: ${errorMessage(err)}`);
+        toast.error(`${preset.name}: ${describeError(err)}`);
         console.error("[title-bar] pinned preset launch failed:", err);
       },
     );

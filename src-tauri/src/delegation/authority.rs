@@ -381,12 +381,14 @@ impl Drop for PolicyTransition<'_> {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct DispatchPermit {
     owner: Arc<NativeAuthority>,
     activity: u64,
     pub(crate) waker: Arc<futures_util::task::AtomicWaker>,
 }
+#[cfg(test)]
 impl DispatchPermit {
     pub fn capture(thread: &str) -> Result<Self, String> {
         let owner = runtime(thread)

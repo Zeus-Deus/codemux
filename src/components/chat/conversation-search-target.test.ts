@@ -81,6 +81,29 @@ describe("resolveConversationSearchTargetIndex", () => {
     ).toBe(1);
   });
 
+  it("finds the transcript tool card linked to the requested approval", () => {
+    const slots = [itemSlot({
+      kind: "tool_call",
+      id: "tool",
+      seq: 1,
+      turn_id: "turn",
+      tool_use_id: "tool-use",
+      tool_name: "Command",
+      input: { command: "npm run check" },
+      status: "running",
+      result_content: null,
+      approval_request_id: "approval",
+      started_at: 0,
+    })];
+    const target = { messageId: null, turnId: null };
+    expect(resolveConversationSearchTargetIndex(slots, {
+      ...target, pendingInput: { id: "approval", kind: "approval" },
+    })).toBe(0);
+    expect(resolveConversationSearchTargetIndex(slots, {
+      ...target, pendingInput: { id: "another-approval", kind: "approval" },
+    })).toBe(-1);
+  });
+
   it("maps title-only hits to the first transcript row", () => {
     const slots = [
       itemSlot({

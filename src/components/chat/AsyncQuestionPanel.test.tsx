@@ -83,6 +83,20 @@ describe("async question panel", () => {
     );
     delete threads.thread;
   });
+  it("keeps an answer given in Ask mode read-only", async () => {
+    threads.thread = { mode: "ask", permissionMode: "danger-full-access" };
+    render(<AsyncQuestionPanel threadId="thread" items={[item()]} working />);
+    fireEvent.click(screen.getByText("SQLite"));
+    fireEvent.submit(screen.getByText("SQLite").closest("form")!);
+    await waitFor(() =>
+      expect(agentChatAnswerQuestion).toHaveBeenCalledWith(
+        "thread",
+        "q1",
+        expect.objectContaining({ permission_mode_override: "ask" }),
+      ),
+    );
+    delete threads.thread;
+  });
   it("retains typed drafts across remounts and does not steal focus", () => {
     const input = document.createElement("textarea");
     document.body.append(input);
@@ -122,6 +136,53 @@ describe("async question panel", () => {
     expect(
       screen.getByRole("region", { name: "Agent questions" }),
     ).not.toHaveClass("animate-in");
+  });
+  it("focuses the linked question after it loads and keeps it selected after consuming the link", () => {
+    const second = item("q2");
+    second.question.questions[0].title = "Which theme?";
+    const focusRequest = {
+      threadId: "thread",
+      messageId: null,
+      turnId: null,
+      pendingInput: { id: "q2", kind: "question" as const },
+      nonce: 42,
+    };
+    const onFocusHandled = vi.fn();
+    const view = render(<AsyncQuestionPanel threadId="thread" items={[item()]} working hydrating
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(onFocusHandled).not.toHaveBeenCalled();
+    view.rerender(<AsyncQuestionPanel threadId="thread" items={[item(), second]} working
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(screen.getByText("Which theme?")).toBeVisible();
+    expect(screen.getByRole("region", { name: "Agent questions" })).toHaveFocus();
+    expect(onFocusHandled).toHaveBeenCalledWith(42);
+    view.rerender(<AsyncQuestionPanel threadId="thread" items={[item(), second]} working />);
+    expect(screen.getByText("Which theme?")).toBeVisible();
+  });
+  it("consumes a stale focus link after loading and keeps question navigation working", () => {
+    const first = item("q1");
+    const second = item("q2");
+    second.question.questions[0].title = "Which theme?";
+    const dismissed: AsyncQuestionItem = { ...item("q3"), resolution: { status: "dismissed" } };
+    const focusRequest = {
+      threadId: "thread",
+      messageId: null,
+      turnId: null,
+      pendingInput: { id: "q3", kind: "question" as const },
+      nonce: 43,
+    };
+    const onFocusHandled = vi.fn();
+    const view = render(<AsyncQuestionPanel threadId="thread" items={[]} working hydrating
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(onFocusHandled).not.toHaveBeenCalled();
+    view.rerender(<AsyncQuestionPanel threadId="thread" items={[first, second, dismissed]} working
+      focusRequest={focusRequest} onFocusHandled={onFocusHandled} />);
+    expect(onFocusHandled).toHaveBeenCalledWith(43);
+
+    fireEvent.click(screen.getByLabelText("Next question set"));
+    expect(screen.getByText("Which theme?")).toBeVisible();
+    fireEvent.click(screen.getByLabelText("Previous question set"));
+    expect(screen.getByText("Which storage?")).toBeVisible();
   });
   it("supports free-text-only questions and leaves the normal composer keyboard alone", () => {
     const q = item();

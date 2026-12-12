@@ -33,38 +33,8 @@ pub fn systemd_unit(exec_path: &str) -> String {
     )
 }
 
-/// A launchd `LaunchAgent` plist for macOS hosts. `exec_path` is the
-/// absolute `codemux-remote` path; `label` is the service label (e.g.
-/// `org.codemux.scheduler`). Installed under
-/// `~/Library/LaunchAgents/<label>.plist`.
-pub fn launchd_plist(exec_path: &str, label: &str) -> String {
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-         <plist version=\"1.0\">\n\
-         <dict>\n\
-         \x20 <key>Label</key>\n\
-         \x20 <string>{label}</string>\n\
-         \x20 <key>ProgramArguments</key>\n\
-         \x20 <array>\n\
-         \x20   <string>{exec_path}</string>\n\
-         \x20   <string>scheduler</string>\n\
-         \x20 </array>\n\
-         \x20 <key>RunAtLoad</key>\n\
-         \x20 <true/>\n\
-         \x20 <key>KeepAlive</key>\n\
-         \x20 <true/>\n\
-         </dict>\n\
-         </plist>\n"
-    )
-}
-
 /// Default systemd unit file name for the scheduler service.
 pub const SYSTEMD_UNIT_NAME: &str = "codemux-scheduler.service";
-
-/// Default launchd label for the scheduler service.
-pub const LAUNCHD_LABEL: &str = "org.codemux.scheduler";
 
 // ─── codemux-remote serve (headless host daemon) ──────────────
 //
@@ -113,35 +83,8 @@ pub fn serve_systemd_unit(exec_path: &str) -> String {
     )
 }
 
-/// A launchd `LaunchAgent` plist for the `serve` daemon on macOS.
-pub fn serve_launchd_plist(exec_path: &str, label: &str) -> String {
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-         <plist version=\"1.0\">\n\
-         <dict>\n\
-         \x20 <key>Label</key>\n\
-         \x20 <string>{label}</string>\n\
-         \x20 <key>ProgramArguments</key>\n\
-         \x20 <array>\n\
-         \x20   <string>{exec_path}</string>\n\
-         \x20   <string>serve</string>\n\
-         \x20 </array>\n\
-         \x20 <key>RunAtLoad</key>\n\
-         \x20 <true/>\n\
-         \x20 <key>KeepAlive</key>\n\
-         \x20 <true/>\n\
-         </dict>\n\
-         </plist>\n"
-    )
-}
-
 /// Default systemd unit file name for the `serve` daemon.
 pub const SERVE_SYSTEMD_UNIT_NAME: &str = "codemux-remote.service";
-
-/// Default launchd label for the `serve` daemon.
-pub const SERVE_LAUNCHD_LABEL: &str = "org.codemux.remote";
 
 #[cfg(test)]
 mod tests {
@@ -159,19 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn launchd_plist_runs_the_scheduler_and_keeps_it_alive() {
-        let plist = launchd_plist("/usr/local/bin/codemux-remote", LAUNCHD_LABEL);
-        assert!(plist.contains("<string>org.codemux.scheduler</string>"));
-        assert!(plist.contains("<string>/usr/local/bin/codemux-remote</string>"));
-        assert!(plist.contains("<string>scheduler</string>"));
-        assert!(plist.contains("<key>KeepAlive</key>"));
-        assert!(plist.contains("<key>RunAtLoad</key>"));
-        // A well-formed plist document.
-        assert!(plist.trim_start().starts_with("<?xml"));
-        assert!(plist.contains("</plist>"));
-    }
-
-    #[test]
     fn serve_systemd_unit_runs_the_serve_subcommand() {
         let unit = serve_systemd_unit("/home/u/.local/bin/codemux-remote");
         assert!(unit.contains("ExecStart=/home/u/.local/bin/codemux-remote serve"));
@@ -185,15 +115,4 @@ mod tests {
         assert!(unit.contains("MCP control plane"));
     }
 
-    #[test]
-    fn serve_launchd_plist_runs_the_serve_subcommand() {
-        let plist = serve_launchd_plist("/usr/local/bin/codemux-remote", SERVE_LAUNCHD_LABEL);
-        assert!(plist.contains("<string>org.codemux.remote</string>"));
-        assert!(plist.contains("<string>/usr/local/bin/codemux-remote</string>"));
-        assert!(plist.contains("<string>serve</string>"));
-        assert!(plist.contains("<key>KeepAlive</key>"));
-        assert!(plist.contains("<key>RunAtLoad</key>"));
-        assert!(plist.trim_start().starts_with("<?xml"));
-        assert!(plist.contains("</plist>"));
-    }
 }

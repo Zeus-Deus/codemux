@@ -1,12 +1,8 @@
 //! [`AgentProvider`](crate::agent_provider::AgentProvider) implementation
 //! for OpenCode.
 //!
-//! Stage 8 wraps the lifecycle primitives ([`OpenCodeServerManager`],
-//! [`OpenCodeSession`]) into a trait-implementing struct slotted into
-//! the chat runtime's provider registry. Once registered the
-//! `provider_not_configured: OpenCode` error from
-//! `commands::agent_chat::lookup_provider` goes away and OpenCode
-//! turns route end-to-end.
+//! Routes chat runtime operations to the shared server manager and the
+//! session that owns each thread.
 //!
 //! Concurrency model: one [`OpenCodeSession`] per Codemux thread,
 //! held under a `RwLock<HashMap<ThreadId, Arc<OpenCodeSession>>>`.

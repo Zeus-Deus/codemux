@@ -28,6 +28,7 @@ import {
 } from "@/contrib/ipc";
 import { beginInstallationChange, usePluginsStore, type PluginTier } from "@/contrib/plugins-store";
 import { SubsectionHeader } from "./settings-primitives";
+import { describeError } from "@/lib/describe-error";
 
 export const FULL_ACCESS_WARNING =
   "This plugin runs with full access to Codemux, your projects and your files. Only install plugins you trust.";
@@ -39,10 +40,6 @@ const TIER_LABEL: Record<PluginTier, string> = { official: "Official", unverifie
 
 function shortSha(sha: string): string {
   return sha.slice(0, 12);
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 type Stage =
@@ -63,7 +60,7 @@ export function usePluginInstaller() {
       const preview = await pluginsPreviewInstall(source);
       setStage({ kind: "review", source, preview });
     } catch (error) {
-      setStage({ kind: "failed", source, message: errorText(error) });
+      setStage({ kind: "failed", source, message: describeError(error) });
     }
   }, []);
 
@@ -92,7 +89,7 @@ export function usePluginInstaller() {
               : `${preview.name} installed. It's off until you turn it on.`,
         );
       } catch (error) {
-        setStage({ kind: "failed", source, message: errorText(error) });
+        setStage({ kind: "failed", source, message: describeError(error) });
       }
     },
     [],
@@ -278,7 +275,7 @@ export function PluginCatalog({ onInstall }: { onInstall: (source: InstallSource
     let live = true;
     pluginsCatalog()
       .then((v) => live && setView(v))
-      .catch((error) => live && setView({ catalog: { schemaVersion: 1, revision: 0, plugins: [], blocked: [] }, fetchedAt: null, error: errorText(error) }))
+      .catch((error) => live && setView({ catalog: { schemaVersion: 1, revision: 0, plugins: [], blocked: [] }, fetchedAt: null, error: describeError(error) }))
       .finally(() => live && setLoading(false));
     return () => {
       live = false;

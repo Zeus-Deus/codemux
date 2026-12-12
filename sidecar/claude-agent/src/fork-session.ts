@@ -21,6 +21,7 @@ import {
 import { copyFile, mkdir, readFile, readdir, realpath, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { logger } from "./logger.ts";
 
 /** Every user prompt the chat holds, as typed (Codemux keeps the text
  *  before skills and attachments expand it), and the position of the first
@@ -72,6 +73,76 @@ export async function forkClaudeSession(
     await moveToProject(deps.configDir(), sessionId, input.targetDir);
   }
   return { sessionId };
+}
+
+/** Rewind uses the UUID that Codemux assigned to the prompt at dispatch.
+ * The SDK forks inclusively, so the prompt's parent is the last kept entry,
+ * including when it is a transcript-only attachment or tool result. */
+export async function rewindClaudeSession(
+  input: { sessionId: string; dir: string; promptId: string },
+  deps: ForkSessionDeps = defaultDeps,
+): Promise<{ sessionId: string | null; promptIds: Record<string, string> }> {
+  const { sessionId, dir, promptId } = input;
+  const messages = await deps.getSessionMessages(sessionId, { dir, includeSystemMessages: true });
+  const targetIndex = messages.findIndex((message) => message.type === "user" && message.uuid === promptId);
+  if (targetIndex < 0) throw new Error(NOT_FOUND);
+
+  if (targetIndex === 0) return { sessionId: null, promptIds: {} };
+
+  const configDir = deps.configDir();
+  const sourcePath = await findSessionFile(configDir, sessionId);
+  if (!sourcePath) throw new Error(NOT_FOUND);
+  const entries = await transcriptEntries(sourcePath);
+  const target = entries.find((entry) => entry.uuid === promptId && entry.type === "user");
+  if (typeof target?.parentUuid !== "string") throw new Error(NOT_FOUND);
+
+  const fork = await deps.forkSession(sessionId, { dir, upToMessageId: target.parentUuid });
+  const forkPath = await findSessionFile(configDir, fork.sessionId);
+  if (!forkPath) throw new Error(NOT_FOUND);
+  try {
+    const kept = await transcriptEntries(forkPath);
+    const origins = new Map<string, Record<string, unknown>>();
+    for (const entry of kept) {
+      const origin = transcriptObject(entry.forkedFrom);
+      if (origin?.sessionId === sessionId && typeof origin.messageUuid === "string") {
+        origins.set(origin.messageUuid, entry);
+      }
+    }
+    const lastKept = messages[targetIndex - 1];
+    if (origins.has(promptId) || !lastKept || !origins.has(lastKept.uuid)) {
+      throw new Error("Claude did not preserve the expected history at the rewind point.");
+    }
+    const promptIds = Object.fromEntries([...origins].flatMap(([original, entry]) =>
+      entry.type === "user" && typeof entry.uuid === "string" ? [[original, entry.uuid]] : [],
+    ));
+    return { sessionId: fork.sessionId, promptIds };
+  } catch (error) {
+    await unlink(forkPath).catch((err) => {
+      logger.warn("Could not remove the failed rewind transcript", {
+        sessionId: fork.sessionId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    });
+    throw error;
+  }
+}
+
+function transcriptObject(value: unknown): Record<string, unknown> | undefined {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+}
+
+async function transcriptEntries(path: string): Promise<Record<string, unknown>[]> {
+  return (await readFile(path, "utf8")).split("\n").flatMap((line) => {
+    try {
+      const entry = transcriptObject(JSON.parse(line));
+      return entry ? [entry] : [];
+    } catch {
+      // The CLI can still be flushing an unrelated trailing entry.
+      return [];
+    }
+  });
 }
 
 /** A user message that is a prompt: typed text or images, not a tool

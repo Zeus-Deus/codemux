@@ -52,6 +52,7 @@ export const SETTINGS_DEFAULTS: Record<string, string> = {
   // state first. Read by the backend at launch; off leaves the manual
   // Continue.
   "agents.auto_resume_after_restart": "true",
+  "agents.continue_when_context_full": "true",
   // Whether Full-access Claude and Codex chats get the `delegate_task`
   // tool, which hands a task to another installed agent in a tab beside the
   // chat. Read by the backend when it lists and runs the tool.
@@ -207,10 +208,6 @@ export const selectTerminalColorTheme = (s: SettingsStore): string =>
 export const selectLegacyTerminalFontFamily = (s: SettingsStore): string | undefined =>
   s.settings["terminal.font_family"];
 
-export const selectPalette = (s: SettingsStore): AppearancePalette =>
-  (s.settings["appearance.palette"] ??
-    SETTINGS_DEFAULTS["appearance.palette"]!) as AppearancePalette;
-
 export const selectDensity = (s: SettingsStore): AppearanceDensity =>
   (s.settings["appearance.density"] ??
     SETTINGS_DEFAULTS["appearance.density"]!) as AppearanceDensity;
@@ -244,6 +241,9 @@ export const selectAutoResumeUsageLimit = (s: SettingsStore): boolean =>
 
 /** Whether chats cut off by a quit or crash continue at the next launch.
  *  Default on. */
+export const selectContinueWhenContextFull = (s: SettingsStore): boolean =>
+  s.settings["agents.continue_when_context_full"] !== "false";
+
 export const selectAutoResumeAfterRestart = (s: SettingsStore): boolean =>
   (s.settings["agents.auto_resume_after_restart"] ??
     SETTINGS_DEFAULTS["agents.auto_resume_after_restart"]!) !== "false";

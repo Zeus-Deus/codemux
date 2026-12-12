@@ -10,12 +10,33 @@ afterEach(() => {
 });
 
 describe("ModeTab", () => {
+  it("describes a read-only turn for providers with tool enforcement", () => {
+    render(<ModeTab provider="claude" mode="ask" onRemove={() => {}} />);
+    expect(screen.getByRole("status")).toHaveAccessibleDescription(
+      "Read-only turn. Shell commands and editing tools are blocked.",
+    );
+  });
+
+  it("discloses approval-only enforcement for the active provider", () => {
+    render(<ModeTab provider="hermes" mode="ask" onRemove={() => {}} />);
+    expect(screen.getByRole("status")).toHaveAccessibleDescription(
+      /can run some tools without asking/i,
+    );
+  });
+
+  it("describes Debug as guidance that allows edits", () => {
+    render(<ModeTab provider="claude" mode="debug" onRemove={() => {}} />);
+    expect(screen.getByRole("status")).toHaveAccessibleDescription(
+      "Prompt guidance for diagnostics. Edits are allowed.",
+    );
+  });
+
   it.each([
     ["plan", "Plan"],
     ["ask", "Ask"],
     ["debug", "Debug"],
   ] as const)("renders the %s tab tinted from MODE_CONFIG", (mode, label) => {
-    render(<ModeTab mode={mode} onRemove={() => {}} />);
+    render(<ModeTab provider="claude" mode={mode} onRemove={() => {}} />);
     const tab = screen.getByRole("status", { name: `${label} mode active` });
     expect(tab).toHaveTextContent(label);
     expect(tab).toHaveClass(
@@ -28,13 +49,13 @@ describe("ModeTab", () => {
   });
 
   it("renders nothing in Build mode", () => {
-    const { container } = render(<ModeTab mode={null} onRemove={() => {}} />);
+    const { container } = render(<ModeTab provider="claude" mode={null} onRemove={() => {}} />);
     expect(container).toBeEmptyDOMElement();
   });
 
   it("the leading icon is the leave button, named after the mode", () => {
     const onRemove = vi.fn();
-    render(<ModeTab mode="plan" onRemove={onRemove} />);
+    render(<ModeTab provider="claude" mode="plan" onRemove={onRemove} />);
     const leave = screen.getByRole("button", { name: "Leave Plan mode" });
     // Icon and × share one grid cell, so the swap can't resize the tab.
     const [icon, x] = Array.from(leave.querySelectorAll("svg"));
@@ -49,9 +70,9 @@ describe("ModeTab", () => {
   it("holds the last mode through the exit slide, then unmounts", () => {
     vi.useFakeTimers();
     const { rerender, container } = render(
-      <ModeTab mode="ask" onRemove={() => {}} />,
+      <ModeTab provider="claude" mode="ask" onRemove={() => {}} />,
     );
-    rerender(<ModeTab mode={null} onRemove={() => {}} />);
+    rerender(<ModeTab provider="claude" mode={null} onRemove={() => {}} />);
     const slot = screen.getByTestId("composer-mode-tab");
     expect(slot).toHaveAttribute("data-leaving");
     expect(slot).toHaveAttribute("aria-hidden", "true");
@@ -65,18 +86,18 @@ describe("ModeTab", () => {
   it("unmounts on the backstop when animationend never arrives", () => {
     vi.useFakeTimers();
     const { rerender, container } = render(
-      <ModeTab mode="debug" onRemove={() => {}} />,
+      <ModeTab provider="claude" mode="debug" onRemove={() => {}} />,
     );
-    rerender(<ModeTab mode={null} onRemove={() => {}} />);
+    rerender(<ModeTab provider="claude" mode={null} onRemove={() => {}} />);
     expect(container).not.toBeEmptyDOMElement();
     act(() => vi.advanceTimersByTime(250));
     expect(container).toBeEmptyDOMElement();
   });
 
   it("re-entering mid-exit slides back up with the new mode", () => {
-    const { rerender } = render(<ModeTab mode="plan" onRemove={() => {}} />);
-    rerender(<ModeTab mode={null} onRemove={() => {}} />);
-    rerender(<ModeTab mode="debug" onRemove={() => {}} />);
+    const { rerender } = render(<ModeTab provider="claude" mode="plan" onRemove={() => {}} />);
+    rerender(<ModeTab provider="claude" mode={null} onRemove={() => {}} />);
+    rerender(<ModeTab provider="claude" mode="debug" onRemove={() => {}} />);
     const tab = screen.getByRole("status", { name: "Debug mode active" });
     expect(tab).toHaveClass("slide-in-from-bottom");
     expect(screen.getByTestId("composer-mode-tab")).not.toHaveAttribute(

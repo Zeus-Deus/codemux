@@ -29,11 +29,10 @@ import type {
   PluginView,
 } from "./contract";
 import { decodePluginIntent } from "./intents";
+import { isRecord } from "@/lib/is-record";
 
 type Data = Record<string, unknown>;
 
-const isRecord = (value: unknown): value is Data =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 const texts = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];

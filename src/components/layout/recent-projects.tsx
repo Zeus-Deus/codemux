@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { useHomeDir } from "@/stores/app-store";
 import { dbGetRecentProjects, listDirectory } from "@/tauri/commands";
 import { useProjectAppearance } from "./use-project-appearance";
+import { describeError } from "@/lib/describe-error";
 
 export interface RecentProject {
   path: string;
@@ -47,11 +48,6 @@ export function useRecentProjects(enabled: boolean): RecentProject[] {
     };
   }, [enabled, homeDir]);
   return projects;
-}
-
-export function describeError(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 /**

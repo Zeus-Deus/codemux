@@ -63,6 +63,7 @@ import { useLocalDeviceName } from "@/stores/local-device-store";
 import { useAddDeviceDialogStore } from "@/stores/add-device-dialog-store";
 import { SubsectionHeader } from "./settings-primitives";
 import { Spinner } from "@/components/ui/spinner";
+import { describeError } from "@/lib/describe-error";
 
 /**
  * Settings → Devices: this machine, plus every other machine Codemux can run
@@ -131,11 +132,6 @@ function refreshDevices(): Promise<unknown> {
   ]);
 }
 
-function errorMessage(err: unknown): string {
-  if (typeof err === "string") return err;
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** The name a device gets when the user leaves Name empty:
  *  `deus@zeus.local` → `zeus`. IP addresses stay whole. */
 export function defaultDeviceName(sshTarget: string): string {
@@ -186,8 +182,8 @@ export function HostsSection() {
         toast.error(`Couldn't reach ${host.name}`, { description: result.message });
       }
     } catch (err) {
-      recordTest(host.id, { ok: false, message: errorMessage(err) });
-      toast.error(`Couldn't reach ${host.name}`, { description: errorMessage(err) });
+      recordTest(host.id, { ok: false, message: describeError(err) });
+      toast.error(`Couldn't reach ${host.name}`, { description: describeError(err) });
     } finally {
       setHostBusy(host.id, null);
     }
@@ -223,7 +219,7 @@ export function HostsSection() {
         toast.error(`Couldn't set up ${host.name}`, { description: check.message });
       }
     } catch (err) {
-      toast.error(`Couldn't set up ${host.name}`, { description: errorMessage(err) });
+      toast.error(`Couldn't set up ${host.name}`, { description: describeError(err) });
     } finally {
       setHostBusy(host.id, null);
     }
@@ -244,7 +240,7 @@ export function HostsSection() {
       });
       await refreshDevices();
     } catch (err) {
-      toast.error(`Couldn't remove ${host.name}`, { description: errorMessage(err) });
+      toast.error(`Couldn't remove ${host.name}`, { description: describeError(err) });
     }
   };
 
@@ -611,7 +607,7 @@ function AddDeviceForm({
       // one opened after this one was closed mid-run.
       if (alive.current) onDone();
     } catch (err) {
-      fail(errorMessage(err));
+      fail(describeError(err));
     } finally {
       if (alive.current) setRunning(false);
     }
@@ -770,7 +766,7 @@ function RenameDeviceForm({
       await onRename(host, trimmed);
       onDone();
     } catch (err) {
-      toast.error(`Couldn't rename ${host.name}`, { description: errorMessage(err) });
+      toast.error(`Couldn't rename ${host.name}`, { description: describeError(err) });
       setSaving(false);
     }
   };

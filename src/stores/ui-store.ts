@@ -56,7 +56,7 @@ export type ThemeStudioRequest =
  *  opened per file, so the id carries its own payload — that keeps the
  *  open-pane list a plain, persistable string array. */
 export type RightPanelTab =
-  RightPanelCorePane | `doc:${string}` | `plugin:${string}:${string}` | typeof RIGHT_PANEL_EMPTY;
+  RightPanelCorePane | `subagent:${string}:${string}` | `doc:${string}` | `plugin:${string}:${string}` | typeof RIGHT_PANEL_EMPTY;
 
 /** The deck a workspace starts with. Matches the three panes that were
  *  always-present tabs before the deck existed, so an upgrade is a no-op
@@ -71,6 +71,14 @@ function withPane(
   list: readonly RightPanelTab[],
   pane: RightPanelTab,
 ): RightPanelTab[] {
+  if (pane.startsWith("subagent:")) {
+    // Replace the workspace's subagent tab in place and prune older tabs
+    // left in the saved deck.
+    const index = list.findIndex((id) => id.startsWith("subagent:"));
+    const next = list.filter((id) => !id.startsWith("subagent:"));
+    next.splice(index < 0 ? next.length : index, 0, pane);
+    return next;
+  }
   return list.includes(pane) ? [...list] : [...list, pane];
 }
 
@@ -251,7 +259,8 @@ interface UIStore {
    *  state) and clears it. Transient — never persisted. */
   subagentEnterRequest: {
     threadId: string;
-    subagentId: string;
+    subagentId: string | null;
+    childId?: string;
     nonce: number;
   } | null;
   /** Whether the Subagents pane is showing its History sub-view instead of
@@ -365,7 +374,7 @@ interface UIStore {
    *  `projectPath` — so a newer request for a different group isn't clobbered
    *  by a stale consumer. */
   clearExpandProjectRequest: (projectPath: string) => void;
-  requestEnterSubagent: (threadId: string, subagentId: string) => void;
+  requestEnterSubagent: (threadId: string, subagentId: string | null, childId?: string) => void;
   clearSubagentEnterRequest: () => void;
   setSubagentsHistoryOpen: (open: boolean) => void;
   dismissSubagentAttention: (id: string) => void;
@@ -887,11 +896,12 @@ export const useUIStore = create<UIStore>()(
             : s,
         ),
 
-      requestEnterSubagent: (threadId, subagentId) =>
+      requestEnterSubagent: (threadId, subagentId, childId) =>
         set((s) => ({
           subagentEnterRequest: {
             threadId,
             subagentId,
+            ...(childId ? { childId } : {}),
             nonce: (s.subagentEnterRequest?.nonce ?? 0) + 1,
           },
         })),

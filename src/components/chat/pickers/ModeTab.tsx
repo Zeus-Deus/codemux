@@ -7,7 +7,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { askModeDescription, DEBUG_MODE_DESCRIPTION } from "@/lib/agent-chat/mode-compatibility";
 import { cn } from "@/lib/utils";
+import type { AgentChatProviderKind } from "@/tauri/types";
+import { providerLabel } from "../provider-logo";
 
 /** The three concrete modes that render a tab. `default` (Build) shows
  *  nothing. */
@@ -56,12 +59,13 @@ const EXIT_BACKSTOP_MS = 250;
  */
 export function ModeTab({
   mode,
+  provider,
   onRemove,
 }: {
   /** `null` for Build, which shows no tab. */
   mode: ActivePillMode | null;
-  /** Leaves the mode. The parent owns the restore (Plan's permission
-   *  mode, Ask / Debug's prompt wrapper). */
+  provider: AgentChatProviderKind;
+  /** Leaves the mode. The parent restores the session setting for Plan. */
   onRemove: () => void;
 }) {
   const [shown, setShown] = useState(mode);
@@ -80,6 +84,9 @@ export function ModeTab({
 
   const config = MODE_CONFIG[shown];
   const Icon = config.icon;
+  const description = shown === "ask"
+    ? askModeDescription(provider, providerLabel(provider))
+    : shown === "debug" ? DEBUG_MODE_DESCRIPTION : undefined;
   return (
     // The clip box is the tab's slot: its bottom edge is the edge the tab
     // slides through. Its height opens and closes with the slide, so the
@@ -99,6 +106,8 @@ export function ModeTab({
       <div
         role="status"
         aria-label={`${config.label} mode active`}
+        aria-description={description}
+        title={description}
         onAnimationEnd={() => {
           if (leaving) setShown(null);
         }}

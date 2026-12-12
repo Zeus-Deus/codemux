@@ -494,6 +494,10 @@ function DraftChatSurfaceInner({
     // `/workflow <goal>` creates the chat, then starts a CodeMux workflow in
     // it instead of sending a first provider turn.
     const workflowCommand = parseWorkflowCommand(text);
+    if (currentDraft.importedHistoryThreadId && workflowCommand) {
+      toast.error("Send a chat message to continue with the imported history.");
+      return;
+    }
     if (workflowCommand && !workflowCommand.goal) {
       toast.error("Add a goal after /workflow", { description: "For example: /workflow review the auth module for security issues" });
       return;
@@ -1502,10 +1506,13 @@ function DraftChatSurfaceInner({
       // top edge, beneath the mode tab.
       stripSlot={
         pending ? null : (
-          <FullAccessNotice
-            permissionMode={draft.permissionMode}
-            permissionModes={permissionModes}
-          />
+          <>
+            {draft.importedHistoryThreadId && <p className="px-3 py-2 text-body text-muted-foreground">Imported history will be included with your first message.</p>}
+            <FullAccessNotice
+              permissionMode={draft.permissionMode}
+              permissionModes={permissionModes}
+            />
+          </>
         )
       }
       // Sent, the scope row leaves the way the live pane's context row

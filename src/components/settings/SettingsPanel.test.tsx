@@ -102,7 +102,6 @@ vi.mock("@/stores/settings-store", () => {
       { getState: state },
     ),
     selectTerminalColorTheme: () => "app",
-    selectPalette: () => "cool",
     selectDensity: () => "comfortable",
     selectSidebarShowGitStats: () => true,
     selectChatCodeWrap: () => false,
@@ -110,6 +109,7 @@ vi.mock("@/stores/settings-store", () => {
     selectSidebarAutoSettleDays: () => 3,
     selectAutoResumeUsageLimit: () => true,
     selectAutoResumeAfterRestart: () => true,
+    selectContinueWhenContextFull: () => true,
     selectCrossProviderDelegation: () => false,
     selectNewChatCheckout: () => "worktree",
     selectDiffLayoutPreference: () => "unified",
@@ -167,10 +167,6 @@ vi.mock("@/tauri/commands", () => ({
   setAiCommitMessageEnabled: vi.fn().mockResolvedValue(undefined),
   setAiCommitMessageCli: vi.fn().mockResolvedValue(undefined),
   setAiCommitMessageModel: vi.fn().mockResolvedValue(undefined),
-  setAiResolverEnabled: vi.fn().mockResolvedValue(undefined),
-  setAiResolverCli: vi.fn().mockResolvedValue(undefined),
-  setAiResolverModel: vi.fn().mockResolvedValue(undefined),
-  setAiResolverStrategy: vi.fn().mockResolvedValue(undefined),
   getProjectScripts: vi.fn().mockResolvedValue(null),
   getProjectScriptsForReview: vi.fn().mockResolvedValue(null),
   discardProjectScriptsReview: vi.fn().mockResolvedValue(undefined),
@@ -235,7 +231,7 @@ vi.mock("./custom-acp-settings", () => ({ CustomAcpDetail: () => null }));
 
 // ── Model picker mock ──
 //
-// Both settings rows use `MultiProviderModelPicker`, each pinned to the
+// Settings rows that pick a CLI agent use `MultiProviderModelPicker`, pinned to the
 // providers their Rust backend can actually run (`build_resolver_argv`:
 // claude / codex / opencode). We mock the picker as a thin shell that:
 //   - surfaces `allowedProviders` as a data attribute so tests can pin
@@ -422,40 +418,29 @@ describe("SettingsPanel — Git section", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /Git/i })[0]);
   }
 
-  it("seeds both model pickers and pins them to the CLIs the resolver can run", () => {
+  it("seeds the commit-message picker and pins it to the CLIs the generator can run", () => {
     openGitSection();
-    // Document order: the commit-message row, then the merge resolver row.
-    const pickers = screen.getAllByTestId("multi-provider-model-picker");
-    expect(pickers.length).toBeGreaterThanOrEqual(2);
-    for (const picker of pickers.slice(0, 2)) {
-      expect(picker.getAttribute("data-provider")).toBe("claude");
-      // Cursor is a chat-only provider: it has no non-interactive mode,
-      // and an unrecognized cli silently falls through to the claude arm,
-      // which would run `claude` with a Cursor model slug.
-      expect(picker.getAttribute("data-allowed")).toBe("claude,codex,opencode");
-    }
+    // ScrollArea may duplicate trees for measurement; every copy fires the
+    // same wiring, so the first match is the commit-message row.
+    const picker = screen.getAllByTestId("multi-provider-model-picker")[0]!;
+    expect(picker.getAttribute("data-provider")).toBe("claude");
+    // Cursor is a chat-only provider: it has no non-interactive mode,
+    // and an unrecognized cli silently falls through to the claude arm,
+    // which would run `claude` with a Cursor model slug.
+    expect(picker.getAttribute("data-allowed")).toBe("claude,codex,opencode");
     // Regression guard: the freeform "Model override" Input and the
     // standalone CLI Select let the cli and model drift apart.
     expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Default")).not.toBeInTheDocument();
   });
 
-  it("writes each row's cli AND model together, without touching the other row", () => {
+  it("writes the commit-message cli AND model together", () => {
     // Picking an OpenCode model while leaving the CLI on "claude" would
     // crash the generator, so both fields must travel together.
     openGitSection();
     fireEvent.click(screen.getAllByTestId("multi-provider-model-picker")[0]!);
     expect(commands.setAiCommitMessageCli).toHaveBeenCalledWith("opencode");
     expect(commands.setAiCommitMessageModel).toHaveBeenCalledWith("anthropic/claude-3-5-sonnet");
-    expect(commands.setAiResolverCli).not.toHaveBeenCalled();
-    expect(commands.setAiResolverModel).not.toHaveBeenCalled();
-
-    vi.clearAllMocks();
-    fireEvent.click(screen.getAllByTestId("multi-provider-model-picker")[1]!);
-    expect(commands.setAiResolverCli).toHaveBeenCalledWith("opencode");
-    expect(commands.setAiResolverModel).toHaveBeenCalledWith("anthropic/claude-3-5-sonnet");
-    expect(commands.setAiCommitMessageCli).not.toHaveBeenCalled();
-    expect(commands.setAiCommitMessageModel).not.toHaveBeenCalled();
   });
 
   it("writes the diff defaults", () => {
@@ -1140,6 +1125,23 @@ describe("Settings → Agent page", () => {
       expect(await screen.findByText("Let agents work with other chats")).toBeInTheDocument();
       expect(screen.getByText(/within the current chat’s permissions/)).toBeInTheDocument();
       expect(screen.queryByText("Delegate to other agents")).not.toBeInTheDocument();
+    } finally {
+      requestedSection = null;
+    }
+  });
+
+  it("allows turning off automatic context handoff", async () => {
+    cleanup();
+    const { useFeatureFlags } = await import("@/stores/feature-flags");
+    useFeatureFlags.setState({ enableAgentChat: true });
+    requestedSection = "agent";
+    try {
+      render(<SettingsView />);
+      const toggle = screen.getByRole("switch", { name: "Continue in a fresh session when context is full" });
+      expect(toggle).toBeChecked();
+      expect(toggle).toHaveAccessibleDescription(/Only on this device/);
+      fireEvent.click(toggle);
+      expect(mockSettingsSet).toHaveBeenCalledWith("agents.continue_when_context_full", "false");
     } finally {
       requestedSection = null;
     }

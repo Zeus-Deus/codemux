@@ -456,34 +456,6 @@ pub fn find_scrollback_meta_for_sessions(
     found
 }
 
-/// List all pane IDs that have scrollback saved for a workspace.
-pub fn list_workspace_scrollbacks(workspace_id: &str) -> Vec<String> {
-    if !valid_id(workspace_id) {
-        return vec![];
-    }
-    let Ok(base) = open_scrollback_base(&scrollback_base(), false) else {
-        return vec![];
-    };
-    let Ok(ws_dir) = open_workspace_dir(&base, workspace_id, false) else {
-        return vec![];
-    };
-    let Ok(entries) = ws_dir.entries() else {
-        return vec![];
-    };
-
-    entries
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".dat") {
-                Some(name.trim_end_matches(".dat").to_string())
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 // ── Cleanup ────────────────────────────────────────────────────
 
 /// Remove scrollback files for a specific workspace.
@@ -525,19 +497,6 @@ pub(crate) fn cleanup_on_startup(
     }
 }
 
-/// Remove scrollback for a single pane.
-pub fn remove_pane_scrollback(workspace_id: &str, pane_id: &str) {
-    if !valid_id(workspace_id) || !valid_id(pane_id) {
-        return;
-    }
-    if let Ok(base) = open_scrollback_base(&scrollback_base(), false) {
-        if let Ok(ws_dir) = open_workspace_dir(&base, workspace_id, false) {
-            let _ = ws_dir.remove_file(format!("{pane_id}.dat"));
-            let _ = ws_dir.remove_file(format!("{pane_id}.json"));
-        }
-    }
-}
-
 /// Remove scrollback directories that don't correspond to any known workspace.
 /// Returns the list of removed workspace IDs.
 pub fn cleanup_orphan_scrollbacks(active_workspace_ids: &[String]) -> Vec<String> {
@@ -570,13 +529,6 @@ pub(crate) fn cleanup_orphan_scrollbacks_in(
         }
     }
     removed
-}
-
-/// Enforce a total disk usage limit for all scrollback files.
-/// Removes oldest workspaces first until under the limit.
-/// Returns the number of bytes freed.
-pub fn enforce_disk_limit(max_bytes: u64) -> u64 {
-    enforce_disk_limit_in(&scrollback_base(), max_bytes)
 }
 
 fn enforce_disk_limit_in(base: &Path, max_bytes: u64) -> u64 {
@@ -635,28 +587,6 @@ fn enforce_disk_limit_in(base: &Path, max_bytes: u64) -> u64 {
     }
 
     freed
-}
-
-/// Get total disk usage of all scrollback files in bytes.
-pub fn total_disk_usage() -> u64 {
-    let base = scrollback_base();
-    if !base.exists() {
-        return 0;
-    }
-
-    let mut total = 0u64;
-    if let Ok(entries) = fs::read_dir(&base) {
-        for entry in entries.flatten() {
-            if let Ok(files) = fs::read_dir(entry.path()) {
-                for file in files.flatten() {
-                    if let Ok(meta) = file.metadata() {
-                        total += meta.len();
-                    }
-                }
-            }
-        }
-    }
-    total
 }
 
 // ── Tauri Commands ─────────────────────────────────────────────
@@ -865,7 +795,7 @@ pub fn flush_scrollback_cache(cache: tauri::State<'_, ScrollbackCache>) -> Resul
 /// valid preserves recovery state. The tradeoff is that genuinely
 /// orphaned scrollback (from workspaces deleted between sessions) won't
 /// be cleaned up until a successful load happens — but the
-/// `enforce_disk_limit` pass that runs right after still reclaims space
+/// `enforce_disk_limit_in` pass that runs right after still reclaims space
 /// if the orphans pile up, so this isn't a leak.
 ///
 /// On Linux/macOS, returns true regardless. The historical behavior is
@@ -1088,19 +1018,6 @@ mod tests {
         // Cleanup
         remove_workspace_scrollback(&ws);
         assert!(load_scrollback(&ws, "pane-1").is_none());
-    }
-
-    #[test]
-    fn list_workspace_scrollbacks_works() {
-        let ws = format!("test-ws-list-{}", std::process::id());
-        save_scrollback(&test_payload(&ws, "pane-a")).unwrap();
-        save_scrollback(&test_payload(&ws, "pane-b")).unwrap();
-
-        let mut ids = list_workspace_scrollbacks(&ws);
-        ids.sort();
-        assert_eq!(ids, vec!["pane-a", "pane-b"]);
-
-        remove_workspace_scrollback(&ws);
     }
 
     #[test]

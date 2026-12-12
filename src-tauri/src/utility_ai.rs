@@ -1,6 +1,5 @@
 //! Small, isolated text-generation runner shared by non-agentic Codemux
-//! features. Unlike the merge resolver this path never grants workspace
-//! writes: conversation text is untrusted input and summarisation must not be
+//! features. This path never grants workspace writes: conversation text is untrusted input and summarisation must not be
 //! able to turn an old instruction into a shell/edit action.
 
 use serde::{Deserialize, Serialize};

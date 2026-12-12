@@ -1,9 +1,8 @@
 /**
- * Per-turn prompt wrappers for Cursor-style mode pills.
+ * Per-turn prompt guidance for Ask and Debug.
  *
  * Mirrors `ultrathink.ts`: each mode contributes a prefix that the
- * send-path composes onto the user's raw text. Stage 4 ships ASK;
- * Stage 6 fills DEBUG. Composition order with ultrathink is
+ * send-path composes onto the user's raw text. Composition order with ultrathink is
  * locked: `Ultrathink:` lives at the very top, then the mode wrapper,
  * then the user's text — so the model sees the high-level "think
  * hard" directive first, the framing second, and the question last.

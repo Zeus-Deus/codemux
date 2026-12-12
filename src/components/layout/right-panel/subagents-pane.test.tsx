@@ -160,27 +160,47 @@ describe("SubagentsPane — live list", () => {
     expect(screen.queryByText("1 / 3")).toBeNull();
   });
 
-  it("numbers repeated titles, omits an unreported model, and opens a thread from a live row", () => {
+  it("numbers repeated titles and omits an unreported model", () => {
     const { container } = render(
       <SubagentsPane
         threadId="thread-1"
-        messages={messages([subagent({ id: "a" }), subagent({ id: "sub-42" })])}
+        messages={messages([subagent({ id: "a" }), subagent({ id: "b" })])}
       />,
     );
     expect(
       screen.getByRole("button", { name: "Open Explore 1 thread" }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Open Explore 2 thread" }),
+    ).toBeInTheDocument();
     // No capsule when the provider has not reported a model.
     expect(container.querySelector("[data-subagent-model]")).toBeNull();
+  });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open Explore 2 thread" }),
+  it("opens a tab by default and supports modified clicks on a nested row", () => {
+    render(
+      <SubagentsPane
+        workspaceId="ws"
+        threadId="thread-1"
+        messages={messages([
+          subagent({ id: "sub-42", totalTokens: 1200 }),
+          subagent({ id: "nested", parentSubagentId: "sub-42", name: "Verifier", totalTokens: 500 }),
+        ])}
+      />,
     );
+    const parent = screen.getByRole("button", { name: "Open Explore thread" });
+    const child = screen.getByRole("button", { name: "Open Verifier thread" });
+    expect(parent).toHaveTextContent("1.2K tokens");
+    expect(child.closest("[data-subagent-id]")).toHaveStyle({ marginInlineStart: "0.875rem" });
+    fireEvent.click(parent);
+    expect(useUIStore.getState().rightPanelTabs.ws).toBe("subagent:thread-1:sub-42");
+    fireEvent.click(child, { metaKey: true });
     expect(useUIStore.getState().subagentEnterRequest).toMatchObject({
       threadId: "thread-1",
-      subagentId: "sub-42",
+      subagentId: "nested",
     });
   });
+
 });
 
 describe("SubagentsPane — completion linger", () => {

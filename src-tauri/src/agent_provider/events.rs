@@ -105,7 +105,7 @@ pub fn classify_task_kind(task_type: Option<&str>) -> SubagentTaskKind {
 /// Serde is additive — every optional field carries `#[serde(default)]`
 /// so a snapshot persisted by an older build (missing fields added
 /// later) still deserialises.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SubagentSnapshot {
     #[serde(default)]
     pub task_id: Option<String>,
@@ -118,6 +118,9 @@ pub struct SubagentSnapshot {
     /// provider exposes it separately from the demux key.
     #[serde(default)]
     pub parent_item_id: Option<String>,
+    /// Demux key of the spawning subagent, when this is a nested launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_subagent_id: Option<String>,
     /// Display name — "Explore", a nickname, or the agent type.
     #[serde(default)]
     pub name: Option<String>,
@@ -144,6 +147,9 @@ pub struct SubagentSnapshot {
     /// one was chosen. Only cross-provider delegation sets it today.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Carries identity or usage without making a lifecycle transition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metadata_only: bool,
     /// Current lifecycle status.
     #[serde(default)]
     pub status: SubagentStatus,
@@ -160,6 +166,9 @@ pub struct SubagentSnapshot {
     /// Total tokens the subagent has consumed so far.
     #[serde(default)]
     pub total_tokens: Option<u64>,
+    /// Provider-reported or estimated API cost in USD, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
     /// Elapsed wall-clock time for the subagent in milliseconds.
     #[serde(default)]
     pub duration_ms: Option<u64>,
@@ -191,6 +200,31 @@ pub struct SubagentSnapshot {
     /// it — decode as `false` (an ordinary subagent).
     #[serde(default)]
     pub background_task: bool,
+}
+
+/// Usage observed in deduplicated assistant messages for a provider child.
+#[derive(Debug, Default)]
+pub(super) struct SubagentUsage {
+    pub tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+impl SubagentUsage {
+    pub fn add_recorded(&mut self, event: &ProviderRuntimeEvent) {
+        if let ProviderRuntimeEvent::UsageRecorded {
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, ..
+        } = event
+        {
+            self.tokens = self.tokens
+                .saturating_add(*input_tokens)
+                .saturating_add(*output_tokens)
+                .saturating_add(*cache_read_tokens)
+                .saturating_add(*cache_write_tokens);
+            if let Some(cost) = cost_usd {
+                self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + cost);
+            }
+        }
+    }
 }
 
 /// One planned phase of a `Workflow` run, parsed best-effort out of the
@@ -774,6 +808,10 @@ pub enum ProviderRuntimeEvent {
         /// Seconds since the last observed runtime event for this thread.
         silent_for_secs: u64,
     },
+    /// The completed parent turn's remaining children stopped reporting.
+    /// This watchdog signal settles the live view; transcript replay uses
+    /// the provider's durable events and current liveness.
+    SubagentsTimedOut { thread_id: ThreadId },
     /// Legacy adapter-side usage delta.
     ///
     /// **This is not [`ContextUsageUpdated`].** That event answers "how
@@ -924,9 +962,13 @@ pub enum ProviderRuntimeEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<UsageResumeBlockedReason>,
     },
+    /// Recovery started a fresh provider session in the same chat.
+    ContextHandoff {
+        thread_id: ThreadId,
+        failed_turn: TurnId,
+    },
     /// The chat moved to another provider in place
-    /// (`commands::provider_switch`). Persisted, so the transcript keeps
-    /// the "Switched from … to …" divider where the switch happened.
+    /// (`commands::provider_switch`). Persisted to mark the session boundary.
     ProviderSwitched {
         thread_id: ThreadId,
         from_provider: ProviderKind,
@@ -958,8 +1000,10 @@ pub enum UsageResumeBlockedReason {
     StorageFailed,
 }
 
-/// Turn-error subtype providers stamp on a [`TurnStatus::Error`] when the
-/// run stopped because the account's usage limit was hit.
+/// The provider ended the turn because the input exceeded its context window.
+pub const CONTEXT_EXHAUSTED_SUBTYPE: &str = "context_exhausted";
+
+/// The provider ended the turn because the account's usage limit was hit.
 pub const RATE_LIMIT_SUBTYPE: &str = "rate_limit";
 
 /// Turn-error subtype stamped on the synthetic [`TurnStatus::Error`] a
@@ -1052,17 +1096,20 @@ mod tests {
             task_id: None,
             subagent_id: "toolu_root".into(),
             parent_item_id: Some("toolu_root".into()),
+            parent_subagent_id: Some("ancestor".into()),
             name: Some("Explore".into()),
             agent_type: Some("Explore".into()),
             description: Some("Explore the repo".into()),
             task_kind: Some(SubagentTaskKind::Agent),
             model: Some("claude-sonnet-4".into()),
             effort: Some("high".into()),
+            metadata_only: false,
             status: SubagentStatus::Running,
             activity: Some("Reading files".into()),
             result_text: None,
             tool_use_count: Some(3),
             total_tokens: Some(1200),
+            cost_usd: Some(0.012),
             duration_ms: Some(5000),
             provider_ref: None,
             workflow_id: None,

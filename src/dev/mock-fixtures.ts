@@ -53,7 +53,7 @@ import type {
 } from "@/tauri/types";
 import { STRESS_THREAD_PREFIX, getStressFixture } from "./stress-fixture";
 
-/** Authenticated user reported by the mock `check_auth`. Bypasses the
+/** Authenticated user reported by the mock auth commands. Bypasses the
  *  login screen so the real app shell renders immediately. */
 export const MOCK_USER: AuthUser = {
   id: "dev-mock-user",
@@ -1869,12 +1869,37 @@ export function subagentTurnEnvelopes(
     ...tool("verify", "verify-run-1", "Bash", {
       command: "npm run verify",
     }, null),
+    // Implement delegates an independent review of the allowlist.
+    snap({
+      subagent_id: "allowlist-review",
+      parent_subagent_id: "impl",
+      name: "Allowlist review",
+      agent_type: "review",
+      status: "running",
+    }),
+    sub("allowlist-review", {
+      type: "item_completed",
+      item: {
+        kind: "assistant_text",
+        text: "The fallback only accepts the image types already allowed by the composer. I verified the unsupported-format and empty-clipboard cases.",
+      },
+    }),
+    snap({
+      subagent_id: "allowlist-review",
+      status: "completed",
+      tool_use_count: 2,
+      total_tokens: 4_280,
+      cost_usd: 0.02,
+      duration_ms: 14_600,
+    }),
     // Implement finishes with final usage; Verify keeps working.
     snap({
       subagent_id: "impl",
       status: "completed",
       result_text: "Done · 6 files changed, npm run verify + cargo test passed",
       tool_use_count: 28,
+      total_tokens: 42_816,
+      cost_usd: 0.43,
       duration_ms: 161000,
     }),
     snap({
@@ -1882,6 +1907,7 @@ export function subagentTurnEnvelopes(
       status: "running",
       activity: "checking async preventDefault timing on the paste handler…",
       tool_use_count: 11,
+      total_tokens: 18_504,
       duration_ms: 52000,
     }),
   ];

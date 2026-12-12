@@ -2,8 +2,8 @@
 // moving a fork into the project directory of the folder it will run in.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { forkSession, getSessionMessages, type SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import {
   findCut,
   forkClaudeSession,
   projectDirName,
+  rewindClaudeSession,
   syntheticUserMessages,
   type ForkSessionDeps,
 } from "../src/fork-session.ts";
@@ -22,6 +23,7 @@ const user = (uuid: string, content: unknown): SessionMessage => ({
   session_id: "s",
   message: { role: "user", content },
   parent_tool_use_id: null,
+  parent_agent_id: null,
 });
 const assistant = (uuid: string): SessionMessage => ({
   type: "assistant",
@@ -29,6 +31,7 @@ const assistant = (uuid: string): SessionMessage => ({
   session_id: "s",
   message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
   parent_tool_use_id: null,
+  parent_agent_id: null,
 });
 
 const TRANSCRIPT = [
@@ -186,4 +189,97 @@ describe("forkClaudeSession", () => {
     expect(readdirSync(moved)).toEqual(["fork-1.jsonl"]);
     expect(readdirSync(join(root!, "projects", "-src"))).toEqual([]);
   });
+});
+
+test("rewind uses native prompt UUIDs and the persisted fork supports another cut", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codemux-claude-rewind-"));
+  const oldConfig = process.env.CLAUDE_CONFIG_DIR;
+  const dir = await realpath(root);
+  process.env.CLAUDE_CONFIG_DIR = join(dir, "config");
+  const project = join(process.env.CLAUDE_CONFIG_DIR, "projects", projectDirName(dir));
+  mkdirSync(project, { recursive: true });
+  const sessionId = crypto.randomUUID();
+  const first = crypto.randomUUID();
+  const second = crypto.randomUUID();
+  const third = crypto.randomUUID();
+  const entries = [
+    { uuid: first, type: "user", message: { role: "user", content: "same prompt" } },
+    { uuid: crypto.randomUUID(), type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "first reply" }] } },
+    { uuid: second, type: "user", message: { role: "user", content: "same prompt" } },
+    { uuid: crypto.randomUUID(), type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "second reply" }] } },
+    { uuid: third, type: "user", message: { role: "user", content: "same prompt" } },
+  ];
+  const original = entries.map((entry, index) => JSON.stringify({
+    ...entry,
+    parentUuid: entries[index - 1]?.uuid ?? null,
+    sessionId,
+    cwd: dir,
+    version: "2.1.341",
+    timestamp: new Date().toISOString(),
+  })).join("\n") + "\n";
+  const path = join(project, `${sessionId}.jsonl`);
+  writeFileSync(path, original);
+  try {
+    const deps: ForkSessionDeps = { forkSession, getSessionMessages, configDir: () => join(dir, "config") };
+    const cut = await rewindClaudeSession({ sessionId, dir, promptId: third }, deps);
+    if (!cut.sessionId || !cut.promptIds[second]) throw new Error("Missing fork or remapped prompt");
+    const kept = await getSessionMessages(cut.sessionId, { dir });
+    expect(kept.map((msg) => msg.uuid)).toContain(cut.promptIds[second]);
+    expect(kept).toHaveLength(4);
+    expect(cut.promptIds[third]).toBeUndefined();
+    expect(readFileSync(path, "utf8")).toBe(original);
+    const earlier = await rewindClaudeSession({
+      sessionId: cut.sessionId, dir, promptId: cut.promptIds[second],
+    }, deps);
+    if (!earlier.sessionId || !cut.promptIds[first]) throw new Error("Missing second fork or original prompt");
+    const earliest = earlier.promptIds[cut.promptIds[first]];
+    if (!earliest) throw new Error("Missing twice-remapped prompt");
+    expect(await getSessionMessages(earlier.sessionId, { dir })).toHaveLength(2);
+    expect(await rewindClaudeSession({ sessionId: earlier.sessionId, dir, promptId: earliest }, deps))
+      .toEqual({ sessionId: null, promptIds: {} });
+    await expect(rewindClaudeSession({ sessionId: cut.sessionId, dir, promptId: third }, deps))
+      .rejects.toThrow("fork_point_not_found");
+  } finally {
+    if (oldConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = oldConfig;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rewind handles a transcript attachment before the first prompt and discards invalid forks", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codemux-claude-rewind-"));
+  const project = join(root, "projects", "-repo");
+  mkdirSync(project, { recursive: true });
+  const dir = "/repo";
+  const sessionId = "source";
+  const first = user("first", "start");
+  const second = user("second", "continue");
+  const source = [
+    { type: "attachment", uuid: "hook", parentUuid: null },
+    { ...first, parentUuid: "hook" },
+    { ...second, parentUuid: first.uuid },
+  ].map((entry) => JSON.stringify(entry)).join("\n");
+  writeFileSync(join(project, "source.jsonl"), source);
+  let forkCalls = 0;
+  const deps: ForkSessionDeps = {
+    configDir: () => root,
+    getSessionMessages: async () => [first, second],
+    forkSession: async () => {
+      forkCalls++;
+      writeFileSync(join(project, "forked.jsonl"), "{}\n");
+      return { sessionId: "forked" };
+    },
+  };
+  try {
+    expect(await rewindClaudeSession({ sessionId, dir, promptId: first.uuid }, deps))
+      .toEqual({ sessionId: null, promptIds: {} });
+    expect(forkCalls).toBe(0);
+    await expect(rewindClaudeSession({ sessionId, dir, promptId: second.uuid }, deps))
+      .rejects.toThrow("did not preserve the expected history");
+    expect(forkCalls).toBe(1);
+    expect(readdirSync(project)).toEqual(["source.jsonl"]);
+    expect(readFileSync(join(project, "source.jsonl"), "utf8")).toBe(source);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

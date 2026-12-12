@@ -29,6 +29,8 @@ import { ToolCallBlock } from "./ToolCallBlock";
 import { LazyToolResultImages, ToolResultImages } from "./ToolResultImages";
 import { MarkdownFileLink } from "./MarkdownFileLink";
 import { useChatFileLinkContext } from "./chat-file-link-context";
+import { isRecord } from "@/lib/is-record";
+import { nonEmptyStringField, numberField, safeStringify, strOrNull } from "@/lib/agent-chat/tool-fields";
 
 const BASH_TAIL_LINES = 10;
 const READ_PREVIEW_LINES = 5;
@@ -144,10 +146,10 @@ export function BashToolBody({
   /** Structured result metadata. Undefined lets the legacy text parser run. */
   exitCode?: number | null;
 }) {
-  const command = input ? stringField(input, "command") : null;
-  const description = input ? stringField(input, "description") : null;
-  const title = input ? stringField(input, "title") : null;
-  const cwd = input ? stringField(input, "cwd") : null;
+  const command = input ? nonEmptyStringField(input, "command") : null;
+  const description = input ? nonEmptyStringField(input, "description") : null;
+  const title = input ? nonEmptyStringField(input, "title") : null;
+  const cwd = input ? nonEmptyStringField(input, "cwd") : null;
   const rawInput = input?.rawInput;
   const result = output ?? contentToString(item.result_content);
   const exitCode =
@@ -226,7 +228,7 @@ export function BashToolBody({
 
 export function ReadToolBody({ item, input }: BodyProps) {
   const path = input
-    ? stringField(input, "file_path") ?? stringField(input, "path")
+    ? nonEmptyStringField(input, "file_path") ?? nonEmptyStringField(input, "path")
     : null;
   const offset = input ? numberField(input, "offset") : null;
   const limit = input ? numberField(input, "limit") : null;
@@ -277,8 +279,8 @@ export function ReadToolBody({ item, input }: BodyProps) {
 }
 
 export function GrepToolBody({ item, input }: BodyProps) {
-  const pattern = input ? stringField(input, "pattern") : null;
-  const path = input ? stringField(input, "path") : null;
+  const pattern = input ? nonEmptyStringField(input, "pattern") : null;
+  const path = input ? nonEmptyStringField(input, "path") : null;
   const result = contentToString(item.result_content);
   const matches = parseGrepMatches(result);
   const [showAll, setShowAll] = useState(false);
@@ -334,8 +336,8 @@ export function GrepToolBody({ item, input }: BodyProps) {
 }
 
 export function WebFetchToolBody({ item, input }: BodyProps) {
-  const url = input ? stringField(input, "url") : null;
-  const prompt = input ? stringField(input, "prompt") : null;
+  const url = input ? nonEmptyStringField(input, "url") : null;
+  const prompt = input ? nonEmptyStringField(input, "prompt") : null;
   const result = contentToString(item.result_content);
   const title = result ? extractTitle(result) : null;
 
@@ -404,7 +406,7 @@ export function EditToolBody({ item, input }: BodyProps) {
   // result-only payload). Show the path and any raw result so nothing is
   // dropped.
   const path = input
-    ? stringField(input, "file_path") ?? stringField(input, "path")
+    ? nonEmptyStringField(input, "file_path") ?? nonEmptyStringField(input, "path")
     : null;
   const result = contentToString(item.result_content);
   return (
@@ -520,7 +522,7 @@ function editDiffInput(
   input: Record<string, unknown> | null,
 ): EditDiffInput | null {
   if (!input) return null;
-  const filename = stringField(input, "file_path") ?? stringField(input, "path");
+  const filename = nonEmptyStringField(input, "file_path") ?? nonEmptyStringField(input, "path");
 
   switch (item.tool_name) {
     case "Write": {
@@ -732,26 +734,6 @@ function ToolSourcePath({ path, line }: { path: string; line?: number }) {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function stringField(obj: Record<string, unknown>, key: string): string | null {
-  const v = obj[key];
-  return typeof v === "string" && v.length > 0 ? v : null;
-}
-
-/** Like `stringField` but preserves empty strings (a legitimate
- *  `old_string`/`new_string` for insert/delete-only diffs). */
-function strOrNull(v: unknown): string | null {
-  return typeof v === "string" ? v : null;
-}
-
-function numberField(obj: Record<string, unknown>, key: string): number | null {
-  const v = obj[key];
-  return typeof v === "number" ? v : null;
-}
-
 function rangeLabel(offset: number | null, limit: number | null): string {
   if (offset == null && limit == null) return "";
   const start = offset ?? 1;
@@ -800,14 +782,6 @@ function contentToString(content: unknown): string {
     return JSON.stringify(content, null, 2);
   }
   return String(content);
-}
-
-function safeStringify(v: unknown): string {
-  try {
-    return JSON.stringify(v, null, 2);
-  } catch {
-    return String(v);
-  }
 }
 
 function countLines(s: string): number {

@@ -224,7 +224,6 @@ vi.mock("@/tauri/commands", () => ({
     color8: "#414868", color9: "#f7768e", color10: "#9ece6a", color11: "#e0af68",
     color12: "#7aa2f7", color13: "#bb9af7", color14: "#7dcfff", color15: "#c0caf5",
   })),
-  getShellAppearance: vi.fn(async () => ({ font_family: "monospace" })),
   writeToPty: vi.fn(async () => {}),
   resizePty: vi.fn(async () => {}),
   detachPtyOutput: (...args: unknown[]) => detachPtyOutput(...(args as [])),

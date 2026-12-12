@@ -1,17 +1,16 @@
 //! Tauri commands for `/btw` side chats.
 //!
-//! Each side chat owns one provider process (Claude sidecar or Codex
-//! app-server) that forks the main chat's provider session read-only. The
-//! process is separate from the main session's, so the side question runs
-//! while the main turn keeps streaming, and closing the side chat (or the app)
-//! reaps it. Updates go to the renderer on [`SIDE_CHAT_EVENT`]; nothing is
-//! persisted or routed through the main chat event bridge.
+//! Each side chat owns a read-only provider process. Native adapters fork
+//! the parent session, and managed adapters use a copied-history handoff.
+//! The process can answer while the main turn keeps streaming. SQLite
+//! retains the transcript when that process is closed.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as SyncMutex};
+use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tokio::sync::Mutex;
@@ -19,20 +18,28 @@ use tokio::task::JoinHandle;
 
 use crate::agent_provider::side_chat::{
     claude_side_chat_params, claude_side_update, codex_enabled_mcp_servers, codex_fork_error,
-    codex_fork_params, codex_side_chat_args, codex_side_request_reply, codex_side_update,
-    codex_fork_settings, codex_turn_params, codex_validate_fork, ensure_side_chat_supported,
-    is_valid_side_id, non_blank, side_chat_question, SideChatEventPayload, SideChatStarted,
-    SideChatUpdate, SIDE_CHAT_EVENT,
+    codex_fork_params, codex_fork_settings, codex_side_chat_args, codex_side_request_reply,
+    codex_side_update, codex_turn_params, codex_validate_fork, ensure_side_chat_supported,
+    is_valid_side_id, non_blank, side_chat_question, supports_native_fork, SideChatEventPayload,
+    SideChatStarted, SideChatUpdate, SIDE_CHAT_EVENT, SIDE_CHAT_INSTRUCTIONS,
 };
-use crate::agent_provider::{ProviderKind, ThreadId};
-use crate::database::DatabaseStore;
+use crate::agent_provider::{
+    managed::{ManagedSession, ManagedTool, ManagedToolHandler},
+    managed_bridge::{self, ManagedBridgeSession},
+    ContentDelta, ProviderEventStream, ProviderKind, ProviderRuntimeEvent, SendTurnInput, SessionStatus,
+    StartSessionInput, ThreadId, TurnStatus,
+};
+use crate::database::{side_chat::SavedSideChat, DatabaseStore};
 use crate::json_rpc_child::{JsonRpcChild, RpcError, SpawnConfig};
 use crate::observability::ObservabilityStore;
 
 use super::agent_chat::{feature_flag_on, lookup_provider, ProviderRegistry};
 
 const SIDE_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+const ANSWER_CHECKPOINT_INTERVAL: Duration = Duration::from_millis(500);
+const LOST_OUTPUT_NOTE: &str = "\n\n*(Some output was lost while streaming.)*\n\n";
 
+#[derive(Clone)]
 enum SideBackend {
     /// `start-side-chat` session in a dedicated Claude sidecar.
     Claude,
@@ -45,10 +52,50 @@ enum SideBackend {
     },
 }
 
+#[derive(Clone)]
+enum SideRuntime {
+    Native {
+        child: Arc<JsonRpcChild>,
+        backend: SideBackend,
+    },
+    Managed(Arc<ManagedBridgeSession>),
+}
+
 struct SideChat {
-    child: Arc<JsonRpcChild>,
-    backend: SideBackend,
+    runtime: SideRuntime,
     pump: JoinHandle<()>,
+}
+
+impl SideRuntime {
+    async fn send(&self, question: &str) -> Result<(), String> {
+        let (child, request) = match self {
+            Self::Managed(session) => return send_managed(session, question.to_string()).await,
+            Self::Native { child, backend } => (
+                child,
+                match backend {
+                    SideBackend::Claude => ("side-chat-send", json!({ "text": question })),
+                    SideBackend::Codex {
+                        fork_thread_id,
+                        model,
+                        effort,
+                    } => (
+                        "turn/start",
+                        codex_turn_params(
+                            fork_thread_id,
+                            question,
+                            model.as_deref(),
+                            effort.as_deref(),
+                        ),
+                    ),
+                },
+            ),
+        };
+        child
+            .request_with_timeout(request.0, request.1, SIDE_RPC_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// One side chat id's lifecycle: claimed while its provider starts, then
@@ -145,42 +192,97 @@ impl<T> SideChatSlots<T> {
 #[derive(Default)]
 pub struct SideChatStore {
     chats: Mutex<SideChatSlots<SideChat>>,
+    answers: SyncMutex<HashMap<String, BufferedAnswer>>,
+}
+
+struct BufferedAnswer {
+    text: String,
+    checkpoint: Instant,
+}
+
+impl Default for BufferedAnswer {
+    fn default() -> Self {
+        Self { text: String::new(), checkpoint: Instant::now() }
+    }
+}
+
+impl BufferedAnswer {
+    fn persist(&mut self, db: &DatabaseStore, id: &str, update: &SideChatUpdate) -> Result<(), String> {
+        if let SideChatUpdate::Delta { text } = update {
+            self.text.push_str(text);
+            if self.checkpoint.elapsed() < ANSWER_CHECKPOINT_INTERVAL {
+                return Ok(());
+            }
+        }
+        let text = std::mem::take(&mut self.text);
+        if !text.is_empty() {
+            let delta = SideChatUpdate::Delta { text };
+            if let Err(error) = db.update_side_chat(id, &delta) {
+                if let SideChatUpdate::Delta { text } = delta {
+                    self.text = text;
+                }
+                return Err(error);
+            }
+        }
+        self.checkpoint = Instant::now();
+        if !matches!(update, SideChatUpdate::Delta { .. }) {
+            db.update_side_chat(id, update)?;
+        }
+        Ok(())
+    }
 }
 
 impl SideChatStore {
     /// Reap every side chat (app exit). Starts still in flight are
     /// cancelled and reap themselves when they finish.
-    pub async fn shutdown_all(&self) {
+    pub async fn shutdown_all(&self, db: &DatabaseStore) {
         let chats = self.chats.lock().await.drain();
         for chat in chats {
             dispose(chat).await;
         }
+        for (id, mut answer) in self.answers.lock().unwrap().drain() {
+            if let Err(error) = answer.persist(db, &id, &SideChatUpdate::Closed) {
+                log::warn!("Failed to save the side chat during shutdown: {error}");
+            }
+        }
+    }
+
+    fn persist(&self, db: &DatabaseStore, id: &str, update: &SideChatUpdate) -> Result<(), String> {
+        let mut answers = self.answers.lock().unwrap();
+        let Some(answer) = answers.get_mut(id) else { return Ok(()) };
+        answer.persist(db, id, update)?;
+        if matches!(update, SideChatUpdate::Closed) {
+            answers.remove(id);
+        }
+        Ok(())
     }
 }
 
 async fn dispose(chat: SideChat) {
-    if let SideBackend::Codex { fork_thread_id, .. } = &chat.backend {
-        // The fork is ephemeral (never written to disk), so there is nothing
-        // to archive or delete; unsubscribing unloads it before shutdown.
-        let _ = chat
-            .child
-            .request_with_timeout(
-                "thread/unsubscribe",
-                json!({ "threadId": fork_thread_id }),
-                Duration::from_secs(3),
-            )
-            .await;
-    } else {
-        let _ = chat
-            .child
-            .request_with_timeout("stop-side-chat", json!({}), Duration::from_secs(3))
-            .await;
-    }
     chat.pump.abort();
-    let _ = chat.child.shutdown().await;
+    match chat.runtime {
+        SideRuntime::Managed(session) => {
+            let _ = session.shutdown_managed().await;
+        }
+        SideRuntime::Native { child, backend } => {
+            let (method, params) = match backend {
+                SideBackend::Codex { fork_thread_id, .. } => {
+                    ("thread/unsubscribe", json!({ "threadId": fork_thread_id }))
+                }
+                SideBackend::Claude => ("stop-side-chat", json!({})),
+            };
+            let _ = child
+                .request_with_timeout(method, params, Duration::from_secs(3))
+                .await;
+            let _ = child.shutdown().await;
+        }
+    }
 }
 
 fn emit<R: Runtime>(app: &AppHandle<R>, side_id: &str, update: SideChatUpdate) {
+    if let Err(error) = app.state::<SideChatStore>().persist(&app.state(), side_id, &update) {
+        eprintln!("[codemux::side_chat] Failed to save the side chat: {error}");
+    }
     let _ = app.emit(
         SIDE_CHAT_EVENT,
         SideChatEventPayload {
@@ -213,26 +315,16 @@ fn main_session<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<MainS
     let record = db
         .get_agent_chat_session(thread_id)
         .ok_or("This chat hasn't started a session yet. Send a message first, then ask your side question.")?;
-    let provider = match record.provider.as_str() {
-        "claude" => ProviderKind::Claude,
-        "codex" => ProviderKind::Codex,
-        "cursor" => ProviderKind::Cursor,
-        "grok" => ProviderKind::Grok,
-        "antigravity" => ProviderKind::Antigravity,
-        "hermes" => ProviderKind::Hermes,
-        "acp" => ProviderKind::Acp,
-        "opencode" => ProviderKind::OpenCode,
-        other => return Err(format!("Side chat isn't available for {other} yet.")),
-    };
+    let provider = serde_json::from_value::<ProviderKind>(json!(record.provider))
+        .map_err(|_| format!("Side chat isn't available for {} yet.", record.provider))?;
     ensure_side_chat_supported(provider)?;
     if record.imported_from.is_some() {
         return Err("Side chat needs a live conversation; this one was imported read-only.".into());
     }
-    let native_id = record
-        .sdk_session_id
-        .clone()
-        .filter(|id| !id.trim().is_empty())
-        .ok_or("This chat has no provider session yet. Wait for the first reply, then ask your side question.")?;
+    let native_id = record.sdk_session_id.unwrap_or_default();
+    if supports_native_fork(provider) && native_id.trim().is_empty() {
+        return Err("This chat has no provider session yet. Wait for the first reply, then ask your side question.".into());
+    }
     let cwd = record
         .cwd
         .as_deref()
@@ -244,7 +336,8 @@ fn main_session<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<MainS
         native_id,
         cwd,
         model: non_blank(record.model.as_deref()),
-        effort: non_blank(record.effort.as_deref()),
+        // The managed SDK accepts a Cursor model ID but no separate effort.
+        effort: non_blank(record.effort.as_deref()).filter(|_| provider != ProviderKind::Cursor),
         context_window: non_blank(record.context_window.as_deref()),
         env: crate::provider_accounts::session_env_for_thread(app, provider, thread_id),
     })
@@ -274,29 +367,51 @@ pub async fn agent_chat_side_chat_start<R: Runtime>(
     // account removal, which closes registered side chats.
     let account_change = crate::provider_accounts::account_change_lock().await;
     let main = main_session(&app, &thread_id.0)?;
-    // Make sure the provider is configured before spawning anything.
-    {
-        let registry: State<'_, ProviderRegistry> = app.state();
-        lookup_provider(&registry, main.provider).await?;
-    }
-    if !matches!(main.provider, ProviderKind::Claude | ProviderKind::Codex) {
-        ensure_side_chat_supported(main.provider)?;
-        return Err("Side chat isn't available for this agent yet.".into());
+    let registry: State<'_, ProviderRegistry> = app.state();
+    let adapter = lookup_provider(&registry, main.provider).await?;
+    if !supports_native_fork(main.provider) && !adapter.managed_capabilities().enforced_read_only {
+        return Err("Set up the provider's managed read-only runtime to start a side chat.".into());
     }
     let store: State<'_, SideChatStore> = app.state();
-    // Claim the id before spawning, so a close that lands while the
-    // provider starts cancels this start instead of finding nothing.
-    let token = store.chats.lock().await.begin(&side_id)?;
+    let db: State<'_, DatabaseStore> = app.state();
+    // Publish the claim and persist the first question before the provider
+    // can stream an answer or a close can interrupt it.
+    let token = {
+        let mut chats = store.chats.lock().await;
+        let token = chats.begin(&side_id)?;
+        if let Err(error) = db.create_side_chat(
+            &side_id,
+            &thread_id.0,
+            &super::provider_switch::slug(main.provider),
+            main.model.as_deref(),
+            main.effort.as_deref(),
+            &question,
+        ) {
+            chats.abandon(&side_id, token);
+            return Err(error);
+        }
+        store.answers.lock().unwrap().insert(side_id.clone(), BufferedAnswer::default());
+        token
+    };
     crate::provider_accounts::note_side_chat(&side_id, &main.env);
     drop(account_change);
     let result = match main.provider {
         ProviderKind::Claude => start_claude(&app, &side_id, &main, &question).await,
-        _ => start_codex(&app, &side_id, &main, &question).await,
+        ProviderKind::Codex => start_codex(&app, &side_id, &main, &question).await,
+        _ => start_managed(&app, &side_id, &thread_id.0, &main, &question).await,
     };
     let (chat, started) = match result {
         Ok(started) => started,
         Err(error) => {
             store.chats.lock().await.abandon(&side_id, token);
+            emit(
+                &app,
+                &side_id,
+                SideChatUpdate::Failed {
+                    message: error.clone(),
+                },
+            );
+            store.answers.lock().unwrap().remove(&side_id);
             return Err(error);
         }
     };
@@ -305,7 +420,18 @@ pub async fn agent_chat_side_chat_start<R: Runtime>(
         dispose(chat).await;
         return Err(SIDE_CHAT_CANCELLED.into());
     }
+    if let Err(error) = db.set_side_chat_model(&side_id, &started) {
+        eprintln!("[codemux::side_chat] Failed to save model details: {error}");
+    }
     Ok(started)
+}
+
+#[tauri::command]
+pub fn agent_chat_side_chat_list(
+    db: State<'_, DatabaseStore>,
+    thread_id: String,
+) -> Result<Vec<SavedSideChat>, String> {
+    db.list_side_chats(&thread_id)
 }
 
 const SIDE_CHAT_CANCELLED: &str = "The side chat was closed before it started.";
@@ -319,34 +445,27 @@ pub async fn agent_chat_side_chat_send<R: Runtime>(
 ) -> Result<(), String> {
     let question = side_chat_question(&text)?;
     let store: State<'_, SideChatStore> = app.state();
-    let (child, request) = {
+    let runtime = {
         let chats = store.chats.lock().await;
         let chat = chats
             .running(&side_id)
             .ok_or("This side chat has ended. Start a new one with /btw.")?;
-        let request = match &chat.backend {
-            SideBackend::Claude => ("side-chat-send", json!({ "text": question })),
-            SideBackend::Codex {
-                fork_thread_id,
-                model,
-                effort,
-            } => (
-                "turn/start",
-                codex_turn_params(
-                    fork_thread_id,
-                    &question,
-                    model.as_deref(),
-                    effort.as_deref(),
-                ),
-            ),
-        };
-        (Arc::clone(&chat.child), request)
+        app.state::<DatabaseStore>()
+            .add_side_chat_turn(&side_id, &question)?;
+        chat.runtime.clone()
     };
-    child
-        .request_with_timeout(request.0, request.1, SIDE_RPC_TIMEOUT)
-        .await
-        .map(|_| ())
-        .map_err(|error| format!("Couldn't send to the side chat: {error}"))
+    if let Err(error) = runtime.send(&question).await {
+        let message = format!("Couldn't send to the side chat: {error}");
+        emit(
+            &app,
+            &side_id,
+            SideChatUpdate::Failed {
+                message: message.clone(),
+            },
+        );
+        return Err(message);
+    }
+    Ok(())
 }
 
 /// Close a side chat and reap its process, or cancel its pending start.
@@ -358,10 +477,182 @@ pub async fn agent_chat_side_chat_close<R: Runtime>(
 ) -> Result<(), String> {
     let store: State<'_, SideChatStore> = app.state();
     let chat = store.chats.lock().await.close(&side_id);
+    emit(&app, &side_id, SideChatUpdate::Closed);
     if let Some(chat) = chat {
         dispose(chat).await;
     }
     Ok(())
+}
+
+// The same isolated adapters used by managed workflows disable native
+// tools and fan-out. The only host tool can return the already-copied text.
+struct SideContext(String);
+
+#[async_trait::async_trait]
+impl ManagedToolHandler for SideContext {
+    fn tools(&self) -> Vec<ManagedTool> {
+        vec![ManagedTool {
+            name: "side_chat_context".into(),
+            description: "Read the copied conversation this side chat started from.".into(),
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        }]
+    }
+
+    async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+        Ok(json!({ "history": self.0 }))
+    }
+
+    // The bridge owns process containment. This tool keeps no external state.
+    fn record_runtime(&self, _: Value) -> Result<(), String> {
+        Ok(())
+    }
+    async fn quiesce(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+async fn start_managed<R: Runtime>(
+    app: &AppHandle<R>,
+    side_id: &str,
+    parent: &str,
+    main: &MainSession,
+    question: &str,
+) -> Result<(SideChat, SideChatStarted), String> {
+    let db: State<'_, DatabaseStore> = app.state();
+    let (seed, _) = super::provider_switch::copied_history_seed(&db, parent, None, None)?;
+    let history = Arc::new(SideContext(seed));
+    let context = Arc::new(ManagedSession {
+        handler: history.clone(),
+        read_only: true,
+    });
+    let thread_id = ThreadId(format!("side-chat-{side_id}"));
+    let (events, _) = tokio::sync::broadcast::channel(256);
+    let stream = managed_bridge::event_stream(&events, &thread_id);
+    let input = StartSessionInput {
+        thread_id,
+        cwd: main.cwd.clone(),
+        model: main.model.clone(),
+        resume_cursor: None,
+        fresh_session: true,
+        permission_mode: None,
+        effort: main.effort.clone(),
+        context_window: None,
+        fast_mode: false,
+        service_tier: None,
+        additional_directories: Vec::new(),
+        env: Some(main.env.clone()),
+        workspace_id: None,
+        remote: None,
+        extra: Value::Null,
+        recorded_usage_baseline: None,
+    };
+    use crate::agent_provider::{cursor, hermes, opencode};
+    let session = match main.provider {
+        ProviderKind::Cursor => cursor::managed::spawn(input, context, events).await,
+        ProviderKind::OpenCode => opencode::managed::spawn(input, context, events).await,
+        ProviderKind::Hermes => {
+            let binding = db
+                .hermes_binding(parent)?
+                .ok_or("The parent chat has no saved Hermes profile.")?;
+            hermes::managed::start_with_profile(input, context, events, Some(&binding.profile))
+                .await
+        }
+        _ => return Err("This provider has no managed read-only side chat.".into()),
+    }
+    .map_err(|error| format!("Couldn't start the side chat: {error}"))?;
+    let pump = tokio::spawn({
+        let app = app.clone();
+        let side_id = side_id.to_string();
+        let session = Arc::downgrade(&session);
+        async move {
+            pump_managed_events(&app, &side_id, stream).await;
+            if let Some(session) = session.upgrade() {
+                let _ = session.shutdown_managed().await;
+                app.state::<SideChatStore>().chats.lock().await.remove_running_if(
+                    &side_id,
+                    |chat| matches!(&chat.runtime, SideRuntime::Managed(current) if Arc::ptr_eq(current, &session)),
+                );
+            }
+        }
+    });
+    let chat = SideChat {
+        runtime: SideRuntime::Managed(session.clone()),
+        pump,
+    };
+    let prompt = format!("{SIDE_CHAT_INSTRUCTIONS}\n\n{}\n\n{question}", history.0);
+    if let Err(error) = send_managed(&session, prompt).await {
+        dispose(chat).await;
+        return Err(error);
+    }
+    Ok((
+        chat,
+        SideChatStarted {
+            model: main.model.clone(),
+            effort: main.effort.clone(),
+        },
+    ))
+}
+
+async fn pump_managed_events<R: Runtime>(
+    app: &AppHandle<R>, side_id: &str, mut stream: ProviderEventStream,
+) {
+    while let Some(event) = stream.next().await {
+        let update = match event {
+            ProviderRuntimeEvent::ContentDelta {
+                delta: ContentDelta::Text { text },
+                ..
+            } => SideChatUpdate::Delta { text },
+            ProviderRuntimeEvent::TurnCompleted {
+                status: TurnStatus::Success,
+                ..
+            } => SideChatUpdate::TurnCompleted { text: None },
+            ProviderRuntimeEvent::TurnCompleted {
+                status: TurnStatus::Error { message, .. },
+                ..
+            } => SideChatUpdate::Failed { message },
+            ProviderRuntimeEvent::TurnCompleted { .. } => SideChatUpdate::Failed {
+                message: "The side chat reached its limit.".into(),
+            },
+            ProviderRuntimeEvent::RuntimeWarning { message, .. } => {
+                if message.starts_with(managed_bridge::LAG_WARNING_PREFIX) {
+                    // Keep going, but mark the gap so a truncated answer
+                    // never reads as complete.
+                    log::warn!("Side chat {side_id}: {message}");
+                    SideChatUpdate::Delta { text: LOST_OUTPUT_NOTE.into() }
+                } else {
+                    emit(app, side_id, SideChatUpdate::Failed { message });
+                    break;
+                }
+            }
+            ProviderRuntimeEvent::SessionStateChanged {
+                status: SessionStatus::Error { .. },
+                ..
+            } => break,
+            _ => continue,
+        };
+        emit(app, side_id, update);
+    }
+    emit(app, side_id, SideChatUpdate::Closed);
+}
+
+async fn send_managed(session: &ManagedBridgeSession, text: String) -> Result<(), String> {
+    session
+        .send_turn(SendTurnInput {
+            thread_id: session.thread_id.clone(),
+            text,
+            display_text: None,
+            images: Vec::new(),
+            skill_invocations: Vec::new(),
+            model_override: None,
+            effort_override: None,
+            permission_mode_override: None,
+            client_nonce: None,
+            turn_checkpoint: None,
+            dispatch_guard: None,
+        })
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 // ── Claude ──────────────────────────────────────────────────────────────
@@ -398,8 +689,10 @@ async fn start_claude<R: Runtime>(
     }
     Ok((
         SideChat {
-            child,
-            backend: SideBackend::Claude,
+            runtime: SideRuntime::Native {
+                child,
+                backend: SideBackend::Claude,
+            },
             pump,
         },
         SideChatStarted {
@@ -558,11 +851,13 @@ async fn start_codex<R: Runtime>(
     }
     Ok((
         SideChat {
-            child,
-            backend: SideBackend::Codex {
-                fork_thread_id,
-                model: main.model.clone(),
-                effort: main.effort.clone(),
+            runtime: SideRuntime::Native {
+                child,
+                backend: SideBackend::Codex {
+                    fork_thread_id,
+                    model: main.model.clone(),
+                    effort: main.effort.clone(),
+                },
             },
             pump,
         },
@@ -622,14 +917,60 @@ fn spawn_pump<R: Runtime>(
                 .chats
                 .lock()
                 .await
-                .remove_running_if(&side_id, |chat| Arc::ptr_eq(&chat.child, &child));
+                .remove_running_if(&side_id, |chat| matches!(
+                    &chat.runtime, SideRuntime::Native { child: current, .. } if Arc::ptr_eq(current, &child)
+                ));
         }
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SideChatSlots;
+    use super::*;
+
+    #[tokio::test]
+    async fn side_chat_keeps_streaming_after_managed_lag_and_flushes_on_completion() {
+        let app = tauri::test::mock_app();
+        let db = DatabaseStore::new_in_memory();
+        db.upsert_agent_chat_session("parent", "workspace", None, "opencode").unwrap();
+        db.create_side_chat("side", "parent", "opencode", None, None, "Why?").unwrap();
+        let store = SideChatStore::default();
+        store.answers.lock().unwrap().insert("side".into(), BufferedAnswer::default());
+        let delta = SideChatUpdate::Delta { text: "One ".into() };
+        store.persist(&db, "side", &delta).unwrap();
+        let saved = || serde_json::to_value(db.list_side_chats("parent").unwrap()).unwrap();
+        assert_eq!(saved()[0]["turns"][0]["answer"], "");
+        app.manage(db);
+        app.manage(store);
+
+        let thread_id = ThreadId("side-thread".into());
+        let (sender, _) = tokio::sync::broadcast::channel(2);
+        let stream = managed_bridge::event_stream(&sender, &thread_id);
+        for text in ["dropped", "answer."] {
+            sender.send(ProviderRuntimeEvent::ContentDelta {
+                thread_id: thread_id.clone(),
+                turn_id: crate::agent_provider::TurnId("turn".into()),
+                subagent_id: None,
+                delta: ContentDelta::Text { text: text.into() },
+            }).unwrap();
+        }
+        sender.send(ProviderRuntimeEvent::TurnCompleted {
+            thread_id,
+            turn_id: crate::agent_provider::TurnId("turn".into()),
+            status: TurnStatus::Success,
+            usage: None,
+        }).unwrap();
+        drop(sender);
+
+        pump_managed_events(app.handle(), "side", stream).await;
+        let db = app.state::<DatabaseStore>();
+        let chats = serde_json::to_value(db.list_side_chats("parent").unwrap()).unwrap();
+        assert_eq!(
+            chats[0]["turns"][0]["answer"],
+            format!("One {LOST_OUTPUT_NOTE}answer."),
+        );
+        assert_eq!(chats[0]["turns"][0]["status"], "done");
+    }
 
     #[test]
     fn start_then_finish_publishes_the_chat() {

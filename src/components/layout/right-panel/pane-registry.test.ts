@@ -3,13 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   CONDITIONAL_PANES,
   PANE_REGISTRY,
-  baseName,
   docPaneId,
   docPanePath,
   isCorePane,
   isPluginPane,
   paneMeta,
 } from "./pane-registry";
+import { basename } from "@/lib/path";
 
 describe("pane registry", () => {
   it("declares every pane the deck can host, with unique ids", () => {
@@ -53,8 +53,8 @@ describe("doc pane ids", () => {
 
 describe("breadcrumb paths", () => {
   it("takes the last segment for a tab label", () => {
-    expect(baseName("/p/src/lib/utils.ts")).toBe("utils.ts");
-    expect(baseName("/p/")).toBe("p");
+    expect(basename("/p/src/lib/utils.ts")).toBe("utils.ts");
+    expect(basename("/p/")).toBe("p");
   });
 });
 

@@ -23,6 +23,7 @@ const HOST_ROUTED: &[&str] = &[
     "delegate_task",
     "task_status",
     "task_cancel",
+    "task_answer",
     "workspace_launch",
     "suggest_tasks",
     "delegation_targets",
@@ -66,6 +67,7 @@ impl<R: Runtime> HostTools for OrchestrationHost<R> {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn qualify<R: Runtime>(
     app: &AppHandle<R>,
     actor: &crate::delegation::app::NativeActor,
@@ -143,6 +145,7 @@ async fn qualify_for<R: Runtime>(app: &AppHandle<R>, actor: &crate::delegation::
     Ok(caller)
 }
 
+#[cfg(test)]
 pub(crate) async fn call<R: Runtime>(
     app: AppHandle<R>,
     actor: crate::delegation::app::NativeActor,
@@ -216,7 +219,7 @@ pub(crate) async fn call_with_id<R: Runtime>(
     }
     if matches!(
         name.as_str(),
-        "delegate_task" | "task_status" | "task_cancel" | "suggest_tasks"
+        "delegate_task" | "task_status" | "task_cancel" | "task_answer" | "suggest_tasks"
     ) {
         let host = crate::commands::delegation::DelegationHost::new(app.clone());
         let record = app

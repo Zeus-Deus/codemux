@@ -23,7 +23,7 @@
 //!
 //! The two GUI-only steps are process-local (a `Mutex<Option<String>>` in
 //! the running app and two webview events); neither is persisted, and the
-//! persisted `auth_method` written here is what a cold-start `check_auth`
+//! persisted `auth_method` written here is what a cold-start `refresh_session`
 //! restores anyway. So the on-disk result is byte-for-byte the same record.
 //!
 //! Everything the raw password touches is confined to
@@ -221,7 +221,7 @@ pub(crate) async fn sign_in(
 // the session bearer, and paste it at the hidden prompt (or pipe it in).
 //
 // The token is not trusted on faith: it is verified against
-// `/api/auth/desktop/verify` (the same endpoint a cold-start `check_auth`
+// `/api/auth/desktop/verify` (the same endpoint a cold-start `refresh_session`
 // uses) before anything is written, so a typo'd or expired paste fails
 // loudly instead of leaving a session that only breaks later. The verify
 // response is also where the profile and the real expiry come from — the
@@ -623,7 +623,7 @@ pub async fn run_login(
     // straight from SQLite on each use (`web_remote::registration`,
     // `web_remote::status`), so a live instance picks this session up for
     // relay registration without a restart. Its *webview* auth store,
-    // though, is only hydrated by `check_auth` at startup — so say so
+    // though, is only hydrated by `refresh_session` at startup — so say so
     // rather than let the window look signed-out. There is no control
     // command to push an auth refresh into a running instance today.
     if crate::control::control_server_reachable() {
@@ -875,7 +875,7 @@ mod tests {
         assert_eq!(user.email, email);
 
         // Everything the GUI's `signin_email` persists, read back through
-        // the very functions `check_auth` / `serve` use.
+        // the very functions `refresh_session` / `serve` use.
         let (token, expires_at) = load_token(&db).expect("token stored");
         assert_eq!(token, "cli-token-abc123");
         assert_eq!(expires_at, "2099-01-01T00:00:00Z");
@@ -1120,7 +1120,7 @@ mod tests {
         let email = "oauth-only@example.com";
         let mut server = mockito::Server::new_async().await;
         // The token must ride as a bearer on the same endpoint a cold-start
-        // `check_auth` uses — otherwise a token this CLI accepts could still
+        // `refresh_session` uses — otherwise a token this CLI accepts could still
         // be one the app rejects on its next launch.
         let mock = server
             .mock("GET", "/api/auth/desktop/verify")
@@ -1293,7 +1293,7 @@ mod tests {
     #[serial_test::serial(mockserver)]
     async fn a_malformed_verify_response_is_a_local_error_not_a_session() {
         // A 200 whose body doesn't carry the session expiry must NOT be
-        // stored: `check_auth` treats an unparseable expiry as expired and
+        // stored: `refresh_session` treats an unparseable expiry as expired and
         // would silently sign the machine back out on its next launch.
         let mut server = mockito::Server::new_async().await;
         let _mock = server

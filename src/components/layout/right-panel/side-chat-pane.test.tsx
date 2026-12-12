@@ -11,7 +11,8 @@ vi.mock("@/components/chat/ChatMarkdown", () => ({
   ChatMarkdown: ({ children }: { children: string }) => <div data-testid="markdown">{children}</div>,
 }));
 
-import type { SideChatState } from "@/lib/agent-chat/side-chat";
+import { openSavedSideChat, useSideChatStore, type SideChatState } from "@/lib/agent-chat/side-chat";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useProviderCapabilities } from "@/stores/provider-capabilities-store";
 import type { ProviderChatCapabilities } from "@/tauri/types";
 
@@ -19,6 +20,8 @@ import { sideChatEffortName, sideChatModelName, SideChatPane } from "./side-chat
 
 afterEach(() => {
   cleanup();
+  useSideChatStore.setState({ chats: {}, activeByWorkspace: {} });
+  useAgentChatStore.setState({ threads: {} });
   sendSideChat.mockReset();
   useProviderCapabilities.setState({ claude: null, codex: null });
 });
@@ -48,6 +51,34 @@ describe("SideChatPane", () => {
     render(<SideChatPane chat={null} workspaceId="ws-1" cwd={null} />);
     expect(screen.getByText("No side chat open")).toBeInTheDocument();
     expect(screen.getByText(/to ask something on the side/)).toBeInTheDocument();
+  });
+
+  it("reopens a saved transcript for the parent chat and adds its quoted answer to the draft", () => {
+    const saved = {
+      side_id: "saved-1",
+      provider: "opencode" as const,
+      model: null,
+      effort: null,
+      turns: [{ question: "Why retry in batches?", answer: "One log per batch.\n\nKeep the existing delay.", status: "done" as const }],
+    };
+    useAgentChatStore.getState().ensureThread("parent");
+    useAgentChatStore.getState().ensureThread("other");
+    useAgentChatStore.getState().setInputDraft("parent", "Could you explain?");
+    function ParentSideChats() {
+      const current = useSideChatStore((state) => state.chats[saved.side_id] ?? null);
+      return <SideChatPane chat={current} savedChats={[saved]} workspaceId="ws-1" cwd="/repo"
+        onOpenSaved={(selected) => openSavedSideChat(selected, "parent", "ws-1")} />;
+    }
+    render(<ParentSideChats />);
+    expect(screen.queryByText("One log per batch.", { exact: false })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Saved side chats" }), { target: { value: saved.side_id } });
+    expect(screen.getByText(saved.turns[0].answer, { normalizer: (text) => text })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Reply in this side chat" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+    const { parent, other } = useAgentChatStore.getState().threads;
+    expect(parent.inputDraft).toBe("Could you explain?\n\n> One log per batch.\n>\n> Keep the existing delay.");
+    expect(other.inputDraft).toBe("");
+    expect(sendSideChat).not.toHaveBeenCalled();
   });
 
   it("names the model and effort answering, with the provider logo", () => {

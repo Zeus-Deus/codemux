@@ -1,23 +1,9 @@
 //! Capability metadata for the OpenCode provider.
 //!
-//! Live model harvest landed in Stage 3:
-//!
-//! 1. [`opencode_stage1_placeholder`] returns an empty
-//!    [`ProviderChatCapabilities`] — kept as the structural fallback
-//!    for the "binary not installed / harvest failed" path.
-//! 2. [`harvest_opencode_capabilities`] is the real Stage 3 entry
-//!    point. It drives [`OpenCodeServerManager::ensure_running`] +
-//!    [`OpenCodeClient::list_models`] and flattens the response
-//!    into a `ChatModelInfo` list with `sub_provider` populated per
-//!    upstream provider id. Errors surface verbatim so the frontend
-//!    capabilities store can record them.
-//! 3. [`flatten_into_chat_models`] is the pure transform between the
-//!    Stage 2 wire shape (`Vec<OpenCodeProviderEntry>`) and the
-//!    chat-side `ChatModelInfo` list. Connected-only filter applied
-//!    here so the picker doesn't surface ~110 unauthenticated
-//!    providers; Stage 6 can extend the helper to optionally
-//!    return the disconnected list for a "configure more providers"
-//!    hint.
+//! The server manager supplies a running server. The client fetches its
+//! catalogue, and the adapter maps models from connected upstreams into
+//! chat capabilities. Missing binaries or failed harvests have an empty
+//! capabilities fallback.
 
 use super::client::{
     OpenCodeClient, OpenCodeClientConfig, OpenCodeModel, OpenCodeProviderEntry,
@@ -47,8 +33,7 @@ pub fn opencode_stage1_placeholder() -> ProviderChatCapabilities {
     }
 }
 
-/// Drive the full Stage 3 harvest pipeline: spawn the OpenCode server
-/// (idempotent), fetch the provider catalogue, flatten into the
+/// Reuse or start the server, fetch its catalogue, and build the
 /// chat-side model list. Returns `Err` (with a stable error string)
 /// on every failure path so the frontend store can route them into
 /// `opencodeError`.
@@ -59,8 +44,6 @@ pub fn opencode_stage1_placeholder() -> ProviderChatCapabilities {
 /// `GET /provider` round-trip — ~30 ms on the dev box. A cold catalog
 /// that exceeds the client's five-second request deadline is retried
 /// twice; other errors surface immediately.
-/// Stage 6 will add an explicit "refresh providers" button that
-/// re-uses this same entry point.
 pub async fn harvest_opencode_capabilities(
     manager: &OpenCodeServerManager,
 ) -> Result<ProviderChatCapabilities, String> {
@@ -94,7 +77,7 @@ async fn list_models_with_cold_retries(
 
 /// Pure constructor exposed for tests — wraps
 /// [`flatten_into_chat_models`] in the surrounding bundle so the
-/// effort/permission scaffolding stays in one place.
+/// chat capability defaults stay in one place.
 pub fn build_capabilities(providers: Vec<OpenCodeProviderEntry>) -> ProviderChatCapabilities {
     ProviderChatCapabilities {
         supports_steering: false,
@@ -106,10 +89,8 @@ pub fn build_capabilities(providers: Vec<OpenCodeProviderEntry>) -> ProviderChat
         // `concise`/`balanced`/`thorough` for some others). Stage 4's
         // descriptor renderer falls back to title-casing the slug.
         effort_label_map: Default::default(),
-        // OpenCode's permission system lives on each spawn-time
-        // `permission` config option, NOT on the chat-side picker —
-        // Stage 5/6 may surface it as a Codemux setting, but it is not
-        // a per-turn knob the way Codex's sandbox modes are.
+        // The composer uses its mode pills to select built-in policies;
+        // the general permission picker has no provider entries.
         permission_modes: Vec::new(),
         default_permission_mode: None,
         permission_granularity: EffortGranularity::PerTurn,

@@ -1975,67 +1975,57 @@ describe("materializeWithPreset", () => {
   });
 
   describe("Stage 3 — mode pill propagation", () => {
-    it.each(["plan", "ask"] as const)(
-      "normalizes a stale Grok %s mode before session launch and slice seeding",
-      async (mode) => {
-        const actions = makeActions();
-        const draft = makeDraft({
-          target: { kind: "project", projectPath: "/projects/foo" },
-          provider: "grok",
-          permissionMode: "agent",
-          mode,
-        });
+    it("normalizes stale Plan mode before launching a Grok session", async () => {
+      const actions = makeActions();
+      const draft = makeDraft({
+        target: { kind: "project", projectPath: "/projects/foo" },
+        provider: "grok",
+        permissionMode: "agent",
+        mode: "plan",
+      });
 
-        await materializeAndSend(draft, "hi", "/projects/foo", actions);
+      await materializeAndSend(draft, "hi", "/projects/foo", actions);
 
-        expect(agentChatStartSession).toHaveBeenCalledWith(
-          "pane-new",
-          "grok",
-          expect.objectContaining({ permission_mode: "agent" }),
-        );
-        expect(actions.setMode).toHaveBeenCalledWith(
-          draft.threadId,
-          "default",
-        );
-        // The stale pill must not reach the wire in any form. `ask` would
-        // prepend its wrapper to the payload, and `plan` would seed the
-        // slice as a plan session — asserting the exact payload plus the
-        // seeded mode keeps both parameterizations honest.
-        const sendInput = vi.mocked(agentChatSendTurn).mock.calls[0]![1];
-        expect(sendInput.text).toBe("hi");
-        expect(actions.setPermissionMode).toHaveBeenCalledWith(
-          draft.threadId,
-          "agent",
-        );
-        expect(actions.setSessionLaunchMode).toHaveBeenCalledWith(
-          draft.threadId,
-          "agent",
-        );
-      },
-    );
+      expect(agentChatStartSession).toHaveBeenCalledWith(
+        "pane-new",
+        "grok",
+        expect.objectContaining({ permission_mode: "agent" }),
+      );
+      expect(actions.setMode).toHaveBeenCalledWith(
+        draft.threadId,
+        "default",
+      );
+      const sendInput = vi.mocked(agentChatSendTurn).mock.calls[0]![1];
+      expect(sendInput.text).toBe("hi");
+      expect(actions.setPermissionMode).toHaveBeenCalledWith(
+        draft.threadId,
+        "agent",
+      );
+      expect(actions.setSessionLaunchMode).toHaveBeenCalledWith(
+        draft.threadId,
+        "agent",
+      );
+    });
 
-    it.each(["plan", "ask"] as const)(
-      "draft.mode='%s' boots the session and slice into plan, overriding the picker",
-      async (mode) => {
-        const actions = makeActions();
-        const draft = makeDraft({
-          target: { kind: "project", projectPath: "/projects/foo" },
-          permissionMode: "bypassPermissions", // user picker
-          mode, // pill trumps the picker (Ask is SDK-enforced via plan)
-        });
+    it("draft.mode='plan' boots the session and slice into plan, overriding the picker", async () => {
+      const actions = makeActions();
+      const draft = makeDraft({
+        target: { kind: "project", projectPath: "/projects/foo" },
+        permissionMode: "bypassPermissions", // user picker
+        mode: "plan", // pill trumps the picker
+      });
 
-        await materializeAndSend(draft, "hi", "/projects/foo", actions);
+      await materializeAndSend(draft, "hi", "/projects/foo", actions);
 
-        expect(agentChatStartSession).toHaveBeenCalledWith(
-          "pane-new",
-          "claude",
-          expect.objectContaining({ permission_mode: "plan" }),
-        );
-        expect(actions.setPermissionMode).toHaveBeenCalledWith(draft.threadId, "plan");
-        expect(actions.setSessionLaunchMode).toHaveBeenCalledWith(draft.threadId, "plan");
-        expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, mode);
-      },
-    );
+      expect(agentChatStartSession).toHaveBeenCalledWith(
+        "pane-new",
+        "claude",
+        expect.objectContaining({ permission_mode: "plan" }),
+      );
+      expect(actions.setPermissionMode).toHaveBeenCalledWith(draft.threadId, "plan");
+      expect(actions.setSessionLaunchMode).toHaveBeenCalledWith(draft.threadId, "plan");
+      expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, "plan");
+    });
 
     it("a Codex draft in Plan launches in its own mode and plans its first turn", async () => {
       const actions = makeActions();
@@ -2078,29 +2068,67 @@ describe("materializeWithPreset", () => {
       );
     });
 
-    it.each(["plan", "ask"] as const)("ChatAgent preset path also honours draft.mode='%s'", async (mode) => {
+    it("ChatAgent preset path also honours draft.mode", async () => {
       const actions = makeActions();
       const draft = makeDraft({
         target: { kind: "project", projectPath: "/projects/foo" },
         permissionMode: "bypassPermissions",
-        mode,
+        mode: "plan",
       });
       const preset = makePreset({ kind: "chat_agent" });
 
-      await materializeWithPreset(draft, preset, "any open questions?", actions);
+      await materializeWithPreset(draft, preset, "hi", actions);
 
       expect(agentChatStartSession).toHaveBeenCalledWith(
         "pane-new",
         "claude",
         expect.objectContaining({ permission_mode: "plan" }),
       );
-      expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, mode);
+      expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, "plan");
       const sentText = vi.mocked(agentChatSendTurn).mock.calls[0]![1].text;
-      expect(sentText.includes("You are in ASK mode")).toBe(mode === "ask");
+      expect(sentText).not.toContain("You are in ASK mode");
     });
   });
 
-  describe("Stage 4 — Ask mode", () => {
+  describe("Ask turns", () => {
+    it("launches the session with its configured permissions", async () => {
+      const actions = makeActions();
+      const draft = makeDraft({
+        target: { kind: "project", projectPath: "/projects/foo" },
+        permissionMode: "bypassPermissions",
+        mode: "ask",
+      });
+
+      await materializeAndSend(draft, "what does X do?", "/projects/foo", actions);
+
+      expect(agentChatStartSession).toHaveBeenCalledWith(
+        "pane-new",
+        "claude",
+        expect.objectContaining({ permission_mode: "bypassPermissions" }),
+      );
+    });
+
+    it("seeds the chat permissions and keeps Ask selected", async () => {
+      const actions = makeActions();
+      const draft = makeDraft({
+        target: { kind: "project", projectPath: "/projects/foo" },
+        permissionMode: "bypassPermissions",
+        mode: "ask",
+      });
+
+      await materializeAndSend(draft, "hi", "/projects/foo", actions);
+
+      expect(actions.setPermissionMode).toHaveBeenCalledWith(
+        draft.threadId,
+        "bypassPermissions",
+      );
+      expect(actions.setSessionLaunchMode).toHaveBeenCalledWith(
+        draft.threadId,
+        "bypassPermissions",
+      );
+      expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, "ask");
+    });
+
     it("send_turn applies the ASK_WRAPPER while the optimistic transcript stores raw user text", async () => {
       const actions = makeActions();
       const draft = makeDraft({
@@ -2122,10 +2150,35 @@ describe("materializeWithPreset", () => {
 
       // SDK send: wrapper applied.
       const sendCall = vi.mocked(agentChatSendTurn).mock.calls[0]!;
-      const sentText = (sendCall[1] as { text: string }).text;
+      const { text: sentText, permission_mode_override } = sendCall[1];
+      expect(permission_mode_override).toBe("ask");
       expect(sentText).toContain("You are in ASK mode");
       expect(sentText).toContain("Do not call ExitPlanMode");
       expect(sentText.endsWith(userText)).toBe(true);
+    });
+
+    it("ChatAgent preset path also honours draft.mode='ask'", async () => {
+      const actions = makeActions();
+      const draft = makeDraft({
+        target: { kind: "project", projectPath: "/projects/foo" },
+        permissionMode: "bypassPermissions",
+        mode: "ask",
+      });
+      const preset = makePreset({ kind: "chat_agent" });
+
+      await materializeWithPreset(draft, preset, "any open questions?", actions);
+
+      expect(agentChatStartSession).toHaveBeenCalledWith(
+        "pane-new",
+        "claude",
+        expect.objectContaining({ permission_mode: "bypassPermissions" }),
+      );
+      expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, "ask");
+
+      const sendCall = vi.mocked(agentChatSendTurn).mock.calls[0]!;
+      const { text: sentText, permission_mode_override } = sendCall[1];
+      expect(permission_mode_override).toBe("ask");
+      expect(sentText).toContain("You are in ASK mode");
     });
   });
 

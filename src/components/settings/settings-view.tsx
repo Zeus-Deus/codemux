@@ -71,6 +71,7 @@ import {
   selectSidebarShowGitStats,
   selectAutoResumeUsageLimit,
   selectAutoResumeAfterRestart,
+  selectContinueWhenContextFull,
   selectCrossProviderDelegation,
   selectNewChatCheckout,
   selectDiffLayoutPreference,
@@ -95,9 +96,6 @@ import {
   setAiCommitMessageEnabled,
   setAiCommitMessageCli,
   setAiCommitMessageModel,
-  setAiResolverCli,
-  setAiResolverModel,
-  setAiResolverStrategy,
   getProjectScripts,
   getProjectScriptsForReview,
   discardProjectScriptsReview,
@@ -1500,6 +1498,7 @@ export function SettingsView() {
         SETTINGS_DEFAULTS["sidebar.auto_settle_days"]!) as AutoSettleDays,
   );
   const autoResumeUsageLimit = useSettingsStore(selectAutoResumeUsageLimit);
+  const continueWhenContextFull = useSettingsStore(selectContinueWhenContextFull);
   const autoResumeAfterRestart = useSettingsStore(selectAutoResumeAfterRestart);
   const crossProviderDelegation = useSettingsStore(selectCrossProviderDelegation);
   const newChatCheckout = useSettingsStore(selectNewChatCheckout);
@@ -2529,82 +2528,22 @@ export function SettingsView() {
                     }}
                   />
                 </SettingRow>
-                {/* Same `MultiProviderModelPicker` the resolver row below
-                    uses (and the agent-chat composer), restricted to the
-                    providers `build_resolver_argv` can actually run — the
-                    commit-message backend in
+                {/* Same `MultiProviderModelPicker` the agent-chat composer
+                    uses, restricted to the providers `build_resolver_argv`
+                    can actually run — the commit-message backend in
                     `src-tauri/src/ai.rs:generate_commit_message`
                     dispatches through it, so claude / codex / opencode
                     all work and nothing else does. Picking a model
                     atomically writes both the
                     CLI and the model so they can never drift out of sync.
                     Reuse buys us favorites carry-over for free: star a
-                    model anywhere (chat composer, this row, the resolver
-                    row) and it's starred everywhere via the shared
+                    model anywhere (chat composer, this row) and it's
+                    starred everywhere via the shared
                     `picker-favorites-store`. */}
                 <SettingRow label="Agent override" description="Uses the Utility agent by default. Set an override only when commit messages need a different model." scope="device">
                   <AiCommitMessageAgentRow
                     disabled={!(config?.ai_commit_message_enabled ?? true)}
                   />
-                </SettingRow>
-              </div>
-            </SectionGroup>
-
-            <SectionGroup>
-              <SubsectionHeader
-                title="Merge conflict resolver"
-                description="AI-powered merge conflict resolution. When conflicts are detected, the AI works on a temp branch and you review the diff before applying."
-              />
-              <div className="space-y-1">
-                {/* One picker that sets BOTH `ai_resolver_cli` and
-                    `ai_resolver_model`. Same component the agent-chat
-                    composer uses (provider rail + searchable model list),
-                    populated from the same `provider-capabilities-store` —
-                    so opencode shows the user's actual configured providers,
-                    not a hardcoded list. Replaces the previous "CLI tool"
-                    Select + freeform "Model override" Input pair, which had
-                    two failure modes: (a) typing a model name that didn't
-                    exist for the selected CLI, (b) the CLI selector and
-                    model field drifting out of sync. The picker keeps them
-                    inherently consistent. */}
-                <SettingRow
-                  label="Agent"
-                  description="Which AI agent (and model) resolves conflicts."
-                  scope="device"
-                >
-                  <MultiProviderModelPicker
-                    // Same `build_resolver_argv` constraint as the
-                    // commit-message row above.
-                    allowedProviders={NON_INTERACTIVE_CLI_PROVIDERS}
-                    provider={(config?.ai_resolver_cli ?? "claude") as AgentChatProviderKind}
-                    model={config?.ai_resolver_model ?? null}
-                    onProviderModelChange={(provider, model) => {
-                      const failed = reportFailure("Couldn't save the conflict resolver agent");
-                      setAiResolverCli(provider).catch(failed);
-                      storeSet("ai_resolver_cli", provider);
-                      setAiResolverModel(model ?? "").catch(failed);
-                      storeSet("ai_resolver_model", model ?? "");
-                    }}
-                  />
-                </SettingRow>
-                <SettingRow label="Strategy" description="How the AI should approach conflict resolution." scope="device">
-                  <Select
-                    value={config?.ai_resolver_strategy ?? "smart_merge"}
-                    onValueChange={(v) => {
-                      setAiResolverStrategy(v).catch(reportFailure("Couldn't save the conflict strategy"));
-                      storeSet("ai_resolver_strategy", v);
-                    }}
-                  >
-                    <SelectTrigger className="w-48">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="smart_merge">Smart merge</SelectItem>
-                      <SelectItem value="keep_both">Keep both</SelectItem>
-                      <SelectItem value="prefer_ours">Prefer my branch</SelectItem>
-                      <SelectItem value="prefer_theirs">Prefer target</SelectItem>
-                    </SelectContent>
-                  </Select>
                 </SettingRow>
               </div>
             </SectionGroup>
@@ -2685,6 +2624,18 @@ export function SettingsView() {
                       />
                     </SettingRow>
                     <SettingRow
+                      label="Continue in a fresh session when context is full"
+                      description="Carry over recent history and retry the message once if the agent runs out of context."
+                      scope="device"
+                    >
+                      <Switch
+                        checked={continueWhenContextFull}
+                        onCheckedChange={(checked) =>
+                          storeSet("agents.continue_when_context_full", checked ? "true" : "false")
+                        }
+                      />
+                    </SettingRow>
+                    <SettingRow
                       label="Auto-resume agents after restart"
                       description="When Codemux quits or crashes mid-run, Claude and Codex chats continue on the next launch. They check the current state first. Chats waiting on you are flagged instead."
                       scope="device"
@@ -2716,7 +2667,7 @@ export function SettingsView() {
                     {/* True turn checkpoints are an Agent Chat affordance. */}
                     <SettingRow
                       label="Per-turn revert checkpoints"
-                      description="Snapshot the workspace before each turn so Revert can undo files, conversation and transcript together. Codex only for now."
+                      description="Snapshot the workspace before Claude and Codex turns so you can rewind the conversation and optionally restore files."
                     >
                       <Switch
                         checked={syncedSettings.agent_chat?.checkpoints_enabled ?? false}

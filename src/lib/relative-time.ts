@@ -44,3 +44,21 @@ export function relativeTime(date: Date, now: Date = new Date()): string {
   // out of band.
   return date.toLocaleDateString();
 }
+
+/** Compact age of a unix timestamp (seconds) for dense lists: `now`, `5m`,
+ *  `3h`, `2d`, `4mo`, `1y`. */
+export function compactRelativeTime(unixSeconds: number): string {
+  const now = Math.floor(Date.now() / 1000);
+  const diff = now - unixSeconds;
+  if (diff < 60) return "now";
+  const mins = Math.floor(diff / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months}mo`;
+  const years = Math.floor(months / 12);
+  return `${years}y`;
+}

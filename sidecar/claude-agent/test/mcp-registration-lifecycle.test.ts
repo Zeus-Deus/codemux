@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeSession, setQueryFactoryForTests, resetQueryFactoryForTests } from "../src/session.ts";
 import type { buildCodemuxMcpServer, RegisteredMcpTool } from "../src/mcp-bridge.ts";
-import { FakeQuery, asQuery } from "./fake-query.ts";
+import { FakeQuery } from "./fake-query.ts";
 
 type SdkServer = ReturnType<typeof buildCodemuxMcpServer>;
 function sdkServer(value: unknown): value is SdkServer {
@@ -34,7 +34,7 @@ for (const keepHost of [false, true]) {
   for (const timing of ["between turns", "during a turn", "during removal"]) {
     test(`last plugin re-registers ${timing} (host tools=${keepHost})`, async () => {
       let fake!: FakeQuery;
-      setQueryFactoryForTests((args) => { fake = new FakeQuery(args); return asQuery(fake); });
+      setQueryFactoryForTests((args) => { fake = new FakeQuery(args); return fake; });
       const host = keepHost ? [tool("mcp__codemux__echo","codemux-host")] : [];
       const tools = [...host,...plugin];
       const session = new ClaudeSession({threadId:"lifecycle",cwd:"/fixture",pathToClaudeCodeExecutable:"/fixture/claude",mcpTools:tools,permissionMode:"bypassPermissions"},{notification() {}});

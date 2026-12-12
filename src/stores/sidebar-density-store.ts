@@ -200,24 +200,6 @@ export function isReviewExpanded(
   return !seenSinceReview && now - settledAt < SETTLED_FADE_MS;
 }
 
-/** Whether a workspace counts as "live" for the "gather on top" grouping:
- *  a working or permission agent, or a review row that is still expanded
- *  (unseen and fresh). A settled/seen review row is NOT live.
- *
- *  Neither is a `monitoring` one. "Gather on top" is for work the user should
- *  be looking at right now; a watch loop is explicitly the opposite of that,
- *  so it keeps its dot and its place in the list rather than being promoted. */
-export function isWorkspaceLive(
-  status: ActivePaneStatus | null,
-  settledAt: number | undefined,
-  lastSeenAt: number | undefined,
-  now: number = Date.now(),
-): boolean {
-  if (status === "working" || status === "permission") return true;
-  if (status === "review") return isReviewExpanded(settledAt, lastSeenAt, now);
-  return false;
-}
-
 /** Whether a workspace's current PR has retired — its merged signal was
  *  promoted into `shipped` history when newer work was linked. The row uses
  *  this to suppress the PR icon so a superseded merge falls back to the plain

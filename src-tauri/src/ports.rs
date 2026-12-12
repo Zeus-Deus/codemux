@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 // `std::fs` is cross-platform. The Linux-only `/proc/...` scanning helpers are
-// each individually `#[cfg(target_os = "linux")]`, but `load_static_ports()`
+// each individually `#[cfg(target_os = "linux")]`, but `load_static_ports_cached()`
 // also reads `.codemux/ports.json` on every platform, so the import must not
 // be gated to linux.
 use std::fs;
@@ -529,7 +529,7 @@ mod windows_impl {
     use std::process::Command;
 
     /// CREATE_NO_WINDOW — suppresses the console flash when a GUI Tauri app
-    /// shells out to `netstat.exe` or `tasklist.exe`. `ports::scan_ports`
+    /// shells out to `netstat.exe` or `tasklist.exe`. `ports::scan_ports_with_cache`
     /// runs every 3 seconds, so a visible console would be extremely
     /// disruptive. Value from Win32 ProcessCreationFlags.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -544,7 +544,7 @@ mod windows_impl {
     ///
     /// Thin I/O wrapper: shells out to `netstat` and `tasklist` with
     /// `CREATE_NO_WINDOW` (suppresses the console flash that would
-    /// otherwise appear every 3 seconds under `scan_ports`), then
+    /// otherwise appear every 3 seconds under `scan_ports_with_cache`), then
     /// delegates all parsing to the top-level `parse_netstat_output`
     /// function — which is cross-platform and unit-tested on Linux CI.
     ///
@@ -666,16 +666,6 @@ pub fn resolve_workspace_associations(
             port.workspace_id = pid_to_workspace.get(&ancestor_pid).cloned();
         }
     }
-}
-
-/// Load static port configuration from .codemux/ports.json in the workspace directory.
-/// When this file exists, its entries replace dynamic detection for that workspace.
-pub fn load_static_ports(workspace_cwd: &str, workspace_id: &str) -> Option<Vec<PortInfo>> {
-    let config_path = Path::new(workspace_cwd).join(".codemux").join("ports.json");
-    let contents = fs::read_to_string(&config_path).ok()?;
-    let config: StaticPortsConfig = serde_json::from_str(&contents).ok()?;
-
-    Some(materialize_static_ports(config, workspace_id))
 }
 
 fn materialize_static_ports(config: StaticPortsConfig, workspace_id: &str) -> Vec<PortInfo> {
@@ -910,26 +900,6 @@ fn parse_docker_ps_output(
 
     results.sort_by_key(|p| p.port);
     results
-}
-
-/// Full port scan: detect ports, resolve workspaces, apply static configs,
-/// and fold in Docker-published worktree ports.
-///
-/// `workspace_paths` (absolute path -> workspace_id, covering cwd and
-/// worktree path) is used only for matching Docker containers to worktrees.
-pub fn scan_ports(
-    session_pids: &HashMap<String, u32>,
-    session_workspaces: &HashMap<String, String>,
-    workspace_cwds: &HashMap<String, String>,
-    workspace_paths: &HashMap<String, String>,
-) -> Vec<PortInfo> {
-    scan_ports_with_cache(
-        &mut PortScanCache::default(),
-        session_pids,
-        session_workspaces,
-        workspace_cwds,
-        workspace_paths,
-    )
 }
 
 /// Cached full scan used by the periodic worker. All calls must stay on the

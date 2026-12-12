@@ -958,125 +958,6 @@ async fn full_bridge_pipeline_streams_provider_events_per_thread() {
     assert!(b.iter().all(|p| p.thread_id.0 == "pipe-b"));
 }
 
-// Fast tier changes must persist only after acceptance, except that a missing
-// live session defers application to the next auto-resume.
-#[tokio::test]
-async fn fast_mode_persists_accepted_changes_and_missing_sessions_only() {
-    use codemux_lib::agent_provider::ProviderError;
-    use codemux_lib::commands::agent_chat::agent_chat_set_fast_mode;
-    use codemux_lib::database::AgentChatSessionConfig;
-
-    for kind in [ProviderKind::Codex, ProviderKind::Cursor] {
-        for initial_fast in [false, true] {
-            for outcome in ["accepted", "rejected", "missing"] {
-                let app = mock_app_with_chat_state();
-                app.manage(test_observability(true));
-                let provider = Arc::new(MockAgentProvider::new(kind));
-                let registry = ProviderRegistry::new();
-                match kind {
-                    ProviderKind::Codex => registry.set_codex(provider.clone()).await,
-                    ProviderKind::Cursor => registry.set_cursor(provider.clone()).await,
-                    _ => unreachable!(),
-                }
-                app.manage(registry);
-                let handle = app.handle().clone();
-                let thread = ThreadId("fast-tier-test".into());
-                let db: State<'_, DatabaseStore> = handle.state();
-                db.upsert_agent_chat_session(&thread.0, "ws", None, "codex")
-                    .unwrap();
-                db.update_agent_chat_session_config(
-                    &thread.0,
-                    &AgentChatSessionConfig {
-                        fast_mode: Some(initial_fast),
-                        ..AgentChatSessionConfig::default()
-                    },
-                )
-                .unwrap();
-                match outcome {
-                    "rejected" => provider.fail_next_fast_mode(ProviderError::RpcError {
-                        message: "tier unavailable".into(),
-                    }),
-                    "missing" => provider.fail_next_fast_mode(ProviderError::SessionNotFound {
-                        thread_id: thread.clone(),
-                    }),
-                    _ => {}
-                }
-
-                let result =
-                    agent_chat_set_fast_mode(handle.clone(), kind, thread.clone(), !initial_fast)
-                        .await;
-                assert_eq!(
-                    result.is_err(),
-                    outcome == "rejected",
-                    "{kind:?}: {outcome}"
-                );
-                assert_eq!(
-                    db.get_agent_chat_session(&thread.0).unwrap().fast_mode,
-                    if outcome == "rejected" {
-                        initial_fast
-                    } else {
-                        !initial_fast
-                    },
-                    "{kind:?}: {outcome}",
-                );
-                assert_eq!(
-                    provider.calls.snapshot(),
-                    vec![MockCall::SetFastMode(thread, !initial_fast),]
-                );
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn fast_mode_can_clear_stale_choices_for_an_unsupported_provider() {
-    use codemux_lib::agent_provider::opencode::{
-        OpenCodeAgentProvider, OpenCodeProviderConfig, OpenCodeServerManager,
-    };
-    use codemux_lib::commands::agent_chat::agent_chat_set_fast_mode;
-    use codemux_lib::database::AgentChatSessionConfig;
-
-    let app = mock_app_with_chat_state();
-    app.manage(test_observability(true));
-    let registry = ProviderRegistry::new();
-    registry
-        .set_opencode(Arc::new(OpenCodeAgentProvider::new(
-            Arc::new(OpenCodeServerManager::new()),
-            OpenCodeProviderConfig::default(),
-        )))
-        .await;
-    app.manage(registry);
-    let handle = app.handle().clone();
-    let db: State<'_, DatabaseStore> = handle.state();
-    let thread = ThreadId("stale-fast-tier".into());
-    db.upsert_agent_chat_session(&thread.0, "ws", None, "opencode")
-        .unwrap();
-    db.update_agent_chat_session_config(
-        &thread.0,
-        &AgentChatSessionConfig {
-            fast_mode: Some(true),
-            ..AgentChatSessionConfig::default()
-        },
-    )
-    .unwrap();
-
-    agent_chat_set_fast_mode(
-        handle.clone(),
-        ProviderKind::OpenCode,
-        thread.clone(),
-        false,
-    )
-    .await
-    .unwrap();
-    assert!(!db.get_agent_chat_session(&thread.0).unwrap().fast_mode);
-    assert!(
-        agent_chat_set_fast_mode(handle.clone(), ProviderKind::OpenCode, thread.clone(), true)
-            .await
-            .is_err()
-    );
-    assert!(!db.get_agent_chat_session(&thread.0).unwrap().fast_mode);
-}
-
 // ── Backend auto-resume after a restart ──
 //
 // The bug: after the app is closed and reopened, the provider's live
@@ -1428,19 +1309,15 @@ mod auto_resume {
 
 // ── Run checkpoints (issue #80) ──
 //
-// End-to-end backend round trip through the same blocking helpers the
-// Tauri commands and the start-session background task call: a REAL
-// temp git repo + an in-memory DatabaseStore. Create a checkpoint,
-// simulate an agent trashing the workspace (edits, deletions, new
-// files, a commit), restore, and verify the pre-run state is back.
+// Backend checkpoint creation through the same blocking helper the
+// start-session background task calls: a REAL temp git repo + an
+// in-memory DatabaseStore.
 
 mod run_checkpoints {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use codemux_lib::commands::agent_chat::{
-        create_run_checkpoint_blocking, restore_run_checkpoint_blocking,
-    };
+    use codemux_lib::commands::agent_chat::create_run_checkpoint_blocking;
     use codemux_lib::database::DatabaseStore;
 
     fn git(repo: &Path, args: &[&str]) -> String {
@@ -1480,7 +1357,7 @@ mod run_checkpoints {
     }
 
     #[test]
-    fn checkpoint_round_trip_restores_pre_run_state() {
+    fn checkpoint_records_pre_run_state_without_disturbing_it() {
         let (_dir, repo) = setup_repo();
         let db = session_db("thread-cp", &repo);
 
@@ -1509,30 +1386,6 @@ mod run_checkpoints {
         let status = git(&repo, &["status", "--porcelain"]);
         assert!(status.contains(" M code.txt"), "got: {status}");
         assert!(status.contains("?? scratch.txt"), "got: {status}");
-
-        // Simulated agent run.
-        std::fs::write(repo.join("code.txt"), "agent-rewrite").unwrap();
-        std::fs::remove_file(repo.join("scratch.txt")).unwrap();
-        std::fs::write(repo.join("agent.txt"), "artifact").unwrap();
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-m", "agent went wild"]);
-
-        restore_run_checkpoint_blocking(&db, "thread-cp").expect("restore ok");
-
-        assert_eq!(
-            std::fs::read_to_string(repo.join("code.txt")).unwrap(),
-            "user-edit"
-        );
-        assert_eq!(
-            std::fs::read_to_string(repo.join("scratch.txt")).unwrap(),
-            "user-notes"
-        );
-        assert!(!repo.join("agent.txt").exists(), "agent artifact removed");
-        assert_eq!(
-            git(&repo, &["rev-parse", "HEAD"]),
-            record.head_commit,
-            "agent commit undone"
-        );
     }
 
     #[test]
@@ -1543,14 +1396,6 @@ mod run_checkpoints {
             .expect("non-repo must not error");
         assert!(result.is_none(), "non-repo is a silent skip");
         assert!(db.get_agent_chat_checkpoint("t").is_none());
-    }
-
-    #[test]
-    fn restore_without_checkpoint_errors_cleanly() {
-        let db = DatabaseStore::new_in_memory();
-        let err = restore_run_checkpoint_blocking(&db, "unknown-thread")
-            .expect_err("no checkpoint recorded");
-        assert!(err.contains("No checkpoint"), "got: {err}");
     }
 
     #[test]
@@ -1788,10 +1633,11 @@ async fn turn_revert_restores_workspace_provider_and_transcript_together() {
     app.manage(test_observability(true));
     app.manage(AppStateStore::default());
     app.manage(registry);
+    app.manage(SubagentTracker::default());
     let handle = app.handle().clone();
 
     let remaining =
-        agent_chat_revert_turn_checkpoint(handle.clone(), "thread-turn-revert".into(), 2)
+        agent_chat_revert_turn_checkpoint(handle.clone(), "thread-turn-revert".into(), 2, Some(true))
             .await
             .expect("true revert succeeds");
 
@@ -1834,7 +1680,7 @@ async fn turn_revert_restores_workspace_provider_and_transcript_together() {
     std::fs::write(repo.join("second-artifact.txt"), "remove me too").unwrap();
     let first_ref = remaining[0].ref_name.clone();
     let remaining =
-        agent_chat_revert_turn_checkpoint(handle.clone(), "thread-turn-revert".into(), 1)
+        agent_chat_revert_turn_checkpoint(handle.clone(), "thread-turn-revert".into(), 1, Some(true))
             .await
             .expect("a consecutive true revert succeeds");
 
@@ -1944,9 +1790,10 @@ async fn undo_turn_revert_refuses_after_a_newer_turn() {
     app.manage(test_observability(true));
     app.manage(AppStateStore::default());
     app.manage(registry);
+    app.manage(SubagentTracker::default());
     let handle = app.handle().clone();
 
-    agent_chat_revert_turn_checkpoint(handle.clone(), THREAD.into(), 2)
+    agent_chat_revert_turn_checkpoint(handle.clone(), THREAD.into(), 2, Some(true))
         .await
         .expect("revert succeeds");
     assert_eq!(std::fs::read_to_string(repo.join("code.txt")).unwrap(), "v2");
@@ -2042,9 +1889,10 @@ async fn failed_provider_rollback_compensates_workspace_and_keeps_local_history(
     app.manage(test_observability(true));
     app.manage(AppStateStore::default());
     app.manage(registry);
+    app.manage(SubagentTracker::default());
     let handle = app.handle().clone();
 
-    let error = agent_chat_revert_turn_checkpoint(handle.clone(), "thread-compensate".into(), 1)
+    let error = agent_chat_revert_turn_checkpoint(handle.clone(), "thread-compensate".into(), 1, Some(true))
         .await
         .expect_err("provider rollback fails");
 

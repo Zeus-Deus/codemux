@@ -5,9 +5,9 @@ vi.mock("@/components/remote/is-remote-client", () => ({
 import { setRemoteViewHost } from "./client-view";
 import {
   projectWorkspace,
-  containsPane,
   projectRemotePanes,
 } from "./pane-selection";
+import { containsPane } from "@/lib/pane-navigation";
 import type { WorkspaceSnapshot, AppStateSnapshot } from "@/tauri/types";
 const workspace = {
   workspace_id: "w",

@@ -1535,3 +1535,18 @@ async fn stop_keeps_one_hermes_toolset_and_its_credential() {
     assert_eq!(prompts.last(), Some(&json!("/title Release notes")), "{prompts:?}");
     assert_eq!(listed, reqwest::StatusCode::OK, "the one credential still works after Stop");
 }
+
+#[tokio::test]
+async fn ask_turn_defers_gateway_mode_changes_until_it_ends() {
+    let session = crate::mcp::thread_gateway::GatewaySession::new(
+        "thread", crate::agent_provider::ProviderKind::Hermes, None, Some("plan".into()),
+    );
+    let state = Mutex::new(ChatState { ask_restore_mode: Some(Some("agent".into())), ..Default::default() });
+    set_gateway_mode(&state, &session, Some("full".into())).await;
+    assert_eq!(session.mode().as_deref(), Some("plan"), "an Ask turn keeps Codemux tools read-only");
+    assert_eq!(state.lock().await.ask_restore_mode, Some(Some("full".into())));
+
+    state.lock().await.ask_restore_mode = None;
+    set_gateway_mode(&state, &session, Some("agent".into())).await;
+    assert_eq!(session.mode().as_deref(), Some("agent"));
+}

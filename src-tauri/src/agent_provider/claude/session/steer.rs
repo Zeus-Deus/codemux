@@ -143,6 +143,7 @@ fn plan(state: &mut ClaudeSessionState, input: &SendTurnInput) -> Result<Plan, P
     {
         return Ok(Plan::Send);
     }
+    input.require_steerable_mode()?;
     if crate::agent_provider::slash_commands::leading_command(&input.text).is_some() {
         return Err(ProviderError::ValidationError {
             message: SLASH_COMMAND.into(),

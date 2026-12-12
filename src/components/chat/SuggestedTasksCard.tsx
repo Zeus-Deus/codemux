@@ -21,7 +21,8 @@ import {
   type StartedTaskState,
   type SuggestedTask,
 } from "@/lib/agent-chat/follow-ups";
-import { codexTurnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
+import { turnPermissionOverride } from "@/lib/agent-chat/mode-compatibility";
+import { applyModePrefix } from "@/lib/agent-chat/mode-prefix";
 import { sessionProviderLabel } from "@/lib/agent-chat/session-mentions";
 import type { SubagentView, ToolCallItem } from "@/lib/agent-chat/types";
 import { toast } from "@/lib/toast";
@@ -52,6 +53,7 @@ import { useFollowUpProviders, useFollowUpRows, useFollowUpStore } from "./follo
 import { MultiProviderModelPicker } from "./pickers/MultiProviderModelPicker";
 import { ReasoningPicker } from "./pickers/ReasoningPicker";
 import { ProviderLogo } from "./provider-logo";
+import { describeError } from "@/lib/describe-error";
 
 /** Same tones as the delegation card, so a started task reads the same. */
 const PHASE_LABEL: Record<DelegationPhase, string> = {
@@ -75,10 +77,6 @@ const FALLBACK_PROVIDERS: FollowUpProvider[] = [
 ];
 
 type Capabilities = ReturnType<typeof useProviderCapabilities.getState>;
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function modelInfo(
   caps: Capabilities,
@@ -200,7 +198,7 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
       await useFollowUpStore.getState().refresh(threadId);
       return true;
     } catch (error) {
-      toast.error(`Couldn't start “${tasks[index].title}”`, { description: errorText(error) });
+      toast.error(`Couldn't start “${tasks[index].title}”`, { description: describeError(error) });
       return false;
     } finally {
       setBusy((prev) => {
@@ -224,22 +222,23 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
     if (!threadId || !chatProvider) return;
     const turn = doItHereTurn(tasks[index]);
     const slice = useAgentChatStore.getState().threads[threadId];
+    const mode = slice?.mode ?? "default";
     try {
       await agentChatSendTurn(chatProvider, {
         thread_id: threadId,
-        text: turn.text,
+        text: applyModePrefix(turn.text, mode),
         display_text: turn.displayText,
         model_override: null,
         effort_override: null,
         // Runs in the chat's current mode, like a message sent by hand.
-        permission_mode_override: codexTurnPermissionOverride(
+        permission_mode_override: turnPermissionOverride(
           chatProvider,
-          slice?.mode ?? "default",
+          mode,
           slice?.permissionMode ?? null,
         ),
       });
     } catch (error) {
-      toast.error("Couldn't send the task to this chat", { description: errorText(error) });
+      toast.error("Couldn't send the task to this chat", { description: describeError(error) });
     }
   };
 
@@ -250,7 +249,7 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
       setMergeResult(await followUpMergeAll(threadId));
     } catch (error) {
       setMergeResult(null);
-      toast.error("Couldn't merge", { description: errorText(error) });
+      toast.error("Couldn't merge", { description: describeError(error) });
     } finally {
       setMerging(false);
     }

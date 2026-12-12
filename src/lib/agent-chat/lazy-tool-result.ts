@@ -12,6 +12,7 @@
  * events whose persistence failed keep the original content.
  * Image handles load separately from the original row when the body is shown.
  */
+import { isRecord } from "@/lib/is-record";
 
 /** Marker key. Mirrors `LAZY_TOOL_RESULT_KEY` in `commands/agent_chat.rs`. */
 export const LAZY_TOOL_RESULT_KEY = "__codemux_lazy_tool_result";
@@ -34,10 +35,6 @@ export interface LazyToolResultStub {
 /** The wire shape of a stubbed `result_content`. */
 export interface LazyToolResultEnvelope {
   [LAZY_TOOL_RESULT_KEY]: LazyToolResultStub;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Narrowing guard for a stubbed `result_content`. */

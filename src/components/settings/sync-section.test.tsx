@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 vi.mock("@/tauri/commands", () => ({
   getSyncStatus: vi.fn(),
   // The auth-store imports a few extras at module load — stub them.
-  checkAuth: vi.fn(),
   startOauthFlow: vi.fn(),
   signinEmail: vi.fn(),
   signupEmail: vi.fn(),

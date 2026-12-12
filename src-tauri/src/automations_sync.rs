@@ -467,14 +467,6 @@ async fn push_delete(
     request.commit(|| db.mark_automation_pushed(row))?
 }
 
-/// Foreground sync with a fixed token. Skip if another pass owns the lock.
-pub async fn sync_automations(token: &str, db: &DatabaseStore) -> Result<(), String> {
-    let Ok(linked) = SYNC_LOCK.try_lock() else {
-        return Ok(());
-    };
-    sync_fixed(token, db, linked, true).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

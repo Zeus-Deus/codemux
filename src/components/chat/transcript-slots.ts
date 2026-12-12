@@ -1,3 +1,4 @@
+import { subagentDepth, subagentLocations } from "@/lib/agent-chat/subagents";
 import { isWorkspaceLaunchCall } from "@/lib/agent-chat/workspace-launch";
 import {
   isDelegatedRun,
@@ -224,7 +225,7 @@ function lastTurnEnd(segment: TurnSegment): TurnEndedItem | null {
 /** Success boundaries render nothing, and neither does the error that
  *  closed a usage-limited run: its `usage_limit` row is the record. */
 function silentTurnEnd(item: TurnEndedItem): boolean {
-  return item.status.kind !== "error" || item.usageLimited === true;
+  return item.status.kind !== "error" || item.usageLimited === true || item.contextRecovered === true;
 }
 
 function terminalAssistantId(segment: TurnSegment): string | null {
@@ -436,7 +437,7 @@ function buildPresentationEntries(
     // first entry is still running (a background subagent) stays out of
     // `hidden`, yet the rest of that log would fold away under the reader.
     const pinnedBy = segment.items
-      .filter((item) => isWorkEntry(item) && expandedTurnIds.has(item.id))
+      .filter((item) => (isWorkEntry(item) || item.kind === "workflow_run") && expandedTurnIds.has(item.id))
       .map((item) => item.id);
     const expanded = expandedTurnIds.has(turnId) || pinnedBy.length > 0;
     const body: TurnFoldBody = {
@@ -464,6 +465,8 @@ function buildPresentationEntries(
   return { entries, workingEntryId, commentaryIds };
 }
 
+const filteredSubagentRuns = new WeakMap<SubagentRunItem, SubagentRunItem>();
+
 export function buildTranscriptSlots(
   messages: ChatViewItem[],
   streaming = false,
@@ -487,8 +490,30 @@ export function buildTranscriptSlots(
     }
   }
 
+  let rootMessages = messages;
+  for (const [index, item] of messages.entries()) {
+    if (item.kind !== "subagent_run" || !item.subagents.some((view) => view.parentSubagentId)) continue;
+    const locations = subagentLocations(messages);
+    const subagents = item.subagents.filter((view) => !subagentDepth(view, locations));
+    if (subagents.length === item.subagents.length) continue;
+    if (rootMessages === messages) rootMessages = messages.slice();
+    const cached = filteredSubagentRuns.get(item);
+    // A parent can appear in another row as history loads, changing which
+    // children are nested even when this source item stays the same.
+    if (cached?.subagents.length === subagents.length &&
+        cached.subagents.every((view, i) => view === subagents[i])) {
+      rootMessages[index] = cached;
+    } else {
+      const filtered = { ...item, subagents };
+      filteredSubagentRuns.set(item, filtered);
+      rootMessages[index] = filtered;
+    }
+  }
+  if (rootMessages !== messages) {
+    rootMessages = rootMessages.filter((item) => item.kind !== "subagent_run" || item.subagents.length > 0);
+  }
   const { entries, workingEntryId, commentaryIds } = buildPresentationEntries(
-    messages,
+    rootMessages,
     streaming,
     expandedTurnIds,
   );

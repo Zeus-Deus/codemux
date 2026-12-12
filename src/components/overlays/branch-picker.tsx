@@ -22,24 +22,9 @@ import {
   CornerDownRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { compactRelativeTime } from "@/lib/relative-time";
 import type { BranchDetail, WorktreeInfo } from "@/tauri/types";
 import { Spinner } from "@/components/ui/spinner";
-
-function formatRelativeTime(unixSeconds: number): string {
-  const now = Math.floor(Date.now() / 1000);
-  const diff = now - unixSeconds;
-  if (diff < 60) return "now";
-  const mins = Math.floor(diff / 60);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo`;
-  const years = Math.floor(months / 12);
-  return `${years}y`;
-}
 
 type FilterMode = "all" | "worktrees";
 
@@ -376,7 +361,7 @@ export function BranchPicker({
                               row, so arrowing shows what Enter will do. */}
                           {!alwaysShowActions && (
                             <span className="shrink-0 text-caption tabular-nums text-subtle-foreground group-hover/row:hidden group-data-[selected=true]/row:hidden">
-                              {formatRelativeTime(branch.last_commit_unix)}
+                              {compactRelativeTime(branch.last_commit_unix)}
                             </span>
                           )}
 

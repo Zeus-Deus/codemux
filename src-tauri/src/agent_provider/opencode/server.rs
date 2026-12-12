@@ -1,12 +1,7 @@
 //! OpenCode HTTP server lifecycle.
 //!
-//! Wraps `opencode serve` as a long-lived child process whose URL is
-//! discovered by reading the `"opencode server listening on http://…"`
-//! banner that the binary prints to stdout (verified live against
-//! OpenCode 1.14.31 on 2026-05-01; the reference clone reads the
-//! same line at `apps/server/src/provider/opencodeRuntime.ts:389` —
-//! note: stdout, NOT stderr; the original spec's "parse from stderr"
-//! line was wrong).
+//! Starts a local HTTP server and reads its bound URL and protocol
+//! version from the ready banner on stdout.
 //!
 //! # Design
 //!
@@ -34,13 +29,7 @@
 //!   that inadvertently launches a GUI helper does not pop windows
 //!   on the host display.
 //!
-//! # Stage scope
-//!
-//! Stage 2 only spawns the server long enough to harvest a model
-//! list. Stage 3 will reuse this same lifecycle for streaming
-//! `session.promptAsync` turns; the public API
-//! ([`OpenCodeServer::base_url`] + [`server_password`]) is the same
-//! either way.
+//! The shared server serves model discovery and live chat sessions.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -54,13 +43,31 @@ use tokio::process::{Child, Command};
 use super::api::OpenCodeApi;
 use crate::execution::sanitize_gui_env_tokio;
 
-/// Upstream defaults plus one rule: every chat registers its Codemux tools
+/// Default tool policy for the shared server. Every chat registers its tools
 /// as a `codemux_<id>` MCP server on this shared server, and only that chat's
 /// session is granted `codemux_<id>_*`, so other chats are not offered them.
 /// Agent rules in the user's config take precedence over this, so it is not
 /// what isolates chats: the gateway accepts a call only from the session its
 /// credential is bound to.
-pub(crate) const CONFIG_CONTENT: &str = r#"{"permission":{"codemux_*":"deny"}}"#;
+pub(crate) const LEGACY_ASK_AGENT: &str = "codemux-ask";
+pub(crate) const CONFIG_CONTENT: &str = r#"{
+    "permission": {"codemux_*": "deny"},
+    "agent": {
+        "codemux-ask": {
+            "mode": "primary",
+            "hidden": true,
+            "permission": {
+                "*": "deny",
+                "read": {"*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example": "allow"},
+                "grep": "allow",
+                "glob": "allow",
+                "list": "allow",
+                "webfetch": "allow",
+                "websearch": "allow"
+            }
+        }
+    }
+}"#;
 
 /// Crash recovery. Each server is recorded with the Codemux process that owns
 /// it; a later spawn kills the process group of any recorded server whose

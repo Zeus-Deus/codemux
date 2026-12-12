@@ -1681,22 +1681,6 @@ impl AppStateStore {
         self.inner.lock().unwrap().config.ai_commit_message_model = model;
     }
 
-    pub fn set_ai_resolver_enabled(&self, enabled: bool) {
-        self.inner.lock().unwrap().config.ai_resolver_enabled = enabled;
-    }
-
-    pub fn set_ai_resolver_cli(&self, cli: Option<String>) {
-        self.inner.lock().unwrap().config.ai_resolver_cli = cli;
-    }
-
-    pub fn set_ai_resolver_model(&self, model: Option<String>) {
-        self.inner.lock().unwrap().config.ai_resolver_model = model;
-    }
-
-    pub fn set_ai_resolver_strategy(&self, strategy: String) {
-        self.inner.lock().unwrap().config.ai_resolver_strategy = strategy;
-    }
-
     pub fn active_terminal_session_id(&self) -> Option<SessionId> {
         let snapshot = self.inner.lock().unwrap();
         let workspace = snapshot
@@ -4324,17 +4308,6 @@ impl AppStateStore {
         true
     }
 
-    pub fn unlink_workspace_issue(&self, workspace_id: &str) {
-        let mut snapshot = self.inner.lock().unwrap();
-        if let Some(workspace) = snapshot
-            .workspaces
-            .iter_mut()
-            .find(|w| w.workspace_id.0 == workspace_id)
-        {
-            workspace.linked_issue = None;
-        }
-    }
-
     pub fn set_workspace_project_root(&self, workspace_id: &str, project_root: String) {
         // Read the on-disk checkout path + branch under a brief lock so
         // the git subprocesses below (uid + protection) run WITHOUT
@@ -4988,23 +4961,6 @@ impl AppStateStore {
             .cloned()
     }
 
-    pub fn reorder_workspaces(&self, workspace_ids: Vec<String>) -> bool {
-        let mut snapshot = self.inner.lock().unwrap();
-        if workspace_ids.len() != snapshot.workspaces.len() {
-            return false;
-        }
-        let mut reordered = Vec::with_capacity(workspace_ids.len());
-        for wid in &workspace_ids {
-            if let Some(ws) = snapshot.workspaces.iter().find(|w| w.workspace_id.0 == *wid).cloned() {
-                reordered.push(ws);
-            } else {
-                return false;
-            }
-        }
-        snapshot.workspaces = reordered;
-        true
-    }
-
     pub fn reorder_tabs(&self, workspace_id: &str, tab_ids: Vec<String>) -> bool {
         let mut snapshot = self.inner.lock().unwrap();
         let workspace = match snapshot.workspaces.iter_mut().find(|w| w.workspace_id.0 == workspace_id) {
@@ -5024,24 +4980,6 @@ impl AppStateStore {
         }
         workspace.tabs = reordered;
         true
-    }
-
-    pub fn workspace_navigation_target(&self, step: isize) -> Option<WorkspaceId> {
-        let snapshot = self.inner.lock().unwrap();
-        let current_index = snapshot
-            .workspaces
-            .iter()
-            .position(|workspace| workspace.workspace_id == snapshot.active_workspace_id)?;
-        let total = snapshot.workspaces.len() as isize;
-        if total == 0 {
-            return None;
-        }
-
-        let next_index = (current_index as isize + step).rem_euclid(total) as usize;
-        snapshot
-            .workspaces
-            .get(next_index)
-            .map(|workspace| workspace.workspace_id.clone())
     }
 
     pub fn pane_navigation_target(&self, step: isize) -> Option<PaneId> {
@@ -5250,27 +5188,6 @@ impl AppStateStore {
             Ok(())
         } else {
             Err(format!("Pane {pane_id} is not a split pane"))
-        }
-    }
-
-    pub fn resize_active_pane(&self, delta: f32) -> Result<(), String> {
-        let mut snapshot = self.inner.lock().unwrap();
-        let (workspace_index, surface_index) = active_workspace_surface_indices(&snapshot)
-            .ok_or_else(|| "No active surface available".to_string())?;
-
-        let workspace = snapshot
-            .workspaces
-            .get_mut(workspace_index)
-            .ok_or_else(|| "Workspace disappeared while resizing active pane".to_string())?;
-        let surface = workspace
-            .surfaces
-            .get_mut(surface_index)
-            .ok_or_else(|| "Surface disappeared while resizing active pane".to_string())?;
-
-        if nudge_active_pane_size(&mut surface.root, &surface.active_pane_id, delta) {
-            Ok(())
-        } else {
-            Err("No resizable split found for active pane".into())
         }
     }
 
@@ -5636,15 +5553,6 @@ impl AppStateStore {
         Some(session.clone())
     }
 
-    /// Check if a browser_id belongs to an agent browser session.
-    pub fn is_agent_browser_session(&self, browser_id: &str) -> bool {
-        let snapshot = self.inner.lock().unwrap();
-        snapshot
-            .agent_browser_sessions
-            .iter()
-            .any(|s| s.browser_id.as_ref().map(|b| b.0.as_str()) == Some(browser_id))
-    }
-
     /// Find an active but pane-less agent browser session for a workspace.
     pub fn find_detached_agent_browser(
         &self,
@@ -5900,56 +5808,6 @@ impl AppStateStore {
         }
     }
 
-    pub fn browser_history_step(&self, browser_id: &str, step: isize) -> Result<(), String> {
-        let mut snapshot = self.inner.lock().unwrap();
-        let browser = snapshot
-            .browser_sessions
-            .iter_mut()
-            .find(|browser| browser.browser_id.0 == browser_id)
-            .ok_or_else(|| format!("No browser session found for {browser_id}"))?;
-
-        if browser.history.is_empty() {
-            return Ok(());
-        }
-
-        let current = browser.history_index as isize;
-        let next = (current + step).clamp(0, browser.history.len() as isize - 1) as usize;
-        browser.history_index = next;
-        browser.current_url = browser.history.get(next).cloned();
-        browser.is_loading = true;
-        browser.last_error = None;
-        Ok(())
-    }
-
-    pub fn reload_browser(&self, browser_id: &str) -> Result<(), String> {
-        let mut snapshot = self.inner.lock().unwrap();
-        let browser = snapshot
-            .browser_sessions
-            .iter_mut()
-            .find(|browser| browser.browser_id.0 == browser_id)
-            .ok_or_else(|| format!("No browser session found for {browser_id}"))?;
-        browser.is_loading = true;
-        browser.last_error = None;
-        Ok(())
-    }
-
-    pub fn set_browser_loading_state(
-        &self,
-        browser_id: &str,
-        is_loading: bool,
-        error: Option<String>,
-    ) -> Result<(), String> {
-        let mut snapshot = self.inner.lock().unwrap();
-        let browser = snapshot
-            .browser_sessions
-            .iter_mut()
-            .find(|browser| browser.browser_id.0 == browser_id)
-            .ok_or_else(|| format!("No browser session found for {browser_id}"))?;
-        browser.is_loading = is_loading;
-        browser.last_error = error;
-        Ok(())
-    }
-
     pub fn update_terminal_session_shell(&self, session: &str, shell: String, uses_daemon: bool) -> bool {
         let mut snapshot = self.inner.lock().unwrap();
         if let Some(terminal) = snapshot
@@ -6005,24 +5863,6 @@ impl AppStateStore {
             .find(|terminal| terminal.session_id.0 == session)
             .map(|t| t.adapter_captures.clone())
             .unwrap_or_default()
-    }
-
-    /// Clear all adapter captures for a terminal session (e.g. when user clicks "Start fresh").
-    /// Returns whether anything was actually cleared.
-    pub fn clear_terminal_adapter_captures(&self, session: &str) -> bool {
-        let mut snapshot = self.inner.lock().unwrap();
-        if let Some(terminal) = snapshot
-            .terminal_sessions
-            .iter_mut()
-            .find(|terminal| terminal.session_id.0 == session)
-        {
-            if terminal.adapter_captures.is_empty() {
-                return false;
-            }
-            terminal.adapter_captures.clear();
-            return true;
-        }
-        false
     }
 
     pub fn update_terminal_session_size(&self, session: &str, cols: u16, rows: u16) -> bool {
@@ -6201,15 +6041,8 @@ impl AppStateStore {
         })
     }
 
-    /// Clear working/permission status for a session (on terminal exit).
-    pub fn clear_transient_pane_status_by_session(&self, session_id: &str) {
-        let mut snapshot = self.inner.lock().unwrap();
-        clear_transient_pane_status(&mut snapshot, session_id);
-    }
-
-    /// Delta-returning variant of
-    /// [`Self::clear_transient_pane_status_by_session`]. Only the two callers
-    /// whose whole operation is this one clear use it — the rest of the
+    /// Clear working/permission status for a session, returning the delta.
+    /// Only the two callers whose whole operation is this one clear use it — the rest of the
     /// pane-status writers mutate other domains in the same breath and stay on
     /// full snapshot emits.
     pub fn clear_transient_pane_status_by_session_delta(
@@ -8974,62 +8807,6 @@ fn update_split_sizes(
             .iter_mut()
             .any(|child| update_split_sizes(child, target_pane_id, child_sizes.clone())),
         _ => false,
-    }
-}
-
-fn nudge_active_pane_size(
-    root: &mut PaneNodeSnapshot,
-    active_pane_id: &PaneId,
-    delta: f32,
-) -> bool {
-    match root {
-        PaneNodeSnapshot::Split {
-            child_sizes,
-            children,
-            ..
-        } => {
-            let active_child_index = children
-                .iter()
-                .position(|child| pane_contains_leaf(child, active_pane_id));
-
-            if let Some(index) = active_child_index {
-                if children.len() >= 2 {
-                    let neighbor_index = if index == 0 { 1 } else { index - 1 };
-                    let min_size = 0.1f32;
-                    let new_current = (child_sizes[index] + delta).max(min_size);
-                    let delta_applied = new_current - child_sizes[index];
-                    let new_neighbor = (child_sizes[neighbor_index] - delta_applied).max(min_size);
-                    let neighbor_adjustment = child_sizes[neighbor_index] - new_neighbor;
-
-                    child_sizes[index] += neighbor_adjustment;
-                    child_sizes[neighbor_index] = new_neighbor;
-                    *child_sizes = normalize_sizes(child_sizes.clone());
-                    return true;
-                }
-
-                for child in children.iter_mut() {
-                    if nudge_active_pane_size(child, active_pane_id, delta) {
-                        return true;
-                    }
-                }
-            }
-
-            children
-                .iter_mut()
-                .any(|child| nudge_active_pane_size(child, active_pane_id, delta))
-        }
-        _ => false,
-    }
-}
-
-fn pane_contains_leaf(root: &PaneNodeSnapshot, target_pane_id: &PaneId) -> bool {
-    match root {
-        PaneNodeSnapshot::Terminal { pane_id, .. }
-        | PaneNodeSnapshot::Browser { pane_id, .. }
-        | PaneNodeSnapshot::AgentChat { pane_id, .. } => pane_id == target_pane_id,
-        PaneNodeSnapshot::Split { children, .. } => children
-            .iter()
-            .any(|child| pane_contains_leaf(child, target_pane_id)),
     }
 }
 
@@ -12157,6 +11934,7 @@ mod tests {
         store.clear_workspaces();
         let db = crate::database::DatabaseStore::new_in_memory();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: "/synthetic/project".into(),
@@ -12356,6 +12134,7 @@ mod tests {
             }
             let db = crate::database::DatabaseStore::new_in_memory();
             let session = crate::local_session_import::ParsedSession {
+                native_id: uuid::Uuid::from_u128(42),
                 source_id: "11111111-1111-4111-8111-111111111111".into(),
                 provider: "claude".into(),
                 cwd: path.parent().unwrap().display().to_string(),
@@ -12416,6 +12195,7 @@ mod tests {
             .unwrap();
         let db = crate::database::DatabaseStore::new_in_memory();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: path.parent().unwrap().display().to_string(),
@@ -12475,6 +12255,7 @@ mod tests {
         });
         captured_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: "/synthetic/project".into(),
@@ -12534,6 +12315,7 @@ mod tests {
         let path = persisted_layout_path().unwrap();
         let old = fs::read(&path).unwrap();
         let session = crate::local_session_import::ParsedSession {
+            native_id: uuid::Uuid::from_u128(42),
             source_id: "11111111-1111-4111-8111-111111111111".into(),
             provider: "claude".into(),
             cwd: "/synthetic/project".into(),
@@ -13361,9 +13143,8 @@ mod tests {
         assert!(store.stamped_snapshot().snapshot_revision > stamped.snapshot_revision);
     }
 
-    /// The hook endpoint re-sends the same agent session id on every event and
-    /// the `clear_adapter_captures` command can fire on an already-empty
-    /// session; both now emit only when they changed something.
+    /// The hook endpoint re-sends the same agent session id on every event;
+    /// it emits only when the capture changed something.
     #[test]
     fn adapter_capture_writes_report_whether_they_changed_anything() {
         let store = AppStateStore::default();
@@ -13377,15 +13158,6 @@ mod tests {
         );
         assert!(store.set_terminal_adapter_capture(&session_id, "claude_session_id", "uuid-b"));
         assert!(!store.set_terminal_adapter_capture("no-such-session", "k", "v"));
-
-        assert!(store.clear_terminal_adapter_captures(&session_id));
-        assert!(
-            !store.clear_terminal_adapter_captures(&session_id),
-            "clearing an already-empty capture set mutates nothing"
-        );
-        assert!(store
-            .get_terminal_adapter_captures(&session_id)
-            .is_empty());
     }
 
     /// `emit_terminal_status` writes the session's lifecycle fields into the app

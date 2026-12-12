@@ -23,7 +23,10 @@ export interface ReasoningControls {
 }
 
 // Short description lines for each effort level, shown on hover. The
-// provider's own catalog text wins when it ships one.
+// provider's own catalog text wins when it ships one (Codex reports a blurb
+// per effort level over `model/list`), so a level added upstream reads
+// correctly without a frontend bump; this map covers providers that report
+// nothing.
 const DEFAULT_EFFORT_DESCRIPTIONS: Record<string, string> = {
   none: "No extra reasoning",
   minimal: "Fastest, minimal reasoning",

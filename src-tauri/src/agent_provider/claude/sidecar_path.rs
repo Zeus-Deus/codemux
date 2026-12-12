@@ -130,12 +130,6 @@ pub fn resolve_sidecar(resource_dir: Option<&Path>) -> Option<PathBuf> {
         .map(|command| command.program)
 }
 
-/// Assert the sidecar binary exists — used by the provider's health
-/// check before a session is started.
-pub fn probe_sidecar_binary_exists() -> Result<PathBuf, ProviderError> {
-    resolve_sidecar_path()
-}
-
 /// Check executability of a specific path. Returned as a bool so
 /// callers can decide what to do — e.g. use it anyway on non-Unix
 /// platforms where the mode bits are meaningless.

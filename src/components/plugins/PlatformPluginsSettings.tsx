@@ -15,7 +15,7 @@ import {
   isPluginRecordReadOnly,
   isPluginUnavailable,
   pluginDisplayVersion,
-  pluginFailure,
+  pluginFailureText,
   pluginReviewSubject,
   pluginStatusPresentation,
 } from "./model";
@@ -54,8 +54,6 @@ import {
 
 /** Below this section width the list and the selected plugin take turns. */
 const TWO_PANE_MIN_PX = 640;
-
-const failureText = (error: unknown) => pluginFailure(error).message;
 
 /** The section's width once laid out; 0 until measured (and in tests), which reads as wide. */
 function useMeasuredWidth() {
@@ -236,7 +234,7 @@ export function PlatformPluginsSection() {
               setDialog({ kind: "review", installationId: dialogInstallation.installationId });
             } catch (cause) {
               toast.error(`Couldn't prepare ${dialogInstallation.manifest.name} v${previous.version}`, {
-                description: failureText(cause),
+                description: pluginFailureText(cause),
               });
             }
           }}
@@ -273,7 +271,7 @@ function usePluginToggle(recoverySupported: boolean, onReview: (installationId: 
         ...(backlog.eventBacklog ? { eventBacklog: backlog.eventBacklog } : {}),
       });
     } catch (cause) {
-      toast.error(`Couldn't turn ${enabled ? "on" : "off"} ${manifest.name}`, { description: failureText(cause) });
+      toast.error(`Couldn't turn ${enabled ? "on" : "off"} ${manifest.name}`, { description: pluginFailureText(cause) });
     } finally {
       mark(installationId, false);
     }

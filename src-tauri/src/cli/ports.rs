@@ -386,7 +386,7 @@ fn lock_is_stale(path: &Path, stale_after: Duration) -> bool {
 
 /// Where the allocation table lives. Deliberately not named `ports.json`:
 /// that name already belongs to the per-workspace static-port file read by
-/// `crate::ports::load_static_ports`.
+/// `crate::ports::load_static_ports_cached`.
 fn store_path() -> PathBuf {
     let root = dirs::data_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".local/share"));

@@ -149,6 +149,14 @@ pub(super) fn publish_finished<R: Runtime>(app: &AppHandle<R>, child: &str) -> R
         Phase::Stopped(reason) => reason.note().into(),
         _ => return Ok(()),
     };
+    let text = match record.worktree.as_ref().filter(|_| !task.placement.is_suggestion()) {
+        Some(tree) => match (tree["path"].as_str(), tree["branch"].as_str()) {
+            (Some(path), Some(branch)) => format!("{text}\n\nWorktree: {path}\nBranch: {branch}"),
+            (None, Some(branch)) => format!("{text}\n\nBranch: {branch}"),
+            _ => text,
+        },
+        None => text,
+    };
     let result = record.result.clone().unwrap_or(PublishedResult {
         version: 1,
         run_id: record.latest_terminal_run_id.clone(),
@@ -191,6 +199,7 @@ fn persist_result<R: Runtime>(
                     Some(result.published_at)
                 };
                 t.pending_request = None;
+                t.pending_callbacks.clear();
                 t.has_pending_child_runs = false;
                 t.progress = Some(error);
                 if !matches!(
@@ -281,14 +290,129 @@ pub(crate) fn restoration_held<R: Runtime>(app: &AppHandle<R>, child: &str, reas
     notify();
 }
 
+fn question_delivery_id(task: &TaskRecord, question_id: &str, callback: bool) -> String {
+    let identity = json!([task.task_id, question_id, callback]).to_string();
+    let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, identity.as_bytes());
+    format!("task-question:{}:{id}", task.task_id)
+}
+
+pub(super) fn publish_question<R: Runtime>(
+    app: &AppHandle<R>, task: &TaskRecord, question: &crate::agent_provider::UserQuestionSet,
+) -> Result<(), String> {
+    let prompts = serde_json::to_value(&question.questions).map_err(|error| error.to_string())?;
+    publish_question_notification(app, task, &question.id, &question.text, &prompts, false)
+}
+
+pub(super) fn publish_question_notification<R: Runtime>(
+    app: &AppHandle<R>, task: &TaskRecord, question_id: &str, text: &str, prompts: &Value, callback: bool,
+) -> Result<(), String> {
+    let db = app.state::<DatabaseStore>();
+    let parent = db.get_agent_chat_session(&task.parent_thread_id).ok_or("Parent binding missing")?;
+    let provider = parse_provider(&parent.provider).ok_or("Parent provider unavailable")?;
+    let id = question_delivery_id(task, question_id, callback);
+    let suggestion = task.child_thread_id.as_deref().is_some_and(|child| db.get_follow_up_task(child).is_some());
+    let action = if suggestion {
+        "Ask the user to answer in the child chat."
+    } else {
+        "Use task_answer to send one answer per prompt if you can decide within the user's instructions. Otherwise ask the user."
+    };
+    let mut input = queued_turn(ThreadId(task.parent_thread_id.clone()), format!(
+        "[Codemux: delegated task question]\nTask: {}\nQuestion ID: {question_id}\n\n{text}\n{prompts}\n\nThis is a child agent’s question. {action} Tool permissions require the user in the child chat.",
+        task.task_id,
+    ));
+    input.delivery = crate::agent_provider::types::MessageDelivery::Auto;
+    input.client_nonce = Some(id.clone());
+    input.display_text = Some(format!("{}\n{text}", task.title));
+    let payload = serde_json::to_value(DeliveryPayload {
+        provider,
+        input,
+        origin: TurnOrigin::Delegation,
+        provenance: MessageProvenance {
+            message_id: Some(id.clone()),
+            origin: Some(TurnOrigin::Delegation),
+            created_by: CreatedBy::System,
+            creation_source: CreationSource::Codemux,
+            notification: Some(MessageNotification {
+                source: NotificationSource {
+                    kind: NotificationKind::DelegatedTask,
+                    task_ids: vec![task.task_id.clone()],
+                    child_thread_id: task.child_thread_id.clone(),
+                },
+                outcome: NotificationOutcome::Updated,
+                summary: format!("Question from {}", task.title),
+                tasks: vec![NotificationTask { provider: task.provider.clone(), title: task.title.clone() }],
+            }),
+            ..Default::default()
+        },
+        caller: None,
+        pr_watch: None,
+    }).map_err(|error| error.to_string())?;
+    db.enqueue_delegation_question(&task.task_id, question_id, callback, &id, &payload, super::super::queued_turns::epoch())?;
+    notify();
+    Ok(())
+}
+
+pub(super) fn clear_question_delivery(db: &DatabaseStore, task: &TaskRecord, question_id: &str, callback: bool) {
+    if let Err(error) = db.dismiss_delegation_question_delivery(&question_delivery_id(task, question_id, callback)) {
+        log::warn!("Could not retire child question notification: {error}");
+    }
+}
+
+pub(super) fn task_status_value(db: &DatabaseStore, record: &TaskRecord) -> Result<Value, String> {
+    let mut value = serde_json::to_value(record).map_err(|error| error.to_string())?;
+    if record.backend != crate::database::delegation_tasks::TaskBackend::Local {
+        return Ok(value);
+    }
+    if record.status.terminal() {
+        value["pending_questions"] = json!([]);
+        value["pending_callbacks"] = json!([]);
+        value["has_pending_question"] = json!(false);
+        value["has_pending_approval"] = json!(false);
+        return Ok(value);
+    }
+    let questions = match &record.child_thread_id {
+        Some(child) => db.open_async_questions(child, usize::MAX)?,
+        None => Vec::new(),
+    };
+    value["pending_questions"] = json!(questions.iter().map(|question| {
+        json!({"id": question.id, "text": question.text, "questions": question.questions})
+    }).collect::<Vec<_>>());
+    value["has_pending_question"] = json!(!questions.is_empty()
+        || record.pending_callbacks.iter().any(|request| request.kind == "user_input"));
+    value["has_pending_approval"] = json!(record.pending_callbacks.iter().any(|request| request.kind == "approval"));
+    Ok(value)
+}
+
 pub(super) fn task_receipt(record: &TaskRecord) -> Value {
-    json!({"task_id":record.task_id,"child_thread_id":record.child_thread_id,"chat_url":record.child_thread_id.as_ref().map(|id|format!("codemux-chat://v1/{id}")),"status":record.status,"result":record.result,
+    json!({"task_id":record.task_id,"child_thread_id":record.child_thread_id,"chat_url":record.child_thread_id.as_ref().map(|id|format!("codemux-chat://v1/{id}")),"status":record.status,"result":record.result,"isolation":record.isolation,"worktree":record.worktree,
         "started":{"task_id":record.task_id,"child_thread_id":record.child_thread_id,"thread":record.child_thread_id,"title":record.title,"provider":record.provider,"model":record.model,"effort":record.effort},
         "wait_until":record.wait_until,"preparation_state":record.preparation_state,"note":"This task is durable. Each finished result is delivered independently. For another round use a fresh delegation key and a complete brief."})
 }
 pub(super) fn task_tool(name: &str) -> McpTool {
-    McpTool {name:name.into(),prefixed_name:prefix_tool_name("codemux",name),description:Some(if name=="task_status" {"Read a directly owned task and its complete immutable terminal result. Returning that complete result acknowledges automatic delivery. Uses task_id, not child_thread_id."}else{"Cancel a directly owned task and its descendants, retaining any published result and disposing automatic delivery. Uses task_id, not child_thread_id."}.into()),input_schema:json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},"required":["task_id"],"additionalProperties":false}),server_id:"codemux-host".into()}
+    McpTool {name:name.into(),prefixed_name:prefix_tool_name("codemux",name),description:Some(if name=="task_status" {"Read a directly owned task, its pending questions and human-only approvals, and its complete immutable terminal result. Returning that complete result acknowledges automatic delivery. Uses task_id, not child_thread_id."}else{"Cancel a directly owned task and its descendants, retaining any published result and disposing automatic delivery. Uses task_id, not child_thread_id."}.into()),input_schema:json!({"type":"object","properties":{"task_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},"required":["task_id"],"additionalProperties":false}),server_id:"codemux-host".into()}
 }
+pub(super) fn task_answer_tool() -> McpTool {
+    McpTool {
+        name: "task_answer".into(),
+        prefixed_name: prefix_tool_name("codemux", "task_answer"),
+        server_id: "codemux-host".into(),
+        description: Some("Answer an open question from a local task you delegated. Use its task_id and the question ID from the notification or task_status. Give one text answer per prompt, in order. A multiple-choice callback may take an array of selected options. Only the user can respond to tool permissions and plans in the child's chat. Retry with the same client_request_id and unchanged arguments.".into()),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "question_id": {"type": "string"},
+                "answers": {"type": "array", "items": {"anyOf": [
+                    {"type": "string"}, {"type": "array", "items": {"type": "string"}}
+                ]}},
+                "client_request_id": {"type": "string", "minLength": 1, "maxLength": 128}
+            },
+            "required": ["task_id", "question_id", "answers", "client_request_id"],
+            "additionalProperties": false
+        }),
+    }
+}
+
 /// A durable task mutation admitted under the caller's authority. Live effects
 /// must run only after that authority guard has been released.
 #[must_use = "finish the admitted task call after releasing caller authority"]
@@ -352,8 +476,7 @@ pub(crate) fn local_task_call<R: Runtime>(
         super::cancellation_tests::after_admission();
         Ok(Some(LocalTaskCall { value: Value::Null, cancelled: Some(record) }))
     } else {
-        let value = serde_json::to_value(db.acknowledge_delegation_result(parent, id)?)
-            .map_err(|e| e.to_string())?;
+        let value = task_status_value(&db, &db.acknowledge_delegation_result(parent, id)?)?;
         Ok(Some(LocalTaskCall { value, cancelled: None }))
     }
 }
@@ -389,6 +512,11 @@ fn event_child_run(event: &ProviderRuntimeEvent) -> Option<&str> {
 pub(super) fn placement_for_child(db: &DatabaseStore, child: &str) -> Placement {
     db.get_follow_up_task(child)
         .map(|row| Placement::Worktree(super::super::follow_ups::placement_of(&row)))
+        .or_else(|| {
+            let record = db.delegation_task_for_child(child).ok().flatten()?;
+            let branch = record.worktree?["branch"].as_str()?.to_owned();
+            Some(Placement::Worktree(WorktreePlacement { branch, suggestion: None }))
+        })
         .unwrap_or(Placement::Shared)
 }
 
@@ -462,7 +590,7 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
                 TaskStatus::Failed => Phase::Failed(result.text.clone()),
                 TaskStatus::Cancelled => Phase::Stopped(
                     [StopReason::User, StopReason::AgentCancellation, StopReason::TabClosed, StopReason::WorkspaceClosed, StopReason::Parent]
-                        .into_iter().find(|reason| result.text == reason.note()).unwrap_or(StopReason::AppClosed)
+                        .into_iter().find(|reason| result.text.lines().next() == Some(reason.note())).unwrap_or(StopReason::AppClosed)
                 ),
                 _ => Phase::Stopped(StopReason::AppClosed),
             };
@@ -501,8 +629,13 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
                 task.observe(event, None, false);
             }
             let durable_question = db.has_open_async_question(child);
+            for callback in record.pending_callbacks.iter().filter(|request| request.kind == "user_input") {
+                clear_question_delivery(&db, &record, &callback.id, true);
+            }
             db.update_delegation_task(&record.task_id, |r| {
                 r.latest_terminal_run_id = if completed_current_run { current_run.clone() } else { latest_terminal_run.clone() };
+                // Provider callbacks belong to the previous process.
+                r.pending_callbacks.clear();
                 if !durable_question {
                     r.pending_request = None;
                 }
@@ -554,8 +687,15 @@ pub(super) fn recover_tasks<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
             publish_finished(app, child)?;
             // Publication and follow-up state live in separate stores. Repair
             // either crash window, including an already committed result.
-            if !task.placement.is_shared() {
+            if task.placement.is_suggestion() {
                 super::super::follow_ups::on_task_finished(app, child, outcome_id(&task.phase));
+            }
+        }
+        if !task.phase.is_terminal() {
+            for question in db.open_async_questions(child, usize::MAX)? {
+                if let Err(error) = publish_question(app, &record, &question) {
+                    log::warn!("Could not restore child question notification: {error}");
+                }
             }
         }
         state.emit_card(app, child);
@@ -609,7 +749,10 @@ pub(super) fn local_context<R: Runtime>(
         return Err("Chat no longer available".into());
     }
     let origin=db.delegation_task_for_child(thread_id)?.map(|task|json!({"relationship":"subagent","parent_thread_id":task.parent_thread_id,"parent_title":db.get_agent_chat_title(&task.parent_thread_id).or(task.parent_title.clone()),"parent_exists":db.has_agent_chat_session(&task.parent_thread_id).unwrap_or(false),"task_id":task.task_id}));
-    Ok(json!({"tasks":db.delegation_tasks(Some(thread_id))?,"origin":origin}))
+    let tasks = db.delegation_tasks(Some(thread_id))?.iter()
+        .map(|task| task_status_value(&db, task))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"tasks":tasks,"origin":origin}))
 }
 
 pub(super) fn receipt_task_id(value: &Value) -> Option<String> {

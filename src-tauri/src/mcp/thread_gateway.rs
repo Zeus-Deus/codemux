@@ -63,6 +63,9 @@ impl GatewaySession {
         self.authority.set_policy(self.provider, mode.as_deref());
         *self.mode.lock().unwrap() = mode;
     }
+    pub(crate) fn mode(&self) -> Option<String> {
+        self.mode.lock().unwrap().clone()
+    }
     pub(crate) fn begin(
         &self,
         turn: &str,

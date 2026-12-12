@@ -7,7 +7,7 @@
 //!
 //! - every read is gated on "CLI installed + authenticated" and returns
 //!   `Err` when it cannot answer, so the pollers' preserve-vs-clear
-//!   matrix (`github::branch_pr_outcome`) keeps working: only a
+//!   matrix (`github::workspace_prs_outcome`) keeps working: only a
 //!   successful *empty* result may clear a stored association;
 //! - results are mapped onto the same structs the UI already speaks
 //!   (`PullRequestInfo`, `GitHubIssue`, …) with the same vocabulary for
@@ -39,7 +39,7 @@ use super::exec::{run_timed, run_timed_stdout_prefix, TimedFailure};
 use super::provider::{Capabilities, OperationCapabilities, SourceControlProvider};
 use crate::execution::{sanitize_gui_env_std, sanitize_gui_env_std_keep_dbus};
 use crate::github::{
-    CheckInfo, DeploymentInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
+    CheckInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
     IssueComment, IssueState, PrOverviewItem, PrOverviewStats, PrReviewThread, PrThreadComment,
     PrTimelineEvent,
     PrTimelineEventKind, PrsOverview,
@@ -2109,14 +2109,6 @@ impl SourceControlProvider for GitLabProvider {
         Ok(())
     }
 
-    fn pull_request_deployments(
-        &self,
-        _repo_path: &Path,
-        _number: u32,
-    ) -> Result<Vec<DeploymentInfo>, String> {
-        Err(self.unsupported("list deployments for a merge request"))
-    }
-
     /// GitLab has no single timeline endpoint, so this is three calls
     /// merged: state changes, versions (each one a push), and notes.
     ///
@@ -2212,13 +2204,6 @@ impl SourceControlProvider for GitLabProvider {
 // ── Helpers that need `self` ────────────────────────────────────
 
 impl GitLabProvider {
-    fn unsupported(&self, operation: &str) -> String {
-        match &self.host {
-            Some(host) => format!("GitLab ({host}) cannot {operation}."),
-            None => format!("GitLab cannot {operation}."),
-        }
-    }
-
     fn discussions(&self, repo_path: &Path, number: u32) -> Result<Value, String> {
         self.api(
             repo_path,
@@ -2432,15 +2417,6 @@ mod tests {
         assert!(!caps.has_deployments);
         assert!(provider().is_implemented());
         assert_eq!(provider().kind(), ProviderKind::GitLab);
-    }
-
-    #[test]
-    fn deployments_are_refused_with_a_reason() {
-        let error = provider()
-            .pull_request_deployments(Path::new("/tmp"), 1)
-            .unwrap_err();
-        assert!(error.contains("GitLab"), "{error}");
-        assert!(error.contains("gitlab.example.test"), "{error}");
     }
 
     #[test]

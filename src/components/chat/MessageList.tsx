@@ -1,3 +1,4 @@
+import { SubagentNavigationContext, type OpenSubagent } from "./subagent-navigation";
 import { isDelegationResultsMessage } from "@/lib/agent-chat/message-provenance";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useContributions } from "@/contrib/react/use-contributions";
@@ -59,6 +60,7 @@ import { DelegationCard } from "./DelegationCard";
 import { SuggestedTasksCard } from "./SuggestedTasksCard";
 import { SubagentNotificationRow } from "./SubagentNotificationRow";
 import { ChildOriginMarker } from "./ChildOriginMarker";
+import { ContextHandoffDivider, ContextHandoffFailure } from "./ContextHandoff";
 import { ProviderSwitchDivider } from "./ProviderSwitchDivider";
 import { MessageTrail } from "./MessageTrail";
 import { PermissionRequestBlock } from "./PermissionRequestBlock";
@@ -80,6 +82,7 @@ import { RemoteTaskRow } from "./remote-task-context";
 import { ChatWorkflowCard } from "@/components/workflows/chat-workflow-card";
 import { WorkflowRunCard } from "./WorkflowRunCard";
 import { ChatFileLinkContext } from "./chat-file-link-context";
+import type { ConversationSearchJumpTarget } from "./conversation-search-target";
 import { resolveConversationSearchTargetIndex } from "./conversation-search-target";
 import { lookupApproval } from "./always-render-keys";
 import {
@@ -162,14 +165,10 @@ interface Props {
    *  hydrated open rather than resuming a stale follow/anchor decision. */
   threadKey?: string | null;
   /** Index-capable request from the docked subagent activity bar. */
-  subagentJumpRequest?: { cardId: string; nonce: number } | null;
+  subagentJumpRequest?: { cardId: string; subagentId?: string; nonce: number } | null;
   /** Global conversation-search deep link. `turnId` is the fallback when a
    * settled turn folded the exact assistant block out of the presentation. */
-  conversationSearchJumpRequest?: {
-    messageId: number | null;
-    turnId: string | null;
-    nonce: number;
-  } | null;
+  conversationSearchJumpRequest?: (ConversationSearchJumpTarget & { nonce: number }) | null;
   onConversationSearchJumpHandled?: (nonce: number) => void;
   /** Scroll to one transcript row by item id (the goal row's Jump). */
   messageJumpRequest?: {
@@ -202,7 +201,7 @@ interface Props {
   /** Enter a subagent's read-only drill-in (design "Enter subagent").
    *  Wired by AgentChatPane's viewMode state; absent → the card's Enter
    *  affordance is inert. */
-  onEnterSubagent?: (subagentId: string) => void;
+  onEnterSubagent?: OpenSubagent;
   /** This pane's workspace id (sourced via `findWorkspaceIdForPane`).
    *  Two consumers: (a) threaded down to `WorkflowRunCard` so its
    *  "Open panel" affordance can flip the right panel to the
@@ -259,6 +258,7 @@ export const MessageList = memo(function MessageList({
   turnCheckpointByNonce,
   onRevertTurn,
   revertingTurnIndex,
+  onEnterSubagent,
   workspaceId,
   cwd,
   onReadingBackChange,
@@ -1445,13 +1445,22 @@ export const MessageList = memo(function MessageList({
     };
   }, [onReadingBackChange, threadKey]);
 
+  const subagentNavigation = useMemo(
+    () => ({ open: onEnterSubagent, jump: subagentJumpRequest }),
+    [onEnterSubagent, subagentJumpRequest],
+  );
+  useEffect(() => {
+    if (subagentJumpRequest?.subagentId) keepWorkLogOpen(subagentJumpRequest.cardId, true);
+  }, [keepWorkLogOpen, subagentJumpRequest]);
+
   const subagentTargetIndex = useMemo(() => {
     const cardId = subagentJumpRequest?.cardId;
     if (!cardId) return -1;
     return slots.findIndex(
       (slot) =>
-        slot.body.kind === "activity" &&
-        slot.body.items.some((entry) => entry.id === cardId),
+        (slot.body.kind === "activity" &&
+          slot.body.items.some((entry) => entry.id === cardId)) ||
+        (slot.body.kind === "item" && slot.body.item.id === cardId),
     );
   }, [slots, subagentJumpRequest?.cardId]);
 
@@ -1482,13 +1491,18 @@ export const MessageList = memo(function MessageList({
       .then(() => {
         if (cancelled) return;
         frame = requestAnimationFrame(() => {
-          const row = listRef.current
-            ?.getState()
-            .elementAtIndex(subagentTargetIndex);
-          const card = row?.matches("[data-subagent-card]")
-            ? row
-            : (row?.querySelector("[data-subagent-card]") as HTMLElement | null);
+          const row = listRef.current?.getState().elementAtIndex(subagentTargetIndex) as HTMLElement | undefined;
+          const targetId = subagentJumpRequest.subagentId;
+          const button = targetId && row
+            ? Array.from(row.querySelectorAll<HTMLButtonElement>("[data-subagent-id]"))
+                .find((element) => element.dataset.subagentId === targetId)
+            : undefined;
+          const card = button ?? row?.querySelector<HTMLElement>("[data-subagent-card]") ?? row;
           if (!card) return;
+          if (button) {
+            button.scrollIntoView?.({ block: "nearest" });
+            button.focus({ preventScroll: true });
+          }
           card.classList.add("subagent-card-highlight");
           highlightedCard = card;
           timer = window.setTimeout(
@@ -1533,6 +1547,10 @@ export const MessageList = memo(function MessageList({
           if (row instanceof HTMLElement) {
             row.classList.add("conversation-search-highlight");
             highlightedRow = row;
+            if (conversationSearchJumpRequest.pendingInput) {
+              row.tabIndex = -1;
+              row.focus({ preventScroll: true });
+            }
           }
           timer = window.setTimeout(() => {
             highlightedRow?.classList.remove("conversation-search-highlight");
@@ -1609,6 +1627,16 @@ export const MessageList = memo(function MessageList({
 
   // The same frozen [] while no plugin renders tools, so rows don't re-render.
   const pluginToolRenderers = useContributions(TOOL_RENDERER_AREA);
+  const lastTurnBoundaryId = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const item = messages[index];
+      if (item.kind === "turn_ended" || item.kind === "context_handoff" ||
+          (item.kind === "user_message" && !item.queued)) {
+        return item.id;
+      }
+    }
+    return null;
+  }, [messages]);
   const renderItem = useCallback(
     ({ item: slot }: { item: TranscriptSlot }) => (
       <div className={CHAT_COLUMN}>
@@ -1625,6 +1653,9 @@ export const MessageList = memo(function MessageList({
               : null
           }
           workspaceId={workspaceId}
+          threadKey={!streaming && slot.body.kind === "item" && slot.body.item.id === lastTurnBoundaryId
+            ? threadKey
+            : null}
           cwd={cwd}
           onShowTurnDiff={threadKey ? showTurnDiff : undefined}
           referenceCwd={referenceCwdByMessageId.get(slot.messageId)}
@@ -1663,6 +1694,8 @@ export const MessageList = memo(function MessageList({
       workspaceId,
       cwd,
       threadKey,
+      streaming,
+      lastTurnBoundaryId,
       showTurnDiff,
       pluginToolRenderers,
     ],
@@ -1722,6 +1755,7 @@ export const MessageList = memo(function MessageList({
   );
 
   return (
+    <SubagentNavigationContext.Provider value={subagentNavigation}>
     <ChatFileLinkContext.Provider value={fileLinkContext}>
       <div
         className="group/transcript-list @container/transcript relative size-full min-h-0 overflow-hidden"
@@ -1853,6 +1887,7 @@ export const MessageList = memo(function MessageList({
         />
       ) : null}
     </ChatFileLinkContext.Provider>
+    </SubagentNavigationContext.Provider>
   );
 });
 
@@ -2238,6 +2273,7 @@ function ItemRow({
   onRevertTurn,
   revertingTurnIndex,
   workspaceId,
+  threadKey,
   cwd,
   referenceCwd,
   referencePaths,
@@ -2263,6 +2299,7 @@ function ItemRow({
   onRevertTurn?: (turnIndex: number) => void;
   revertingTurnIndex?: number | null;
   workspaceId?: string | null;
+  threadKey?: string | null;
   cwd?: string | null;
   referenceCwd?: string | null;
   referencePaths?: readonly string[];
@@ -2314,6 +2351,10 @@ function ItemRow({
     item.notification != null && ["delegated_task", "remote_task", "subagent"].includes(item.notification.source.kind)
   ) {
     return <SubagentNotificationRow notification={item.notification!} timestamp={item.created_at} />;
+  }
+
+  if (item.kind === "context_handoff") {
+    return <ContextHandoffDivider />;
   }
 
   if (item.kind === "provider_switch") {
@@ -2372,6 +2413,7 @@ function ItemRow({
     approval,
     subagentName,
     workspaceId,
+    threadKey,
     cwd,
     referenceCwd,
     referencePaths,
@@ -2389,6 +2431,7 @@ function renderAssistantBody(
     approval: PermissionRequestItem | null;
     subagentName: string | null;
     workspaceId?: string | null;
+    threadKey?: string | null;
     cwd?: string | null;
     referenceCwd?: string | null;
     referencePaths?: readonly string[];
@@ -2502,7 +2545,10 @@ function renderAssistantBody(
         </div>
       );
     case "turn_ended":
-      if (item.status.kind !== "error" || item.usageLimited) return null;
+      if (item.status.kind !== "error" || item.usageLimited || item.contextRecovered) return null;
+      if (item.status.subtype === "context_exhausted" || item.status.subtype === "context_handoff_failed") {
+        return <ContextHandoffFailure threadId={handlers.threadKey} turnId={item.turn_id} />;
+      }
       return (
         <div className="flex min-w-0 items-start gap-2.5 py-0.5 text-body-sm text-muted-foreground">
           <X className="mt-0.75 size-3.5 shrink-0 text-bad" aria-hidden />
@@ -2695,6 +2741,7 @@ function SlotRow({
   approval,
   subagentName,
   workspaceId,
+  threadKey,
   cwd,
   onShowTurnDiff,
   referenceCwd,
@@ -2719,6 +2766,7 @@ function SlotRow({
   approval: PermissionRequestItem | null;
   subagentName: string | null;
   workspaceId?: string | null;
+  threadKey?: string | null;
   cwd?: string | null;
   /** Opens a turn's git diff; absent when there is no thread to ask. */
   onShowTurnDiff?: (turnId: string, trigger: HTMLElement) => void;
@@ -2804,6 +2852,7 @@ function SlotRow({
           onRevertTurn={onRevertTurn}
           revertingTurnIndex={revertingTurnIndex}
           workspaceId={workspaceId}
+          threadKey={threadKey}
           cwd={cwd}
           referenceCwd={referenceCwd}
           referencePaths={referencePaths}

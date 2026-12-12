@@ -25,7 +25,6 @@ vi.mock("@/tauri/commands", () => ({
   runWorkspaceSetup: vi.fn().mockResolvedValue(undefined),
   dbGetUiState: vi.fn().mockResolvedValue(null),
   dbSetUiState: vi.fn().mockResolvedValue(undefined),
-  revealInFileManager: vi.fn().mockResolvedValue(undefined),
   createEmptyWorkspace: vi.fn().mockResolvedValue("ws-new"),
   agentChatCreatePane: vi.fn().mockResolvedValue("pane-new"),
   getGithubIssue: vi.fn().mockResolvedValue({

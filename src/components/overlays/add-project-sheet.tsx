@@ -25,9 +25,9 @@ import { CloneProgressRow } from "@/components/overlays/clone-progress-row";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
 import {
   RecentProjectList,
-  describeError,
   useRecentProjects,
 } from "@/components/layout/recent-projects";
+import { describeError } from "@/lib/describe-error";
 import {
   cloneProjectFlow,
   createProjectFlow,

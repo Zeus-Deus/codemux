@@ -28,6 +28,7 @@
  */
 
 import type { PrRow } from "@/lib/pr-overview";
+import { isRecord } from "@/lib/is-record";
 
 /** Bumped when the row shape changes in a way an old snapshot can't
  *  satisfy. Old versions are rejected by the validator, not migrated:
@@ -98,9 +99,6 @@ function storage(): Storage | null {
 // validation dependency, and the shape is nine fields. Every helper
 // answers for one field, so a drifted row is rejected at the field that
 // drifted rather than by a `try`/`catch` around the whole parse.
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 const isString = (v: unknown): v is string => typeof v === "string";
 

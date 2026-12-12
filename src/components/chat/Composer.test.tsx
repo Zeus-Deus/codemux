@@ -698,7 +698,7 @@ describe("Composer", () => {
       expect(queryByTestId("slash-item-mode:ask")).toBeNull();
     });
 
-    it("keeps Grok Plan and Ask slash commands non-selectable", () => {
+    it("keeps Plan disabled and Ask selectable for Grok", () => {
       const onModeActivate = vi.fn();
       const { container, getByTestId } = renderComposer({
         provider: "grok",
@@ -715,7 +715,7 @@ describe("Composer", () => {
       );
       expect(getByTestId("slash-item-mode:ask")).toHaveAttribute(
         "data-disabled",
-        "true",
+        "false",
       );
       expect(getByTestId("slash-item-mode:debug")).toHaveAttribute(
         "data-disabled",
@@ -1178,7 +1178,7 @@ describe("Composer", () => {
       expect(onModeActivate).not.toHaveBeenCalled();
     });
 
-    it("skips unsupported Plan and Ask modes when cycling Grok", () => {
+    it("skips unsupported Plan mode when cycling Grok", () => {
       const onModeActivate = vi.fn();
       const onModeRemove = vi.fn();
       const { container, rerender } = renderComposer({
@@ -1188,7 +1188,7 @@ describe("Composer", () => {
         onModeRemove,
       });
       fireEvent.keyDown(getTextarea(container), { key: "Tab", shiftKey: true });
-      expect(onModeActivate).toHaveBeenCalledWith("debug");
+      expect(onModeActivate).toHaveBeenCalledWith("ask");
 
       rerender(
         <TooltipProvider>

@@ -184,6 +184,8 @@ pub struct OpenCodeSession {
     /// Native agent last acknowledged by `POST /agent`; `None` when unknown
     /// (fresh or resumed sessions), so the first selection is always sent.
     applied_agent: Mutex<Option<&'static str>>,
+    ask_turn: AtomicBool,
+    ask_permissions_may_be_installed: AtomicBool,
     /// A native switch queued OpenCode's mode reminder (a steer) that the
     /// next prompt should be batched with.
     reminder_pending: AtomicBool,
@@ -335,6 +337,7 @@ impl OpenCodeSession {
         // from the DB, so the user keeps their history either way).
         let base = server_handle.base_url.trim_end_matches('/').to_string();
         let native_v2 = server_handle.api == super::api::OpenCodeApi::V2;
+        let mut resuming_ask = false;
         let resumed_id = match &resume_session_id {
             Some(id) if native_v2 => {
                 let response = http
@@ -376,6 +379,8 @@ impl OpenCodeSession {
                             });
                         }
                     }
+                    resuming_ask = value["data"]["permissions"].as_array()
+                        .is_some_and(|rules| ask_rule_start(rules) < rules.len());
                     Some(id.clone())
                 }
             }
@@ -553,6 +558,8 @@ impl OpenCodeSession {
             current_variant: Mutex::new(initial_variant),
             agent: Mutex::new((native_v2 && did_resume).then_some("build")),
             applied_agent: Mutex::new(None),
+            ask_turn: AtomicBool::new(resuming_ask),
+            ask_permissions_may_be_installed: AtomicBool::new(resuming_ask),
             reminder_pending: AtomicBool::new(false),
             server_handle,
             mcp,
@@ -640,6 +647,17 @@ impl OpenCodeSession {
                 };
                 let Some(session) = weak.upgrade() else { break };
                 match event {
+                    ProviderRuntimeEvent::RequestOpened { thread_id, request_id, request_kind, .. }
+                        if thread_id == session.thread_id
+                            && request_kind == "tool_permission"
+                            && session.ask_turn.load(Ordering::SeqCst) =>
+                    {
+                        if let Err(error) = session.respond_to_request(request_id, ApprovalDecision::Deny {
+                            message: "Ask mode only permits read-only tools.".into(),
+                        }).await {
+                            log::warn!("Could not decline an Ask mode permission request: {error}");
+                        }
+                    }
                     ProviderRuntimeEvent::TurnCompleted {
                         thread_id, turn_id, ..
                     } if thread_id == session.thread_id => {
@@ -804,12 +822,16 @@ impl OpenCodeSession {
             });
         }
         let steered = steer && self.event_ctx.lock().await.turn_active;
+        if steered {
+            input.require_steerable_mode()?;
+        }
         let checkpoint = input.turn_checkpoint.as_ref().filter(|_| !steered);
         if let Some(checkpoint) = checkpoint {
             checkpoint.prepare().await;
         }
         let result = self
             .post_turn(
+                input.is_ask(),
                 input.text.clone(),
                 input.images.clone(),
                 input.model_override.clone(),
@@ -853,6 +875,11 @@ impl OpenCodeSession {
             return;
         }
         while !self.turn_active().await {
+            if let Err(error) = self.set_ask_permissions(false).await {
+                log::warn!("Could not restore the chat permission rules: {error}");
+            } else {
+                self.ask_turn.store(false, Ordering::SeqCst);
+            }
             let mut queue = self.queued.lock().await;
             let next = queue.iter().position(|(id,input)| self.queue_hold().can_select(id, input.queued_delivery_state()));
             let Some((id, input)) = next.and_then(|i|queue.remove(i)) else { return; };
@@ -1313,6 +1340,72 @@ impl OpenCodeSession {
     }
 
     /// Whether a turn is currently in flight on this session. Reads the
+    /// Legacy agent rules can be overridden by permissions saved on an
+    /// imported session. Refuse when those rules could re-enable tools.
+    async fn check_legacy_ask_permissions(&self) -> Result<(), ProviderError> {
+        let session = self.session_permissions_snapshot("/session").await?;
+        if session["permission"].as_array().into_iter().flatten().any(|rule| {
+            rule["action"] != "deny"
+                && !rule["permission"].as_str().is_some_and(|action| ASK_READ_ACTIONS.contains(&action))
+        }) {
+            return Err(ProviderError::ValidationError {
+                message: "This conversation's saved rules can override the read-only agent. Start a new chat for Ask.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn session_permissions_snapshot(&self, path: &str) -> Result<serde_json::Value, ProviderError> {
+        let peer = self.native_peer();
+        peer.request(reqwest::Method::GET, &format!("{path}/{}", peer.session))
+            .timeout(std::time::Duration::from_secs(15))
+            .send().await.and_then(reqwest::Response::error_for_status)
+            .map_err(ask_permission_error)?
+            .json().await.map_err(ask_permission_error)
+    }
+
+    /// Keep the normal rules as the prefix of a durable overlay, so a
+    /// readopted session can restore them even after an app/server exit.
+    async fn set_ask_permissions(&self, ask: bool) -> Result<(), ProviderError> {
+        if self.server_handle.api != super::api::OpenCodeApi::V2
+            || (!ask && !self.ask_permissions_may_be_installed.load(Ordering::SeqCst))
+        {
+            return Ok(());
+        }
+        let session = self.session_permissions_snapshot("/api/session").await?;
+        let current = session["data"]["permissions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut rules = current[..ask_rule_start(current)].to_vec();
+        if ask {
+            let agent = session["data"]["agent"].as_str().unwrap_or("build");
+            let agents: serde_json::Value = self.native_peer()
+                .request(reqwest::Method::GET, "/api/agent")
+                .timeout(std::time::Duration::from_secs(15))
+                .send().await.and_then(reqwest::Response::error_for_status)
+                .map_err(ask_permission_error)?
+                .json().await.map_err(ask_permission_error)?;
+            let agent_rules = agents["data"].as_array().into_iter().flatten()
+                .find(|entry| entry["id"] == agent)
+                .and_then(|entry| entry["permissions"].as_array())
+                .ok_or_else(|| ProviderError::ValidationError {
+                    message: "The active agent did not expose read-only tool permissions.".into(),
+                })?;
+            append_ask_rules(&mut rules, agent_rules);
+            self.ask_permissions_may_be_installed.store(true, Ordering::SeqCst);
+        }
+        if rules != current {
+            let peer = self.native_peer();
+            peer.request(reqwest::Method::PATCH, &format!("/api/session/{}", peer.session))
+                .timeout(std::time::Duration::from_secs(15))
+                .json(&serde_json::json!({"permissions": rules}))
+                .send().await.and_then(reqwest::Response::error_for_status)
+                .map_err(ask_permission_error)?;
+        }
+        if !ask {
+            self.ask_permissions_may_be_installed.store(false, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
     /// SSE routing context's `turn_active` flag (armed on send, cleared when
     /// the turn settles). Cheap in-memory check — does not touch the server.
     pub async fn turn_active(&self) -> bool {
@@ -1337,7 +1430,7 @@ impl OpenCodeSession {
         effort_override: Option<String>,
     ) -> Result<TurnId, ProviderError> {
         let _outbound = self.outbound.lock().await;
-        self.post_turn(text, images, model_override, effort_override, false, None)
+        self.post_turn(false, text, images, model_override, effort_override, false, None)
             .await?
             .ok_or_else(|| ProviderError::ValidationError {
                 message: "OpenCode execution resumed before this turn could be admitted. Queue the prompt or steer the active turn.".into(),
@@ -1346,6 +1439,7 @@ impl OpenCodeSession {
 
     async fn post_turn(
         &self,
+        ask: bool,
         text: String,
         images: Vec<ImageInput>,
         model_override: Option<String>,
@@ -1354,6 +1448,7 @@ impl OpenCodeSession {
         checkpoint: Option<Arc<dyn crate::agent_provider::types::TurnDispatchCheckpoint>>,
     ) -> Result<Option<TurnId>, ProviderError> {
         self.until_closed(self.post_turn_open(
+            ask,
             text,
             images,
             model_override,
@@ -1366,6 +1461,7 @@ impl OpenCodeSession {
 
     async fn post_turn_open(
         &self,
+        ask: bool,
         text: String,
         images: Vec<ImageInput>,
         model_override: Option<String>,
@@ -1394,6 +1490,11 @@ impl OpenCodeSession {
             None => self.current_variant.lock().await.clone(),
         };
         let native = crate::agent_provider::slash_commands::leading_command(&text);
+        if ask && native.is_some() {
+            return Err(ProviderError::ValidationError {
+                message: "Leave Ask mode to run a native command.".into(),
+            });
+        }
         if native.is_some() && steer {
             return Err(ProviderError::ValidationError {
                 message: "Native commands cannot steer a running turn. Choose Queue or Interrupt and send.".into(),
@@ -1413,8 +1514,13 @@ impl OpenCodeSession {
             build_prompt_async_request(agent_text, model.as_deref(), variant.as_deref(), &images)
                 .map_err(|err| ProviderError::ValidationError { message: err })?;
         let agent = *self.agent.lock().await;
-        prompt.agent = agent.map(str::to_string);
         let native_v2 = self.server_handle.api == super::api::OpenCodeApi::V2;
+        prompt.agent = if ask && !native_v2 {
+            self.check_legacy_ask_permissions().await?;
+            Some(super::server::LEGACY_ASK_AGENT.into())
+        } else {
+            agent.map(str::to_string)
+        };
         let (endpoint, body) = if native_v2 {
             if let Some(checkpoint) = &checkpoint {
                 checkpoint.verify_dispatch()?;
@@ -1588,6 +1694,14 @@ impl OpenCodeSession {
                 .native
                 .clear_deferred_execution(&self.provider_session_id.0);
         }
+        if !steer {
+            if (ask || self.ask_permissions_may_be_installed.load(Ordering::SeqCst))
+                && self.turn_active().await
+            {
+                return Ok(None);
+            }
+            self.set_ask_permissions(ask).await?;
+        }
         let turn_id = loop {
             // Model preparation can outlive the reconciled event stream.
             // Wait outside its locks, then fence the reservation commit too.
@@ -1621,6 +1735,7 @@ impl OpenCodeSession {
                 checkpoint.authorize_dispatch()?;
             }
             if !steer {
+                self.ask_turn.store(ask, Ordering::SeqCst);
                 ctx.turn_id = TurnId(format!("turn_{}", Uuid::new_v4()));
             }
             // Durable staging is not execution ownership. Native delivered
@@ -1638,7 +1753,7 @@ impl OpenCodeSession {
             if !steer {
                 if let Some(mcp) = &self.mcp {
                     let agent = (*self.agent.lock().await).unwrap_or("build");
-                    mcp.session.set_mode(Some(Self::gateway_mode(agent).into()));
+                    mcp.session.set_mode(Some(if ask { "plan" } else { Self::gateway_mode(agent) }.into()));
                     mcp.session.begin(&ctx.turn_id.0, checkpoint.as_ref())?;
                 }
             }
@@ -2127,6 +2242,7 @@ impl OpenCodeSession {
                     }
                 }
             } else {
+                let decision = self.ask_tool_decision(decision);
                 if matches!(&decision, ApprovalDecision::ProviderOption { .. }) {
                     return Err(ProviderError::ValidationError {
                         message: "OpenCode permissions do not advertise provider-option replies"
@@ -2168,6 +2284,7 @@ impl OpenCodeSession {
             self.router.lock().await.forget_request(&request_id.0);
             return Ok(());
         }
+        let decision = self.ask_tool_decision(decision);
         let body = PermissionRespondRequest {
             response: approval_decision_to_permission_reply(&decision),
         };
@@ -2212,6 +2329,14 @@ impl OpenCodeSession {
             });
         }
         Ok(())
+    }
+
+    fn ask_tool_decision(&self, decision: ApprovalDecision) -> ApprovalDecision {
+        if self.ask_turn.load(Ordering::SeqCst) {
+            ApprovalDecision::Deny { message: "Tool approvals are unavailable in read-only Ask mode.".into() }
+        } else {
+            decision
+        }
     }
 
     /// Update the cached model for subsequent turns. OpenCode does
@@ -2353,6 +2478,9 @@ impl OpenCodeSession {
                     },
                 });
             return Err(ProviderError::RpcError { message });
+        }
+        if let Err(error) = self.set_ask_permissions(false).await {
+            log::warn!("Could not restore the chat permission rules during shutdown: {error}");
         }
         {
             let mut ctx = self.event_ctx.lock().await;
@@ -2569,6 +2697,38 @@ async fn attach_mcp_connection(
     })
 }
 
+const ASK_RULE_MARKER: &str = "codemux_ask_mode_v1_marker";
+const ASK_READ_ACTIONS: &[&str] = &["read", "grep", "glob", "list", "webfetch", "websearch"];
+
+fn ask_permission_error(error: reqwest::Error) -> ProviderError {
+    ProviderError::RpcError { message: format!("Could not configure read-only turn permissions: {error}") }
+}
+
+fn ask_rule_start(rules: &[serde_json::Value]) -> usize {
+    rules.iter().position(|rule| rule["action"] == ASK_RULE_MARKER).unwrap_or(rules.len())
+}
+
+fn append_ask_rules(rules: &mut Vec<serde_json::Value>, agent_rules: &[serde_json::Value]) {
+    let rule = |action: &str, resource: &str, effect: &str| {
+        serde_json::json!({"action": action, "resource": resource, "effect": effect})
+    };
+    // Preserve the effective permissions for known read tools, including
+    // narrower path rules. Everything else remains denied.
+    let mut read_rules = Vec::new();
+    for existing in agent_rules.iter().chain(rules.iter()) {
+        let (Some(action), Some(resource), Some(effect)) = (
+            existing["action"].as_str(), existing["resource"].as_str(), existing["effect"].as_str(),
+        ) else { continue };
+        let Ok(pattern) = glob::Pattern::new(action) else { continue };
+        for read_action in ASK_READ_ACTIONS.iter().filter(|action| pattern.matches(action)) {
+            read_rules.push(rule(read_action, resource, effect));
+        }
+    }
+    rules.push(rule(ASK_RULE_MARKER, "*", "deny"));
+    rules.push(rule("*", "*", "deny"));
+    rules.extend(read_rules);
+}
+
 /// Allow `session` to use the tools of the server named `name`, replacing
 /// any earlier Codemux grant and keeping the session's other rules. Agent
 /// rules in the user's OpenCode config can override this and the server-wide
@@ -2600,18 +2760,17 @@ async fn grant_session_tools(
         .json()
         .await
         .map_err(error)?;
-    let mut rules: Vec<serde_json::Value> = current["data"]["permissions"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let current = current["data"]["permissions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let boundary = ask_rule_start(current);
+    let mut rules: Vec<serde_json::Value> = current[..boundary]
+        .iter()
         .filter(|rule| {
-            !rule["action"]
-                .as_str()
-                .is_some_and(|value| value.starts_with("codemux_"))
+            !rule["action"].as_str().is_some_and(|value| value.starts_with("codemux_"))
         })
         .cloned()
         .collect();
     rules.push(serde_json::json!({"action": format!("{name}_*"), "resource": "*", "effect": "allow"}));
+    rules.extend_from_slice(&current[boundary..]);
     http.patch(&url)
         .basic_auth("opencode", Some(&server.server_password))
         .json(&serde_json::json!({ "permissions": rules }))
@@ -3245,6 +3404,26 @@ pub(crate) mod tests {
 
     /// Each chat's session is granted only its own server's tools; earlier
     /// Codemux grants are replaced and the session's other rules kept.
+    #[test]
+    fn ask_turn_policy_keeps_original_rules_for_restoration() {
+        let original = vec![
+            serde_json::json!({"action": "shell", "resource": "*", "effect": "allow"}),
+            serde_json::json!({"action": "read", "resource": "private/*", "effect": "deny"}),
+        ];
+        let mut scoped = original.clone();
+        append_ask_rules(&mut scoped, &[
+            serde_json::json!({"action": "*", "resource": "*", "effect": "allow"}),
+            serde_json::json!({"action": "read", "resource": "*.env", "effect": "ask"}),
+        ]);
+        let boundary = ask_rule_start(&scoped);
+        assert_eq!(scoped[..boundary], original);
+        let rules = &scoped[boundary + 1..];
+        assert_eq!(rules[0], serde_json::json!({"action": "*", "resource": "*", "effect": "deny"}));
+        assert!(rules.iter().any(|rule| rule["action"] == "read" && rule["effect"] == "allow"));
+        assert_eq!(rules.last().unwrap(), &original[1]);
+        assert!(!rules.iter().any(|rule| rule["action"] == "shell" && rule["effect"] == "allow"));
+    }
+
     #[tokio::test]
     async fn grants_a_session_only_its_own_chat_tools() {
         let mut server = Server::new_async().await;
@@ -3728,6 +3907,8 @@ pub(crate) mod tests {
             current_variant: Mutex::new(None),
             agent: Mutex::new(None),
             applied_agent: Mutex::new(None),
+            ask_turn: AtomicBool::new(false),
+            ask_permissions_may_be_installed: AtomicBool::new(false),
             reminder_pending: AtomicBool::new(false),
             server_handle: handle,
             mcp,
@@ -6350,6 +6531,37 @@ pub(crate) mod tests {
             } => {}
             other => panic!("wrong event: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_emits_closed_when_ask_permission_cleanup_fails() {
+        let mut server = Server::new_async().await;
+        let interrupt = server
+            .mock("POST", "/api/session/s/interrupt?resume=false")
+            .expect(2).with_status(200).create_async().await;
+        let inbox = server.mock("GET", "/api/session/s/inbox")
+            .with_body(r#"{"data":[]}"#).create_async().await;
+        let wait = server.mock("POST", "/api/experimental/session/s/wait")
+            .with_status(200).create_async().await;
+        let permissions = server.mock("GET", "/api/session/s")
+            .with_status(503).create_async().await;
+        let (session, _, mut events) = mock_session_api(
+            server.url(), "pw".into(), "s", super::super::api::OpenCodeApi::V2,
+        ).await;
+        session.ask_permissions_may_be_installed.store(true, Ordering::SeqCst);
+        session.event_ctx.lock().await.turn_active = true;
+
+        session.shutdown().await.unwrap();
+
+        interrupt.assert_async().await;
+        inbox.assert_async().await;
+        wait.assert_async().await;
+        permissions.assert_async().await;
+        assert!(session.teardown_complete.load(Ordering::Relaxed));
+        assert!(matches!(events.try_recv().unwrap(), ProviderRuntimeEvent::TurnCompleted { .. }));
+        assert!(matches!(events.try_recv().unwrap(), ProviderRuntimeEvent::SessionStateChanged {
+            status: SessionStatus::Closed, ..
+        }));
     }
 
     #[test]

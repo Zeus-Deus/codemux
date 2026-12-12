@@ -1,7 +1,8 @@
-import { useMemo } from "react";
+import { useMemo, type Ref } from "react";
 import type { PermissionRequestItem } from "@/lib/agent-chat/types";
 import { useEaseInOnce } from "@/hooks/use-ease-in-once";
 import { QuestionForm, type Question, type QuestionAnswer } from "./QuestionForm";
+import { isRecord } from "@/lib/is-record";
 
 export interface AskUserQuestionOutput {
   questions: unknown;
@@ -15,10 +16,12 @@ export const USER_INPUT_SKIPPED_MESSAGE =
 /** Preserve structured selections until the provider's reply boundary. */
 export function ComposerPendingInputPanel({
   item,
+  panelRef,
   onSubmit,
   onSkip,
 }: {
   item: PermissionRequestItem;
+  panelRef?: Ref<HTMLDivElement>;
   onSubmit: (output: AskUserQuestionOutput) => void | Promise<void>;
   onSkip?: () => void;
 }) {
@@ -36,6 +39,8 @@ export function ComposerPendingInputPanel({
   return (
     <div
       data-testid="pending-input-panel"
+      ref={panelRef}
+      tabIndex={panelRef ? -1 : undefined}
       className={
         ease
           ? "animate-in fade-in-0 slide-in-from-bottom-2 duration-150 ease-out"
@@ -96,8 +101,4 @@ export function extractQuestions(payload: unknown): Question[] {
     out.push({ header, question, multiSelect, allowOther, options });
   }
   return out;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
