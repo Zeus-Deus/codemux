@@ -428,7 +428,9 @@ export function MultiProviderModelPicker({
   });
   // An extra Codex account signs in on its own, so it lists its own models
   // (and its own sign-in errors), refreshed whenever it becomes the choice.
-  const codexCatalog = useNativeCapabilities("codex", hermesThreadId);
+  // The account badge can use cached data. The open effect below owns
+  // discovery, including when another provider's picker is mounted.
+  const codexCatalog = useNativeCapabilities("codex", hermesThreadId, false);
   const codexAccountId = codexCatalog.accountId;
   useEffect(() => {
     if (open && codexAccountId) void useProviderCapabilities.getState().refreshAccount("codex", codexAccountId);

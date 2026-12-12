@@ -293,7 +293,8 @@ function useLauncherOpenRequest(open: () => void, enabled: boolean) {
  */
 export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps) {
   const [open, setOpen] = useState(false);
-  const pointerClose = useRef(false);
+  const skipFocusReturn = useRef(false);
+  const launcher = useRef<HTMLDivElement>(null);
   const presetStore = usePresetStore();
   // Track whether Shift was held when a CLI row was chosen so keyboard
   // and mouse both reach the split path (cmdk's onSelect drops the event).
@@ -323,8 +324,13 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
     .sort((a, b) => Number(b.pinned) - Number(a.pinned));
 
   const launchChat = () => {
+    // Radix keeps the search input mounted through the exit animation.
+    // Release the caret now so the new chat can take the first keystroke.
+    skipFocusReturn.current = true;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && launcher.current?.contains(focused)) focused.blur();
     setOpen(false);
-    launchAgentChatPane(workspaceId, "claude", null, "new_tab").catch((err) => {
+    launchAgentChatPane(workspaceId, null, null, "new_tab").catch((err) => {
       toast.error(`Chat Agent: ${describeError(err)}`);
       console.error("[agent-launcher] chat launch failed:", err);
     });
@@ -391,20 +397,21 @@ export function AgentLauncher({ workspace, mobile = false }: AgentLauncherProps)
         </TooltipContent>
       </Tooltip>
       <PopoverContent
+        ref={launcher}
         align="start"
         sideOffset={6}
         className="w-80 overflow-hidden p-0"
         data-testid="agent-launcher-popover"
         onPointerDownCapture={() => {
-          pointerClose.current = true;
+          skipFocusReturn.current = true;
         }}
         onKeyDownCapture={() => {
-          pointerClose.current = false;
+          if (open) skipFocusReturn.current = false;
         }}
         onCloseAutoFocus={(event) => {
           // Pointer picks must not refocus the launcher and open its tooltip.
-          if (pointerClose.current) event.preventDefault();
-          pointerClose.current = false;
+          if (skipFocusReturn.current) event.preventDefault();
+          skipFocusReturn.current = false;
         }}
       >
         <Command label="Search agents and tools">

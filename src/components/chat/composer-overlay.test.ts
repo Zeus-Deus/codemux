@@ -46,6 +46,10 @@ describe("isReadingBack", () => {
 });
 
 describe("COMPOSER_OVERLAY_CARD", () => {
+  it("stops the overlay height at message rows without resetting the viewport or footer", () => {
+    const rule = stylesheet.match(/\[data-slot="transcript-list"\] \[data-message-id\]\s*\{([^}]+)\}/)?.[1];
+    expect(rule).toContain("--composer-overlay-height: initial");
+  });
   it("dissolves the transcript before it reaches the floating title band", () => {
     // The viewport runs under the band, but the mask keeps a clear zone over
     // the controls, so they need no plates; jump and send targets add the
@@ -60,9 +64,10 @@ describe("COMPOSER_OVERLAY_CARD", () => {
     expect(cardRule).toContain("background-color: var(--background)");
     expect(stylesheet).not.toMatch(/\[data-reading-back\][^{]*\.composer-overlay-card/);
   });
-  it("restores the plate while reading history when the app backdrop clears it", () => {
-    const restore = stylesheet.match(/html\.cm-backdrop \[data-agent-chat-pane\]\[data-reading-back\]\s*\{([^}]+)\}/)?.[1];
+  it("restores the backdrop plate only on the composer while reading history", () => {
+    const restore = stylesheet.match(/html\.cm-backdrop \[data-composer-region\]\[data-reading-back\]\s*\{([^}]+)\}/)?.[1];
     expect(restore).toContain("--cm-composer-plate: var(--background)");
+    expect(stylesheet).not.toContain("[data-agent-chat-pane][data-reading-back]");
   });
   // The dim/restore rules are hand-written CSS in `globals.css` keyed off
   // this class under `[data-reading-back]`. Utilities cannot express it:

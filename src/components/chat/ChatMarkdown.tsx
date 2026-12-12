@@ -265,7 +265,7 @@ const passiveMarkdownComponents: Components = {
 };
 const passiveRehypePlugins = [rehypeSelectionSafeText];
 
-// Newly streamed words fade in over one `base` beat (styled by
+// Newly streamed words fade in over one `quick` beat (styled by
 // `.chat-markdown [data-sd-animate]` in globals.css). Streamdown wraps words
 // only while `isAnimating` and never inside code; a word keeps its span across
 // later frames, so it fades exactly once, and a reopened message renders
@@ -273,7 +273,7 @@ const passiveRehypePlugins = [rehypeSelectionSafeText];
 // would make the tail of a long frame trail behind the stream.
 const streamFade: AnimateOptions = {
   animation: "fadeIn",
-  duration: DURATION.base * 1000,
+  duration: DURATION.quick * 1000,
   easing: "ease-out",
   stagger: 0,
 };

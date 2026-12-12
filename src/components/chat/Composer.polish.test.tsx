@@ -178,6 +178,23 @@ describe("Composer Stage 7 polish", () => {
     });
   });
 
+  it("only overlays the textarea when the draft has something to highlight", () => {
+    const { getByRole, queryByTestId } = renderControlled({
+      draft: "plain text",
+      stagedAttachments: [fileAttachment()],
+    });
+    const input = getByRole("textbox");
+    expect(queryByTestId("composer-highlight-mirror")).toBeNull();
+    expect(input).not.toHaveClass("text-transparent");
+    input.scrollTop = 42;
+    fireEvent.change(input, { target: { value: "read @Composer.tsx" } });
+    expect(queryByTestId("composer-highlight-mirror")?.scrollTop).toBe(42);
+    expect(input).toHaveClass("text-transparent");
+    fireEvent.change(input, { target: { value: "plain again" } });
+    expect(queryByTestId("composer-highlight-mirror")).toBeNull();
+    expect(input).not.toHaveClass("text-transparent");
+  });
+
   // Long-prompt scroll bug (bug/chat-agent-empty companion fix).
   // The composer paints a transparent textarea on top of a colored
   // "mirror" div that owns the visible glyphs. Without the scroll-sync
@@ -189,7 +206,8 @@ describe("Composer Stage 7 polish", () => {
   describe("long-prompt scroll sync", () => {
     it("mirrors textarea scrollTop onto the highlight overlay on scroll", () => {
       const { getByTestId, container } = renderControlled({
-        draft: "long\n".repeat(40),
+        stagedAttachments: [fileAttachment()],
+        draft: "@Composer.tsx " + "long\n".repeat(40),
       });
       const textarea = container.querySelector("textarea");
       const mirror = getByTestId("composer-highlight-mirror");

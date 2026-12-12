@@ -21,6 +21,7 @@ vi.mock("@/lib/delegation", async (importOriginal) => ({
 let currentMessages: unknown[] = [];
 let useRealTranscript = false;
 let useRealComposer = false;
+let composerRenders = 0;
 // Overridable per-test: thread -> messages map so the new race-fix
 // tests can observe which slice AgentChatPane subscribes to.
 let currentThreadsMap: Record<string, unknown[]> = {};
@@ -146,6 +147,7 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
     onCancelQueued,
     onSendQueuedNow,
     onRevertTurn,
+    onReadingBackChange,
   }: {
     messages: unknown[];
     streaming?: boolean;
@@ -159,6 +161,7 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
     onCancelQueued?: (queuedId: string, text: string) => void;
     onSendQueuedNow?: (queuedId: string) => void;
     onRevertTurn?: (turnIndex: number) => void;
+    onReadingBackChange?: (readingBack: boolean) => void;
   }) => (
     <div
       data-testid="transcript"
@@ -206,6 +209,8 @@ vi.mock("./ChatTranscript", async (importOriginal) => {
         data-testid="revert-turn"
         onClick={() => onRevertTurn?.(1)}
       />
+      <button data-testid="read-history" onClick={() => onReadingBackChange?.(true)} />
+      <button data-testid="follow-tail" onClick={() => onReadingBackChange?.(false)} />
     </div>
   );
   return { ChatTranscript: (props: React.ComponentProps<typeof RealTranscript>) => useRealTranscript ? <RealTranscript {...props} /> : <StubTranscript {...props} /> };
@@ -317,6 +322,7 @@ vi.mock("./Composer", async (importOriginal) => {
     draft: string;
     onDraftChange: (draft: string) => void;
   }) => {
+    composerRenders++;
     // The real Composer focuses on the rising edge of `focusOnMount` and
     // never hands focus back, so a request holds for the stub's lifetime.
     const focusRequested = useRef(false);
@@ -733,15 +739,17 @@ vi.mock("@/stores/agent-chat-store", () => {
     }
     return threads;
   }
+  // Store actions are stable between selectors, even as tokens arrive.
+  const noop = () => {};
   const mockStore = Object.assign(
     vi.fn((selector: (state: unknown) => unknown) => {
       const state = {
         threads: buildThreads(),
-        ensureThread: vi.fn(),
+        ensureThread: noop,
         setInputDraft: setInputDraftMock,
         setModel: setModelMock,
         setPermissionMode: setPermissionModeMock,
-        setSessionLaunchMode: vi.fn(),
+        setSessionLaunchMode: noop,
         setEffort: setEffortMock,
         setContextWindow: setContextWindowMock,
         setServiceTier: setServiceTierMock,
@@ -750,16 +758,16 @@ vi.mock("@/stores/agent-chat-store", () => {
         setModePriorPermissionMode: setModePriorMock,
         setHasDebugActivity: setHasDebugActivityMock,
         setDebugActivityResolved: setDebugActivityResolvedMock,
-        migrateThreadId: vi.fn(),
-        appendUserMessage: vi.fn(),
-        removeUserMessageByNonce: vi.fn(),
-        addStagedAttachment: vi.fn(),
-        updateStagedAttachment: vi.fn(),
-        removeStagedAttachment: vi.fn(),
-        clearStagedAttachments: vi.fn(),
-        markRequestResponding: vi.fn(),
+        migrateThreadId: noop,
+        appendUserMessage: noop,
+        removeUserMessageByNonce: noop,
+        addStagedAttachment: noop,
+        updateStagedAttachment: noop,
+        removeStagedAttachment: noop,
+        clearStagedAttachments: noop,
+        markRequestResponding: noop,
         markRequestResolved: markRequestResolvedMock,
-        applyEvent: vi.fn(),
+        applyEvent: noop,
       };
       return selector(state);
     }),
@@ -830,6 +838,7 @@ import { _resetProviderAuthCache, NO_OPERATIONS } from "@/lib/provider-auth";
 import { useProviderCapabilities } from "@/stores/provider-capabilities-store";
 import { useCustomAcp } from "@/stores/custom-acp-store";
 import { useProviderRuntimeIntent } from "@/stores/provider-runtime-intent-store";
+import { useSettingsStore } from "@/stores/settings-store";
 import { toast } from "sonner";
 import type { ChatModelInfo } from "@/tauri/types";
 
@@ -907,9 +916,14 @@ function cachedPane(threadId = "thread-x", includeFresh = false) {
   </TranscriptCacheProvider></TooltipProvider>;
 }
 
-function interactWithCachedTranscript(container: HTMLElement) {
-  const target = container.querySelector('[data-transcript-cache-host] > div')!;
-  expect(target).not.toBeNull();
+// The composer can mount before the lazy transcript, especially on a cold
+// import. Wait for the interaction target independently of session metadata.
+async function interactWithCachedTranscript(container: HTMLElement) {
+  const target = await waitFor(() => {
+    const node = container.querySelector("[data-transcript-cache-host] > div");
+    if (!node) throw new Error("Cached transcript has not mounted");
+    return node;
+  }, { timeout: 4000 });
   fireEvent.pointerDown(target);
   fireEvent.keyDown(target, { key: "ArrowDown" });
   fireEvent.focus(target);
@@ -1003,14 +1017,16 @@ describe("AgentChatPane real cached provenance", () => {
       expect(markdown.textContent).toContain("Remote");
       expect(markdown.textContent).toContain("Local");
     };
-    await waitFor(() => expect(view.container.querySelector('[data-message-id="user"]')).not.toBeNull());
+    await waitFor(() => {
+      expect(view.container.querySelector('[data-message-id="user"]')).not.toBeNull();
+    }, { timeout: 4000 });
     assertPassive();
     expect(view.queryByTestId("composer")).toBeNull();
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(observeIntent).not.toHaveBeenCalled();
     await act(async () => metadata({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
     assertPassive();
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(observeIntent).not.toHaveBeenCalled();
     observeIntent.mockRestore();
     expect(agentChatStartSession).not.toHaveBeenCalled();
@@ -1019,22 +1035,22 @@ describe("AgentChatPane real cached provenance", () => {
   it("keeps the normal live cached transcript intent capture", async () => {
     const view = render(cachedPane());
     await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).toBe(true);
   });
   it("never launches an unbound pane from pending, failed or imported cache interactions", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(agentChatGetSession).mockImplementationOnce(() => new Promise((_resolve, r) => { reject = r; }));
     const view = render(cachedPane("thread-x", true));
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     await act(async () => reject(new Error("metadata offline")));
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     vi.mocked(agentChatGetSession).mockResolvedValueOnce({ imported_from: "claude:fixture" } as AgentChatSessionRecord);
     fireEvent.click(view.getByRole("button", { name: "Retry conversation check" }));
     await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
@@ -1050,7 +1066,7 @@ describe("AgentChatPane real cached provenance", () => {
     view.rerender(cachedPane("other-thread"));
     await act(async () => resolveCurrent({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
     await act(async () => resolveOld(null));
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(view.getByTestId("composer")).toBeInTheDocument();
     expect(useProviderRuntimeIntent.getState().providers.claude).toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
@@ -1074,6 +1090,58 @@ describe("AgentChatPane real startup composer", () => {
     });
   });
   afterEach(() => { setInputDraftMock.mockReset(); });
+
+  it("puts the caret in the active empty pane without launching a restored provider", async () => {
+    vi.mocked(agentChatStartSession).mockImplementationOnce(() => new Promise(() => {}));
+    const empty = { ...pane, thread_id: null };
+    const view = render(<TooltipProvider><AgentChatPane pane={empty} active={false} /></TooltipProvider>);
+    const input = view.getByRole("textbox");
+    expect(input).not.toHaveFocus();
+    view.rerender(<TooltipProvider><AgentChatPane pane={empty} active /></TooltipProvider>);
+    expect(input).toHaveFocus();
+    expect(useProviderRuntimeIntent.getState().providers).toEqual({});
+    expect(agentChatStartSession).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "a" });
+    await waitFor(() => expect(agentChatStartSession).toHaveBeenCalledTimes(1));
+  });
+
+  it("leaves the keyboard closed when activating an empty chat on a wide touch screen", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      const empty = { ...pane, thread_id: null };
+      const view = render(<TooltipProvider><AgentChatPane pane={empty} active={false} /></TooltipProvider>);
+      view.rerender(<TooltipProvider><AgentChatPane pane={empty} active /></TooltipProvider>);
+      expect(view.getByRole("textbox")).not.toHaveFocus();
+      expect(useProviderRuntimeIntent.getState().providers).toEqual({});
+      expect(agentChatStartSession).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("focuses a restored empty thread only after checking its history", async () => {
+    const view = render(<TooltipProvider><AgentChatPane pane={pane} active /></TooltipProvider>);
+    const input = await view.findByRole("textbox");
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(useProviderRuntimeIntent.getState().providers).toEqual({});
+    expect(agentChatStartSession).not.toHaveBeenCalled();
+  });
+
+  it("leaves focus with an existing input when a chat arrives late", async () => {
+    const view = render(<input aria-label="Search" />);
+    const search = view.getByLabelText("Search");
+    search.focus();
+    view.rerender(<><input aria-label="Search" /><TooltipProvider>
+      <AgentChatPane pane={{ ...pane, thread_id: null }} active />
+    </TooltipProvider></>);
+    expect(search).toHaveFocus();
+  });
+
   it("enables the real composer after identifying imported history", async () => {
     useProviderRuntimeIntent.getState().observe("claude");
     let metadata!: (record: AgentChatSessionRecord | null) => void;
@@ -1327,6 +1395,24 @@ describe("AgentChatPane provider runtime intent", () => {
     await waitFor(() => expect(agentChatStartSession).toHaveBeenCalledTimes(1));
   });
 
+  it("uses the selected workspace chat model and effort at launch and in the picker", async () => {
+    const settings = useSettingsStore.getState().settings;
+    useSettingsStore.setState({ settings: {
+      "chat.default_provider": "claude", "chat.default_model": "opus", "chat.default_effort": "high",
+    } });
+    try {
+      vi.mocked(agentChatStartSession).mockResolvedValueOnce("chosen-thread");
+      render(<AgentChatPane pane={paneWithoutThread} />);
+      await waitFor(() => expect(agentChatStartSession).toHaveBeenCalledWith(
+        "pane-1", "claude", expect.objectContaining({ model: "opus", effort: "high" }),
+      ));
+      expect(setModelMock).toHaveBeenCalledWith("chosen-thread", "opus");
+      expect(setEffortMock).toHaveBeenCalledWith("chosen-thread", "high");
+    } finally {
+      useSettingsStore.setState({ settings });
+    }
+  });
+
   it("preserves text typed while the intent-started session is resolving", async () => {
     useProviderRuntimeIntent.getState().reset();
     vi.mocked(agentChatStartSession).mockClear();
@@ -1390,6 +1476,39 @@ describe("AgentChatPane empty-state branch", () => {
     );
     expect(container.querySelector('[data-testid="transcript-skeleton"]')).toBeNull();
     expect(container.querySelector('[data-testid="transcript"]')).toBeNull();
+  });
+
+  it("changes the composer plate without restyling the transcript on scroll", async () => {
+    currentMessages = [{ kind: "user_message", id: "m1" }];
+    const view = render(<AgentChatPane pane={pane} />);
+    const region = (await view.findByTestId("composer")).closest("[data-composer-region]");
+    fireEvent.click(view.getByTestId("read-history"));
+    expect(region).toHaveAttribute("data-reading-back");
+    expect(view.getByTestId("transcript").closest("[data-reading-back]")).toBeNull();
+    fireEvent.click(view.getByTestId("follow-tail"));
+    expect(region).not.toHaveAttribute("data-reading-back");
+  });
+
+  it("skips the composer for plain text deltas but still updates the active draft", async () => {
+    const reply = { kind: "assistant_message", id: "m1", seq: 1, turn_id: "t", streaming: true };
+    currentMessages = [{ ...reply, text: "One" }];
+    currentSliceOverrides = { "thread-x": { streaming: true, model: "seeded", stagedAttachments: [] } };
+    const view = render(<AgentChatPane pane={pane} />);
+    await act(async () => {});
+    const draft = view.getByTestId("composer-draft");
+    const count = composerRenders;
+    for (const text of ["One two", "One two three"]) {
+      currentMessages = [{ ...reply, text }];
+      view.rerender(<AgentChatPane pane={pane} />);
+    }
+    expect(composerRenders).toBe(count);
+
+    fireEvent.change(draft, { target: { value: "continue" } });
+    expect(setInputDraftMock).toHaveBeenLastCalledWith("thread-x", "continue");
+    currentSliceOverrides["thread-x"].inputDraft = "continue";
+    view.rerender(<AgentChatPane pane={pane} />);
+    expect(draft).toHaveValue("continue");
+    expect(composerRenders).toBeGreaterThan(count);
   });
 
   it("requests composer focus when a local first send swaps in the transcript", async () => {

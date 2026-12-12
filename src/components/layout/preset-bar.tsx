@@ -627,15 +627,14 @@ function SortablePresetButton({
  *  Kept at module scope so the click handler stays flat. The click is
  *  the user's intent to run a provider, so it goes through
  *  `launchAgentChatPane`, which records that intent and creates the pane;
- *  the mounted `AgentChatPane` then starts its own session. Provider
- *  defaults to Claude per the locked decision.
+ *  the mounted `AgentChatPane` then starts its own session.
  */
 async function launchChatAgentOnWorkspace(
   _preset: TerminalPreset,
   workspaceId: string,
   launchMode: LaunchMode,
 ): Promise<void> {
-  await launchAgentChatPane(workspaceId, "claude", null, launchMode);
+  await launchAgentChatPane(workspaceId, null, null, launchMode);
 }
 
 // #127: memo is effective because setAppState performs structural sharing. The
