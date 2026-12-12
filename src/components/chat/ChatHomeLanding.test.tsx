@@ -1,5 +1,4 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { useState } from "react";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
@@ -48,7 +47,6 @@ import { useCustomAcp } from "@/stores/custom-acp-store";
 import { useHermes, type HermesProfile } from "@/stores/hermes-store";
 import { useProviderAccounts } from "@/stores/provider-accounts-store";
 import type { ProviderAccount } from "@/tauri/commands";
-import { useProjectPickerHintStore } from "@/stores/project-picker-hint-store";
 import { emptyHealthSlot, HEALTH_REPROBE_MS, useProviderHealth } from "@/stores/provider-health-store";
 import type { AgentChatProviderKind, ProviderHealthReport, AppStateSnapshot } from "@/tauri/types";
 /** What `hermes_profiles` rejects with when Hermes isn't installed. */
@@ -87,7 +85,6 @@ beforeEach(() => {
   toastErrorMock.mockReset();
   useFeatureFlags.setState({ enableAgentChat: true });
   useUIStore.setState({ showLocalSessionImport: false, localSessionImportOfferDismissed: false });
-  useProjectPickerHintStore.setState({ seen: false });
   delete (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__;
   openProjectMock.mockReset().mockResolvedValue({ success: false });
   openAddProjectMock.mockReset();
@@ -116,144 +113,11 @@ describe("ChatHomeLanding", () => {
     view.rerender(<ChatHomeLanding composer={<div />} />);
     expect(screen.queryByRole("button", { name: "Import recent chats" })).toBeNull();
   });
-  it("asks what to work on when the thread has no project", () => {
-    const { container } = render(
-      <ChatHomeLanding composer={<div />} projectName={null} />,
-    );
-    expect(container.querySelector("h1")?.textContent).toBe(
-      "What should we work on?",
-    );
-    expect(
-      screen.queryByRole("button", { name: "or start in Home" }),
-    ).toBeNull();
+  it("keeps the question separate from the composer controls", () => {
+    render(<ChatHomeLanding composer={<button>Project</button>} />);
+    const heading = screen.getByRole("heading", { name: "What should we work on?" });
+    expect(heading).not.toContainElement(screen.getByRole("button", { name: "Project" }));
   });
-
-  it("offers the project picker as 'Home' under the no-project headline", () => {
-    render(
-      <ChatHomeLanding
-        composer={<div />}
-        projectName={null}
-        projectPicker={(trigger) => <span data-testid="picker">{trigger}</span>}
-      />,
-    );
-    const trigger = screen.getByRole("button", { name: "Project: Home" });
-    expect(screen.getByTestId("picker")).toContainElement(trigger);
-    // Under the heading, not inside it.
-    expect(trigger.closest("h1")).toBeNull();
-  });
-
-  it("reserves the line under a project-scoped headline so it doesn't jump", () => {
-    const view = render(
-      <ChatHomeLanding
-        composer={<div />}
-        projectName="codemux"
-        projectPicker={(trigger) => trigger}
-        onStartWithoutProject={() => {}}
-      />,
-    );
-    const withProject = screen.getByTestId("landing-subline").className;
-    view.rerender(
-      <ChatHomeLanding
-        composer={<div />}
-        projectName={null}
-        projectPicker={(trigger) => trigger}
-        onStartWithoutProject={() => {}}
-      />,
-    );
-    expect(screen.getByTestId("landing-subline").className).toBe(withProject);
-    expect(withProject).toContain("h-7");
-    view.rerender(<ChatHomeLanding composer={<div />} />);
-    expect(screen.queryByTestId("landing-subline")).toBeNull();
-  });
-
-  it("moves focus to the 'Home' picker after starting without a project", () => {
-    function Harness() {
-      const [projectName, setProjectName] = useState<string | null>("codemux");
-      return (
-        <ChatHomeLanding
-          composer={<div />}
-          projectName={projectName}
-          projectPicker={(trigger) => trigger}
-          onStartWithoutProject={() => setProjectName(null)}
-        />
-      );
-    }
-    render(<Harness />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "or start in Home" }),
-    );
-    expect(screen.getByRole("button", { name: "Project: Home" })).toHaveFocus();
-  });
-
-  it("names the project through the picker and offers to drop it", () => {
-    useProjectPickerHintStore.setState({ seen: true });
-    const onStartWithoutProject = vi.fn();
-    const { container } = render(
-      <ChatHomeLanding
-        composer={<div />}
-        projectName="codemux"
-        projectPicker={(trigger) => <span data-testid="picker">{trigger}</span>}
-        onStartWithoutProject={onStartWithoutProject}
-      />,
-    );
-    expect(container.querySelector("h1")?.textContent).toBe(
-      "What should we build in codemux?",
-    );
-    const name = screen.getByRole("button", { name: "Project: codemux" });
-    expect(screen.getByTestId("picker")).toContainElement(name);
-    fireEvent.click(
-      screen.getByRole("button", { name: "or start in Home" }),
-    );
-    expect(onStartWithoutProject).toHaveBeenCalledTimes(1);
-  });
-
-  it("points at the picker until it has been opened once", () => {
-    const view = render(
-      <ChatHomeLanding
-        composer={<div />}
-        projectName="codemux"
-        projectPicker={(trigger) => trigger}
-      />,
-    );
-    expect(screen.getByTestId("project-picker-hint")).toHaveAttribute("aria-hidden");
-    fireEvent.click(screen.getByRole("button", { name: "Project: codemux" }));
-    expect(screen.queryByTestId("project-picker-hint")).toBeNull();
-    expect(useProjectPickerHintStore.getState().seen).toBe(true);
-    // Stays gone on the no-project picker too.
-    view.rerender(
-      <ChatHomeLanding
-        composer={<div />}
-        projectName={null}
-        projectPicker={(trigger) => trigger}
-      />,
-    );
-    expect(screen.queryByTestId("project-picker-hint")).toBeNull();
-  });
-
-  it("shows no hint where there is no picker", () => {
-    render(<ChatHomeLanding composer={<div />} projectName="codemux" />);
-    expect(screen.queryByTestId("project-picker-hint")).toBeNull();
-  });
-
-  it.each(["codemux", null])(
-    "uses only neutral foreground/muted color tokens — no accents (project: %s)",
-    (projectName) => {
-      const { container } = render(
-        <ChatHomeLanding
-          composer={<div />}
-          projectName={projectName}
-          projectPicker={(trigger) => trigger}
-          onStartWithoutProject={() => {}}
-        />,
-      );
-      const html = container.innerHTML;
-      expect(html).not.toMatch(/\btext-primary\b/);
-      expect(html).not.toMatch(/\bbg-primary\b/);
-      expect(html).not.toMatch(/\btext-success\b/);
-      expect(html).not.toMatch(/\btext-warning\b/);
-      expect(html).not.toMatch(/\btext-danger\b/);
-    },
-  );
 
   it("centers content vertically and horizontally", () => {
     const { container } = render(

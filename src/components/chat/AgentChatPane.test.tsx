@@ -418,53 +418,9 @@ vi.mock("./Composer", async (importOriginal) => {
   return { Composer: (props: React.ComponentProps<typeof RealComposer>) => useRealComposer ? <RealComposer {...props} /> : <StubComposer {...props} /> };
 });
 
-// Thread Scope row — the sole empty-state scope surface (below the
-// composer). Stubbed because its three popovers own their own store
-// subscriptions / Tauri round-trips; these tests exercise the PANE's
-// dispatch wiring, and the row's own rendering lives in
-// ThreadScopeRow.test.tsx.
-type ThreadScopeRowStubProps = {
-  location:
-    | {
-        kind: "workspace";
-        isHome: boolean;
-        onSelectHomeWorkspace: (workspaceId: string) => void;
-        onSelectProject: (projectPath: string) => void;
-      }
-    | { kind: "draft" };
-  projectPath: string | null;
-  // A workspace-bound pane always passes a FIXED scope — its workspace
-  // has one checkout that every pane in it shares, so there is no
-  // per-thread worktree choice to make here.
-  scope:
-    | { kind: "fixed"; branch: string | null }
-    | { kind: "editable"; checkoutMode: "current" | "worktree" };
-  disabled?: boolean;
-};
-let lastThreadScopeRowProps: ThreadScopeRowStubProps | null = null;
+// A bound pane should never offer the editable draft toolbar.
 vi.mock("./pickers/ThreadScopeRow", () => ({
-  // Class-string constants consumed by the Context Row's strip shell.
-  SCOPE_STRIP: "scope-strip-stub",
-  SCOPE_STRIP_INSET: "scope-strip-inset-stub",
-  ThreadScopeRow: (props: ThreadScopeRowStubProps) => {
-    lastThreadScopeRowProps = props;
-    return (
-      <button
-        data-testid="thread-scope-row-stub"
-        data-location-kind={props.location.kind}
-        data-is-home={
-          props.location.kind === "workspace" && props.location.isHome
-            ? "true"
-            : "false"
-        }
-        data-project-path={props.projectPath ?? ""}
-        data-scope-kind={props.scope.kind}
-        data-base-branch={
-          props.scope.kind === "fixed" ? props.scope.branch ?? "" : ""
-        }
-      />
-    );
-  },
+  ThreadScopeRow: () => <button data-testid="thread-scope-row-stub" />,
 }));
 
 vi.mock("@/stores/ui-store", () => ({
@@ -2501,7 +2457,7 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
 
   /** The below-composer strip, or null when none renders. */
   function strip(container: HTMLElement) {
-    return container.querySelector('[data-testid="below-composer"] .scope-strip-stub');
+    return container.querySelector('[data-testid="below-composer"] [data-testid="composer-context-row"]');
   }
 
   beforeEach(() => {
@@ -2512,7 +2468,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     workspaceIdForPaneOverride = "ws-home";
     setShowNewWorkspaceDialogMock.mockClear();
     setActiveDraftMock.mockClear();
-    lastThreadScopeRowProps = null;
     Object.assign(mockAppState, HOME_APP_STATE);
   });
 
@@ -2547,7 +2502,6 @@ describe("AgentChatPane Thread Scope — the pane's scope is fixed, not chosen",
     expect(
       container.querySelector('[data-testid="thread-scope-row-stub"]'),
     ).toBeNull();
-    expect(lastThreadScopeRowProps).toBeNull();
     const scoped = within(container);
     expect(scoped.getByText("foo")).toBeInTheDocument();
     expect(scoped.getByText("feat/login")).toBeInTheDocument();

@@ -99,7 +99,7 @@ function seedInbox(opts: {
   );
 }
 
-/** Project roots listed in the open "Run in" popover, in DOM order. Reads the
+/** Project roots listed in the open project picker, in DOM order. Reads the
  *  row's `data-project-path` rather than its text, which is prefixed by the
  *  avatar's initial glyph. Excludes the pinned Home row and the "Show N more"
  *  affordance, neither of which carries the attribute. */
@@ -111,7 +111,7 @@ function listedProjects(): string[] {
 
 afterEach(() => cleanup());
 
-/** Renders the picker the way the new-thread headline does: the trigger is
+/** Renders the picker the way the draft toolbar does: the trigger is
  *  the targeted project's name ("foo"). */
 function renderPopover(overrides: Partial<ProjectScopePopoverProps> = {}) {
   const onChangeTarget = vi.fn();
@@ -139,7 +139,7 @@ describe("ProjectScopePopover", () => {
     const user = userEvent.setup();
     renderPopover({ disabled: true });
     await user.click(screen.getByText("foo"));
-    expect(screen.queryByText("Run in")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Choose project" })).toBeNull();
   });
 
   it("checks Home for a draft with no project", async () => {
@@ -162,7 +162,7 @@ describe("ProjectScopePopover", () => {
       const user = userEvent.setup();
       const { onChangeTarget } = renderPopover();
       await user.click(screen.getByText("foo"));
-      await screen.findByText("Run in");
+      await screen.findByRole("dialog", { name: "Choose project" });
       await user.click(screen.getByText("Home (~)"));
       expect(onChangeTarget).toHaveBeenCalledWith({ kind: "home" });
     });
@@ -178,7 +178,7 @@ describe("ProjectScopePopover", () => {
       const user = userEvent.setup();
       const { onChangeTarget } = renderPopover();
       await user.click(screen.getByText("foo"));
-      await screen.findByText("Run in");
+      await screen.findByRole("dialog", { name: "Choose project" });
       await user.click(screen.getByText("bar"));
       expect(onChangeTarget).toHaveBeenCalledWith({
         kind: "project",
@@ -227,7 +227,7 @@ describe("ProjectScopePopover", () => {
       const user = userEvent.setup();
       renderInLanding();
       await user.click(screen.getByText("foo"));
-      await screen.findByText("Run in");
+      await screen.findByRole("dialog", { name: "Choose project" });
       await user.click(screen.getByText("Home (~)"));
       await waitFor(() =>
         expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus(),
@@ -238,7 +238,7 @@ describe("ProjectScopePopover", () => {
       const user = userEvent.setup();
       renderInLanding();
       await user.click(screen.getByText("foo"));
-      await screen.findByText("Run in");
+      await screen.findByRole("dialog", { name: "Choose project" });
       await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.getByText("foo")).toHaveFocus());
     });
@@ -419,7 +419,7 @@ describe("ProjectScopePopover", () => {
       const user = userEvent.setup();
       renderPopover();
       await user.click(screen.getByText("foo"));
-      await screen.findByText("Run in");
+      await screen.findByRole("dialog", { name: "Choose project" });
       return user;
     }
 

@@ -24,10 +24,8 @@ vi.mock("@/stores/ui-store", () => ({
   ),
 }));
 
-import {
-  RunContextControl,
-  type RunContextControlProps,
-} from "./RunContextControl";
+import { DeviceControl, WorkspaceControl } from "./RunContextControl";
+import type { ComponentProps } from "react";
 import { useAddDeviceDialogStore } from "@/stores/add-device-dialog-store";
 
 afterEach(() => cleanup());
@@ -40,6 +38,9 @@ beforeEach(() => {
   useAddDeviceDialogStore.setState({ open: false });
 });
 
+type RunContextControlProps = ComponentProps<typeof DeviceControl> &
+  ComponentProps<typeof WorkspaceControl> & { showWorkspace: boolean };
+
 function renderControl(overrides: Partial<RunContextControlProps> = {}) {
   const props: RunContextControlProps = {
     hostId: null,
@@ -51,7 +52,13 @@ function renderControl(overrides: Partial<RunContextControlProps> = {}) {
     onChangeWorktreeName: vi.fn(),
     ...overrides,
   };
-  render(<RunContextControl {...props} />);
+  render(
+    <div data-chat-landing>
+      <DeviceControl {...props} />
+      {props.showWorkspace && <WorkspaceControl {...props} />}
+      <textarea data-composer-input aria-label="Message" />
+    </div>,
+  );
   return props;
 }
 
@@ -128,6 +135,7 @@ describe("RunContextControl", () => {
       expect(row).not.toBeNull();
       await user.click(row!);
       expect(onChangeHostId).toHaveBeenLastCalledWith(7);
+      expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
     });
 
     it("offers Add a device… with no devices and opens the add dialog in Settings", async () => {
@@ -168,38 +176,32 @@ describe("RunContextControl", () => {
   });
 
   describe("workspace", () => {
-    it("names the workspace alongside the device", () => {
+    const workspaceTrigger = () => screen.getByRole("button", { name: /^Workspace:/ });
+
+    it("names the selected checkout or worktree", () => {
       renderControl({ showWorkspace: true, checkoutMode: "worktree" });
-      expect(trigger()).toHaveAccessibleName("Run on: This device · New worktree");
+      expect(workspaceTrigger()).toHaveAccessibleName("Workspace: New worktree");
       cleanup();
       renderControl({ showWorkspace: true, checkoutMode: "worktree", worktreeName: "fix-login" });
-      expect(trigger()).toHaveAccessibleName("Run on: This device · fix-login");
+      expect(workspaceTrigger()).toHaveAccessibleName("Workspace: fix-login");
       cleanup();
       renderControl({ showWorkspace: true, checkoutMode: "current" });
-      expect(trigger()).toHaveAccessibleName("Run on: This device · Current checkout");
+      expect(workspaceTrigger()).toHaveAccessibleName("Workspace: Current checkout");
     });
 
-    it("leaves out the device list until a device is configured", async () => {
-      const user = userEvent.setup();
-      renderControl({ showWorkspace: true });
-      await user.click(trigger());
-      expect(await screen.findByText("Workspace")).toBeInTheDocument();
-      // The trigger itself reads "Run on …"; the menu has no device group.
-      expect(within(screen.getByRole("dialog")).queryByText("Run on")).toBeNull();
-      expect(screen.queryByText("this device")).toBeNull();
-      expect(screen.getByRole("button", { name: "Add a device…" })).toBeInTheDocument();
-    });
-
-    it("lists devices above the workspace once one is configured", async () => {
+    it("keeps device settings and workspace options in separate menus", async () => {
       const user = userEvent.setup();
       hosts = [host(7, "homelab")];
       renderControl({ showWorkspace: true });
+      await user.click(workspaceTrigger());
+      const workspace = within(await screen.findByRole("dialog", { name: "Workspace" }));
+      expect(workspace.queryByText("homelab")).toBeNull();
+      await user.keyboard("{Escape}");
+      expect(workspaceTrigger()).toHaveFocus();
       await user.click(trigger());
-      const runOn = await within(await screen.findByRole("dialog")).findByText("Run on");
-      expect(
-        runOn.compareDocumentPosition(screen.getByText("Workspace")) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      const devices = within(await screen.findByRole("dialog", { name: "Run on" }));
+      expect(devices.getByText("homelab")).toBeInTheDocument();
+      expect(devices.queryByText("Current checkout")).toBeNull();
     });
 
     it("reports the picked checkout mode", async () => {
@@ -208,7 +210,7 @@ describe("RunContextControl", () => {
         showWorkspace: true,
         checkoutMode: "worktree",
       });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       await user.click(await screen.findByText("Current checkout"));
       expect(onChangeCheckoutMode).toHaveBeenLastCalledWith("current");
     });
@@ -219,7 +221,7 @@ describe("RunContextControl", () => {
         showWorkspace: true,
         checkoutMode: "worktree",
       });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       await user.click(await screen.findByRole("button", { name: "Rename worktree" }));
       const input = screen.getByRole("textbox", { name: "Worktree name" });
       expect(input).toHaveFocus();
@@ -241,7 +243,7 @@ describe("RunContextControl", () => {
         showWorkspace: true,
         checkoutMode: "worktree",
       });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       screen.getByRole("button", { name: "Rename worktree" }).focus();
       await user.keyboard("{Enter}");
 
@@ -253,7 +255,7 @@ describe("RunContextControl", () => {
     it("leaves the editor open while Enter confirms an IME candidate", async () => {
       const user = userEvent.setup();
       const { onChangeWorktreeName } = renderControl({ showWorkspace: true });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       await user.click(await screen.findByRole("button", { name: "Rename worktree" }));
       const input = screen.getByRole("textbox", { name: "Worktree name" });
       fireEvent.change(input, { target: { value: "修正" } });
@@ -271,7 +273,7 @@ describe("RunContextControl", () => {
         showWorkspace: true,
         checkoutMode: "current",
       });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       await user.click(await screen.findByRole("button", { name: "Rename worktree" }));
       expect(onChangeCheckoutMode).toHaveBeenCalledWith("worktree");
     });
@@ -282,7 +284,7 @@ describe("RunContextControl", () => {
         showWorkspace: true,
         worktreeName: "old-name",
       });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       await user.click(await screen.findByRole("button", { name: "Rename worktree" }));
       const input = screen.getByRole("textbox", { name: "Worktree name" });
       expect(input).toHaveValue("old-name");
@@ -297,7 +299,7 @@ describe("RunContextControl", () => {
     it("shows a typed name faintly on the New worktree row", async () => {
       const user = userEvent.setup();
       renderControl({ showWorkspace: true, worktreeName: "fix-login" });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       const row = (await screen.findByText("New worktree")).closest("[cmdk-item]");
       expect(row).toHaveTextContent("fix-login");
     });
@@ -305,7 +307,7 @@ describe("RunContextControl", () => {
     it("renames the highlighted New worktree row with F2", async () => {
       const user = userEvent.setup();
       renderControl({ showWorkspace: true, checkoutMode: "current" });
-      await user.click(trigger());
+      await user.click(workspaceTrigger());
       await screen.findByText("Workspace");
       // First row (Current checkout) starts highlighted; move to New worktree.
       await user.keyboard("{ArrowDown}{F2}");

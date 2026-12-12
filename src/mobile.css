@@ -651,20 +651,6 @@ html[data-mobile] [data-mobile-scope-strip]::-webkit-scrollbar {
   background: transparent;
 }
 
-html[data-mobile] [data-mobile-draft-scope],
-html[data-mobile] [data-mobile-draft-scope] > div {
-  flex-wrap: wrap;
-  height: auto;
-  min-width: 0;
-  max-width: 100%;
-}
-html[data-mobile] [data-mobile-draft-scope] > div > span {
-  display: none;
-}
-html[data-mobile] [data-mobile-draft-scope] button {
-  max-width: 100%;
-}
-
 /* Focused phone navigation: one header, content, composer. Tools stay in sheets. */
 .mobile-header {
   padding: 4px 8px;
@@ -954,8 +940,6 @@ html[data-mobile] [data-device-sync-row] > :nth-child(4) {
   }
 }
 
-/* The new-chat question fits one line on a phone instead of stranding its
-   serif "on?" on a second line. */
 html[data-mobile] [data-chat-landing] h1 {
   font-size: clamp(1.5rem, 7vw, 2rem);
   text-wrap: balance;
