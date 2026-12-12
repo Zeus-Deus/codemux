@@ -6,11 +6,8 @@ export function isChatModeSupported(
   provider: AgentChatProviderKind,
   mode: ChatMode,
 ): boolean {
-  // Grok owns its ask/agent permissions inside ACP. They are not the same
-  // thing as Codemux's Plan/Ask pills, which impose Claude-style plan mode
-  // and prompt wrappers. Debug remains provider-agnostic.
-  if (provider === "acp") return mode === "default";
-  return provider !== "grok" || (mode !== "plan" && mode !== "ask");
+  if (provider === "acp") return mode === "default" || mode === "ask";
+  return provider !== "grok" || mode !== "plan";
 }
 
 /** Heal persisted or externally-supplied modes before rendering/launch. */
@@ -21,24 +18,36 @@ export function normalizeChatModeForProvider(
   return isChatModeSupported(provider, mode) ? mode : "default";
 }
 
-/** Codex runs the Plan and Ask pills as its per-turn `plan` collaboration
- *  mode rather than a session permission mode, so each send names the mode
- *  its turn runs in: "plan" with the pill on, otherwise the thread's
- *  permission mode. Other providers apply their mode to the session. */
-export function codexTurnPermissionOverride(
+/** Capture the composer mode with the message, including queued sends. */
+export function turnPermissionOverride(
   provider: AgentChatProviderKind,
   mode: ChatMode,
   permissionMode: string | null,
 ): string | null {
+  if (mode === "ask") return "ask";
   if (provider !== "codex") return null;
   return turnPermissionMode(mode, permissionMode);
 }
 
-/** The mode a turn started from this composer state runs in: "plan" while
- *  the Plan or Ask pill is on, otherwise the thread's permission mode. */
+/** Codex also uses this when an answer starts a new turn. */
 export function turnPermissionMode(
   mode: ChatMode,
   permissionMode: string | null,
 ): string | null {
-  return mode === "plan" || mode === "ask" ? "plan" : permissionMode;
+  return mode === "plan" || mode === "ask" ? mode : permissionMode;
+}
+
+export const DEBUG_MODE_DESCRIPTION = "Prompt guidance for diagnostics. Edits are allowed.";
+
+export function askModeDescription(provider: AgentChatProviderKind, label: string): string {
+  switch (provider) {
+    case "claude":
+      return "Read-only turn. Shell commands and editing tools are blocked.";
+    case "codex":
+      return "Read-only sandbox for local tools. Provider-configured integrations can have their own permissions.";
+    case "opencode":
+      return "Read-only turn. The provider blocks shell commands and editing tools.";
+    default:
+      return `Read-only guidance. Codemux denies write and command approvals, but ${label} can run some tools without asking.`;
+  }
 }

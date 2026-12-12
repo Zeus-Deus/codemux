@@ -536,6 +536,9 @@ impl ClaudeSession {
                 Some(input.additional_directories.clone())
             },
             settings: input.extra.get("settings").cloned(),
+            local_import: input.resume_cursor.as_ref()
+                .and_then(|cursor| cursor.get("localImport"))
+                .and_then(Value::as_bool) == Some(true),
             resume: input
                 .resume_cursor
                 .as_ref()
@@ -559,12 +562,8 @@ impl ClaudeSession {
                 .get("extraArgs")
                 .and_then(|v| v.as_object())
                 .cloned(),
-            // Stage 3 — snapshot every running MCP tool from the
-            // registry and pass it through to the sidecar so the SDK
-            // can register the in-process `codemux` virtual MCP
-            // server. Tools added after session start aren't visible
-            // until the chat is restarted (Stage 4 polish will add a
-            // `setMcpServers` push path so dynamic refreshes work).
+            // Seed the sidecar's in-process MCP server with the live tool
+            // catalogue. Registry changes refresh it between turns.
             mcp_tools: match managed.as_ref() {
                 Some(context) => context
                     .handler
@@ -1190,8 +1189,10 @@ impl ClaudeSession {
         if let Some(checkpoint) = checkpoint.as_ref() {
             checkpoint.prepare().await;
         }
+        let read_only = input.is_ask();
         let sent = self
             .do_send(
+                read_only,
                 input.text,
                 input.images,
                 input.model_override,
@@ -1278,6 +1279,7 @@ impl ClaudeSession {
             }
             match self
                 .do_send(
+                    queued.input.is_ask(),
                     queued.input.text,
                     queued.input.images,
                     queued.input.model_override,
@@ -1496,6 +1498,7 @@ impl ClaudeSession {
     /// session is idle.
     async fn do_send(
         &self,
+        read_only: bool,
         text: String,
         images: Vec<ImageInput>,
         model_override: Option<String>,
@@ -1513,16 +1516,19 @@ impl ClaudeSession {
                 data_base64: base64::engine::general_purpose::STANDARD.encode(&img.data),
             })
             .collect();
+        let prompt_id = uuid::Uuid::new_v4();
         let params = SendTurnParams {
+            read_only,
             thread_id: self.thread_id.0.clone(),
             text,
+            prompt_id,
             model_override,
             images: encoded_images,
         };
         if let Some(checkpoint) = &checkpoint { checkpoint.authorize_dispatch()?; }
         let stop_generation = checkpoint.as_ref().map(|c| c.native_stop_generation()).transpose()?.unwrap_or(0);
         let generation = self.native_authority.begin(stop_generation);
-        let turn_id = TurnId(format!("claude-turn-{}", uuid::Uuid::new_v4()));
+        let turn_id = TurnId(format!("claude-turn-{prompt_id}"));
         {
             let mut state = self.state.lock().await;
             if !self.native_authority.bind(generation, &turn_id.0) {
@@ -2721,6 +2727,9 @@ async fn mutate_state_from_notification(
                 .remove(&RequestId(request_id.clone()));
         }
         SidecarNotification::SessionError { error, .. } => {
+            if error.message.starts_with(crate::local_session_import::RESUME_ERROR) {
+                session.dead.store(true, Ordering::Relaxed);
+            }
             session.native_authority.finish_current();
             let mut state = session.state.lock().await;
             state.steer.drop_pending();

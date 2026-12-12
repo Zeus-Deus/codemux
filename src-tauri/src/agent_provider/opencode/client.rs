@@ -1,9 +1,7 @@
 //! Thin HTTP wrapper around the OpenCode local server.
 //!
-//! The shape is deliberately Rust-direct-HTTP rather than a Bun /
-//! Node sidecar — option (a) from the plan, locked because porting
-//! the SDK call surface to `reqwest` is straightforward and avoids
-//! shipping a second sidecar binary.
+//! Fetches live provider and model catalogues and reads native chat data
+//! over the server's HTTP API.
 
 use std::time::Duration;
 
@@ -11,9 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::protocol::{SessionInfo, SessionMessage};
 
-/// Configuration knobs for [`OpenCodeClient`]. Plain struct so callers
-/// can override fields one at a time; `Default` populates the values
-/// shared by every Stage 1 callsite.
+/// Connection and request settings for [`OpenCodeClient`].
 #[derive(Debug, Clone)]
 pub struct OpenCodeClientConfig {
     /// Base URL of the OpenCode HTTP server, e.g.
@@ -49,10 +45,7 @@ impl OpenCodeClientConfig {
     }
 }
 
-/// Stage 1 HTTP client for the OpenCode server. Wraps a
-/// `reqwest::Client` with the OpenCode-specific URL + auth concerns
-/// so the rest of the codebase can stay unaware of the underlying
-/// transport.
+/// HTTP client with server-specific routes and authentication.
 #[derive(Debug, Clone)]
 pub struct OpenCodeClient {
     config: OpenCodeClientConfig,
@@ -96,9 +89,8 @@ impl OpenCodeClient {
     /// Record<string,string>, connected: string[] }`, where each
     /// `Provider` carries `{ id, name, source, models: Record<string,
     /// Model>, … }`. We decode that envelope and flatten it into
-    /// the Stage-1-locked [`OpenCodeProviderEntry`] / [`OpenCodeModel`]
-    /// shape so the eventual Stage 3 frontend types only care about
-    /// the trimmed-down view.
+    /// [`OpenCodeProviderEntry`] and [`OpenCodeModel`] so the chat can
+    /// consume the same catalogue shape across server versions.
     ///
     /// Returns `Err` for connect failures, non-2xx responses, and
     /// JSON parse errors. Error strings follow the same stable
@@ -371,22 +363,19 @@ pub struct OpenCodeSkill {
 
 /// One provider entry surfaced by [`OpenCodeClient::list_models`].
 ///
-/// Stable Stage-1-locked shape — Stage 2 wires the actual decode but
-/// does NOT change these fields. The upstream wire envelope is
-/// flattened (see [`flatten_provider_list`]) so callers see one
-/// uniform list regardless of how OpenCode chooses to group them
-/// internally.
+/// A flattened view of the upstream wire envelope used by both server
+/// versions (see [`flatten_provider_list`]).
 ///
 /// Field semantics:
 ///
 /// * `id` — stable upstream provider id (`"openai"`, `"anthropic"`,
 ///   `"openrouter"`, …). Used as the slug prefix in
-///   `${provider_id}/${model_id}` model identifiers (Stage 3).
+///   `${provider_id}/${model_id}` model identifiers.
 /// * `name` — human-readable label as OpenCode reports it.
 /// * `connected` — true when this upstream is in the wire-level
 ///   `connected: string[]` array (i.e. the user has supplied
-///   credentials and OpenCode validated them at startup). Stage 4's
-///   picker uses this as a filter.
+///   credentials and OpenCode validated them at startup). The picker
+///   filters on this field.
 /// * `models` — keyed by model id, values pulled from OpenCode's
 ///   `Provider.models[]` map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -407,10 +396,10 @@ pub struct OpenCodeProviderEntry {
 /// * `name` — human-readable label.
 /// * `description` — short tag derived from the upstream `family`
 ///   field (e.g. `"gpt-5"` family → `"gpt-5"` description). `None`
-///   when no family is reported. Stage 4's picker can render this
+///   when no family is reported. The picker can render this
 ///   below the model name.
-/// * `variants` — upstream `variants` keys advertised for this
-///   model. Stage 3 maps these into `ChatModelInfo.effort_levels`.
+/// * `variants` — advertised reasoning variants, exposed to the picker
+///   through `ChatModelInfo.effort_levels`.
 /// * `context_window` — upstream `limit.context`. Wired verbatim;
 ///   the frontend already knows how to format token counts.
 /// * `supports_images` — upstream `capabilities.input.image`. Drives

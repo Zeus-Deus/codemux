@@ -24,6 +24,19 @@ import type {
 
 import { logger } from "./logger.ts";
 
+const ASK_READ_TOOLS = new Set([
+  "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "AskUserQuestion",
+  // Codemux's question card, as the SDK names the host tool. It only shows
+  // the card; the answer starts a turn in the composer's mode, Ask included.
+  "mcp__codemux__mcp__codemux__ask_user_async",
+]);
+
+export function askToolDenial(toolName: string): string | undefined {
+  if (!ASK_READ_TOOLS.has(toolName)) {
+    return `Ask mode is read-only. The ${toolName} tool is unavailable for this turn.`;
+  }
+}
+
 /** Decisions the Rust side can hand back. Modelled on the SDK's
  *  `PermissionResult` but shaped for JSON transport. */
 export type ApprovalDecision =
@@ -114,7 +127,9 @@ export function makeCanUseTool(
   emit: PermissionsEmitter,
   pending: PendingApprovals,
   context?: CanUseToolContext,
-): CanUseTool {
+): (
+  ...args: Parameters<CanUseTool>
+) => Promise<PermissionResult> {
   return async (
     toolName,
     toolInput,

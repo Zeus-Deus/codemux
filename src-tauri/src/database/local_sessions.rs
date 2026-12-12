@@ -1,11 +1,11 @@
-//! Transactional provenance and crash-recovery journal for read-only imports.
+//! Transactional provenance and crash-recovery journal for local imports.
 use super::*;
-use crate::local_session_import::{ImportResponse, ImportedSession, ParsedSession};
+use crate::local_session_import::{ImportResponse, ImportResume, ImportedSession, ParsedSession};
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS agent_chat_local_imports (
  source_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL UNIQUE, provider TEXT NOT NULL,
  workspace_id TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL,
- pending_layout INTEGER NOT NULL DEFAULT 1
+ native_id TEXT, pending_layout INTEGER NOT NULL DEFAULT 1
 );";
 
 #[cfg(test)]
@@ -15,6 +15,7 @@ mod tests {
     fn fixture() -> ParsedSession {
         ParsedSession {
             source_id: "11111111-1111-4111-8111-111111111111".into(),
+            native_id: uuid::Uuid::from_u128(42),
             provider: "claude".into(),
             cwd: "/synthetic/project".into(),
             last_active_at: "2026-09-29T10:00:00Z".into(),
@@ -24,6 +25,27 @@ mod tests {
             ],
         }
     }
+    #[test]
+    fn local_import_caches_a_resolved_legacy_id_for_the_next_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("imports.sqlite");
+        let db = DatabaseStore::test_file(&path);
+        let session = fixture();
+        let thread = session.thread_id();
+        db.write_local_imports(std::slice::from_ref(&session), |_| Ok("workspace".into())).unwrap();
+        db.conn.lock().unwrap().execute(
+            "UPDATE agent_chat_local_imports SET native_id=NULL WHERE thread_id=?1",
+            [&thread],
+        ).unwrap();
+        assert_eq!(db.local_import_resume(&thread).unwrap().unwrap().native_id, None);
+        db.set_local_import_native_id(&thread, &session.source_id, session.native_id).unwrap();
+        drop(db);
+
+        let db = DatabaseStore::test_file(&path);
+        let resume = db.local_import_resume(&thread).unwrap().unwrap();
+        assert_eq!(resume.resolve_native_id(|| panic!("must use cached id")).unwrap(), session.native_id);
+    }
+
     #[test]
     fn local_import_sql_failure_rolls_back_workspace_and_all_rows() {
         let db = DatabaseStore::new_in_memory();
@@ -286,7 +308,7 @@ impl DatabaseStore {
                     tx.execute("INSERT INTO agent_chat_messages(thread_id,payload,created_at) VALUES(?1,?2,?3)",params![thread,done.to_string(),session.last_active_at]).map_err(|e|e.to_string())?;
                 }
             }
-            tx.execute("INSERT INTO agent_chat_local_imports(source_id,thread_id,provider,workspace_id,cwd,title) VALUES(?1,?2,?3,?4,?5,?6)",params![session.source_id,thread,session.provider,workspace,session.cwd,session.title()]).map_err(|e|e.to_string())?;
+            tx.execute("INSERT INTO agent_chat_local_imports(source_id,thread_id,provider,workspace_id,cwd,title,native_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![session.source_id,thread,session.provider,workspace,session.cwd,session.title(),session.native_id.to_string()]).map_err(|e|e.to_string())?;
             response.imported.push(ImportedSession {
                 source_id: session.source_id.clone(),
                 thread_id: thread,
@@ -296,6 +318,36 @@ impl DatabaseStore {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(response)
     }
+    pub(crate) fn local_import_resume(&self, thread: &str) -> Result<Option<ImportResume>, String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT source_id, provider, cwd, native_id FROM agent_chat_local_imports WHERE thread_id=?1",
+                [thread],
+                |row| {
+                    let native_id: Option<String> = row.get(3)?;
+                    Ok(ImportResume {
+                        source_id: row.get(0)?,
+                        provider: row.get(1)?,
+                        cwd: row.get(2)?,
+                        native_id: native_id.and_then(|id| uuid::Uuid::parse_str(&id).ok()),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn set_local_import_native_id(
+        &self, thread: &str, source: &str, native_id: uuid::Uuid,
+    ) -> Result<(), String> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE agent_chat_local_imports SET native_id=?3 WHERE thread_id=?1 AND source_id=?2",
+            params![thread, source, native_id.to_string()],
+        ).map(|_| ()).map_err(|error| error.to_string())
+    }
+
     pub(crate) fn local_import_provider(&self, thread: &str) -> Result<Option<String>, String> {
         self.conn
             .lock()

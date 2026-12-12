@@ -38,7 +38,7 @@ export function LocalSessionImportEntry({ firstRun = false }: { firstRun?: boole
     </p>;
   }
   return <div className="space-y-2 text-body text-muted-foreground">
-    <p>Copy recent Claude Code and Codex chats from this computer into read-only conversations.</p>
+    <p>Import recent Claude Code and Codex chats from this computer and continue them here.</p>
     <div className="flex items-center gap-2">
       <Button variant="outline" size="sm" onClick={() => setOpen(true)}>Import recent chats</Button>
     </div>

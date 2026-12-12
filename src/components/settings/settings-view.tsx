@@ -71,6 +71,7 @@ import {
   selectSidebarShowGitStats,
   selectAutoResumeUsageLimit,
   selectAutoResumeAfterRestart,
+  selectContinueWhenContextFull,
   selectCrossProviderDelegation,
   selectNewChatCheckout,
   selectDiffLayoutPreference,
@@ -1497,6 +1498,7 @@ export function SettingsView() {
         SETTINGS_DEFAULTS["sidebar.auto_settle_days"]!) as AutoSettleDays,
   );
   const autoResumeUsageLimit = useSettingsStore(selectAutoResumeUsageLimit);
+  const continueWhenContextFull = useSettingsStore(selectContinueWhenContextFull);
   const autoResumeAfterRestart = useSettingsStore(selectAutoResumeAfterRestart);
   const crossProviderDelegation = useSettingsStore(selectCrossProviderDelegation);
   const newChatCheckout = useSettingsStore(selectNewChatCheckout);
@@ -2622,6 +2624,18 @@ export function SettingsView() {
                       />
                     </SettingRow>
                     <SettingRow
+                      label="Continue in a fresh session when context is full"
+                      description="Carry over recent history and retry the message once if the agent runs out of context."
+                      scope="device"
+                    >
+                      <Switch
+                        checked={continueWhenContextFull}
+                        onCheckedChange={(checked) =>
+                          storeSet("agents.continue_when_context_full", checked ? "true" : "false")
+                        }
+                      />
+                    </SettingRow>
+                    <SettingRow
                       label="Auto-resume agents after restart"
                       description="When Codemux quits or crashes mid-run, Claude and Codex chats continue on the next launch. They check the current state first. Chats waiting on you are flagged instead."
                       scope="device"
@@ -2653,7 +2667,7 @@ export function SettingsView() {
                     {/* True turn checkpoints are an Agent Chat affordance. */}
                     <SettingRow
                       label="Per-turn revert checkpoints"
-                      description="Snapshot the workspace before each turn so Revert can undo files, conversation and transcript together. Codex only for now."
+                      description="Snapshot the workspace before Claude and Codex turns so you can rewind the conversation and optionally restore files."
                     >
                       <Switch
                         checked={syncedSettings.agent_chat?.checkpoints_enabled ?? false}

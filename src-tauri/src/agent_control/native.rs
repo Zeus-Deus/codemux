@@ -23,6 +23,7 @@ const HOST_ROUTED: &[&str] = &[
     "delegate_task",
     "task_status",
     "task_cancel",
+    "task_answer",
     "workspace_launch",
     "suggest_tasks",
     "delegation_targets",
@@ -218,7 +219,7 @@ pub(crate) async fn call_with_id<R: Runtime>(
     }
     if matches!(
         name.as_str(),
-        "delegate_task" | "task_status" | "task_cancel" | "suggest_tasks"
+        "delegate_task" | "task_status" | "task_cancel" | "task_answer" | "suggest_tasks"
     ) {
         let host = crate::commands::delegation::DelegationHost::new(app.clone());
         let record = app

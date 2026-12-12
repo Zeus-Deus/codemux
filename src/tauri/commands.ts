@@ -19,6 +19,7 @@ import type {
   AgentChatProviderKind,
   AgentChatTurnDiff,
   ChatForkCreated,
+  ChatForkDestination,
   ChatForkOrigin,
   ModelSelection,
   ProviderChatCapabilities,
@@ -1620,9 +1621,7 @@ export interface AgentChatSendTurnInput {
   model_override: string | null;
   /** Codex only — per-turn effort. Claude ignores this. */
   effort_override?: string | null;
-  /** Codex only (future) — per-turn permission-mode override via
-   *  `sandboxPolicy` on `turn/start`. Wired in the backend struct;
-   *  MVP Codex UI still round-trips mode via session restart. */
+  /** Per-turn mode, including the Ask policy captured on queued sends. */
   permission_mode_override?: string | null;
   /** Follow-up queueing — optimistic-send correlation token. When the
    *  turn is queued behind an active turn the backend echoes this on the
@@ -1696,7 +1695,7 @@ export const agentChatStartSession = async (
   if (provider === "hermes") {
     const { useHermes } = await import("@/stores/hermes-store");
     const profile = useHermes.getState().selections[input.thread_id];
-    if (profile) input = { ...input, permission_mode: useHermes.getState().modes[input.thread_id] ?? input.permission_mode, extra: { hermes_profile: profile } };
+    if (profile) input = { ...input, permission_mode: useHermes.getState().modes[input.thread_id] ?? input.permission_mode, extra: { ...(typeof input.extra === "object" ? input.extra : {}), hermes_profile: profile } };
   }
   if (provider === "claude" || provider === "codex") {
     const { withAccountPick } = await import("@/stores/provider-accounts-store");
@@ -1966,6 +1965,10 @@ export const agentChatSetPermissionMode = (
     mode,
   });
 
+export function agentChatStartFreshWithSummary(threadId: string, failedTurn: string) {
+  return invoke<void>("agent_chat_start_fresh_with_summary", { threadId, failedTurn });
+}
+
 export const agentChatStopSession = async (
   provider: AgentChatProviderKind,
   threadId: string,
@@ -1980,7 +1983,7 @@ export const agentChatStopSession = async (
 // ── Session history (pane-header dropdown) ──
 
 export interface AgentChatSessionRecord {
-  /** Provenance of a read-only visible-text import; absent/null for live chats. */
+  /** Provider provenance for a locally imported conversation. */
   imported_from?: string | null;
   thread_id: string;
   sdk_session_id: string | null;
@@ -2306,15 +2309,16 @@ export const agentChatListTurnCheckpoints = (threadId: string) =>
     { threadId },
   );
 
-/** Rewind the workspace, provider conversation, and local transcript to just
- *  before `turnIndex`. Returns the checkpoints that remain addressable. */
+/** Rewind the provider conversation and local transcript to just before
+ *  `turnIndex`, optionally restoring workspace files. */
 export const agentChatRevertTurnCheckpoint = (
   threadId: string,
   turnIndex: number,
+  restoreFiles: boolean,
 ) =>
   invoke<AgentChatTurnCheckpointRecord[]>(
     "agent_chat_revert_turn_checkpoint",
-    { threadId, turnIndex },
+    { threadId, turnIndex, restoreFiles },
   );
 
 /** Bring back the workspace files the last turn revert replaced, from its
@@ -3754,7 +3758,8 @@ export const agentSecretRequestAnswer = (
 export const agentChatForkCheck = (
   sourceThreadId: string,
   beforeMessageId: number | null,
-) => invoke<void>("agent_chat_fork_check", { sourceThreadId, beforeMessageId });
+  destination?: ChatForkDestination,
+) => invoke<void>("agent_chat_fork_check", { sourceThreadId, beforeMessageId, ...destination && { destination } });
 
 /** Fork a chat into a new, independent thread that continues the agent's
  *  own session. `workspaceId: null` keeps the fork in the source's folder. */
@@ -3762,11 +3767,13 @@ export const agentChatForkThread = (
   sourceThreadId: string,
   beforeMessageId: number | null,
   workspaceId: string | null,
+  destination?: ChatForkDestination,
 ) =>
   invoke<ChatForkCreated>("agent_chat_fork_thread", {
     sourceThreadId,
     beforeMessageId,
     workspaceId,
+    ...destination && { destination },
   });
 
 /** Where a forked chat came from; `null` for a chat that isn't a fork. */

@@ -109,6 +109,7 @@ vi.mock("@/stores/settings-store", () => {
     selectSidebarAutoSettleDays: () => 3,
     selectAutoResumeUsageLimit: () => true,
     selectAutoResumeAfterRestart: () => true,
+    selectContinueWhenContextFull: () => true,
     selectCrossProviderDelegation: () => false,
     selectNewChatCheckout: () => "worktree",
     selectDiffLayoutPreference: () => "unified",
@@ -1284,6 +1285,18 @@ describe("Settings rows", () => {
     expect(
       screen.getByRole("switch", { name: "Resource monitor" }),
     ).not.toHaveAccessibleDescription(/Only on this device/);
+  });
+
+  it("allows turning off automatic context handoff", async () => {
+    const { useFeatureFlags } = await import("@/stores/feature-flags");
+    useFeatureFlags.setState({ enableAgentChat: true });
+    requestedSection = "agent";
+    render(<SettingsView />);
+    const toggle = screen.getByRole("switch", { name: "Continue in a fresh session when context is full" });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(/Only on this device/);
+    fireEvent.click(toggle);
+    expect(mockSettingsSet).toHaveBeenCalledWith("agents.continue_when_context_full", "false");
   });
 
   it("marks the Agent page's machine-local settings", async () => {

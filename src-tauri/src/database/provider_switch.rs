@@ -141,6 +141,29 @@ pub struct ProviderSwitchSeed {
     pub sent_nonce: Option<String>,
 }
 
+pub(super) fn put_seed(
+    conn: &Connection,
+    thread_id: &str,
+    provider: &str,
+    content: &str,
+    anchor_id: i64,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO agent_chat_provider_switch_seeds
+            (thread_id, provider, content, anchor_id, sent_nonce)
+         VALUES (?1, ?2, ?3, ?4, NULL)
+         ON CONFLICT(thread_id) DO UPDATE SET
+            provider = excluded.provider,
+            content = excluded.content,
+            anchor_id = excluded.anchor_id,
+            sent_nonce = NULL,
+            created_at = datetime('now')",
+        params![thread_id, provider, content, anchor_id],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("Failed to save the provider switch context: {e}"))
+}
+
 impl DatabaseStore {
     pub fn put_provider_switch_seed(
         &self,
@@ -149,26 +172,37 @@ impl DatabaseStore {
         content: &str,
         anchor_id: i64,
     ) -> Result<(), String> {
-        self.conn
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO agent_chat_provider_switch_seeds
-                    (thread_id, provider, content, anchor_id, sent_nonce)
-                 VALUES (?1, ?2, ?3, ?4, NULL)
-                 ON CONFLICT(thread_id) DO UPDATE SET
-                    provider = excluded.provider,
-                    content = excluded.content,
-                    anchor_id = excluded.anchor_id,
-                    sent_nonce = NULL,
-                    created_at = datetime('now')",
-                params![thread_id, provider, content, anchor_id],
-            )
-            .map(|_| ())
-            .map_err(|e| format!("Failed to save the provider switch context: {e}"))
+        put_seed(&self.conn.lock().unwrap(), thread_id, provider, content, anchor_id)
     }
 
-    /// The seed for `provider` on `thread_id`, if it is the thread's latest.
+    /// The new chat and its first-turn context must appear together.
+    pub(crate) fn prepare_local_import_handoff(
+        &self,
+        thread_id: &str,
+        workspace_id: &str,
+        cwd: &str,
+        provider: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let already_used: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_chat_messages WHERE thread_id = ?1)",
+            [thread_id],
+            |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
+        if already_used {
+            return Err("Starting with imported history requires a new chat.".into());
+        }
+        tx.execute(
+            "INSERT INTO agent_chat_sessions (thread_id, workspace_id, cwd, provider)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(thread_id) DO NOTHING",
+            params![thread_id, workspace_id, cwd, provider],
+        ).map_err(|error| error.to_string())?;
+        put_seed(&tx, thread_id, provider, content, 0)?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+
     pub fn provider_switch_seed(&self, thread_id: &str, provider: &str) -> Option<ProviderSwitchSeed> {
         self.conn
             .lock()

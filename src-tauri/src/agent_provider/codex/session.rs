@@ -22,6 +22,7 @@ mod queue_edits;
 pub(crate) use managed_runtime::read_model_catalog;
 use tokio::task::JoinHandle;
 
+use crate::agent_provider::questions::is_tool_approval_question;
 use crate::agent_provider::{
     ApprovalDecision, PlanAuthMode, ProviderError, ProviderRuntimeEvent, ProviderSessionId,
     RequestId, SendOutcome, SendTurnInput, SessionStatus, ThreadId, TurnId, UsageBaseline,
@@ -115,12 +116,14 @@ struct TurnModes {
     /// The mode of a start not yet answered.
     pending: Option<bool>,
     /// Confirmed starts, oldest first.
-    turns: VecDeque<(String, bool)>,
+    turns: VecDeque<(String, bool, bool)>,
+    pending_ask: bool,
 }
 
 impl TurnModes {
     /// A start is about to be sent; `requested` is the mode it names, if any.
-    fn begin(&mut self, requested: Option<bool>) -> bool {
+    fn begin(&mut self, requested: Option<bool>, ask: bool) -> bool {
+        self.pending_ask = ask;
         let plan = requested.unwrap_or(self.inherited);
         self.pending = Some(plan);
         plan
@@ -129,7 +132,8 @@ impl TurnModes {
     fn confirm(&mut self, turn_id: &str, plan: bool) {
         self.pending = None;
         self.inherited = plan;
-        self.turns.push_back((turn_id.to_string(), plan));
+        let ask = std::mem::take(&mut self.pending_ask);
+        self.turns.push_back((turn_id.to_string(), plan, ask));
         while self.turns.len() > RECENT_TURN_MODES {
             self.turns.pop_front();
         }
@@ -148,8 +152,14 @@ impl TurnModes {
     /// as well a late call from a turn whose start was never confirmed.
     fn is_plan(&self, turn_id: Option<&str>) -> bool {
         turn_id
-            .and_then(|turn| self.turns.iter().rev().find(|(id, _)| id == turn))
-            .map_or(true, |(_, plan)| *plan)
+            .and_then(|turn| self.turns.iter().rev().find(|(id, _, _)| id == turn))
+            .map_or(true, |(_, plan, ask)| *plan || *ask)
+    }
+
+    fn is_ask(&self, turn_id: Option<&str>) -> bool {
+        self.pending_ask || turn_id.is_some_and(|turn| {
+            self.turns.iter().rev().any(|(id, _, ask)| id == turn && *ask)
+        })
     }
 }
 
@@ -460,8 +470,10 @@ pub(crate) struct CodexSession {
     tool_catalog_key: String,
     /// The Plan pill: turns start in Codex's `plan` collaboration mode
     /// instead of `default`. Set by each composer send (see
-    /// [`Self::select_collaboration_mode`]); the sandbox is untouched.
+    /// [`Self::select_collaboration_mode`]).
     plan_mode: AtomicBool,
+    normal_turn_policy: Option<(Value, Value)>,
+    ask_policy_needs_restore: AtomicBool,
     /// Which turns run in Plan, for host tools called from them (see
     /// [`Self::host_caller_for_call`]); `plan_mode` can already name the next
     /// turn's mode while one runs.
@@ -830,11 +842,13 @@ impl CodexSession {
             }
             None => false,
         };
+        let local_import = is_local_import_cursor(resume_cursor.as_ref());
         let resume_cursor = match resume_cursor {
             Some(cursor)
                 if codex_thread_id_from_resume_cursor(&cursor).is_some()
                     && cursor.get("toolCatalogKey").and_then(Value::as_str)
-                        != Some(tool_catalog_key.as_str()) =>
+                        != Some(tool_catalog_key.as_str())
+                    && !(local_import && cursor.get("toolCatalogKey").is_none()) =>
             {
                 if catalog_recovering {
                     return Err(ProviderError::ValidationError {
@@ -882,6 +896,11 @@ impl CodexSession {
                         let params_value = serde_json::to_value(&params).unwrap();
                         match child.request("thread/resume", params_value).await {
                             Ok(resp) => match serde_json::from_value::<ThreadStartResponse>(resp) {
+                                Ok(r) if require_original && r.thread_id() != rid => {
+                                    return Err(ProviderError::RpcError {
+                                        message: "The provider returned a different thread when resuming the original.".into(),
+                                    });
+                                }
                                 Ok(r) => r,
                                 Err(e) => {
                                     return Err(ProviderError::RpcError {
@@ -920,6 +939,11 @@ impl CodexSession {
                             }
                         }
                     }
+                    None if require_original => {
+                        return Err(ProviderError::ValidationError {
+                            message: "The original thread identifier is unavailable.".into(),
+                        });
+                    }
                     None => {
                         start_fresh_thread(
                             &child,
@@ -947,6 +971,9 @@ impl CodexSession {
         };
         let codex_thread_id = thread.thread_id().to_string();
         let resumed_plan = thread.plan_mode();
+        let normal_turn_policy = thread
+            .turn_policy()
+            .or_else(|| codex_turn_policy_from_mode(permission_mode.as_deref()));
         // A chat that names no model runs on Codex's configured default. Keep
         // the model Codex reports, since each turn's runtime identity and tool
         // guidance ride on collaboration-mode settings, which require one.
@@ -1014,6 +1041,8 @@ impl CodexSession {
                 ..Default::default()
             }),
             mode_reported: resumed_plan.is_some(),
+            normal_turn_policy,
+            ask_policy_needs_restore: AtomicBool::new(false),
         });
 
         // Emit SessionConfigured up front so subscribers see the thread
@@ -1142,6 +1171,7 @@ impl CodexSession {
         self.select_collaboration_mode(input.permission_mode_override.as_deref());
         let sent = self
             .do_send(
+                input.is_ask(),
                 input.text,
                 input.images,
                 input.skill_invocations,
@@ -1215,6 +1245,7 @@ impl CodexSession {
                 .and_then(|turns| turns.iter().rev().find(|t| t["status"] == "inProgress"))
                 .and_then(|turn| turn["id"].as_str());
             if let Some(active) = active {
+                input.require_steerable_mode()?;
                 if super::slash_commands::request(&input.text, &root)
                     .map_err(|message| ProviderError::ValidationError { message })?
                     .is_some()
@@ -1274,6 +1305,7 @@ impl CodexSession {
             self.select_collaboration_mode(input.permission_mode_override.as_deref());
             let sent = if native {
                 self.do_send(
+                    input.is_ask(),
                     input.text.clone(),
                     input.images.clone(),
                     input.skill_invocations.clone(),
@@ -1285,6 +1317,7 @@ impl CodexSession {
                 .await
             } else {
                 self.do_send_with_id(
+                    input.is_ask(),
                     input.text.clone(),
                     input.images.clone(),
                     input.skill_invocations.clone(),
@@ -1408,6 +1441,7 @@ impl CodexSession {
             self.select_collaboration_mode(queued.input.permission_mode_override.as_deref());
             match self
                 .do_send(
+                    queued.input.is_ask(),
                     queued.input.text,
                     queued.input.images,
                     queued.input.skill_invocations,
@@ -1597,6 +1631,7 @@ impl CodexSession {
     /// busy check (callers gate that); assumes the session is idle.
     async fn do_send(
         self: &Arc<Self>,
+        ask: bool,
         text: String,
         images: Vec<crate::agent_provider::ImageInput>,
         skill_invocations: Vec<crate::skills::ResolvedSkillInvocation>,
@@ -1610,6 +1645,11 @@ impl CodexSession {
         let native = super::slash_commands::request(&text, &thread_id)
             .map_err(|message| ProviderError::ValidationError { message })?;
         if let Some((method, params)) = native {
+            if ask {
+                return Err(ProviderError::ValidationError {
+                    message: "Leave Ask mode to run a native command.".into(),
+                });
+            }
             if dispatch_guard.is_some() {
                 return Err(ProviderError::ValidationError {
                     message: "Guarded result must use the native turn/start path".into(),
@@ -1672,6 +1712,7 @@ impl CodexSession {
                 .unwrap_or(pending));
         }
         self.do_send_with_id(
+            ask,
             text,
             images,
             skill_invocations,
@@ -1687,6 +1728,7 @@ impl CodexSession {
 
     async fn do_send_with_id(
         self: &Arc<Self>,
+        ask: bool,
         text: String,
         images: Vec<crate::agent_provider::ImageInput>,
         skill_invocations: Vec<crate::skills::ResolvedSkillInvocation>,
@@ -1760,6 +1802,9 @@ impl CodexSession {
         if self.managed.is_some() {
             restrict_managed_codex_environment(&mut params_value);
         }
+        let restoring = !ask && self.ask_policy_needs_restore.load(Ordering::SeqCst);
+        apply_codex_turn_policy(&mut params_value, ask, restoring, self.normal_turn_policy.as_ref())
+            .map_err(TurnStartError::Admission)?;
         if let Some(id) = client_id {
             params_value["clientUserMessageId"] = json!(id);
         }
@@ -1779,7 +1824,11 @@ impl CodexSession {
         // none is running, so one that fails to start leaves nothing to resume.
         // Without an override (no model to name one) Codex keeps the
         // thread's mode, and so does this.
-        let plan_turn = self.turn_modes().begin(selected_mode.as_deref().map(|mode| mode == "plan"));
+        let plan_turn = self.turn_modes().begin(selected_mode.as_deref().map(|mode| mode == "plan"), ask);
+        if ask {
+            // The server can apply an override before an RPC error or lost acknowledgement.
+            self.ask_policy_needs_restore.store(true, Ordering::SeqCst);
+        }
         if let Some(mode) = selected_mode {
             let _ = self.event_tx().send(ProviderRuntimeEvent::TurnModeSelected {
                 thread_id: self.thread_id.clone(),
@@ -1818,6 +1867,9 @@ impl CodexSession {
         }
         let turn_id = TurnId(parsed.turn.id);
         self.turn_modes().confirm(&turn_id.0, plan_turn);
+        if restoring {
+            self.ask_policy_needs_restore.store(false, Ordering::SeqCst);
+        }
         if pending.completed_turns.contains(&turn_id) || pending.failed {
             self.native_authority.finish_pending(generation);
         }
@@ -1956,6 +2008,11 @@ impl CodexSession {
                 .and_then(|t| t["id"].as_str())
                 .map(str::to_owned);
             if let Some(turn_id) = active {
+                if input.permission_mode_override.as_deref() == Some("ask")
+                    && !self.turn_modes().is_ask(Some(&turn_id))
+                {
+                    return Err(Error::Rejected("Leave Ask mode to answer into the running turn.".into()));
+                }
                 let params = super::protocol::TurnSteerParams {
                     thread_id: input.question.target.clone(),
                     expected_turn_id: turn_id.clone(),
@@ -2008,6 +2065,7 @@ impl CodexSession {
                 self.select_collaboration_mode(input.permission_mode_override.as_deref());
                 let result = self
                     .do_send_with_id(
+                        input.permission_mode_override.as_deref() == Some("ask"),
                         text.clone(),
                         vec![],
                         vec![],
@@ -2678,6 +2736,41 @@ pub(crate) fn codex_permission_mode_to_policy_pair(mode: Option<&str>) -> Option
     }
 }
 
+fn codex_turn_policy_from_mode(mode: Option<&str>) -> Option<(Value, Value)> {
+    let (approval, sandbox) = codex_permission_mode_to_policy_pair(mode)?;
+    let sandbox_type = match sandbox.as_str() {
+        "read-only" => "readOnly",
+        "workspace-write" => "workspaceWrite",
+        "danger-full-access" => "dangerFullAccess",
+        _ => return None,
+    };
+    Some((json!(approval), json!({"type": sandbox_type})))
+}
+
+/// The native override carries forward. Restore the exact launch policy
+/// before the next ordinary turn, including after an error or interrupt.
+fn apply_codex_turn_policy(
+    params: &mut Value,
+    ask: bool,
+    restoring: bool,
+    normal: Option<&(Value, Value)>,
+) -> Result<(), ProviderError> {
+    if !ask && !restoring {
+        return Ok(());
+    }
+    let (approval, sandbox) = normal.ok_or_else(|| ProviderError::ValidationError {
+        message: "This session did not report a permission policy that can be restored after Ask.".into(),
+    })?;
+    if ask {
+        params["approvalPolicy"] = json!("never");
+        params["sandboxPolicy"] = json!({"type": "readOnly"});
+    } else {
+        params["approvalPolicy"] = approval.clone();
+        params["sandboxPolicy"] = sandbox.clone();
+    }
+    Ok(())
+}
+
 fn restrict_managed_codex_environment(params: &mut Value) {
     // Exact experimental thread/start and turn/start API in Codex 0.160.
     // Omission selects the default environment; [] removes environment-native
@@ -2844,6 +2937,10 @@ fn codex_tool_catalog_key(checkout: &Path, tools: Option<&[DynamicToolSpec]>) ->
     digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+pub(super) fn is_local_import_cursor(cursor: Option<&Value>) -> bool {
+    cursor.is_some_and(|cursor| cursor.get("localImport").and_then(Value::as_bool) == Some(true))
+}
+
 fn codex_thread_id_from_resume_cursor(cursor: &Value) -> Option<String> {
     cursor
         .get("threadId")
@@ -2944,13 +3041,13 @@ async fn route_notification(
         session.settle_turn_approvals(&p.thread_id, &p.turn_id).await;
     }
     let mut demux=session.notification_demux.lock().await;
-    // Codex never states a model on the usage
-    // notification, so the ledger has to learn it
-    // from session state. Refreshed only on the
-    // usage notification itself — reading it on
-    // every notification would take a mutex on the
-    // per-token `item/updated` stream for nothing.
-    if matches!(msg, NotificationMessage::ThreadTokenUsageUpdated(_)) {
+    // A native child can inherit the active model when spawned. Read
+    // session state on launches and usage reports, away from token deltas.
+    let spawns_agent = matches!(&msg,
+        NotificationMessage::ItemStarted(env) | NotificationMessage::ItemCompleted(env)
+            if env.item["type"] == "collabAgentToolCall" && env.item["tool"] == "spawnAgent"
+    );
+    if spawns_agent || matches!(msg, NotificationMessage::ThreadTokenUsageUpdated(_)) {
         let model = session.state.lock().await.model.clone();
         demux.set_active_model(model);
     }
@@ -3081,6 +3178,16 @@ async fn fail_stalled_retry(
     })
 }
 
+fn ask_allows_server_request(message: &ServerRequestMessage) -> bool {
+    match message {
+        ServerRequestMessage::FileReadApproval(_) => true,
+        ServerRequestMessage::UserInputRequest(payload) => {
+            !is_tool_approval_question(payload.get("questions"))
+        }
+        _ => false,
+    }
+}
+
 /// Background task: consume server-initiated requests, record the
 /// JSON-RPC id for later resolution, and emit a `RequestOpened` event.
 fn spawn_incoming_requests_task(
@@ -3098,6 +3205,22 @@ fn spawn_incoming_requests_task(
                 maybe_req = incoming.recv() => {
                     let Some(req) = maybe_req else { break; };
                     let msg = ServerRequestMessage::from_raw(&req.method, req.params.clone());
+                    let asking = {
+                        let state = session.state.lock().await;
+                        let modes = session.turn_modes();
+                        modes.is_ask(msg.payload()["turnId"].as_str())
+                            || modes.is_ask(state.active_turn.as_ref().map(|turn| turn.0.as_str()))
+                    };
+                    if asking && !ask_allows_server_request(&msg) {
+                        let message = "This tool or permission is unavailable in read-only Ask mode.".to_string();
+                        let result = if matches!(&msg, ServerRequestMessage::ToolCall(_)) {
+                            dynamic_tool_error(message)
+                        } else {
+                            msg.response(ApprovalDecision::Deny { message })
+                        };
+                        let _ = child.respond(req.id, Ok(result)).await;
+                        continue;
+                    }
                     if let ServerRequestMessage::ToolCall(params) = msg {
                         if let Some(context) = session.managed.clone() {
                             // Managed callbacks never touch the broad MCP
@@ -3593,6 +3716,69 @@ mod in_flight_send_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_turn_policy_denies_mcp_tool_approval_questions() {
+        let question = |id| ServerRequestMessage::UserInputRequest(json!({
+            "questions": [{"id": id, "question": "Continue?"}],
+        }));
+        assert!(ask_allows_server_request(&question("clarify")));
+        let approval = question("mcp_tool_call_approval_1");
+        assert!(!ask_allows_server_request(&approval));
+        assert_eq!(
+            approval.response(ApprovalDecision::Deny { message: "Ask mode".into() }),
+            json!({"answers": {}})
+        );
+        assert!(ask_allows_server_request(&ServerRequestMessage::FileReadApproval(json!({}))));
+    }
+
+    #[test]
+    fn ask_turn_policy_disables_writes_and_escalation() {
+        for mode in ["danger-full-access", "workspace-write", "read-only"] {
+            let normal = codex_turn_policy_from_mode(Some(mode)).unwrap();
+            let mut params = json!({"threadId": "thread"});
+            apply_codex_turn_policy(&mut params, true, false, Some(&normal)).unwrap();
+            assert_eq!(params["sandboxPolicy"], json!({"type": "readOnly"}));
+            assert_eq!(params["approvalPolicy"], "never");
+
+            let mut next = json!({"threadId": "thread"});
+            apply_codex_turn_policy(&mut next, false, true, Some(&normal)).unwrap();
+            assert_eq!(next["approvalPolicy"], normal.0);
+            assert_eq!(next["sandboxPolicy"], normal.1);
+        }
+    }
+
+    #[test]
+    fn ask_turn_policy_restores_server_settings_after_an_uncertain_start() {
+        let server: ThreadStartResponse = serde_json::from_value(json!({
+            "thread": {"id": "thread"},
+            "approvalPolicy": "on-request",
+            "sandbox": {"type": "workspaceWrite", "writableRoots": ["/work"], "networkAccess": true}
+        })).unwrap();
+        let normal = server.turn_policy().unwrap();
+
+        let mut unrelated = json!({});
+        apply_codex_turn_policy(&mut unrelated, false, false, Some(&normal)).unwrap();
+        assert_eq!(unrelated, json!({}));
+
+        let mut next = json!({});
+        apply_codex_turn_policy(&mut next, false, true, Some(&normal)).unwrap();
+        assert_eq!(next["sandboxPolicy"], normal.1);
+        assert!(apply_codex_turn_policy(&mut json!({}), true, false, None).is_err());
+    }
+
+    #[test]
+    fn ask_turn_policy_blocks_dynamic_tools_even_before_the_start_reply() {
+        let mut modes = TurnModes::default();
+        let plan = modes.begin(Some(false), true);
+        assert!(modes.is_ask(Some("ask")));
+        modes.confirm("ask", plan);
+
+        let plan = modes.begin(Some(false), false);
+        modes.confirm("ordinary", plan);
+        assert!(modes.is_ask(Some("ask")));
+        assert!(!modes.is_ask(Some("ordinary")));
+    }
 
     #[test]
     fn retry_stall_clears_only_on_parent_progress() {

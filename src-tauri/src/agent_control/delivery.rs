@@ -20,6 +20,7 @@ pub struct SendContext {
     pub claimed: bool,
     pub release_queue: bool,
     pub(crate) pr_watch: Option<PrWatchDelivery>,
+    pub(crate) context_retry: Option<crate::commands::context_handoff::Retry>,
 }
 impl SendContext {
     pub fn new(origin: TurnOrigin) -> Self {
@@ -46,6 +47,7 @@ impl SendContext {
             claimed: false,
             release_queue: human,
             pr_watch: None,
+            context_retry: None,
         }
     }
     pub fn controller(caller: &ControlCaller) -> Self {
@@ -290,6 +292,7 @@ async fn dispatch_with_control<R: Runtime>(
         claimed: true,
         release_queue: false,
         pr_watch: payload.pr_watch,
+        context_retry: None,
     };
     let result = agent_chat::send_turn_with_context(app.clone(), payload.provider, payload.input, context).await;
     crate::delegation::app::completion_delivery_changed(app,&row.id);

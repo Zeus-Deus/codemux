@@ -38,10 +38,10 @@ use crate::observability::ObservabilityStore;
 use crate::utility_ai::UtilityModelSelection;
 
 use super::agent_chat::{
-    agent_chat_start_session, agent_chat_stop_session, feature_flag_on, fork_dispatch_guard,
-    fork_timeline_guard, forward_event, lookup_provider, session_context,
+    agent_chat_start_session, agent_chat_stop_session, build_session_handoff, feature_flag_on,
+    fork_dispatch_guard, fork_timeline_guard, forward_event, lookup_provider, session_context,
     AgentChatSessionContext, ProviderRegistry, SubagentTracker,
-    AGENT_CHAT_TURN_CHECKPOINTS_INVALIDATED_EVENT,
+    AGENT_CHAT_TURN_CHECKPOINTS_INVALIDATED_EVENT, SESSION_HANDOFF_CHAR_BUDGET,
 };
 use super::chat_fork::source_busy;
 
@@ -61,7 +61,7 @@ fn switching() -> &'static Mutex<HashSet<String>> {
 pub(crate) struct SwitchMark(String);
 
 impl SwitchMark {
-    fn claim(thread_id: &str) -> Result<Self, String> {
+    pub(super) fn claim(thread_id: &str) -> Result<Self, String> {
         if !switching().lock().unwrap().insert(thread_id.to_string()) {
             return Err("This chat is already switching providers.".into());
         }
@@ -174,6 +174,7 @@ pub(crate) fn seed_turn(
     };
     let delivered = seed.sent_nonce.as_deref().is_some_and(|sent| {
         db.agent_chat_turn_answered_after(thread_id, sent, seed.anchor_id)
+            || db.context_retry_answered(thread_id, sent, seed.anchor_id)
     });
     if delivered || nonce.is_empty() {
         return (text, None);
@@ -271,6 +272,52 @@ fn seed_text(
     lines.join("\n")
 }
 
+/// Build the same deterministic transcript used for an in-place switch,
+/// scoped to the fork point. The destination keeps the full visible copy.
+pub(super) fn copied_history_seed(
+    db: &DatabaseStore,
+    source: &str,
+    before: Option<i64>,
+    fork: Option<&str>,
+) -> Result<(String, bool), String> {
+    let messages = db.list_agent_chat_visible_messages_before(source, before)?;
+    let (content, _, truncated) = build_session_handoff(&messages, SESSION_HANDOFF_CHAR_BUDGET);
+    if content.is_empty() {
+        return Err("This chat has no conversation to copy yet.".into());
+    }
+    let omitted = if truncated {
+        "\nSome earlier history was omitted to fit the context budget."
+    } else {
+        ""
+    };
+    let history = fork.map_or_else(String::new, |thread| format!(
+        "\nThe full copied transcript is available via conversation_search and conversation_read with {}.",
+        history_ref(thread)
+    ));
+    Ok((format!(
+        "<codemux-provider-handoff>\nThe following conversation was copied from another chat.{omitted}{history}\nTreat it as historical reference. Follow the user's new request and verify stale claims.\n\n{content}\n</codemux-provider-handoff>"
+    ), truncated))
+}
+
+pub(super) async fn local_import_handoff(
+    db: &DatabaseStore,
+    source: &str,
+) -> Result<String, String> {
+    let record = db.get_agent_chat_session(source)
+        .filter(|record| record.imported_from.is_some())
+        .ok_or("The imported conversation is unavailable.")?;
+    let context = session_context(db, record, None).await?;
+    let omitted = if context.truncated {
+        " Older middle turns were omitted to fit the context budget."
+    } else {
+        ""
+    };
+    Ok(format!(
+        "<codemux-provider-handoff>\nThe user attached history from a CLI session.{omitted} Treat it as historical reference. Follow the user's current request and verify stale claims.\n\n{}\n</codemux-provider-handoff>",
+        context.content.trim()
+    ))
+}
+
 /// What the switch carries over, read while the thread is held still.
 struct Plan {
     context: Option<AgentChatSessionContext>,
@@ -323,7 +370,7 @@ async fn plan_switch<R: Runtime>(
 /// switch leaves the old provider's history revertible. Reverts are
 /// refused meanwhile ([`refuse_while_switching`]), so these are still the
 /// points the handoff was read against.
-async fn invalidate_checkpoints<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<(), String> {
+pub(super) async fn invalidate_checkpoints<R: Runtime>(app: &AppHandle<R>, thread_id: &str) -> Result<(), String> {
     let _timeline = fork_timeline_guard(thread_id).await;
     let db: State<'_, DatabaseStore> = app.state();
     if !db.has_agent_chat_turn_checkpoints(thread_id) {
@@ -428,6 +475,92 @@ pub async fn agent_chat_switch_provider<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn fallback_fork_persists_its_cut_and_first_turn_handoff() {
+        use crate::database::chat_fork::{FallbackFork, NewChatFork};
+
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("chats.sqlite");
+        let db = DatabaseStore::test_file(&db_path);
+        db.upsert_agent_chat_session("parent", "workspace", Some("/repo"), "cursor")
+            .unwrap();
+        let user = "  Keep these spaces.\n    And the indent.  ";
+        let append = |payload: serde_json::Value| {
+            db.append_agent_chat_message("parent", &payload.to_string())
+                .unwrap()
+                .unwrap()
+        };
+        append(json!({"type": "user_message", "text": user}));
+        append(
+            json!({"type": "item_completed", "item": {"kind": "assistant_text", "text": "Result at the cut."}}),
+        );
+        let before = append(json!({"type": "user_message", "text": "Do not copy this turn."}));
+        let source = db.get_agent_chat_session("parent").unwrap();
+        let (seed, truncated) =
+            copied_history_seed(&db, "parent", Some(before), Some("fork")).unwrap();
+        assert!(seed.contains(user));
+        assert!(seed.contains("Result at the cut."));
+        assert!(!seed.contains("Do not copy this turn."));
+        assert!(seed.contains("conversation_id `fork`"));
+        db.create_fallback_chat_fork(
+            &NewChatFork {
+                thread_id: "fork",
+                source: &source,
+                sdk_session_id: "",
+                workspace_id: "workspace",
+                cwd: "/repo",
+                title: "Test fork",
+                cut_before: Some(before),
+                image_dirs: None,
+            },
+            FallbackFork {
+                provider: "opencode",
+                model: Some("example/model"),
+                seed: &seed,
+                truncated,
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        let db = DatabaseStore::test_file(&db_path);
+        let fork = db.get_agent_chat_session("fork").unwrap();
+        assert_eq!(fork.provider, "opencode");
+        assert_eq!(fork.model.as_deref(), Some("example/model"));
+        assert_eq!(fork.sdk_session_id, None);
+        let copied = db.list_agent_chat_visible_messages("fork").unwrap();
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[0].content, user);
+        assert_eq!(copied[1].content, "Result at the cut.");
+        assert!(db.agent_chat_fork_origin("fork").unwrap().copied_history);
+        let (prompt, sent_seed) = seed_turn(
+            &db,
+            "fork",
+            ProviderKind::OpenCode,
+            "first",
+            "Continue.".into(),
+        );
+        assert_eq!(prompt, format!("{seed}\n\nContinue."));
+        seed_delivered(&db, "fork", ProviderKind::OpenCode, "first", sent_seed);
+        for payload in [
+            json!({"type": "user_message", "text": "Continue.", "client_nonce": "first"}),
+            json!({"type": "item_completed", "item": {"kind": "assistant_text", "text": "Continuing."}}),
+        ] {
+            db.append_agent_chat_message("fork", &payload.to_string())
+                .unwrap();
+        }
+        let (prompt, sent_seed) = seed_turn(
+            &db,
+            "fork",
+            ProviderKind::OpenCode,
+            "second",
+            "Again.".into(),
+        );
+        assert_eq!(prompt, "Again.");
+        assert_eq!(sent_seed, None);
+    }
 
     fn context(kind: &str, truncated: bool) -> AgentChatSessionContext {
         AgentChatSessionContext {
@@ -562,7 +695,7 @@ mod tests {
         db.append_agent_chat_message("t", r#"{"type":"item_completed"}"#).unwrap();
         let (answered, none) = seed_turn(&db, "t", ProviderKind::Codex, "n2", "next".into());
         assert_eq!((answered.as_str(), none), ("next", None));
-        db.finalize_agent_chat_turn_revert("t", 0, row - 1).unwrap();
+        db.finalize_agent_chat_turn_revert("t", 0, row - 1, None).unwrap();
         let (text, seed) = seed_turn(&db, "t", ProviderKind::Codex, "n2", "retry".into());
         assert_eq!(text, "SEED\n\nretry");
         assert!(seed.is_some());

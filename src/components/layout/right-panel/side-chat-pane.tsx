@@ -1,15 +1,4 @@
-/**
- * Side chat pane — the answer to a `/btw` question.
- *
- * The question is asked of a read-only fork of the focused chat's provider
- * session, so it can use everything the main thread has said without adding
- * anything back. Each question renders as the transcript's own user bubble
- * and each answer as its assistant message. The reply box wears the main
- * composer's surface and sits at the main composer's height, with one quiet
- * line under it naming the model that answers (the main chat's, at the main
- * chat's effort). The reply box continues the same fork; closing the pane
- * disposes it.
- */
+/** Questions and answers from a read-only side chat. */
 import { ArrowUp, CircleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
@@ -32,8 +21,10 @@ import { Spinner } from "@/components/ui/spinner";
 import { fallbackModelLabel } from "@/lib/agent-chat/capability-defaults";
 import { sessionProviderLabel } from "@/lib/agent-chat/session-mentions";
 import {
+  addSideAnswerToChat,
   lastSideChatTurn,
   sendSideChat,
+  type SavedSideChat,
   type SideChatState,
 } from "@/lib/agent-chat/side-chat";
 import {
@@ -103,12 +94,48 @@ function SideChatModelRow({ chat }: { chat: SideChatState }) {
   );
 }
 
+function SavedSideChats({
+  chat, savedChats, onOpen,
+}: {
+  chat: SideChatState | null;
+  savedChats: readonly SavedSideChat[];
+  onOpen?: (chat: SavedSideChat) => void;
+}) {
+  if (!savedChats.length) return null;
+  return (
+    <label className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2 text-label text-muted-foreground">
+      <span className="shrink-0">Saved side chats</span>
+      <select
+        className="min-w-0 flex-1 truncate rounded-sm bg-background px-1 py-1 text-foreground"
+        value={chat?.sideId ?? ""}
+        onChange={(event) => {
+          const saved = savedChats.find((item) => item.side_id === event.target.value);
+          if (saved) onOpen?.(saved);
+        }}
+      >
+        {!savedChats.some((saved) => saved.side_id === chat?.sideId) && (
+          <option value={chat?.sideId ?? ""} disabled>{chat ? "Current side chat" : "Open a side chat…"}</option>
+        )}
+        {savedChats.map((saved) => (
+          <option key={saved.side_id} value={saved.side_id}>
+            {saved.turns[0]?.question.replace(/\s+/g, " ") || "Side chat"}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function SideChatPane({
   chat,
+  savedChats = [],
+  onOpenSaved,
   workspaceId,
   cwd,
 }: {
   chat: SideChatState | null;
+  savedChats?: readonly SavedSideChat[];
+  onOpenSaved?: (chat: SavedSideChat) => void;
   workspaceId: string;
   cwd: string | null;
 }) {
@@ -130,10 +157,12 @@ export function SideChatPane({
     if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
   }, [turnCount, lastAnswer]);
 
+  const saved = <SavedSideChats chat={chat} savedChats={savedChats} onOpen={onOpenSaved} />;
   if (!chat) {
     return (
-      <div className="flex h-full items-center justify-center">
-        <Empty>
+      <div className="flex h-full min-h-0 flex-col">
+        {saved}
+        <Empty className="flex-1">
           <EmptyTitle>No side chat open</EmptyTitle>
           <EmptyDescription>
             Type <span className="font-mono text-foreground">/btw</span> and a question in the
@@ -163,6 +192,7 @@ export function SideChatPane({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-testid="side-chat-pane">
+      {saved}
       <div
         ref={scrollRef}
         onScroll={onScroll}
@@ -201,6 +231,15 @@ export function SideChatPane({
                   <span className="shimmer">Thinking…</span>
                 </div>
               ) : null}
+              {turn.status === "done" && turn.answer.trim() && (
+                <button
+                  type="button"
+                  className="self-start rounded-sm px-1.5 py-0.5 text-label text-muted-foreground hover:bg-sel hover:text-foreground"
+                  onClick={() => addSideAnswerToChat(chat.threadId, turn.answer)}
+                >
+                  Add to chat
+                </button>
+              )}
               {turn.status === "error" && (
                 <p role="alert" className="flex items-start gap-1.5 text-label text-bad">
                   <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />

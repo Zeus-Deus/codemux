@@ -30,6 +30,8 @@ fn pre_spawn_rejected(message: &str) -> ProviderError {
     }
 }
 
+pub(crate) const LAG_WARNING_PREFIX: &str = "Managed event stream lagged by ";
+
 /// Managed execution cannot recover a lost terminal event by guessing from prose.
 pub fn event_stream(
     sender: &broadcast::Sender<ProviderRuntimeEvent>,
@@ -46,7 +48,7 @@ pub fn event_stream(
                 Err(broadcast::error::RecvError::Lagged(count)) => Some((
                     ProviderRuntimeEvent::RuntimeWarning {
                         thread_id: Some(thread_id.clone()),
-                        message: format!("Managed event stream lagged by {count} events"),
+                        message: format!("{LAG_WARNING_PREFIX}{count} events"),
                         original_payload: None,
                     },
                     (receiver, thread_id),

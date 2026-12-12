@@ -142,7 +142,7 @@ it("locks dismissal while Open is waiting for the selected pane snapshot", async
   fireEvent.pointerDown(document.body);
   expect(useUIStore.getState().showLocalSessionImport).toBe(true);
   await act(async () => resolveSnapshot(opened));
-  expect(await screen.findByText("Imported conversation · Read-only copy")).toBeInTheDocument();
+  expect(await screen.findByRole("textbox")).not.toHaveAttribute("readonly");
   expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   expect(useChatDraftStore.getState().draftsById).toBe(preserved);
 });
@@ -196,14 +196,14 @@ it("never creates an empty Home draft when opening from an unsent project draft"
   render(<NavigationSurface />);
   fireEvent.click(await importOne());
   await act(async () => {});
-  expect(await screen.findByText("Imported conversation · Read-only copy")).toBeInTheDocument();
+  expect(await screen.findByRole("textbox")).not.toHaveAttribute("readonly");
   expect(await screen.findByText("Please fix the parser from the saved conversation.")).toBeInTheDocument();
   expect(useChatDraftStore.getState().activeDraftId).toBeNull();
   expect(useChatDraftStore.getState().activeHomeDraftId).toBeNull();
   expect(useChatDraftStore.getState().draftsById).toBe(preserved);
 });
 
-it("reveals the saved readonly transcript when Open returns before its app-state event", async () => {
+it("reveals the saved transcript and composer when Open returns before its app-state event", async () => {
   const drafts = useChatDraftStore.getState();
   const home = drafts.getOrCreateHomeDraft();
   drafts.updateDraftInput(home.draftId, "Do not lose my Home message");
@@ -220,10 +220,9 @@ it("reveals the saved readonly transcript when Open returns before its app-state
   // selection receipt before removing the draft overlay.
   await act(async () => {});
   expect(useChatDraftStore.getState().activeDraftId).toBeNull();
-  expect(await screen.findByText("Imported conversation · Read-only copy")).toBeInTheDocument();
+  expect(await screen.findByRole("textbox")).not.toHaveAttribute("readonly");
   expect(await screen.findByText("Please fix the parser from the saved conversation.")).toBeInTheDocument();
   expect(await screen.findByText("The saved parser fix is in the transcript.")).toBeInTheDocument();
-  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   expect(useChatDraftStore.getState().draftsById).toBe(preserved);
   expect(useUIStore.getState().showLocalSessionImport).toBe(false);
   expect(useUIStore.getState().showSettings).toBe(false);

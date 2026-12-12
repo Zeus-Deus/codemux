@@ -213,7 +213,7 @@ export function isSubagentRun(entry: WorkEntry): entry is SubagentRunItem {
   return entry.kind === "subagent_run";
 }
 
-export function subagentRunStatus(run: SubagentRunItem): StepStatus {
+export function subagentRunStatus(run: Pick<SubagentRunItem, "subagents">): StepStatus {
   if (run.subagents.some(isRunning)) return "running";
   if (run.subagents.some((subagent) => subagent.status === "failed")) {
     return "error";

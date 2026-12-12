@@ -67,6 +67,8 @@ pub struct StartSessionParams {
     pub settings: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_import: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub path_to_claude_code_executable: PathBuf,
@@ -151,8 +153,10 @@ pub struct McpToolEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendTurnParams {
+    pub read_only: bool,
     pub thread_id: String,
     pub text: String,
+    pub prompt_id: uuid::Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_override: Option<String>,
     /// Inline image attachments. Empty list serializes verbatim so the
@@ -521,14 +525,17 @@ mod tests {
     #[test]
     fn send_turn_serializes_empty_images_array_when_no_images() {
         let p = SendTurnParams {
+            read_only: false,
             thread_id: "t1".into(),
             text: "hi".into(),
+            prompt_id: uuid::Uuid::nil(),
             model_override: None,
             images: vec![],
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["threadId"], "t1");
         assert_eq!(v["text"], "hi");
+        assert_eq!(v["promptId"], uuid::Uuid::nil().to_string());
         // Empty list still serializes as a key — the sidecar's
         // strict shape validator branches on length, not presence.
         assert_eq!(v["images"], json!([]));
@@ -537,8 +544,10 @@ mod tests {
     #[test]
     fn send_turn_serializes_image_block_in_camel_case() {
         let p = SendTurnParams {
+            read_only: true,
             thread_id: "t1".into(),
             text: "describe this".into(),
+            prompt_id: uuid::Uuid::nil(),
             model_override: None,
             images: vec![
                 SendTurnImage {
@@ -552,6 +561,7 @@ mod tests {
             ],
         };
         let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["readOnly"], true);
         let imgs = v["images"].as_array().expect("images must be an array");
         assert_eq!(imgs.len(), 2);
         assert_eq!(imgs[0]["mediaType"], "image/png");
@@ -575,6 +585,7 @@ mod tests {
             additional_directories: None,
             settings: None,
             resume: None,
+            local_import: false,
             session_id: None,
             path_to_claude_code_executable: "/usr/bin/claude".into(),
             extra_args: None,

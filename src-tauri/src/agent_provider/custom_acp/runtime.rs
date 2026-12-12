@@ -151,6 +151,7 @@ struct Pending {
 struct State {
     status: SessionStatus,
     active: Option<TurnId>,
+    ask_turn: bool,
     interrupted: bool,
     pending: HashMap<RequestId, Pending>,
     queued: VecDeque<Queued>,
@@ -614,6 +615,7 @@ impl Session {
             state: Mutex::new(State {
                 status: SessionStatus::Starting,
                 active: None,
+                ask_turn: false,
                 interrupted: false,
                 pending: HashMap::new(),
                 queued: VecDeque::new(),
@@ -1178,6 +1180,15 @@ impl Session {
             }
             return;
         };
+        if state.ask_turn {
+            if let Some(denial) = crate::agent_provider::acp::protocol::ask_permission_denial(&request.params) {
+                drop(state);
+                if !self.answer(request.id, Ok(denial)).await {
+                    self.fail_without_callbacks("ACP callback response transport failed").await;
+                }
+                return;
+            }
+        }
         if state.pending.len() >= PENDING_LIMIT {
             drop(state);
             let _ = self.answer(request.id, Ok(cancelled)).await;
@@ -1679,7 +1690,10 @@ impl Session {
         Ok(())
     }
     async fn validate_turn(&self, input: &SendTurnInput) -> Result<(), ProviderError> {
-        host_policy(input.permission_mode_override.as_deref())?;
+        input.require_prompt_for_ask()?;
+        if !input.is_ask() {
+            host_policy(input.permission_mode_override.as_deref())?;
+        }
         if !input.skill_invocations.is_empty() {
             return Err(invalid("Custom ACP does not support Codemux skill injection; use the agent's own cwd skills"));
         }
@@ -1809,6 +1823,7 @@ impl Session {
         mut claim: Option<HoldClaim>,
     ) {
         loop {
+            self.state.lock().await.ask_turn = input.is_ask();
             let queued_id = match &claim { Some(HoldClaim::Release(id)) => Some(id.clone()), _ => None };
             let disposed = input.queued_delivery_state() == crate::agent_provider::types::QueuedDeliveryState::Disposed;
             if !disposed && self.turn_admitted(&turn).await {
@@ -1843,6 +1858,7 @@ impl Session {
             let mut transport_failed = false;
             let mut dispatch_refused = false;
             let mut prompt_responded = false;
+            let mut context_exhausted = false;
             let result = if control.is_none() || !self.turn_admitted(&turn).await {
                 if let Some(checkpoint) = &input.turn_checkpoint {
                     checkpoint.abort().await;
@@ -1938,6 +1954,8 @@ impl Session {
                             },
                             Err(e)=>{
                                 prompt_responded = matches!(&e,RpcChildError::RpcError(_));
+                                context_exhausted = matches!(&e, RpcChildError::RpcError(error)
+                                    if error.data.as_ref().is_some_and(crate::agent_provider::context_exhaustion::acp));
                                 transport_failed = !matches!(e,RpcChildError::RpcError(_)) || !self.child.is_alive();
                                 Err(if self.child.is_alive() { rpc_error("session/prompt",&e) } else { protocol("ACP prompt transport failed") })
                             }
@@ -2016,6 +2034,10 @@ impl Session {
             self.flush(&mut state, &turn);
             let status = match result {
                 Ok(value) => match text(&value, "stopReason") {
+                    Some("error") if crate::agent_provider::context_exhaustion::acp(&value) => TurnStatus::Error {
+                        subtype: events::CONTEXT_EXHAUSTED_SUBTYPE.into(),
+                        message: "ACP prompt exceeded the context window".into(),
+                    },
                     Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal") => {
                         TurnStatus::Success
                     }
@@ -2028,6 +2050,10 @@ impl Session {
                         self.fail("ACP prompt response is malformed").await;
                         return;
                     }
+                },
+                Err(error) if context_exhausted => TurnStatus::Error {
+                    subtype: events::CONTEXT_EXHAUSTED_SUBTYPE.into(),
+                    message: error.to_string(),
                 },
                 Err(_) => TurnStatus::Error {
                     subtype: "acp_error".into(),
@@ -2043,6 +2069,7 @@ impl Session {
                 });
             }
             state.active = None;
+            state.ask_turn = false;
             state.interrupted = false;
             if !self.child.is_alive() {
                 drop(state);
@@ -2165,8 +2192,15 @@ impl AgentProvider for GenericAcpProvider {
             return Err(invalid("unavailable: the ACP launch revision or working directory changed; this thread cannot be silently rebound"));
         }
         let mut saved = saved;
+        let mut model = input.model;
         if input.fresh_session {
             if let Some(saved) = &mut saved {
+                if model.is_none()
+                    && semantic_option(&saved.catalog.config_options, "model").is_none()
+                    && !saved.catalog.capabilities.models.is_empty()
+                {
+                    model = saved.catalog.current_model.clone();
+                }
                 saved.session_id = None;
             }
         }
@@ -2176,7 +2210,7 @@ impl AgentProvider for GenericAcpProvider {
             launch,
             input.cwd,
             saved,
-            input.model,
+            model,
             input.effort,
             true,
             Some(input.workspace_id),

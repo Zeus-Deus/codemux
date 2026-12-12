@@ -1,14 +1,4 @@
-/**
- * `/btw` side chats — ask a quick question that uses the current chat's
- * context without adding anything to it.
- *
- * The backend forks the chat's provider session (Claude: `forkSession` with
- * persistence off; Codex: an ephemeral `thread/fork`) into its own read-only
- * process. The answer streams into the right panel's Side chat pane; the
- * main transcript, draft and running turn are never touched, and nothing is
- * saved. One side chat per main thread: asking a new `/btw` while one is
- * open replaces it.
- */
+/** Read-only `/btw` sessions and their saved transcripts. */
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
@@ -30,7 +20,8 @@ export function parseBtwCommand(text: string): { question: string } | null {
 
 /** Providers whose sessions can be forked into a side chat. */
 export function sideChatSupported(provider: AgentChatProviderKind | null | undefined): boolean {
-  return provider === "claude" || provider === "codex";
+  return provider === "claude" || provider === "codex" ||
+    provider === "cursor" || provider === "opencode" || provider === "hermes";
 }
 
 export function sideChatUnavailableMessage(provider: AgentChatProviderKind | null | undefined): string {
@@ -66,6 +57,45 @@ export interface SideChatState {
   turns: SideChatTurn[];
   /** The fork's process exited (closed, crashed or ended). */
   ended: boolean;
+}
+
+export interface SavedSideChat {
+  side_id: string;
+  provider: AgentChatProviderKind;
+  model: string | null;
+  effort: string | null;
+  turns: SideChatTurn[];
+}
+
+export async function listSavedSideChats(threadId: string): Promise<SavedSideChat[]> {
+  return (await invoke<SavedSideChat[]>("agent_chat_side_chat_list", { threadId })) ?? [];
+}
+
+export function openSavedSideChat(saved: SavedSideChat, threadId: string, workspaceId: string): void {
+  const store = useSideChatStore.getState();
+  const previous = store.activeByWorkspace[workspaceId];
+  if (previous === saved.side_id) return;
+  if (previous) void closeSideChat(previous);
+  store.open({
+    sideId: saved.side_id,
+    threadId,
+    workspaceId,
+    provider: saved.provider,
+    model: saved.model,
+    effort: saved.effort,
+    turns: saved.turns,
+    ended: true,
+  });
+}
+
+export function addSideAnswerToChat(threadId: string, answer: string): void {
+  const store = useAgentChatStore.getState();
+  const parent = store.threads[threadId];
+  if (!parent || !answer.trim()) return;
+  const quote = answer.trim().split("\n").map((line) => line ? `> ${line}` : ">").join("\n");
+  const draft = parent.inputDraft;
+  const separator = !draft || draft.endsWith("\n\n") ? "" : draft.endsWith("\n") ? "\n" : "\n\n";
+  store.setInputDraft(threadId, `${draft}${separator}${quote}`);
 }
 
 /** What `agent_chat_side_chat_start` reports the fork runs with. */
@@ -237,7 +267,7 @@ export async function startSideChat(args: {
     workspaceId: args.workspaceId,
     provider: args.provider,
     model: thread?.model ?? null,
-    effort: thread?.effort ?? null,
+    effort: args.provider === "cursor" ? null : thread?.effort ?? null,
     turns: [{ question: args.question, answer: "", status: "streaming" }],
     ended: false,
   });

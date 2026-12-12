@@ -19,7 +19,7 @@ import {
 import { callSdk } from "./sdk-mcp-client.ts";
 import { setMcpBridgeWriter } from "../src/mcp-bridge.ts";
 import { dispatchResponse, _resetUpstreamRpcForTests } from "../src/upstream-rpc.ts";
-import { asQuery, FakeQuery } from "./fake-query.ts";
+import { FakeQuery } from "./fake-query.ts";
 import { buildMethods, _resetSessionsForTests } from "../src/methods/index.ts";
 
 interface RecordedNotification {
@@ -103,7 +103,7 @@ let fake: FakeQuery;
 beforeEach(() => {
   setQueryFactoryForTests((args) => {
     fake = new FakeQuery(args);
-    return asQuery(fake);
+    return fake;
   });
   // Keep the interrupt-exit race short so the soft-interrupt (timeout)
   // path doesn't stall the suite.
@@ -153,6 +153,27 @@ test("start-session RPC appends Codemux instructions to Claude Code's prompt", a
       append: "## Showing visuals",
     });
     await methods["stop-session"]!({ threadId: "append-rpc" });
+  } finally {
+    _resetSessionsForTests();
+  }
+});
+
+test("send-turn RPC preserves the host's checkpoint prompt UUID", async () => {
+  const { emit } = recordingEmitter();
+  const methods = buildMethods(emit);
+  const threadId = "checkpoint-prompt";
+  const promptId = crypto.randomUUID();
+  try {
+    await methods["start-session"]!({
+      threadId,
+      cwd: "/tmp/fake-checkout",
+      pathToClaudeCodeExecutable: "/fake/claude",
+    });
+    await expect(methods["send-turn"]!({ threadId, text: "same prompt", promptId: "invalid" }))
+      .rejects.toThrow("promptId must be a UUID");
+    await methods["send-turn"]!({ threadId, text: "same prompt", promptId });
+    await Bun.sleep(0);
+    expect(fake.capturedPrompts.map((prompt) => prompt.uuid)).toEqual([promptId]);
   } finally {
     _resetSessionsForTests();
   }
@@ -210,8 +231,8 @@ test("managed workflows expose only virtual tools and ignore native settings", a
   expect(options?.settings).toEqual({ disableAllHooks: true, ultracode: false });
   expect(options?.allowedTools).toEqual(["mcp__codemux__workflow_submit_result"]);
   expect(options?.systemPrompt).toBeUndefined();
-  expect((await options!.canUseTool!("Bash", { command: "unsafe" }, { signal: new AbortController().signal, toolUseID: "native" })).behavior).toBe("deny");
-  expect((await options!.canUseTool!("mcp__codemux__workflow_submit_result", { output: true }, { signal: new AbortController().signal, toolUseID: "virtual" })).behavior).toBe("allow");
+  expect((await options!.canUseTool!("Bash", { command: "unsafe" }, { signal: new AbortController().signal, requestId: "sdk-request-1", toolUseID: "native" }))?.behavior).toBe("deny");
+  expect((await options!.canUseTool!("mcp__codemux__workflow_submit_result", { output: true }, { signal: new AbortController().signal, requestId: "sdk-request-1", toolUseID: "virtual" }))?.behavior).toBe("allow");
   await session.close();
   });
 });
@@ -359,7 +380,7 @@ test("managed start ACK waits for SDK initialization and the captured MCP catalo
   setQueryFactoryForTests(args => {
     fake = new FakeQuery(args);
     fake.initializationResult = async () => { await initialized; return {}; };
-    return asQuery(fake);
+    return fake;
   });
   const { emit } = recordingEmitter();
   const methods = buildMethods(emit);
@@ -380,7 +401,7 @@ test("managed start rejects a connected catalog with missing captured tools", as
   setQueryFactoryForTests(args => {
     fake = new FakeQuery(args);
     fake.mcpServerStatus = async () => [{name:"codemux",status:"connected",tools:[]}];
-    return asQuery(fake);
+    return fake;
   });
   const { emit } = recordingEmitter();
   const methods = buildMethods(emit);
@@ -415,6 +436,132 @@ test("sendTurn enqueues a user message that the fake query receives", async () =
   expect(fake.capturedPrompts.length).toBe(1);
   expect(fake.capturedPrompts[0]?.type).toBe("user");
   await session.close();
+});
+
+describe("read-only Ask turns", () => {
+  const signal = new AbortController().signal;
+  const toolOptions = { signal, toolUseID: "ask-test", requestId: "ask-request" };
+  const preToolUse = (toolName: string) => {
+    const hook = fake.capturedOptions?.hooks?.PreToolUse?.find(({ matcher }) => !matcher)?.hooks[0];
+    if (!hook) throw new Error("Missing read-only permission hook");
+    return hook({
+      hook_event_name: "PreToolUse",
+      tool_name: toolName,
+      tool_input: {},
+      tool_use_id: "ask-test",
+      session_id: "session",
+      transcript_path: "/fixture",
+      cwd: "/fixture",
+    }, "ask-test", { signal });
+  };
+
+  test("denies writes and shell before approval, including in Full access", async () => {
+    const { emit, events } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+
+    for (const name of ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash", "Agent", "mcp__example__write"]) {
+      expect(await preToolUse(name)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("read-only") },
+      });
+      expect(await fake.capturedOptions?.canUseTool?.(name, {}, toolOptions)).toMatchObject({
+        behavior: "deny",
+        message: expect.stringContaining("read-only"),
+      });
+    }
+    for (const name of ["Read", "Grep", "Glob", "WebFetch", "mcp__codemux__mcp__codemux__ask_user_async"]) {
+      expect(await preToolUse(name)).toEqual({});
+    }
+    expect(events.some(({ method }) => method === "request-opened")).toBe(false);
+
+    fake.emit(mkSuccessResult());
+    await Bun.sleep(0);
+    expect(await preToolUse("Write")).toEqual({});
+    expect(fake.setPermissionModeCalls).toEqual([]);
+    await session.close();
+  });
+
+  test("only the Ask prompt's own result ends the guard", async () => {
+    const { emit } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+    await Bun.sleep(10);
+    const askPrompt = fake.capturedPrompts.at(-1)?.uuid;
+    expect(askPrompt).toBeString();
+
+    fake.emit({ ...mkSuccessResult(), user_message_uuids: ["cli-follow-up"] } as unknown as SDKMessage);
+    await Bun.sleep(0);
+    expect(await preToolUse("Write")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+
+    fake.emit({ ...mkSuccessResult(), user_message_uuids: [askPrompt] } as unknown as SDKMessage);
+    await Bun.sleep(0);
+    expect(await preToolUse("Write")).toEqual({});
+    await session.close();
+  });
+
+  test("leaves earlier background subagents on their own policy", async () => {
+    const { emit } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+    const hook = fake.capturedOptions?.hooks?.PreToolUse?.find(({ matcher }) => !matcher)?.hooks[0];
+    expect(await hook?.({
+      hook_event_name: "PreToolUse",
+      tool_name: "Write",
+      tool_input: {},
+      tool_use_id: "bg-write",
+      session_id: "session",
+      transcript_path: "/fixture",
+      cwd: "/fixture",
+      agent_id: "background-agent",
+    }, "bg-write", { signal })).toEqual({});
+    expect(await fake.capturedOptions?.canUseTool?.("Write", {}, { ...toolOptions, agentID: "background-agent" }))
+      .not.toMatchObject({ message: expect.stringContaining("read-only") });
+    await session.close();
+  });
+
+  test("checks plugin permissions for earlier background subagents during Ask", async () => {
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), recordingEmitter().emit);
+    try {
+      await session.sendTurn({ text: "Explain the code", readOnly: true });
+      Object.assign(fake, { getSettings: async () => ({ effective: { permissions: {} } }) });
+      const tool = "mcp__codemux__codemux_call_plugin_tool";
+      const hook = fake.capturedOptions!.hooks!.PreToolUse!.find(({ matcher }) => matcher?.includes(tool))!.hooks[0]!;
+      const input = {
+        hook_event_name: "PreToolUse" as const,
+        tool_name: tool,
+        tool_input: { name: "fixture__x", arguments: {} },
+        tool_use_id: "background-plugin",
+        session_id: "session",
+        transcript_path: "/fixture",
+        cwd: "/fixture",
+      };
+      expect(await hook(input, input.tool_use_id, { signal })).toEqual({});
+      const agent_id = "background-agent";
+      expect(await hook({ ...input, agent_id }, input.tool_use_id, { signal })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "allow" },
+      });
+      // The callback needs the ticket issued by the hook.
+      expect(await fake.capturedOptions!.canUseTool!(tool, input.tool_input, {
+        ...toolOptions, toolUseID: input.tool_use_id, agentID: agent_id,
+      })).toMatchObject({ behavior: "allow" });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("interrupt retires the Ask query and the next ordinary turn keeps Full access", async () => {
+    const { emit } = recordingEmitter();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "bypassPermissions" }), emit);
+    fake.emit(mkAssistant("ask-session"));
+    await Bun.sleep(0);
+    await session.sendTurn({ text: "Explain the code", readOnly: true });
+    await session.interrupt();
+    await session.sendTurn({ text: "Make the change" });
+
+    expect(fake.capturedOptions?.permissionMode).toBe("bypassPermissions");
+    expect(await preToolUse("Write")).toEqual({});
+    await session.close();
+  });
 });
 
 test("unchanged first-turn model does not block on the uninitialized SDK control channel", async () => {
@@ -752,7 +899,7 @@ test("sendTurn after an interrupt rebuilds a resumed query that consumes the tur
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
@@ -782,7 +929,7 @@ test("rebuilt query re-emits sdk-session-id when its first message carries a new
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
@@ -807,7 +954,7 @@ test("setModel/setPermissionMode while the query is dead don't throw and are ref
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
@@ -846,7 +993,7 @@ test("closing one session does not affect another session", async () => {
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit: e1 } = recordingEmitter();
   const { emit: e2 } = recordingEmitter();
@@ -990,7 +1137,7 @@ test("allowDangerouslySkipPermissions only set when permissionMode=bypass", () =
 
   setQueryFactoryForTests((args) => {
     fake = new FakeQuery(args);
-    return asQuery(fake);
+    return fake;
   });
   const { emit: e2 } = recordingEmitter();
   new ClaudeSession(
@@ -1004,12 +1151,39 @@ test("allowDangerouslySkipPermissions only set when permissionMode=bypass", () =
 // Stale-resume self-heal
 // ---------------------------------------------------------------------------
 
+test("local import resume surfaces a stale session without starting fresh", async () => {
+  const fakes: FakeQuery[] = [];
+  setQueryFactoryForTests((args) => {
+    const fake = new FakeQuery(args);
+    fakes.push(fake);
+    return fake;
+  });
+  const { emit, events } = recordingEmitter();
+  const session = new ClaudeSession(
+    minimalInput({ resume: "original-session", localImport: true }),
+    emit,
+  );
+  expect(fakes[0]?.capturedOptions?.resume).toBe("original-session");
+  fakes[0]?.emit(mkStaleResumeResult("original-session"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(fakes).toHaveLength(1);
+  expect(events).toContainEqual({
+    method: "session-error",
+    params: expect.objectContaining({
+      error: expect.objectContaining({
+        message: expect.stringContaining("local_import_resume_failed:"),
+      }),
+    }),
+  });
+  await session.close();
+});
+
 test("stale-resume error result fires resume-fallback and replays the turn on a fresh query", async () => {
   const fakes: FakeQuery[] = [];
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
@@ -1061,7 +1235,7 @@ test("eager stale-resume error before any turn recovers without a replay", async
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
@@ -1110,7 +1284,7 @@ test("messages from the rebuilt query forward normally and re-emit sdk-session-i
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
@@ -1146,7 +1320,7 @@ test("a second stale-resume error after recovery is forwarded (retry cap)", asyn
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
@@ -1179,7 +1353,7 @@ test("an unrelated error_during_execution result is forwarded untouched", async 
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
@@ -1214,7 +1388,7 @@ test("stale-resume error thrown from the iterator recovers without session-error
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
@@ -1274,10 +1448,10 @@ test("intended-bypass downgrade auto-allows and attempts a single live restore",
   const r3 = await canUseTool!("Bash", { command: "pwd" }, canUseToolOptions());
 
   // Every call is auto-allowed with its original input.
-  expect(r1.behavior).toBe("allow");
-  expect(r2.behavior).toBe("allow");
-  expect(r3.behavior).toBe("allow");
-  if (r1.behavior === "allow") expect(r1.updatedInput).toEqual({ command: "ls" });
+  expect(r1?.behavior).toBe("allow");
+  expect(r2?.behavior).toBe("allow");
+  expect(r3?.behavior).toBe("allow");
+  if (r1?.behavior === "allow") expect(r1.updatedInput).toEqual({ command: "ls" });
 
   // Only the FIRST call fires the live restore; the one-shot guard
   // suppresses the rest.
@@ -1342,7 +1516,7 @@ test("compactIdle refuses a query an interrupt killed instead of rebuilding it",
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
@@ -1367,7 +1541,7 @@ test("a stale-resume self-heal never replays an idle compaction", async () => {
   setQueryFactoryForTests((args) => {
     const f = new FakeQuery(args);
     fakes.push(f);
-    return asQuery(f);
+    return f;
   });
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput({ resume: "stale-xyz" }), emit);
@@ -1814,6 +1988,7 @@ test("background bridge approval survives the parent result and defers the catal
   const approval = options.canUseTool!(bridge, args, {
     signal,
     toolUseID: "background-call",
+    requestId: "sdk-request-1",
   });
   await new Promise((resolve) => setTimeout(resolve, 0));
   await session.updateMcpTools([]);
@@ -1825,7 +2000,7 @@ test("background bridge approval survives the parent result and defers the catal
   session.respondToRequest(request.requestId, { behavior: "allow" });
   const decision = await approval;
   try {
-    expect(decision.behavior).toBe("allow");
+    expect(decision?.behavior).toBe("allow");
     expect(swapsBeforeApproval).toEqual([]);
     // Approval does not create a gap where a replacement can retire the server
     // before the SDK dispatches the approved background call.

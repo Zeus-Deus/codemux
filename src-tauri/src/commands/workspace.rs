@@ -715,6 +715,23 @@ pub(crate) async fn create_worktree_checked<R: tauri::Runtime>(
     request: WorktreeRequest,
     checkpoint: &Checkpoint,
 ) -> Result<WorkspaceCreated, String> {
+    create_worktree(app, request, checkpoint, true).await
+}
+
+pub(crate) async fn create_delegated_worktree<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    request: WorktreeRequest,
+    checkpoint: &Checkpoint,
+) -> Result<WorkspaceCreated, String> {
+    create_worktree(app, request, checkpoint, false).await
+}
+
+async fn create_worktree<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    request: WorktreeRequest,
+    checkpoint: &Checkpoint,
+    run_setup: bool,
+) -> Result<WorkspaceCreated, String> {
     let WorktreeRequest {
         repo_path,
         branch,
@@ -923,8 +940,11 @@ pub(crate) async fn create_worktree_checked<R: tauri::Runtime>(
         terminal::spawn_pty_for_session(app.clone(), session_id);
     }
 
-    // Run setup scripts in background thread
-    spawn_setup_scripts(&app, &state, &db, &workspace_id.0, lifecycle, checkpoint);
+    // Delegated checkouts start with committed files only. Setup can copy
+    // local files or run commands outside the child provider's permissions.
+    if run_setup {
+        spawn_setup_scripts(&app, &state, &db, &workspace_id.0, lifecycle, checkpoint);
+    }
 
     // Auto-launch agent preset if requested
     if let Some(PresetLaunch {

@@ -79,9 +79,8 @@ export function setMcpBridgeWriter(fn: (line: string) => void): void {
  * server with a Zod schema derived from its JSON Schema; the handler
  * RPCs back to Rust to do the actual dispatch.
  *
- * Tools is the snapshot at session-start time. Stage 4 polish can
- * call `query.setMcpServers` mid-session to rebuild this when MCPs
- * come up after the chat has already started.
+ * The session registers the initial snapshot and uses `query.setMcpServers`
+ * to swap in an updated catalogue when the session is idle.
  */
 export function buildCodemuxMcpServer(
   tools: RegisteredMcpTool[],

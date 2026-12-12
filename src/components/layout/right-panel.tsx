@@ -79,10 +79,14 @@ import { isMarkdownFile } from "@/components/editor/EditorPane";
 import {
   closeSideChat,
   lastSideChatTurn,
+  listSavedSideChats,
+  openSavedSideChat,
+  type SavedSideChat,
   selectWorkspaceSideChat,
   useSideChatStore,
 } from "@/lib/agent-chat/side-chat";
 import {
+  findSubagentView,
   subagentDeckSummary,
   type SubagentDeckSummary,
 } from "@/lib/agent-chat/subagents";
@@ -142,6 +146,8 @@ import {
 import { PaneTabStrip, type DeckTab } from "./right-panel/pane-tab-strip";
 import { SideChatPane } from "./right-panel/side-chat-pane";
 import { SubagentsPane } from "./right-panel/subagents-pane";
+import { ThreadSubagentView } from "@/components/chat/SubagentView";
+import { openSubagent, readSubagentPaneId } from "@/components/chat/subagent-navigation";
 import type { SurfaceAction } from "./right-panel/surface-actions";
 import { basename } from "@/lib/path";
 
@@ -189,9 +195,32 @@ function makeSubagentSummarySelector(
 
 /** The Subagents pane reads the live transcript, so it subscribes itself
  *  rather than through the deck (see `makeSubagentSummarySelector`). */
-function ThreadSubagentsPane({ threadId }: { threadId: string | null }) {
+function ThreadSubagentsPane({ threadId, workspaceId }: { threadId: string | null; workspaceId: string }) {
   const messages = useAgentChatStore((s) => selectThreadMessages(s, threadId));
-  return <SubagentsPane threadId={threadId} messages={messages} />;
+  return <SubagentsPane threadId={threadId} workspaceId={workspaceId} messages={messages} />;
+}
+
+function SubagentDetailPane({
+  threadId, subagentId, workspace,
+}: {
+  threadId: string;
+  subagentId: string;
+  workspace: WorkspaceSnapshot;
+}) {
+  const messages = useAgentChatStore((s) => selectThreadMessages(s, threadId));
+  return (
+    <ThreadSubagentView
+      messages={messages}
+      subagentId={subagentId}
+      workspaceId={workspace.workspace_id}
+      cwd={workspace.worktree_path ?? workspace.cwd}
+      onOpenChild={(id, inMain = false) => openSubagent(workspace.workspace_id, threadId, id, inMain)}
+      onOpenParent={(parentId, childId) => {
+        if (useUIStore.getState().rightPanelMaximized) useUIStore.setState({ rightPanelMaximized: false });
+        useUIStore.getState().requestEnterSubagent(threadId, parentId, childId);
+      }}
+    />
+  );
 }
 
 type ChecksRollup = "pending" | "success" | "failure" | "none";
@@ -355,10 +384,27 @@ export const RightPanel = memo(function RightPanel({
     ),
   );
 
-  // The `/btw` side chat for this workspace's deck, if one is open.
-  const sideChat = useSideChatStore(
+  const openSideChat = useSideChatStore(
     useMemo(() => selectWorkspaceSideChat(workspaceId), [workspaceId]),
   );
+  const sideChat = openSideChat?.threadId === threadId ? openSideChat : null;
+  const [savedSideChatList, setSavedSideChatList] = useState<{
+    threadId: string;
+    chats: SavedSideChat[];
+  } | null>(null);
+  const savedSideChats = savedSideChatList?.threadId === threadId ? savedSideChatList?.chats : undefined;
+  const sideId = sideChat?.sideId;
+  const sideStatus = lastSideChatTurn(sideChat)?.status;
+  useEffect(() => {
+    if (!threadId || !enableAgentChat || isRemoteClient() || workspace.host_id) return;
+    let cancelled = false;
+    listSavedSideChats(threadId)
+      .then((chats) => {
+        if (!cancelled) setSavedSideChatList({ threadId, chats });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [threadId, enableAgentChat, workspace.host_id, sideId, sideStatus]);
 
   // ── Deck membership ──
   const openPanes = storedPanes ?? DEFAULT_RIGHT_PANEL_PANES;
@@ -389,7 +435,7 @@ export const RightPanel = memo(function RightPanel({
   const isAvailable = useCallback(
     (id: RightPanelTab): boolean => {
       if (isPluginPane(id)) return pluginPanes.some(panel => panel.pane === id);
-      if (!isCorePane(id)) return id.startsWith("doc:");
+      if (!isCorePane(id)) return id.startsWith("doc:") || readSubagentPaneId(id)?.threadId === threadId;
       switch (id) {
         case "workflows":
           return enableAgentChat && !isRemoteClient() && !workspace.host_id && !workspace.attach_only;
@@ -400,12 +446,12 @@ export const RightPanel = memo(function RightPanel({
         case "subagents":
           return subagentSummary.groups > 0;
         case "side-chat":
-          return sideChat != null;
+          return sideChat != null || Boolean(savedSideChats?.length);
         default:
           return true;
       }
     },
-    [tasksSnapshot, workflowRun, subagentSummary.groups, sideChat, pluginPanes, enableAgentChat, workspace.host_id, workspace.attach_only],
+    [tasksSnapshot, workflowRun, subagentSummary.groups, sideChat, savedSideChats?.length, pluginPanes, enableAgentChat, workspace.host_id, workspace.attach_only, threadId],
   );
 
   // Availability-gated panes join the strip on their own when their data
@@ -606,9 +652,9 @@ export const RightPanel = memo(function RightPanel({
       const filePath = docPanePath(id);
       if (filePath) useEditorStore.getState().removeTab(docEditorTabId(workspaceId, filePath));
       if (id === "side-chat") {
-        // Closing the pane is the end of the side chat: reap its fork.
-        const open = useSideChatStore.getState().activeByWorkspace[workspaceId];
-        if (open) void closeSideChat(open);
+        // Closing the pane reaps the live session and keeps its saved turns.
+        const open = selectWorkspaceSideChat(workspaceId)(useSideChatStore.getState());
+        if (open?.threadId === threadId) void closeSideChat(open.sideId);
       }
       if (id === "browser") {
         // Explicit user close: tell the backend the browser has no surface
@@ -618,7 +664,7 @@ export const RightPanel = memo(function RightPanel({
         undockBrowserFromRightPanel(workspaceId, true).catch(console.error);
       }
     },
-    [closeRightPanelPane, workspaceId],
+    [closeRightPanelPane, workspaceId, threadId],
   );
 
   const requestPaneClose = useCallback(
@@ -753,8 +799,21 @@ export const RightPanel = memo(function RightPanel({
       });
   }, [activeDocPath, workspaceId]);
 
+  const subagentPane = readSubagentPaneId(activePane);
+  const subagentTabs = useMemo(() => visiblePanes.flatMap((id) => {
+    const pane = readSubagentPaneId(id);
+    return pane ? [{ id, ...pane }] : [];
+  }), [visiblePanes]);
+  const subagentLabels = useAgentChatStore(useShallow((state) => Object.fromEntries(
+    subagentTabs.map(({ id, threadId, subagentId }) => {
+      const view = findSubagentView(selectThreadMessages(state, threadId), subagentId);
+      return [id, view?.name ?? view?.agentType ?? view?.description ?? "Subagent"];
+    }),
+  )));
+
   // ── Strip model ──
   const tabs: DeckTab[] = visiblePanes.map((id) => {
+    if (subagentLabels[id]) return { id, label: subagentLabels[id], testId: "subagent-view-tab" };
     const path = docPanePath(id);
     if (path) return { id, label: basename(path), testId: "doc-tab" };
     if (isPluginPane(id)) {
@@ -1070,9 +1129,7 @@ export const RightPanel = memo(function RightPanel({
         if (sideChat) {
           barTitle = (
             <span className="truncate text-subtle-foreground">
-              {sideChat.ended
-                ? "Side chat ended · nothing was added to the chat"
-                : "Read-only fork · not saved"}
+              {sideChat.ended ? "Saved side chat" : "Read-only side chat"}
             </span>
           );
         }
@@ -1180,6 +1237,8 @@ export const RightPanel = memo(function RightPanel({
               </div>
             ) : null;
           })()
+        ) : subagentPane ? (
+          <SubagentDetailPane key={activePane} {...subagentPane} workspace={workspace} />
         ) : activePane === "files" ? (
           <FileTreePanel
             workspace={workspace}
@@ -1250,11 +1309,15 @@ export const RightPanel = memo(function RightPanel({
             threadId={workflowThreadId}
           />
         ) : activePane === "subagents" ? (
-          <ThreadSubagentsPane threadId={threadId} />
+          <ThreadSubagentsPane threadId={threadId} workspaceId={workspaceId} />
         ) : activePane === "side-chat" ? (
           <SideChatPane
             key={sideChat?.sideId ?? "none"}
             chat={sideChat}
+            savedChats={savedSideChats}
+            onOpenSaved={(saved) => {
+              if (threadId) openSavedSideChat(saved, threadId, workspaceId);
+            }}
             workspaceId={workspaceId}
             cwd={workspace.cwd}
           />

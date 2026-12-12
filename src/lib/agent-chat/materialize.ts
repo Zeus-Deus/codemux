@@ -34,7 +34,7 @@ import { defaultPermissionModeForProvider } from "./capability-defaults";
 import { launchAgentChatPane } from "./launch-pane";
 import { applyAllPrefixes } from "./mode-prefix";
 import {
-  codexTurnPermissionOverride,
+  turnPermissionOverride,
   normalizeChatModeForProvider,
 } from "./mode-compatibility";
 import { formatProviderError } from "./provider-error";
@@ -434,6 +434,9 @@ export async function materializeAndSend(
       service_tier: draft.serviceTier ?? "default",
       additional_directories: [],
       env: null,
+      ...(draft.importedHistoryThreadId && {
+        extra: { imported_history_thread_id: draft.importedHistoryThreadId },
+      }),
     });
   } catch (err) {
     const message = errorMessage(err);
@@ -858,17 +861,11 @@ function seedSliceFromDraft(
   );
 }
 
-/** Resolve the permission_mode the SDK session should launch with.
- *  Plan and Ask both force `"plan"` so the SDK boots with write
- *  operations locked off (Plan because that's the contract; Ask
- *  because we want SDK-level read-only enforcement on top of the
- *  per-turn prompt wrapper that nudges the model away from
- *  ExitPlanMode). The picker is hidden behind the pill while either
- *  is active. Debug remains a state-only flip until Stage 6. */
+/** Plan can change the session's launch mode. Ask is scoped to the turn. */
 export function effectivePermissionMode(draft: ChatDraft): string | null {
   const mode = normalizeChatModeForProvider(draft.provider, draft.mode);
   // Codex plans per turn (see `draftTurnPermissionOverride`), not per session.
-  if ((mode === "plan" || mode === "ask") && draft.provider !== "codex") {
+  if (mode === "plan" && draft.provider !== "codex") {
     return "plan";
   }
   return (
@@ -877,7 +874,7 @@ export function effectivePermissionMode(draft: ChatDraft): string | null {
 }
 
 function draftTurnPermissionOverride(draft: ChatDraft): string | null {
-  return codexTurnPermissionOverride(
+  return turnPermissionOverride(
     draft.provider,
     normalizeChatModeForProvider(draft.provider, draft.mode),
     effectivePermissionMode(draft),

@@ -1,10 +1,11 @@
-//! Opt-in read-only local transcript import. No provider runtime is started.
+//! Opt-in local transcript import and provider-native resume lookup.
 use serde_json::Value;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedSession {
     pub source_id: String,
+    pub native_id: Uuid,
     pub provider: String,
     pub cwd: String,
     pub last_active_at: String,
@@ -223,12 +224,56 @@ fn parse_rows(provider: &str, rows: &[Value]) -> Option<ParsedSession> {
             format!("codemux-local:{provider}:{native_id}").as_bytes(),
         )
         .to_string(),
+        native_id,
         provider: provider.into(),
         cwd,
         last_active_at,
         messages,
     })
 }
+pub(crate) const RESUME_ERROR: &str = "local_import_resume_failed: ";
+
+#[derive(Debug, Clone)]
+pub(crate) struct ImportResume {
+    pub source_id: String,
+    pub provider: String,
+    pub cwd: String,
+    pub native_id: Option<Uuid>,
+}
+
+impl ImportResume {
+    pub(crate) fn resolve_native_id(
+        &self,
+        roots: impl FnOnce() -> Result<Vec<(String, std::path::PathBuf)>, String>,
+    ) -> Result<Uuid, String> {
+        if let Some(id) = self.native_id {
+            return Ok(id);
+        }
+        // Older imports stored only the one-way source token. Recompute it
+        // from the original transcript, even if it is outside the import window.
+        let roots = roots()?.into_iter().filter(|(provider, _)| provider == &self.provider)
+            .collect::<Vec<_>>();
+        scan_roots_matching(&roots, chrono::Utc::now(), Some(&self.source_id))
+            .sessions.into_iter()
+            .find(|session| session.cwd == self.cwd)
+            .map(|session| session.native_id)
+            .ok_or_else(|| "The original transcript could not be found on this computer.".into())
+    }
+
+    pub(crate) fn validate_location(&self, provider: &str, remote: bool) -> Result<(), String> {
+        if self.provider != provider {
+            return Err("Choose the original provider to resume this conversation.".into());
+        }
+        if remote {
+            return Err("This conversation must be resumed on the computer with the original transcript.".into());
+        }
+        if !std::path::Path::new(&self.cwd).is_dir() {
+            return Err(format!("The original working directory is unavailable: {}", self.cwd));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn require_live_session<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     thread: &str,
@@ -237,14 +282,14 @@ pub(crate) fn require_live_session<R: tauri::Runtime>(
     require_live_thread(thread)?;
     if let Some(db) = app.try_state::<crate::database::DatabaseStore>() {
         if db.local_import_provider(thread)?.is_some() {
-            return Err("imported_snapshot_read_only: Imported conversations are read-only copies; start a new chat to continue".into());
+            return Err("imported_snapshot_read_only: Imported conversations must be continued from their own composer".into());
         }
     }
     Ok(())
 }
 pub fn require_live_thread(thread: &str) -> Result<(), String> {
     if thread.starts_with("local-import-") {
-        Err("imported_snapshot_read_only: Imported conversations are read-only copies; start a new chat to continue".into())
+        Err("imported_snapshot_read_only: Imported conversations must be continued from their own composer".into())
     } else {
         Ok(())
     }
@@ -271,6 +316,9 @@ const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 256 * 1024;
 const MAX_FILES: usize = 2000;
 const MAX_ENTRIES: usize = 10000;
+/// A resume looks for one transcript, so it may read past the import budget,
+/// but a missing transcript must not make every attempt read everything.
+const MAX_TARGETED_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ROWS: usize = 20000;
 
 // Open each component relative to an already-open directory, refusing symlinks
@@ -383,6 +431,17 @@ fn scan_roots(
     roots: &[(String, std::path::PathBuf)],
     now: chrono::DateTime<chrono::Utc>,
 ) -> ScanData {
+    scan_roots_matching(roots, now, None)
+}
+
+fn scan_roots_matching(
+    roots: &[(String, std::path::PathBuf)],
+    now: chrono::DateTime<chrono::Utc>,
+    source_id: Option<&str>,
+) -> ScanData {
+    // Resume searches for one known identity. Keep traversal and per-file
+    // limits, but don't stop because unrelated transcripts used the import budget.
+    let importing = source_id.is_none();
     let mut data = ScanData::default();
     let mut entries_seen = 0;
     let mut files_seen = 0;
@@ -394,7 +453,10 @@ fn scan_roots(
         }
         let mut stack = vec![(root.clone(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
-            if entries_seen >= MAX_ENTRIES || files_seen >= MAX_FILES || bytes >= MAX_TOTAL_BYTES {
+            if entries_seen >= MAX_ENTRIES
+                || (importing && (files_seen >= MAX_FILES || bytes >= MAX_TOTAL_BYTES))
+                || (!importing && bytes >= MAX_TARGETED_TOTAL_BYTES)
+            {
                 warning(
                     &mut data,
                     "Local session discovery reached safety limits; some sessions were not scanned",
@@ -453,23 +515,37 @@ fn scan_roots(
                     continue;
                 }
                 files_seen += 1;
-                if files_seen > MAX_FILES {
+                if importing && files_seen > MAX_FILES {
                     warning(&mut data, "Local session file limit reached");
+                    return data;
+                }
+                // One directory can hold a whole project's sessions, so the
+                // targeted cap is checked per file, not per directory.
+                if !importing && bytes >= MAX_TARGETED_TOTAL_BYTES {
+                    warning(&mut data, "Local session lookup reached its byte limit");
                     return data;
                 }
                 let size = entry
                     .metadata()
                     .map(|m| m.len())
                     .unwrap_or(MAX_FILE_BYTES + 1);
-                if size > MAX_FILE_BYTES || bytes.saturating_add(size) > MAX_TOTAL_BYTES {
+                let budget = if importing { MAX_TOTAL_BYTES - bytes } else { MAX_FILE_BYTES };
+                if size > MAX_FILE_BYTES.min(budget) {
                     warning(&mut data, "Skipped session exceeding byte limits");
                     continue;
                 }
-                match read_rows(&entry.path(), MAX_TOTAL_BYTES - bytes) {
+                match read_rows(&entry.path(), budget) {
                     Ok((rows, actual_bytes)) => {
                         bytes += actual_bytes;
                         match parse_rows(provider, &rows) {
                             Some(session) => {
+                                if let Some(source_id) = source_id {
+                                    if session.source_id == source_id {
+                                        data.sessions.push(session);
+                                        return data;
+                                    }
+                                    continue;
+                                }
                                 let time =
                                     chrono::DateTime::parse_from_rfc3339(&session.last_active_at)
                                         .unwrap()
@@ -494,7 +570,9 @@ fn scan_roots(
                         }
                     }
                     Err(message) => {
-                        bytes += MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - bytes);
+                        // `budget` is what this file was allowed to read; a
+                        // targeted lookup can be past the import total here.
+                        bytes += MAX_FILE_BYTES.min(budget);
                         warning(&mut data, message);
                     }
                 }
@@ -593,7 +671,7 @@ fn import_service(
     result.warnings = warnings;
     Ok(result)
 }
-fn configured_roots() -> Result<Vec<(String, std::path::PathBuf)>, String> {
+pub(crate) fn configured_roots() -> Result<Vec<(String, std::path::PathBuf)>, String> {
     let home = dirs::home_dir().ok_or("home_directory_unavailable")?;
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(std::path::PathBuf::from)
@@ -671,6 +749,93 @@ mod tests {
             format!("/synthetic/{project}")
         }
     }
+    #[test]
+    fn local_import_resume_recovers_legacy_native_ids_even_for_old_transcripts() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().to_str().unwrap();
+        let timestamp = "2024-01-01T12:00:00Z";
+        let native_id = Uuid::from_u128(42);
+        for provider in ["claude", "codex"] {
+            let folder = root.path().canonicalize().unwrap().join(provider);
+            std::fs::create_dir(&folder).unwrap();
+            let rows = if provider == "claude" {
+                vec![json!({"sessionId": native_id, "cwd": cwd, "timestamp": timestamp,
+                    "type": "user", "message": {"role": "user", "content": "Previous request"}})]
+            } else {
+                vec![
+                    json!({"type": "session_meta", "timestamp": timestamp, "payload": {"id": native_id, "cwd": cwd}}),
+                    json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Previous request"}}),
+                ]
+            };
+            let parsed = parse_rows(provider, &rows).unwrap();
+            assert_eq!(parsed.native_id, native_id);
+            assert_ne!(parsed.source_id, native_id.to_string());
+            let resume = ImportResume {
+                source_id: parsed.source_id,
+                provider: provider.into(),
+                cwd: cwd.into(),
+                native_id: None,
+            };
+            let file = if provider == "claude" {
+                let project = folder.join("project");
+                std::fs::create_dir(&project).unwrap();
+                project.join("session.jsonl")
+            } else {
+                folder.join("rollout-session.jsonl")
+            };
+            let roots = || Ok(vec![(provider.to_string(), folder.clone())]);
+            let transcript = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+            std::fs::write(&file, &transcript).unwrap();
+            assert!(scan_roots(&roots().unwrap(), chrono::Utc::now()).sessions.is_empty());
+            assert_eq!(resume.resolve_native_id(roots).unwrap(), native_id);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), transcript);
+            std::fs::rename(&file, folder.join("session.moved")).unwrap();
+            assert!(resume.resolve_native_id(roots).unwrap_err().contains("could not be found"));
+        }
+    }
+
+    #[test]
+    fn local_import_resume_searches_past_the_discovery_file_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        for index in 0..MAX_FILES {
+            std::fs::write(folder.join(format!("rollout-{index:04}.jsonl")), "").unwrap();
+        }
+        let native_id = Uuid::from_u128(42);
+        let cwd = folder.to_str().unwrap();
+        let rows = [
+            json!({"type": "session_meta", "timestamp": "2026-09-29T10:00:00Z",
+                "payload": {"id": native_id, "cwd": cwd}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Previous request"}}),
+        ];
+        let parsed = parse_rows("codex", &rows).unwrap();
+        let path = folder.join("rollout-target.jsonl");
+        std::fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        let resume = ImportResume {
+            source_id: parsed.source_id,
+            provider: "codex".into(),
+            cwd: cwd.into(),
+            native_id: None,
+        };
+        assert_eq!(resume.resolve_native_id(|| Ok(vec![("codex".into(), folder)])).unwrap(), native_id);
+    }
+
+    #[test]
+    fn local_import_resume_refuses_wrong_provider_remote_and_missing_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let mut resume = ImportResume {
+            source_id: "source".into(),
+            provider: "codex".into(),
+            cwd: root.path().to_string_lossy().into_owned(),
+            native_id: Some(Uuid::from_u128(42)),
+        };
+        assert!(resume.validate_location("codex", false).is_ok());
+        assert!(resume.validate_location("claude", false).unwrap_err().contains("original provider"));
+        assert!(resume.validate_location("codex", true).unwrap_err().contains("computer"));
+        resume.cwd = root.path().join("missing").to_string_lossy().into_owned();
+        assert!(resume.validate_location("codex", false).unwrap_err().contains("directory is unavailable"));
+    }
+
     #[test]
     fn local_import_cwd_requires_platform_absolute_paths_for_both_providers() {
         for provider in ["claude", "codex"] {

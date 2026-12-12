@@ -1,11 +1,8 @@
 //! `/btw` side chats: an ephemeral, read-only fork of a chat's provider
 //! session that answers a side question without touching the main thread.
 //!
-//! A side chat owns its own provider process (a dedicated Claude sidecar or
-//! `codex app-server`), so it can run while the main turn keeps streaming and
-//! closing it disposes everything it started. Nothing here is written to the
-//! chat database or routed through the main event bridge: the fork never
-//! appears in the sidebar, history or transcript.
+//! Provider sessions stay separate from the main conversation. The
+//! command layer saves their questions and answers in SQLite.
 //!
 //! Wire shapes were confirmed against the installed CLIs (codex-cli 0.162.1,
 //! Claude Code 2.1.299 with agent SDK 0.2.114):
@@ -74,7 +71,13 @@ pub fn supports_native_fork(provider: ProviderKind) -> bool {
 
 /// Whether `provider` can fork a side chat. Refusals are user-facing.
 pub fn ensure_side_chat_supported(provider: ProviderKind) -> Result<(), String> {
-    if supports_native_fork(provider) {
+    if supports_native_fork(provider)
+        || (cfg!(target_os = "linux")
+            && matches!(
+                provider,
+                ProviderKind::Cursor | ProviderKind::OpenCode | ProviderKind::Hermes
+            ))
+    {
         return Ok(());
     }
     Err(format!(
@@ -409,14 +412,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_claude_and_codex_fork_side_chats() {
+    fn side_chats_require_a_read_only_adapter() {
         assert!(ensure_side_chat_supported(ProviderKind::Claude).is_ok());
         assert!(ensure_side_chat_supported(ProviderKind::Codex).is_ok());
+        for provider in [
+            ProviderKind::Cursor,
+            ProviderKind::OpenCode,
+            ProviderKind::Hermes,
+        ] {
+            assert_eq!(
+                ensure_side_chat_supported(provider).is_ok(),
+                cfg!(target_os = "linux")
+            );
+        }
         for (provider, label) in [
-            (ProviderKind::Cursor, "Cursor"),
             (ProviderKind::Grok, "Grok"),
-            (ProviderKind::OpenCode, "OpenCode"),
-            (ProviderKind::Hermes, "Hermes"),
+            (ProviderKind::Antigravity, "Antigravity"),
             (ProviderKind::Acp, "custom agents"),
         ] {
             assert_eq!(

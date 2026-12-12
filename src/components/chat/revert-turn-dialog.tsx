@@ -1,3 +1,4 @@
+import { useId, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,7 +17,7 @@ interface RevertTurnDialogProps {
   turnCount: number;
   reverting: boolean;
   onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
+  onConfirm: (restoreFiles: boolean) => void;
 }
 
 export function RevertTurnDialog({
@@ -27,6 +28,8 @@ export function RevertTurnDialog({
   onConfirm,
 }: RevertTurnDialogProps) {
   const later = Math.max(0, turnCount - 1);
+  const choiceName = useId();
+  const [restoreFiles, setRestoreFiles] = useState(true);
   return (
     <AlertDialog
       open={checkpoint !== null}
@@ -42,14 +45,33 @@ export function RevertTurnDialog({
               : `Revert this turn and ${later} later ${later === 1 ? "turn" : "turns"}?`}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            Codemux puts the workspace files back to how they were before this
-            turn, rewinds the agent&apos;s conversation, and removes{" "}
-            {turnCount > 1 ? `these ${turnCount} turns` : "the turn"} from the
-            transcript. Your prompt goes back into the composer. Right after
-            reverting you can restore the current files; the conversation
-            cannot be brought back.
+            This permanently removes{" "}
+            {turnCount > 1 ? `these ${turnCount} turns` : "this turn"} from the
+            conversation. Your prompt goes back into the composer.
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <fieldset aria-label="What to rewind" disabled={reverting} className="grid gap-2">
+          <label className="flex items-start gap-2 rounded-md p-2 hover:bg-muted">
+            <input
+              type="radio"
+              name={choiceName}
+              checked={restoreFiles}
+              onChange={() => setRestoreFiles(true)}
+              className="mt-0.5 shrink-0 accent-primary"
+            />
+            Rewind conversation and files
+          </label>
+          <label className="flex items-start gap-2 rounded-md p-2 hover:bg-muted">
+            <input
+              type="radio"
+              name={choiceName}
+              checked={!restoreFiles}
+              onChange={() => setRestoreFiles(false)}
+              className="mt-0.5 shrink-0 accent-primary"
+            />
+            Rewind conversation only (keep file changes)
+          </label>
+        </fieldset>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={reverting}>Cancel</AlertDialogCancel>
           <AlertDialogAction
@@ -57,7 +79,7 @@ export function RevertTurnDialog({
             disabled={reverting}
             onClick={(event) => {
               event.preventDefault();
-              onConfirm();
+              onConfirm(restoreFiles);
             }}
             data-testid="revert-turn-confirm"
           >

@@ -34,7 +34,7 @@ use crate::commands::usage::PlanQuotaStore;
 use crate::database::{
     AgentChatCheckpointRecord, AgentChatSearchResult, AgentChatSessionConfig,
     AgentChatSessionMention, AgentChatSessionRecord, AgentChatTurnCheckpointRecord,
-    AgentChatVisibleMessage, DatabaseStore,
+    AgentChatVisibleMessage, ClaudeTurnRevert, DatabaseStore,
 };
 use crate::observability::ObservabilityStore;
 use crate::notifications::AgentNotice;
@@ -1199,6 +1199,11 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
     expected_thread: Option<String>,
     control: Option<NativeControlGuard>,
 ) -> Result<ThreadId, String> {
+    if let Some(cursor) = input.resume_cursor.as_mut().and_then(serde_json::Value::as_object_mut) {
+        cursor.remove("localImport");
+    }
+    let import_handoff = input.extra.as_object_mut()
+        .and_then(|extra| extra.remove("imported_history_thread_id"));
     let native_gate = native_thread_gate(&app, &input.thread_id.0);
     let generation = native_gate.generation();
     verify_native_control(
@@ -1573,6 +1578,22 @@ pub async fn agent_chat_start_session_guarded<R: Runtime>(
         )?;
         if let Some(control) = &control {
             control.verify_start(&app, &input)?;
+        }
+        if let Some(source) = import_handoff.as_ref() {
+            if control.is_some() {
+                return Err("Start a chat with imported history from the chat composer.".into());
+            }
+            let source = source.as_str().ok_or("Invalid imported conversation reference.")?;
+            let workspace_id = workspace.as_deref().ok_or("The destination workspace is unavailable.")?;
+            let db = app.state::<DatabaseStore>();
+            let seed = super::provider_switch::local_import_handoff(&db, source).await?;
+            db.prepare_local_import_handoff(
+                &requested_thread_id,
+                workspace_id,
+                &input.cwd.to_string_lossy(),
+                super::delegation::provider_id(provider),
+                &seed,
+            )?;
         }
         Ok::<(), String>(())
     }.await;
@@ -2292,7 +2313,7 @@ pub async fn agent_chat_list_turn_checkpoints(
     }
     if db
         .get_agent_chat_session(&thread_id)
-        .is_none_or(|session| session.provider != "codex")
+        .is_none_or(|session| !matches!(session.provider.as_str(), "claude" | "codex"))
     {
         return Ok(Vec::new());
     }
@@ -2593,90 +2614,182 @@ fn delete_referenced_chat_images_in(root: &std::path::Path, payloads: &[String])
     }
 }
 
+async fn revert_checkpoint_files(
+    target: &AgentChatTurnCheckpointRecord,
+    restore_files: bool,
+) -> Result<Option<crate::git::GitCheckpoint>, String> {
+    if !restore_files {
+        return Ok(None);
+    }
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || restore_turn_checkpoint_workspace_blocking(&target))
+        .await
+        .map_err(|error| format!("workspace revert task failed: {error}"))?
+        .map(Some)
+}
+
+async fn compensate_revert_files(
+    target: &AgentChatTurnCheckpointRecord,
+    safety: Option<&crate::git::GitCheckpoint>,
+) -> String {
+    let Some(safety) = safety.cloned() else {
+        return String::new();
+    };
+    let safety_ref = safety.ref_name.clone();
+    let target = target.clone();
+    match tokio::task::spawn_blocking(move || compensate_failed_provider_rollback(&target, &safety))
+        .await
+    {
+        Ok(Ok(())) => " The workspace was restored to its pre-revert state.".into(),
+        Ok(Err(error)) => {
+            format!(" Workspace compensation also failed: {error}. The safety ref is {safety_ref}.")
+        }
+        Err(error) => {
+            format!(" Workspace compensation task failed: {error}. The safety ref is {safety_ref}.")
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn agent_chat_revert_turn_checkpoint<R: Runtime>(
     app: AppHandle<R>,
     thread_id: String,
     turn_index: i64,
+    restore_files: Option<bool>,
 ) -> Result<Vec<AgentChatTurnCheckpointRecord>, String> {
     let observability: State<'_, ObservabilityStore> = app.state();
     feature_flag_on(&observability)?;
     if turn_index < 1 {
         return Err("turn_index must be positive".to_string());
     }
-    let session = {
-        let db: State<'_, DatabaseStore> = app.state();
-        db.get_agent_chat_session(&thread_id)
-            .ok_or_else(|| "Chat session not found.".to_string())?
-    };
+    let native_gate = native_thread_gate(&app, &thread_id);
+    let native_generation = native_gate.generation();
+    let _dispatch = native_gate.dispatch.clone().lock_owned().await;
+    super::provider_switch::refuse_while_switching(&thread_id)?;
+    crate::local_session_import::require_live_session(&app, &thread_id)?;
+    if thread_runs_on_device(&app, &thread_id) {
+        return Err("Rewind is unavailable for chats running on another device.".into());
+    }
+    let db: State<'_, DatabaseStore> = app.state();
+    let session = db
+        .get_agent_chat_session(&thread_id)
+        .ok_or("Chat session not found.")?;
     let provider_kind = stored_provider_kind(&session.provider)?;
-    ensure_live_session(&app, provider_kind, &ThreadId(thread_id.clone())).await?;
     let registry: State<'_, ProviderRegistry> = app.state();
     let provider = lookup_provider(&registry, provider_kind).await?;
     if !provider.capabilities().supports_conversation_rollback {
-        return Err("This provider cannot revert its durable conversation history.".to_string());
+        return Err("This provider cannot revert its durable conversation history.".into());
+    }
+    let thread = ThreadId(thread_id.clone());
+    if provider_kind != ProviderKind::Claude {
+        ensure_live_session_locked(
+            &app,
+            provider_kind,
+            &thread,
+            true,
+            None,
+            &native_gate,
+            native_generation,
+            None,
+        )
+        .await?;
+    }
+    let live = provider.has_session(&thread).await;
+    let _timeline = turn_checkpoint_lock_for(&thread_id).lock_owned().await;
+    let subagents: State<'_, SubagentTracker> = app.state();
+    if let Some(busy) =
+        super::chat_fork::source_busy(&*provider, live, &db, &subagents, &thread_id).await?
+    {
+        return Err(busy.refusal("rewind the chat"));
     }
 
-    let _timeline_guard = turn_checkpoint_lock_for(&thread_id).lock_owned().await;
-    super::provider_switch::refuse_while_switching(&thread_id)?;
-    if provider.turn_active(&ThreadId(thread_id.clone())).await {
-        return Err("Wait for the active turn to finish before reverting.".to_string());
-    }
-    let checkpoints = {
-        let db: State<'_, DatabaseStore> = app.state();
-        db.list_agent_chat_turn_checkpoints(&thread_id)
-    };
+    let checkpoints = db.list_agent_chat_turn_checkpoints(&thread_id);
     let target_position = checkpoints
         .iter()
         .position(|checkpoint| checkpoint.turn_index == turn_index)
-        .ok_or_else(|| "That turn no longer has a valid checkpoint.".to_string())?;
-    let target = checkpoints[target_position].clone();
-    let rollback_count = u32::try_from(checkpoints.len() - target_position)
-        .map_err(|_| "Too many turns to revert safely.".to_string())?;
-
-    let restore_target = target.clone();
-    let safety = tokio::task::spawn_blocking(move || {
-        restore_turn_checkpoint_workspace_blocking(&restore_target)
-    })
-    .await
-    .map_err(|error| format!("workspace revert task failed: {error}"))??;
-
-    if let Err(error) = provider
-        .rollback_conversation(ThreadId(thread_id.clone()), rollback_count)
-        .await
-    {
-        let compensation_target = target.clone();
-        let compensation_safety = safety.clone();
-        let compensation = tokio::task::spawn_blocking(move || {
-            compensate_failed_provider_rollback(&compensation_target, &compensation_safety)
+        .ok_or("That turn no longer has a valid checkpoint.")?;
+    let target = &checkpoints[target_position];
+    let original_session_id = session.sdk_session_id.as_deref();
+    let claude_revert = if provider_kind == ProviderKind::Claude {
+        let session_id = original_session_id.ok_or("This chat has no Claude history to rewind.")?;
+        let prompt_id = db.claude_checkpoint_prompt_id(target)?;
+        let staged = super::chat_fork::rewind_claude(&app, &session, session_id, prompt_id).await?;
+        if live {
+            if let Some(busy) =
+                super::chat_fork::source_busy(&*provider, true, &db, &subagents, &thread_id).await?
+            {
+                return Err(busy.refusal("rewind the chat"));
+            }
+            // Evict the full-history query so the next send resumes the cursor
+            // committed below. On failure it can still resume the original.
+            provider
+                .stop_session(thread.clone())
+                .await
+                .map_err(provider_err)?;
+        }
+        Some(ClaudeTurnRevert {
+            original_session_id: session_id,
+            session_id: staged.session_id,
+            prompt_ids: staged.prompt_ids,
         })
-        .await;
-        let compensation_detail = match compensation {
-            Ok(Ok(())) => " The workspace was restored to its pre-revert state.".to_string(),
-            Ok(Err(compensation_error)) => format!(
-                " Workspace compensation also failed: {compensation_error}. The safety ref is {}.",
-                safety.ref_name
-            ),
-            Err(join_error) => format!(
-                " Workspace compensation task failed: {join_error}. The safety ref is {}.",
-                safety.ref_name
-            ),
-        };
-        return Err(format!(
-            "Provider conversation rollback failed: {}{}",
-            provider_err(error),
-            compensation_detail
-        ));
+    } else {
+        None
+    };
+
+    let safety = revert_checkpoint_files(target, restore_files.unwrap_or(true)).await?;
+    if claude_revert.is_none() {
+        let rollback_count = u32::try_from(checkpoints.len() - target_position)
+            .map_err(|_| "Too many turns to revert safely.")?;
+        if let Err(error) = provider
+            .rollback_conversation(thread.clone(), rollback_count)
+            .await
+        {
+            let compensation = compensate_revert_files(target, safety.as_ref()).await;
+            return Err(format!(
+                "Provider conversation rollback failed: {}{compensation}",
+                provider_err(error)
+            ));
+        }
     }
 
-    let outcome = {
-        let db: State<'_, DatabaseStore> = app.state();
-        db.finalize_agent_chat_turn_revert(
-            &thread_id,
-            target.turn_index,
-            target.transcript_cutoff_id,
-        )?
+    let new_cursor = claude_revert
+        .as_ref()
+        .map(|revert| match revert.session_id {
+            Some(id) => serde_json::json!({ "resume": id }),
+            None => serde_json::Value::Null,
+        });
+    let outcome = match db.finalize_agent_chat_turn_revert(
+        &thread_id,
+        target.turn_index,
+        target.transcript_cutoff_id,
+        claude_revert,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) if new_cursor.is_some() => {
+            let compensation = compensate_revert_files(target, safety.as_ref()).await;
+            return Err(format!("{error}{compensation}"));
+        }
+        Err(error) => return Err(error),
     };
+    if let Some(resume_cursor) = new_cursor {
+        fan_out_to_thread_channels(
+            &app,
+            &thread,
+            &AgentChatEventPayload {
+                thread_id: thread.clone(),
+                event: ProviderRuntimeEvent::ResumeCursorUpdated {
+                    thread_id: thread.clone(),
+                    resume_cursor,
+                },
+                persisted_id: None,
+                retained_images: Vec::new(),
+            },
+        );
+        let _ = app.emit(
+            "chat-shell-changed",
+            serde_json::json!({ "thread_ids": [&thread_id] }),
+        );
+    }
     for (repo_path, ref_name) in outcome.removed_refs {
         if let Err(error) =
             crate::git::git_checkpoint_delete_ref(std::path::Path::new(&repo_path), &ref_name)
@@ -2692,17 +2805,23 @@ pub async fn agent_chat_revert_turn_checkpoint<R: Runtime>(
         let db: State<'_, DatabaseStore> = app.state();
         db.list_agent_chat_turn_checkpoints(&thread_id)
     };
-    revert_undos().lock().unwrap().insert(
-        thread_id.clone(),
-        TurnRevertUndo {
-            repo_path: target.repo_path.clone(),
-            safety,
-            remaining_turns: remaining_checkpoints
-                .iter()
-                .map(|checkpoint| checkpoint.turn_index)
-                .collect(),
-        },
-    );
+    {
+        let mut undos = revert_undos().lock().unwrap();
+        undos.remove(&thread_id);
+        if let Some(safety) = safety {
+            undos.insert(
+                thread_id.clone(),
+                TurnRevertUndo {
+                    repo_path: target.repo_path.clone(),
+                    safety,
+                    remaining_turns: remaining_checkpoints
+                        .iter()
+                        .map(|checkpoint| checkpoint.turn_index)
+                        .collect(),
+                },
+            );
+        }
+    }
     let payload = AgentChatTurnCheckpointRevertedEventPayload {
         thread_id: ThreadId(thread_id),
         turn_index,
@@ -3212,6 +3331,7 @@ pub(super) async fn ensure_live_session_guarded<R: Runtime>(
         control,
         &gate,
         generation,
+        None,
     )
     .await
 }
@@ -3224,9 +3344,13 @@ async fn ensure_live_session_locked<R: Runtime>(
     control: Option<&NativeControlGuard>,
     gate: &ThreadGate,
     generation: u64,
+    local_import: Option<&crate::local_session_import::ImportResume>,
 ) -> Result<(), String> {
+    let require_original = require_original || local_import.is_some();
     verify_native_control(app, provider_kind, &thread_id.0, control, gate, generation)?;
-    crate::local_session_import::require_live_session(app, &thread_id.0)?;
+    if local_import.is_none() {
+        crate::local_session_import::require_live_session(app, &thread_id.0)?;
+    }
     let registry: State<'_, ProviderRegistry> = app.state();
     let impl_ = lookup_provider(&registry, provider_kind).await?;
     // Fast path: a live session already exists, so no need to serialize
@@ -3291,6 +3415,9 @@ async fn ensure_live_session_locked<R: Runtime>(
         app,
         Some(pane_workspace.as_deref().unwrap_or(&record.workspace_id)),
     )?;
+    if let Some(import) = local_import {
+        import.validate_location(super::delegation::provider_id(provider_kind), device.is_some())?;
+    }
     let (cwd, remote) = match device.as_ref() {
         Some(device) => {
             ensure_provider_runs_on_devices(provider_kind)?;
@@ -3300,9 +3427,7 @@ async fn ensure_live_session_locked<R: Runtime>(
             )
         }
         None => (
-            record
-                .cwd
-                .as_deref()
+            local_import.map(|import| import.cwd.as_str()).or(record.cwd.as_deref())
                 .filter(|s| !s.is_empty())
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
@@ -3326,15 +3451,45 @@ async fn ensure_live_session_locked<R: Runtime>(
         }
         None => (None, None),
     };
-    let rebuild = crate::provider_accounts::rebuild_env(
-        app,
-        provider_kind,
-        &thread_id.0,
-        record.sdk_session_id.as_deref(),
-        env,
-        device.is_some(),
-    );
-    let env = rebuild.env;
+    let (env, native) = if let Some(import) = local_import {
+        let native = match record.sdk_session_id.clone() {
+            Some(id) => id,
+            None => if let Some(id) = import.native_id {
+                id.to_string()
+            } else {
+                let source = import.source_id.clone();
+                let import = import.clone();
+                let native_id = tauri::async_runtime::spawn_blocking(move || {
+                    import.resolve_native_id(crate::local_session_import::configured_roots)
+                })
+                .await
+                .map_err(|error| error.to_string())??;
+                // Caching only saves a later rescan; the resolved id is enough to resume.
+                if let Err(error) = app.state::<DatabaseStore>().set_local_import_native_id(&thread_id.0, &source, native_id) {
+                    log::warn!("Could not cache the imported session id for {}: {error}", thread_id.0);
+                }
+                native_id.to_string()
+            },
+        };
+        // CLI imports live under the CLI's own login and transcript home.
+        let env = env.map(|mut env| {
+            env.remove("CLAUDE_CONFIG_DIR");
+            env.remove("CODEX_HOME");
+            env.remove(crate::provider_accounts::SESSION_ACCOUNT_ENV);
+            env
+        });
+        (env, Some(native))
+    } else {
+        let rebuild = crate::provider_accounts::rebuild_env(
+            app,
+            provider_kind,
+            &thread_id.0,
+            record.sdk_session_id.as_deref(),
+            env,
+            device.is_some(),
+        );
+        (rebuild.env, rebuild.native)
+    };
 
     // A cold process has not discovered this checkout's MCP tools yet. A
     // Codex resume compares its saved catalog against the live registry, so
@@ -3355,7 +3510,7 @@ async fn ensure_live_session_locked<R: Runtime>(
             tokio::time::timeout(std::time::Duration::from_secs(8), prime).await,
             Ok(Ok(true))
         );
-        if !ready && provider_kind == ProviderKind::Codex && rebuild.native.is_some() {
+        if !ready && provider_kind == ProviderKind::Codex && native.is_some() {
             return Err("MCP tools are still starting; retry this chat when discovery completes.".into());
         }
     }
@@ -3366,9 +3521,10 @@ async fn ensure_live_session_locked<R: Runtime>(
     // dead id. Best-effort clear the column so no later rebuild reuses it.
     // Codex / OpenCode carry their own cursor shapes and are untouched, and
     // a device's session files aren't on this computer to check.
-    let resume_cursor = match rebuild.native.as_ref() {
+    let mut resume_cursor = match native.as_ref() {
         Some(id)
-            if provider_kind == ProviderKind::Claude
+            if local_import.is_none()
+                && provider_kind == ProviderKind::Claude
                 && device.is_none()
                 && crate::provider_accounts::claude_session_missing(env.as_ref(), id) =>
         {
@@ -3395,6 +3551,9 @@ async fn ensure_live_session_locked<R: Runtime>(
         None => None,
     };
 
+    if let Some(cursor) = resume_cursor.as_mut().filter(|_| local_import.is_some()) {
+        cursor["localImport"] = true.into();
+    }
     if require_original && resume_cursor.is_none() {
         return Err("The original conversation cannot be resumed.".into());
     }
@@ -3435,6 +3594,8 @@ async fn ensure_live_session_locked<R: Runtime>(
     let recorded_turn_mode = (provider_kind == ProviderKind::Codex)
         .then(|| app.state::<DatabaseStore>().agent_chat_turn_mode(&thread_id.0))
         .flatten();
+    let fresh_context = resume_cursor.is_none()
+        && app.state::<DatabaseStore>().needs_fresh_context_session(&thread_id.0);
     let build_input = |resume_cursor: Option<serde_json::Value>| StartSessionInput {
         thread_id: thread_id.clone(),
         cwd: cwd.clone(),
@@ -3442,7 +3603,7 @@ async fn ensure_live_session_locked<R: Runtime>(
         // an explicit new user override; shared setters apply that separately.
         model: if provider_kind == ProviderKind::Acp { None } else { record.model.clone() },
         resume_cursor,
-        fresh_session: false,
+        fresh_session: fresh_context,
         permission_mode: permission_mode.clone(),
         effort: if provider_kind == ProviderKind::Acp { None } else { record.effort.clone() },
         context_window: record.context_window.clone(),
@@ -3496,6 +3657,7 @@ async fn ensure_live_session_locked<R: Runtime>(
             }
             impl_.start_session_with_cancellation(fresh, Some(cancellation)).await.map_err(provider_err)?
         }
+        Err(err) if local_import.is_some() => return Err(err.to_string()),
         Err(err) => return Err(provider_err(err)),
     };
     if let Some(cursor) = session.resume_cursor.as_ref() {
@@ -3899,10 +4061,9 @@ async fn send_turn_internal<R: Runtime>(
     let control = context.control.clone();
     let native_gate = native_thread_gate(&app, &input.thread_id.0);
     let native_generation = native_gate.generation();
-    // ACP applies this option to the whole live session (including queued
-    // turns), not a turn sandbox. The existing permission setter owns that
-    // mutation and its live/persisted witness.
-    if input.permission_mode_override.is_some()
+    // ACP session settings use the permission setter. Ask travels with
+    // the turn and is handled separately by the adapter.
+    if input.permission_mode_override.as_deref().is_some_and(|mode| mode != "ask")
         && matches!(provider, ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Antigravity)
     {
         return Err("unsupported_permission_override: use the native session permission setter for ACP providers".into());
@@ -3920,7 +4081,21 @@ async fn send_turn_internal<R: Runtime>(
             control.verify_mode(Some(mode))?;
         }
     }
-    crate::local_session_import::require_live_session(&app, &input.thread_id.0)?;
+    let local_import = if human {
+        app.state::<DatabaseStore>().local_import_resume(&input.thread_id.0)?
+    } else {
+        None
+    };
+    if local_import.is_none() {
+        crate::local_session_import::require_live_session(&app, &input.thread_id.0)?;
+    } else if let Some(import) = &local_import {
+        // Check before the live-session fast path, including a stale provider on
+        // a client or a workspace that has moved since the previous send.
+        import.validate_location(
+            super::delegation::provider_id(provider),
+            thread_runs_on_device(&app, &input.thread_id.0),
+        ).map_err(|error| format!("{}{error}", crate::local_session_import::RESUME_ERROR))?;
+    }
     if provider == ProviderKind::Hermes && !input.skill_ids.is_empty() {
         return Err("unsupported: Hermes owns its native skills; projected Codemux skills cannot be injected".into());
     }
@@ -3933,7 +4108,7 @@ async fn send_turn_internal<R: Runtime>(
     feature_flag_on(&observability)?;
     let hermes_gate = matches!(provider, ProviderKind::Hermes | ProviderKind::Acp).then(|| hermes_send_gate(&input.thread_id.0));
     let send_generation = hermes_gate.as_ref().map(|gate| gate.cancelled.load(Ordering::SeqCst));
-    if human {
+    if human && context.context_retry.is_none() {
         crate::delegation::app::user_activity(&app, &input.thread_id.0, false)?;
         let db: State<'_, DatabaseStore> = app.state();
         super::usage_resume::forget_on_user_activity(&db, &input.thread_id.0);
@@ -3998,6 +4173,11 @@ async fn send_turn_internal<R: Runtime>(
         let db: State<'_, DatabaseStore> = app.state();
         super::usage_resume::forget_on_user_activity(&db, &input.thread_id.0);
     }
+    if let Some(retry) = &context.context_retry {
+        super::context_handoff::prepare(
+            &app, provider, &input.thread_id, &TurnId(retry.failed_turn.clone()), Some(retry),
+        ).await?;
+    }
     // Auto-resume: if the provider's session map has no live session for
     // this thread (e.g. the app was restarted), rebuild it from the
     // persisted row before the turn so the user never sees a
@@ -4010,10 +4190,15 @@ async fn send_turn_internal<R: Runtime>(
         control.as_ref(),
         &native_gate,
         native_generation,
+        local_import.as_ref(),
     )
     .await;
-    if let Err(error)=restored {
-        return Err(error);
+    if let Err(error) = restored {
+        return Err(if local_import.is_some() {
+            format!("{}{error}", crate::local_session_import::RESUME_ERROR)
+        } else {
+            error
+        });
     }
     verify_native_control(
         &app,
@@ -4342,6 +4527,11 @@ async fn send_turn_internal<R: Runtime>(
     // unaffected.
     match &result.queued_id {
         None => {
+            // Correlate the replacement native turn to the original bubble.
+            // The delivery retains its own independent retry nonce.
+            if let Some(retry) = &context.context_retry {
+                provenance.message_id = Some(retry.original_message_id.clone());
+            }
             persist_and_deliver_user_message(
                 &app,
                 &db,
@@ -4353,7 +4543,8 @@ async fn send_turn_internal<R: Runtime>(
                 result.steered,
                 &provenance,
                 Some(&input.text),
-                true,
+                input.permission_mode_override.as_deref() == Some("ask"),
+                context.context_retry.is_none(),
             );
         }
         // Queued: stash the (already-on-disk) image records and the
@@ -5247,6 +5438,7 @@ fn persist_user_message(
     steered: bool,
     provenance: &crate::agent_provider::message::MessageProvenance,
     agent_text: Option<&str>,
+    ask: bool,
 ) -> Option<i64> {
     let mut user_msg = serde_json::json!({
         "type": "user_message",
@@ -5255,6 +5447,9 @@ fn persist_user_message(
     });
     if let Some(agent_text) = agent_text.filter(|agent_text|*agent_text != text) {
         user_msg["agent_text"] = serde_json::json!(agent_text);
+    }
+    if ask {
+        user_msg["ask_turn"] = serde_json::Value::Bool(true);
     }
     if steered {
         user_msg["steered_turn_id"] = serde_json::json!(turn_id);
@@ -5295,18 +5490,19 @@ fn persist_and_deliver_user_message<R: Runtime>(
     steered: bool,
     provenance: &crate::agent_provider::message::MessageProvenance,
     agent_text: Option<&str>,
+    ask: bool,
     deliver: bool,
 ) {
     let gate = native_thread_gate(app, thread_id);
     let _delivery = gate.transcript_delivery.lock().unwrap();
     let row_id = persist_user_message(
-        db, thread_id, text, images, client_nonce, turn_id, steered, provenance, agent_text,
+        db, thread_id, text, images, client_nonce, turn_id, steered, provenance, agent_text, ask,
     );
     if row_id.is_some() {
         crate::plugins::platform_transport::committed(app, thread_id);
     }
-    bind_turn_checkpoint_transcript(app, db, thread_id, client_nonce, row_id);
     if !steered {
+        bind_turn_checkpoint_transcript(app, db, thread_id, client_nonce, row_id);
         super::turn_diff::on_turn_bound(app, thread_id, client_nonce, &turn_id.0);
     }
     if deliver {
@@ -5314,6 +5510,44 @@ fn persist_and_deliver_user_message<R: Runtime>(
             app, thread_id, row_id, text, images, client_nonce, steered.then_some(turn_id), provenance,
         );
     }
+}
+
+/// The native writer can acknowledge a prompt before its transcript write.
+pub(super) fn persist_recovered_context_prompt<R: Runtime>(
+    app: &AppHandle<R>,
+    db: &DatabaseStore,
+    input: &SendTurnCommandInput,
+    turn: &TurnId,
+    provenance: &crate::agent_provider::message::MessageProvenance,
+) {
+    let mut images = Vec::new();
+    if let (Some(staging), Some(thread_dir)) = (
+        chat_images_staging_dir(),
+        chat_images_dir(&input.thread_id.0),
+    ) {
+        for image in &input.images {
+            // The original send finalized its images before the receipt.
+            let finalized = match classify_chat_image_ref(&staging, &thread_dir, &image.path) {
+                Ok(ChatImageRefLocation::ThreadLocal(path)) => Some(path),
+                Ok(ChatImageRefLocation::Staged(path)) => path.file_name().map(|name| thread_dir.join(name)),
+                Err(_) => None,
+            };
+            if let Some(path) = finalized.filter(|path| path.is_file()) {
+                images.push(PersistedChatImage {
+                    path: path.to_string_lossy().into_owned(),
+                    media_type: image.media_type.clone(),
+                });
+            }
+        }
+    }
+    persist_and_deliver_user_message(
+        app, db, &input.thread_id.0,
+        input.display_text.as_deref().unwrap_or(&input.text),
+        &images, input.client_nonce.as_deref(), turn, false, provenance,
+        Some(&input.text),
+        input.permission_mode_override.as_deref() == Some("ask"),
+        true,
+    );
 }
 
 /// Derive a short dropdown title from the first user turn's text.
@@ -5802,14 +6036,19 @@ pub async fn agent_chat_respond_to_request_guarded<R: Runtime>(
 ) -> Result<(), String> {
     // An answer to a user-input request (AskUserQuestion and its kin) grants
     // no tool permission, so a supervised controller may send one.
+    let is_question = || app.try_state::<NativeControlState>().is_some_and(|state| {
+        state.request_is_user_question(&thread_id.0, &request_id.0)
+    });
     let answers_question = control.is_some()
-        && matches!(decision, ApprovalDecision::Allow { updated_input: Some(_), .. })
-        && app.try_state::<NativeControlState>().is_some_and(|state| {
-            state.request_kind(&thread_id.0, &request_id.0).as_deref() == Some("user-input")
-        });
+        && matches!(decision, ApprovalDecision::Allow { updated_input: Some(_), updated_permissions: None })
+        && is_question();
+    let from_agent = control.as_ref().is_some_and(|control| control.caller.thread_id().is_some());
     if let Some(control) = &control {
         control.verify_target(provider, &thread_id.0)?;
         control.verify(&app)?;
+        if from_agent && !answers_question {
+            return Err("permission_denied: only a user-input question can be answered by an agent".into());
+        }
         if control.caller.access != crate::agent_control::ControlAccess::FullAccess
             && !answers_question
             && !matches!(
@@ -5856,6 +6095,9 @@ pub async fn agent_chat_respond_to_request_guarded<R: Runtime>(
                 "stale_provider_callback: no current-process request matches this ID".into(),
             );
         }
+    }
+    if from_agent && !is_question() {
+        return Err("stale_provider_callback: the user-input question is no longer pending".into());
     }
     let dispatch_decision = if control.is_some()
         && !answers_question
@@ -6574,7 +6816,7 @@ pub async fn agent_chat_stop_session_guarded<R: Runtime>(
 
 /// Stops the session; the caller holds the thread's activity and dispatch
 /// locks.
-async fn stop_session_locked<R: Runtime>(
+pub(super) async fn stop_session_locked<R: Runtime>(
     app: &AppHandle<R>,
     provider: &dyn AgentProvider,
     thread_id: ThreadId,
@@ -6631,8 +6873,26 @@ pub(crate) async fn restart_session_holding_gate<R: Runtime, T>(
         });
     }
     let value = between.await?;
-    ensure_live_session_locked(app, provider, thread_id, false, None, &gate, generation).await?;
+    ensure_live_session_locked(app, provider, thread_id, false, None, &gate, generation, None).await?;
     Ok(value)
+}
+
+pub(super) async fn start_fresh_with_context<R: Runtime>(
+    app: &AppHandle<R>, thread: &ThreadId, turn: &TurnId,
+) -> Result<(), String> {
+    let observability: State<'_, ObservabilityStore> = app.state();
+    feature_flag_on(&observability)?;
+    let _activity = super::usage_resume::activity_lock(&thread.0).lock_owned().await;
+    let gate = native_thread_gate(app, &thread.0);
+    let generation = gate.generation();
+    let _dispatch = gate.dispatch.clone().lock_owned().await;
+    let db = app.state::<DatabaseStore>();
+    let record = db.get_agent_chat_session(&thread.0).ok_or("Conversation was removed.")?;
+    let provider = serde_json::from_value(serde_json::Value::String(record.provider))
+        .map_err(|error| error.to_string())?;
+    verify_native_control(app, provider, &thread.0, None, &gate, generation)?;
+    super::context_handoff::prepare(app, provider, thread, turn, None).await?;
+    ensure_live_session_locked(app, provider, thread, false, None, &gate, generation, None).await
 }
 
 /// Fire-and-forget cleanup for chat sessions whose owning pane/tab/workspace
@@ -6832,7 +7092,7 @@ pub async fn agent_chat_list_session_mentions(
 /// Roughly 6k tokens for prose, which is enough for original intent plus
 /// recent progress without allowing three attached sessions to consume an
 /// entire modern model context window.
-const SESSION_HANDOFF_CHAR_BUDGET: usize = 24_000;
+pub(super) const SESSION_HANDOFF_CHAR_BUDGET: usize = 24_000;
 const SESSION_HANDOFF_OPENING_BUDGET: usize = 4_000;
 const SESSION_SUMMARY_CHUNK_BUDGET: usize = 60_000;
 const SESSION_SUMMARY_OUTPUT_BUDGET: usize = 12_000;
@@ -6923,14 +7183,14 @@ fn render_visible_message(message: &AgentChatVisibleMessage) -> String {
     } else {
         "User"
     };
-    format!("{role}:\n{}", message.content.trim())
+    format!("{role}:\n{}", message.content)
 }
 
 /// Preserve the opening task and pack the newest visible turns backwards into
 /// the remaining budget. This gives a receiving provider both the original
 /// goal and the current state of play; old middle turns are the least useful
 /// part of a handoff and are omitted first.
-fn build_session_handoff(
+pub(super) fn build_session_handoff(
     messages: &[AgentChatVisibleMessage],
     budget: usize,
 ) -> (String, u32, bool) {
@@ -6965,7 +7225,10 @@ fn build_session_handoff(
     let opening_text = clip_chars_start(&opening.1, opening_budget);
     let omission = "[… earlier conversation omitted …]";
     let fixed_chars = opening_text.chars().count() + omission.chars().count() + 4;
-    let mut remaining = budget.saturating_sub(fixed_chars);
+    if fixed_chars > budget {
+        return (clip_chars_start(&opening.1, budget), 1, true);
+    }
+    let mut remaining = budget - fixed_chars;
     let mut tail: Vec<(usize, String)> = Vec::new();
 
     for (index, entry) in rendered.iter().rev() {
@@ -8935,6 +9198,7 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
                 *steered,
                 &pending.provenance,
                 pending.replay.as_ref().map(|r|r.prompt.as_str()),
+                pending.replay.as_ref().and_then(|replay| replay.permission_mode_override.as_deref()) == Some("ask"),
                 deliver,
             );
         }
@@ -8999,6 +9263,12 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
     if let Some(state) = app.try_state::<NativeControlState>() {
         state.observe_event(&event);
     }
+    let retry_context = app.try_state::<DatabaseStore>().is_some_and(|db| {
+        super::context_handoff::record(&db, &event).unwrap_or_else(|error| {
+            log::error!("Could not journal context handoff: {error}");
+            false
+        })
+    });
     // Durable events share this gate with prompt and question writes. A
     // pane can advance its replay cursor as soon as it receives a row, so
     // the next producer must wait through delivery as well as persistence.
@@ -9151,6 +9421,11 @@ pub fn forward_event<R: Runtime>(app: &AppHandle<R>, mut event: ProviderRuntimeE
         effect.run(app);
     }
     super::restart_resume::on_event(app, &payload.event);
+    if retry_context {
+        if let ProviderRuntimeEvent::TurnCompleted { thread_id, turn_id, .. } = &payload.event {
+            super::context_handoff::spawn(app.clone(), thread_id.0.clone(), turn_id.0.clone());
+        }
+    }
     if crate::agent_control::wait::wakes_waiters(&payload.event) {
         crate::agent_control::wait::signal(thread_id_for_event(&payload.event).as_ref().map(|thread| thread.0.as_str()));
     }
@@ -9308,9 +9583,8 @@ enum SnapshotClass {
 ///
 /// 1. an explicit **monitor** wins over everything — a background bash
 ///    watch loop is exactly that case, and it must show the badge;
-/// 2. otherwise **background** wins over any agent claim, including a
-///    nested subagent's, because a row that is not a registered top-level
-///    launch must never be what holds the run open;
+/// 2. otherwise **background** wins over an agent claim. A detached
+///    shell job must never be what holds the run open;
 /// 3. otherwise the provider's explicit word, or silence.
 fn classify_snapshot(snapshot: &crate::agent_provider::SubagentSnapshot) -> SnapshotClass {
     if snapshot.task_kind == Some(SubagentTaskKind::Monitor) {
@@ -10055,6 +10329,7 @@ fn map_event_to_pane_status(
         | ProviderRuntimeEvent::RequestResolved { .. } => Some(PaneStatus::Working),
         ProviderRuntimeEvent::RequestOpened { .. } => Some(PaneStatus::Permission),
         ProviderRuntimeEvent::RequestResponseFailed { .. } => Some(PaneStatus::Review),
+        ProviderRuntimeEvent::SubagentUpdated { subagent, .. } if subagent.metadata_only => None,
         ProviderRuntimeEvent::SubagentUpdated { subagent, .. } => match subagent.status {
             SubagentStatus::Pending | SubagentStatus::Running => {
                 if subagent.subagent_id.is_empty() {
@@ -10154,10 +10429,12 @@ fn map_event_to_pane_status(
         // tool call). The sidebar dot must NOT change; the amber transcript
         // notice is the entire signal.
         | ProviderRuntimeEvent::RunStalled { .. }
+        | ProviderRuntimeEvent::SubagentsTimedOut { .. }
         // A usage-limit notice rides alongside the turn's own settlement,
         // which already moves the dot; the resume schedule is not liveness.
         | ProviderRuntimeEvent::UsageLimitReached { .. }
         | ProviderRuntimeEvent::UsageResumeCancelled { .. }
+        | ProviderRuntimeEvent::ContextHandoff { .. }
         | ProviderRuntimeEvent::ProviderSwitched { .. } => None,
         // A workflow launching/completing doesn't itself imply a pane
         // status transition — the subagents it spawns and the turn it
@@ -10559,17 +10836,9 @@ impl RunActivityTracker {
 /// running stays "Working" indefinitely, because the only exit is a
 /// terminal snapshot that never arrives.
 ///
-/// **Deliberately non-destructive.** The trigger is silence, and silence
-/// cannot distinguish a dead subagent from a live one sitting inside one
-/// long tool call. So the forced path only ever writes a pane status:
-///
-/// * it passes [`SettleOrigin::ForcedBackstop`], which withholds the
-///   detached-browser release — tearing down the browser under a live
-///   subagent would be unrecoverable, while a premature dot is repainted
-///   by the next real event;
-/// * `take_overdue_reviews` tombstones rather than removes the tracker
-///   entry, so a late real completion drains normally, publishes nothing,
-///   and leaves no orphaned entry behind.
+/// The watchdog settles the UI while retaining tracker state and detached
+/// browsers. Silence can also be a long-running tool call, so a later
+/// provider status still updates the child.
 ///
 /// `review_pending` is set exclusively by `TurnCompleted`, so a mid-flight
 /// turn can never be cut short here, and every remaining blocker must have
@@ -10593,6 +10862,16 @@ fn force_settle_overdue_reviews<R: Runtime>(app: &AppHandle<R>, now: SystemTime)
             PaneStatus::Review,
             SettleOrigin::ForcedBackstop,
         );
+        let thread_id = ThreadId(thread_id);
+        let payload = AgentChatEventPayload {
+            thread_id: thread_id.clone(),
+            event: ProviderRuntimeEvent::SubagentsTimedOut {
+                thread_id: thread_id.clone(),
+            },
+            persisted_id: None,
+            retained_images: Vec::new(),
+        };
+        fan_out_to_thread_channels(app, &thread_id, &payload);
     }
 }
 
@@ -10606,10 +10885,8 @@ fn force_settle_overdue_reviews<R: Runtime>(app: &AppHandle<R>, now: SystemTime)
 ///
 /// The same sweep also force-settles an **owed `Review`** that has gone
 /// silent for the same threshold (see [`force_settle_overdue_reviews`]).
-/// That case is not a stall — the turn already completed — so it does more
-/// than advise: it publishes the settled status the run never got. It stops
-/// there, though. It never releases the detached browser and never drops
-/// tracker state, because silence alone cannot prove the run is dead.
+/// The sweep settles the chat view and retains tracker state and any
+/// detached browser while waiting for a provider result.
 ///
 /// Spawned once from `lib.rs` right after `spawn_event_bridge`, inside the
 /// same `agent_chat_enabled` gate. Generic over the Tauri runtime so the
@@ -10896,8 +11173,10 @@ pub fn thread_id_for_event(event: &ProviderRuntimeEvent) -> Option<ThreadId> {
         | ProviderRuntimeEvent::PlanUsageUpdated { thread_id, .. }
         | ProviderRuntimeEvent::TurnModeSelected { thread_id, .. }
         | ProviderRuntimeEvent::RunStalled { thread_id, .. }
+        | ProviderRuntimeEvent::SubagentsTimedOut { thread_id }
         | ProviderRuntimeEvent::UsageLimitReached { thread_id, .. }
         | ProviderRuntimeEvent::UsageResumeCancelled { thread_id, .. }
+        | ProviderRuntimeEvent::ContextHandoff { thread_id, .. }
         | ProviderRuntimeEvent::ProviderSwitched { thread_id, .. } => Some(thread_id.clone()),
         ProviderRuntimeEvent::RuntimeWarning { thread_id, .. } => thread_id.clone(),
     }
@@ -11108,8 +11387,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn undo_turn_revert_brings_back_the_reverted_files() {
+    #[tokio::test]
+    async fn turn_revert_files_can_be_kept_or_restored_with_undo() {
         let dir = tempfile::TempDir::new().unwrap();
         let repo = dir.path();
         let git = |args: &[&str]| {
@@ -11149,7 +11428,10 @@ mod tests {
             branch: baseline.branch,
             created_at: String::new(),
         };
-        let safety = restore_turn_checkpoint_workspace_blocking(&target).unwrap();
+        assert!(revert_checkpoint_files(&target, false).await.unwrap().is_none());
+        assert_eq!(std::fs::read_to_string(repo.join("code.txt")).unwrap(), "after turn");
+        assert!(repo.join("new.txt").exists());
+        let safety = revert_checkpoint_files(&target, true).await.unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(repo.join("code.txt")).unwrap(), "before turn");
         assert!(!repo.join("new.txt").exists());
 
@@ -11325,6 +11607,19 @@ mod tests {
         assert!(content.contains("earlier conversation omitted"));
         assert!(!content.contains("old investigation"));
         assert!(content.chars().count() <= 260);
+    }
+
+    #[test]
+    fn session_handoff_respects_unicode_character_budgets() {
+        let messages = vec![
+            AgentChatVisibleMessage { role: "user".into(), content: "Opening 🦀".into() },
+            AgentChatVisibleMessage { role: "assistant".into(), content: "進捗".repeat(160) },
+        ];
+        for budget in 0..=200 {
+            let (content, _, truncated) = build_session_handoff(&messages, budget);
+            assert!(truncated);
+            assert!(content.chars().count() <= budget, "exceeded the budget of {budget}");
+        }
     }
 
     #[test]
@@ -13278,6 +13573,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn context_handoff_rebuilds_the_same_chat_without_its_old_native_cursor() {
+        let id = "context-handoff-rollover-fixture";
+        let thread = ThreadId(id.into());
+        let turn = TurnId("overflow".into());
+        let provider = Arc::new(PlacementProvider {
+            returned_cursor: Some(json!({"threadId": "new-native"})),
+            ..Default::default()
+        });
+        provider.live.lock().unwrap().insert(id.into());
+        let (app, _) = placement_app(id, None, provider.clone()).await;
+        app.manage(SubagentTracker::default());
+        app.manage(AgentChatChannelRegistry::default());
+        let handle = app.handle();
+        let db = handle.state::<DatabaseStore>();
+        db.set_agent_chat_native_cursor(id, "old-native", None).unwrap();
+        db.append_agent_chat_message(id, &json!({
+            "type": "item_completed", "turn_id": "previous",
+            "item": {"kind": "assistant_text", "text": "The parser handles split Unicode characters."}
+        }).to_string()).unwrap();
+        let prompt_id = db.control_append_user_message(
+            id, r#"{"type":"user_message","message_id":"message","text":"Put that in the release notes."}"#,
+            &turn.0, false,
+        ).unwrap().unwrap();
+        assert!(db.record_context_handoff(id, &turn.0, "test-epoch").unwrap());
+
+        let dispatch = fork_dispatch_guard(handle, id).await;
+        super::super::context_handoff::prepare(
+            handle, ProviderKind::Codex, &thread, &turn,
+            Some(&super::super::context_handoff::Retry {
+                failed_turn: turn.0.clone(),
+                original_message_id: "message".into(),
+            }),
+        ).await.unwrap();
+        drop(dispatch);
+
+        ensure_live_session(handle, ProviderKind::Codex, &thread).await.unwrap();
+        assert_eq!(*provider.stopped.lock().unwrap(), vec![id.to_string()]);
+        assert_eq!(*provider.started_cursors.lock().unwrap(), vec![None]);
+        let record = db.get_agent_chat_session(id).unwrap();
+        assert_eq!(record.sdk_session_id.as_deref(), Some("new-native"));
+        assert!(db.get_agent_chat_message_payload(prompt_id).unwrap().contains("release notes"));
+        let seed = db.provider_switch_seed(id, "codex").unwrap();
+        assert!(seed.content.contains("split Unicode characters"));
+        assert!(!seed.content.contains("release notes"));
+        assert_eq!(db.context_handoff(id, &turn.0).unwrap().unwrap().phase, "prepared");
+    }
+
+    #[tokio::test]
+    async fn local_import_resume_uses_native_cursor_and_never_retries_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = uuid::Uuid::from_u128(42);
+        let source = crate::local_session_import::ParsedSession {
+            source_id: "resume-fixture".into(),
+            native_id: native,
+            cwd: dir.path().to_str().unwrap().into(),
+            provider: "codex".into(),
+            last_active_at: "2026-01-01T12:00:00Z".into(),
+            messages: vec![("user".into(), "Prior request".into())],
+        };
+        let db = DatabaseStore::new_in_memory();
+        db.write_local_imports(&[source.clone()], |_| Ok("import-workspace".into())).unwrap();
+        let provider = Arc::new(PlacementProvider {
+            returned_cursor: Some(json!({"threadId": native, "toolCatalogKey": "fixture"})),
+            fail_resume_once: true.into(),
+            ..Default::default()
+        });
+        let app = tauri::test::mock_app();
+        let registry = ProviderRegistry::new();
+        registry.set_codex(provider.clone()).await;
+        app.manage(db);
+        app.manage(AppStateStore::default());
+        app.manage(registry);
+        app.manage(ObservabilityStore::default());
+        let handle = app.handle();
+        let thread = ThreadId(source.thread_id());
+        let db = handle.state::<DatabaseStore>();
+        let import = db.local_import_resume(&thread.0).unwrap().unwrap();
+        let old_history = db.list_agent_chat_messages(&thread.0);
+        let gate = native_thread_gate(handle, &thread.0);
+        let resume = || ensure_live_session_locked(
+            handle, ProviderKind::Codex, &thread, false, None, &gate, gate.generation(), Some(&import),
+        );
+        let input = serde_json::from_value(json!({
+            "thread_id": thread.0, "text": "Follow-up request",
+        })).unwrap();
+        let error = send_desktop_turn(handle.clone(), ProviderKind::Codex, input).await.unwrap_err();
+        assert!(error.starts_with(crate::local_session_import::RESUME_ERROR));
+        assert!(error.contains("test resume failed"));
+        assert_eq!(*provider.started_cursors.lock().unwrap(), vec![Some(json!({
+            "resume": native, "requireOriginal": true, "localImport": true,
+        }))]);
+        assert!(db.get_agent_chat_session(&thread.0).unwrap().sdk_session_id.is_none());
+        resume().await.unwrap();
+        assert_eq!(db.get_agent_chat_session(&thread.0).unwrap().sdk_session_id, Some(native.to_string()));
+        assert_eq!(db.list_agent_chat_messages(&thread.0), old_history);
+
+        let seed = super::super::provider_switch::local_import_handoff(&db, &thread.0).await.unwrap();
+        db.prepare_local_import_handoff("fallback", "ws", &source.cwd, "claude", &seed).unwrap();
+        let (prompt, _) = super::super::provider_switch::seed_turn(
+            &db, "fallback", ProviderKind::Claude, "nonce", "Follow-up request".into(),
+        );
+        assert!(prompt.contains("Prior request"));
+        assert!(prompt.ends_with("Follow-up request"));
+        assert!(db.list_agent_chat_messages("fallback").is_empty());
+    }
+
+    #[tokio::test]
     async fn codex_catalog_key_round_trips_through_chat_storage_and_rebuild() {
         let thread = "catalog-bound-chat";
         let key = "a".repeat(64);
@@ -13756,7 +14158,7 @@ mod tests {
                 if send_prompt {
                     persist_and_deliver_user_message(
                         handle, &db, &thread.0, "continue", &[], None,
-                        &TurnId("prompt".into()), false, &Default::default(), None, true,
+                        &TurnId("prompt".into()), false, &Default::default(), None, false, true,
                     );
                 } else {
                     forward_event(handle, ProviderRuntimeEvent::ProviderSwitched {
@@ -16434,6 +16836,22 @@ HOME="$CODEMUX_TEST_PUSH_REMOTE_HOME" XDG_RUNTIME_DIR= exec /bin/sh -c "$2"
             "and the pane falls to the settled status when it ends"
         );
         assert_eq!(tracker.tracked_thread_count(), 0);
+    }
+
+    #[test]
+    fn subagent_usage_after_completion_does_not_restore_liveness() {
+        let tracker = SubagentTracker::default();
+        let now = SystemTime::now();
+        tracker.decide("t", &subagent_event("s1", SubagentStatus::Running), now);
+        tracker.decide("t", &subagent_event("s1", SubagentStatus::Completed), now);
+        let mut usage = subagent_event("s1", SubagentStatus::Pending);
+        if let ProviderRuntimeEvent::SubagentUpdated { subagent, .. } = &mut usage {
+            subagent.metadata_only = true;
+            subagent.total_tokens = Some(42);
+        }
+        assert_eq!(tracker.decide("t", &usage, now), None);
+        assert!(!tracker.delegated_work_live("t"));
+        assert_eq!(tracker.decide("t", &turn_completed(), now), Some(PaneStatus::Review));
     }
 
     // A child that outlives its parent's turn holds forks and switches

@@ -273,7 +273,7 @@ impl<R: Runtime> WorkspaceLaunchHost<R> {
         let hermes = self.app.try_state::<crate::database::DatabaseStore>().is_some_and(|db| {
             crate::agent_control::selection::profiles(&db).is_ok_and(|profiles| !profiles.is_empty())
         });
-        offered_agents(caller, false, self.is_installed)
+        offered_agents(self.is_installed)
             .into_iter()
             .chain(hermes.then_some(ProviderKind::Hermes))
             .filter(|provider| {

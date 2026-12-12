@@ -447,6 +447,26 @@ fn mario_r4_early_single_owner_approval_correlates_without_child_identity_adopti
     assert!(state.request_is_current("orphan-child", "child-request"));
 }
 
+#[test]
+fn agent_answer_distinguishes_clarifications_from_mcp_approvals() {
+    use crate::agent_provider::{ProviderRuntimeEvent, RequestId, ThreadId, TurnId};
+    let state = NativeControlState::default();
+    for (request, question_id) in [("approval", "mcp_tool_call_approval_1"), ("clarify", "choice")] {
+        state.observe_event(&ProviderRuntimeEvent::RequestOpened {
+            thread_id: ThreadId("thread".into()),
+            turn_id: TurnId("turn".into()),
+            request_id: RequestId(request.into()),
+            request_kind: "user-input".into(),
+            payload: json!({"questions": [{"id": question_id, "question": "Continue?"}]}),
+            tool_use_id: None,
+            subagent_id: None,
+        });
+    }
+    assert!(state.request_is_current("thread", "approval"));
+    assert!(!state.request_is_user_question("thread", "approval"));
+    assert!(state.request_is_user_question("thread", "clarify"));
+}
+
 fn mario_save_receipt(label: &str, value: &serde_json::Value) {
     if let Some(path) = std::env::var_os("CODEMUX_MARIO_RECEIPT") {
         let path = std::path::PathBuf::from(path);

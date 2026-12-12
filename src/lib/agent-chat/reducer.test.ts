@@ -2123,7 +2123,7 @@ describe("agent-chat reducer — subagents", () => {
     expect(state.pendingRequestIds).toContain("req-1");
   });
 
-  it("caps a subagent's retained items", () => {
+  it("retains the beginning of a long subagent transcript", () => {
     const events: ProviderRuntimeEvent[] = [
       subagentUpdated({ subagent_id: "a", status: "running", name: "A" }),
     ];
@@ -2132,7 +2132,21 @@ describe("agent-chat reducer — subagents", () => {
     }
     const state = runEvents(events);
     const sub = cards(state)[0].subagents[0];
-    expect(sub.items.length).toBeLessThanOrEqual(500);
+    expect(sub.items).toHaveLength(600);
+    expect(sub.items[0]).toMatchObject({ text: "m0" });
+  });
+
+  it("bounds a very long subagent transcript but keeps its first item", () => {
+    const events: ProviderRuntimeEvent[] = [
+      subagentUpdated({ subagent_id: "a", status: "running", name: "A" }),
+    ];
+    for (let i = 0; i < 2_001; i++) {
+      events.push(subItem("a", { kind: "assistant_text", text: `m${i}` }));
+    }
+    const sub = cards(runEvents(events))[0].subagents[0];
+    expect(sub.items).toHaveLength(1_600);
+    expect(sub.items[0]).toMatchObject({ text: "m0" });
+    expect(sub.items[1_599]).toMatchObject({ text: "m2000" });
   });
 
   it("survives a persisted replay unchanged (old rows still deserialize)", () => {
@@ -2200,6 +2214,39 @@ describe("agent-chat reducer — subagents", () => {
     const sub = cards(state)[0].subagents[0];
     expect(sub.status).toBe("running");
     expect(sub.statusAssumed).toBeUndefined();
+  });
+
+  it.each(["ready", "watchdog", "interrupted", "budget"] as const)(
+    "interrupts orphaned native children at a %s boundary",
+    (boundary) => {
+      const completed: ProviderRuntimeEvent = {
+        type: "turn_completed", thread_id: "t1", turn_id: "turn-1", usage: null,
+        status: boundary === "interrupted"
+          ? { kind: "error", subtype: "interrupted", message: "Stopped" }
+          : { kind: boundary === "budget" ? "max_budget" : "success" },
+      };
+      const events: ProviderRuntimeEvent[] = [
+        subagentUpdated({ subagent_id: "parent", status: "running" }),
+        subagentUpdated({ subagent_id: "child", parent_subagent_id: "parent", status: "running" }),
+        completed,
+      ];
+      if (boundary === "ready") events.push({
+        type: "session_state_changed", thread_id: "t1", status: { status: "ready" },
+      });
+      if (boundary === "watchdog") events.push({ type: "subagents_timed_out", thread_id: "t1" });
+      const state = runEvents(events);
+      expect(cards(state)[0].subagents.map((view) => view.status)).toEqual(["interrupted", "interrupted"]);
+      expect(state.streaming).toBe(false);
+    },
+  );
+
+  it("keeps a completed child terminal when its usage arrives late", () => {
+    const state = runEvents([
+      subagentUpdated({ subagent_id: "s1", status: "running" }),
+      subagentUpdated({ subagent_id: "s1", status: "completed" }),
+      subagentUpdated({ subagent_id: "s1", status: "pending", metadata_only: true, total_tokens: 51 }),
+    ]);
+    expect(cards(state)[0].subagents[0]).toMatchObject({ status: "completed", totalTokens: 51 });
   });
 
   it("session_state_changed closed interrupts running subagents even when not streaming", () => {
@@ -2469,6 +2516,21 @@ describe("agent-chat reducer — workflows", () => {
     expect(wf.status).toBe("stopped");
   });
 
+  it("keeps a background workflow's agents running when its turn succeeds", () => {
+    let state = runEvents([
+      workflowUpdated({ workflow_id: "wf1", status: "running" }),
+      workflowSubagentUpdated({ subagent_id: "sub-a", status: "running", workflow_id: "wf1" }),
+    ]);
+    state = applyEvent(state, {
+      type: "turn_completed",
+      thread_id: "t1",
+      turn_id: "turn-1",
+      status: { kind: "success" },
+      usage: null,
+    });
+    expect(workflows(state)[0].phases[0].agents[0].status).toBe("running");
+  });
+
   it("stops a still-running workflow when its turn ends in error", () => {
     let state = runEvents([workflowUpdated({ workflow_id: "wf1", status: "running" })]);
     state = applyEvent(state, {
@@ -2480,6 +2542,17 @@ describe("agent-chat reducer — workflows", () => {
     });
     const wf = workflows(state)[0];
     expect(wf.status).toBe("stopped");
+  });
+
+  it.each(["max_turns", "max_budget"] as const)("stops an active workflow and its agents on %s", (kind) => {
+    const state = runEvents([
+      workflowUpdated({ workflow_id: "wf1", status: "running" }),
+      workflowSubagentUpdated({ subagent_id: "sub-a", status: "running", workflow_id: "wf1" }),
+      { type: "turn_completed", thread_id: "t1", turn_id: "turn-1", status: { kind }, usage: null },
+    ]);
+    const workflow = workflows(state)[0];
+    expect(workflow.status).toBe("stopped");
+    expect(workflow.phases[0].agents[0].status).toBe("interrupted");
   });
 
   it("leaves a completed workflow's status alone when the turn later errors", () => {

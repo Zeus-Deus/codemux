@@ -6,13 +6,14 @@
 //! uses. Then one transaction writes the new thread: its session row with
 //! the forked native id as resume cursor, its copy of the transcript up to
 //! the cut, and its lineage. The fork resumes on its first send like any
-//! reopened chat. Providers that can't fork natively are refused.
+//! reopened chat. Other providers start fresh with a bounded history handoff.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::json;
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::OwnedMutexGuard;
@@ -22,9 +23,9 @@ use crate::agent_provider::chat_fork::{
     codex_rollback_turns, fork_error, fork_title, ChatForkCreated, ClaudeForkCut,
 };
 use crate::agent_provider::codex::protocol::ThreadRollbackParams;
-use crate::agent_provider::side_chat::{codex_fork_base_params, provider_label, supports_native_fork};
+use crate::agent_provider::side_chat::{codex_fork_base_params, supports_native_fork};
 use crate::agent_provider::{AgentProvider, ProviderKind, ThreadId};
-use crate::database::chat_fork::{ChatForkOrigin, ForkedImage, NewChatFork};
+use crate::database::chat_fork::{ChatForkOrigin, FallbackFork, ForkedImage, NewChatFork};
 use crate::database::{AgentChatSessionRecord, DatabaseStore};
 use crate::json_rpc_child::JsonRpcChild;
 use crate::observability::ObservabilityStore;
@@ -52,6 +53,7 @@ struct ForkPlan {
     user_head: Option<i64>,
     source: AgentChatSessionRecord,
     provider: ProviderKind,
+    destination: ForkDestination,
     native_id: String,
     source_cwd: PathBuf,
     workspace_id: String,
@@ -64,6 +66,7 @@ struct ForkPlan {
 
 enum Cut {
     Latest,
+    Copied { before: Option<i64> },
     Codex { before: i64, rollback: u32 },
     Claude { before: i64, cut: ClaudeForkCut },
 }
@@ -72,23 +75,16 @@ impl Cut {
     fn before(&self) -> Option<i64> {
         match self {
             Cut::Latest => None,
+            Cut::Copied { before } => *before,
             Cut::Codex { before, .. } | Cut::Claude { before, .. } => Some(*before),
         }
     }
 }
 
-fn stored_provider(provider: &str) -> Option<ProviderKind> {
-    Some(match provider {
-        "claude" => ProviderKind::Claude,
-        "codex" => ProviderKind::Codex,
-        "cursor" => ProviderKind::Cursor,
-        "grok" => ProviderKind::Grok,
-        "antigravity" => ProviderKind::Antigravity,
-        "hermes" => ProviderKind::Hermes,
-        "acp" => ProviderKind::Acp,
-        "opencode" => ProviderKind::OpenCode,
-        _ => return None,
-    })
+#[derive(Clone, Deserialize)]
+pub struct ForkDestination {
+    provider: ProviderKind,
+    model: Option<String>,
 }
 
 /// Validate a fork before anything is started. Cheap: database and state
@@ -98,6 +94,7 @@ async fn plan_fork<R: Runtime>(
     source_thread_id: &str,
     before_message_id: Option<i64>,
     workspace_id: Option<String>,
+    destination: Option<ForkDestination>,
 ) -> Result<ForkPlan, String> {
     let observability: State<'_, ObservabilityStore> = app.state();
     feature_flag_on(&observability)?;
@@ -109,22 +106,22 @@ async fn plan_fork<R: Runtime>(
     let source = db
         .get_agent_chat_session(source_thread_id)
         .ok_or("This chat no longer exists.")?;
-    let provider = stored_provider(&source.provider)
-        .ok_or_else(|| format!("Forking isn't available for {} chats.", source.provider))?;
-    if !supports_native_fork(provider) {
-        return Err(format!(
-            "Forking isn't available for {} chats yet.",
-            provider_label(provider)
-        ));
+    let provider = serde_json::from_value::<ProviderKind>(json!(source.provider))
+        .map_err(|_| format!("Forking isn't available for {} chats.", source.provider))?;
+    let explicit_destination = destination.is_some();
+    let destination = destination.unwrap_or_else(|| ForkDestination {
+        provider,
+        model: source.model.clone(),
+    });
+    if explicit_destination
+        && matches!(
+            destination.provider,
+            ProviderKind::Acp | ProviderKind::Hermes
+        )
+    {
+        return Err("This destination needs a saved agent or profile. Fork it from a chat using that configuration.".into());
     }
-    if source.imported_from.is_some() {
-        return Err("This chat was imported read-only, so it can't be forked.".into());
-    }
-    let native_id = source
-        .sdk_session_id
-        .clone()
-        .filter(|id| !id.trim().is_empty())
-        .ok_or("This chat has no agent session yet. Wait for the first reply, then fork it.")?;
+    let native_id = source.sdk_session_id.clone().unwrap_or_default();
     let source_cwd = source
         .cwd
         .as_deref()
@@ -155,18 +152,11 @@ async fn plan_fork<R: Runtime>(
         ));
     }
     let env = crate::provider_accounts::session_env_for_thread(app, provider, source_thread_id);
-    // A chat on an extra account runs its own Codex login, not the route.
-    if crate::provider_accounts::on_chatgpt_route(
-        provider,
-        &env,
-        crate::agent_provider::codex::chatgpt::owner().managed_selected_now(),
-    ) {
-        // Its threads live in the app-owned Codex home that only the main
-        // adapter's token-bound launch uses (see side chats).
-        return Err("Forking isn't available while Codex uses your ChatGPT plan connection yet.".into());
-    }
     let registry: State<'_, ProviderRegistry> = app.state();
     let live = lookup_provider(&registry, provider).await?;
+    if destination.provider != provider {
+        lookup_provider(&registry, destination.provider).await?;
+    }
     // Asked before the timeline lock: a Codex session answers once its
     // outbound lock frees, and a queued turn can hold that while it waits
     // for the timeline.
@@ -180,20 +170,52 @@ async fn plan_fork<R: Runtime>(
     if let Some(busy) = source_busy(&*live, session_live, &db, &subagents, source_thread_id).await? {
         return Err(busy.refusal(FORK));
     }
-    let cut = match (before_message_id, provider) {
-        (None, _) => Cut::Latest,
-        (Some(before), ProviderKind::Codex) => Cut::Codex {
-            before,
-            rollback: codex_rollback_turns(
-                &db.list_agent_chat_turn_checkpoints(source_thread_id),
-                before,
-            )?,
-        },
-        (Some(before), _) => {
-            let (prompts, cut_index) = db.agent_chat_fork_prompts(source_thread_id, before)?;
-            Cut::Claude {
-                before,
-                cut: ClaudeForkCut { prompts, cut_index },
+    if let Some(before) = before_message_id {
+        if !db.chat_fork_cut_starts_turn(source_thread_id, before) {
+            return Err(
+                "That message doesn't start a turn, so the chat can't be forked there.".into(),
+            );
+        }
+    }
+    let crosses_copied_history = before_message_id
+        .zip(db.copied_history_boundary(source_thread_id))
+        .is_some_and(|(before, boundary)| before <= boundary);
+    // App-owned plan connections cannot be opened by the dedicated native fork process.
+    let uses_managed_connection = crate::provider_accounts::on_chatgpt_route(
+        provider,
+        &env,
+        crate::agent_provider::codex::chatgpt::owner().managed_selected_now(),
+    );
+    let cut = if explicit_destination
+        || source.imported_from.is_some()
+        || !supports_native_fork(provider)
+        || native_id.trim().is_empty()
+        || crosses_copied_history
+        || uses_managed_connection
+    {
+        Cut::Copied {
+            before: before_message_id,
+        }
+    } else {
+        match (before_message_id, provider) {
+            (None, _) => Cut::Latest,
+            (Some(before), ProviderKind::Codex) => {
+                match codex_rollback_turns(
+                    &db.list_agent_chat_turn_checkpoints(source_thread_id),
+                    before,
+                ) {
+                    Ok(rollback) => Cut::Codex { before, rollback },
+                    Err(_) => Cut::Copied {
+                        before: Some(before),
+                    },
+                }
+            }
+            (Some(before), _) => {
+                let (prompts, cut_index) = db.agent_chat_fork_prompts(source_thread_id, before)?;
+                Cut::Claude {
+                    before,
+                    cut: ClaudeForkCut { prompts, cut_index },
+                }
             }
         }
     };
@@ -204,6 +226,7 @@ async fn plan_fork<R: Runtime>(
         user_head,
         source,
         provider,
+        destination,
         native_id,
         source_cwd,
         workspace_id,
@@ -258,8 +281,9 @@ pub(crate) async fn source_busy(
 ) -> Result<Option<Busy>, String> {
     let id = ThreadId(thread.to_string());
     if live.turn_active(&id).await
-        // A plugin-requested compaction is rewriting the native history.
-        || live.runtime_status(&id).await.is_some_and(|status| status.compacting)
+        // A provider can be dispatching a queued turn or rewriting its
+        // native history before turn_active reports an active turn.
+        || live.runtime_status(&id).await.is_some_and(|status| status.busy || status.compacting)
         || (session_live && !db.control_unresolved_queued_ids(thread)?.is_empty())
     {
         return Ok(Some(Busy::Turn));
@@ -301,10 +325,25 @@ pub async fn agent_chat_fork_check<R: Runtime>(
     app: AppHandle<R>,
     source_thread_id: String,
     before_message_id: Option<i64>,
+    destination: Option<ForkDestination>,
 ) -> Result<(), String> {
-    plan_fork(&app, &source_thread_id, before_message_id, None)
-        .await
-        .map(|_| ())
+    let plan = plan_fork(
+        &app,
+        &source_thread_id,
+        before_message_id,
+        None,
+        destination,
+    )
+    .await?;
+    if matches!(plan.cut, Cut::Copied { .. }) {
+        super::provider_switch::copied_history_seed(
+            &app.state(),
+            &source_thread_id,
+            plan.cut.before(),
+            None,
+        )?;
+    }
+    Ok(())
 }
 
 /// Fork `source_thread_id` into a new thread. `before_message_id` is the
@@ -317,13 +356,22 @@ pub async fn agent_chat_fork_thread<R: Runtime>(
     source_thread_id: String,
     before_message_id: Option<i64>,
     workspace_id: Option<String>,
+    destination: Option<ForkDestination>,
 ) -> Result<ChatForkCreated, String> {
-    let plan = plan_fork(&app, &source_thread_id, before_message_id, workspace_id).await?;
-    let provider = plan.source.provider.clone();
+    let plan = plan_fork(
+        &app,
+        &source_thread_id,
+        before_message_id,
+        workspace_id,
+        destination,
+    )
+    .await?;
+    let provider = super::provider_switch::slug(plan.destination.provider);
     let workspace_id = plan.workspace_id.clone();
-    let native_fork = match plan.provider {
-        ProviderKind::Claude => fork_claude(&plan).await?,
-        _ => fork_codex(&plan).await?,
+    let native_fork = match (&plan.cut, plan.provider) {
+        (Cut::Copied { .. }, _) => None,
+        (_, ProviderKind::Claude) => Some(fork_claude(&plan).await?),
+        _ => Some(fork_codex(&plan).await?),
     };
     let db: State<'_, DatabaseStore> = app.state();
     let cut_before = settled_bound(&plan, &db, &app.state()).await?;
@@ -342,21 +390,37 @@ pub async fn agent_chat_fork_thread<R: Runtime>(
             roots.extend(root.canonicalize().ok().filter(|canonical| canonical != root));
             roots
         });
-    let images = db.create_agent_chat_fork(&NewChatFork {
+    let fork = NewChatFork {
         thread_id: &thread_id,
         source: &plan.source,
-        sdk_session_id: &native_fork,
+        sdk_session_id: native_fork.as_deref().unwrap_or_default(),
         workspace_id: &plan.workspace_id,
         cwd: &cwd,
         title: &title,
         cut_before,
         image_dirs: image_roots.as_deref().zip(fork_images.as_deref()),
-    })?;
-    // The fork resumes on the account that holds its native session.
-    db.copy_provider_account_bindings(&plan.source.thread_id, &thread_id)?;
-    // A source that switched providers may still owe its session the
-    // conversation from before the switch; so does the fork.
-    super::provider_switch::carry_into_fork(&db, &plan.source.thread_id, &thread_id);
+    };
+    let images = if native_fork.is_some() {
+        let images = db.create_agent_chat_fork(&fork)?;
+        super::provider_switch::carry_into_fork(&db, &plan.source.thread_id, &thread_id);
+        images
+    } else {
+        let (seed, truncated) = super::provider_switch::copied_history_seed(
+            &db,
+            &plan.source.thread_id,
+            cut_before,
+            Some(&thread_id),
+        )?;
+        db.create_fallback_chat_fork(
+            &fork,
+            FallbackFork {
+                provider: &provider,
+                model: plan.destination.model.as_deref(),
+                seed: &seed,
+                truncated,
+            },
+        )?
+    };
     // Still holding the source: a revert or delete waiting on it would
     // remove the images this copies.
     copy_inherited_images(images).await;
@@ -432,6 +496,50 @@ async fn fork_claude(plan: &ForkPlan) -> Result<String, String> {
         .await;
     let _ = child.shutdown().await;
     claude_fork_session_id(&reply.map_err(|error| fork_error(&error.to_string()))?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClaudeRewind {
+    pub session_id: Option<uuid::Uuid>,
+    pub prompt_ids: HashMap<uuid::Uuid, uuid::Uuid>,
+}
+
+/// Stage a truncated, resumable transcript using the account that owns it.
+/// The caller can still resume the original history until it commits the cut.
+pub(super) async fn rewind_claude<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &AgentChatSessionRecord,
+    session_id: &str,
+    prompt_id: uuid::Uuid,
+) -> Result<ClaudeRewind, String> {
+    let cwd = session
+        .cwd
+        .as_deref()
+        .filter(|cwd| !cwd.is_empty())
+        .ok_or("This chat has no working directory.")?;
+    let env = crate::provider_accounts::session_env_for_thread(
+        app,
+        ProviderKind::Claude,
+        &session.thread_id,
+    );
+    let child = spawn_claude_sidecar(Path::new(cwd), env).await?;
+    let result = child
+        .request(
+            "rewind-session",
+            json!({
+                "sessionId": session_id,
+                "promptId": prompt_id,
+                "dir": cwd,
+            }),
+        )
+        .await;
+    let _ = child.shutdown().await;
+    let reply = result.map_err(|error| format!("Could not rewind Claude history: {error}"))?;
+    if reply.get("sessionId").is_none() {
+        return Err("Claude returned a rewind without a resume cursor.".into());
+    }
+    serde_json::from_value(reply).map_err(|error| format!("Invalid Claude rewind result: {error}"))
 }
 
 // ── Codex ───────────────────────────────────────────────────────────────
@@ -602,6 +710,50 @@ mod tests {
         calls.iter().filter(|call| matches!(call, MockCall::StopSession(_))).count()
     }
 
+    #[tokio::test]
+    async fn an_imported_chat_forks_its_visible_history_into_an_independent_chat() {
+        let app = tauri::test::mock_app();
+        let root = tempfile::tempdir().unwrap();
+        let source = crate::local_session_import::ParsedSession {
+            source_id: "source".into(),
+            native_id: uuid::Uuid::new_v4(),
+            provider: "claude".into(),
+            cwd: root.path().to_string_lossy().into_owned(),
+            last_active_at: "2026-01-01T00:00:00Z".into(),
+            messages: vec![
+                ("user".into(), "Review the parser".into()),
+                ("assistant".into(), "The parser handles blank lines.".into()),
+            ],
+        };
+        let thread = source.thread_id();
+        let db = DatabaseStore::new_in_memory();
+        db.write_local_imports(&[source], |_| Ok("workspace".into())).unwrap();
+        let original = db.list_agent_chat_messages(&thread);
+        let observability = ObservabilityStore::default();
+        let mut flags = observability.feature_flags();
+        flags.enable_agent_chat = true;
+        observability.set_feature_flags(flags);
+        app.manage(db);
+        app.manage(observability);
+        app.manage(AppStateStore::default());
+        app.manage(SubagentTracker::default());
+        app.manage(ProviderRegistry::new());
+        app.state::<ProviderRegistry>()
+            .set_claude(Arc::new(MockAgentProvider::new(ProviderKind::Claude))).await;
+
+        let handle = app.handle().clone();
+        agent_chat_fork_check(handle.clone(), thread.clone(), None, None).await.unwrap();
+        let fork = agent_chat_fork_thread(handle, thread.clone(), None, None, None).await.unwrap();
+        let db = app.state::<DatabaseStore>();
+        let fork_record = db.get_agent_chat_session(&fork.thread_id).unwrap();
+        assert!(fork_record.imported_from.is_none());
+        assert!(fork_record.sdk_session_id.is_none());
+        assert_eq!(db.list_agent_chat_messages(&thread), original);
+        let copied = db.list_agent_chat_messages(&fork.thread_id);
+        assert!(copied.iter().any(|message| message.contains("The parser handles blank lines.")));
+        assert_eq!(db.agent_chat_fork_origin(&fork.thread_id).unwrap().source_thread_id, thread);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_fork_waits_for_subagents_still_running_after_the_parent_yields() {
         const THREAD: &str = "fork-parent";
@@ -612,10 +764,12 @@ mod tests {
             ThreadId(THREAD.into()),
         );
         assert!(turn_active.await.unwrap(), "the run is still live");
-        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None).await;
+        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None).await;
         assert_eq!(refused.unwrap_err(), FORK_REFUSED);
         finish_subagent(&app, THREAD);
-        agent_chat_fork_check(app.handle().clone(), THREAD.into(), None).await.unwrap();
+        agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None)
+            .await
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -652,7 +806,7 @@ mod tests {
     async fn a_subagent_blocks_fork_and_switch_before_the_parent_turn_end_arrives() {
         const THREAD: &str = "handoff-parent";
         let (app, provider, root) = parent_running_subagent(THREAD).await;
-        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None).await;
+        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None).await;
         assert_eq!(refused.unwrap_err(), FORK_REFUSED);
         let switched = super::super::provider_switch::agent_chat_switch_provider(
             app.handle().clone(),
@@ -685,7 +839,7 @@ mod tests {
             status: TurnStatus::Success,
             usage: None,
         });
-        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None).await;
+        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None).await;
         assert_eq!(refused.unwrap_err(), FORK_REFUSED);
         let switched = super::super::provider_switch::agent_chat_switch_provider(
             app.handle().clone(),
@@ -697,8 +851,11 @@ mod tests {
         );
         assert!(switched.await.unwrap_err().starts_with("provider_switch_refused: Wait for the chat's subagents"));
         assert_eq!(stops(&provider), 0);
-        app.state::<SubagentTracker>().settle_interrupted_turn(THREAD);
-        agent_chat_fork_check(app.handle().clone(), THREAD.into(), None).await.unwrap();
+        app.state::<SubagentTracker>()
+            .settle_interrupted_turn(THREAD);
+        agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None)
+            .await
+            .unwrap();
     }
 
     /// The stall watchdog settles the pane of a subagent silent for ten
@@ -711,7 +868,7 @@ mod tests {
         let later = std::time::SystemTime::now() + Duration::from_secs(3_600);
         assert_eq!(tracker.take_overdue_reviews(later, Duration::ZERO), [THREAD]);
         assert!(!tracker.delegated_work_holding_turn(THREAD), "the pane settled");
-        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None).await;
+        let refused = agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None).await;
         assert_eq!(refused.unwrap_err(), FORK_REFUSED);
         let switched = super::super::provider_switch::agent_chat_switch_provider(
             app.handle().clone(),
@@ -725,6 +882,8 @@ mod tests {
         assert_eq!(stops(&provider), 0);
         // Its late terminal snapshot releases them.
         finish_subagent(&app, THREAD);
-        agent_chat_fork_check(app.handle().clone(), THREAD.into(), None).await.unwrap();
+        agent_chat_fork_check(app.handle().clone(), THREAD.into(), None, None)
+            .await
+            .unwrap();
     }
 }

@@ -223,6 +223,7 @@ export interface TurnEndedItem {
   status: TurnStatus;
   /** Wall-clock completion boundary used by the settled-turn disclosure. */
   completed_at?: number;
+  contextRecovered?: boolean;
   /** True when the provider's main loop merely *yielded* here — it
    *  reported a successful completion while delegated work was still
    *  running, or parent output resumed afterwards without a new prompt
@@ -269,6 +270,7 @@ export interface SubagentView {
    *  this row when the adapter's demux lost track and let the raw
    *  spawning `tool_result` through (the issue-#153 stuck-thread shape). */
   parentItemId?: string;
+  parentSubagentId?: string;
   /** True when `status` was settled by INFERENCE (a parent-scoped
    *  `tool_result` derivation, a forced settle on close/new-turn, or a
    *  hydrate reconciliation) rather than a real terminal snapshot. A real
@@ -287,6 +289,7 @@ export interface SubagentView {
   resultText?: string;
   toolUseCount?: number;
   totalTokens?: number;
+  costUsd?: number;
   durationMs?: number;
   /** Wall-clock ms (injected clock) when the row was first observed —
    *  drives the elapsed-time fallback when the provider sends no
@@ -442,6 +445,7 @@ export interface ProviderSwitchItem {
    *  `failed` (the handoff couldn't be saved). */
   handoffKind: string;
   truncated: boolean;
+  copiedHistory?: boolean;
 }
 
 /**
@@ -508,7 +512,8 @@ export type ChatViewItem =
   | WorkflowRunItem
   | RuntimeNoticeItem
   | UsageLimitItem
-  | ProviderSwitchItem;
+  | ProviderSwitchItem
+  | { kind: "context_handoff"; id: ChatItemId; seq: number; failedTurn: string };
 
 /**
  * A live provider event plus the durable row id it was persisted as

@@ -591,7 +591,8 @@ pub fn run() {
                 }
                 // Side chats own their own provider processes; reap them.
                 tauri::async_runtime::block_on(
-                    app.state::<commands::side_chat::SideChatStore>().shutdown_all(),
+                    app.state::<commands::side_chat::SideChatStore>()
+                        .shutdown_all(&app.state::<database::DatabaseStore>()),
                 );
                 // Remote-workspace ssh tunnels otherwise outlive the app.
                 #[cfg(unix)]
@@ -3026,6 +3027,7 @@ fn build_core_app<R: tauri::Runtime>(
             commands::agent_chat_interrupt_turn,
             commands::agent_chat_stop_monitoring,
             commands::agent_chat_turn_active,
+            commands::side_chat::agent_chat_side_chat_list,
             commands::side_chat::agent_chat_side_chat_start,
             commands::side_chat::agent_chat_side_chat_send,
             commands::side_chat::agent_chat_side_chat_close,
@@ -3364,6 +3366,7 @@ fn build_core_app<R: tauri::Runtime>(
             commands::queued_turns::agent_chat_send_saved_queued_turn,
             // Switch a chat to another provider in place.
             commands::provider_switch::agent_chat_switch_provider,
+            commands::context_handoff::agent_chat_start_fresh_with_summary,
         ])
 }
 

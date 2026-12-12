@@ -202,7 +202,7 @@ export function useSubagentOccupant({
  */
 export function childInputOccupant(tasks: import("@/lib/agent-chat/durable-tasks").DurableTask[], ownPending: boolean, onOpen: (threadId: string) => void, onOpenRemote?: (taskId: string) => void): StripOccupant | null {
   if (ownPending) return null;
-  const pending = tasks.filter(task => task.pending_request && (task.backend === "ssh" ? task.remote_task_id && onOpenRemote : task.child_thread_id) && !["completed","failed","cancelled","interrupted"].includes(task.status));
+  const pending = tasks.filter(task => (task.pending_request || task.pending_callbacks?.length || task.pending_questions?.length) && (task.backend === "ssh" ? task.remote_task_id && onOpenRemote : task.child_thread_id) && !["completed","failed","cancelled","interrupted"].includes(task.status));
   if (!pending.length) return null;
   const links = pending.map(task => ({label: task.title, onClick: () => task.backend === "ssh" ? onOpenRemote?.(task.remote_task_id!) : onOpen(task.child_thread_id!)}));
   const row: StripRow = {id: "child-input",mark: {kind: "input"},label: pending.length === 1 ? "Subagent needs input" : `${pending.length} subagents need input`,detailLinks: links,action: {label: "Open question",onClick: links[0].onClick,tone: "quiet"},announce: true};

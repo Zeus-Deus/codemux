@@ -21,6 +21,8 @@ for line in sys.stdin:
  if method=='account/read': result={'account':None,'requiresOpenaiAuth':False}
  elif method=='thread/start': result={'thread':{'id':'fixture-thread'},'model':'fixture-model'}
  elif method=='thread/resume':
+  if (root/'unknown-session').exists():
+   output({'id':m['id'],'error':{'code':-32602,'message':'thread not found'}}); continue
   result={'thread':{'id':'fixture-thread'},'model':'fixture-model'}
   # Older servers do not report the resumed thread's mode.
   reported='default' if (root/'reports-default').exists() else 'plan'
@@ -346,6 +348,35 @@ async fn a_recovering_mcp_catalog_resumes_only_when_its_saved_key_matches() {
 }
 
 #[tokio::test]
+async fn local_import_resume_uses_thread_resume_without_a_saved_key() {
+    for unknown_session in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        if unknown_session {
+            std::fs::write(dir.path().join("unknown-session"), "").unwrap();
+        }
+        let provider = CodexAgentProvider::new(CodexProviderConfig {
+            codex_binary: fixture_binary(dir.path()),
+            ..Default::default()
+        });
+        let thread = ThreadId("local-import-fixture".into());
+        let mut input = start_input(dir.path(), &thread);
+        input.resume_cursor = Some(json!({
+            "resume": "fixture-thread", "requireOriginal": true, "localImport": true,
+        }));
+        let started = provider.start_session(input).await;
+        if unknown_session {
+            assert!(started.unwrap_err().to_string().contains("thread not found"));
+        } else {
+            assert_eq!(started.unwrap().resume_cursor.unwrap()["threadId"], "fixture-thread");
+            provider.stop_session(thread).await.unwrap();
+        }
+        let wire = std::fs::read_to_string(dir.path().join("wire.jsonl")).unwrap();
+        assert!(wire.contains("\"method\": \"thread/resume\""));
+        assert!(!wire.contains("\"method\": \"thread/start\""));
+    }
+}
+
+#[tokio::test]
 async fn a_required_original_thread_with_a_stale_tool_catalog_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let provider = CodexAgentProvider::new(CodexProviderConfig {
@@ -462,9 +493,9 @@ async fn a_resumed_thread_calls_host_tools_in_its_resumed_mode() {
 fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     let mut modes = TurnModes::default();
     // A confirmed turn keeps its own mode after later turns start.
-    let plan = modes.begin(Some(true));
+    let plan = modes.begin(Some(true), false);
     modes.confirm("t1", plan);
-    let plan = modes.begin(Some(false));
+    let plan = modes.begin(Some(false), false);
     // An unknown id during a pending start may be a late call from a turn
     // whose start was never confirmed.
     assert!(modes.is_plan(Some("unknown")));
@@ -475,7 +506,7 @@ fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     assert!(modes.is_plan(Some("unknown")) && modes.is_plan(None));
 
     // A start that names no mode keeps the thread's.
-    assert!(!modes.begin(None));
+    assert!(!modes.begin(None, false));
     assert!(modes.is_plan(Some("pending")), "unconfirmed, so not trusted yet");
     modes.confirm("t3", false);
     assert!(!modes.is_plan(Some("t3")));
@@ -483,32 +514,32 @@ fn turn_modes_answer_plan_whenever_a_turns_mode_is_uncertain() {
     // A rejected Default start leaves an inherited Plan alone, so a later
     // start that names no mode is still Plan.
     let mut modes = TurnModes { inherited: true, ..Default::default() };
-    modes.begin(Some(false));
+    modes.begin(Some(false), false);
     modes.fail();
-    assert!(modes.begin(None));
+    assert!(modes.begin(None, false));
     modes.confirm("t4", true);
     assert!(modes.is_plan(Some("t4")));
 
     // A Plan start whose answer was lost may have run: the thread counts as
     // Plan until a start is confirmed.
     let mut modes = TurnModes::default();
-    modes.begin(Some(true));
+    modes.begin(Some(true), false);
     modes.fail();
-    assert!(modes.begin(None));
+    assert!(modes.begin(None, false));
     modes.fail();
-    let plan = modes.begin(Some(false));
+    let plan = modes.begin(Some(false), false);
     assert!(modes.is_plan(Some("lost-plan-turn")));
     modes.confirm("t5", plan);
     assert!(!modes.is_plan(Some("t5")));
     assert!(modes.is_plan(Some("lost-plan-turn")));
     // ...and while yet another Default start is pending.
-    modes.begin(Some(false));
+    modes.begin(Some(false), false);
     assert!(modes.is_plan(Some("lost-plan-turn")));
 
     // Old turns are forgotten, and then read as Plan.
     let mut modes = TurnModes::default();
     for turn in 0..=RECENT_TURN_MODES {
-        let plan = modes.begin(Some(false));
+        let plan = modes.begin(Some(false), false);
         modes.confirm(&format!("t{turn}"), plan);
     }
     assert!(modes.is_plan(Some("t0")));

@@ -4,6 +4,7 @@ import type {
   ChatViewItem,
   PermissionRequestItem,
   ReasoningItem,
+  SubagentRunItem,
   ToolCallItem,
 } from "@/lib/agent-chat/types";
 
@@ -577,6 +578,39 @@ describe("buildTranscriptSlots — subagent runs share the work log", () => {
 });
 
 describe("reuseTranscriptSlots — per-token slot-object reuse", () => {
+  it("reuses the subagent slot while its visible roots stay the same", () => {
+    const run: SubagentRunItem = {
+      kind: "subagent_run",
+      id: "run",
+      seq: 0,
+      turn_id: "t1",
+      subagents: [
+        { id: "parent", status: "running", items: [], toneIndex: 0 },
+        { id: "nested", parentSubagentId: "parent", status: "running", items: [], toneIndex: 1 },
+        { id: "orphan", parentSubagentId: "later-parent", status: "running", items: [], toneIndex: 2 },
+      ],
+    };
+    const previous = buildTranscriptSlots([run, assistantMsg(1, "First")], true);
+    const next = buildTranscriptSlots([run, assistantMsg(1, "Next")], true);
+    expect(reuseTranscriptSlots(previous, next)[0]).toBe(previous[0]);
+    expect(previous[0].body).toMatchObject({
+      kind: "activity",
+      items: [{ subagents: [{ id: "parent" }, { id: "orphan" }] }],
+    });
+
+    const laterParent: SubagentRunItem = {
+      ...run,
+      id: "later",
+      seq: 2,
+      subagents: [{ id: "later-parent", status: "running", items: [], toneIndex: 3 }],
+    };
+    const withParent = buildTranscriptSlots([run, assistantMsg(1, "Next"), laterParent], true);
+    expect(reuseTranscriptSlots(previous, withParent)[0].body).toMatchObject({
+      kind: "activity",
+      items: [{ subagents: [{ id: "parent" }] }],
+    });
+  });
+
   it("refreshes an unchanged answer when a newer answer makes it commentary", () => {
     const answer = assistantMsg(0, "First answer");
     const prev = buildTranscriptSlots([answer]);

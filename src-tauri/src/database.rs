@@ -12,7 +12,9 @@ pub mod custom_acp;
 pub mod provider_accounts;
 pub(crate) mod local_sessions;
 pub mod chat_fork;
+pub mod side_chat;
 pub mod provider_switch;
+pub(crate) mod context_handoff;
 mod delegation;
 pub mod pr_watch;
 pub mod turn_diffs;
@@ -229,6 +231,7 @@ fn merge_agent_chat_session_rows(
     provider_switch::move_to_thread(tx, merged, survivor)?;
     pr_watch::move_to_thread(tx, merged, survivor)?;
     chat_fork::move_to_thread(tx, merged, survivor)?;
+    side_chat::move_to_thread(tx, merged, survivor)?;
     follow_ups::move_to_thread(tx, merged, survivor)?;
     message_delivery::move_to_thread(tx, merged, survivor)?;
     // Delete the non-survivors.
@@ -419,7 +422,7 @@ pub struct AgentChatSessionRecord {
     /// Older rows have no key and must start a fresh native thread.
     #[serde(default)]
     pub codex_tool_catalog_key: Option<String>,
-    /// Local imports are read-only snapshots, not provider-native resumes.
+    /// Original provider for a locally imported conversation.
     #[serde(default)]
     pub imported_from: Option<String>,
     pub workspace_id: String,
@@ -693,6 +696,14 @@ pub struct AgentChatTurnRevertOutcome {
     /// surviving turn still references must not be deleted (a re-sent
     /// attachment can appear on both sides of the cutoff).
     pub retained_image_payloads: Vec<String>,
+}
+
+/// Staged Claude history. The old cursor remains usable until the SQLite cut
+/// and the replacement cursor commit together.
+pub(crate) struct ClaudeTurnRevert<'a> {
+    pub original_session_id: &'a str,
+    pub session_id: Option<uuid::Uuid>,
+    pub prompt_ids: HashMap<uuid::Uuid, uuid::Uuid>,
 }
 
 /// Filesystem state whose owning session rows were removed while duplicate
@@ -1487,6 +1498,7 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
         "ALTER TABLE agent_chat_sessions ADD COLUMN fast_mode INTEGER",
         "ALTER TABLE agent_chat_sessions ADD COLUMN service_tier TEXT",
         "ALTER TABLE agent_chat_sessions ADD COLUMN codex_tool_catalog_key TEXT",
+        "ALTER TABLE agent_chat_local_imports ADD COLUMN native_id TEXT",
         // Web-remote account mode (Stage A): how a session was admitted and,
         // for account-minted sessions, the verified Codemux account user id.
         // `source` defaults to 'pair' so every pre-existing (pairing-token) row
@@ -1617,11 +1629,13 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
     automation_triggers::create_schema(conn)?;
     turn_diffs::create_schema(conn)?;
     chat_fork::create_schema(conn)?;
+    side_chat::create_schema(conn)?;
     provider_accounts::create_schema(conn)?;
     mobile_push::create_schema(conn)?;
     queued_turns::create_schema(conn)?;
     message_delivery::migrate(conn)?;
     provider_switch::create_schema(conn)?;
+    context_handoff::create_schema(conn)?;
     restart_resumes::create_schema(conn)?;
     #[cfg(unix)]
     daemon_closes::create_schema(conn)?;
@@ -4933,18 +4947,26 @@ impl DatabaseStore {
         &self,
         thread_id: &str,
     ) -> Result<Vec<AgentChatVisibleMessage>, String> {
+        self.list_agent_chat_visible_messages_before(thread_id, None)
+    }
+
+    pub(crate) fn list_agent_chat_visible_messages_before(
+        &self,
+        thread_id: &str,
+        before: Option<i64>,
+    ) -> Result<Vec<AgentChatVisibleMessage>, String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT f.role, f.content
                  FROM agent_chat_search f
                  JOIN agent_chat_messages m ON m.id = f.rowid
-                 WHERE f.thread_id = ?1
+                 WHERE f.thread_id = ?1 AND (?2 IS NULL OR m.id < ?2)
                  ORDER BY m.id ASC",
             )
             .map_err(|e| format!("Failed to prepare visible session messages: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id], |row| {
+            .query_map(params![thread_id, before], |row| {
                 Ok(AgentChatVisibleMessage {
                     role: row.get(0)?,
                     content: row.get(1)?,
@@ -5967,17 +5989,18 @@ impl DatabaseStore {
         Ok(changed > 0)
     }
 
-    /// Text of the thread's most recent persisted user turn whose text does
-    /// not start with `exclude_prefix`. Used to rebuild the interrupted
-    /// request for a usage-limit resume while skipping earlier resume notes.
-    pub fn latest_agent_chat_user_message_text(
+    /// The latest user prompt and whether it ran in Ask. Resume notes are
+    /// excluded so repeated retries keep the original turn's tool policy.
+    pub fn latest_agent_chat_user_prompt(
         &self,
         thread_id: &str,
         exclude_prefix: &str,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT json_extract(payload, '$.text') FROM agent_chat_messages
+            "SELECT COALESCE(json_extract(payload, '$.text'), ''),
+                    COALESCE(json_extract(payload, '$.ask_turn'), 0)
+             FROM agent_chat_messages
              WHERE thread_id = ?1
                AND instr(payload, '\"user_message\"') > 0
                AND json_valid(payload)
@@ -5985,11 +6008,10 @@ impl DatabaseStore {
                AND substr(COALESCE(json_extract(payload, '$.text'), ''), 1, length(?2)) != ?2
              ORDER BY id DESC LIMIT 1",
             params![thread_id, exclude_prefix],
-            |row| row.get::<_, Option<String>>(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .ok()
-        .flatten()
         .flatten()
     }
 }
@@ -6187,7 +6209,9 @@ impl DatabaseStore {
 
     /// Bind a committed checkpoint to the durable user-message row that
     /// materialized its accepted turn. The row immediately before that user
-    /// message is the exact transcript boundary retained by revert.
+    /// message is the exact transcript boundary retained by revert. Claude
+    /// can stream under the host's turn ID before the user row is written, so
+    /// the first such event may delimit the turn instead.
     pub fn bind_agent_chat_turn_checkpoint_transcript(
         &self,
         thread_id: &str,
@@ -6197,7 +6221,18 @@ impl DatabaseStore {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE agent_chat_turn_checkpoints
-             SET transcript_cutoff_id = ?3
+             SET transcript_cutoff_id = MIN(?3, COALESCE((
+                 SELECT MIN(m.id) - 1
+                 FROM agent_chat_messages AS m
+                 JOIN agent_chat_messages AS c ON c.thread_id = m.thread_id
+                   AND json_valid(c.payload)
+                   AND json_extract(c.payload, '$.type') = 'native_user_control'
+                   AND json_extract(c.payload, '$.user_message_id') = ?3 + 1
+                   AND json_extract(c.payload, '$.turn_id') LIKE 'claude-turn-%'
+                 WHERE m.thread_id = ?1 AND m.id > agent_chat_turn_checkpoints.transcript_cutoff_id
+                   AND m.id <= ?3 AND json_valid(m.payload)
+                   AND json_extract(m.payload, '$.turn_id') = json_extract(c.payload, '$.turn_id')
+             ), ?3))
              WHERE thread_id = ?1 AND turn_index = (
                  SELECT MAX(turn_index) FROM agent_chat_turn_checkpoints
                  WHERE thread_id = ?1 AND client_nonce = ?2
@@ -6341,11 +6376,12 @@ impl DatabaseStore {
     /// Atomically trim the local transcript and checkpoint timeline after the
     /// provider rollback succeeds. Returns what the caller must clean up
     /// outside SQLite (see [`AgentChatTurnRevertOutcome`]).
-    pub fn finalize_agent_chat_turn_revert(
+    pub(crate) fn finalize_agent_chat_turn_revert(
         &self,
         thread_id: &str,
         turn_index: i64,
         transcript_cutoff_id: i64,
+        claude_revert: Option<ClaudeTurnRevert<'_>>,
     ) -> Result<AgentChatTurnRevertOutcome, String> {
         let mut conn = self.conn.lock().unwrap();
         let transaction = conn
@@ -6391,6 +6427,40 @@ impl DatabaseStore {
         };
         let removed_image_payloads = image_payloads(">")?;
         let retained_image_payloads = image_payloads("<=")?;
+        if let Some(revert) = claude_revert {
+            let updated = transaction
+                .execute(
+                    "UPDATE agent_chat_sessions SET sdk_session_id = ?3
+                     WHERE thread_id = ?1 AND provider = 'claude' AND sdk_session_id = ?2",
+                    params![
+                        thread_id,
+                        revert.original_session_id,
+                        revert.session_id.map(|id| id.to_string())
+                    ],
+                )
+                .map_err(|error| format!("Failed to update Claude's resume cursor: {error}"))?;
+            if updated != 1 {
+                return Err("The Claude session changed while it was being rewound.".into());
+            }
+
+            // The SDK fork assigns fresh UUIDs. Keep app turn IDs stable and
+            // update only the private journal's checkpoint correspondence.
+            let prompt_ids =
+                serde_json::to_string(&revert.prompt_ids).map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "UPDATE agent_chat_messages AS m
+                     SET payload = json_set(m.payload, '$.claude_prompt_id', ids.value)
+                     FROM json_each(?3) AS ids
+                     WHERE m.thread_id = ?1 AND m.id <= ?2 AND json_valid(m.payload)
+                       AND json_extract(m.payload, '$.type') = 'native_user_control'
+                       AND json_extract(m.payload, '$.steered') = 0
+                       AND ids.key = COALESCE(json_extract(m.payload, '$.claude_prompt_id'),
+                           substr(json_extract(m.payload, '$.turn_id'), length('claude-turn-') + 1))",
+                    params![thread_id, transcript_cutoff_id, prompt_ids],
+                )
+                .map_err(|error| format!("Failed to update Claude checkpoint identities: {error}"))?;
+        }
         transaction
             .execute(
                 "DELETE FROM agent_chat_messages WHERE thread_id = ?1 AND id > ?2",
@@ -6413,6 +6483,41 @@ impl DatabaseStore {
             retained_image_payloads,
         })
     }
+
+    /// Resolve a checkpoint's bound user row to the UUID its prompt has in
+    /// the current Claude transcript, accounting for an earlier rewind.
+    pub(crate) fn claude_checkpoint_prompt_id(
+        &self,
+        checkpoint: &AgentChatTurnCheckpointRecord,
+    ) -> Result<uuid::Uuid, String> {
+        let conn = self.conn.lock().unwrap();
+        let id = conn
+            .query_row(
+                "SELECT COALESCE(json_extract(c.payload, '$.claude_prompt_id'),
+                           substr(json_extract(c.payload, '$.turn_id'), length('claude-turn-') + 1))
+                 FROM agent_chat_messages AS u
+                 JOIN agent_chat_messages AS c ON c.thread_id = u.thread_id AND json_valid(c.payload)
+                   AND json_extract(c.payload, '$.type') = 'native_user_control'
+                   AND json_extract(c.payload, '$.user_message_id') = u.id
+                   AND json_extract(c.payload, '$.steered') = 0
+                   AND json_extract(c.payload, '$.turn_id') LIKE 'claude-turn-%'
+                 WHERE u.thread_id = ?1 AND u.id > ?2 AND json_valid(u.payload)
+                   AND json_extract(u.payload, '$.type') = 'user_message'
+                   AND json_extract(u.payload, '$.client_nonce') = ?3
+                 ORDER BY u.id ASC LIMIT 1",
+                params![
+                    checkpoint.thread_id,
+                    checkpoint.transcript_cutoff_id,
+                    checkpoint.client_nonce
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| format!("Failed to find the Claude checkpoint prompt: {error}"))?;
+        id.and_then(|id| uuid::Uuid::parse_str(&id).ok())
+            .ok_or_else(|| "That checkpoint does not identify a Claude prompt.".into())
+    }
+
 }
 
 // ── Auth Tokens ──
@@ -7546,12 +7651,12 @@ mod tests {
     }
 
     #[test]
-    fn latest_user_message_text_skips_excluded_prefix() {
+    fn ask_turn_policy_survives_usage_resume_lookup() {
         let db = init_test_database();
         let thread_id = "usage-resume-text";
         db.upsert_agent_chat_session(thread_id, "ws", None, "claude")
             .unwrap();
-        assert_eq!(db.latest_agent_chat_user_message_text(thread_id, "[Resumed"), None);
+        assert_eq!(db.latest_agent_chat_user_prompt(thread_id, "[Resumed"), None);
         db.append_agent_chat_message(
             thread_id,
             r#"{"type":"user_message","thread_id":"usage-resume-text","text":"do the thing"}"#,
@@ -7568,9 +7673,118 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            db.latest_agent_chat_user_message_text(thread_id, "[Resumed"),
-            Some("do the thing".into())
+            db.latest_agent_chat_user_prompt(thread_id, "[Resumed"),
+            Some(("do the thing".into(), false))
         );
+        db.append_agent_chat_message(
+            thread_id,
+            r#"{"type":"user_message","thread_id":"usage-resume-text","text":"explain the code","ask_turn":true}"#,
+        ).unwrap();
+        db.append_agent_chat_message(
+            thread_id,
+            r#"{"type":"user_message","thread_id":"usage-resume-text","text":"[Resumed automatically ...]"}"#,
+        ).unwrap();
+        assert_eq!(
+            db.latest_agent_chat_user_prompt(thread_id, "[Resumed"),
+            Some(("explain the code".into(), true)),
+        );
+    }
+
+    #[test]
+    fn claude_turn_revert_commits_cursor_and_checkpoint_identities_together() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("chat.sqlite");
+        let db = DatabaseStore::test_file(&path);
+        let thread = "claude-thread";
+        db.upsert_agent_chat_session(thread, "ws", Some("/repo"), "claude")
+            .unwrap();
+        let original = uuid::Uuid::new_v4().to_string();
+        let forked = uuid::Uuid::new_v4();
+        db.set_agent_chat_sdk_session_id(thread, &original).unwrap();
+        let add_turn = |index, nonce| {
+            let id = uuid::Uuid::new_v4();
+            let turn_id = format!("claude-turn-{id}");
+            let before = db.agent_chat_transcript_cutoff(thread).unwrap();
+            db.upsert_agent_chat_turn_checkpoint(&sample_turn_checkpoint(thread, index, nonce, before))
+                .unwrap();
+            if index == 2 {
+                let early_reply = serde_json::json!({"type": "item_completed", "turn_id": turn_id});
+                db.append_agent_chat_message(thread, &early_reply.to_string())
+                    .unwrap();
+            }
+            let payload =
+                serde_json::json!({"type": "user_message", "client_nonce": nonce, "text": "same"});
+            let row = db
+                .control_append_user_message(thread, &payload.to_string(), &turn_id, false)
+                .unwrap()
+                .unwrap();
+            let record = db
+                .bind_agent_chat_turn_checkpoint_transcript(thread, nonce, row)
+                .unwrap()
+                .unwrap();
+            assert_eq!(record.transcript_cutoff_id, before);
+            assert_eq!(db.claude_checkpoint_prompt_id(&record).unwrap(), id);
+            (record, id)
+        };
+        let (first, first_id) = add_turn(1, "one");
+        let (second, _) = add_turn(2, "two");
+        let new_first_id = uuid::Uuid::new_v4();
+        let stage = |original_session_id| ClaudeTurnRevert {
+            original_session_id,
+            session_id: Some(forked),
+            prompt_ids: HashMap::from([(first_id, new_first_id)]),
+        };
+        let cut = |revert| {
+            db.finalize_agent_chat_turn_revert(thread, 2, second.transcript_cutoff_id, Some(revert))
+        };
+        assert!(cut(stage("outdated cursor")).is_err());
+        assert_eq!(
+            db.get_agent_chat_session(thread).unwrap().sdk_session_id,
+            Some(original.clone())
+        );
+        assert_eq!(db.list_agent_chat_turn_checkpoints(thread).len(), 2);
+        assert_eq!(db.claude_checkpoint_prompt_id(&first).unwrap(), first_id);
+        cut(stage(&original)).unwrap();
+        drop(db);
+
+        let reopened = DatabaseStore::test_file(&path);
+        let forked = forked.to_string();
+        assert_eq!(
+            reopened
+                .get_agent_chat_session(thread)
+                .unwrap()
+                .sdk_session_id
+                .as_deref(),
+            Some(forked.as_str())
+        );
+        assert_eq!(reopened.list_agent_chat_turn_checkpoints(thread).len(), 1);
+        assert_eq!(
+            reopened.agent_chat_transcript_cutoff(thread).unwrap(),
+            second.transcript_cutoff_id
+        );
+        assert_eq!(
+            reopened.claude_checkpoint_prompt_id(&first).unwrap(),
+            new_first_id
+        );
+        assert!(reopened.claude_checkpoint_prompt_id(&second).is_err());
+        reopened
+            .finalize_agent_chat_turn_revert(
+                thread,
+                1,
+                first.transcript_cutoff_id,
+                Some(ClaudeTurnRevert {
+                    original_session_id: &forked,
+                    session_id: None,
+                    prompt_ids: HashMap::new(),
+                }),
+            )
+            .unwrap();
+        assert!(reopened
+            .get_agent_chat_session(thread)
+            .unwrap()
+            .sdk_session_id
+            .is_none());
+        assert!(reopened.list_agent_chat_turn_checkpoints(thread).is_empty());
     }
 
     #[test]
@@ -7678,7 +7892,7 @@ mod tests {
         );
 
         let removed = db
-            .finalize_agent_chat_turn_revert(thread_id, 2, second.transcript_cutoff_id)
+            .finalize_agent_chat_turn_revert(thread_id, 2, second.transcript_cutoff_id, None)
             .unwrap();
         assert_eq!(
             removed.removed_refs,
@@ -10732,6 +10946,58 @@ mod tests {
             }
         }
         user_ids
+    }
+
+    #[test]
+    fn subagent_transcript_and_usage_replay_from_parent_history() {
+        use crate::agent_provider::{CompletedItem, ProviderRuntimeEvent, SubagentSnapshot, SubagentStatus, ThreadId, TurnId};
+        use crate::commands::agent_chat::should_persist_event;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("chat.sqlite");
+        let db = init_test_file_database(&path);
+        seed_session(&db, "parent");
+        let thread_id = ThreadId("parent".into());
+        let events = [
+            ProviderRuntimeEvent::SubagentUpdated {
+                thread_id: thread_id.clone(),
+                subagent: SubagentSnapshot {
+                    subagent_id: "grandchild".into(),
+                    parent_subagent_id: Some("child".into()),
+                    status: SubagentStatus::Running,
+                    ..Default::default()
+                },
+            },
+            ProviderRuntimeEvent::ItemCompleted {
+                thread_id: thread_id.clone(),
+                turn_id: TurnId("turn".into()),
+                subagent_id: Some("grandchild".into()),
+                item: CompletedItem::AssistantText { text: "The test passed.".into() },
+            },
+            ProviderRuntimeEvent::SubagentUpdated {
+                thread_id: thread_id.clone(),
+                subagent: SubagentSnapshot {
+                    subagent_id: "grandchild".into(),
+                    status: SubagentStatus::Completed,
+                    total_tokens: Some(1234),
+                    cost_usd: Some(0.01),
+                    ..Default::default()
+                },
+            },
+        ];
+        for event in &events {
+            assert!(should_persist_event(event));
+            assert!(db.append_agent_chat_message(&thread_id.0, &serde_json::to_string(event).unwrap())
+                .unwrap().is_some());
+        }
+        drop(db);
+        let db = init_test_file_database(&path);
+        let rows = db.list_agent_chat_messages_tail(&thread_id.0, 20).unwrap().rows;
+        let replayed: Vec<serde_json::Value> = rows.iter()
+            .map(|(_, payload, _)| serde_json::from_str(payload).unwrap())
+            .collect();
+        assert_eq!(replayed, events.iter().map(|event| serde_json::to_value(event).unwrap()).collect::<Vec<_>>());
+        assert!(db.list_agent_chat_messages("grandchild").is_empty());
     }
 
     #[test]

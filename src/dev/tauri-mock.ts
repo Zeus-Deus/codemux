@@ -2093,6 +2093,24 @@ function mockThreadPayloads(threadId: string): string[] {
       {text:'[Codemux: delegated task results]\n<task provider="codex" title="Legacy parser review" status="completed">\n<report>Focused parser checks passed. The result remains available after restart.</report>\n</task>'},
     ].flatMap((message) => [JSON.stringify({type:"user_message",thread_id:threadId,...message}),JSON.stringify({type:"turn_completed",thread_id:threadId,turn_id:"provenance-turn",status:{kind:"success"},usage:null})]);
   }
+  const contextScenario = new URLSearchParams(location.search).get("mockScenario");
+  if (threadId === MOCK_CHAT_THREAD_ID && (contextScenario === "context-handoff" || contextScenario === "context-handoff-failure")) {
+    const overflow = { kind: "error", subtype: "context_exhausted", message: "Input exceeded the context window." };
+    return [
+      { type: "user_message", thread_id: threadId, text: "Summarize what changed in the parser." },
+      { type: "item_completed", thread_id: threadId, turn_id: "prior", item: { kind: "assistant_text", text: "The parser now handles incomplete Unicode characters across chunk boundaries." } },
+      { type: "turn_completed", thread_id: threadId, turn_id: "prior", status: { kind: "success" } },
+      { type: "user_message", thread_id: threadId, text: "Add that detail to the release notes." },
+      { type: "turn_completed", thread_id: threadId, turn_id: "full", status: overflow },
+      { type: "context_handoff", thread_id: threadId, failed_turn: "full" },
+      ...(contextScenario === "context-handoff"
+        ? [
+            { type: "item_completed", thread_id: threadId, turn_id: "continued", item: { kind: "assistant_text", text: "I added the Unicode streaming fix to the release notes." } },
+            { type: "turn_completed", thread_id: threadId, turn_id: "continued", status: { kind: "success" } },
+          ]
+        : [{ type: "turn_completed", thread_id: threadId, turn_id: "continued", status: overflow }]),
+    ].map((event) => JSON.stringify(event));
+  }
   const imported = mockImportedPayloads.get(threadId);
   if (imported) return imported;
   const forked = mockForkPayloads.get(threadId);
@@ -2562,6 +2580,7 @@ function mockChatTranscript(threadId = MOCK_CHAT_THREAD_ID): string[] {
 }
 
 let mockChatRevertCutoff: number | null = null;
+let mockChatCanRestoreRevertedFiles = false;
 
 /** A settled turn's git diff for the mock chat, matching the seeded
  *  traceback fix: the edit the transcript shows, a regression test written
@@ -4941,14 +4960,18 @@ if (outsideAssistantsFixture === "outside-assistants") {
   agentConnectorMock.failListener("bind 127.0.0.1:4378: Address already in use");
 }
 
-/** Live mock side chats and their pending stream timers. */
+type MockSavedSideChat = import("@/lib/agent-chat/side-chat").SavedSideChat & { parent: string };
 const mockSideChats = new Map<string, { timers: number[] }>();
+const savedMockSideChats = new Map<string, MockSavedSideChat>();
 
 /** Stream a scripted answer for a `/btw` question: a short "thinking"
  *  pause, then markdown in small chunks, then `turn_completed`. */
 function streamMockSideAnswer(sideId: string, question: string, first: boolean): void {
   const chat = mockSideChats.get(sideId);
-  if (!chat) return;
+  const saved = savedMockSideChats.get(sideId);
+  if (!chat || !saved) return;
+  const turn: MockSavedSideChat["turns"][number] = { question, answer: "", status: "streaming" };
+  saved.turns.push(turn);
   const answer = first
     ? `Short answer: it's the **retry loop** in \`sync/worker.ts\`.\n\nFrom what this chat has covered so far:\n\n- The main agent is still refactoring the queue, so nothing here has changed yet.\n- Retries back off from 250 ms up to 8 s, then give up after 6 attempts.\n- Failures are logged once per batch, not per item.\n\n> You asked: _${question.replace(/[_*`]/g, "")}_`
     : `Yes. The same fork keeps the context, so follow-ups like this one don't reach the main chat.\n\n\`\`\`ts\nconst delayMs = Math.min(8000, 250 * 2 ** attempt);\n\`\`\``;
@@ -4956,11 +4979,13 @@ function streamMockSideAnswer(sideId: string, question: string, first: boolean):
   let at = 700;
   for (const chunk of chunks) {
     chat.timers.push(window.setTimeout(() => {
+      turn.answer += chunk;
       emitEvent("agent-chat-side-chat", { side_id: sideId, kind: "delta", text: chunk });
     }, at));
     at += 45;
   }
   chat.timers.push(window.setTimeout(() => {
+    turn.status = "done";
     emitEvent("agent-chat-side-chat", { side_id: sideId, kind: "turn_completed", text: answer });
   }, at + 60));
 }
@@ -5976,8 +6001,9 @@ const handlers: Record<string, Handler> = {
       }
       mockImportedRecords.set(threadId, { thread_id: threadId, imported_from: sourceId, sdk_session_id: null, workspace_id: workspace.workspace_id, cwd: session.cwd, provider: session.provider, title: session.title, created_at: session.last_active_at, last_active_at: session.last_active_at, model: null, effort: null, context_window: null, permission_mode: null });
       mockImportedPayloads.set(threadId, [
-        JSON.stringify({ type: "user_message", thread_id: threadId, client_nonce: `${threadId}-user`, text: `Please help with ${session.title.toLowerCase()}. This is a synthetic conversation.` }),
-        JSON.stringify({ type: "item_completed", thread_id: threadId, turn_id: `${threadId}-turn`, item: { kind: "assistant_text", id: `${threadId}-answer`, text: "Reviewed the synthetic example and captured the next steps. This is a read-only local copy." } }),
+        JSON.stringify({ type: "user_message", thread_id: threadId, client_nonce: `${threadId}-user`, turn_id: `${threadId}-turn`, text: `Please help with ${session.title.toLowerCase()}. This is a synthetic conversation.` }),
+        JSON.stringify({ type: "item_completed", thread_id: threadId, turn_id: `${threadId}-turn`, item: { kind: "assistant_text", id: `${threadId}-answer`, text: "Reviewed the synthetic example and captured the next steps." } }),
+        JSON.stringify({ type: "turn_completed", thread_id: threadId, turn_id: `${threadId}-turn`, status: { kind: "success" }, usage: null }),
       ]);
       session.already_imported = true;
       imported.push({ source_id: sourceId, thread_id: threadId, workspace_id: workspace.workspace_id });
@@ -6260,6 +6286,12 @@ const handlers: Record<string, Handler> = {
       client_nonce?: string | null;
     };
     const threadId = input.thread_id;
+    if (
+      sessionImportFixture && mockImportedRecords.has(threadId) &&
+      new URLSearchParams(window.location.search).get("resume") === "missing"
+    ) {
+      throw new Error("local_import_resume_failed: The original transcript could not be found on this computer.");
+    }
     if (input.delivery === "steer" && chatActiveTurns.has(threadId)) {
       if (a.provider !== "claude" && a.provider !== "codex" && a.provider !== "opencode") throw new Error("Safe steering is unavailable for this provider.");
       const turnId = chatActiveTurns.get(threadId)!;
@@ -6430,17 +6462,18 @@ const handlers: Record<string, Handler> = {
   agent_chat_side_chat_start: (a) => {
     const { sideId, threadId, text } = a as { sideId: string; threadId: string; text: string };
     if (!threadId) throw new Error("This chat hasn't started a session yet.");
+    const record = handlers.agent_chat_get_session({ threadId }) as AgentChatSessionRecord | null;
+    const provider = record?.provider ?? "claude";
+    const model = record?.model ?? null;
+    const effort = record?.effort ?? null;
     mockSideChats.set(sideId, { timers: [] });
+    savedMockSideChats.set(sideId, { side_id: sideId, parent: threadId, provider, model, effort, turns: [] });
     streamMockSideAnswer(sideId, text, true);
-    // Like the backend: the model and effort read off the main chat's
-    // persisted row (null = provider default, so the pane keeps the
-    // thread's own picker value).
-    const record = handlers.agent_chat_get_session?.({ threadId }) as
-      | { model?: string | null; effort?: string | null }
-      | null
-      | undefined;
-    return { model: record?.model ?? null, effort: record?.effort ?? null };
+    return { model, effort };
   },
+  agent_chat_side_chat_list: (a) => [...savedMockSideChats.values()].reverse()
+    .filter((chat) => chat.parent === a.threadId)
+    .map(({ parent: _parent, ...chat }) => structuredClone(chat)),
   agent_chat_side_chat_send: (a) => {
     const { sideId, text } = a as { sideId: string; text: string };
     if (!mockSideChats.has(sideId)) throw new Error("This side chat has ended. Start a new one with /btw.");
@@ -6452,6 +6485,12 @@ const handlers: Record<string, Handler> = {
     if (!chat) return;
     chat.timers.forEach((t) => window.clearTimeout(t));
     mockSideChats.delete(sideId);
+    const turns = savedMockSideChats.get(sideId)?.turns;
+    const turn = turns?.[turns.length - 1];
+    if (turn?.status === "streaming") {
+      turn.status = "error";
+      turn.error = "The side chat ended before it answered.";
+    }
   },
   // Real backend hands the decision to the provider, which resolves the
   // request and echoes `request_resolved` back over the thread channel.
@@ -6533,6 +6572,7 @@ const handlers: Record<string, Handler> = {
       throw new Error("This turn checkpoint no longer exists.");
     }
     mockChatRevertCutoff = checkpoint.transcript_cutoff_id;
+    mockChatCanRestoreRevertedFiles = a.restoreFiles !== false;
     emitEvent("agent_chat_turn_checkpoint_reverted", {
       thread_id: MOCK_CHAT_THREAD_ID,
       turn_index: checkpoint.turn_index,
@@ -6544,9 +6584,10 @@ const handlers: Record<string, Handler> = {
   // The mock has no workspace files; restoring them leaves the rewound
   // transcript as it is, like the real command.
   agent_chat_undo_turn_revert: (a) => {
-    if (a.threadId !== MOCK_CHAT_THREAD_ID || mockChatRevertCutoff === null) {
+    if (a.threadId !== MOCK_CHAT_THREAD_ID || !mockChatCanRestoreRevertedFiles) {
       throw new Error("There is no revert to undo for this chat.");
     }
+    mockChatCanRestoreRevertedFiles = false;
     return undefined;
   },
   agent_chat_get_turn_diff: (a) =>
@@ -8887,6 +8928,8 @@ const handlers: Record<string, Handler> = {
     const sourceThreadId = a.sourceThreadId as string;
     const before = (a.beforeMessageId as number | null) ?? null;
     const { source, kept } = mockForkPlan(sourceThreadId, before);
+    const destination = a.destination as import("@/tauri/types").ChatForkDestination | undefined;
+    const copiedHistory = !!destination || (source.provider !== "claude" && source.provider !== "codex");
     const workspace = a.workspaceId ? findWorkspace(a.workspaceId) : null;
     const threadId = `mock-fork-${mockForkRecords.size + 1}`;
     const title = `${source.title?.trim() || "Chat"} (fork)`;
@@ -8894,7 +8937,9 @@ const handlers: Record<string, Handler> = {
     const record: AgentChatSessionRecord = {
       ...source,
       thread_id: threadId,
-      sdk_session_id: `sdk-${threadId}`,
+      sdk_session_id: copiedHistory ? null : `sdk-${threadId}`,
+      provider: destination?.provider ?? source.provider,
+      model: destination ? destination.model : source.model,
       imported_from: null,
       workspace_id: workspace?.workspace_id ?? source.workspace_id,
       cwd: workspace?.cwd ?? source.cwd,
@@ -8907,13 +8952,27 @@ const handlers: Record<string, Handler> = {
       if (typeof value.thread_id === "string") value.thread_id = threadId;
       return JSON.stringify(value);
     });
+    const boundary = payloads.length || null;
+    if (copiedHistory) {
+      payloads.push(JSON.stringify({
+        type: "provider_switched",
+        thread_id: threadId,
+        from_provider: source.provider,
+        from_model: source.model,
+        to_provider: record.provider,
+        to_model: record.model,
+        handoff_kind: "direct",
+        copied_history: true,
+      }));
+    }
     mockForkRecords.set(threadId, record);
     mockForkPayloads.set(threadId, payloads);
     mockForkOrigins.set(threadId, {
       source_thread_id: sourceThreadId,
       source_title: source.title ?? null,
       source_exists: true,
-      boundary_message_id: payloads.length > 0 ? payloads.length : null,
+      boundary_message_id: boundary,
+      copied_history: copiedHistory,
     });
     return {
       thread_id: threadId,
@@ -9016,6 +9075,15 @@ const handlers: Record<string, Handler> = {
   // ── Provider accounts ──
   ...createProviderAccountsMock().handlers,
   web_remote_push_devices: () => mockPushDevices(),
+  agent_chat_start_fresh_with_summary: (a) => {
+    const threadId = String(a.threadId);
+    const event = { type: "context_handoff", thread_id: threadId, failed_turn: a.failedTurn };
+    const rows = mockThreadRows(threadId);
+    const id = rows.length + 1;
+    rows.push({ id, payload: JSON.stringify(event), created_at_ms: Date.now() });
+    const channel = chatChannels.get(threadId);
+    if (channel) chatChannelPush(channel, { thread_id: threadId, event, persisted_id: id });
+  },
   // Mirrors `commands::provider_switch`: refused while the chat is busy,
   // otherwise the pane rebinds and the transcript gains the persisted
   // `provider_switched` divider (kept in the thread's rows, so a remount
@@ -9117,12 +9185,9 @@ function mockForkPlan(
     | null
     | undefined;
   if (!source) throw "This chat no longer exists.";
-  if (source.provider !== "claude" && source.provider !== "codex") {
-    throw `Forking isn't available for ${source.provider} chats yet.`;
-  }
-  if (source.imported_from) throw "This chat was imported read-only, so it can't be forked.";
-  if (!source.sdk_session_id) {
-    throw "This chat has no agent session yet. Wait for the first reply, then fork it.";
+  if (source.imported_from) throw "This chat was imported from a CLI session and can't be forked.";
+  if (chatActiveTurns.has(sourceThreadId)) {
+    throw "Wait for the current turn and any queued messages to finish, then fork the chat.";
   }
   const visible = mockVisibleThreadRows(sourceThreadId).length;
   const payloads = mockThreadPayloads(sourceThreadId).slice(0, visible);

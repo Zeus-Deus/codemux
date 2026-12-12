@@ -29,7 +29,7 @@ pub struct UserSettings {
     pub file_tree: FileTreeSettings,
     #[serde(default)]
     pub session_restore: SessionRestoreSettings,
-    #[serde(default)]
+    #[serde(default = "AgentChatSettings::legacy_defaults")]
     pub agent_chat: AgentChatSettings,
     #[serde(default)]
     pub browser: BrowserSettings,
@@ -227,11 +227,9 @@ pub struct FileTreeSettings {
     pub show_hidden_files: bool,
 }
 
-/// Agent-chat behavior knobs. `checkpoints_enabled` is the opt-in for
-/// provider-aware per-turn revert checkpoints: before a supported provider
-/// dispatches a turn, Codemux snapshots the workspace so files, native
-/// conversation history, and the transcript can be rewound together.
-/// Defaults to OFF because snapshots write objects into the user's repo.
+/// Agent-chat behavior knobs. With checkpoints enabled, Codemux snapshots
+/// the workspace before supported turns so the conversation can be rewound
+/// with or without restoring files. New installs enable checkpoints.
 ///
 /// `background_browser_desktop_viewport` pins a GUI-mode background
 /// browser's CDP viewport to a real desktop size (1280×800, matching
@@ -250,10 +248,20 @@ pub struct AgentChatSettings {
     pub background_browser_desktop_viewport: bool,
 }
 
+impl AgentChatSettings {
+    /// Settings files from before this section was added had checkpoints off.
+    fn legacy_defaults() -> Self {
+        Self {
+            checkpoints_enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for AgentChatSettings {
     fn default() -> Self {
         Self {
-            checkpoints_enabled: false,
+            checkpoints_enabled: true,
             background_browser_desktop_viewport: true,
         }
     }
@@ -436,7 +444,7 @@ pub fn agent_chat_checkpoints_enabled() -> bool {
         _ => {
             let enabled = load_cache()
                 .map(|settings| settings.agent_chat.checkpoints_enabled)
-                .unwrap_or(false);
+                .unwrap_or_else(|| AgentChatSettings::default().checkpoints_enabled);
             set_cached_checkpoints_enabled(enabled);
             enabled
         }
@@ -655,7 +663,7 @@ pub fn clear_cache() {
 pub(crate) fn clear_cache_at(dir: &Path) {
     let _ = fs::remove_file(dir.join("settings-cache.json"));
     let _ = fs::remove_file(dir.join("settings-dirty"));
-    set_cached_checkpoints_enabled(false);
+    set_cached_checkpoints_enabled(AgentChatSettings::default().checkpoints_enabled);
 }
 
 pub fn set_dirty(dirty: bool) {
@@ -1039,8 +1047,12 @@ mod tests {
 
     #[test]
     fn deserialize_empty_json_gives_defaults() {
+        // A stored blob predates the checkpoint default, so it keeps the
+        // legacy opt-out; everything else matches a new install.
         let s: UserSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(s, UserSettings::default());
+        let mut expected = UserSettings::default();
+        expected.agent_chat.checkpoints_enabled = false;
+        assert_eq!(s, expected);
     }
 
     #[test]
@@ -1064,7 +1076,7 @@ mod tests {
     #[serial]
     fn checkpoint_flag_cache_tracks_settings_writes_and_clear() {
         clear_cache();
-        assert!(!agent_chat_checkpoints_enabled());
+        assert!(agent_chat_checkpoints_enabled());
 
         let mut settings = UserSettings::default();
         settings.agent_chat.checkpoints_enabled = true;
@@ -1078,7 +1090,7 @@ mod tests {
         settings.agent_chat.checkpoints_enabled = true;
         save_cache(&settings).unwrap();
         clear_cache();
-        assert!(!agent_chat_checkpoints_enabled());
+        assert!(agent_chat_checkpoints_enabled());
     }
 
     #[test]
@@ -1253,16 +1265,19 @@ mod tests {
         );
     }
 
-    /// A settings blob saved before the agent_chat section existed
-    /// still deserializes — the checkpoint opt-in stays OFF and the
-    /// desktop-viewport pin gets the ON default.
     #[test]
     #[serial]
-    fn missing_agent_chat_section_defaults_to_checkpoints_off() {
-        let legacy = r#"{"appearance":{"theme":"dark"}}"#;
-        let parsed: UserSettings = serde_json::from_str(legacy).unwrap();
-        assert!(!parsed.agent_chat.checkpoints_enabled);
-        assert!(parsed.agent_chat.background_browser_desktop_viewport);
+    fn new_install_defaults_to_checkpoints_on_and_keeps_stored_values() {
+        assert!(UserSettings::default().agent_chat.checkpoints_enabled);
+        for stored in [
+            r#"{"appearance":{"theme":"dark"}}"#,
+            r#"{"agent_chat":{}}"#,
+            r#"{"agent_chat":{"checkpoints_enabled":false}}"#,
+        ] {
+            let parsed: UserSettings = serde_json::from_str(stored).unwrap();
+            assert!(!parsed.agent_chat.checkpoints_enabled);
+            assert!(parsed.agent_chat.background_browser_desktop_viewport);
+        }
     }
 
     /// A settings blob saved before `background_browser_desktop_viewport`

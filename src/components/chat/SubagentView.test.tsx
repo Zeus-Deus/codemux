@@ -1,14 +1,34 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactElement } from "react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 import type {
+  ChatViewItem,
   ReasoningItem,
   SubagentView as SubagentViewModel,
   ToolCallItem,
 } from "@/lib/agent-chat/types";
 
-import { SubagentView } from "./SubagentView";
+import { SubagentView, ThreadSubagentView } from "./SubagentView";
+import type { TranscriptSlot } from "./transcript-slots";
+
+vi.mock("@legendapp/list/react", () => ({
+  LegendList: (props: {
+    ListHeaderComponent?: ReactElement;
+    ListFooterComponent?: ReactElement;
+    data: TranscriptSlot[];
+    renderItem: (row: { item: TranscriptSlot }) => ReactElement;
+  }) => (
+    <>
+      {props.ListHeaderComponent}
+      {props.data.map((item) => (
+        <div key={item.key}>{props.renderItem({ item })}</div>
+      ))}
+      {props.ListFooterComponent}
+    </>
+  ),
+}));
 
 afterEach(cleanup);
 
@@ -53,6 +73,32 @@ function subagent(
 }
 
 describe("SubagentView", () => {
+  it("shows status and usage and navigates to linked children and their parent", () => {
+    const parent = subagent({
+      status: "completed", agentType: "review", totalTokens: 18800,
+      costUsd: 0.05, toolUseCount: 2, durationMs: 4800,
+    });
+    const child = subagent({ id: "child", parentSubagentId: "s1", name: "Build check", totalTokens: 1200 });
+    const messages: ChatViewItem[] = [
+      { kind: "subagent_run", id: "spawn", seq: 0, turn_id: "turn", subagents: [parent, child] },
+    ];
+    const open = vi.fn();
+    const back = vi.fn();
+    const { rerender } = render(
+      <ThreadSubagentView messages={messages} subagentId="s1" onOpenChild={open} onOpenParent={back} />,
+    );
+    const header = within(screen.getByTestId("subagent-breadcrumb"));
+    expect(header.getByText("18.8K tokens")).toBeInTheDocument();
+    expect(header.getByText("$0.05")).toBeInTheDocument();
+    expect(header.getByText("2 tools")).toBeInTheDocument();
+    const row = screen.getByRole("button", { name: /Build check/ });
+    fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(open).toHaveBeenCalledWith("child", true);
+    rerender(<ThreadSubagentView messages={messages} subagentId="child" onOpenChild={open} onOpenParent={back} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open parent" }));
+    expect(back).toHaveBeenCalledWith("s1", "child");
+  });
+
   it("shows one spinner on the live tail while a lone thought streams", () => {
     const { container } = render(
       <SubagentView
