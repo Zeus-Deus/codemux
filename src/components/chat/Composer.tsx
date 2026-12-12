@@ -136,6 +136,8 @@ import { CHAT_COLUMN_INNER, CHAT_COLUMN_OUTER } from "./chat-column";
 import { COMPOSER_OVERLAY_CARD } from "./composer-overlay";
 import { interruptUnlessClaimed, isInterruptKey } from "./composer-interrupt";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { useSoftwareKeyboardOpen } from "@/hooks/use-software-keyboard";
+import { isTouchScreen } from "@/lib/focus-return";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 import { matchesKeyCombo } from "@/lib/keybind-utils";
 import { sideChatSupported, sideChatUnavailableMessage } from "@/lib/agent-chat/side-chat";
@@ -626,8 +628,10 @@ export function Composer({
   // textarea DOM node. Restore the caret on the replacement without allowing
   // the browser to scroll the newly bottom-docked composer out of position.
   // This is deliberately opt-in: a normal pane mount must not steal focus.
+  // Touch screens skip it: focusing raises the on-screen keyboard, which a
+  // send deliberately closes and opening a chat must not pop up.
   useEffect(() => {
-    if (!focusOnMount) return;
+    if (!focusOnMount || isTouchScreen()) return;
     textareaRef.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
 
@@ -2845,6 +2849,10 @@ export function Composer({
     markPluginComposerFocused();
   }, [markPluginComposerFocused]);
 
+  // A phone keyboard has no spare modifier for a newline, so while it is up
+  // Enter writes one and the send button sends. A send then closes it so
+  // the reply is readable.
+  const softwareKeyboardOpen = useSoftwareKeyboardOpen();
   const submit = useCallback((background = false) => {
     // Read admission synchronously: a picker click may precede React's
     // subscribed busy-state commit in the same event batch.
@@ -2859,9 +2867,10 @@ export function Composer({
       action.onSelect();
       return;
     }
+    if (softwareKeyboardOpen) textareaRef.current?.blur();
     if (background && onBackgroundSubmit) onBackgroundSubmit();
     else onSubmit();
-  }, [onSubmit, onBackgroundSubmit, remoteDisconnected, draft, onDraftChange, allSlashItems, provider, threadId, acp.ready, acp.busy, customAgentsAllowed, unsupportedAcpImages]);
+  }, [onSubmit, onBackgroundSubmit, remoteDisconnected, draft, onDraftChange, allSlashItems, provider, threadId, acp.ready, acp.busy, customAgentsAllowed, unsupportedAcpImages, softwareKeyboardOpen]);
 
   // Follow-up queueing: submit is allowed WHILE a turn streams (the send
   // is queued, not rejected). It is still blocked while this composer's
@@ -2876,6 +2885,11 @@ export function Composer({
   // Subtle affordance so the user knows Enter will queue rather than
   // interrupt, shown only while a turn streams and there's text to send.
   const showQueueHint = streaming && draft.trim().length > 0;
+  const queueHint = steeringUnavailable
+    ? "Steer unavailable"
+    : softwareKeyboardOpen
+      ? null
+      : `Enter to ${delivery.delivery}`;
 
   // Anything that changes the controls' natural widths. A change re-fits
   // from step 0, so a shorter label can win its text back.
@@ -3042,6 +3056,7 @@ export function Composer({
     }
 
     if (e.key === "Enter" && !e.shiftKey) {
+      if (softwareKeyboardOpen && !e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       if (canSubmit) submit(e.ctrlKey);
     }
@@ -3779,9 +3794,9 @@ export function Composer({
                 <span className="truncate text-label leading-none text-subtle-foreground">
                   {submitHint}
                 </span>
-              ) : showQueueHint ? (
+              ) : showQueueHint && queueHint ? (
                 <span className="truncate text-label leading-none text-subtle-foreground">
-                  {steeringUnavailable ? "Steer unavailable" : `Enter to ${delivery.delivery}`}
+                  {queueHint}
                 </span>
               ) : null
             }

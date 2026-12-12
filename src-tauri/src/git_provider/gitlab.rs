@@ -132,12 +132,21 @@ impl GitLabProvider {
     /// signs out mid-session gets GitLab's own auth error for up to
     /// [`READY_TTL`] instead of ours.
     fn require_ready(&self) -> Result<(), String> {
+        if let Some(host) = self.untrusted_host() {
+            return Err(untrusted_host_message(&host));
+        }
         let key = self.auth_host().unwrap_or_default();
         READY_CACHE.get_or_fetch(&key, READY_TTL, || match self.auth_status() {
             GhStatus::NotInstalled => Err(NOT_INSTALLED.to_string()),
             GhStatus::NotAuthenticated => Err(NOT_AUTHENTICATED.to_string()),
             GhStatus::Authenticated { .. } => Ok(()),
         })
+    }
+
+    /// The checkout's host when it is one no GitLab credential may be used
+    /// for. `None` for a trusted host, and for the unbound Settings probe.
+    fn untrusted_host(&self) -> Option<String> {
+        self.auth_host().filter(|host| !glab_host_is_trusted(host))
     }
 
     fn api(&self, repo_path: &Path, endpoint: &str, timeout: Duration) -> Result<Value, String> {
@@ -160,6 +169,99 @@ impl GitLabProvider {
 
 const NOT_INSTALLED: &str = "glab CLI is not installed";
 const NOT_AUTHENTICATED: &str = "glab CLI is not authenticated. Run: glab auth login";
+
+fn untrusted_host_message(host: &str) -> String {
+    format!(
+        "GitLab host \"{host}\" from this repository's remote is not configured, so no \
+         GitLab credential is used for it. If you trust it, sign in with \
+         `glab auth login --hostname <host>` or map it to GitLab in Settings → Source Control."
+    )
+}
+
+// ── Host trust ──────────────────────────────────────────────────
+
+/// Whether a GitLab credential may be used for `host` (`host[:port]`). A
+/// remote URL is repository content, so a host qualifies only as gitlab.com
+/// (or one of GitLab's own service hosts), a host the user configured
+/// (`GITLAB_HOST` / `GL_HOST`, `glab auth login`), or a GitLab mapping in
+/// Settings → Source Control. glab can use a token from its environment for
+/// any host, so a hostname that merely contains "gitlab" never qualifies.
+pub(crate) fn glab_host_is_trusted(host: &str) -> bool {
+    let env_hosts = ["GITLAB_HOST", "GL_HOST"].map(|name| std::env::var(name).ok());
+    glab_host_trusted_in(
+        host,
+        env_hosts.iter().flatten().map(String::as_str),
+        glab_signed_in_hosts,
+        super::detect::custom_hosts_from_settings,
+    )
+}
+
+fn glab_host_trusted_in<'a>(
+    host: &str,
+    env_hosts: impl IntoIterator<Item = &'a str>,
+    signed_in_hosts: impl FnOnce() -> Vec<String>,
+    custom_hosts: impl FnOnce() -> std::collections::HashMap<String, ProviderKind>,
+) -> bool {
+    let host = normalize_glab_host(host);
+    if host.is_empty() {
+        return false;
+    }
+    if matches!(host.as_str(), "gitlab.com" | "www.gitlab.com" | "altssh.gitlab.com") {
+        return true;
+    }
+    if env_hosts.into_iter().any(|configured| normalize_glab_host(configured) == host) {
+        return true;
+    }
+    if signed_in_hosts().iter().any(|known| normalize_glab_host(known) == host) {
+        return true;
+    }
+    // Settings keys are bare hostnames: the user's port is dropped there.
+    let bare = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => name,
+        _ => host.as_str(),
+    };
+    custom_hosts().get(bare) == Some(&ProviderKind::GitLab)
+}
+
+/// `GITLAB_HOST` may be a URL; glab's hosts and remotes are `host[:port]`.
+fn normalize_glab_host(host: &str) -> String {
+    let host = host.trim();
+    let host = host.split_once("://").map_or(host, |(_, rest)| rest);
+    host.trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// glab's config directory, resolved as glab resolves it.
+fn glab_config_dir() -> Option<std::path::PathBuf> {
+    let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(dir) = non_empty("GLAB_CONFIG_DIR") {
+        return Some(dir.into());
+    }
+    if let Some(dir) = non_empty("XDG_CONFIG_HOME") {
+        return Some(std::path::PathBuf::from(dir).join("glab-cli"));
+    }
+    dirs::home_dir().map(|home| home.join(".config").join("glab-cli"))
+}
+
+/// Hosts the user signed in to with `glab auth login` (keys of `hosts` in
+/// `config.yml`).
+fn glab_signed_in_hosts() -> Vec<String> {
+    glab_config_dir()
+        .and_then(|dir| std::fs::read_to_string(dir.join("config.yml")).ok())
+        .map(|text| parse_glab_config_hosts(&text))
+        .unwrap_or_default()
+}
+
+fn parse_glab_config_hosts(text: &str) -> Vec<String> {
+    serde_yaml::from_str::<serde_yaml::Mapping>(text)
+        .ok()
+        .and_then(|config| match config.get("hosts") {
+            Some(serde_yaml::Value::Mapping(hosts)) => {
+                Some(hosts.keys().filter_map(|key| key.as_str()).map(normalize_glab_host).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
 
 // ── Subprocess plumbing ─────────────────────────────────────────
 
@@ -1350,6 +1452,10 @@ impl SourceControlProvider for GitLabProvider {
             return GhStatus::NotInstalled;
         }
 
+        // Checked before spawning glab: its auth probe calls the host's API.
+        if self.untrusted_host().is_some() {
+            return GhStatus::NotAuthenticated;
+        }
         let host = self.auth_host();
         let mut args: Vec<&str> = vec!["auth", "status"];
         // Scope to this checkout's instance. Without it the exit status
@@ -2364,6 +2470,72 @@ mod tests {
             remote_name: None,
         });
         assert_eq!(ssh_only.auth_host().as_deref(), Some("git.acme.test"));
+    }
+
+    // ── Host trust ──
+
+    #[test]
+    fn only_gitlab_com_and_user_configured_hosts_are_trusted() {
+        use std::collections::HashMap;
+        let trusted = |host: &str, env: &[&str], signed_in: &[&str], mapped: &[(&str, ProviderKind)]| {
+            let signed_in: Vec<String> = signed_in.iter().map(|h| h.to_string()).collect();
+            let mapped: HashMap<String, ProviderKind> =
+                mapped.iter().map(|(h, kind)| (h.to_string(), *kind)).collect();
+            glab_host_trusted_in(host, env.iter().copied(), || signed_in, || mapped)
+        };
+        assert!(trusted("gitlab.com", &[], &[], &[]));
+        assert!(trusted("GitLab.com", &[], &[], &[]));
+        assert!(trusted("altssh.gitlab.com", &[], &[], &[]));
+        // A name that merely contains "gitlab" is a label, not trust.
+        assert!(!trusted("gitlab.example.test", &[], &[], &[]));
+        assert!(!trusted("gitlab.com.example.test", &[], &[], &[]));
+        assert!(!trusted("", &[], &[], &[]));
+        // GITLAB_HOST / GL_HOST, as a hostname or a URL.
+        assert!(trusted("gitlab.acme.test", &["https://gitlab.acme.test/"], &[], &[]));
+        assert!(!trusted("gitlab.other.test", &["gitlab.acme.test"], &[], &[]));
+        // Signed in with `glab auth login`, port included.
+        assert!(trusted("localhost:8929", &[], &["localhost:8929"], &[]));
+        assert!(!trusted("localhost:8930", &[], &["localhost:8929"], &[]));
+        // Mapped in Settings: keys are bare hostnames.
+        assert!(trusted("git.acme.test:8443", &[], &[], &[("git.acme.test", ProviderKind::GitLab)]));
+        assert!(!trusted("git.acme.test", &[], &[], &[("git.acme.test", ProviderKind::GitHub)]));
+    }
+
+    #[test]
+    fn signed_in_hosts_are_the_keys_of_glab_config_hosts() {
+        let config = "\
+git_protocol: ssh
+hosts:
+    gitlab.com:
+        api_protocol: https
+    GitLab.Acme.Test:
+        token: \"\"
+    localhost:8929:
+        api_host: localhost:8929
+";
+        assert_eq!(
+            parse_glab_config_hosts(config),
+            ["gitlab.com", "gitlab.acme.test", "localhost:8929"]
+        );
+        assert!(parse_glab_config_hosts("not: [valid").is_empty());
+        assert!(parse_glab_config_hosts("git_protocol: ssh\n").is_empty());
+    }
+
+    /// A host only the repository's remote names is refused before glab runs.
+    #[test]
+    fn unconfigured_remote_host_is_refused_before_glab_runs() {
+        let untrusted = GitLabProvider::from_detection(&DetectedProvider {
+            kind: ProviderKind::GitLab,
+            host: Some("gitlab.unconfigured.invalid".to_string()),
+            base_url: Some("https://gitlab.unconfigured.invalid".to_string()),
+            remote_name: Some("origin".to_string()),
+        });
+        let error = untrusted.require_ready().unwrap_err();
+        assert!(error.contains("gitlab.unconfigured.invalid"), "{error}");
+        assert!(error.contains("is not configured"), "{error}");
+        if glab_available() {
+            assert!(matches!(untrusted.auth_status(), GhStatus::NotAuthenticated));
+        }
     }
 
     // ── Auth status parsing ──

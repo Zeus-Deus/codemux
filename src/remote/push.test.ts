@@ -99,6 +99,11 @@ it("requires an installed Home Screen app on iPhone, while allowing supported An
   expect(pushUnavailableReason()).toContain("Home Screen");
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   expect(pushUnavailableReason()).toBeNull();
+  // Installed, but the system predates the iOS 16.4 Push API.
+  const pushManager = Object.getOwnPropertyDescriptor(window, "PushManager");
+  delete (window as { PushManager?: unknown }).PushManager;
+  expect(pushUnavailableReason()).toContain("iOS 16.4");
+  if (pushManager) Object.defineProperty(window, "PushManager", pushManager);
   userAgent.mockReturnValue(
     "Mozilla/5.0 (Linux; Android 15) Chrome/130.0 Mobile",
   );

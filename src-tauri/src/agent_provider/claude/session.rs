@@ -40,6 +40,7 @@ use super::translate::{translate_notification_with, SubagentDemux};
 use crate::agent_provider::ImageInput;
 
 mod queue_edits;
+mod questions;
 mod steer;
 use base64::Engine;
 
@@ -106,6 +107,12 @@ pub(crate) struct ClaudeSessionState {
     pub(crate) queue_hold: crate::agent_provider::queue_hold::QueueHold,
     /// Guidance delivered into the running turn; see [`steer`].
     pub(crate) steer: steer::SteerState,
+    /// The SDK session this process resumed, until a resume fallback
+    /// replaces it. Before the first SDK message `sdk_session_id` is still
+    /// `None`, yet the conversation is this one; see [`questions`].
+    pub(crate) resumed_session: Option<String>,
+    /// Recently delivered question answers, by submission id; see [`questions`].
+    pub(crate) answered_questions: VecDeque<(String, crate::agent_provider::QuestionDelivery)>,
 }
 
 /// One idle compaction in flight. The claim is released only once the SDK
@@ -653,6 +660,13 @@ impl ClaudeSession {
             idle_compaction: None,
             queue_hold: Default::default(),
             steer: Default::default(),
+            resumed_session: input
+                .resume_cursor
+                .as_ref()
+                .and_then(|c| c.get("resume").or_else(|| c.get("sessionId")))
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            answered_questions: VecDeque::new(),
         });
         let compaction = CompactionSupport {
             eligible: managed.is_none() && input.remote.is_none(),
@@ -1940,6 +1954,11 @@ fn stamp_turn_id(event: &mut ProviderRuntimeEvent, active: Option<&TurnId>) {
                 *turn_id = active.clone();
             }
         }
+        ProviderRuntimeEvent::QuestionsAsked { question, .. } => {
+            if question.source_turn_id.is_empty() {
+                question.source_turn_id = active.0.clone();
+            }
+        }
         _ => {}
     }
 }
@@ -2629,6 +2648,7 @@ async fn mutate_state_from_notification(
             // flight and stays `Running` until its real `result` lands.
             let mut state = session.state.lock().await;
             state.sdk_session_id = None;
+            state.resumed_session = None;
             state.steer.drop_pending();
         }
         SidecarNotification::SdkMessage { message, .. } => {

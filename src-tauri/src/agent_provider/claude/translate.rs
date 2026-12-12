@@ -101,6 +101,10 @@ pub struct SubagentDemux {
     /// The context meter never needed this because it treats usage as an
     /// occupancy *level* it overwrites, not a sum.
     usage_by_message: HashMap<String, UsageSplit>,
+    /// Valid `ask_user_async` calls awaiting the host's receipt, by
+    /// tool_use_id: the question card, and the tool card shown instead if
+    /// the call fails (a deny rule, a hook, a transport error).
+    async_questions: HashMap<String, (ProviderRuntimeEvent, ProviderRuntimeEvent)>,
 }
 
 /// A non-overlapping token split, in the shape
@@ -877,6 +881,8 @@ fn translate_assistant(
         .get("message")
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_array());
+    // A block held back until a later message, not an unrecognized one.
+    let mut deferred = false;
     if let Some(blocks) = content {
         for block in blocks {
             let Some(bty) = block.get("type").and_then(|v| v.as_str()) else {
@@ -935,6 +941,32 @@ fn translate_assistant(
                             );
                         }
                     }
+                    // A valid `ask_user_async` call becomes the question card
+                    // once the host confirms it was shown (`translate_user`).
+                    if crate::commands::async_questions::is_ask_user_async_name(&tool_name) {
+                        if let Some(event) = async_question_event(
+                            thread_id,
+                            msg,
+                            &turn_id,
+                            &tool_use_id,
+                            &input,
+                            subagent_id.clone(),
+                        ) {
+                            let tool_card = ProviderRuntimeEvent::ItemCompleted {
+                                thread_id: thread_id.clone(),
+                                turn_id: turn_id.clone(),
+                                item: CompletedItem::ToolUse {
+                                    tool_name,
+                                    input,
+                                    tool_use_id: tool_use_id.clone(),
+                                },
+                                subagent_id: subagent_id.clone(),
+                            };
+                            demux.async_questions.insert(tool_use_id, (event, tool_card));
+                            deferred = true;
+                            continue;
+                        }
+                    }
                     // A top-level `Workflow` launch becomes a
                     // WorkflowUpdated card and suppresses the generic
                     // ToolUse, exactly like a top-level Agent launch does
@@ -974,7 +1006,7 @@ fn translate_assistant(
             }
         }
     }
-    if out.is_empty() {
+    if out.is_empty() && !deferred {
         // Nothing mapped — emit a warning so we know the variant
         // was seen.
         out = warning(thread_id, "assistant message with no recognized blocks", msg);
@@ -1468,6 +1500,15 @@ fn translate_user(
                     out.push(event);
                 }
             }
+            // The host's receipt for `ask_user_async`: shown, so the card
+            // appears; refused, so the call renders as a failed tool.
+            if let Some((card, tool_card)) = demux.async_questions.remove(&tool_use_id) {
+                if !is_error {
+                    out.push(card);
+                    continue;
+                }
+                out.push(tool_card);
+            }
             // Parent-level completion of the active Workflow tool run.
             if parent.is_none() && demux.active_workflow.as_deref() == Some(tool_use_id.as_str())
             {
@@ -1698,6 +1739,24 @@ fn translate_result(
         ) {
             *subtype = crate::agent_provider::events::RATE_LIMIT_SUBTYPE.into();
             out.push(notice);
+        }
+    }
+    // A top-level `ask_user_async` call whose receipt never came (for
+    // example an interrupt without a synthetic result) was never confirmed
+    // shown: keep it in the transcript as its plain tool card. A crashed
+    // sidecar sends no result, so its call is not recovered here. Subagent
+    // calls are left alone; a background subagent can outlive the turn.
+    let unconfirmed: Vec<String> = demux
+        .async_questions
+        .iter()
+        .filter(|(_, (_, tool_card))| {
+            matches!(tool_card, ProviderRuntimeEvent::ItemCompleted { subagent_id: None, .. })
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in unconfirmed {
+        if let Some((_, tool_card)) = demux.async_questions.remove(&id) {
+            out.push(tool_card);
         }
     }
     out.push(ProviderRuntimeEvent::TurnCompleted {
@@ -2159,6 +2218,38 @@ fn translate_stream_event(
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// A Claude `ask_user_async` call as a durable question card. The question
+/// belongs to the SDK session that asked it, so an answer is never delivered
+/// into a different conversation. `None` (malformed input) leaves the call
+/// as an ordinary tool card next to the host's refusal.
+fn async_question_event(
+    thread_id: &ThreadId,
+    msg: &serde_json::Value,
+    turn_id: &TurnId,
+    tool_use_id: &str,
+    input: &serde_json::Value,
+    subagent_id: Option<String>,
+) -> Option<ProviderRuntimeEvent> {
+    let session = msg.get("session_id").and_then(|v| v.as_str())?;
+    if session.is_empty() || tool_use_id.is_empty() {
+        return None;
+    }
+    let (text, questions) =
+        crate::agent_provider::questions::parse_async_question_args(input).ok()?;
+    Some(ProviderRuntimeEvent::QuestionsAsked {
+        thread_id: thread_id.clone(),
+        question: crate::agent_provider::UserQuestionSet {
+            id: format!("claude:{session}:{tool_use_id}"),
+            target: session.to_string(),
+            source_item_id: tool_use_id.to_string(),
+            source_turn_id: turn_id.0.clone(),
+            text,
+            questions,
+            subagent_id,
+        },
+    })
+}
+
 /// Pull a turn id out of whatever SDK shape we just got, falling
 /// back to an empty TurnId. The SDK doesn't always stamp turn ids on
 /// partials, so an empty id is semantically valid.
@@ -2252,6 +2343,76 @@ mod tests {
     use super::*;
     use crate::agent_provider::ContextUsageSnapshot;
     use serde_json::json;
+
+    #[test]
+    fn ask_user_async_becomes_a_question_card_once_the_host_shows_it() {
+        let thread = ThreadId("t".into());
+        let mut demux = SubagentDemux::default();
+        // Real SDK messages carry no turn id; the session stamps the active turn.
+        let call = |id: &str, input: serde_json::Value, parent: Option<&str>| json!({
+            "type": "assistant", "session_id": "sess", "parent_tool_use_id": parent,
+            "message": { "role": "assistant", "content": [{
+                "type": "tool_use", "id": id,
+                "name": "mcp__codemux__mcp__codemux__ask_user_async", "input": input }] } });
+        let receipt = |id: &str, is_error: bool, parent: Option<&str>| json!({
+            "type": "user", "parent_tool_use_id": parent,
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": id, "content": "Shown", "is_error": is_error }] } });
+        let valid = json!({"context": "Picking storage.", "questions": [{"question": "Which DB?"}]});
+
+        // Nothing renders until the host confirms; no warning either.
+        assert!(translate_sdk_message_with(&thread, &call("toolu_1", valid.clone(), None), &mut demux).is_empty());
+        let events = translate_sdk_message_with(&thread, &receipt("toolu_1", false, None), &mut demux);
+        let [ProviderRuntimeEvent::QuestionsAsked { question, .. }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(question.id, "claude:sess:toolu_1");
+        assert_eq!(question.target, "sess");
+        assert_eq!(question.source_item_id, "toolu_1");
+        assert_eq!(question.text, "Picking storage.");
+        assert!(question.questions[0].options.is_empty());
+        assert!(question.subagent_id.is_none());
+
+        // A call the host never showed (deny rule, hook, transport) is a
+        // failed tool call, never an answerable card.
+        translate_sdk_message_with(&thread, &call("toolu_2", valid.clone(), None), &mut demux);
+        let events = translate_sdk_message_with(&thread, &receipt("toolu_2", true, None), &mut demux);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { .. }, .. },
+                ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolResult { is_error: true, .. }, .. },
+            ]
+        ), "{events:?}");
+
+        // Invalid input stays an ordinary tool card beside the host's refusal.
+        let events = translate_sdk_message_with(&thread, &call("toolu_3", json!({"questions": []}), None), &mut demux);
+        assert!(matches!(
+            events.as_slice(),
+            [ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { .. }, .. }]
+        ), "{events:?}");
+
+        // A top-level call whose receipt never came stays visible as its
+        // tool card when the turn ends.
+        translate_sdk_message_with(&thread, &call("toolu_5", valid.clone(), None), &mut demux);
+        let events = translate_sdk_message_with(
+            &thread,
+            &json!({"type": "result", "subtype": "success", "duration_ms": 1, "num_turns": 1}),
+            &mut demux,
+        );
+        assert!(events.iter().any(|ev| matches!(ev,
+            ProviderRuntimeEvent::ItemCompleted { item: CompletedItem::ToolUse { tool_use_id, .. }, .. } if tool_use_id == "toolu_5"
+        )), "{events:?}");
+        assert!(matches!(events.last(), Some(ProviderRuntimeEvent::TurnCompleted { .. })));
+
+        // A subagent's question keeps its attribution.
+        translate_sdk_message_with(&thread, &call("toolu_4", valid, Some("toolu_agent")), &mut demux);
+        let events = translate_sdk_message_with(&thread, &receipt("toolu_4", false, Some("toolu_agent")), &mut demux);
+        assert!(matches!(
+            events.first(),
+            Some(ProviderRuntimeEvent::QuestionsAsked { question, .. }) if question.subagent_id.as_deref() == Some("toolu_agent")
+        ), "{events:?}");
+    }
 
     fn tid() -> ThreadId {
         ThreadId("t-local".into())

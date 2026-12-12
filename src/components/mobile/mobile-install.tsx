@@ -127,7 +127,7 @@ export function MobileInstall({ compact = false }: { compact?: boolean }) {
           </div>
           <p>
             {isAppleMobile()
-              ? "Open Share → Add to Home Screen. If offered, turn on Open as Web App. Then launch Codemux from its icon for a full-screen experience and notifications."
+              ? "Tap Share, then Add to Home Screen. If offered, turn on Open as Web App. Launch Codemux from its icon for full screen. Notifications need iOS 16.4 or later and only work from the Home Screen app."
               : "Choose Install app or Add to Home screen in your browser menu, then launch Codemux from its icon."}
           </p>
           {prompt && (

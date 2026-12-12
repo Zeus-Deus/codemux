@@ -274,7 +274,7 @@ function isAbortLikeError(err: unknown): boolean {
 /** These callbacks enforce authenticated caller policy in Rust on every call.
  * SDK mode must not hide them or grant a broader native operation. */
 const AUTO_ALLOWED_HOST_TOOLS = new Set([
-  "suggest_tasks", "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
+  "suggest_tasks", "ask_user_async", "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
   "thread_launch", "create_threads", "thread_send", "thread_read", "thread_wait", "thread_list",
   "thread_search", "thread_interrupt", "operation_status",
 ].map((name) => `mcp__codemux__${name}`));

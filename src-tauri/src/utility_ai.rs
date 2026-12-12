@@ -171,11 +171,26 @@ fn codex_provider_overrides(config: Option<&toml::Value>) -> Vec<String> {
     };
     let active = config.get("model_provider").and_then(toml::Value::as_str);
     let provider = active.and_then(|id| config.get("model_providers")?.get(id));
-    if provider.is_some_and(|provider| {
+    let url_carries_credentials = |value: Option<&toml::Value>| {
+        value.and_then(toml::Value::as_str).is_some_and(|url| {
+            let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            authority.contains('@') || rest.contains('?')
+        })
+    };
+    let secret_bearing = provider.is_some_and(|provider| {
         ["experimental_bearer_token", "http_headers"]
             .iter()
             .any(|key| provider.get(*key).is_some())
-    }) {
+            || url_carries_credentials(provider.get("base_url"))
+            || provider
+                .get("query_params")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|params| params.keys().any(|name| names_a_credential(name)))
+    }) || ["openai_base_url", "chatgpt_base_url"]
+        .iter()
+        .any(|key| url_carries_credentials(config.get(*key)));
+    if secret_bearing {
         // --config values are visible in process listings. Providers with
         // literal credentials cannot safely use argv overrides.
         log::warn!("[utility_ai] skipping Codex provider overrides containing secret fields");
@@ -206,6 +221,15 @@ fn codex_provider_overrides(config: Option<&toml::Value>) -> Vec<String> {
         }
     }
     args
+}
+
+/// Whether a query parameter name reads as a credential (`api-key`, `sig`,
+/// `token`), as opposed to routing such as `api-version`.
+fn names_a_credential(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["key", "token", "secret", "sig", "auth", "password"]
+        .iter()
+        .any(|word| name.contains(word))
 }
 
 fn codex_utility_config(home: &Path) -> Option<toml::Value> {
@@ -497,6 +521,9 @@ SessionStart = []
         for field in [
             "experimental_bearer_token = 'dummy-active-token'",
             "http_headers = { Authorization = 'dummy-active-header' }",
+            "query_params = { api-key = 'dummy-active-param' }",
+            "base_url = 'https://user:dummy-active-pass@proxy.test/v1'",
+            "base_url = 'https://proxy.test/v1?code=dummy-active-query'",
         ] {
             let config: toml::Value = toml::from_str(&format!(
                 "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\n{field}"
@@ -512,6 +539,18 @@ SessionStart = []
             assert!(codex_provider_overrides(Some(&config)).is_empty());
             assert!(!inv.args.iter().any(|arg| arg.contains("dummy-active")));
         }
+    }
+
+    #[test]
+    fn proxy_readiness_codex_utility_keeps_routing_query_params() {
+        let config: toml::Value = toml::from_str(
+            "model_provider = 'azure'\n[model_providers.azure]\nname = 'Azure'\n\
+             base_url = 'https://example.openai.azure.com/openai'\n\
+             query_params = { api-version = '2025-04-01-preview' }",
+        )
+        .unwrap();
+        let args = codex_provider_overrides(Some(&config)).join(" ");
+        assert!(args.contains("api-version"), "{args}");
     }
 
     #[test]

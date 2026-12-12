@@ -148,7 +148,18 @@ describe("SidebarSetupBanner", () => {
       "setup-banner-dismissed:/home/user/myapp",
     );
     expect(mockGetProjectScripts).toHaveBeenCalledWith("/home/user/myapp");
-    expect(mockGetWorkspaceConfig).toHaveBeenCalledWith("/home/user/myapp");
+  });
+
+  it("shows banner when only the repository file has scripts", async () => {
+    mockGetWorkspaceConfig.mockResolvedValue({
+      setup: ["npm install"],
+      teardown: [],
+      run: null,
+      worktree_includes: [],
+    });
+    render(<SidebarSetupBanner />);
+    await flushPromises();
+    expect(screen.getByText(/Add setup scripts/)).toBeInTheDocument();
   });
 
   it("configure button opens settings to projects section", async () => {

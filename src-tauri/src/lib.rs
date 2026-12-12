@@ -1578,6 +1578,7 @@ fn build_core_app<R: tauri::Runtime>(
                                 std::sync::Arc::new(commands::workspace_launch::WorkspaceLaunchHost::new(registry_handle.clone())),
                                 std::sync::Arc::new(commands::pr_watch::PrWatchHost::new(registry_handle.clone())),
                                 std::sync::Arc::new(commands::secret_requests::SecretRequestHost::new(registry_handle.clone())),
+                                std::sync::Arc::new(commands::async_questions::AsyncQuestionHost),
                                 std::sync::Arc::new(agent_control::native::OrchestrationHost(registry_handle.clone())),
                                 std::sync::Arc::new(plugins::platform_transport::PluginToolsHost(registry_handle.clone())),
                             ]),

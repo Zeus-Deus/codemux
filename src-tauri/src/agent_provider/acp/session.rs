@@ -303,7 +303,11 @@ pub(crate) struct AcpSessionState {
     pub active_turn: Option<TurnId>,
     ask_turn: bool,
     model: Option<String>,
+    /// The permission mode the user chose; only the user changes it.
     permission_mode: String,
+    /// Cursor or Grok's own mode as it last reported it, since the user's
+    /// last choice. It can narrow what Codemux enforces, never widen it.
+    reported_mode: Option<String>,
     config_options: Vec<Value>,
     pending: HashMap<RequestId, PendingRequest>,
     queued: VecDeque<QueuedTurn>,
@@ -404,6 +408,59 @@ impl AcpSessionState {
         self.active_turn = None;
         self.ask_turn = false;
         self.interrupt_generation = None;
+    }
+
+    /// The mode that decides auto-approval and the MCP gateway ceiling.
+    fn enforced_permission_mode(&self) -> &str {
+        enforced_permission_mode(&self.permission_mode, self.reported_mode.as_deref())
+    }
+
+    /// Whether Codemux answers the agent's permission requests itself.
+    fn auto_approves(&self) -> bool {
+        self.enforced_permission_mode() == "agent"
+    }
+
+    /// Record the user's permission mode. It replaces any mode the agent
+    /// reported, since the caller has just put the agent in this mode.
+    fn choose_permission_mode(&mut self, mode: String, mcp: Option<&super::mcp::ChatMcp>) {
+        self.permission_mode = mode;
+        self.reported_mode = None;
+        self.sync_gateway_mode(mcp);
+    }
+
+    /// Record the mode Cursor or Grok reports for itself.
+    fn observe_reported_mode(&mut self, mode: String, mcp: Option<&super::mcp::ChatMcp>) {
+        self.reported_mode = Some(mode);
+        self.sync_gateway_mode(mcp);
+    }
+
+    /// Done under the state lock, so the gateway never holds a mode older
+    /// than the state it was computed from.
+    fn sync_gateway_mode(&self, mcp: Option<&super::mcp::ChatMcp>) {
+        if let Some(mcp) = mcp {
+            mcp.session
+                .set_mode(Some(self.enforced_permission_mode().to_string()));
+        }
+    }
+}
+
+/// The permission mode Codemux enforces for a chat. Only the user widens
+/// it: a mode the agent reports for itself is followed when it is narrower
+/// than the user's choice (an unrecognised one counts as narrowest, which
+/// neither auto-approves nor grants a gateway ceiling) and ignored otherwise.
+fn enforced_permission_mode<'a>(chosen: &'a str, reported: Option<&'a str>) -> &'a str {
+    // Same order as the gateway ceilings: plan within ask within agent.
+    fn reach(mode: &str) -> u8 {
+        match mode {
+            "agent" => 3,
+            "ask" => 2,
+            "plan" => 1,
+            _ => 0,
+        }
+    }
+    match reported {
+        Some(reported) if reach(reported) < reach(chosen) => reported,
+        _ => chosen,
     }
 }
 
@@ -786,6 +843,7 @@ impl AcpSession {
                 permission_mode: permission_mode
                     .clone()
                     .unwrap_or_else(|| dialect.default_permission_mode().into()),
+                reported_mode: None,
                 config_options: config_options(&setup),
                 pending: HashMap::new(),
                 queued: VecDeque::new(),
@@ -1540,7 +1598,7 @@ impl AcpSession {
         }
         if let Some(mcp) = &self.mcp {
             let state = self.state.lock().await;
-            let mode = if state.ask_turn { "plan" } else { &state.permission_mode };
+            let mode = if state.ask_turn { "plan" } else { state.enforced_permission_mode() };
             mcp.session.set_mode(Some(mode.into()));
             drop(state);
             mcp.session.begin(&turn.0, checkpoint).map_err(|error| {
@@ -1827,9 +1885,7 @@ impl AcpSession {
             let mut state = self.state.lock().await;
             state.status = SessionStatus::Ready;
             state.ask_turn = false;
-            if let Some(mcp) = &self.mcp {
-                mcp.session.set_mode(Some(state.permission_mode.clone()));
-            }
+            state.sync_gateway_mode(self.mcp.as_ref());
             // A Stop can also land in the gap between the two locked
             // sections above, where `active_turn` still names the turn
             // that just finished. Dropping it here — and claiming a fresh
@@ -2128,10 +2184,10 @@ impl AcpSession {
             self.set_semantic_config(ConfigKind::Mode, &mode, true)
                 .await?;
         }
-        if let Some(mcp) = &self.mcp {
-            mcp.session.set_mode(Some(mode.clone()));
-        }
-        self.state.lock().await.permission_mode = mode;
+        self.state
+            .lock()
+            .await
+            .choose_permission_mode(mode, self.mcp.as_ref());
         if self.dialect.is_antigravity() {
             // A report that arrived during the switch was judged against the
             // old policy; judge the newest native mode against the new one.
@@ -2426,7 +2482,7 @@ impl AcpSession {
             .unwrap_or_default();
         let (asking, full_access) = {
             let state = self.state.lock().await;
-            (state.ask_turn, state.permission_mode == "agent")
+            (state.ask_turn, state.auto_approves())
         };
         if asking {
             if let Some(denial) = super::protocol::ask_permission_denial(&request.params) {
@@ -2938,14 +2994,17 @@ impl AcpSession {
                 }
                 return;
             }
+            // An ask turn pins the agent to plan mode until it ends.
             if self.state.lock().await.ask_turn {
                 return;
             }
-            if let Some(mcp) = &self.mcp {
-                mcp.session.set_mode(mode.clone());
-            }
+            // Cursor and Grok report their own mode (entering or leaving
+            // plan mode, for one). The user's choice still bounds it.
             if let Some(mode) = mode {
-                self.state.lock().await.permission_mode = mode;
+                self.state
+                    .lock()
+                    .await
+                    .observe_reported_mode(mode, self.mcp.as_ref());
             }
             return;
         }
@@ -2968,12 +3027,11 @@ impl AcpSession {
                 if option.get("id").and_then(Value::as_str) == Some("mode")
                     || option.get("category").and_then(Value::as_str) == Some("mode")
                 {
-                    let mode = option
-                        .get("currentValue")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    if let Some(mcp) = &self.mcp {
-                        mcp.session.set_mode(mode);
+                    if let Some(mode) = option.get("currentValue").and_then(Value::as_str) {
+                        self.state
+                            .lock()
+                            .await
+                            .observe_reported_mode(mode.to_string(), self.mcp.as_ref());
                     }
                 }
             }
@@ -5569,6 +5627,7 @@ mod tests {
                 ask_turn: false,
             model: None,
             permission_mode: "agent".into(),
+            reported_mode: None,
             config_options: vec![],
             pending: HashMap::new(),
             queued: VecDeque::new(),
@@ -5734,6 +5793,75 @@ mod tests {
             json!({ "id": "mode", "name": "Mode", "category": "mode", "type": "select" }),
         ];
         assert_eq!(antigravity_mode_option(&options).unwrap()["id"], "mode");
+    }
+
+    /// A Cursor or Grok chat with a live MCP gateway, in the user's `mode`.
+    fn mode_test_chat(dialect: AcpDialect, mode: &str) -> (AcpSessionState, super::super::mcp::ChatMcp) {
+        let registry = crate::mcp::registry::McpRegistry::new();
+        let thread = format!("acp-mode-{}", Uuid::new_v4());
+        let mcp = chat_mcp(dialect, Some(&registry), None, None, &thread, None, Some(mode.into()))
+            .expect("local chats get a gateway");
+        let mut state = interrupt_test_state();
+        state.choose_permission_mode(mode.into(), Some(&mcp));
+        (state, mcp)
+    }
+
+    fn gateway_mode(mcp: &super::super::mcp::ChatMcp) -> Option<String> {
+        mcp.session.caller().permission_mode
+    }
+
+    #[tokio::test]
+    async fn agent_reported_modes_never_widen_the_users_permission_mode() {
+        for dialect in [AcpDialect::Cursor, AcpDialect::Grok] {
+            for chosen in ["ask", "plan"] {
+                let (mut state, mcp) = mode_test_chat(dialect, chosen);
+                state.observe_reported_mode("agent".into(), Some(&mcp));
+                assert!(!state.auto_approves(), "{dialect:?} {chosen}");
+                assert_eq!(state.permission_mode, chosen, "{dialect:?}");
+                assert_eq!(gateway_mode(&mcp).as_deref(), Some(chosen), "{dialect:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_reported_narrowing_is_followed_until_the_agent_returns() {
+        for dialect in [AcpDialect::Cursor, AcpDialect::Grok] {
+            let (mut state, mcp) = mode_test_chat(dialect, "agent");
+            assert!(state.auto_approves(), "{dialect:?}");
+            // Entering plan mode narrows; leaving it after the user accepts
+            // the plan returns to the user's choice and no further.
+            state.observe_reported_mode("plan".into(), Some(&mcp));
+            assert!(!state.auto_approves(), "{dialect:?}");
+            assert_eq!(gateway_mode(&mcp).as_deref(), Some("plan"), "{dialect:?}");
+            state.observe_reported_mode("agent".into(), Some(&mcp));
+            assert!(state.auto_approves(), "{dialect:?}");
+            assert_eq!(gateway_mode(&mcp).as_deref(), Some("agent"), "{dialect:?}");
+            // A mode Codemux does not know is treated as the narrowest.
+            state.observe_reported_mode("debug".into(), Some(&mcp));
+            assert!(!state.auto_approves(), "{dialect:?}");
+
+            let (mut state, mcp) = mode_test_chat(dialect, "ask");
+            state.observe_reported_mode("plan".into(), Some(&mcp));
+            state.observe_reported_mode("agent".into(), Some(&mcp));
+            assert_eq!(state.enforced_permission_mode(), "ask", "{dialect:?}");
+            assert_eq!(gateway_mode(&mcp).as_deref(), Some("ask"), "{dialect:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_users_own_mode_change_still_turns_on_full_access() {
+        for dialect in [AcpDialect::Cursor, AcpDialect::Grok] {
+            let (mut state, mcp) = mode_test_chat(dialect, "ask");
+            state.observe_reported_mode("ask".into(), Some(&mcp));
+            assert!(!state.auto_approves(), "{dialect:?}");
+            // A report from before the user's change does not hold it back.
+            state.choose_permission_mode("agent".into(), Some(&mcp));
+            assert!(state.auto_approves(), "{dialect:?}");
+            assert_eq!(gateway_mode(&mcp).as_deref(), Some("agent"), "{dialect:?}");
+            state.choose_permission_mode("ask".into(), Some(&mcp));
+            assert!(!state.auto_approves(), "{dialect:?}");
+            assert_eq!(gateway_mode(&mcp).as_deref(), Some("ask"), "{dialect:?}");
+        }
     }
 
     #[test]

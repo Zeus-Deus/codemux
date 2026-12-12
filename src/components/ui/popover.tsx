@@ -47,7 +47,24 @@ function PopoverContent({
   )
 
   if (!portal) return content
-  return <PopoverPrimitive.Portal>{content}</PopoverPrimitive.Portal>
+  return (
+    <>
+      {/* Touch tap-through guard, shown only by mobile.css on coarse
+          pointers. Radix dismisses a non-modal popover on the outside tap's
+          click, after the control under the finger has already taken it;
+          this layer takes the tap instead. Its own portal, since the
+          content's portal (asChild) holds one child, and a sibling there
+          would also cut the content's exit animation short. */}
+      <PopoverPrimitive.Portal>
+        <div
+          aria-hidden
+          data-slot="popover-backdrop"
+          className="fixed inset-0 z-50 hidden"
+        />
+      </PopoverPrimitive.Portal>
+      <PopoverPrimitive.Portal>{content}</PopoverPrimitive.Portal>
+    </>
+  )
 }
 
 export { Popover, PopoverTrigger, PopoverAnchor, PopoverContent }
