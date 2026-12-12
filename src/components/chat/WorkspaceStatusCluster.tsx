@@ -298,6 +298,8 @@ export function WorkspaceStatusCluster({
                   />
                 )}
                 <AppWindow className="size-3.5" />
+                {/* A bare icon reads as decoration on the phone sheet. */}
+                <span>Details</span>
                 <ChevronUp className="size-3 opacity-50" />
               </button>
             </PopoverTrigger>

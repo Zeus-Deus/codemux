@@ -34,7 +34,10 @@ export function pushUnavailableReason(): string | null {
     !("PushManager" in window) ||
     !("Notification" in window)
   )
-    return "This browser does not support background notifications. Try an up-to-date Safari or Chrome.";
+    // Installed on iOS and still no Push API: the system predates 16.4.
+    return isAppleMobile()
+      ? "Background notifications need iOS 16.4 or later. Update iOS, then open Codemux from its Home Screen icon."
+      : "This browser does not support background notifications. Try an up-to-date Safari or Chrome.";
   if (!isRemoteClient())
     return "Connect to your desktop to enable notifications.";
   return null;
