@@ -180,9 +180,9 @@ test("authenticated orchestration callbacks are available in supervised and plan
   });
   const session = new ClaudeSession(minimalInput({
     permissionMode: "default",
-    mcpTools: [tool("mcp__codemux__suggest_tasks"), tool("mcp__codemux__delegate_task")],
+    mcpTools: [tool("mcp__codemux__suggest_tasks"), tool("mcp__codemux__ask_user_async"), tool("mcp__codemux__delegate_task")],
   }), emit);
-  expect(fake.capturedOptions?.allowedTools).toEqual(["mcp__codemux__mcp__codemux__suggest_tasks", "mcp__codemux__mcp__codemux__delegate_task"]);
+  expect(fake.capturedOptions?.allowedTools).toEqual(["mcp__codemux__mcp__codemux__suggest_tasks", "mcp__codemux__mcp__codemux__ask_user_async", "mcp__codemux__mcp__codemux__delegate_task"]);
   await session.close();
 
   const plain = new ClaudeSession(minimalInput({ permissionMode: "plan", mcpTools: [tool("mcp__codemux__delegate_task"), tool("mcp__codemux__thread_send"), tool("mcp__codemux__thread_respond")] }), emit);

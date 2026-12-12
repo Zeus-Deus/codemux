@@ -3,19 +3,19 @@
 //! [`git_command`] and carries the agent-process marker.
 
 use super::{
-    git_command, git_command_tokio, git_output_within, git_timeout, run_git, source_control_cli_command,
-    GIT_LOCAL_TIMEOUT, GIT_LONG_TIMEOUT, GIT_PROCESS_KIND,
+    fsmonitor_off_env, git_command, git_command_tokio, git_output_within, git_timeout, run_git,
+    source_control_cli_command, GIT_LOCAL_TIMEOUT, GIT_LONG_TIMEOUT, GIT_PROCESS_KIND,
 };
 use crate::control_identity::AGENT_PROCESS_ENV;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// `GIT_*`, SSH agents and credential helpers rely on git inheriting the
-/// app's environment: the marker and `GIT_OPTIONAL_LOCKS=0` are the only
-/// variables added (with the AppImage loader fixups, which are empty outside
-/// an AppImage).
+/// app's environment: the marker, `GIT_OPTIONAL_LOCKS=0` and the
+/// `core.fsmonitor` override are the only variables added (with the AppImage
+/// loader fixups, which are empty outside an AppImage).
 #[test]
-fn git_command_adds_only_the_agent_marker_and_optional_locks_off() {
+fn git_command_adds_only_the_agent_marker_optional_locks_and_fsmonitor_off() {
     let cmd = git_command();
     assert_eq!(cmd.get_program(), "git");
     let lossy = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();
@@ -23,9 +23,51 @@ fn git_command_adds_only_the_agent_marker_and_optional_locks_off() {
     let mut expected = crate::execution::appimage_env_fixups();
     expected.push((AGENT_PROCESS_ENV.to_string(), Some(GIT_PROCESS_KIND.to_string())));
     expected.push(("GIT_OPTIONAL_LOCKS".to_string(), Some("0".to_string())));
+    let fsmonitor = fsmonitor_off_env(std::env::var_os("GIT_CONFIG_COUNT").as_deref());
+    expected.extend(fsmonitor.into_iter().map(|(key, value)| (key, Some(value))));
     envs.sort();
     expected.sort();
     assert_eq!(envs, expected);
+}
+
+/// The `core.fsmonitor` override follows any config entries the app
+/// inherited instead of replacing them.
+#[test]
+fn fsmonitor_override_appends_to_inherited_config_entries() {
+    let pairs = |count: Option<&str>| fsmonitor_off_env(count.map(std::ffi::OsStr::new));
+    let off_at = |index: usize| {
+        vec![
+            ("GIT_CONFIG_COUNT".to_string(), (index + 1).to_string()),
+            (format!("GIT_CONFIG_KEY_{index}"), "core.fsmonitor".to_string()),
+            (format!("GIT_CONFIG_VALUE_{index}"), "false".to_string()),
+        ]
+    };
+    assert_eq!(pairs(None), off_at(0));
+    assert_eq!(pairs(Some("")), off_at(0));
+    assert_eq!(pairs(Some("2")), off_at(2));
+    assert_eq!(pairs(Some(" 3")), off_at(3));
+    // Git refuses a malformed count, so there is nothing to append to.
+    assert_eq!(pairs(Some("two")), vec![]);
+}
+
+/// Git reads an inherited entry and the appended override together.
+#[test]
+fn inherited_config_entries_apply_next_to_the_fsmonitor_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |key: &str| {
+        // As if the app had inherited one entry.
+        let output = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_KEY_0", "codemux.inherited")
+            .env("GIT_CONFIG_VALUE_0", "yes")
+            .envs(fsmonitor_off_env(Some(std::ffi::OsStr::new("1"))))
+            .args(["config", "--get", key])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    assert_eq!(read("codemux.inherited"), "yes");
+    assert_eq!(read("core.fsmonitor"), "false");
 }
 
 /// `gh` and `glab` run git themselves, so they carry exactly git's
@@ -39,12 +81,12 @@ fn source_control_clis_carry_the_git_marker() {
     }
 }
 
-/// A hook and an fsmonitor command set in the repository's config, as an
-/// agent working there could, run with the marker, so a `codemux` they start
-/// is an agent on the control socket.
+/// A hook set in the repository's config, as an agent working there could,
+/// runs with the marker, so a `codemux` it starts is an agent on the control
+/// socket. An fsmonitor command set there never runs.
 #[cfg(unix)]
 #[tokio::test]
-async fn hooks_and_fsmonitor_run_with_the_agent_marker() {
+async fn hooks_run_with_the_agent_marker_and_repository_fsmonitor_does_not_run() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (repo, hooks) = (dir.path().join("repo"), dir.path().join("hooks"));
@@ -60,8 +102,8 @@ async fn hooks_and_fsmonitor_run_with_the_agent_marker() {
         "-c", "user.name=Codemux test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-q", "--allow-empty", "-m", "seed",
     ]);
-    // Each probe records the marker it sees. The fsmonitor one then fails, so
-    // git scans the worktree itself.
+    // Each probe records the marker it sees. The fsmonitor one also fails,
+    // so git would scan the worktree itself if it did run.
     let probe = |script: &Path, exit: u8| {
         let seen = script.with_extension("seen");
         let body = format!("#!/bin/sh\nprintenv {AGENT_PROCESS_ENV} > '{}'\nexit {exit}\n", seen.display());
@@ -90,7 +132,7 @@ async fn hooks_and_fsmonitor_run_with_the_agent_marker() {
     saw_marker(&hook, "git_command checkout");
     clear();
     run_git(&repo, &["status", "--porcelain"]).unwrap();
-    saw_marker(&fsmonitor, "run_git status");
+    assert!(!fsmonitor.exists(), "run_git status must not start the repository's fsmonitor");
     clear();
     assert!(git_command_tokio().current_dir(&repo).args(["checkout", "-q", "-b", "two"]).status().await.unwrap().success());
     saw_marker(&hook, "git_command_tokio checkout");

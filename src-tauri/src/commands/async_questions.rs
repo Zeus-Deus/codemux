@@ -278,6 +278,134 @@ pub(crate) async fn answer_question_guarded<R: Runtime>(
     Ok(db.async_question(&thread_id.0, &question_id)?.1)
 }
 
+// ── Agent-facing tool (Claude) ──────────────────────────────────────────
+//
+// Codex asks natively (`request_user_input_async`). Claude only has the
+// blocking `AskUserQuestion`, so Codemux serves `ask_user_async`: the call
+// validates and returns at once, the Claude stream translator turns the
+// same `tool_use` block into the question card, and the answer reaches
+// Claude later as an ordinary user message (see `ClaudeSession::answer_question`).
+
+pub const ASK_USER_ASYNC_TOOL: &str = "ask_user_async";
+pub const ASK_USER_ASYNC_REGISTRY_NAME: &str = "mcp__codemux__ask_user_async";
+
+pub const ASK_USER_ASYNC_GUIDANCE: &str = "## Asking the user without stopping in Codemux\n\n\
+When you need a decision or detail from the user but still have work that does not depend on it, call Codemux's \
+`ask_user_async` tool (listed with an MCP prefix) instead of `AskUserQuestion`. It shows the question as a card and returns \
+at once: keep working on everything the answer does not affect, and do not ask the same question in prose. \
+The answer arrives later as a user message that quotes your question. If nothing useful remains before the answer, \
+say so briefly and end your turn rather than waiting. Use `AskUserQuestion` only when you cannot take any further step without the answer.";
+
+const ASK_USER_ASYNC_DESCRIPTION: &str = "Ask the user one to four questions without stopping your work. The questions appear as a card in the Codemux chat and this call returns immediately; it does not return the answer. Continue with anything the answer does not affect. The user's answer arrives later as a new user message in the form \"Question: ...\\nAnswer: ...\", possibly while you are still working. Prefer this over AskUserQuestion whenever some work can continue. Options are suggestions; the user can always type their own answer.";
+
+fn ask_user_async_tool() -> crate::mcp::runtime::McpTool {
+    crate::mcp::runtime::McpTool {
+        name: ASK_USER_ASYNC_TOOL.into(),
+        prefixed_name: crate::mcp::runtime::prefix_tool_name("codemux", ASK_USER_ASYNC_TOOL),
+        server_id: "codemux-host".into(),
+        description: Some(ASK_USER_ASYNC_DESCRIPTION.into()),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": crate::agent_provider::questions::MAX_ASYNC_QUESTIONS,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "question": {"type": "string", "description": "The complete question, ending with a question mark."},
+                            "options": {
+                                "type": "array",
+                                "maxItems": crate::agent_provider::questions::MAX_ASYNC_OPTIONS,
+                                "items": {"type": "string"},
+                                "description": "Optional short answers to offer. The user can always write their own."
+                            }
+                        },
+                        "required": ["question"]
+                    }
+                },
+                "context": {"type": "string", "description": "Optional: one or two sentences shown above the questions explaining why you ask."}
+            },
+            "required": ["questions"]
+        }),
+    }
+}
+
+/// Whether a provider-visible tool name is `ask_user_async`
+/// (Claude registers host tools as `mcp__codemux__mcp__codemux__<name>`).
+pub fn is_ask_user_async_name(name: &str) -> bool {
+    name == ASK_USER_ASYNC_TOOL
+        || name == ASK_USER_ASYNC_REGISTRY_NAME
+        || name.ends_with(&format!("__{ASK_USER_ASYNC_REGISTRY_NAME}"))
+}
+
+/// Serves `ask_user_async` to Claude chats. Codex asks natively and other
+/// providers cannot deliver an answer into their conversation.
+pub struct AsyncQuestionHost;
+
+impl crate::mcp::registry::HostTools for AsyncQuestionHost {
+    fn tools_for(&self, caller: &crate::mcp::registry::HostCaller) -> Vec<crate::mcp::runtime::McpTool> {
+        if caller.provider == ProviderKind::Claude {
+            vec![ask_user_async_tool()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn call(
+        &self,
+        caller: &crate::mcp::registry::HostCaller,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        if name != ASK_USER_ASYNC_REGISTRY_NAME {
+            return None;
+        }
+        let (text, is_error) = if caller.provider != ProviderKind::Claude {
+            ("ask_user_async is not available to this chat.".to_string(), true)
+        } else {
+            match crate::agent_provider::questions::parse_async_question_args(arguments) {
+                Ok(_) => (
+                    "Shown to the user as a question card. This is not the answer. Do not wait or repeat the question in prose: continue any work that does not depend on it, or end your turn if none is left. The answer will arrive as a later user message.".to_string(),
+                    false,
+                ),
+                Err(refusal) => (refusal, true),
+            }
+        };
+        Some(serde_json::json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }))
+    }
+}
+
+#[cfg(test)]
+mod ask_tool_tests {
+    use super::*;
+    use crate::mcp::registry::{HostCaller, HostTools};
+
+    fn caller(provider: ProviderKind) -> HostCaller {
+        HostCaller { control: None, thread_id: "t".into(), provider, workspace_id: None, permission_mode: None }
+    }
+
+    #[test]
+    fn offered_to_claude_only_and_validates() {
+        assert_eq!(AsyncQuestionHost.tools_for(&caller(ProviderKind::Claude)).len(), 1);
+        assert!(AsyncQuestionHost.tools_for(&caller(ProviderKind::Codex)).is_empty());
+        let ok = AsyncQuestionHost
+            .call(&caller(ProviderKind::Claude), ASK_USER_ASYNC_REGISTRY_NAME, &serde_json::json!({"questions":[{"question":"Which DB?","options":["SQLite","Postgres"]}]}))
+            .unwrap();
+        assert_eq!(ok["isError"], false);
+        let bad = AsyncQuestionHost
+            .call(&caller(ProviderKind::Claude), ASK_USER_ASYNC_REGISTRY_NAME, &serde_json::json!({"questions":[]}))
+            .unwrap();
+        assert_eq!(bad["isError"], true);
+        assert!(AsyncQuestionHost.call(&caller(ProviderKind::Claude), "mcp__codemux__other", &serde_json::json!({})).is_none());
+        assert!(is_ask_user_async_name("mcp__codemux__mcp__codemux__ask_user_async"));
+        assert!(!is_ask_user_async_name("mcp__other__ask_user"));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

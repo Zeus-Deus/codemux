@@ -5,9 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Codemux</title>
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/icons/icon-256.png" />
-    <meta name="theme-color" content="#1c1917" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png" />
+    <!-- Graphite's background, resolved to hex. The boot script below swaps in
+         the stored palette's before first paint; `src/lib/browser-chrome.ts`
+         keeps it in step afterwards. -->
+    <meta name="theme-color" content="#0c0a09" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Codemux" />
+    <!-- `default`, not `black-translucent`: translucent always draws a white
+         clock, unreadable on light palettes, while `default` lets iOS tint the
+         bar from `theme-color` and pick a legible clock itself. -->
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <script data-codemux-theme-boot>
       (() => {
@@ -71,6 +79,22 @@
         root.style.colorScheme = bootScheme;
         root.style.setProperty("--cm-boot-bg", bootRoles.background);
         root.style.setProperty("--cm-boot-fg", bootRoles.foreground);
+        // Browsers only: paint the status bar and overscroll in the palette
+        // before first paint. iOS rejects `oklch()` in `theme-color`, so the
+        // colour is resolved to sRGB by drawing one canvas pixel.
+        if (!("__TAURI_INTERNALS__" in window)) {
+          try {
+            const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+            ctx.fillStyle = bootRoles.background;
+            ctx.fillRect(0, 0, 1, 1);
+            const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+            const hex = "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+            root.style.backgroundColor = hex;
+            for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = hex;
+          } catch {
+            /* keep the static Graphite theme-color */
+          }
+        }
         if (!complete) return;
         root.dataset.themeId = typeof stored.id === "string" ? stored.id : "default";
         for (const [role, variable] of Object.entries(roleVariables)) {

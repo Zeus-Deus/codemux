@@ -1531,7 +1531,7 @@ fn bind_addrs_from(scope: &str, port: u16, tailnet: Vec<IpAddr>) -> Result<Vec<S
 }
 
 /// Production wrapper over [`bind_addrs_from`] that discovers the tailnet IPs
-/// via the endpoint enumeration (interface CGNAT range + `tailscale status`).
+/// via the endpoint enumeration (the addresses `tailscale status` reports).
 fn bind_addrs(scope: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     bind_addrs_from(scope, port, endpoints::tailnet_ips())
 }

@@ -12,8 +12,9 @@
 //!   way a server-class host (a VPS whose one address is a public IPv4) is
 //!   reachable at all, so it is surfaced and — absent anything better —
 //!   recommended.
-//! - **tailnet** — interface IPs inside `100.64.0.0/10` plus whatever
-//!   `tailscale status --json` reports for this node.
+//! - **tailnet** — the addresses `tailscale status --json` reports for this
+//!   node. An interface address inside `100.64.0.0/10` that Tailscale does not
+//!   report is carrier-grade NAT or another VPN, so it is listed as `lan`.
 //! - **magicdns** — the node's MagicDNS name (`Self.DNSName`) when
 //!   Tailscale is present.
 //!
@@ -229,6 +230,13 @@ pub fn list(port: u16) -> Vec<Endpoint> {
         false,
     ));
 
+    let tailscale = tailscale_status();
+    let tailscale_ips: Vec<IpAddr> = tailscale
+        .iter()
+        .flat_map(|status| status.ips.iter())
+        .filter_map(|ip| ip.parse().ok())
+        .collect();
+
     // Interface IPs — skip virtual bridges by name so Docker's 172.x et al.
     // never masquerade as a LAN endpoint.
     if let Ok(ifaces) = if_addrs::get_if_addrs() {
@@ -239,11 +247,11 @@ pub fn list(port: u16) -> Vec<Endpoint> {
                 (i.name, ip)
             })
             .collect();
-        push_interface_endpoints(&pairs, port, &mut out);
+        push_interface_endpoints(&pairs, port, &tailscale_ips, &mut out);
     }
 
     // Tailnet IPs + MagicDNS from the Tailscale CLI, if present.
-    if let Some(status) = tailscale_status() {
+    if let Some(status) = tailscale {
         for ip in status.ips {
             if let Ok(IpAddr::V4(v4)) = ip.parse::<IpAddr>() {
                 push_unique(
@@ -296,9 +304,9 @@ pub fn list(port: u16) -> Vec<Endpoint> {
     out
 }
 
-/// The tailnet IP addresses this node is reachable at: CGNAT-range
-/// (`100.64.0.0/10`) interface IPs plus every address `tailscale status
-/// --json` reports for this node. Reuses the exact discovery [`list`] uses,
+/// The tailnet IP addresses this node is reachable at: every address
+/// `tailscale status --json` reports for this node, and nothing inferred from
+/// an address range. Reuses the exact discovery [`list`] uses,
 /// then keeps only `tailnet` entries (dropping loopback/LAN/MagicDNS) and
 /// parses their host back to an [`IpAddr`], so the addresses the server
 /// binds for the "Tailscale only" scope are precisely the "Tailscale"
@@ -318,7 +326,17 @@ pub fn tailnet_ips() -> Vec<IpAddr> {
 /// `out`. Loopback, IPv6 link-local, and virtual/bridge interfaces are
 /// skipped. Pulled out of `list` so the name-skipping and group-assignment
 /// logic is unit-testable without touching the host's real interfaces.
-fn push_interface_endpoints(ifaces: &[(String, IpAddr)], port: u16, out: &mut Vec<Endpoint>) {
+///
+/// `tailscale_ips` are the addresses Tailscale itself reports for this node.
+/// `100.64.0.0/10` is shared address space that carriers and other VPNs also
+/// hand out, so an address in it counts as tailnet only when it is in that
+/// list; the "Tailscale only" scope binds every `tailnet` endpoint.
+fn push_interface_endpoints(
+    ifaces: &[(String, IpAddr)],
+    port: u16,
+    tailscale_ips: &[IpAddr],
+    out: &mut Vec<Endpoint>,
+) {
     for (name, ip) in ifaces {
         if is_virtual_iface(name) {
             continue;
@@ -329,17 +347,14 @@ fn push_interface_endpoints(ifaces: &[(String, IpAddr)], port: u16, out: &mut Ve
         match ip {
             IpAddr::V4(v4) => {
                 if is_tailnet_v4(*v4) {
+                    let (kind, group, label) = if tailscale_ips.contains(ip) {
+                        ("tailnet", GROUP_TAILSCALE, "Over your tailnet")
+                    } else {
+                        ("lan", GROUP_OTHER, "Other network address (plain HTTP)")
+                    };
                     push_unique(
                         out,
-                        make_endpoint(
-                            "tailnet",
-                            GROUP_TAILSCALE,
-                            v4.to_string(),
-                            port,
-                            false,
-                            "Over your tailnet",
-                            false,
-                        ),
+                        make_endpoint(kind, group, v4.to_string(), port, false, label, false),
                     );
                 } else if is_lan_v4(*v4) {
                     // RFC1918 is a genuine local-network endpoint; 169.254
@@ -435,15 +450,27 @@ struct TailscaleStatus {
     dns_name: Option<String>,
 }
 
+/// Locate the Tailscale CLI. The macOS app does not put it on `PATH`, so its
+/// bundled binary is the fallback there.
+fn tailscale_binary() -> Option<std::path::PathBuf> {
+    if let Ok(path) = which::which("tailscale") {
+        return Some(path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let bundled = std::path::PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    None
+}
+
 /// Shell out to `tailscale status --json` and pull this node's addresses.
 /// Returns `None` when the binary is absent, errors, or the output is not
 /// the expected shape — the caller then simply omits tailnet entries.
 fn tailscale_status() -> Option<TailscaleStatus> {
-    // `which` avoids spawning a shell error when tailscale isn't installed.
-    if which::which("tailscale").is_err() {
-        return None;
-    }
-    let output = std::process::Command::new("tailscale")
+    let output = std::process::Command::new(tailscale_binary()?)
         .args(["status", "--json"])
         .output()
         .ok()?;
@@ -557,7 +584,7 @@ mod tests {
     fn public_v4_is_surfaced_and_grouped() {
         let ifaces = vec![("eth0".to_string(), "203.0.114.9".parse().unwrap())];
         let mut out = Vec::new();
-        push_interface_endpoints(&ifaces, 4377, &mut out);
+        push_interface_endpoints(&ifaces, 4377, &[], &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].kind, "public");
         assert_eq!(out[0].group, GROUP_PUBLIC);
@@ -577,7 +604,7 @@ mod tests {
             ("eth0".to_string(), "fd00::5".parse().unwrap()),
         ];
         let mut out = Vec::new();
-        push_interface_endpoints(&ifaces, 4377, &mut out);
+        push_interface_endpoints(&ifaces, 4377, &[], &mut out);
         let public = out.iter().find(|e| e.kind == "public").unwrap();
         assert_eq!(public.group, GROUP_PUBLIC);
         assert_eq!(public.url, "http://[2a01:4f8:1c1c:1::1]:4377");
@@ -596,7 +623,7 @@ mod tests {
             ("eth0".to_string(), "203.0.114.10".parse().unwrap()),
         ];
         let mut out = Vec::new();
-        push_interface_endpoints(&ifaces, 4377, &mut out);
+        push_interface_endpoints(&ifaces, 4377, &[], &mut out);
         assert_eq!(out.len(), 1, "only the real interface's address survives");
         assert_eq!(out[0].host, "203.0.114.10");
     }
@@ -633,7 +660,7 @@ mod tests {
             ("eth0".to_string(), "192.168.1.50".parse().unwrap()),
         ];
         let mut out = Vec::new();
-        push_interface_endpoints(&ifaces, 4377, &mut out);
+        push_interface_endpoints(&ifaces, 4377, &[], &mut out);
         // Only the real LAN address survives; the 172.x Docker bridges are gone.
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].host, "192.168.1.50");
@@ -653,14 +680,15 @@ mod tests {
             ("eth0".to_string(), "fd00::5".parse().unwrap()),
         ];
         let mut out = Vec::new();
-        push_interface_endpoints(&ifaces, 4377, &mut out);
+        push_interface_endpoints(&ifaces, 4377, &[], &mut out);
         let group_of = |host: &str| {
             out.iter()
                 .find(|e| e.host == host)
                 .map(|e| e.group.as_str())
         };
         assert_eq!(group_of("192.168.68.58"), Some(GROUP_LOCAL_NETWORK));
-        assert_eq!(group_of("100.119.27.64"), Some(GROUP_TAILSCALE));
+        // Shared 100.64/10 space is not a tailnet unless Tailscale reports it.
+        assert_eq!(group_of("100.119.27.64"), Some(GROUP_OTHER));
         // Link-local v4 is surfaced but demoted to "other".
         assert_eq!(group_of("169.254.5.5"), Some(GROUP_OTHER));
         // Unique-local v6 lands in "other" too, with a bracketed URL.
@@ -669,6 +697,22 @@ mod tests {
             out.iter().find(|e| e.host == "fd00::5").unwrap().url,
             "http://[fd00::5]:4377"
         );
+    }
+
+    #[test]
+    fn shared_address_space_is_tailnet_only_when_tailscale_reports_it() {
+        let ifaces = vec![
+            ("wwan0".to_string(), "100.72.1.9".parse().unwrap()),
+            ("utun4".to_string(), "100.64.0.2".parse().unwrap()),
+        ];
+        let reported: Vec<IpAddr> = vec!["100.64.0.2".parse().unwrap()];
+        let mut out = Vec::new();
+        push_interface_endpoints(&ifaces, 4377, &reported, &mut out);
+        let kind_of = |host: &str| out.iter().find(|e| e.host == host).map(|e| e.kind.as_str());
+        assert_eq!(kind_of("100.64.0.2"), Some("tailnet"));
+        // A carrier or other-VPN address must never be bound by the
+        // "Tailscale only" scope, which takes every `tailnet` endpoint.
+        assert_eq!(kind_of("100.72.1.9"), Some("lan"));
     }
 
     #[test]
@@ -723,6 +767,7 @@ mod tests {
         push_interface_endpoints(
             &[("eth0".to_string(), "203.0.114.9".parse().unwrap())],
             4377,
+            &[],
             &mut out,
         );
         mark_recommended(&mut out);

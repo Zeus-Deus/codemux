@@ -106,6 +106,7 @@ import { ProjectScopePopover } from "./pickers/ProjectScopePopover";
 import { ThreadScopeRow } from "./pickers/ThreadScopeRow";
 import { cn } from "@/lib/utils";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { isTouchScreen } from "@/lib/focus-return";
 
 import { CHAT_COLUMN } from "./chat-column";
 import { randomUUID } from "@/lib/uuid";
@@ -1568,9 +1569,13 @@ function DraftChatSurfaceInner({
     const card = surfaceRef.current?.querySelector<HTMLElement>(
       '[data-testid="composer-wrapper"]',
     );
-    card
-      ?.querySelector<HTMLTextAreaElement>("textarea")
-      ?.focus({ preventScroll: true });
+    // On touch screens focusing would raise the keyboard over a chat the
+    // user has only opened; the pulse still answers the press.
+    if (!isTouchScreen()) {
+      card
+        ?.querySelector<HTMLTextAreaElement>("textarea")
+        ?.focus({ preventScroll: true });
+    }
     if (card) pulseComposerCard(card);
   }, [composerFocusRequest, draft.draftId]);
 

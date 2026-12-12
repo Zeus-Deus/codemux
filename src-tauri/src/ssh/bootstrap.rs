@@ -82,6 +82,7 @@ pub fn target_for_uname(uname: &str) -> Option<&'static str> {
 /// 2. **Source-tree relative paths** (`binaries/...`,
 ///    `src-tauri/binaries/...`, `../binaries/...`) — for dev mode
 ///    where `cargo run` puts cwd at the repo root or `src-tauri/`.
+///    Debug builds only.
 ///
 /// 3. **Dev sibling next to the running codemux executable** —
 ///    `current_exe().parent()/codemux-remote[.exe]`. Cargo produces
@@ -129,15 +130,19 @@ pub fn bundled_binary_path<R: tauri::Runtime>(
         }
     }
 
-    // Source-tree relative — dev mode with `cargo run`.
-    let candidates = [
-        PathBuf::from(format!("binaries/codemux-remote-{target}")),
-        PathBuf::from(format!("src-tauri/binaries/codemux-remote-{target}")),
-        PathBuf::from(format!("../binaries/codemux-remote-{target}")),
-    ];
-    for c in candidates {
-        if plausible_remote_binary(&c) {
-            return Some(c);
+    // Source-tree relative — dev mode with `cargo run`. Debug builds only: an
+    // installed app must never install on a host whatever binary sits in the
+    // directory it happened to be launched from.
+    if cfg!(debug_assertions) {
+        let candidates = [
+            PathBuf::from(format!("binaries/codemux-remote-{target}")),
+            PathBuf::from(format!("src-tauri/binaries/codemux-remote-{target}")),
+            PathBuf::from(format!("../binaries/codemux-remote-{target}")),
+        ];
+        for c in candidates {
+            if plausible_remote_binary(&c) {
+                return Some(c);
+            }
         }
     }
 
