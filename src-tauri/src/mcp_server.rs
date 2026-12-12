@@ -958,11 +958,8 @@ pub const HTML_RENDER_REGISTRY_NAME: &str = "mcp__codemux__html_render";
 /// description alone is not enough: Claude lists MCP tools by name only until
 /// it searches for one, so without this an agent writes the page to a file
 /// and never shows it.
-pub const HTML_RENDER_GUIDANCE: &str = "## Showing visuals in Codemux\n\n\
-This chat can show HTML pages inline. When a chart, table, diagram, or mockup would say more than prose, \
-or the user wants to see a page, build a self-contained HTML page and show it with Codemux's `html_render` tool \
-(listed with an MCP prefix) before your final reply, rather than only pointing the user at an HTML file. \
-The reader sees the page above that reply, so don't announce or restate it; add only what it doesn't say.";
+pub const HTML_RENDER_GUIDANCE: &str = "Show requested pages and useful charts, tables, diagrams or mockups inline with Codemux MCP `html_render` \
+before your final reply. Pass self-contained HTML. The page appears above the reply, so skip announcements and repetition.";
 
 /// `suggest_tasks` as host tools are listed to agent chats.
 pub const SUGGEST_TASKS_REGISTRY_NAME: &str = "mcp__codemux__suggest_tasks";
