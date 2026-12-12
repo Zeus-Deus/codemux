@@ -125,8 +125,10 @@ it("badges the model chip with the chat's account and names it in the hover reve
     expect(screen.getByTestId("multi-provider-model-picker-reveal")).toHaveTextContent(/^Work·$/),
   );
   expect(trigger).toHaveTextContent("W");
+  expect(listChatProviderCapabilities).not.toHaveBeenCalled();
   fireEvent.click(trigger);
   await screen.findByTestId("provider-rail-codex-codex-work");
+  expect(listChatProviderCapabilities).toHaveBeenCalledWith("codex", false, "codex-work");
   expect(screen.getByTestId("provider-account-header")).toHaveTextContent("WorkChatGPT ProCodex");
   expect(document.body.textContent).not.toMatch(/@acme\.dev|@home\.dev/);
 });

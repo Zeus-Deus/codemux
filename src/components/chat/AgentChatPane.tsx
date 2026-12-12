@@ -3,10 +3,11 @@ import { useDurableTasks } from "@/lib/agent-chat/durable-tasks";
 import { SERVICE_TIER_FALLBACK_PREFIX } from "@/lib/agent-chat/runtime-notice";
 import { resolveServiceTier } from "@/lib/agent-chat/model-resolution";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { isAutomaticNewChatProvider, resolveNewChatModelDefaults } from "@/lib/agent-chat/new-chat-defaults";
 import { parseMessageDelivery, STEERING_UNAVAILABLE } from "@/lib/agent-chat/message-delivery";
 import { AsyncQuestionPanel } from "./AsyncQuestionPanel";
 import { useNativeCapabilities } from "./use-native-capabilities";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useAgentChatEvents } from "@/hooks/use-agent-chat-events";
 import { useRemoteReconnectEpoch } from "@/remote/remote-connection-store";
@@ -159,7 +160,7 @@ import type {
   PullRequestInfo,
 } from "@/tauri/types";
 
-import { ChatTranscript } from "./ChatTranscript";
+import { createPaneLoader } from "@/components/ui/lazy-boundary";
 import { ChatForkProvider } from "./ChatFork";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
 import { RemoteTaskDetail } from "./RemoteTaskDetail";
@@ -186,7 +187,7 @@ import {
   parsePaneAlreadyBound,
 } from "@/lib/agent-chat/provider-error";
 import { useProviderHealth } from "@/stores/provider-health-store";
-import { Composer } from "./Composer";
+import { Composer as ChatComposer } from "./Composer";
 import { Button } from "@/components/ui/button";
 import { ComposerStrip, type StripGoal } from "./ComposerStrip";
 import {
@@ -201,7 +202,6 @@ import {
   remoteTasksOccupant,
 } from "./use-composer-strip-occupants";
 import { openDelegatedChat, stopDelegatedTask } from "./delegation-actions";
-import { ThreadSubagentView } from "./SubagentView";
 import { openSubagent } from "./subagent-navigation";
 import { DebugCleanupBanner } from "./DebugCleanupBanner";
 import { DebugExitDialog, type DebugExitChoice } from "./DebugExitDialog";
@@ -225,6 +225,20 @@ import {
   mergeRevertedDraft,
 } from "./reverted-prompt";
 import { randomUUID } from "@/lib/uuid";
+
+// Transcript deltas reach the pane on every frame. Leave the input and
+// its pickers alone until one of their own props or subscriptions changes.
+const Composer = memo(ChatComposer);
+
+// Both conversation views use the same rich message renderers. Defer
+// them until the first draft or message, including on an empty restore.
+const useConversationViews = createPaneLoader(async () => {
+  const [{ ChatTranscript }, { ThreadSubagentView }] = await Promise.all([
+    import("./ChatTranscript"),
+    import("./SubagentView"),
+  ]);
+  return { ChatTranscript, ThreadSubagentView };
+});
 
 // Kept for parity with Step 1's export shape. The pane tree renderer
 // passes the pane snapshot verbatim; nothing else imports this type.
@@ -296,7 +310,7 @@ export function detectAnimatedGif(buffer: ArrayBuffer): boolean {
 
 const LOCAL_IMPORT_RESUME_ERROR = "local_import_resume_failed: ";
 
-export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
+export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNode; active?: boolean }) {
   const mobile = useMobileLayout();
   const initialProvider: AgentChatProviderKind = pane.provider ?? "claude";
   const [provider, setProvider] =
@@ -702,7 +716,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   // Chat-side capabilities for the active provider. `null` until the
   // refresh hook resolves (or when the backend errors — pickers render
   // a disabled "unavailable" state in that case).
-  const native = useNativeCapabilities(provider, threadId);
+  const native = useNativeCapabilities(provider, threadId, allowRuntimeIntent && providerRuntimeIntent);
   const nativeCapabilities = native.caps;
   const acpCatalog = useCustomAcp(s => selectedAcpCatalog(s, threadId));
   const capabilities = provider === "acp" ? acpCatalog?.capabilities ?? null : nativeCapabilities;
@@ -1041,7 +1055,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     contextWindow,
   );
   const contextUsageProviderLabel = CONTEXT_USAGE_PROVIDER_LABELS[provider];
-  const effortLabelMap = capabilities?.effort_label_map ?? {};
+  const effortLabelMap = capabilities?.effort_label_map ?? EMPTY_EFFORT_LABELS;
   const permissionModes = capabilities?.permission_modes ?? null;
   const ultrathinkInBodyText = hasUltrathinkInBodyText(draft);
 
@@ -1363,6 +1377,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     threadId != null &&
     hydratedThreadId !== threadId &&
     startupThreadRef.current !== threadId;
+  const views = useConversationViews(draft.length > 0 || transcriptMessages.length > 0);
   useEffect(() => {
     if (!threadId) return;
     if (hydrateAttemptedRef.current === threadId) return;
@@ -1589,12 +1604,17 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     // native default. OpenCode deliberately launches with a null
     // permission mode; feeding it Claude's bypass token would persist
     // invalid cross-provider configuration.
-    const defaultModel = defaultModelForProvider(provider);
+    // Only a new session inherits the user's model and effort. A restored
+    // binding, provider switch or recovered draft owns its own selection.
+    const saved = isAutomaticNewChatProvider() ? null : resolveNewChatModelDefaults();
+    const defaults = saved?.provider === provider ? saved : null;
+    const defaultModel = defaults?.model ?? defaultModelForProvider(provider);
     const startMode = providerDefaultPermissionMode;
     const startInput = {
       thread_id: localThreadId,
       cwd,
-      model: provider === "acp" ? pendingAcpModel : null,
+      model: provider === "acp" ? pendingAcpModel : defaults?.model ?? null,
+      effort: defaults?.effort ?? null,
       resume_cursor: null,
       permission_mode: startMode,
       service_tier: "default",
@@ -1611,6 +1631,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         commitPendingSessionDraft(id);
         setThreadId(id);
         setStoreModel(id, defaultModel);
+        if (defaults?.effort) setStoreEffort(id, defaults.effort);
         if (startMode !== null) {
           setStorePermissionMode(id, startMode);
         }
@@ -4183,14 +4204,9 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   // the rest in the conversation view, but the parent stays subscribed and
   // its Retry still applies. Keyed by thread so the open list never leaks
   // across a thread switch.
-  const stripEl = enteredSubagent ? (
-    <ComposerStrip key={threadId ?? "no-thread"} occupants={[remoteTasksRow]} />
-  ) : (
-    <ComposerStrip
-      key={threadId ?? "no-thread"}
-      goal={stripGoal}
-      tasks={stripTasks}
-      occupants={[
+  const occupants = enteredSubagent
+    ? [remoteTasksRow]
+    : [
         pendingApprovalOccupant,
         errorOccupant,
         usageOccupant,
@@ -4199,9 +4215,19 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         delegationOccupant,
         subagentOccupant,
         remoteTasksRow,
-      ]}
+      ];
+  const visibleGoal = enteredSubagent ? null : stripGoal;
+  const visibleTasks = enteredSubagent ? null : stripTasks;
+  const showQueue = !enteredSubagent && threadId && queued.length > 0;
+  // Keep the empty slot reference-stable while the transcript streams.
+  const stripEl = visibleGoal || visibleTasks || showQueue || occupants.some(Boolean) ? (
+    <ComposerStrip
+      key={threadId ?? "no-thread"}
+      goal={visibleGoal}
+      tasks={visibleTasks}
+      occupants={occupants}
       queue={
-        threadId && queued.length > 0 ? (
+        showQueue ? (
           <QueuedTurnsList
             threadId={threadId}
             provider={provider}
@@ -4218,7 +4244,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         ) : null
       }
     />
-  );
+  ) : null;
 
   // A file drag anywhere over the pane turns a collapsed composer pill into
   // a drop target. Counted, so crossing child elements doesn't flicker.
@@ -4250,8 +4276,25 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
   // Content above no longer slides as the region grows — it is out of flow —
   // so the old scrollTop-by-delta correction would now double-count.
   const paneRootRef = useRef<HTMLDivElement | null>(null);
+  // A restored empty chat should take the first keystroke just like a
+  // newly opened one. Placing the caret ourselves isn't intent to boot a
+  // provider. Leave dialogs, other inputs and the mobile keyboard alone.
+  const placingCaret = useRef(false);
+  const emptyAndActive = active && !mobile && conversationWritable &&
+    !hydrating && transcriptMessages.length === 0;
+  useLayoutEffect(() => {
+    if (!emptyAndActive || document.activeElement !== document.body) return;
+    const input = paneRootRef.current?.querySelector<HTMLTextAreaElement>("[data-composer-input]");
+    if (!input) return;
+    placingCaret.current = true;
+    try {
+      input.focus({ preventScroll: true });
+    } finally {
+      placingCaret.current = false;
+    }
+  }, [emptyAndActive]);
   const composerRegionRef = useRef<HTMLDivElement | null>(null);
-  const hasTranscript = messages.length > 0 && !enteredSubagent;
+  const hasTranscript = !!views && transcriptMessages.length > 0 && !enteredSubagent;
   useEffect(() => {
     if (!hasTranscript) return;
     const region = composerRegionRef.current;
@@ -4308,16 +4351,32 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
     };
   }, [hasTranscript]);
 
-  // Reading-back state is stamped straight onto the pane root instead of
-  // held in React state: it flips on scroll, so keep this presentation signal
-  // independent of the expensive composer subtree. Docked controls remain
-  // opaque; the transcript viewport owns the edge fade.
+  // The glide can cross this threshold on every new line. Keep the
+  // inherited plate color off the transcript and its thousands of spans.
   const handleReadingBackChange = useCallback((readingBack: boolean) => {
-    const root = paneRootRef.current;
-    if (!root) return;
-    if (readingBack) root.setAttribute("data-reading-back", "");
-    else root.removeAttribute("data-reading-back");
+    composerRegionRef.current?.toggleAttribute("data-reading-back", readingBack);
   }, []);
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    if (!threadId) return;
+    // Discard the staging file if this image has already finished staging.
+    const staged = useAgentChatStore.getState().threads[threadId]
+      ?.stagedAttachments.find((a) => a.id === id)?.stagedImage;
+    if (staged) discardStagedImage(staged.path);
+    removeStagedAttachment(threadId, id);
+  }, [threadId, removeStagedAttachment]);
+  const handleDelegateTask = useCallback(() => {
+    if (threadId) setDelegateDialogThread(threadId);
+  }, [threadId]);
+  const handleDraftChange = useCallback((next: string) => {
+    if (!conversationWritable) return;
+    if (threadId) {
+      setInputDraft(threadId, next);
+      return;
+    }
+    pendingSessionDraftRef.current = next;
+    setPendingSessionDraft(next);
+  }, [conversationWritable, threadId, setInputDraft]);
 
   const retainStartupComposer = startupThreadRef.current !== null &&
     (!threadId || startupThreadRef.current === threadId) &&
@@ -4365,11 +4424,13 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       hasActiveGoal={hasGoal}
       zone1Override={zone1Override}
       belowComposerSlot={mobile ? undefined : contextRow}
-      onSteerNextQueued={steerNextQueued}
-      onEditLastQueued={editLastQueued}
+      onSteerNextQueued={queued.length ? steerNextQueued : undefined}
+      onEditLastQueued={queued.length ? editLastQueued : undefined}
       submitHint={queueEditor.editingId ? "Enter to save the queued message · Esc to cancel" : null}
       submitWhenEmpty={queueEditor.editingHasImages}
-      stripSlot={<>{stripEl}{importResumeNotice}{!conversationWritable && conversationCheckNotice}</>}
+      stripSlot={importResumeNotice || !conversationWritable ? (
+        <>{stripEl}{importResumeNotice}{!conversationWritable && conversationCheckNotice}</>
+      ) : stripEl}
       paneDragActive={paneDragDepth > 0}
       provider={provider}
       workspaceId={paneWorkspaceId}
@@ -4402,40 +4463,21 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       showProviderPicker={ENABLE_PROVIDER_PICKER}
       mode={mode}
       stagedAttachments={stagedAttachments}
-      onRemoveAttachment={(id) => {
-        if (!threadId) return;
-        // Best-effort delete of the backend staging file if this chip
-        // was an image that already staged.
-        const staged = useAgentChatStore
-          .getState()
-          .threads[threadId]?.stagedAttachments.find(
-            (a) => a.id === id,
-          )?.stagedImage;
-        if (staged) discardStagedImage(staged.path);
-        removeStagedAttachment(threadId, id);
-      }}
+      onRemoveAttachment={handleRemoveAttachment}
       onToggleExpandPr={handleToggleExpandPr}
       onAttachFile={conversationWritable ? handleAttachFile : undefined}
       onAttachFolder={conversationWritable ? handleAttachFolder : undefined}
       onAttachIssue={conversationWritable ? handleAttachIssue : undefined}
       onAttachPr={conversationWritable ? handleAttachPr : undefined}
       onAttachSession={conversationWritable ? handleAttachSession : undefined}
-      onDelegateTask={delegationAvailable && allowRuntimeIntent && threadId ? () => setDelegateDialogThread(threadId) : undefined}
+      onDelegateTask={delegationAvailable && allowRuntimeIntent && threadId ? handleDelegateTask : undefined}
       onAttachImage={conversationWritable ? handleAttachImage : undefined}
       modelSupportsImages={provider === "acp" ? acpCatalog?.supports_images ?? false : activeModel?.supports_images ?? false}
       repoSupported={repoSupported}
       providerKind={workspaceProviderKind}
       providerCliInstalled={providerCliInstalled}
       providerAuthenticated={providerAuthenticated}
-      onDraftChange={(next) => {
-        if (!conversationWritable) return;
-        if (threadId) {
-          setInputDraft(threadId, next);
-          return;
-        }
-        pendingSessionDraftRef.current = next;
-        setPendingSessionDraft(next);
-      }}
+      onDraftChange={handleDraftChange}
       onSubmit={composerOnSubmit}
       onStop={handleStop}
       onProviderModelChange={handleProviderModelChange}
@@ -4465,7 +4507,9 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
       onDragEnter={handlePaneDragEnter}
       onDragLeave={handlePaneDragLeave}
       onDropCapture={resetPaneDrag}
-      onFocusCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
+      onFocusCapture={() => {
+        if (allowRuntimeIntent && !placingCaret.current) observeProviderRuntimeIntent(provider);
+      }}
       onKeyDownCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
       onPointerDownCapture={() => { if (allowRuntimeIntent) observeProviderRuntimeIntent(provider); }}
     >
@@ -4481,9 +4525,11 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
         <ChatHomeLanding composer={composerEl} workspaceId={paneWorkspaceId} />
       ) : (
         <>
-          {enteredSubagent ? (
+          {!views || transcriptMessages.length === 0 ? (
+            <TranscriptSkeleton />
+          ) : enteredSubagent ? (
             <>
-              <ThreadSubagentView
+              <views.ThreadSubagentView
                 messages={messages}
                 subagentId={enteredSubagent.id}
                 workspaceId={workspaceIdForPane}
@@ -4495,8 +4541,6 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               />
               {stripEl}
             </>
-          ) : transcriptMessages.length === 0 ? (
-            <TranscriptSkeleton />
           ) : (
             <ChatForkProvider
               threadId={threadId}
@@ -4506,7 +4550,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               busy={transcriptStreaming}
               enabled={conversationWritable}
             >
-            <ChatTranscript
+            <views.ChatTranscript
               messages={transcriptMessages}
               streaming={transcriptStreaming}
               compacting={compacting}
@@ -4554,6 +4598,7 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
               cards inside opt themselves back in. */}
           {!enteredSubagent && <div
             ref={composerRegionRef}
+            data-composer-region=""
             className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5"
           >
             {conversationWritable && pendingInputPanelEl}
@@ -4632,4 +4677,5 @@ export function AgentChatPane({ pane }: { pane: AgentChatPaneNode }) {
 // identity checks the memoized transcript depends on.
 const EMPTY_MESSAGES = Object.freeze([]) as unknown as ChatViewItem[];
 const EMPTY_ATTACHMENTS = Object.freeze([]) as unknown as Attachment[];
+const EMPTY_EFFORT_LABELS = Object.freeze({});
 const NO_CHAT_WORKFLOWS: ChatWorkflowLink[] = [];

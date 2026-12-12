@@ -308,7 +308,7 @@ function PinnedPresetTiles({ workspace }: { workspace: WorkspaceSnapshot }) {
   // chat_agent preset, matching the prior implementation) but kept in the
   // signature so each mapped tile still gets its own bound handler.
   const launchChat = (_preset: TerminalPreset) => () => {
-    launchAgentChatPane(workspaceId, "claude", null, "new_tab").catch((err) => {
+    launchAgentChatPane(workspaceId, null, null, "new_tab").catch((err) => {
       toast.error(`Chat Agent: ${describeError(err)}`);
       console.error("[title-bar] chat favorite launch failed:", err);
     });

@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, transformWithEsbuild } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
@@ -6,7 +6,23 @@ import path from "path";
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "codemux:compact-identifiers",
+      apply: "build",
+      renderChunk(code, chunk) {
+        // Renaming identifiers again in pre-minified xterm.js breaks
+        // _innerWrite / requestMode. Scope the exception to its chunks.
+        if (chunk.moduleIds.some((id) => id.includes("/@xterm/"))) return null;
+        return transformWithEsbuild(code, chunk.fileName, {
+          loader: "js",
+          minifyIdentifiers: true,
+        });
+      },
+    },
+  ],
   test: {
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],
@@ -33,12 +49,8 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
-  build: {
-    // xterm.js ships pre-minified; esbuild double-minification mangles its
-    // internal variable references (ReferenceError in _innerWrite → parse →
-    // requestMode). Safe to disable for a Tauri app — JS loads from disk.
-    minify: false,
-  },
+  // Vite still minifies syntax and whitespace across the whole build.
+  esbuild: { minifyIdentifiers: false },
   clearScreen: false,
   server: {
     port: 1420,
