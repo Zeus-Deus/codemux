@@ -5,9 +5,10 @@
 //! 1. Read manifest. If present, dial the socket and send `Hello`. If the
 //!    handshake succeeds and the protocol version matches, **adopt** —
 //!    reuse the daemon. PTYs from the previous run are still alive.
-//! 2. Otherwise, spawn a fresh `codemux pty-daemon` process **detached**
-//!    (Unix: `setsid`; Windows: `DETACHED_PROCESS`), wait for it to write
-//!    its manifest, then dial.
+//! 2. Otherwise, run the PTY server in the bundled headless executable
+//!    or fall back to `codemux pty-daemon`. Spawn it **detached**
+//!    (Unix: `setsid`; Windows: `DETACHED_PROCESS`) and connect when that
+//!    daemon is listening.
 //!
 //! Exception to step 2: if the manifest's pid is alive and its socket accepts
 //! our dial but `Hello` times out (or the peer hangs up mid-handshake), we do
@@ -246,19 +247,7 @@ async fn connect_or_spawn_daemon() -> Result<Arc<PtyDaemonClient>, ConnectFailur
         }
     }
     // No usable daemon; spawn one.
-    let socket_path = spawn_daemon_detached().await?;
-    // Poll for the socket to appear (the daemon races against us).
-    wait_for_socket(&socket_path, Duration::from_secs(5)).await?;
-    let client = PtyDaemonClient::connect(&socket_path).await?;
-    // Sanity-check the handshake.
-    let (_pid, _ver, proto) = client.hello().await?;
-    if proto != PROTOCOL_VERSION {
-        return Err(PtyDaemonError::Daemon(format!(
-            "freshly spawned daemon speaks protocol {proto}, expected {PROTOCOL_VERSION}"
-        ))
-        .into());
-    }
-    Ok(client)
+    Ok(spawn_daemon_detached().await?)
 }
 
 async fn try_adopt() -> AdoptOutcome {
@@ -312,7 +301,7 @@ async fn try_adopt() -> AdoptOutcome {
     }
 }
 
-async fn spawn_daemon_detached() -> Result<PathBuf, PtyDaemonError> {
+async fn spawn_daemon_detached() -> Result<Arc<PtyDaemonClient>, PtyDaemonError> {
     let socket_path = choose_socket_path()?;
 
     // Make sure the socket dir exists so the daemon's bind doesn't have
@@ -321,12 +310,45 @@ async fn spawn_daemon_detached() -> Result<PathBuf, PtyDaemonError> {
         std::fs::create_dir_all(parent)?;
     }
 
-    let current_exe = std::env::current_exe()?;
+    // A daemon can outlive every window. The packaged headless binary runs
+    // the same server without keeping GTK and WebKit mapped in that process.
+    let timeout = Duration::from_secs(5);
+    #[cfg(unix)]
+    if let Some(binary) = crate::bundled_sidecar::desktop_pty_binary() {
+        let mut command = daemon_command(&binary, &socket_path);
+        command
+            .arg("--desktop-build")
+            .arg(super::desktop_build_id());
+        match tokio::process::Command::from(command).spawn() {
+            Ok(mut child) => {
+                let pid = child
+                    .id()
+                    .ok_or_else(|| PtyDaemonError::Daemon("missing PTY helper pid".into()))?;
+                tokio::select! {
+                    connected = connect_spawned(&socket_path, pid, timeout) => return connected,
+                    status = child.wait() => {
+                        // Old helpers reject the desktop option before binding.
+                        // Only a confirmed exit makes a replacement safe.
+                        eprintln!("[codemux::pty_daemon] headless helper exited: {}", status?);
+                    }
+                }
+            }
+            Err(error) => eprintln!("[codemux::pty_daemon] cannot launch headless helper: {error}"),
+        }
+    }
 
-    let mut cmd = std::process::Command::new(&current_exe);
+    let child = daemon_command(&std::env::current_exe()?, &socket_path).spawn()?;
+    connect_spawned(&socket_path, child.id(), timeout).await
+}
+
+fn daemon_command(
+    program: &std::path::Path,
+    socket_path: &std::path::Path,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
     cmd.arg("pty-daemon")
         .arg("--socket")
-        .arg(&socket_path)
+        .arg(socket_path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -367,18 +389,7 @@ async fn spawn_daemon_detached() -> Result<PathBuf, PtyDaemonError> {
         cmd.creation_flags(0x00000008 | 0x00000200);
     }
 
-    let child = cmd.spawn()?;
-    eprintln!(
-        "[codemux::pty_daemon::supervisor] spawned daemon pid={} socket={:?}",
-        child.id(),
-        socket_path
-    );
-    // We intentionally don't keep the Child handle — we want this to be a
-    // grandchild that survives us. Dropping `child` does NOT kill the
-    // process; std::process::Child only kills on drop if you call
-    // `.kill()` first.
-
-    Ok(socket_path)
+    cmd
 }
 
 fn choose_socket_path() -> Result<PathBuf, PtyDaemonError> {
@@ -391,27 +402,97 @@ fn choose_socket_path() -> Result<PathBuf, PtyDaemonError> {
     Ok(dir.join("ptyd.sock"))
 }
 
-async fn wait_for_socket(path: &PathBuf, deadline: Duration) -> Result<(), PtyDaemonError> {
-    let start = std::time::Instant::now();
-    while start.elapsed() < deadline {
-        if path.exists() {
-            // Give the daemon a beat to actually call bind() after creating
-            // the file — listener.accept races against our connect.
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            return Ok(());
+// A stale socket can exist throughout startup. Returning ConnectionRefused
+// here sends the next pane down the spawn path again, stranding the first
+// daemon and its shells. Wait for the new process to answer instead.
+async fn connect_spawned(
+    path: &std::path::Path,
+    pid: u32,
+    timeout: Duration,
+) -> Result<Arc<PtyDaemonClient>, PtyDaemonError> {
+    use std::io::ErrorKind;
+    let deadline = Instant::now() + timeout;
+    let mut backoff = Duration::from_millis(5);
+    loop {
+        match PtyDaemonClient::connect(path).await {
+            Ok(client) => {
+                let (peer, _, proto) = client.hello().await?;
+                if peer == pid {
+                    if proto != PROTOCOL_VERSION {
+                        return Err(PtyDaemonError::Daemon(format!(
+                            "freshly spawned daemon speaks protocol {proto}, expected {PROTOCOL_VERSION}"
+                        )));
+                    }
+                    return Ok(client);
+                }
+                // A previous, incompatible daemon still owns the path.
+            }
+            Err(PtyDaemonError::Io(e))
+                if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {}
+            Err(error) => return Err(error),
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        if Instant::now() >= deadline {
+            return Err(PtyDaemonError::Daemon(format!(
+                "daemon {pid} did not start listening on {path:?} within {timeout:?}"
+            )));
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_millis(50));
     }
-    Err(PtyDaemonError::Daemon(format!(
-        "daemon socket {:?} did not appear within {:?}",
-        path, deadline
-    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::net::UnixStream;
+
+    #[tokio::test]
+    async fn stale_socket_and_old_listener_do_not_cause_a_second_spawn() {
+        use crate::pty_daemon::protocol::{ClientRequest, Frame, ServerResponse};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ptyd.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        let simulate_start = async {
+            // The previous run left a socket with no listener.
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            std::fs::remove_file(&path).unwrap();
+            let listener = UnixListener::bind(&path).unwrap();
+            for daemon_pid in [41, 42] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(read).read_line(&mut line).await.unwrap();
+                let ClientRequest::Hello { request_id } = serde_json::from_str(&line).unwrap()
+                else {
+                    panic!("expected handshake");
+                };
+                let reply = Frame::Response(ServerResponse::Hello {
+                    request_id,
+                    protocol_version: PROTOCOL_VERSION,
+                    daemon_pid,
+                    daemon_version: "test".into(),
+                    host_claude_plugin: false,
+                    guarded_shells: false,
+                    prepared_spawn: false,
+                });
+                let mut bytes = serde_json::to_vec(&reply).unwrap();
+                bytes.push(b'\n');
+                write.write_all(&bytes).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (client, ()) = tokio::join!(
+                connect_spawned(&path, 42, Duration::from_secs(2)),
+                simulate_start
+            );
+            client.unwrap();
+        })
+        .await
+        .expect("client must wait for the spawned daemon's hello");
+    }
 
     #[test]
     fn adopt_handshake_classification() {

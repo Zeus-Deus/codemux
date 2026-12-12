@@ -181,7 +181,7 @@ pub fn bundled_binary_path<R: tauri::Runtime>(
 /// binary (issue #133). A `metadata` error (permission denied, broken
 /// symlink) also yields false — if we can't confirm the size, we don't
 /// trust the candidate.
-fn plausible_remote_binary(path: &std::path::Path) -> bool {
+pub(crate) fn plausible_remote_binary(path: &std::path::Path) -> bool {
     match std::fs::metadata(path) {
         Ok(meta) => meta.is_file() && meta.len() >= MIN_PLAUSIBLE_REMOTE_BINARY_BYTES,
         Err(_) => false,

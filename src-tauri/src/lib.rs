@@ -922,6 +922,11 @@ fn build_core_app<R: tauri::Runtime>(
         .setup(move |app| {
             commands::chatgpt::install(app.handle());
             diagnostics::record_startup_milestone("startup.setup-enter");
+            // Terminal restoration can start before provider initialization.
+            let resource_dir = app.handle().path().resource_dir().ok();
+            if let Some(dir) = &resource_dir {
+                crate::bundled_sidecar::set_resource_dir(dir.clone());
+            }
             // Configuration and explicit connection probes remain available
             // when chat is disabled. Constructing the aggregate starts no CLI.
             let acp = std::sync::Arc::new(agent_provider::custom_acp::GenericAcpProvider::new_with_mcp_registry(
@@ -1521,10 +1526,6 @@ fn build_core_app<R: tauri::Runtime>(
             // (usr/share/...) instead of an externalBin (usr/bin/) keeps it
             // out of linuxdeploy's scan path. See `tauri.conf.json` for the
             // mirror change.
-            let resource_dir = app.handle().path().resource_dir().ok();
-            if let Some(dir) = &resource_dir {
-                crate::bundled_sidecar::set_resource_dir(dir.clone());
-            }
             if let Some(sidecar) = agent_provider::claude::sidecar_path::resolve_sidecar(
                 resource_dir.as_deref(),
             ) {
