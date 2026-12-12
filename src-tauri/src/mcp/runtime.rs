@@ -238,7 +238,18 @@ pub(crate) async fn start_mcp_server_cancellable<G: Send>(
     // Release the guards before the potentially long MCP handshake.
     drop(spawn_guards);
     let child = match spawned {
-        Ok(c) => Arc::new(c),
+        Ok(c) => {
+            // The built-in server (the Codemux source marks it, see
+            // `codemux_self_config`) relays in-app chats' Codemux tools to the
+            // control socket only after the registry applied the chat's
+            // ceiling, so the socket may give it Machine-class commands.
+            if config.sources.contains(&McpConfigSource::Codemux) {
+                if let Some(pid) = c.pid() {
+                    crate::control_identity::register_relay_process(pid);
+                }
+            }
+            Arc::new(c)
+        }
         Err(err) => {
             return McpServerHandle {
                 stderr_tail: stderr_tail_from(&err),

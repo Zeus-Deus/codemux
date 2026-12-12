@@ -28,7 +28,6 @@ import { isRemoteClient } from "@/components/remote/is-remote-client";
 import {
   detectRunCandidates,
   getProjectScripts,
-  getWorkspaceConfig,
   runProjectDevCommand,
   setProjectRunScript,
 } from "@/tauri/commands";
@@ -46,8 +45,6 @@ interface RunButtonProps {
 
 export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
   const [runCommand, setRunCommand] = useState<string | null>(null);
-  // A `.codemux/config.json` overrides the DB scripts the popover writes.
-  const [hasConfigFile, setHasConfigFile] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
   // Whether the popover was last used with the pointer. Focus then stays put
   // on close instead of returning to the caret, where it would pop the
@@ -67,21 +64,16 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
 
     if (!projectRoot) {
       setRunCommand(null);
-      setHasConfigFile(false);
       return;
     }
 
     let cancelled = false;
-    Promise.all([
-      getWorkspaceConfig(projectRoot).catch(() => null),
-      getProjectScripts(projectRoot).catch(() => null),
-    ]).then(([fileConfig, dbScripts]) => {
+    // Run executes only the command saved in Settings, as in
+    // `read_effective_config` on the backend.
+    getProjectScripts(projectRoot).catch(() => null).then((dbScripts) => {
       if (cancelled) return;
-      // A config file replaces the DB scripts wholesale, as in
-      // `read_effective_config` on the backend.
-      const cmd = fileConfig ? fileConfig.run : (dbScripts?.run ?? null);
+      const cmd = dbScripts?.run ?? null;
       setRunCommand(cmd && cmd.trim() ? cmd.trim() : null);
-      setHasConfigFile(fileConfig !== null);
     });
 
     return () => { cancelled = true; };
@@ -171,7 +163,6 @@ export function RunButton({ workspaceId, variant = "legacy" }: RunButtonProps) {
               projectRoot={projectRoot}
               workspaceId={workspaceId}
               currentCommand={runCommand}
-              hasConfigFile={hasConfigFile}
               onSaved={(cmd) => {
                 setRunCommand(cmd);
                 setPopoverOpen(false);
@@ -245,7 +236,6 @@ interface RunCommandFormProps {
   projectRoot: string;
   workspaceId: string;
   currentCommand: string | null;
-  hasConfigFile: boolean;
   onSaved: (command: string) => void;
 }
 
@@ -255,7 +245,6 @@ function RunCommandForm({
   projectRoot,
   workspaceId,
   currentCommand,
-  hasConfigFile,
   onSaved,
 }: RunCommandFormProps) {
   const remote = isRemoteClient();
@@ -277,7 +266,7 @@ function RunCommandForm({
   }, []);
 
   useEffect(() => {
-    if (hasConfigFile || remote) return;
+    if (remote) return;
     let cancelled = false;
     detectRunCandidates(projectRoot)
       .then((found) => {
@@ -287,29 +276,7 @@ function RunCommandForm({
     return () => {
       cancelled = true;
     };
-  }, [projectRoot, hasConfigFile, remote]);
-
-  // Saving to the DB would be ignored while a config file exists, so point
-  // at the file instead of offering choices that would not take effect.
-  if (hasConfigFile) {
-    return (
-      <p className="px-3 py-2.5 text-body-sm leading-relaxed text-muted-foreground">
-        {currentCommand ? (
-          <>
-            This project sets its run command in{" "}
-            <code className="font-mono text-label">.codemux/config.json</code>.
-          </>
-        ) : (
-          <>
-            This project uses{" "}
-            <code className="font-mono text-label">.codemux/config.json</code>.
-            Add a <code className="font-mono text-label">run</code> command
-            there.
-          </>
-        )}
-      </p>
-    );
-  }
+  }, [projectRoot, remote]);
 
   // Remote dispatch does not support saving project scripts.
   if (remote) {

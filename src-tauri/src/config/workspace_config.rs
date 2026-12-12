@@ -75,17 +75,20 @@ pub fn read_workspace_config(workspace_path: &Path) -> Option<WorkspaceConfig> {
     None
 }
 
-/// Read config with DB fallback: file config takes precedence over DB-stored scripts.
+/// Config for manually started setup and run. Commands come only from the
+/// scripts saved in Settings; the repository file supplies include patterns,
+/// as in [`LifecyclePaths::automatic_config`].
 pub fn read_effective_config(
     workspace_path: &Path,
     db: &DatabaseStore,
 ) -> Option<WorkspaceConfig> {
-    // File config wins
-    if let Some(config) = read_workspace_config(workspace_path) {
-        return Some(config);
-    }
-
-    read_saved_config(workspace_path, db)
+    let saved = read_saved_config(workspace_path, db);
+    let Some(file) = read_workspace_config(workspace_path) else {
+        return saved;
+    };
+    let mut config = saved.unwrap_or_default();
+    config.worktree_includes = file.worktree_includes;
+    Some(config)
 }
 
 /// The working directory and project root used to select local lifecycle
@@ -706,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_file_precedence_over_db() {
+    fn manual_config_runs_only_saved_commands() {
         let db = crate::database::init_test_database();
 
         // Save scripts to DB
@@ -725,15 +728,34 @@ mod tests {
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(
             config_dir.join("config.json"),
-            r#"{"setup": ["file-setup-cmd"], "teardown": ["file-teardown-cmd"], "run": "file-run-cmd"}"#,
+            r#"{"setup": ["file-setup-cmd"], "teardown": ["file-teardown-cmd"], "run": "file-run-cmd", "worktree_includes": ["file-pattern"]}"#,
         )
         .unwrap();
 
-        // read_effective_config should return the file config, not DB
+        // Commands come from Settings; the repository file supplies includes.
         let config = read_effective_config(dir.path(), &db).unwrap();
-        assert_eq!(config.setup, vec!["file-setup-cmd"]);
-        assert_eq!(config.teardown, vec!["file-teardown-cmd"]);
-        assert_eq!(config.run, Some("file-run-cmd".into()));
+        assert_eq!(config.setup, vec!["db-setup-cmd"]);
+        assert_eq!(config.teardown, vec!["db-teardown-cmd"]);
+        assert_eq!(config.run, Some("db-run-cmd".into()));
+        assert_eq!(config.worktree_includes, ["file-pattern"]);
+    }
+
+    #[test]
+    fn manual_config_without_saved_scripts_has_no_commands() {
+        let db = crate::database::init_test_database();
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join(".codemux");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("config.json"),
+            r#"{"setup": ["file-setup-cmd"], "run": "file-run-cmd", "worktree_includes": ["file-pattern"]}"#,
+        )
+        .unwrap();
+
+        let config = read_effective_config(dir.path(), &db).unwrap();
+        assert!(config.setup.is_empty());
+        assert_eq!(config.run, None);
+        assert_eq!(config.worktree_includes, ["file-pattern"]);
     }
 
     #[test]
@@ -764,7 +786,8 @@ mod tests {
         assert_eq!(automatic.worktree_includes, ["file-pattern"]);
 
         let explicit = read_effective_config(dir.path(), &db).unwrap();
-        assert_eq!(explicit.setup, ["repo-setup"]);
+        assert_eq!(explicit.setup, ["local-setup"]);
+        assert_eq!(explicit.worktree_includes, ["file-pattern"]);
     }
 
     #[test]

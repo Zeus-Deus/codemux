@@ -1772,8 +1772,11 @@ async fn handle_tool_call(call: CallToolParams) -> Value {
         "git_diff" => {
             let file = arguments.get("file").and_then(Value::as_str);
             match file {
-                Some(f) => run_git(&["--literal-pathspecs", "diff", "--", f], &workspace_id).await,
-                None => run_git(&["diff"], &workspace_id).await,
+                Some(f) => {
+                    run_git(&["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--", f], &workspace_id)
+                        .await
+                }
+                None => run_git(&["diff", "--no-ext-diff", "--no-textconv"], &workspace_id).await,
             }
         }
         "git_stage" => {

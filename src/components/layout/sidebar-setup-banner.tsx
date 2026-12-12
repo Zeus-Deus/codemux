@@ -9,7 +9,6 @@ import {
   dbGetUiState,
   dbSetUiState,
   getProjectScripts,
-  getWorkspaceConfig,
 } from "@/tauri/commands";
 
 export function SidebarSetupBanner() {
@@ -60,19 +59,12 @@ export function SidebarSetupBanner() {
       .then((val) => setDismissed(val === "true"))
       .catch(() => setDismissed(false));
 
-    // Check both file config and DB scripts
-    Promise.all([
-      getWorkspaceConfig(projectRoot),
-      getProjectScripts(projectRoot),
-    ])
-      .then(([fileConfig, dbScripts]) => {
-        const fileHasScripts =
-          fileConfig &&
-          (fileConfig.setup.length > 0 || fileConfig.teardown.length > 0);
-        const dbHasScripts =
-          dbScripts &&
-          (dbScripts.setup.length > 0 || dbScripts.teardown.length > 0);
-        setHasScripts(Boolean(fileHasScripts || dbHasScripts));
+    // Only saved scripts run, so a repository file's scripts do not count.
+    getProjectScripts(projectRoot)
+      .then((saved) => {
+        setHasScripts(
+          Boolean(saved && (saved.setup.length > 0 || saved.teardown.length > 0)),
+        );
       })
       .catch(() => setHasScripts(true));
   }, [projectRoot]);
