@@ -56,7 +56,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
+use tokio::time::Instant;
 
 use super::discovery::{prepared_binary, probe_version_with_timeout, MINIMUM_OPENCODE_VERSION};
 use super::server::OpenCodeServer;
@@ -80,6 +81,36 @@ const SHUTDOWN_LOCK_TIMEOUT: Duration = Duration::from_secs(40);
 /// Admission uses that budget while availability checks stay responsive.
 const VERSION_ADMISSION_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Record each release before the receiver drops and wakes the reaper.
+/// A short-lived request can come and go entirely during an idle timer.
+#[derive(Debug, Clone)]
+pub(super) struct ClientLease {
+    clients: watch::Sender<Instant>,
+    _subscription: watch::Receiver<Instant>,
+}
+
+impl ClientLease {
+    fn new(clients: &watch::Sender<Instant>) -> Self {
+        Self {
+            clients: clients.clone(),
+            _subscription: clients.subscribe(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for ClientLease {
+    fn default() -> Self {
+        Self::new(&watch::channel(Instant::now()).0)
+    }
+}
+
+impl Drop for ClientLease {
+    fn drop(&mut self) {
+        self.clients.send_modify(|released| *released = Instant::now());
+    }
+}
+
 /// Cheap, owned snapshot of "where the running server lives" handed
 /// to every caller of [`OpenCodeServerManager::ensure_running`].
 ///
@@ -90,7 +121,7 @@ const VERSION_ADMISSION_TIMEOUT: Duration = Duration::from_secs(20);
 /// re-call `ensure_running` to respawn.
 #[derive(Debug, Clone)]
 pub struct OpenCodeServerHandle {
-    pub(super) _lease: tokio::sync::watch::Receiver<()>,
+    pub(super) _lease: ClientLease,
     pub base_url: String,
     pub server_password: String,
     pub api: super::api::OpenCodeApi,
@@ -216,7 +247,8 @@ impl OpenCodeServerManager {
         tokio::spawn(async move {
             loop {
                 clients.closed().await;
-                tokio::time::sleep(grace).await;
+                let deadline = *clients.borrow() + grace;
+                tokio::time::sleep_until(deadline).await;
                 let Some(slot) = slot.upgrade() else { return };
                 let mut guard = slot.lock().await;
                 let Some(current) = guard.as_mut() else {
@@ -227,10 +259,13 @@ impl OpenCodeServerManager {
                 if !current.clients.same_channel(&clients) {
                     return;
                 }
-                if !clients.is_closed() {
+                if !clients.is_closed() || clients.borrow().elapsed() < grace {
                     continue;
                 }
                 if let Err(error) = current.shutdown().await {
+                    // Retain ownership and retry after a full grace period.
+                    // Otherwise the expired deadline would spin on failure.
+                    clients.send_replace(Instant::now());
                     eprintln!("[codemux::opencode] idle shutdown incomplete: {error}");
                     continue;
                 }
@@ -294,7 +329,7 @@ impl Default for OpenCodeServerManager {
 
 fn handle_from(server: &OpenCodeServer) -> OpenCodeServerHandle {
     OpenCodeServerHandle {
-        _lease: server.clients.subscribe(),
+        _lease: ClientLease::new(&server.clients),
         base_url: server.base_url().to_string(),
         api: server.api(),
         server_password: server.server_password().to_string(),
@@ -685,6 +720,45 @@ mod tests {
         );
 
         manager.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial(opencode_path)]
+    async fn short_request_restarts_idle_grace_after_its_last_clone_drops() {
+        let backend = DisposableHttpServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = write_fake_opencode_binary(tmp.path());
+        let _env = EnvGuard::new(&[
+            ("CODEMUX_OPENCODE_BINARY", Some(binary.as_os_str())),
+            (
+                "FAKE_OPENCODE_URL",
+                Some(std::ffi::OsStr::new(&backend.url)),
+            ),
+        ]);
+        let manager = OpenCodeServerManager::new();
+        let first = manager.ensure_running().await.unwrap();
+
+        // Start the real fixture before pausing time. Acquire directly under
+        // the lifecycle lock so no socket I/O advances the simulated clock.
+        tokio::time::pause();
+        drop(first);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let request = handle_from(manager.server.lock().await.as_ref().unwrap());
+        let last = request.clone();
+        drop(request);
+        tokio::time::advance(Duration::from_secs(9)).await;
+        drop(last);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert!(manager.is_running_for_tests().await, "original deadline");
+        tokio::time::advance(Duration::from_secs(27)).await;
+        tokio::task::yield_now().await;
+        assert!(manager.is_running_for_tests().await, "last clone sets the deadline");
+        tokio::time::resume();
+        manager.stop().await;
+        backend.kill().await;
     }
 
     #[cfg(unix)]

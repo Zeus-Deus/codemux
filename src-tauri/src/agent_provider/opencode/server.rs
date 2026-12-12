@@ -311,8 +311,8 @@ const SERVER_PASSWORD_LEN: usize = 32;
 /// any session that talks to its HTTP endpoint.
 #[derive(Debug)]
 pub struct OpenCodeServer {
-    /// One receiver per client, including each live chat. No traffic is sent.
-    pub(super) clients: tokio::sync::watch::Sender<()>,
+    /// Each client holds a receiver and records its release time on drop.
+    pub(super) clients: tokio::sync::watch::Sender<tokio::time::Instant>,
     /// Owned until explicit termination/reap. Drop is only a fallback,
     /// not proof that teardown completed.
     child: ServerProcess,
@@ -426,7 +426,7 @@ impl OpenCodeServer {
         };
 
         Ok(Self {
-            clients: tokio::sync::watch::channel(()).0,
+            clients: tokio::sync::watch::channel(tokio::time::Instant::now()).0,
             child,
             base_url,
             api,
@@ -1136,7 +1136,7 @@ mod tests {
             .spawn()
             .unwrap();
         let mut server = OpenCodeServer {
-            clients: tokio::sync::watch::channel(()).0,
+            clients: tokio::sync::watch::channel(tokio::time::Instant::now()).0,
             child: ServerProcess::new(child),
             base_url: "http://127.0.0.1:1".into(),
             api: super::super::api::OpenCodeApi::Legacy,
