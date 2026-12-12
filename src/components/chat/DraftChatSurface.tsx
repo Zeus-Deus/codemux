@@ -14,6 +14,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { ChevronDown, Folder, Home } from "lucide-react";
 import { useAttachSessionHandoff } from "@/hooks/use-attach-session-handoff";
 import {
   buildAttachmentBlock,
@@ -89,7 +90,7 @@ import type {
 import { ChatHomeLanding } from "./ChatHomeLanding";
 import { useFirstRun, useFirstRunAgents } from "./first-run-agents";
 import { useNativeCapabilities } from "./use-native-capabilities";
-import { FullAccessNotice } from "./FullAccessNotice";
+import { SCOPE_TRIGGER } from "./pickers/RunContextControl";
 import { useDraftComposerFocusStore } from "@/stores/draft-composer-focus-store";
 import { ProviderStatusNotice } from "./ProviderStatusNotice";
 import { ProviderUpdateNotice } from "./ProviderUpdateNotice";
@@ -1351,10 +1352,6 @@ function DraftChatSurfaceInner({
     updateDraftConfig(draft.draftId, { mode: "default" });
   }, [draft.draftId, updateDraftConfig]);
 
-  // Thread Scope redesign — the row rendered below the composer via
-  // `belowComposerSlot`. Replaces the above-composer ProjectPicker
-  // (home target) / WorktreePicker + DerivativeBranchPicker (project /
-  // existing_workspace targets) that used to occupy `zone1Override`.
   // Worktree creation is no longer immediate: `checkoutMode` +
   // `worktreeName` + `baseBranch` are just draft config now, and
   // `handleSubmit` passes the resolved project path through to
@@ -1385,10 +1382,6 @@ function DraftChatSurfaceInner({
       updateDraftConfig,
       updateDraftTarget,
     ],
-  );
-  const handleStartWithoutProject = useCallback(
-    () => handleChangeTarget({ kind: "home" }),
-    [handleChangeTarget],
   );
   const handleChangeHostId = useCallback(
     (hostId: number | null) => {
@@ -1438,8 +1431,32 @@ function DraftChatSurfaceInner({
     [draft.draftId, updateDraftConfig],
   );
 
-  const belowComposerSlot = (
+  const projectName = scopeProjectPath ? basename(scopeProjectPath) : "Home";
+  const ProjectIcon = scopeProjectPath ? Folder : Home;
+  const draftToolbar = (
     <ThreadScopeRow
+      projectPicker={
+        <ProjectScopePopover
+          trigger={
+            <button
+              type="button"
+              disabled={draft.promoting}
+              aria-label={`Project: ${projectName}`}
+              title={scopeProjectPath ?? projectName}
+              className={cn(SCOPE_TRIGGER, "font-semibold text-foreground")}
+            >
+              <ProjectIcon className="size-4" aria-hidden />
+              <span className="max-w-48 truncate">{projectName}</span>
+              <ChevronDown className="size-3 text-subtle-foreground" aria-hidden />
+            </button>
+          }
+          onChangeTarget={handleChangeTarget}
+          isHome={draft.target.kind === "home"}
+          activeProjectPath={scopeProjectPath}
+          disabled={draft.promoting}
+          side="bottom"
+        />
+      }
       projectPath={scopeProjectPath}
       hostId={threadHostId}
       onChangeHostId={handleChangeHostId}
@@ -1497,27 +1514,14 @@ function DraftChatSurfaceInner({
           });
         },
       } : undefined}
-      // Thread Scope redesign — the headline names the project and the
-      // strip below the composer carries the rest of the scope; `null`
-      // hides Composer's own zone-1 slot rather than falling back to a
-      // plain cwd string.
-      zone1Override={null}
-      // The landing's one-time Full access explanation docks on the card's
-      // top edge, beneath the mode tab.
+      zone1Override={pending ? null : draftToolbar}
       stripSlot={
-        pending ? null : (
-          <>
-            {draft.importedHistoryThreadId && <p className="px-3 py-2 text-body text-muted-foreground">Imported history will be included with your first message.</p>}
-            <FullAccessNotice
-              permissionMode={draft.permissionMode}
-              permissionModes={permissionModes}
-            />
-          </>
-        )
+        !pending && draft.importedHistoryThreadId ? (
+          <p className="px-3 py-2 text-body text-muted-foreground">
+            Imported history will be included with your first message.
+          </p>
+        ) : null
       }
-      // Sent, the scope row leaves the way the live pane's context row
-      // does once a chat has a message.
-      belowComposerSlot={pending ? undefined : belowComposerSlot}
       mode={normalizedMode}
       stagedAttachments={stagedAttachments}
       onRemoveAttachment={(id) => {
@@ -1587,7 +1591,7 @@ function DraftChatSurfaceInner({
   }, [composerFocusRequest, draft.draftId]);
 
   // Opening a project from the empty home points this draft at it, the same
-  // as picking it in the location control below the composer.
+  // as picking it in the draft toolbar.
   // A draft that starts without a model (an automatic pick made before the
   // provider's catalog was known) waits for that catalog to choose one.
   // So does a landing with no catalog at all (a first run): the access chip
@@ -1630,26 +1634,10 @@ function DraftChatSurfaceInner({
         {pending ? (
           <DraftPendingConversation pending={pending} composer={composerEl} />
         ) : (
-          // The headline is this surface's only project picker. The
-          // pending view drops it, but a send is already in flight then,
-          // and a failed send brings the landing back.
           <ChatHomeLanding
             composer={composerEl}
             agents={threadHostId === null ? { selected: draft.provider } : undefined}
             onProjectOpened={handleProjectOpened}
-            projectName={scopeProjectPath ? basename(scopeProjectPath) : null}
-            projectPicker={(trigger) => (
-              <ProjectScopePopover
-                trigger={trigger}
-                onChangeTarget={handleChangeTarget}
-                isHome={draft.target.kind === "home"}
-                activeProjectPath={scopeProjectPath}
-                disabled={draft.promoting}
-                side="bottom"
-                align="center"
-              />
-            )}
-            onStartWithoutProject={handleStartWithoutProject}
             workspaceId={sessionWorkspaceId}
           />
         )}

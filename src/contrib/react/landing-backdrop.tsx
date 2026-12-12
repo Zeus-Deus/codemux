@@ -31,8 +31,7 @@ export function LandingBackdropHost({ children }: { children: ReactNode }) {
   const calmRect = useCallback(() => {
     const calm = rootRef.current?.querySelector<HTMLElement>("[data-backdrop-calm]");
     if (!calm) return null;
-    // Union with the block's descendants: the project hint is positioned
-    // outside the headline column, and it needs the same quiet ground.
+    // Include descendants that extend beyond the column.
     let { left, top, right, bottom } = calm.getBoundingClientRect();
     for (const el of calm.querySelectorAll<HTMLElement>("*")) {
       const r = el.getBoundingClientRect();

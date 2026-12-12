@@ -259,19 +259,10 @@ interface Props {
    *  surface uses this during materialise because there is no live
    *  session to interrupt. Defaults to true. */
   showStopButton?: boolean;
-  /** Optional replacement for the Zone 1 strip (the cwd / "Home"
-   *  label above the textarea). The draft surface uses this to thread
-   *  a project picker in when the draft target is Home. Omit
-   *  (`undefined`) to keep the default cwd label; pass `null` to
-   *  render nothing above the textarea (a running chat keeps its
-   *  scope in the Context Row below the composer instead). */
+  /** Above the input, drafts show their toolbar, undefined shows the cwd,
+   *  and null suppresses both. */
   zone1Override?: React.ReactNode;
-  /** Thread Scope redesign — optional slot rendered BELOW the composer
-   *  card (inside the same shared chat column), under the footer.
-   *  The draft surface uses this for `ThreadScopeRow` (device ·
-   *  checkout · from-branch + the centered scope hint). `undefined`
-   *  (the default) renders nothing — existing non-draft call sites are
-   *  unaffected. */
+  /** Workspace context for an existing chat below the input. */
   belowComposerSlot?: React.ReactNode;
   /** Shared strip docked ABOVE the composer box (`ComposerStrip`):
    *  subagents, monitoring, queued messages, session errors.

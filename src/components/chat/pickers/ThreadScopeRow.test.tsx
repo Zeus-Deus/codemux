@@ -102,6 +102,7 @@ function renderRow(overrides: Partial<ThreadScopeRowProps> = {}) {
   const onChangeBaseBranch = vi.fn();
   const onChangeHostId = vi.fn();
   const props: ThreadScopeRowProps = {
+    projectPicker: <button>foo</button>,
     projectPath: "/projects/foo",
     hostId: null,
     onChangeHostId,
@@ -142,6 +143,7 @@ function renderControlled(
     const [baseBranch, setBaseBranch] = useState(initial.baseBranch ?? "");
     return (
       <ThreadScopeRow
+        projectPicker={<button>foo</button>}
         projectPath="/projects/foo"
         hostId={null}
         onChangeHostId={vi.fn()}
@@ -174,39 +176,25 @@ describe("ThreadScopeRow", () => {
     ]);
   });
 
-  // The project is picked in the new-thread headline, so the strip never
-  // carries its own project picker.
-  describe("home target", () => {
-    it("renders only the device control — no project, checkout, or branch controls", () => {
-      const { container } = renderRow({ projectPath: null });
-      expect(
-        screen.getByRole("button", { name: "Run on: This device" }),
-      ).toBeInTheDocument();
-      expect(screen.getAllByRole("button")).toHaveLength(1);
-      expect(screen.queryByText("Home")).toBeNull();
-      expect(screen.queryByText("Current checkout")).toBeNull();
-      expect(screen.queryByText("New worktree")).toBeNull();
-      expect(screen.queryByText(/^From$/)).toBeNull();
-      // No dangling separator after the lone device control.
-      expect(container.textContent).not.toContain("·");
-    });
+  it("keeps project and device available at Home without Git controls", () => {
+    renderRow({ projectPath: null, projectPicker: <button>Home</button> });
+    expect(screen.getByRole("button", { name: "Home" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run on: This device" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(2);
   });
 
   describe("device control", () => {
-    it("folds the device and the checkout into one control", () => {
+    it("keeps the checkout independent of the device", () => {
       renderRow();
-      const control = screen.getByRole("button", {
-        name: "Run on: This device · Current checkout",
-      });
-      expect(control).toHaveTextContent("This device");
-      expect(control).toHaveTextContent("Current checkout");
+      expect(screen.getByRole("button", { name: "Run on: This device" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Workspace: Current checkout" })).toBeInTheDocument();
     });
 
     it("shows the picked device's name", () => {
       currentHosts = [host(2, "zeus")];
       renderRow({ hostId: 2 });
       expect(
-        screen.getByRole("button", { name: "Run on: zeus · Current checkout" }),
+        screen.getByRole("button", { name: "Run on: zeus" }),
       ).toBeInTheDocument();
     });
 
@@ -257,11 +245,11 @@ describe("ThreadScopeRow", () => {
   });
 
   describe("project target — current checkout", () => {
-    it("renders checkout and branch controls, without a project picker", () => {
+    it("renders checkout and branch controls, alongside the project picker", () => {
       renderRow();
       expect(screen.getByText("Current checkout")).toBeInTheDocument();
       expect(screen.getByText("main")).toBeInTheDocument();
-      expect(screen.queryByText("foo")).toBeNull();
+      expect(screen.getByText("foo")).toBeInTheDocument();
     });
 
     it("renders the worktree checkout control when checkoutMode is 'worktree'", () => {
@@ -280,7 +268,7 @@ describe("ThreadScopeRow", () => {
     it("selecting 'New worktree' calls onChangeCheckoutMode('worktree')", async () => {
       const user = userEvent.setup();
       const { onChangeCheckoutMode } = renderRow();
-      await user.click(screen.getByRole("button", { name: /^Run on:/ }));
+      await user.click(screen.getByRole("button", { name: /^Workspace:/ }));
       await screen.findByText("Workspace");
       await user.click(screen.getByText("New worktree"));
       expect(onChangeCheckoutMode).toHaveBeenCalledWith("worktree");
@@ -289,7 +277,7 @@ describe("ThreadScopeRow", () => {
     it("renaming the worktree reports the typed name", async () => {
       const user = userEvent.setup();
       const { onChangeWorktreeName } = renderRow({ checkoutMode: "worktree" });
-      await user.click(screen.getByRole("button", { name: /^Run on:/ }));
+      await user.click(screen.getByRole("button", { name: /^Workspace:/ }));
       await user.click(await screen.findByRole("button", { name: "Rename worktree" }));
       await user.type(
         screen.getByRole("textbox", { name: "Worktree name" }),
@@ -408,6 +396,7 @@ describe("ThreadScopeRow", () => {
       );
       const onChangeBaseBranch = vi.fn();
       const shared = {
+        projectPicker: <button>Project</button>,
         hostId: null,
         onChangeHostId: vi.fn(),
         checkoutMode: "current",

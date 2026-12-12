@@ -13,7 +13,6 @@ import { cn } from "@/lib/utils";
 import { useActiveWorkspace } from "@/stores/app-store";
 
 import { COMPOSER_STRIP_SURFACE } from "./composer-surface";
-import { SCOPE_STRIP, SCOPE_STRIP_INSET } from "./pickers/ThreadScopeRow";
 
 interface Props {
   projectRoot: string;
@@ -33,10 +32,10 @@ interface Props {
  */
 export function ComposerContextRow({ projectRoot, isHomeWorkspace, branch }: Props) {
   return (
-    <div className={SCOPE_STRIP_INSET}>
+    <div className="w-full px-0.5 pt-1.5">
       <div
         data-testid="composer-context-row"
-        className={SCOPE_STRIP}
+        className="flex w-full flex-wrap items-center gap-x-3 gap-y-0.5"
         data-mobile-scope-strip
       >
         <div

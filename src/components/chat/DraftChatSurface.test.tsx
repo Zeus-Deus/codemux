@@ -174,41 +174,29 @@ vi.mock("@/stores/picker-favorites-store", () => ({
 // popovers' own rendering — that lives in ThreadScopeRow.test.tsx. The
 // stub records the most recently passed props so individual tests can
 // invoke the callbacks directly to exercise the dispatch logic.
-type ThreadScopeRowStubProps = {
-  projectPath: string | null;
-  hostId: number | null;
-  onChangeHostId: (hostId: number | null) => void;
-  checkoutMode: "current" | "worktree";
-  worktreeName: string;
-  baseBranch: string;
-  disabled?: boolean;
-  onChangeCheckoutMode: (mode: "current" | "worktree") => void;
-  onChangeWorktreeName: (name: string) => void;
-  onChangeBaseBranch: (branch: string) => void;
-};
+type ThreadScopeRowStubProps = import("./pickers/ThreadScopeRow").ThreadScopeRowProps;
 const lastThreadScopeRowProps: { current: ThreadScopeRowStubProps | null } = {
   current: null,
 };
-vi.mock("@/components/chat/pickers/ThreadScopeRow", async (importOriginal) => ({
-  // The strip geometry is shared with the composer chin a sent draft shows.
-  ...(await importOriginal<typeof import("@/components/chat/pickers/ThreadScopeRow")>()),
+vi.mock("@/components/chat/pickers/ThreadScopeRow", () => ({
   ThreadScopeRow: (props: ThreadScopeRowStubProps) => {
     lastThreadScopeRowProps.current = props;
     return (
-      <button
+      <div
         data-testid="thread-scope-row-stub"
         data-project-path={props.projectPath ?? ""}
         data-checkout-mode={props.checkoutMode}
         data-base-branch={props.baseBranch}
         data-host-id={props.hostId ?? ""}
       >
+        {props.projectPicker}
         scope:{props.projectPath ?? "home"}
-      </button>
+      </div>
     );
   },
 }));
 
-// The headline's project picker — the real popover's project list is
+// The toolbar project picker — the real popover's project list is
 // covered by ProjectScopePopover.test.tsx. The stub renders the trigger
 // and records the wiring.
 type ProjectScopePopoverStubProps = {
@@ -655,12 +643,14 @@ describe("DraftChatSurface", () => {
       expect(alert.textContent).toContain("boom");
     });
 
-    it("renders the ThreadScopeRow stub below the composer for home drafts, with no project", () => {
+    it("renders the toolbar above the composer for home drafts, with no project", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       const { getByTestId } = renderSurface();
       const stub = getByTestId("thread-scope-row-stub");
       expect(stub.dataset.projectPath).toBe("");
+      expect(stub.compareDocumentPosition(getByTestId("composer-wrapper")) &
+        Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it("home draft seeds its target to the active sidebar workspace (so send reuses it instead of spawning a duplicate worktree)", async () => {
@@ -1307,7 +1297,7 @@ describe("DraftChatSurface", () => {
   });
 
   describe("Stage D — ThreadScopeRow dispatch (Thread Scope redesign)", () => {
-    it("project draft → the headline picker's onChangeTarget with existing_workspace updates the draft target", () => {
+    it("project draft → the toolbar picker's onChangeTarget with existing_workspace updates the draft target", () => {
       const draft = useChatDraftStore
         .getState()
         .getOrCreateProjectDraft("/projects/foo");
@@ -1367,11 +1357,7 @@ describe("DraftChatSurface", () => {
     });
 
     it("existing_workspace draft whose target workspace is not in app-state still renders the row with projectPath=null", () => {
-      // No workspace in app-state matches the draft's workspaceId →
-      // existingWorkspaceProjectRoot resolves to null. Unlike the old
-      // zone1Override (which hid the row entirely), ThreadScopeRow
-      // always renders — it just shows the device control only,
-      // internally, since `projectPath` is null.
+      // Without a resolved root, the toolbar offers project and device only.
       const draft = useChatDraftStore
         .getState()
         .getOrCreateProjectDraft("/projects/foo");
@@ -1399,15 +1385,27 @@ describe("DraftChatSurface", () => {
     });
   });
 
-  describe("headline", () => {
-    it("names the project, with the project picker on the name", () => {
+  describe("draft toolbar", () => {
+    it("keeps Full access selected without a first-use dismissal", () => {
+      const store = useChatDraftStore.getState();
+      const draft = store.getOrCreateProjectDraft("/projects/foo");
+      store.updateDraftConfig(draft.draftId, { permissionMode: "bypassPermissions" });
+      store.setActiveDraft(draft.draftId);
+      const { queryByRole, getByTestId } = renderSurface();
+      expect(getByTestId("thread-scope-row-stub")).toBeInTheDocument();
+      expect(queryByRole("button", { name: "Got it" })).toBeNull();
+      expect(useChatDraftStore.getState().draftsById[draft.draftId].permissionMode)
+        .toBe("bypassPermissions");
+    });
+
+    it("names the project separately from the heading", () => {
       const draft = useChatDraftStore
         .getState()
         .getOrCreateProjectDraft("/projects/foo");
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       const { container, getByRole } = renderSurface();
       expect(container.querySelector("h1")?.textContent).toBe(
-        "What should we build in foo?",
+        "What should we work on?",
       );
       expect(getByRole("button", { name: "Project: foo" })).toBeInTheDocument();
       expect(lastProjectScopePopoverProps.current).toMatchObject({
@@ -1435,10 +1433,8 @@ describe("DraftChatSurface", () => {
         workspaceId: "ws-active",
       });
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { container } = renderSurface();
-      expect(container.querySelector("h1")?.textContent).toBe(
-        "What should we build in active?",
-      );
+      const { getByRole } = renderSurface();
+      expect(getByRole("button", { name: "Project: active" })).toBeInTheDocument();
       expect(lastProjectScopePopoverProps.current).toMatchObject({
         isHome: false,
         activeProjectPath: "/projects/active",
@@ -1454,7 +1450,7 @@ describe("DraftChatSurface", () => {
       ).toEqual({ kind: "project", projectPath: "/projects/bar" });
     });
 
-    it("a home draft picks its project from the 'Home' pill under the headline", () => {
+    it("a Home draft picks its project from the toolbar", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       const { container, getByRole, getByTestId } = renderSurface();
@@ -1474,26 +1470,10 @@ describe("DraftChatSurface", () => {
           projectPath: "/projects/bar",
         }),
       );
-      expect(container.querySelector("h1")?.textContent).toBe(
-        "What should we build in bar?",
-      );
+      expect(getByRole("button", { name: "Project: bar" })).toBeInTheDocument();
+      expect(container.querySelector("h1")).toHaveTextContent("What should we work on?");
     });
 
-    it("'or start in Home' sticks to home even with a project workspace active", () => {
-      seedActiveProjectWorkspace();
-      const draft = useChatDraftStore
-        .getState()
-        .getOrCreateProjectDraft("/projects/foo");
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { getByRole, container } = renderSurface();
-      fireEvent.click(getByRole("button", { name: "or start in Home" }));
-      const next = useChatDraftStore.getState().draftsById[draft.draftId];
-      expect(next.target).toEqual({ kind: "home" });
-      expect(next.lockedToHome).toBe(true);
-      expect(container.querySelector("h1")?.textContent).toBe(
-        "What should we work on?",
-      );
-    });
   });
 
   describe("picking Home", () => {
@@ -1507,6 +1487,7 @@ describe("DraftChatSurface", () => {
       act(() =>
         lastProjectScopePopoverProps.current!.onChangeTarget({ kind: "home" }),
       );
+      expect(useChatDraftStore.getState().draftsById[draft.draftId].lockedToHome).toBe(true);
       expect(
         useChatDraftStore.getState().draftsById[draft.draftId].target,
       ).toEqual({ kind: "home" });

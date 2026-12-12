@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, GitBranch, GitFork, Globe } from "lucide-react";
 
 import {
@@ -25,9 +25,10 @@ import { useHosts } from "@/stores/hosts-store";
 import { checkIsGitRepo, listBranchesDetailed } from "@/tauri/commands";
 import type { BranchDetail, WorkspaceSnapshot } from "@/tauri/types";
 
+import { useDraftPickerFocus } from "./use-draft-picker-focus";
 import { focusCmdkOnOpen } from "./focus-cmdk-root";
 import { COMPOSER_STRIP_SURFACE } from "../composer-surface";
-import { RunContextControl, SCOPE_TRIGGER } from "./RunContextControl";
+import { DeviceControl, WorkspaceControl, SCOPE_TRIGGER } from "./RunContextControl";
 import { Eyebrow } from "@/components/ui/eyebrow";
 
 // Module-scoped stable empty array — returning a fresh `[]` literal
@@ -35,19 +36,9 @@ import { Eyebrow } from "@/components/ui/eyebrow";
 // cached" warning and re-render loops.
 const EMPTY_WORKSPACES: WorkspaceSnapshot[] = [];
 
-/** Scope row — the quiet line of "label value ⌄" controls under the
- *  composer box: no border or fill, text with space around it. Shared with
- *  the running-thread Context Row. The row itself stays transparent so the
- *  landing art shows through the gaps; each control carries
- *  `COMPOSER_STRIP_SURFACE` so its label stays legible. */
-export const SCOPE_STRIP_INSET = "w-full px-0.5 pt-1.5";
-export const SCOPE_STRIP = "flex w-full flex-wrap items-center gap-x-3 gap-y-0.5";
-
 export interface ThreadScopeRowProps {
-  /** Resolved project root the checkout + branch controls scope to,
-   *  or `null` when there is no project (home draft, or an
-   *  `existing_workspace` target whose workspace hasn't hydrated into
-   *  app-state yet) — the row then shows only the device control. */
+  projectPicker: ReactNode;
+  /** No Git controls until the draft has a project root. */
   projectPath: string | null;
   /** Device the thread runs on (`HostView.id`); `null` = this device. */
   hostId: number | null;
@@ -61,27 +52,10 @@ export interface ThreadScopeRowProps {
   onChangeBaseBranch: (branch: string) => void;
 }
 
-/**
- * Thread Scope redesign — the scope strip rendered BELOW the composer
- * (`Composer`'s `belowComposerSlot`, attached flush via `SCOPE_STRIP`):
- * one device + checkout control on the left, "⑂ From branch" on the right.
- * With a
- * device picked, the checkout and branch controls describe what to
- * create on that device (its own checkout of the project's remote); in
- * its current checkout the branch is the device's, so the pill gives way
- * to a label naming that checkout.
- * The project itself is picked in the new-thread headline
- * (`ChatHomeLanding`), which stays on screen whenever this row is
- * interactive, so the strip doesn't repeat it.
- *
- * **`DraftChatSurface` only.** Every control here answers "what should
- * the first send CREATE?", which is a question only a draft can be
- * asked: nothing exists yet. A pane bound to a real workspace has no
- * such freedom — its workspace owns one project root and one checkout,
- * shared by every tab and pane inside it — so `AgentChatPane` renders
- * the read-only Context Row on an empty thread instead of this row.
- */
+/** Only drafts can change where the first send will run. Bound chats
+ *  display the workspace's read-only ComposerContextRow instead. */
 export function ThreadScopeRow({
+  projectPicker,
   projectPath,
   hostId,
   onChangeHostId,
@@ -164,23 +138,26 @@ export function ThreadScopeRow({
   }, [projectIsGit, checkoutMode, onChangeCheckoutMode]);
 
   return (
-    <div className="rise-in flex w-full flex-col">
-      <div className={SCOPE_STRIP_INSET}>
-        <div className={SCOPE_STRIP} data-mobile-draft-scope>
-          <div className="flex min-w-0 items-center">
-            <RunContextControl
-              hostId={hostId}
-              onChangeHostId={onChangeHostId}
-              showWorkspace={projectPath !== null && projectIsGit}
-              checkoutMode={checkoutMode}
-              worktreeName={worktreeName}
-              disabled={disabled}
-              onChangeCheckoutMode={onChangeCheckoutMode}
-              onChangeWorktreeName={onChangeWorktreeName}
-            />
-          </div>
-          {projectPath !== null && projectIsGit && (
-            <div className="flex min-w-0 items-center">
+    <div className="@container w-full pb-1">
+      <div
+        role="group"
+        aria-label="New chat settings"
+        className="grid grid-cols-2 items-center gap-1 @[38rem]:flex"
+      >
+        <div className="flex min-w-0">{projectPicker}</div>
+        {projectPath !== null && projectIsGit && (
+          <>
+            <span aria-hidden className="mx-1 hidden h-3.5 w-px shrink-0 bg-line-strong @[38rem]:block" />
+            <div className="col-start-1 row-start-2 flex min-w-0">
+              <WorkspaceControl
+                checkoutMode={checkoutMode}
+                worktreeName={worktreeName}
+                disabled={disabled}
+                onChangeCheckoutMode={onChangeCheckoutMode}
+                onChangeWorktreeName={onChangeWorktreeName}
+              />
+            </div>
+            <div className="col-start-2 row-start-2 flex min-w-0 justify-end">
               {hostId !== null && checkoutMode === "current" ? (
                 <DeviceCheckoutLabel hostId={hostId} />
               ) : (
@@ -194,7 +171,10 @@ export function ThreadScopeRow({
                 />
               )}
             </div>
-          )}
+          </>
+        )}
+        <div className="col-start-2 row-start-1 ml-auto flex min-w-0 max-w-full justify-end">
+          <DeviceControl hostId={hostId} onChangeHostId={onChangeHostId} disabled={disabled} />
         </div>
       </div>
     </div>
@@ -214,7 +194,7 @@ function DeviceCheckoutLabel({ hostId }: { hostId: number }) {
   return (
     <span
       className={cn(
-        "inline-flex h-6.5 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-label text-subtle-foreground",
+        "inline-flex h-7.5 min-w-0 items-center gap-1.5 rounded-sm px-1.5 text-label text-subtle-foreground",
         COMPOSER_STRIP_SURFACE,
       )}
       title={`Works on the branch checked out on ${deviceName}`}
@@ -247,6 +227,7 @@ function BranchControl({
   onChangeBaseBranch: (branch: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { triggerRef, noteChoice, focusComposer } = useDraftPickerFocus();
   const [branches, setBranches] = useState<BranchDetail[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
@@ -335,6 +316,7 @@ function BranchControl({
   }, [checkoutMode, headBranch, baseBranch, onChangeBaseBranch]);
 
   const handleSelect = (name: string) => {
+    noteChoice();
     setOpen(false);
     // Picking a DIFFERENT branch while on "current checkout" can't
     // silently repoint the user's real checkout — it means "branch
@@ -364,21 +346,28 @@ function BranchControl({
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <button type="button" disabled={disabled} className={SCOPE_TRIGGER}>
+      <PopoverTrigger ref={triggerRef} asChild>
+        <button
+          type="button"
+          disabled={disabled}
+          title={baseBranch}
+          className={SCOPE_TRIGGER}
+        >
           <GitBranch className="size-3.5 text-muted-foreground" />
-          <span>From</span>
-          <span className="max-w-40 truncate font-mono text-foreground">
+          {checkoutMode === "worktree" && <span>From</span>}
+          <span className="max-w-60 truncate font-mono text-foreground">
             {baseBranch || "…"}
           </span>
           <ChevronDown className="size-3" />
         </button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-85 p-0"
+        aria-label="Choose branch"
+        className="w-85 max-w-[calc(100vw-1.25rem)] p-0"
         align="start"
-        side="top"
+        side="bottom"
         onOpenAutoFocus={focusCmdkOnOpen}
+        onCloseAutoFocus={focusComposer}
       >
         <Command>
           <CommandInput placeholder="Search branches…" />

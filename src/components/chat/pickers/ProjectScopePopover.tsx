@@ -14,7 +14,6 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { Eyebrow } from "@/components/ui/eyebrow";
 import {
   Popover,
   PopoverContent,
@@ -36,6 +35,7 @@ import type { DraftTarget } from "@/stores/chat-draft-store";
 import { dbGetUiState } from "@/tauri/commands";
 import type { WorkspaceSnapshot } from "@/tauri/types";
 
+import { useDraftPickerFocus } from "./use-draft-picker-focus";
 import { focusCmdkOnOpen } from "./focus-cmdk-root";
 import {
   partitionProjectScopes,
@@ -63,8 +63,6 @@ interface ProjectAvatarState {
 const EMPTY_AVATAR: ProjectAvatarState = { color: null, image: null, imageVersion: null };
 
 export interface ProjectScopePopoverProps {
-  /** The element that opens the list — the new-thread headline's inline
-   *  project name, or the "No project" link under it. */
   trigger: ReactElement;
   onChangeTarget: (target: DraftTarget) => void;
   isHome: boolean;
@@ -76,7 +74,7 @@ export interface ProjectScopePopoverProps {
 }
 
 /**
- * The "Run in" project list: Home, then every project with a live
+ * Project picker: Home, then every project with a live
  * workspace split into Active / Settled, with type-to-filter and an
  * "Open another project…" escape hatch. Retargets the draft
  * (`onChangeTarget`) — nothing is created until first send.
@@ -227,8 +225,6 @@ export function ProjectScopePopover({
   }, [open, visibleAvatarPaths]);
 
   const handleOpenChange = (next: boolean) => {
-    // The headline trigger is a plain inline button, so the disabled
-    // state is enforced here rather than relying on the trigger.
     if (next && disabled) return;
     setOpen(next);
     // Every open starts from the full list — a stale query from last
@@ -240,24 +236,7 @@ export function ProjectScopePopover({
     }
   };
 
-  // Choosing a place is the step before typing, so a choice hands focus to
-  // the landing's composer instead of back to the trigger (which is often
-  // gone: the Home pill and the project headline swap places). Esc and an
-  // outside click still return to the trigger. Not on touch, where focusing
-  // the field raises the on-screen keyboard.
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const landingRef = useRef<Element | null>(null);
-  const chosenRef = useRef(false);
-  const noteChoice = () => {
-    chosenRef.current = !(window.matchMedia?.("(pointer: coarse)").matches ?? false);
-    landingRef.current = triggerRef.current?.closest("[data-chat-landing]") ?? null;
-  };
-  const focusComposer = () => {
-    chosenRef.current = false;
-    landingRef.current
-      ?.querySelector<HTMLElement>("[data-composer-input]")
-      ?.focus({ preventScroll: true });
-  };
+  const { triggerRef, noteChoice, focusComposer } = useDraftPickerFocus();
 
   const handleSelectHome = () => {
     noteChoice();
@@ -307,25 +286,23 @@ export function ProjectScopePopover({
         // Bounded by the space Radix actually has beside the trigger, so the
         // taller sectioned popover can't clip off a short window —
         // `CommandList` is the flex child that gives way.
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-65 flex-col p-0"
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-72 max-w-[calc(100vw-1.25rem)] flex-col p-0"
         align={align}
         side={side}
         collisionPadding={10}
         onOpenAutoFocus={focusCmdkOnOpen}
-        onCloseAutoFocus={(event) => {
-          if (!chosenRef.current) return;
-          event.preventDefault();
-          focusComposer();
-        }}
+        onCloseAutoFocus={focusComposer}
       >
         {/* `shouldFilter={false}`: cmdk's built-in scorer ranks by its
             own rules; we filter each section with `fuzzyFilter` so
             initials-style queries win and the Active/Settled split
             survives a search. cmdk still owns highlight + Enter. */}
-        <Command label="Search projects" shouldFilter={false} loop>
-          <Eyebrow className="px-3.5 pb-0 pt-2.5">
-            Run in
-          </Eyebrow>
+        <Command
+          label="Search projects"
+          shouldFilter={false}
+          defaultValue={activeProjectPath ?? "home-directory"}
+          loop
+        >
           <CommandInput
             placeholder="Search projects…"
             value={query}
@@ -401,7 +378,7 @@ export function ProjectScopePopover({
                   handleSelectProject(result.path);
                   // The popover closed before the folder picker opened, so
                   // there is no close to hand focus over on.
-                  if (chosenRef.current) requestAnimationFrame(focusComposer);
+                  requestAnimationFrame(() => focusComposer());
                 }
               }}
               className="flex h-7.5 w-full items-center gap-2.5 rounded-sm px-2 text-left text-body-sm text-muted-foreground transition-[color,background-color] duration-100 hover:bg-sel hover:text-foreground"
