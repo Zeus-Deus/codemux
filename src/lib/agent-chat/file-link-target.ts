@@ -1,8 +1,5 @@
+import { basename } from "@/lib/path";
 import type { ChatFileLinkMeta } from "./file-links";
-
-function basename(path: string): string {
-  return path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? path;
-}
 
 /** The parent directory of an absolute path, keeping its separator style. */
 function dirname(path: string): string | null {

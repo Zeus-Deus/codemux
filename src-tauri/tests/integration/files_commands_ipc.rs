@@ -38,7 +38,6 @@ fn build_app() -> tauri::App<tauri::test::MockRuntime> {
             codemux_lib::commands::search_file_names,
             codemux_lib::commands::read_file,
             codemux_lib::commands::write_file,
-            codemux_lib::commands::save_clipboard_image_bytes,
         ])
         .build(mock_context(noop_assets()))
         .expect("failed to build mock app")
@@ -158,17 +157,6 @@ fn files_commands_round_trip_through_real_ipc_dispatch() {
     )
     .expect("search_file_names should succeed over IPC");
     assert_eq!(files, json!(["needle-file.txt"]));
-
-    // ── save_clipboard_image_bytes ──
-    let saved = invoke(
-        &webview,
-        "save_clipboard_image_bytes",
-        json!({ "bytes": [0x89, 0x50, 0x4e, 0x47], "mime": "image/png" }),
-    )
-    .expect("save_clipboard_image_bytes should succeed over IPC");
-    let saved_path = saved.as_str().expect("path string");
-    assert!(saved_path.ends_with(".png"), "got {saved_path}");
-    let _ = fs::remove_file(saved_path);
 
     // ── error path still maps to the IPC error channel ──
     let err = invoke(

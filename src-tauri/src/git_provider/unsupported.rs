@@ -13,7 +13,7 @@ use std::path::Path;
 use super::detect::{DetectedProvider, ProviderKind};
 use super::provider::{Capabilities, OperationCapabilities, SourceControlProvider};
 use crate::github::{
-    CheckInfo, DeploymentInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
+    CheckInfo, GhStatus, GitHubIssue, IncomingPrItem, InlineReviewComment,
     PrOverviewStats, PrReviewThread, PrTimelineEvent, PrsOverview, PullRequestInfo, ReviewComment,
 };
 
@@ -299,14 +299,6 @@ impl SourceControlProvider for UnsupportedProvider {
         _body: &str,
     ) -> Result<(), String> {
         self.err("submit a review")
-    }
-
-    fn pull_request_deployments(
-        &self,
-        _repo_path: &Path,
-        _number: u32,
-    ) -> Result<Vec<DeploymentInfo>, String> {
-        self.err("read deployments")
     }
 
     fn pull_request_timeline(

@@ -48,11 +48,3 @@ pub async fn start_skills_watcher<R: Runtime>(
     let project_path = project_root.map(PathBuf::from);
     state.start(app, project_path, include_plugins)
 }
-
-/// Stop the skills file watcher. Safe to call when not running.
-#[tauri::command]
-pub async fn stop_skills_watcher(
-    state: State<'_, SkillsWatcherState>,
-) -> Result<(), String> {
-    state.stop()
-}

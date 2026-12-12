@@ -7,6 +7,7 @@ import { randomUUID } from "@/lib/uuid";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import type { AgentChatProviderKind } from "@/tauri/types";
 import { sessionProviderLabel } from "./session-mentions";
+import { describeError } from "@/lib/describe-error";
 
 export const SIDE_CHAT_EVENT = "agent-chat-side-chat";
 
@@ -236,10 +237,6 @@ export function ensureSideChatListener(): Promise<UnlistenFn> {
   return listening;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** Close a side chat: reap its fork and drop it from the deck. */
 export async function closeSideChat(sideId: string): Promise<void> {
   useSideChatStore.getState().remove(sideId);
@@ -299,7 +296,7 @@ export async function startSideChat(args: {
     }
   } catch (error) {
     if (!isOpen()) return sideId;
-    useSideChatStore.getState().fail(sideId, errorText(error));
+    useSideChatStore.getState().fail(sideId, describeError(error));
     useSideChatStore.getState().apply({ side_id: sideId, kind: "closed" });
   }
   return sideId;
@@ -315,6 +312,6 @@ export async function sendSideChat(sideId: string, question: string): Promise<vo
   try {
     await invoke("agent_chat_side_chat_send", { sideId, text: question });
   } catch (error) {
-    useSideChatStore.getState().fail(sideId, errorText(error));
+    useSideChatStore.getState().fail(sideId, describeError(error));
   }
 }

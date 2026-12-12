@@ -1,5 +1,7 @@
 /** Parsing for source references emitted in agent Markdown. */
 
+import { basename } from "@/lib/path";
+
 export const CHAT_FILE_LINK_TAG = "chat-file-link";
 
 export interface ChatFileLinkMeta {
@@ -68,10 +70,6 @@ function withinRoot(path: string, root: string): boolean {
   const left = windows ? candidate.toLowerCase() : candidate;
   const right = windows ? normalizedRoot.toLowerCase() : normalizedRoot;
   return left === right || left.startsWith(`${right}/`);
-}
-
-function basename(path: string): string {
-  return slash(path).split("/").filter(Boolean).pop() ?? path;
 }
 
 function looksLikeFile(path: string): boolean {

@@ -1,4 +1,5 @@
 import { lazyToolResultStub } from "./lazy-tool-result";
+import { isRecord } from "@/lib/is-record";
 
 /**
  * Pull renderable images out of a tool-result `content` payload.
@@ -34,10 +35,6 @@ export interface ToolResultImage {
   mediaType?: string;
   /** Set only for an app-resolved local asset, never for a URL in tool output. */
   trustedLocal?: boolean;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 function str(v: unknown): string | null {

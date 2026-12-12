@@ -24,7 +24,6 @@ pub mod events;
 pub mod grok;
 pub mod health;
 pub mod hermes;
-pub mod instance;
 pub mod managed;
 pub mod managed_bridge;
 pub mod opencode;
@@ -43,10 +42,9 @@ pub use events::{
     PlanAuthMode, PlanUsageWindow, PlanWindowKind, ProviderRuntimeEvent, RequestResponseFailureReason, SubagentSnapshot, SubagentStatus,
     SubagentTaskKind, TaskSnapshotItem, TaskStatus, TasksSnapshot, TurnStatus, TurnUsage,
     UserMessageImage, WorkflowPhaseSnapshot, WorkflowSnapshot, CHILD_EXITED_SUBTYPE,
-    FIVE_HOUR_WINDOW_MINS, SEVEN_DAY_WINDOW_MINS, WATCH_LOOP_TASK_TYPES,
+    FIVE_HOUR_WINDOW_MINS, SEVEN_DAY_WINDOW_MINS,
 };
-pub use health::{ProviderHealthReport, ProviderHealthStatus};
-pub use instance::ProviderInstanceId;
+pub use health::ProviderHealthReport;
 pub use provider::{AgentProvider, ProviderEventStream};
 pub use types::{
     ApprovalDecision, ChatModelInfo, ContextWindowOption, EffortGranularity, ImageInput,

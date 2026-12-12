@@ -8,6 +8,7 @@ import type { ApprovalDecision } from "@/tauri/events";
 import { AskActions, AskResolvedLine, AskSection, AskTitle, DenyReasonField, type AskOutcome } from "./ask";
 import { ToolCallBlock } from "./ToolCallBlock";
 import { useChatProvider } from "./chat-provider-context";
+import { isRecord } from "@/lib/is-record";
 
 interface Props {
   item: PermissionRequestItem;
@@ -160,8 +161,4 @@ function readToolInput(payload: unknown): unknown {
   if ("tool_input" in payload) return payload["tool_input"];
   if ("input" in payload) return payload["input"];
   return null;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }

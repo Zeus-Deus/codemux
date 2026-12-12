@@ -70,20 +70,6 @@ impl OpenCodeClient {
         &self.config
     }
 
-    /// Send a `GET /` against the server and return `Ok` for any
-    /// response status — the goal is "is something listening", not
-    /// "is the user authenticated", which matches the behaviour of
-    /// the discovery probe.
-    pub async fn ping(&self) -> Result<(), String> {
-        let url = self.url("/");
-        let request = self.attach_auth(self.http.get(&url));
-        request
-            .send()
-            .await
-            .map(|_| ())
-            .map_err(format_request_error)
-    }
-
     /// List the providers + models exposed by the running OpenCode
     /// server.
     ///
@@ -751,9 +737,8 @@ fn flatten_model(raw: RawModel) -> OpenCodeModel {
 }
 
 /// Convert a raw `reqwest::Error` into the small error string that
-/// the Tauri command surface forwards to the UI. Pulled out of
-/// [`OpenCodeClient::ping`] so unit tests can pin the formatting
-/// without spinning a real network call.
+/// callers forward to the UI. A free function so unit tests can pin the
+/// formatting without spinning a real network call.
 pub fn format_request_error(err: reqwest::Error) -> String {
     if err.is_timeout() {
         "request_timed_out".to_string()
@@ -1439,87 +1424,6 @@ mod tests {
         assert_eq!(children.len(), 2);
         assert_eq!(children[0].id, "ses_child");
         assert_eq!(children[0].parent_id.as_deref(), Some("ses_root"));
-    }
-
-    #[tokio::test]
-    async fn ping_succeeds_against_mock_server() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/")
-            .with_status(200)
-            .with_body("ok")
-            .create_async()
-            .await;
-
-        let cfg = OpenCodeClientConfig::new(server.url());
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let result = client.ping().await;
-
-        mock.assert_async().await;
-        assert!(result.is_ok(), "expected ping to succeed: {result:?}");
-    }
-
-    #[tokio::test]
-    async fn ping_treats_401_as_server_up() {
-        // Matches the discovery probe semantics — auth is the next
-        // layer's problem; we just want "is something listening".
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/")
-            .with_status(401)
-            .create_async()
-            .await;
-
-        let cfg = OpenCodeClientConfig::new(server.url());
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let result = client.ping().await;
-
-        mock.assert_async().await;
-        assert!(
-            result.is_ok(),
-            "401 should still count as 'server reachable'"
-        );
-    }
-
-    #[tokio::test]
-    async fn ping_attaches_basic_auth_when_configured() {
-        let mut server = mockito::Server::new_async().await;
-        // Expect HTTP Basic header `opencode:secret` =>
-        // `Authorization: Basic b3BlbmNvZGU6c2VjcmV0`.
-        let mock = server
-            .mock("GET", "/")
-            .match_header("authorization", "Basic b3BlbmNvZGU6c2VjcmV0")
-            .with_status(204)
-            .create_async()
-            .await;
-
-        let mut cfg = OpenCodeClientConfig::new(server.url());
-        cfg.server_password = Some("secret".to_string());
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let result = client.ping().await;
-
-        mock.assert_async().await;
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn ping_reports_connect_failure_for_unreachable_url() {
-        // RFC 5737 documentation block — never routable.
-        let cfg = OpenCodeClientConfig {
-            base_url: "http://192.0.2.1:1".to_string(),
-            api: super::super::api::OpenCodeApi::Legacy,
-            server_password: None,
-            request_timeout: Duration::from_millis(200),
-        };
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let err = client.ping().await.expect_err("should fail");
-        // Either timeout or connect — both signal "not reachable".
-        assert!(
-            err == "connect_failed"
-                || err == "request_timed_out"
-                || err.starts_with("request_error"),
-            "unexpected error shape: {err}"
-        );
     }
 
     #[test]

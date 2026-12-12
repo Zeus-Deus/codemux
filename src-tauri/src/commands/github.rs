@@ -1,6 +1,6 @@
 use crate::git_provider::{self, Operation, SourceControlProvider};
 use crate::github::{
-    CheckInfo, DeploymentInfo, GhStatus, GitHubIssue, InlineReviewComment, LinkedIssue,
+    CheckInfo, GitHubIssue, InlineReviewComment, LinkedIssue,
     PullRequestInfo,
 };
 use crate::state::AppStateStore;
@@ -93,20 +93,6 @@ pub(crate) fn require_review_body(event: &str, body: &str) -> Result<(), String>
         }
         _ => "A comment review needs a message.".to_string(),
     })
-}
-
-#[tauri::command]
-pub async fn check_gh_available() -> bool {
-    tokio::task::spawn_blocking(|| git_provider::github_provider().cli_available())
-        .await
-        .unwrap_or(false)
-}
-
-#[tauri::command]
-pub async fn check_gh_status() -> GhStatus {
-    tokio::task::spawn_blocking(|| git_provider::github_provider().auth_status())
-        .await
-        .unwrap_or(GhStatus::NotInstalled)
 }
 
 /// Preflight for the PR / issue UI: is there a hosting integration that
@@ -589,15 +575,6 @@ pub async fn submit_pr_review_with_comments(
     .map_err(|e| format!("submit_pr_review_with_comments task join failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn get_pr_deployments(path: String, pr_number: u32) -> Result<Vec<DeploymentInfo>, String> {
-    tokio::task::spawn_blocking(move || {
-        provider_for(&path, Operation::ListRead)?.pull_request_deployments(Path::new(&path), pr_number)
-    })
-    .await
-    .map_err(|e| format!("get_pr_deployments task join failed: {e}"))?
-}
-
 /// The host's history of one pull request, oldest first.
 ///
 /// No "opened" row and no checks row: the first is synthesized by the
@@ -665,54 +642,6 @@ pub async fn link_workspace_issue<R: tauri::Runtime>(
     })
     .await
     .map_err(|e| format!("link_workspace_issue task join failed: {e}"))??;
-    let linked = LinkedIssue {
-        number: issue.number,
-        title: issue.title,
-        state: issue.state,
-        labels: issue.labels,
-    };
-    state.link_workspace_issue(&workspace_id, linked);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn unlink_workspace_issue<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    workspace_id: String,
-) -> Result<(), String> {
-    state.unlink_workspace_issue(&workspace_id);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn refresh_workspace_issue<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    workspace_id: String,
-) -> Result<(), String> {
-    let (cwd, issue_number) = {
-        let snapshot = state.snapshot();
-        let ws = snapshot
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id.0 == workspace_id)
-            .ok_or_else(|| format!("No workspace found: {workspace_id}"))?;
-        let num = ws
-            .linked_issue
-            .as_ref()
-            .ok_or_else(|| "No linked issue on this workspace".to_string())?
-            .number;
-        (ws.cwd.clone(), num)
-    };
-
-    let issue = tokio::task::spawn_blocking(move || {
-        provider_at(&cwd).get_issue_fresh(Path::new(&cwd), issue_number)
-    })
-    .await
-    .map_err(|e| format!("refresh_workspace_issue task join failed: {e}"))??;
     let linked = LinkedIssue {
         number: issue.number,
         title: issue.title,

@@ -23,7 +23,7 @@ use serde_json::Value;
 
 mod plugin;
 pub use plugin::{
-    plugin_bridge_tools, plugin_catalog_key, plugin_catalog_notice, plugin_server_id,
+    plugin_bridge_tools, plugin_catalog_key, plugin_catalog_notice,
     strip_plugin_catalog_notice, PluginMcpActivity, PluginMcpServer,
 };
 
@@ -501,14 +501,6 @@ impl McpRegistry {
         Self::default()
     }
 
-    /// Return the process-wide authenticated MCP gateway, starting it on an
-    /// ephemeral loopback port on first use.
-    pub async fn gateway_connection(
-        &self,
-    ) -> Result<super::gateway::McpGatewayConnection, String> {
-        Ok(self.gateway().await?.connection())
-    }
-
     /// The gateway connection for one chat (`key` is its thread id): a token
     /// of its own that tells the gateway the chat's workspace and which
     /// sources its agent already loads.
@@ -576,10 +568,6 @@ impl McpRegistry {
         arguments: &serde_json::Value,
     ) -> Option<serde_json::Value> {
         self.host.get()?.call(caller, prefixed_name, arguments)
-    }
-
-    pub async fn host_call_async(&self,caller:&HostCaller,name:&str,args:&Value,call_id:Option<&str>,run_id:Option<&str>)->Option<Value> {
-        self.host.get()?.call_async(caller,name,args,call_id,run_id).await
     }
 
     pub(crate) async fn host_call_native(

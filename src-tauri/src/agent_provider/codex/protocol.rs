@@ -13,7 +13,7 @@
 //! # Shape
 //!
 //! * [`InitializeParams`], [`ThreadStartParams`], [`ThreadResumeParams`],
-//!   [`TurnStartParams`], [`TurnInterruptParams`], [`ThreadReadParams`],
+//!   [`TurnStartParams`], [`TurnInterruptParams`],
 //!   [`ThreadRollbackParams`] — client → server requests.
 //! * [`ThreadStartResponse`], [`TurnStartResponse`],
 //!   [`AccountReadResponse`] — response payloads we care about.
@@ -388,16 +388,6 @@ pub struct TurnInterruptParams {
 // ---------------------------------------------------------------------------
 // thread/read and thread/rollback
 // ---------------------------------------------------------------------------
-
-/// Parameters for `thread/read`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadReadParams {
-    /// Codex thread identifier to read.
-    pub thread_id: String,
-    /// Whether the response should include individual turn payloads.
-    pub include_turns: bool,
-}
 
 /// Parameters for `thread/rollback`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

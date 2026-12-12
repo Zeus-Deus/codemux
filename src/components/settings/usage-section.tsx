@@ -173,28 +173,6 @@ export function meterWindows(windows: PlanUsageWindow[]): PlanUsageWindow[] {
   return [fiveHour, weekly].filter(Boolean) as PlanUsageWindow[];
 }
 
-/** The line under the meters: reset time, plus any per-model weekly
- *  windows that did not get their own bar. */
-export function meterNote(quota: ProviderQuota): string {
-  const bars = meterWindows(quota.windows);
-  const parts: string[] = [];
-  const reset = formatResetAt(bars[0]?.resets_at_ms);
-  if (reset) parts.push(`5h ${reset}`);
-  const perModel = quota.windows.filter(
-    (w) => w.kind === "seven_day_opus" || w.kind === "seven_day_sonnet",
-  );
-  const shown = new Set(bars.map((w) => w.kind));
-  const extra = perModel.filter((w) => !shown.has(w.kind));
-  if (extra.length > 0) {
-    parts.push(
-      extra
-        .map((w) => `${WINDOW_LABEL[w.kind]} ${Math.round(w.used_pct)}%`)
-        .join(" · "),
-    );
-  }
-  return parts.join(" · ");
-}
-
 /**
  * "Usage" settings section — token and cost accounting per provider,
  * model, and session, read from each provider's local history.

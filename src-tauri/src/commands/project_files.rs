@@ -1,8 +1,8 @@
 //! `list_project_files` — fuzzy filename search for the chat composer's
 //! `@` mention popup and `+ → File…` picker (Step 8 Stage 1).
 //!
-//! Audit decision (Step 8 research): `search_project_index` is a
-//! lexical *content* index (chunks files into 40-line blocks, scored
+//! Audit decision (Step 8 research): the project index
+//! (`crate::indexing`) is a lexical *content* index (chunks files into 40-line blocks, scored
 //! by term-count). `search_file_names` is filename-only but lacks
 //! fuzzy ranking, scoring, and caching. This command lives alongside
 //! both — purpose-built for fast filename autocomplete with fuzzy

@@ -6,6 +6,8 @@ import type { PermissionRequestItem } from "@/lib/agent-chat/types";
 import { AskActions, AskEyebrow, AskResolvedLine, AskSection, AskTitle } from "./ask";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ToolCallBlock } from "./ToolCallBlock";
+import { isRecord } from "@/lib/is-record";
+import { safeStringify } from "@/lib/agent-chat/tool-fields";
 
 interface Props {
   /** Must be `request_kind === "plan"`. The payload is the
@@ -201,17 +203,5 @@ function resolvedLabel(
       return "Plan handled";
     case "pending":
       return "";
-  }
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function safeStringify(v: unknown): string {
-  try {
-    return JSON.stringify(v, null, 2);
-  } catch {
-    return String(v);
   }
 }

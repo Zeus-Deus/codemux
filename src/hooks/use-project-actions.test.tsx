@@ -6,7 +6,6 @@ import { renderHook, act } from "@testing-library/react";
 vi.mock("@/tauri/commands", () => ({
   pickFolderDialog: vi.fn(),
   checkIsGitRepo: vi.fn(),
-  initGitRepo: vi.fn(),
   dbAddRecentProject: vi.fn().mockResolvedValue(undefined),
   gitCloneRepo: vi.fn(),
   createEmptyWorkspace: vi.fn().mockResolvedValue("ws-new"),

@@ -2,6 +2,8 @@ import type { ChatViewItem, ToolCallItem } from "@/lib/agent-chat/types";
 import { nativeFileChanges } from "@/lib/agent-chat/native-tool-call";
 
 import { editCounts, type EditCounts } from "./activity-steps";
+import { isRecord } from "@/lib/is-record";
+import { nonEmptyStringField } from "@/lib/agent-chat/tool-fields";
 
 /** One file a settled turn wrote to, with its summed line counts. */
 export interface TurnFileChange {
@@ -24,15 +26,6 @@ interface FileEdit extends EditCounts {
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringField(record: Record<string, unknown>, key: string): string | null {
-  const value = record[key];
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 // Slots are rebuilt on every streamed token, and the line diff behind an
 // Edit's counts is an LCS. The reducer keeps a settled call's object stable,
 // so caching by identity makes re-summarising old turns free.
@@ -48,9 +41,9 @@ function fileEdits(item: ToolCallItem): FileEdit[] {
     edits = nativeFileChanges(changes).map(({ path, added, removed }) => ({ path, added, removed }));
   } else if (input && EDIT_TOOLS.has(item.tool_name)) {
     const path =
-      stringField(input, "file_path") ??
-      stringField(input, "path") ??
-      stringField(input, "notebook_path");
+      nonEmptyStringField(input, "file_path") ??
+      nonEmptyStringField(input, "path") ??
+      nonEmptyStringField(input, "notebook_path");
     if (path) {
       const counts = editCounts(item) ?? { added: 0, removed: 0 };
       edits = [{ path, added: counts.added, removed: counts.removed }];

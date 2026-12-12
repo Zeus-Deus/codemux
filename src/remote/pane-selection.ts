@@ -1,10 +1,14 @@
 import type {
   AppStateSnapshot,
-  PaneNodeSnapshot,
   WorkspaceSnapshot,
 } from "@/tauri/types";
 import { remoteViewHost } from "./client-view";
 import { isRemoteClient } from "@/components/remote/is-remote-client";
+import { containsPane } from "@/lib/pane-navigation";
+
+// Re-exported so `@/tauri/commands` keeps importing it from here.
+export { containsPane };
+
 type Selection = { tab: string; pane?: string };
 let selections: Record<string, Selection> = {};
 let loadedHost = "";
@@ -49,12 +53,6 @@ export function rememberRemotePane(
   } catch {
     /* optional */
   }
-}
-export function containsPane(node: PaneNodeSnapshot, id: string): boolean {
-  return (
-    node.pane_id === id ||
-    (node.kind === "split" && node.children.some((c) => containsPane(c, id)))
-  );
 }
 export function projectWorkspace(
   workspace: WorkspaceSnapshot,

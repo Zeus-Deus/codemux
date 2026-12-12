@@ -20,7 +20,6 @@ use crate::agent_provider::ApprovalDecision;
 // Method names — kept as constants so a typo fails at compile time.
 // ---------------------------------------------------------------------------
 
-pub const METHOD_PING: &str = "ping";
 pub const METHOD_START_SESSION: &str = "start-session";
 pub const METHOD_SEND_TURN: &str = "send-turn";
 pub const METHOD_STEER_TURN: &str = "steer-turn";
@@ -28,8 +27,6 @@ pub const METHOD_INTERRUPT: &str = "interrupt";
 pub const METHOD_SET_MODEL: &str = "set-model";
 pub const METHOD_SET_PERMISSION_MODE: &str = "set-permission-mode";
 pub const METHOD_RESPOND_TO_REQUEST: &str = "respond-to-request";
-pub const METHOD_RESPOND_TO_USER_INPUT: &str = "respond-to-user-input";
-pub const METHOD_INITIALIZATION_RESULT: &str = "initialization-result";
 pub const METHOD_STOP_SESSION: &str = "stop-session";
 /// Run `/compact` on an idle session's live query (see `idle_compaction`).
 pub const METHOD_COMPACT_IDLE: &str = "compact-idle";
@@ -281,30 +278,8 @@ pub struct RespondToRequestParams {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RespondToUserInputParams {
-    pub thread_id: String,
-    pub request_id: String,
-    pub answers: Vec<Value>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StopSessionParams {
     pub thread_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbeInstalledParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub binary_path: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbeAuthenticatedParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub binary_path: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -316,13 +291,6 @@ pub struct ProbeAuthenticatedParams {
 pub struct StartSessionResponse {
     pub thread_id: String,
     pub path_to_claude_code_executable: PathBuf,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SendTurnResponse {
-    #[serde(default)]
-    pub turn_started: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

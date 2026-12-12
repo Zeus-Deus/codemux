@@ -647,14 +647,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-// ── Helper: resolve a non-Codemux source name to a stable id key for
-//    the prefix. We use the user-facing alias (e.g. "github") so the
-//    SDK's persisted approval rules remain readable.
-pub fn server_alias_for_prefix(config: &McpServerConfig) -> &str {
-    let _ = McpConfigSource::Codemux; // silence unused-import lint when sources change
-    &config.name
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

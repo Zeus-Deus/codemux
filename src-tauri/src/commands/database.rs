@@ -6,11 +6,6 @@ use std::path::{Path, PathBuf};
 use tauri::State;
 
 #[tauri::command]
-pub fn db_get_setting(db: State<'_, DatabaseStore>, key: String) -> Option<String> {
-    db.get_setting(&key)
-}
-
-#[tauri::command]
 pub fn db_set_setting(
     db: State<'_, DatabaseStore>,
     mcp: State<'_, crate::mcp::registry::McpRegistry>,

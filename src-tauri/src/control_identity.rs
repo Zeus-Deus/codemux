@@ -178,7 +178,7 @@ fn inherited_identity_vars() -> impl Iterator<Item = &'static str> {
 // ---------------------------------------------------------------------------
 
 /// Records a process Codemux just started for an agent (a provider runtime,
-/// OpenCode's server, an automation run, the conflict resolver). The socket
+/// OpenCode's server, an automation run). The socket
 /// then treats it and every descendant as an agent process, even when an MCP
 /// client cleared the env marker on the way.
 ///

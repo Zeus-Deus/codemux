@@ -31,6 +31,7 @@ import {
   type WebhookSignature,
 } from "@/tauri/commands";
 import type { WebRemoteEndpoint } from "@/tauri/types";
+import { describeError } from "@/lib/describe-error";
 
 /** Path prefix the desktop's Remote access listener serves webhooks on. */
 export const WEBHOOK_PATH_PREFIX = "/hooks/automations";
@@ -55,10 +56,6 @@ const PRESETS: Record<string, { label: string; signature: WebhookSignature | nul
   },
   custom: { label: "Custom HMAC-SHA256", signature: null },
 };
-
-function errorText(err: unknown): string {
-  return typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
-}
 
 /** The secret store's label limit, in UTF-8 bytes (`MAX_LABEL_LEN`). */
 const MAX_SECRET_LABEL_BYTES = 200;
@@ -145,7 +142,7 @@ export function WebhookPanel({
     setError(null);
     automationsWebhookCredentials(automation.id)
       .then((fresh) => !cancelled && setCredentials(fresh))
-      .catch((err) => !cancelled && setError(errorText(err)));
+      .catch((err) => !cancelled && setError(describeError(err)));
     Promise.all([webRemoteStatus(), webRemoteListEndpoints()])
       .then(([status, list]) => {
         if (cancelled) return;
@@ -175,7 +172,7 @@ export function WebhookPanel({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch (err) {
-      setError(errorText(err));
+      setError(describeError(err));
     }
   }, [fullUrl]);
 
@@ -193,7 +190,7 @@ export function WebhookPanel({
       setCredentials(await automationsRotateWebhookToken(automation.id));
       setRevealed(false);
     } catch (err) {
-      setError(errorText(err));
+      setError(describeError(err));
     } finally {
       setBusy(false);
     }
@@ -207,7 +204,7 @@ export function WebhookPanel({
       onChanged(await automationsSetWebhookSignature(automation.id, null));
       if (oldSecret) await secretsDelete(oldSecret).catch(() => undefined);
     } catch (err) {
-      setError(errorText(err));
+      setError(describeError(err));
     } finally {
       setBusy(false);
     }
@@ -426,7 +423,7 @@ function SignatureEditor({
     } catch (err) {
       // A secret stored for a check that failed to save is unused; remove it.
       if (stored) await secretsDelete(stored.id).catch(() => undefined);
-      setError(errorText(err));
+      setError(describeError(err));
     } finally {
       setBusy(false);
     }

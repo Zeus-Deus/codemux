@@ -12,7 +12,7 @@ import {
  * Supplies the Shiki code-highlighting plugin for chat markdown, colored by
  * the active terminal palette.
  *
- * Deliberately a module-level store rather than `useThemeColors()`: a
+ * Deliberately a module-level store rather than a per-component hook: a
  * transcript mounts one `ChatMarkdown` per assistant message, and a per-hook
  * implementation would fire one `get_current_theme` IPC call and register one
  * `theme-changed` listener *per message*. Here every consumer shares a single

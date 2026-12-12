@@ -3,16 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { delegationPhaseSummary, delegationRow } from "@/lib/agent-chat/delegation";
 import {
   delegationElapsedLabel,
-  formatElapsed,
   runningDelegations,
   runningSubagentEntries,
   subagentActivityLine,
-  subagentElapsedMs,
+  subagentElapsedLabel,
 } from "@/lib/agent-chat/subagents";
 import type {
   ChatViewItem,
   PermissionRequestItem,
-  SubagentView,
   ToolCallItem,
   UsageLimitState,
   UserMessageItem,
@@ -162,7 +160,7 @@ export function useSubagentOccupant({
     id: "subagents-running",
     mark: { kind: "running" },
     label: `${count} subagent${count === 1 ? "" : "s"} running`,
-    elapsed: (now) => elapsedLabel(primary.subagent, now),
+    elapsed: (now) => subagentElapsedLabel(primary.subagent, now),
     action: {
       label: "Jump",
       title: JUMP_TITLE,
@@ -176,7 +174,7 @@ export function useSubagentOccupant({
       mark: { kind: "running" },
       label: entry.subagent.name ?? entry.subagent.agentType ?? "Subagent",
       detail: entry.fromLabel ? `${activity} · from ${entry.fromLabel}` : activity,
-      elapsed: (now) => elapsedLabel(entry.subagent, now),
+      elapsed: (now) => subagentElapsedLabel(entry.subagent, now),
       action: {
         label: "Jump",
         title: JUMP_TITLE,
@@ -755,10 +753,4 @@ export function remoteTasksOccupant(
     },
   };
   return { kind: "error", summary: row, rows: [row] };
-}
-
-/** Empty when nothing is derivable, so no number is fabricated. */
-function elapsedLabel(subagent: SubagentView, now: number): string {
-  const ms = subagentElapsedMs(subagent, now);
-  return ms != null ? formatElapsed(ms) : "";
 }

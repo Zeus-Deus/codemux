@@ -79,11 +79,9 @@ export const CONTEXT_ROW_TRIGGER =
  *  sets one `data-hide-*` attribute per step on its `group/ctx` root, so
  *  text goes in a fixed order and only when the row is actually full.
  *  Nothing wraps; the model name, PR chip and details button never hide. */
-export const CONTEXT_ROW_HIDE_BRANCH = "group-data-[hide-branch]/ctx:hidden";
 export const CONTEXT_ROW_HIDE_SECONDARY = "group-data-[hide-secondary]/ctx:hidden";
 export const CONTEXT_ROW_HIDE_GIT_COUNTS = "group-data-[hide-git-counts]/ctx:hidden";
 export const CONTEXT_ROW_SHOW_GIT_DOT = "hidden group-data-[hide-git-counts]/ctx:block";
-export const CONTEXT_ROW_HIDE_PROJECT = "group-data-[hide-project]/ctx:hidden";
 export const CONTEXT_ROW_HIDE_EFFORT = "group-data-[hide-effort]/ctx:hidden";
 
 /** Context-row pickers open upward from their label and overlap the

@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { useChatDraftStore } from "@/stores/chat-draft-store";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
-import { containsPane } from "@/remote/pane-selection";
+import { containsPane } from "@/lib/pane-navigation";
 import { useUIStore } from "@/stores/ui-store";
 import {
   agentChatScanLocalSessions, agentChatImportLocalSessions,

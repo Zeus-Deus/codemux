@@ -1,4 +1,3 @@
-import { randomUUID } from "@/lib/uuid";
 import { invoke } from "@tauri-apps/api/core";
 import type { AgentChatProviderKind } from "./types";
 
@@ -145,7 +144,6 @@ export const DEFAULT_WORKFLOW_LIMITS: WorkflowLimits = {
 export const workflowCapabilities = () => invoke<WorkflowCapability[]>("workflow_capabilities");
 export const workflowList = (workspaceId: string) => invoke<WorkflowRunSummary[]>("workflow_list", { workspaceId });
 export const workflowGet = (runId: string) => invoke<WorkflowRunSnapshot>("workflow_get", { runId });
-export const workflowCreate = (spec: WorkflowRunSpec, idempotencyKey: string) => invoke<WorkflowRunSnapshot>("workflow_create", { spec, idempotencyKey });
 export const workflowPause = (runId: string) => invoke<WorkflowRunSnapshot>("workflow_pause", { runId });
 export const workflowResume = (runId: string) => invoke<WorkflowRunSnapshot>("workflow_resume", { runId });
 export const workflowCancelTask = (runId: string, taskId: string) => invoke<WorkflowRunSnapshot>("workflow_cancel_task", { runId, taskId });
@@ -165,7 +163,6 @@ export const workflowArtifactPreview = (runId: string, taskId: string, attemptId
 export const workflowCancel = (runId: string) => invoke<WorkflowRunSnapshot>("workflow_cancel", { runId });
 export const workflowReconcile = (runId: string, taskId: string) => invoke<WorkflowRunSnapshot>("workflow_reconcile", { runId, taskId });
 export const workflowRetry = (runId: string, taskId: string) => invoke<WorkflowRunSnapshot>("workflow_retry", { runId, taskId });
-export const workflowReplace = (runId: string, taskId: string, spec: WorkflowTaskSpec, idempotencyKey = randomUUID()) => invoke<WorkflowRunSnapshot>("workflow_replace", { runId, taskId, spec, idempotencyKey });
 export const workflowRetire = (runId: string, taskId: string) => invoke<WorkflowRunSnapshot>("workflow_retire", { runId, taskId });
 export const workflowMessage = (runId: string, taskId: string, text: string) => invoke<WorkflowRunSnapshot>("workflow_message", { runId, taskId, text });
 export const workflowScriptsList = (workspaceId: string) => invoke<WorkflowScript[]>("workflow_script_list", { workspaceId });

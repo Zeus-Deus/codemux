@@ -25,7 +25,7 @@ export interface WorkspaceWorkflow {
  *
  * Enumerates every agent-chat pane's `thread_id` across the workspace's
  * surfaces (same source `TitleBarTabs` uses — see
- * `collectPaneIds`/`selectThread` in title-bar-tabs.tsx), then prefers an
+ * `leafPaneIds`/`selectThread` in title-bar-tabs.tsx), then prefers an
  * active (running / pending_approval) run from ANY of those threads over
  * a terminal one, falling back to the most recently started terminal run.
  *

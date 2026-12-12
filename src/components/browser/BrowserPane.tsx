@@ -309,7 +309,7 @@ export const BrowserPane = memo(function BrowserPane({ browserId, focused, visib
     setCurrentUrl(agentSession?.current_url ?? browserSession?.current_url ?? "about:blank");
   }, [paneEpoch]);
 
-  // Sync URL display from state changes (agent navigation, browserOpenUrl).
+  // Sync URL display from state changes (agent or CLI navigation).
   // Does NOT re-navigate — the agent or CLI already performed the navigation.
   // Only updates the URL bar display.
   useEffect(() => {

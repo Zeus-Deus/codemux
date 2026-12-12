@@ -107,6 +107,10 @@ export function isModifierOnly(event: KeyboardEvent): boolean {
   return MODIFIER_KEYS.has(event.key);
 }
 
+/** Whether this client runs on macOS, where combos read ⌘ instead of Ctrl. */
+export const IS_MAC =
+  typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
+
 /**
  * The "send" chord as a user would type it here: ⌘↵ on macOS, Ctrl+↵
  * everywhere else. Handlers accept either modifier; this is only the

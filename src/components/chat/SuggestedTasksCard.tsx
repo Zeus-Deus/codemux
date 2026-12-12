@@ -53,6 +53,7 @@ import { useFollowUpProviders, useFollowUpRows, useFollowUpStore } from "./follo
 import { MultiProviderModelPicker } from "./pickers/MultiProviderModelPicker";
 import { ReasoningPicker } from "./pickers/ReasoningPicker";
 import { ProviderLogo } from "./provider-logo";
+import { describeError } from "@/lib/describe-error";
 
 /** Same tones as the delegation card, so a started task reads the same. */
 const PHASE_LABEL: Record<DelegationPhase, string> = {
@@ -76,10 +77,6 @@ const FALLBACK_PROVIDERS: FollowUpProvider[] = [
 ];
 
 type Capabilities = ReturnType<typeof useProviderCapabilities.getState>;
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function modelInfo(
   caps: Capabilities,
@@ -201,7 +198,7 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
       await useFollowUpStore.getState().refresh(threadId);
       return true;
     } catch (error) {
-      toast.error(`Couldn't start “${tasks[index].title}”`, { description: errorText(error) });
+      toast.error(`Couldn't start “${tasks[index].title}”`, { description: describeError(error) });
       return false;
     } finally {
       setBusy((prev) => {
@@ -241,7 +238,7 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
         ),
       });
     } catch (error) {
-      toast.error("Couldn't send the task to this chat", { description: errorText(error) });
+      toast.error("Couldn't send the task to this chat", { description: describeError(error) });
     }
   };
 
@@ -252,7 +249,7 @@ export const SuggestedTasksCard = memo(function SuggestedTasksCard({
       setMergeResult(await followUpMergeAll(threadId));
     } catch (error) {
       setMergeResult(null);
-      toast.error("Couldn't merge", { description: errorText(error) });
+      toast.error("Couldn't merge", { description: describeError(error) });
     } finally {
       setMerging(false);
     }

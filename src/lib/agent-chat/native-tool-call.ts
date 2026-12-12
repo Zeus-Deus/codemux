@@ -1,6 +1,7 @@
 import { parseDiff } from "@/lib/diff-parser";
 
 import type { ToolCallItem } from "./types";
+import { isRecord } from "@/lib/is-record";
 
 /**
  * Presentation view of Codex's native tool items.
@@ -55,10 +56,6 @@ export type NativeToolCall =
       /** The provider's error message, when it reported one. */
       error: string | null;
     };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;

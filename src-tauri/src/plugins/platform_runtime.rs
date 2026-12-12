@@ -27,7 +27,6 @@ use crate::bundled_sidecar::{self, SidecarRole};
 const MAX_MESSAGE: usize = 1_048_576;
 const MAX_MESSAGES_PER_INVOCATION: usize = 10_000;
 const MAX_HOST_CALLS: usize = 4096;
-pub const PLUGIN_HOST_PATH_ENV: &str = SidecarRole::PluginHost.path_env();
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,7 +162,7 @@ impl PluginRuntimeConfig {
 }
 /// The plugin host role of the bundled sidecar; see
 /// [`bundled_sidecar::resolve_command`] for the search order. A
-/// [`PLUGIN_HOST_PATH_ENV`] override is launched without the role argument
+/// `SidecarRole::PluginHost.path_env()` override is launched without the role argument
 /// or environment, as before the sidecars shared a binary.
 pub fn resolve_plugin_host(resources: Option<&Path>) -> Option<bundled_sidecar::SidecarCommand> {
     bundled_sidecar::resolve_command(SidecarRole::PluginHost, resources)

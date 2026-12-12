@@ -257,11 +257,6 @@ pub fn workspaces_root(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join("workspaces")
 }
 
-/// Serve mode log file (only used when daemonized).
-pub fn serve_log_path(state_dir: &std::path::Path) -> PathBuf {
-    state_dir.join("serve.log")
-}
-
 #[cfg(test)]
 pub(crate) fn private_test_dir() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;

@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { IS_MAC } from "@/lib/keybind-utils";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
 
 /**
@@ -53,9 +54,6 @@ export const MENU_SECTION_LABEL =
 /** Trailing metadata on a row (a username, a device state, a hint). */
 export const MENU_ROW_META =
   "ml-auto shrink-0 text-label text-subtle-foreground";
-
-const IS_MAC =
-  typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 
 /** Mac glyphs for the parts of a combo that have one. */
 const MAC_GLYPHS: Record<string, string> = {

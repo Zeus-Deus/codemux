@@ -1,9 +1,7 @@
 use crate::agent_browser::AgentBrowserManager;
 use crate::config::{
-    read_shell_appearance_or_default,
     read_theme_colors_or_default,
     workspace_config::{LifecyclePaths, WorkspaceConfig},
-    ShellAppearance,
     ThemeColors,
 };
 use crate::git::{CommitLoss, Kept};
@@ -11,7 +9,6 @@ use crate::state::{
     AppStateSnapshot,
     AppStateStore,
     LayoutCloseIntent,
-    NotificationLevel,
     SplitDirection,
     TabKind,
     WorkspacePresetLayout,
@@ -24,7 +21,6 @@ use crate::workspace_service::{
     Checkpoint, CloseWorkspace, OpenWorkspace, OpenedWorkspace, PresetLaunch, WorktreeBase,
     WorktreeRequest,
 };
-use notify_rust::Notification;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -395,11 +391,6 @@ pub fn get_omarchy_theme() -> Option<crate::config::omarchy::OmarchyTheme> {
 }
 
 #[tauri::command]
-pub fn get_shell_appearance() -> Result<ShellAppearance, String> {
-    Ok(read_shell_appearance_or_default())
-}
-
-#[tauri::command]
 pub fn get_app_state(state: State<'_, AppStateStore>) -> Result<AppStateSnapshot, String> {
     // Labelled with the revision it already reflects rather than a fresh one:
     // this is the renderer's boot and gap-recovery baseline, and consuming a
@@ -585,69 +576,6 @@ pub async fn get_or_create_home_workspace<R: tauri::Runtime>(
     populate_git_info_async(&state, &workspace_id.0, repo_path.clone()).await;
 
     state.set_workspace_type(&workspace_id.0, WorkspaceType::Home);
-
-    crate::state::emit_app_state(&app);
-    Ok(workspace_id.0)
-}
-
-// `async fn` so the git-info subprocesses run on the blocking pool instead
-// of the GTK main thread (same rationale as `create_workspace` above).
-#[tauri::command]
-pub async fn create_workspace_with_preset<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    db: State<'_, crate::database::DatabaseStore>,
-    cwd: Option<String>,
-    layout: String,
-    select: Option<bool>,
-) -> Result<String, String> {
-    // Cleanup must not delete a checkout while it is being opened.
-    let _opening = crate::worktree_cleanup::opening_guard().await;
-    let layout = match layout.as_str() {
-        "single" => WorkspacePresetLayout::Single,
-        "pair" => WorkspacePresetLayout::Pair,
-        "quad" => WorkspacePresetLayout::Quad,
-        "six" => WorkspacePresetLayout::Six,
-        "eight" => WorkspacePresetLayout::Eight,
-        "shell_browser" => WorkspacePresetLayout::ShellBrowser,
-        _ => return Err(format!("Unsupported workspace preset layout: {layout}")),
-    };
-
-    let repo_path = cwd
-        .as_ref()
-        .map(|p| PathBuf::from(p))
-        .unwrap_or_else(crate::project::current_project_root);
-    let workspace_id = match cwd {
-        Some(path) => state.create_workspace_with_layout_with_selection(
-            PathBuf::from(path),
-            layout,
-            select.unwrap_or(true),
-        ),
-        None => state.create_workspace_with_layout_with_selection(
-            crate::project::current_project_root(),
-            layout,
-            select.unwrap_or(true),
-        ),
-    };
-    let lifecycle = bind_workspace_lifecycle(&db, &workspace_id.0, LifecyclePaths::resolve(&repo_path));
-
-    state.set_workspace_project_root(&workspace_id.0, repo_path.display().to_string());
-    populate_git_info_async(&state, &workspace_id.0, repo_path.clone()).await;
-
-    let snapshot = state.snapshot();
-    let session_ids = snapshot
-        .workspaces
-        .iter()
-        .find(|workspace| workspace.workspace_id.0 == workspace_id.0)
-        .map(|workspace| crate::state::collect_terminal_sessions(&workspace.surfaces))
-        .unwrap_or_default();
-
-    for session_id in session_ids {
-        terminal::spawn_pty_for_session(app.clone(), session_id);
-    }
-
-    // Run setup scripts in background thread
-    spawn_setup_scripts(&app, &state, &db, &workspace_id.0, lifecycle, &Checkpoint::default());
 
     crate::state::emit_app_state(&app);
     Ok(workspace_id.0)
@@ -3039,21 +2967,6 @@ pub fn set_workspace_pinned<R: tauri::Runtime>(
     Ok(())
 }
 
-#[tauri::command]
-pub fn update_workspace_cwd<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    workspace_id: String,
-    cwd: String,
-) -> Result<(), String> {
-    if state.update_workspace_cwd(&workspace_id, cwd) {
-        crate::state::emit_app_state(&app);
-        Ok(())
-    } else {
-        Err(format!("No workspace found for {workspace_id}"))
-    }
-}
-
 // `async fn` so this command runs on Tokio's worker pool instead of the GTK
 // main thread. User-defined teardown scripts shell out to arbitrary commands
 // — typically fast (`docker compose down`) but can stall on a hung process —
@@ -3070,25 +2983,6 @@ pub async fn close_workspace<R: tauri::Runtime>(
     close_workspace_tracked(app, &state, &db, workspace_id, CloseRoute::Plain, false, None, force_delete, CommitLoss::Allow, &Checkpoint::default())
         .await
         .map(|closed| closed.fallback)
-}
-
-#[tauri::command]
-pub fn cycle_workspace<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    step: isize,
-) -> Result<String, String> {
-    let workspace_id = state
-        .workspace_navigation_target(step)
-        .ok_or_else(|| "No workspace navigation target available".to_string())?;
-
-    match state.activate_workspace_delta(&workspace_id.0) {
-        Some(delta) => {
-            run_activation_side_effects(&app, &state, &workspace_id.0, delta);
-            Ok(workspace_id.0)
-        }
-        None => Err(format!("No workspace found for {}", workspace_id.0)),
-    }
 }
 
 #[tauri::command]
@@ -3222,70 +3116,6 @@ pub fn resize_split<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn resize_active_pane<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    delta: f32,
-) -> Result<(), String> {
-    state.resize_active_pane(delta)?;
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn notify_attention<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    message: String,
-    session_id: Option<String>,
-    pane_id: Option<String>,
-    desktop: Option<bool>,
-) -> Result<String, String> {
-    let body = message.clone();
-    let notification_id =
-        state.add_notification(session_id, pane_id, message, NotificationLevel::Attention)?;
-
-    // Test harnesses never reach the real desktop (no popup or urgency
-    // hint); see `notifications::is_test_harness`.
-    if desktop.unwrap_or(true) && !crate::notifications::is_test_harness(&app) {
-        // `notify-rust` only exposes `.hint()` / `.urgency()` /
-        // `notify_rust::Hint::*` on its XDG/D-Bus backend (Linux and the
-        // BSDs); the Windows toast and macOS backends lack them, so those get
-        // a plain `summary + body + show`.
-        //
-        // No `default` action: a click then gets the platform's own handling.
-        // GNOME Shell and KDE activate the sender app, and Omarchy's
-        // notification service focuses the sender's window. Stock mako only
-        // invokes advertised actions, so there a click just dismisses the
-        // popup; the urgency hint below is the remaining signal.
-        let mut notification = Notification::new();
-        notification.summary("Codemux").body(&body);
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            notification
-                .hint(notify_rust::Hint::DesktopEntry(app.config().identifier.clone()))
-                .hint(notify_rust::Hint::Transient(true))
-                // Normal urgency, not Critical: see notifications.rs for
-                // the reasoning. Critical is non-expiring on mako/dunst/
-                // GNOME/KDE — wrong fit for routine attention requests.
-                .urgency(notify_rust::Urgency::Normal);
-        }
-        let _ = notification.show();
-
-        // Never take focus unprompted. The native urgency hint flashes the
-        // taskbar entry on Windows, bounces the dock icon on macOS, and marks
-        // the window urgent on X11 (GTK3 ignores it on Wayland, where the popup
-        // is the only signal), leaving the switch to the user.
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
-        }
-    }
-
-    crate::state::emit_app_state(&app);
-    Ok(notification_id)
-}
-
-#[tauri::command]
 pub fn set_ai_commit_message_enabled<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppStateStore>,
@@ -3314,50 +3144,6 @@ pub fn set_ai_commit_message_model<R: tauri::Runtime>(
     model: Option<String>,
 ) -> Result<(), String> {
     state.set_ai_commit_message_model(model);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_ai_resolver_enabled<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    enabled: bool,
-) -> Result<(), String> {
-    state.set_ai_resolver_enabled(enabled);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_ai_resolver_cli<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    cli: Option<String>,
-) -> Result<(), String> {
-    state.set_ai_resolver_cli(cli);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_ai_resolver_model<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    model: Option<String>,
-) -> Result<(), String> {
-    state.set_ai_resolver_model(model);
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_ai_resolver_strategy<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    strategy: String,
-) -> Result<(), String> {
-    state.set_ai_resolver_strategy(strategy);
     crate::state::emit_app_state(&app);
     Ok(())
 }
@@ -3949,20 +3735,6 @@ pub fn run_project_dev_command<R: tauri::Runtime>(
 
     crate::state::emit_app_state(&app);
     Ok(())
-}
-
-#[tauri::command]
-pub fn reorder_workspaces<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    workspace_ids: Vec<String>,
-) -> Result<(), String> {
-    if state.reorder_workspaces(workspace_ids) {
-        crate::state::emit_app_state(&app);
-        Ok(())
-    } else {
-        Err("Failed to reorder workspaces".to_string())
-    }
 }
 
 #[tauri::command]

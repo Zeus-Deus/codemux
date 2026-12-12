@@ -102,7 +102,6 @@ vi.mock("@/stores/settings-store", () => {
       { getState: state },
     ),
     selectTerminalColorTheme: () => "app",
-    selectPalette: () => "cool",
     selectDensity: () => "comfortable",
     selectSidebarShowGitStats: () => true,
     selectChatCodeWrap: () => false,
@@ -168,10 +167,6 @@ vi.mock("@/tauri/commands", () => ({
   setAiCommitMessageEnabled: vi.fn().mockResolvedValue(undefined),
   setAiCommitMessageCli: vi.fn().mockResolvedValue(undefined),
   setAiCommitMessageModel: vi.fn().mockResolvedValue(undefined),
-  setAiResolverEnabled: vi.fn().mockResolvedValue(undefined),
-  setAiResolverCli: vi.fn().mockResolvedValue(undefined),
-  setAiResolverModel: vi.fn().mockResolvedValue(undefined),
-  setAiResolverStrategy: vi.fn().mockResolvedValue(undefined),
   getProjectScripts: vi.fn().mockResolvedValue(null),
   getProjectScriptsForReview: vi.fn().mockResolvedValue(null),
   discardProjectScriptsReview: vi.fn().mockResolvedValue(undefined),
@@ -236,7 +231,7 @@ vi.mock("./custom-acp-settings", () => ({ CustomAcpDetail: () => null }));
 
 // ── Model picker mock ──
 //
-// Both settings rows use `MultiProviderModelPicker`, each pinned to the
+// Settings rows that pick a CLI agent use `MultiProviderModelPicker`, pinned to the
 // providers their Rust backend can actually run (`build_resolver_argv`:
 // claude / codex / opencode). We mock the picker as a thin shell that:
 //   - surfaces `allowedProviders` as a data attribute so tests can pin
@@ -458,48 +453,34 @@ describe("SettingsPanel — Git section model pickers", () => {
     fireEvent.click(gitButtons[0]);
   }
 
-  /** Both pickers in the Git section use the same shared
-   *  `MultiProviderModelPicker`, both pinned to the CLIs
-   *  `build_resolver_argv` actually dispatches (claude / codex /
-   *  opencode). Distinguish them by document order: the FIRST live picker is the
-   *  "Used to generate commit messages" row, the SECOND is the merge
-   *  resolver row. ScrollArea duplicates trees for measurement, so we
-   *  filter to the unique instances by stable side-effect (the
-   *  duplicates render the same data-* attributes but are positioned
-   *  off-screen — `getAllByTestId` returns them all; we take 0 and N
-   *  where N is the next live one). For our purposes, since both
-   *  duplicates fire the same wiring, picking either copy of each
-   *  picker works. */
+  /** The commit-message row uses the shared `MultiProviderModelPicker`,
+   *  pinned to the CLIs `build_resolver_argv` actually dispatches
+   *  (claude / codex / opencode). It is the first live picker in the Git
+   *  section. ScrollArea may duplicate trees for measurement, and every
+   *  copy fires the same wiring, so the first match works. */
   function getPickers(): HTMLElement[] {
     const all = screen.getAllByTestId("multi-provider-model-picker");
-    expect(all.length).toBeGreaterThanOrEqual(2);
+    expect(all.length).toBeGreaterThanOrEqual(1);
     return all;
   }
 
-  it("renders MultiProviderModelPicker for both rows, both seeded with the current cli + model", () => {
-    // Both rows use the same picker (same component, same favorites
-    // store, identical visual style) and both offer the same drivers.
+  it("renders MultiProviderModelPicker for the commit-message row, seeded with the current cli + model", () => {
     openGitSection();
 
     const pickers = getPickers();
-    // Mock app-store seeds both rows with provider="claude", model=null.
+    // Mock app-store seeds the row with provider="claude", model=null.
     expect(pickers[0]!.getAttribute("data-provider")).toBe("claude");
-    expect(pickers[1]!.getAttribute("data-provider")).toBe("claude");
-    // Both rows are pinned to the CLIs `build_resolver_argv` knows.
+    // The row is pinned to the CLIs `build_resolver_argv` knows.
     // Cursor is a chat-only provider: it has no non-interactive mode,
     // and an unrecognized cli silently falls through to the claude arm,
     // which would run `claude` with a Cursor model slug.
     expect(pickers[0]!.getAttribute("data-allowed")).toBe(
       "claude,codex,opencode",
     );
-    expect(pickers[1]!.getAttribute("data-allowed")).toBe(
-      "claude,codex,opencode",
-    );
   });
 
   it("clicking the commits picker writes BOTH ai_commit_message_cli AND ai_commit_message_model atomically", () => {
-    // Atomicity guarantee for the commits row, mirroring what the
-    // resolver row already had. The Rust side now supports arbitrary
+    // Atomicity guarantee for the commits row. The Rust side supports arbitrary
     // CLIs for commit-message generation (`generate_commit_message`
     // dispatches via `build_resolver_argv`), so both fields must
     // travel together — picking an OpenCode model while leaving the
@@ -513,28 +494,6 @@ describe("SettingsPanel — Git section model pickers", () => {
     expect(vi.mocked(commands.setAiCommitMessageModel)).toHaveBeenCalledWith(
       "anthropic/claude-3-5-sonnet",
     );
-    // Side-effect isolation: clicking commits picker must NOT touch
-    // the resolver's settings.
-    expect(vi.mocked(commands.setAiResolverCli)).not.toHaveBeenCalled();
-    expect(vi.mocked(commands.setAiResolverModel)).not.toHaveBeenCalled();
-  });
-
-  it("clicking the resolver picker writes BOTH ai_resolver_cli and ai_resolver_model atomically", () => {
-    // Key wiring guarantee: under the old "CLI Select + freeform model
-    // Input" pair, the two could drift out of sync (user picks opencode
-    // CLI but leaves model as "claude-sonnet-4"). The unified picker
-    // must always update both setters together so they stay consistent.
-    openGitSection();
-    fireEvent.click(getPickers()[1]!);
-
-    expect(vi.mocked(commands.setAiResolverCli)).toHaveBeenCalledWith("opencode");
-    expect(vi.mocked(commands.setAiResolverModel)).toHaveBeenCalledWith(
-      "anthropic/claude-3-5-sonnet",
-    );
-    // Side-effect isolation: clicking resolver picker must NOT touch
-    // the commit-message settings.
-    expect(vi.mocked(commands.setAiCommitMessageCli)).not.toHaveBeenCalled();
-    expect(vi.mocked(commands.setAiCommitMessageModel)).not.toHaveBeenCalled();
   });
 
   it("does not render the legacy freeform 'Model override' Input or the standalone CLI Select", () => {

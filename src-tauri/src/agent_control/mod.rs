@@ -17,7 +17,7 @@ pub(crate) mod workspace_tools;
 pub use guard::NativeControlGuard;
 pub(crate) use guard::GuardedTurnCheckpoint;
 pub(crate) use guard::NativeStartCancellation;
-pub use state::{NativeControlState, PendingApproval, ThreadRuntimeView};
+pub use state::NativeControlState;
 pub(crate) use state::ThreadGate;
 pub(crate) use types::AdmittedAuthority;
 pub use access::{Access, Audience, CallerKind, CallerView};

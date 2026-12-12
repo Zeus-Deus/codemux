@@ -19,9 +19,8 @@ pub mod translate;
 pub mod v2;
 
 pub use agent::{OpenCodeAgentProvider, OpenCodeProviderConfig};
-pub use capabilities::opencode_stage1_placeholder;
-pub use client::{OpenCodeClient, OpenCodeClientConfig, OpenCodeModel, OpenCodeProviderEntry};
-pub use discovery::{check_opencode_availability, OpenCodeAvailability, MINIMUM_OPENCODE_VERSION};
-pub use manager::{OpenCodeServerHandle, OpenCodeServerManager};
+pub use client::{OpenCodeClient, OpenCodeClientConfig};
+pub use discovery::{check_opencode_availability, OpenCodeAvailability};
+pub use manager::OpenCodeServerManager;
 pub use server::OpenCodeServer;
 pub use session::OpenCodeSession;

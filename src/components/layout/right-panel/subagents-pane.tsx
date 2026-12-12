@@ -58,7 +58,7 @@ import {
   isRunning,
   matchesHistoryFilter,
   subagentActivityLine,
-  subagentElapsedMs,
+  subagentElapsedLabel,
   subagentGroupRollup,
   subagentHistoryGroups,
   subagentPaneModel,
@@ -505,7 +505,7 @@ function SubagentRow({
           <TickingText
             active={running}
             className="shrink-0 font-mono text-caption tabular-nums text-subtle-foreground"
-            compute={(now) => elapsedLabel(view, now)}
+            compute={(now) => subagentElapsedLabel(view, now)}
           />
         </span>
         <span
@@ -563,7 +563,7 @@ function AttentionCard({
         <TickingText
           active={false}
           className="shrink-0 font-mono text-caption tabular-nums text-subtle-foreground"
-          compute={(now) => elapsedLabel(view, now)}
+          compute={(now) => subagentElapsedLabel(view, now)}
         />
       </div>
       <p
@@ -811,11 +811,6 @@ function SubagentModelBadge({ model }: { model?: string }) {
 function DelegatedProviderMark({ view }: { view: SubagentView }) {
   const provider = isDelegatedRow(view) ? providerKindOf(view.agentType) : null;
   return provider ? <ProviderLogo provider={provider} className="size-3.5" /> : null;
-}
-
-function elapsedLabel(view: SubagentView, now: number): string {
-  const ms = subagentElapsedMs(view, now);
-  return ms == null ? "" : formatElapsed(ms);
 }
 
 /** Row titles per wave, with an ordinal suffix only where a wave repeats

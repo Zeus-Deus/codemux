@@ -10,6 +10,7 @@ import { delegateTask, delegationAuthorize, delegationGrants, delegationHostInfo
 import { isDelegationPaneOwner, upsertDelegationTask } from '@/stores/delegation-store';
 import { randomUUID } from '@/lib/uuid';
 import { DelegationGrants } from './DelegationGrants';
+import { describeError } from '@/lib/describe-error';
 
 export interface DelegateTaskDialogProps {
   open: boolean;
@@ -19,7 +20,6 @@ export interface DelegateTaskDialogProps {
   onLaunched: (task: LocalTask) => void;
   writable: boolean;
 }
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 export function DelegateTaskDialog(props: DelegateTaskDialogProps) {
   const { open, onOpenChange, paneId, threadId, writable } = props;
   const id = useId();
@@ -78,7 +78,7 @@ export function DelegateTaskDialog(props: DelegateTaskDialogProps) {
       if (info.protocol_version !== 1) throw new Error('This host needs a compatible codemux-remote helper. Update it in Settings → Connections → Devices.');
       setReceiver({ key: selectionKey, info });
     }).catch(cause => {
-      if (current && latest.current.selectionKey === selectionKey) setError(errorText(cause));
+      if (current && latest.current.selectionKey === selectionKey) setError(describeError(cause));
     }).finally(() => { if (current && latest.current.selectionKey === selectionKey) setLoading(false); });
     return () => { current = false; };
   }, [selectionKey]);
@@ -162,7 +162,7 @@ export function DelegateTaskDialog(props: DelegateTaskDialogProps) {
       const currentAttempt = attempt.current;
       if (token === operation.current) {
         setRetrying(!!currentAttempt?.dispatched);
-        setError(`${currentAttempt?.dispatched ? 'Launch not confirmed. Retry the same task; do not create a replacement. ' : ''}${errorText(cause)}`);
+        setError(`${currentAttempt?.dispatched ? 'Launch not confirmed. Retry the same task; do not create a replacement. ' : ''}${describeError(cause)}`);
       }
     } finally {
       if (token === operation.current) { pending.current = false; setPhase('idle'); }

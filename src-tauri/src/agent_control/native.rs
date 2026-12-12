@@ -67,6 +67,7 @@ impl<R: Runtime> HostTools for OrchestrationHost<R> {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn qualify<R: Runtime>(
     app: &AppHandle<R>,
     actor: &crate::delegation::app::NativeActor,
@@ -144,6 +145,7 @@ async fn qualify_for<R: Runtime>(app: &AppHandle<R>, actor: &crate::delegation::
     Ok(caller)
 }
 
+#[cfg(test)]
 pub(crate) async fn call<R: Runtime>(
     app: AppHandle<R>,
     actor: crate::delegation::app::NativeActor,

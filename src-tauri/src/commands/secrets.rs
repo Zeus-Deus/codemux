@@ -17,11 +17,6 @@ pub fn secrets_store(
 }
 
 #[tauri::command]
-pub fn secrets_list(db: State<'_, DatabaseStore>) -> Vec<SecretMeta> {
-    db.list_secrets()
-}
-
-#[tauri::command]
 pub fn secrets_delete(db: State<'_, DatabaseStore>, id: String) -> Result<(), String> {
     db.delete_secret(&id)
 }

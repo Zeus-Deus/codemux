@@ -126,14 +126,6 @@ impl PlanQuotaStore {
             .unwrap_or_default()
     }
 
-    /// The detected billing mode for `provider`, when one is known.
-    pub fn auth_mode_for(&self, provider: &str) -> Option<PlanAuthMode> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|map| map.get(provider).and_then(|q| q.auth_mode))
-    }
-
     /// The exhausted window with the latest future reset for `provider`,
     /// as `(resets_at_ms, raw window label)`.
     ///
@@ -1845,7 +1837,6 @@ mod tests {
     fn store_reports_nothing_for_an_unseen_provider() {
         let store = PlanQuotaStore::default();
         assert!(store.snapshot().is_empty());
-        assert!(store.auth_mode_for("claude").is_none());
     }
 
     /// Cost estimation and subscription quota are deliberately independent.

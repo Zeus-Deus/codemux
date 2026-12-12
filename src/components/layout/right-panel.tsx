@@ -138,7 +138,6 @@ import { PanePicker } from "./right-panel/pane-picker";
 import {
   CONDITIONAL_PANES,
   PANE_REGISTRY,
-  baseName,
   docEditorTabId,
   docPanePath,
   isCorePane,
@@ -150,6 +149,7 @@ import { SubagentsPane } from "./right-panel/subagents-pane";
 import { ThreadSubagentView } from "@/components/chat/SubagentView";
 import { openSubagent, readSubagentPaneId } from "@/components/chat/subagent-navigation";
 import type { SurfaceAction } from "./right-panel/surface-actions";
+import { basename } from "@/lib/path";
 
 interface Props {
   workspace: WorkspaceSnapshot;
@@ -678,7 +678,7 @@ export const RightPanel = memo(function RightPanel({
             const current = editor.getTab(tabId);
             if (!savedTab || current !== savedTab) {
               if (current) {
-                toast.error(`Kept ${baseName(filePath)} open. Check that its latest edits are saved before closing.`);
+                toast.error(`Kept ${basename(filePath)} open. Check that its latest edits are saved before closing.`);
               }
               return;
             }
@@ -815,7 +815,7 @@ export const RightPanel = memo(function RightPanel({
   const tabs: DeckTab[] = visiblePanes.map((id) => {
     if (subagentLabels[id]) return { id, label: subagentLabels[id], testId: "subagent-view-tab" };
     const path = docPanePath(id);
-    if (path) return { id, label: baseName(path), testId: "doc-tab" };
+    if (path) return { id, label: basename(path), testId: "doc-tab" };
     if (isPluginPane(id)) {
       const panel = pluginPanes.find((panel) => panel.pane === id)!;
       return {

@@ -4,6 +4,8 @@ import { memo, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui-store";
 import type { ToolCallItem } from "@/lib/agent-chat/types";
+import { isRecord } from "@/lib/is-record";
+import { nonEmptyStringField } from "@/lib/agent-chat/tool-fields";
 
 /**
  * Task-list receipt line. Rendered for `TodoWrite`-style tool calls — a
@@ -91,7 +93,7 @@ export function extractTodos(input: unknown): TodoEntry[] {
   for (const entry of raw) {
     if (!isRecord(entry)) continue;
     const label =
-      stringField(entry, "content") ?? stringField(entry, "activeForm");
+      nonEmptyStringField(entry, "content") ?? nonEmptyStringField(entry, "activeForm");
     if (label == null) continue;
     const status = entry.status;
     out.push({
@@ -109,13 +111,4 @@ export function extractTodos(input: unknown): TodoEntry[] {
  *  generic tool card. */
 export function isTaskSummaryTool(item: ToolCallItem): boolean {
   return item.tool_name === "TodoWrite" && extractTodos(item.input).length > 0;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function stringField(obj: Record<string, unknown>, key: string): string | null {
-  const v = obj[key];
-  return typeof v === "string" && v.length > 0 ? v : null;
 }

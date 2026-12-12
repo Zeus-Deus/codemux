@@ -7088,6 +7088,7 @@ fn execute_agent_browser_action(browser_id: &str, action: &str, params: serde_js
         .map_err(|error| error.message)
 }
 
+/// Used by `scripts/browser-benchmark`, which compiles this file directly.
 pub fn run_cli_action(browser_id: &str, action: &str, params: serde_json::Value, stream_port: u16) -> Result<BrowserAutomationResult, String> {
     execute_agent_browser_action(browser_id, action, params, stream_port)
 }
@@ -8035,28 +8036,6 @@ impl AgentBrowserManager {
             }
         }
         Ok(ready)
-    }
-
-    /// **Deprecated.** No-op kept for binary/source compatibility with any
-    /// external caller that linked against the old aliasing-based API.
-    ///
-    /// The previous design registered the same port under multiple keys
-    /// (workspace_id and cli_session_name) so different code paths could
-    /// look up the session by whichever id they had. That dual-keying was
-    /// the root cause of the leaked-alias bug: `close()` only
-    /// cleaned the key it was passed, leaving the alias entry pinning the
-    /// port forever.
-    ///
-    /// All in-tree call sites now allocate by `cli_session_name` directly
-    /// (see `control.rs::browser_automation`), so the alias is never
-    /// needed. This function is kept as a no-op rather than removed so
-    /// downstream forks or stale call sites compile cleanly while we
-    /// migrate.
-    #[deprecated(
-        note = "Allocate ports by cli_session_name directly; no aliasing required."
-    )]
-    pub async fn ensure_port(&self, _session_key: &str, _port: u16) {
-        // Intentionally empty. See doc comment.
     }
 
     pub async fn spawn(&self, browser_id: &str) -> Result<(), String> {

@@ -6,6 +6,7 @@
  * is looking at, so a slow plugin answer can tell whether they moved on.
  */
 import { selectUtilityPage } from "@/lib/utility-pages";
+import { findPane } from "@/lib/pane-navigation";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
 import type { PaneNodeSnapshot, WorkspaceSnapshot } from "@/tauri/types";
@@ -26,16 +27,6 @@ export function workspaceChats(workspace: WorkspaceSnapshot): { paneId: string; 
   );
   for (const surface of surfaces) collectChats(surface.root, out);
   return out;
-}
-
-function findPane(node: PaneNodeSnapshot, paneId: string): PaneNodeSnapshot | null {
-  if (node.pane_id === paneId) return node;
-  if (node.kind !== "split") return null;
-  for (const child of node.children) {
-    const match = findPane(child, paneId);
-    if (match) return match;
-  }
-  return null;
 }
 
 /** The chat the workspace shows: its focused chat pane, else its first chat. */

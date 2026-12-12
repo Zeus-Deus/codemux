@@ -100,6 +100,7 @@ import {
   useLaunchGeminiModelsInit,
 } from "@/stores/gemini-models-store";
 import { randomUUID } from "@/lib/uuid";
+import { describeError } from "@/lib/describe-error";
 
 const ISSUE_BODY_MAX_CHARS = 10_000;
 
@@ -196,11 +197,6 @@ export function branchNameError(name: string): string | null {
   return null;
 }
 
-/** Tauri rejects with a bare string; anything else is an Error or unknown. */
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** Every create path in the dialog goes through here. The dialog closes
  *  straight away and a pending sidebar row stands in for the workspace.
  *  On failure that row keeps the form draft, and both it and the error
@@ -239,7 +235,7 @@ async function runCreate(
   try {
     wsId = await create();
   } catch (err) {
-    const message = errorText(err);
+    const message = describeError(err);
     ui.failPendingWorkspace(tempId, message);
     toast.error(`Couldn't create workspace: ${message}`, {
       action: {
@@ -253,7 +249,7 @@ async function runCreate(
   ui.removePendingWorkspace(tempId);
   if (wsId) {
     await activateWorkspace(wsId).catch((err) => {
-      toast.error(`Couldn't open workspace: ${errorText(err)}`);
+      toast.error(`Couldn't open workspace: ${describeError(err)}`);
     });
   }
 }
@@ -1207,7 +1203,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
             partialTab = await focusConfirmedPresetTab(wsId, error.confirmedTabIds);
             confirmedTabId = partialTab.tabId;
           } else {
-            launchError = errorText(error);
+            launchError = describeError(error);
           }
         }
       }
@@ -1640,7 +1636,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: Props) {
                 onOpenWorkspace={(wsId) => {
                   closeDialog();
                   activateWorkspaceInteraction(wsId).catch((err) => {
-                    toast.error(`Couldn't open workspace: ${errorText(err)}`);
+                    toast.error(`Couldn't open workspace: ${describeError(err)}`);
                   });
                 }}
                 onImportWorktree={(path, branch) => {

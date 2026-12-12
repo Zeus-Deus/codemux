@@ -7,7 +7,6 @@ import type { AppStateSnapshot, WorkspaceSnapshot } from "@/tauri/types";
 vi.mock("@/tauri/commands", () => ({
   pickFolderDialog: vi.fn(),
   checkIsGitRepo: vi.fn().mockResolvedValue(true),
-  initGitRepo: vi.fn().mockResolvedValue(undefined),
   dbAddRecentProject: vi.fn().mockResolvedValue(undefined),
   gitCloneRepo: vi.fn(),
   createEmptyRepo: vi.fn(),
