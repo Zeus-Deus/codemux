@@ -969,7 +969,7 @@ pub const SUGGEST_TASKS_REGISTRY_NAME: &str = "mcp__codemux__suggest_tasks";
 
 /// Codemux's session instructions per tool, in the order they are appended.
 /// A chat gets a block only when it lists that tool.
-const TOOL_GUIDANCE: [(&str, &str); 4] = [
+const TOOL_GUIDANCE: [(&str, &str); 5] = [
     (HTML_RENDER_REGISTRY_NAME, HTML_RENDER_GUIDANCE),
     (
         SUGGEST_TASKS_REGISTRY_NAME,
@@ -982,6 +982,10 @@ const TOOL_GUIDANCE: [(&str, &str); 4] = [
     (
         crate::commands::secret_requests::REQUEST_SECRET_REGISTRY_NAME,
         crate::commands::secret_requests::REQUEST_SECRET_GUIDANCE,
+    ),
+    (
+        crate::commands::async_questions::ASK_USER_ASYNC_REGISTRY_NAME,
+        crate::commands::async_questions::ASK_USER_ASYNC_GUIDANCE,
     ),
 ];
 
