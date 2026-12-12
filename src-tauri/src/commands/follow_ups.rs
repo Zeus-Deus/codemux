@@ -56,10 +56,9 @@ const MAX_TASK_CHARS: usize = 8_000;
 /// Session instructions for chats that list `suggest_tasks`. Without them
 /// agents list follow-ups in prose (Claude sees MCP tools by name only until
 /// it searches for one), so the tool goes unused.
-pub const SUGGEST_TASKS_GUIDANCE: &str = "Before replying, use Codemux MCP `suggest_tasks` for concrete work left outside scope or too large to finish now. \
-Submit up to five cards, each with a 3–8 word title and a self-contained brief for another agent. \
-Exclude work you will do yourself. The user starts cards manually. Do not list tasks in prose, ask whether to start them or wait for them. \
-Mention suggestions in at most one short sentence, then end your turn.";
+pub const SUGGEST_TASKS_GUIDANCE: &str = "Before replying, use Codemux MCP `suggest_tasks` for work outside scope or too large to finish now, such as bugs, stale docs or missing tests. \
+Submit up to five cards, each with a 3–8 word title and a self-contained brief for another agent. Exclude work you will do yourself. \
+The user starts cards manually. Never list tasks in prose, ask to start them or wait for them. Mention suggestions in at most one short sentence, then end your turn.";
 
 const TOOL_DESCRIPTION: &str = "Suggest follow-up tasks to the user without starting them. Use it unprompted when you notice work outside the current request or too large to do now, instead of listing follow-ups in prose. The user sees each task as a card and can start it in its own git worktree with a coding agent, ask you to do it here, or ignore it. It returns at once and starts nothing: do not wait, poll or repeat the tasks in your reply; continue or end your turn normally.\n\nEach task is read by an agent that sees nothing from this conversation: write a self-contained brief with the goal, the relevant files, constraints and how to check the result. It will work on a branch made from this workspace's latest commit, so say if it depends on uncommitted changes.";
 
