@@ -1105,6 +1105,25 @@ describe("AgentChatPane real startup composer", () => {
     await waitFor(() => expect(agentChatStartSession).toHaveBeenCalledTimes(1));
   });
 
+  it("leaves the keyboard closed when activating an empty chat on a wide touch screen", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      const empty = { ...pane, thread_id: null };
+      const view = render(<TooltipProvider><AgentChatPane pane={empty} active={false} /></TooltipProvider>);
+      view.rerender(<TooltipProvider><AgentChatPane pane={empty} active /></TooltipProvider>);
+      expect(view.getByRole("textbox")).not.toHaveFocus();
+      expect(useProviderRuntimeIntent.getState().providers).toEqual({});
+      expect(agentChatStartSession).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("focuses a restored empty thread only after checking its history", async () => {
     const view = render(<TooltipProvider><AgentChatPane pane={pane} active /></TooltipProvider>);
     const input = await view.findByRole("textbox");

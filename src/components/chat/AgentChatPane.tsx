@@ -3,6 +3,7 @@ import { useDurableTasks } from "@/lib/agent-chat/durable-tasks";
 import { SERVICE_TIER_FALLBACK_PREFIX } from "@/lib/agent-chat/runtime-notice";
 import { resolveServiceTier } from "@/lib/agent-chat/model-resolution";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { isTouchScreen } from "@/lib/focus-return";
 import { isAutomaticNewChatProvider, resolveNewChatModelDefaults } from "@/lib/agent-chat/new-chat-defaults";
 import { parseMessageDelivery, STEERING_UNAVAILABLE } from "@/lib/agent-chat/message-delivery";
 import { AsyncQuestionPanel } from "./AsyncQuestionPanel";
@@ -4283,7 +4284,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
   const emptyAndActive = active && !mobile && conversationWritable &&
     !hydrating && transcriptMessages.length === 0;
   useLayoutEffect(() => {
-    if (!emptyAndActive || document.activeElement !== document.body) return;
+    if (!emptyAndActive || isTouchScreen() || document.activeElement !== document.body) return;
     const input = paneRootRef.current?.querySelector<HTMLTextAreaElement>("[data-composer-input]");
     if (!input) return;
     placingCaret.current = true;
