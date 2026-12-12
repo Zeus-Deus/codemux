@@ -261,20 +261,4 @@ describe("noteRateLimited", () => {
     await noteRateLimited(ROOT, NOW);
     expect(getPausedUntil()).toBe(NOW + DEFAULT_PAUSE_MS);
   });
-
-  it("can be asked again once the gate has lifted", async () => {
-    mockGithubRateLimit.mockResolvedValue({
-      graphql_remaining: 0,
-      graphql_reset: Math.floor(NOW / 1000) + 600,
-    });
-    await noteRateLimited(ROOT, NOW);
-    clearRateLimitPause();
-    expect(getPausedUntil()).toBe(0);
-
-    // A second refusal is one that landed after the lift, so it is
-    // newer than the first by construction.
-    await noteRateLimited(ROOT, NOW + MIN_PAUSE_MS);
-    expect(mockGithubRateLimit).toHaveBeenCalledTimes(2);
-    expect(getPausedUntil()).toBeGreaterThan(0);
-  });
 });

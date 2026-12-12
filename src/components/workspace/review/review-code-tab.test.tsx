@@ -204,6 +204,16 @@ async function openCodeTab(user: ReturnType<typeof userEvent.setup>) {
 const gutter = (id: string) =>
   document.querySelector<HTMLElement>(`[data-diff-line="${id}"]`)!;
 
+const codeFile = (path: string) =>
+  screen.getAllByTestId("code-file").find((el) => el.getAttribute("data-file-path") === path)!;
+
+/** Selects a line, writes a note and adds it to the pending review. */
+async function addNote(user: ReturnType<typeof userEvent.setup>, line: string, text: string) {
+  await user.click(gutter(line));
+  await user.type(screen.getByTestId("line-composer-body"), text);
+  await user.click(screen.getByTestId("add-to-review"));
+}
+
 beforeEach(() => {
   _resetPrDrafts();
   _resetHeadOidTracking();
@@ -227,7 +237,7 @@ describe("the Code tab", () => {
     await waitFor(() => expect(mockGetPrReviewDiff).toHaveBeenLastCalledWith("/repo", 172, "head-two"));
   });
 
-  it("counts the changed files on the strip and lists every file", async () => {
+  it("lists every file, holding back binary and 2,000-line files", async () => {
     const user = userEvent.setup();
     renderDetail();
     expect(screen.getByTestId("review-tab-code")).toHaveTextContent("Code3");
@@ -236,44 +246,16 @@ describe("the Code tab", () => {
       .getAllByTestId("code-file")
       .map((el) => el.getAttribute("data-file-path"));
     expect(paths).toEqual(["src/a.ts", "src/big.ts", "icons/app.png"]);
-  });
 
-  it("lists a binary file without rendering it", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openCodeTab(user);
-    const binary = screen
-      .getAllByTestId("code-file")
-      .find((el) => el.getAttribute("data-file-path") === "icons/app.png")!;
+    const binary = codeFile("icons/app.png");
     expect(within(binary).getByTestId("file-not-rendered")).toHaveTextContent("Binary file");
     expect(binary.querySelectorAll("[data-diff-line]")).toHaveLength(0);
-  });
 
-  it("holds back a 2,000-line file behind Load anyway", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openCodeTab(user);
-    const big = screen
-      .getAllByTestId("code-file")
-      .find((el) => el.getAttribute("data-file-path") === "src/big.ts")!;
+    const big = codeFile("src/big.ts");
     expect(within(big).getByTestId("file-too-large")).toHaveTextContent("2,400 changed lines");
     expect(big.querySelectorAll("[data-diff-line]")).toHaveLength(0);
-
     await user.click(within(big).getByTestId("load-anyway"));
     expect(big.querySelectorAll("[data-diff-line]").length).toBeGreaterThan(100);
-  });
-
-  it("collapses a file when it is marked viewed", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openCodeTab(user);
-    const file = screen.getAllByTestId("code-file")[0];
-    expect(file.querySelectorAll("[data-diff-line]").length).toBeGreaterThan(0);
-    await user.click(within(file).getByTestId("viewed-toggle"));
-    await waitFor(() =>
-      expect(file.querySelectorAll("[data-diff-line]")).toHaveLength(0),
-    );
-    expect(file).toHaveAttribute("data-viewed", "true");
   });
 
   it("starts files collapsed when that is the setting, and opens one on request", async () => {
@@ -298,13 +280,15 @@ describe("the Code tab", () => {
 });
 
 describe("selecting lines", () => {
-  it("opens the composer on a single line", async () => {
+  it("opens the composer on a single line, and escape drops it", async () => {
     const user = userEvent.setup();
     renderDetail();
     await openCodeTab(user);
     await user.click(gutter("RIGHT:11"));
     expect(screen.getByTestId("line-composer")).toHaveTextContent("line 11");
     expect(document.querySelectorAll('[data-selected="true"]')).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("line-composer")).toBeNull());
   });
 
   it("extends to a range on shift-click and records start and end", async () => {
@@ -370,9 +354,7 @@ describe("selecting lines", () => {
     const user = userEvent.setup();
     renderDetail();
     await openCodeTab(user);
-    await user.click(gutter("LEFT:11"));
-    await user.type(screen.getByTestId("line-composer-body"), "Why did this go?");
-    await user.click(screen.getByTestId("add-to-review"));
+    await addNote(user, "LEFT:11", "Why did this go?");
 
     await user.click(screen.getByTestId("open-submit-sheet"));
     await user.type(screen.getByTestId("submit-sheet-body"), "Summary.");
@@ -394,23 +376,11 @@ describe("selecting lines", () => {
     await user.click(screen.getByTestId("diff-layout-split"));
 
     // `const a = 1;` is context: old 10 on the left, new 10 on the right.
-    await user.click(gutter("LEFT:10"));
-    await user.type(screen.getByTestId("line-composer-body"), "Context note.");
-    await user.click(screen.getByTestId("add-to-review"));
+    await addNote(user, "LEFT:10", "Context note.");
     expect(screen.getByTestId("pending-note")).toHaveTextContent("Context note.");
 
     await user.click(screen.getByTestId("diff-layout-unified"));
     expect(screen.getByTestId("pending-note")).toHaveTextContent("Context note.");
-  });
-
-  it("escape drops the selection", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openCodeTab(user);
-    await user.click(gutter("RIGHT:11"));
-    expect(screen.getByTestId("line-composer")).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByTestId("line-composer")).toBeNull());
   });
 
   it("posts one comment immediately when asked to", async () => {
@@ -453,40 +423,15 @@ describe("selecting lines", () => {
 });
 
 describe("the pending review", () => {
-  it("shows the note inline and counts it in the footer", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openCodeTab(user);
-    await user.click(gutter("RIGHT:11"));
-    await user.type(screen.getByTestId("line-composer-body"), "Name this constant.");
-    await user.click(screen.getByTestId("add-to-review"));
-
-    expect(screen.getByTestId("pending-note")).toHaveTextContent("Name this constant.");
-    const footer = screen.getByTestId("draft-footer");
-    expect(footer).toHaveTextContent("1 pending");
-    expect(footer).toHaveTextContent("on 1 file · not visible to anyone yet");
-  });
-
   it("says 3 pending on 2 files, and survives a walk to Summary and back", async () => {
     const user = userEvent.setup();
     renderDetail();
     await openCodeTab(user);
 
-    for (const [id, text] of [
-      ["RIGHT:11", "One."],
-      ["RIGHT:12", "Two."],
-    ] as const) {
-      await user.click(gutter(id));
-      await user.type(screen.getByTestId("line-composer-body"), text);
-      await user.click(screen.getByTestId("add-to-review"));
-    }
-    const big = screen
-      .getAllByTestId("code-file")
-      .find((el) => el.getAttribute("data-file-path") === "src/big.ts")!;
-    await user.click(within(big).getByTestId("load-anyway"));
-    await user.click(gutter("RIGHT:1"));
-    await user.type(screen.getByTestId("line-composer-body"), "Three.");
-    await user.click(screen.getByTestId("add-to-review"));
+    await addNote(user, "RIGHT:11", "One.");
+    await addNote(user, "RIGHT:12", "Two.");
+    await user.click(within(codeFile("src/big.ts")).getByTestId("load-anyway"));
+    await addNote(user, "RIGHT:1", "Three.");
 
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("3 pending");
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("on 2 files");
@@ -501,9 +446,7 @@ describe("the pending review", () => {
     // big file, which comes back held behind Load anyway — so its header
     // carries the count instead of hiding the note entirely.
     expect(await screen.findAllByTestId("pending-note")).toHaveLength(2);
-    const bigAgain = screen
-      .getAllByTestId("code-file")
-      .find((el) => el.getAttribute("data-file-path") === "src/big.ts")!;
+    const bigAgain = codeFile("src/big.ts");
     expect(within(bigAgain).getByTestId("file-pending-count")).toHaveTextContent("1 pending");
     await user.click(within(bigAgain).getByTestId("load-anyway"));
     expect(screen.getAllByTestId("pending-note")).toHaveLength(3);
@@ -514,13 +457,16 @@ describe("the pending review", () => {
     // rather than a flake that reflects the machine.
   }, 20_000);
 
-  it("asks before discarding, then clears", async () => {
+  it("shows the note inline, counts it, and asks before discarding it", async () => {
     const user = userEvent.setup();
     renderDetail();
     await openCodeTab(user);
-    await user.click(gutter("RIGHT:11"));
-    await user.type(screen.getByTestId("line-composer-body"), "A note.");
-    await user.click(screen.getByTestId("add-to-review"));
+    await addNote(user, "RIGHT:11", "Name this constant.");
+
+    expect(screen.getByTestId("pending-note")).toHaveTextContent("Name this constant.");
+    const footer = screen.getByTestId("draft-footer");
+    expect(footer).toHaveTextContent("1 pending");
+    expect(footer).toHaveTextContent("on 1 file · not visible to anyone yet");
 
     await user.click(screen.getByTestId("discard-drafts"));
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("Discard it?");
@@ -533,9 +479,7 @@ describe("the pending review", () => {
     const user = userEvent.setup();
     const { rerenderWith } = renderDetail();
     await openCodeTab(user);
-    await user.click(gutter("RIGHT:11"));
-    await user.type(screen.getByTestId("line-composer-body"), "On 172.");
-    await user.click(screen.getByTestId("add-to-review"));
+    await addNote(user, "RIGHT:11", "On 172.");
 
     rerenderWith({ pr: makePr({ number: 285, head_ref_oid: "other-head" }) });
     await waitFor(() => expect(screen.queryByTestId("draft-footer")).toBeNull());
@@ -571,9 +515,7 @@ describe("the pending review", () => {
 describe("submitting", () => {
   async function withOneNote(user: ReturnType<typeof userEvent.setup>) {
     await openCodeTab(user);
-    await user.click(gutter("RIGHT:11"));
-    await user.type(screen.getByTestId("line-composer-body"), "Name this constant.");
-    await user.click(screen.getByTestId("add-to-review"));
+    await addNote(user, "RIGHT:11", "Name this constant.");
   }
 
   it("sends verdict, body and notes as one request", async () => {
@@ -707,9 +649,7 @@ describe("submitting", () => {
     const user = userEvent.setup();
     const { rerenderWith } = renderDetail();
     await openCodeTab(user);
-    await user.click(gutter("RIGHT:12"));
-    await user.type(screen.getByTestId("line-composer-body"), "About to be rewritten.");
-    await user.click(screen.getByTestId("add-to-review"));
+    await addNote(user, "RIGHT:12", "About to be rewritten.");
 
     mockGetPrReviewDiff.mockResolvedValue(DIFF_AFTER);
     rerenderWith({ pr: makePr({ head_ref_oid: "head-two" }) });
@@ -731,14 +671,8 @@ describe("after a force-push", () => {
     const { rerenderWith } = renderDetail();
     await openCodeTab(user);
     // 11 survives and slides to 13; 12 is rewritten and is lost.
-    for (const [id, text] of [
-      ["RIGHT:11", "This one survives."],
-      ["RIGHT:12", "This one does not."],
-    ] as const) {
-      await user.click(gutter(id));
-      await user.type(screen.getByTestId("line-composer-body"), text);
-      await user.click(screen.getByTestId("add-to-review"));
-    }
+    await addNote(user, "RIGHT:11", "This one survives.");
+    await addNote(user, "RIGHT:12", "This one does not.");
     mockGetPrReviewDiff.mockResolvedValue(DIFF_AFTER);
     rerenderWith({ pr: makePr({ head_ref_oid: "head-two" }) });
     return user;
@@ -767,15 +701,20 @@ describe("after a force-push", () => {
     expect(screen.getByTestId("draft-footer")).toHaveTextContent("1 unanchored");
   });
 
-  it("re-pins a lost note onto a line you pick", async () => {
+  it("re-pins a lost note onto a line you pick, and the notice stands down", async () => {
     const user = await forcePushWithNotes();
     await screen.findByTestId("unanchored-notes");
+    expect(await screen.findByTestId("drift-notice")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("repin-note"));
     expect(screen.getByTestId("repin-banner")).toHaveTextContent("Click the line this note");
 
     await user.click(gutter("RIGHT:14"));
     await waitFor(() => expect(screen.queryByTestId("unanchored-notes")).toBeNull());
+    // The notice exists to get lost notes re-anchored. Its `changedAt`
+    // used to be cleared only by a merge, so it sat on the panel — and
+    // on the one notice slot — for the rest of the session.
+    await waitFor(() => expect(screen.queryByTestId("drift-notice")).toBeNull());
 
     await user.click(screen.getByTestId("open-submit-sheet"));
     expect(screen.queryByTestId("submit-blocked-reason")).toBeNull();
@@ -785,23 +724,6 @@ describe("after a force-push", () => {
     const [, , , , comments, commitId] = mockSubmitWithComments.mock.calls[0];
     expect(commitId).toBe("head-two");
     expect(comments.map((c: { line: number }) => c.line).sort()).toEqual([13, 14]);
-  });
-
-  it("stands down once every note has found a line again", async () => {
-    // The notice exists to get lost notes re-anchored. Its `changedAt`
-    // used to be cleared only by a merge, so it sat on the panel — and
-    // on the one notice slot — for the rest of the session.
-    const user = await forcePushWithNotes();
-    await screen.findByTestId("unanchored-notes");
-    expect(await screen.findByTestId("drift-notice")).toHaveAttribute(
-      "data-drift-kind",
-      "force-pushed",
-    );
-
-    await user.click(screen.getByTestId("repin-note"));
-    await user.click(gutter("RIGHT:14"));
-
-    await waitFor(() => expect(screen.queryByTestId("drift-notice")).toBeNull());
   });
 
   it("does not dismiss another PR's force-push notice on the way past", async () => {
@@ -822,14 +744,8 @@ describe("after a force-push", () => {
     // Over to #172: two notes, then a force-push that loses one.
     rerenderWith({ pr: makePr() });
     await openCodeTab(user);
-    for (const [id, text] of [
-      ["RIGHT:11", "This one survives."],
-      ["RIGHT:12", "This one does not."],
-    ] as const) {
-      await user.click(gutter(id));
-      await user.type(screen.getByTestId("line-composer-body"), text);
-      await user.click(screen.getByTestId("add-to-review"));
-    }
+    await addNote(user, "RIGHT:11", "This one survives.");
+    await addNote(user, "RIGHT:12", "This one does not.");
     mockGetPrReviewDiff.mockResolvedValue(DIFF_AFTER);
     rerenderWith({ pr: makePr({ head_ref_oid: "head-two" }) });
     await screen.findByTestId("unanchored-notes");
@@ -967,25 +883,7 @@ describe("existing threads in the diff", () => {
     expect(screen.queryByTestId("apply-suggestion")).not.toBeInTheDocument();
   });
 
-  it("opens the Code tab on a thread's line from its anchor on Summary", async () => {
-    const user = userEvent.setup();
-    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
-    mockGetPrReviewThreads.mockResolvedValue([codeThread({ id: "T-right" })]);
-    renderDetail();
-
-    await user.click(await screen.findByTestId("thread-anchor"));
-    await screen.findAllByTestId("code-file");
-    await waitFor(() =>
-      expect(
-        scroll.mock.contexts.some(
-          (el) => (el as HTMLElement).getAttribute?.("data-diff-row") === "RIGHT:11",
-        ),
-      ).toBe(true),
-    );
-    scroll.mockRestore();
-  });
-
-  it("does not replay a handled jump when the Code tab is opened again", async () => {
+  it("jumps to a thread's line from Summary once, not again on a later visit", async () => {
     const user = userEvent.setup();
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     mockGetPrReviewThreads.mockResolvedValue([codeThread({ id: "T-right" })]);

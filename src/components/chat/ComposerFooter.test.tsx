@@ -93,35 +93,23 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent("Ctrl-click");
   });
 
-  it("does NOT render the legacy '+ Mode' dropdown trigger", () => {
+  it("renders neither the legacy '+ Mode' dropdown nor the mode tab (it sits on the card's top edge)", () => {
     // The Stage 3 refactor moved mode selection into the unified `+`
-    // popup. This test is a regression guard so the dropdown can't
-    // creep back.
-    renderFooter({ mode: "default" });
-    expect(
-      screen.queryByRole("button", { name: /Activate mode/i }),
-    ).toBeNull();
-  });
-
-  it("does NOT render the mode tab (it sits on the card's top edge)", () => {
+    // popup; this guards against the dropdown creeping back.
     renderFooter({ mode: "plan" });
-    expect(
-      screen.queryByRole("status", { name: /Plan mode active/i }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /Activate mode/i })).toBeNull();
+    expect(screen.queryByRole("status", { name: /Plan mode active/i })).toBeNull();
   });
 
-  it("renders the + button when onAttachClick is provided", () => {
-    renderFooter({ onAttachClick: vi.fn() });
-    const btn = screen.getByTestId("composer-attach-button");
-    expect(btn).toBeInTheDocument();
-  });
-
-  it("draws + as a quiet 26px square beside the 28px ink-filled send", () => {
+  it("draws + as a quiet, unfilled 26px square beside the 28px ink-filled send", () => {
     renderFooter({ onAttachClick: vi.fn() });
     const attach = screen.getByTestId("composer-attach-button");
     const send = screen.getByRole("button", { name: "Send" });
+    expect(send).not.toBeDisabled();
     expect(geometryFingerprint(attach)).not.toBe("");
     expect(attach).toHaveClass("size-6.5", "rounded-sm");
+    // A ghost control, with no resting fill.
+    expect(attach.className.split(/\s+/).some((c) => c.startsWith("bg-"))).toBe(false);
     expect(send).toHaveClass("size-7", "rounded-control", "bg-foreground", "text-background");
   });
 
@@ -139,12 +127,6 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     );
     expect(attach.nextElementSibling?.nextElementSibling).toBe(gap);
     expect(gap.nextElementSibling).toContainElement(send);
-  });
-
-  it("draws + as a ghost control, with no resting fill", () => {
-    renderFooter({ onAttachClick: vi.fn() });
-    const attach = screen.getByTestId("composer-attach-button");
-    expect(attach.className.split(/\s+/).some((c) => c.startsWith("bg-"))).toBe(false);
   });
 
   it("width ladder: access goes icon-only, then leaves the row", () => {
@@ -165,39 +147,24 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
     expect(screen.queryByTestId("composer-attach-button")).toBeNull();
   });
 
-  it("PermissionModePicker is enabled in default mode", () => {
-    renderFooter({ mode: "default" });
+  // Plan / Ask / Debug commandeer permission mode at the SDK boundary; the
+  // picker stays on-screen for discoverability but can't override the pill.
+  it.each([
+    ["default", false],
+    ["plan", true],
+  ] as const)("PermissionModePicker in %s mode is visible, disabled=%s", (mode, disabled) => {
+    renderFooter({ mode });
     const picker = screen.getByRole("button", { name: /Full access/i });
-    expect(picker).not.toBeDisabled();
+    if (disabled) expect(picker).toBeDisabled();
+    else expect(picker).not.toBeDisabled();
   });
 
-  it("PermissionModePicker stays visible but disabled when a mode is active", () => {
-    // Plan / Ask / Debug commandeer permission mode at the SDK
-    // boundary; the picker stays on-screen for discoverability but
-    // can't override the pill that's driving the policy.
-    renderFooter({ mode: "plan" });
-    const picker = screen.getByRole("button", { name: /Full access/i });
-    expect(picker).toBeInTheDocument();
-    expect(picker).toBeDisabled();
-  });
-
-  it("the Send button is rendered and enabled when canSubmit is true", () => {
-    renderFooter({ canSubmit: true });
-    const send = screen.getByRole("button", { name: "Send" });
-    expect(send).not.toBeDisabled();
-  });
-
-  it("the Stop button replaces Send while streaming", () => {
-    renderFooter({ streaming: true });
-    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-  });
-
-  it("the streaming Stop button takes the send slot's ink fill", () => {
+  it("the Stop button replaces Send while streaming, taking the send slot's ink fill", () => {
     // Send and stop are the one primary action of the toolbar; the square
     // glyph, not a colour, says it stops.
     renderFooter({ streaming: true });
     const stop = screen.getByRole("button", { name: "Stop" });
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(stop).toHaveClass("size-7", "rounded-control", "bg-foreground");
     expect(stop.className).not.toContain("bg-destructive");
   });
@@ -237,19 +204,14 @@ describe("ComposerFooter — Stage 3 refactor (unified + popup)", () => {
 });
 
 describe("ComposerFooter — nearly-full context warning", () => {
-  it("renders no warning when the thread has no usage snapshot", () => {
+  it.each([
     // Back-compat: every pre-existing call site omits these props.
-    renderFooter();
-    expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
-  });
-
-  it("renders no warning when usage is explicitly null", () => {
-    renderFooter({ contextUsage: null });
-    expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
-  });
-
-  it("stays silent while the window has room (the details card carries the meter)", () => {
-    renderFooter({ contextUsage: { used_tokens: 44_000, max_tokens: 200_000 } });
+    ["no usage snapshot", {}],
+    ["usage explicitly null", { contextUsage: null }],
+    // The details card carries the meter while the window has room.
+    ["a window with room", { contextUsage: { used_tokens: 44_000, max_tokens: 200_000 } }],
+  ] as const)("renders no warning with %s", (_name, props) => {
+    renderFooter(props);
     expect(screen.queryByTestId("context-usage-trigger")).toBeNull();
   });
 

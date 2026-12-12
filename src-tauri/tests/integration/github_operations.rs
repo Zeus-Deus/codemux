@@ -1,7 +1,8 @@
 use codemux_lib::github::*;
 
 // ═══════════════════════════════════════
-// Parsing tests (always run, no gh CLI needed)
+// Parsing tests (always run, no gh CLI needed). Checks, inline comments and
+// minimal PR payloads are covered by the `src/github.rs` unit tests.
 // ═══════════════════════════════════════
 
 #[test]
@@ -44,7 +45,7 @@ fn parse_pr_with_null_optionals() {
         "title": "Fix bug",
         "headRefName": null,
         "baseRefName": null,
-        "isDraft": false,
+        "isDraft": true,
         "mergeable": null,
         "additions": null,
         "deletions": null,
@@ -53,6 +54,7 @@ fn parse_pr_with_null_optionals() {
     }"#;
     let pr: PullRequestInfo = serde_json::from_str(json).unwrap();
     assert_eq!(pr.number, 10);
+    assert!(pr.is_draft);
     assert!(pr.head_branch.is_none());
     assert!(pr.base_branch.is_none());
     assert!(pr.mergeable.is_none());
@@ -60,223 +62,6 @@ fn parse_pr_with_null_optionals() {
     assert!(pr.deletions.is_none());
     assert!(pr.review_decision.is_none());
     assert!(pr.updated_at.is_none());
-}
-
-#[test]
-fn parse_pr_draft_state() {
-    let json = r#"{
-        "number": 5,
-        "url": "https://github.com/u/r/pull/5",
-        "state": "OPEN",
-        "title": "WIP: new feature",
-        "isDraft": true
-    }"#;
-    let pr: PullRequestInfo = serde_json::from_str(json).unwrap();
-    assert!(pr.is_draft);
-    assert_eq!(pr.state, "OPEN");
-}
-
-#[test]
-fn parse_pr_with_updated_at() {
-    let json = r#"{
-        "number": 99,
-        "url": "https://github.com/u/r/pull/99",
-        "state": "MERGED",
-        "title": "Done",
-        "updatedAt": "2026-03-24T15:00:00Z"
-    }"#;
-    let pr: PullRequestInfo = serde_json::from_str(json).unwrap();
-    assert_eq!(pr.state, "MERGED");
-    assert_eq!(pr.updated_at.as_deref(), Some("2026-03-24T15:00:00Z"));
-}
-
-#[test]
-fn parse_checks_with_timing() {
-    let json = r#"[
-        {
-            "name": "build",
-            "state": "SUCCESS",
-            "conclusion": "SUCCESS",
-            "elapsedTime": "2m30s",
-            "detailUrl": "https://github.com/u/r/actions/runs/1",
-            "startedAt": "2026-01-01T00:00:00Z",
-            "completedAt": "2026-01-01T00:02:30Z"
-        },
-        {
-            "name": "lint",
-            "state": "FAILURE",
-            "conclusion": "FAILURE"
-        }
-    ]"#;
-    let checks: Vec<CheckInfo> = serde_json::from_str(json).unwrap();
-    assert_eq!(checks.len(), 2);
-
-    assert_eq!(checks[0].name, "build");
-    assert_eq!(checks[0].elapsed_time.as_deref(), Some("2m30s"));
-    assert_eq!(checks[0].detail_url.as_deref(), Some("https://github.com/u/r/actions/runs/1"));
-    assert_eq!(checks[0].started_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-    assert_eq!(checks[0].completed_at.as_deref(), Some("2026-01-01T00:02:30Z"));
-
-    // Second check has no timing fields
-    assert!(checks[1].elapsed_time.is_none());
-    assert!(checks[1].detail_url.is_none());
-}
-
-#[test]
-fn parse_checks_empty_array() {
-    let json = r#"[]"#;
-    let checks: Vec<CheckInfo> = serde_json::from_str(json).unwrap();
-    assert!(checks.is_empty());
-}
-
-#[test]
-fn parse_review_comments_multiple() {
-    let json = r#"{
-        "reviews": [
-            {
-                "id": 1,
-                "author": {"login": "alice"},
-                "body": "LGTM",
-                "state": "APPROVED",
-                "submittedAt": "2026-03-20T10:00:00Z"
-            },
-            {
-                "id": 2,
-                "author": {"login": "bob"},
-                "body": "Please fix the typo",
-                "state": "CHANGES_REQUESTED",
-                "submittedAt": "2026-03-20T11:00:00Z"
-            },
-            {
-                "id": 3,
-                "author": {"login": "charlie"},
-                "body": "Interesting approach",
-                "state": "COMMENTED",
-                "submittedAt": "2026-03-20T12:00:00Z"
-            }
-        ]
-    }"#;
-    let v: serde_json::Value = serde_json::from_str(json).unwrap();
-    let arr = v["reviews"].as_array().unwrap();
-    let comments: Vec<ReviewComment> = arr
-        .iter()
-        .map(|r| ReviewComment {
-            id: r["id"].as_u64().unwrap_or(0),
-            author: r["author"]["login"].as_str().unwrap_or("").to_string(),
-            body: r["body"].as_str().unwrap_or("").to_string(),
-            state: r["state"].as_str().unwrap_or("COMMENTED").to_string(),
-            created_at: r["submittedAt"].as_str().unwrap_or("").to_string(),
-        })
-        .filter(|r| !r.body.is_empty())
-        .collect();
-
-    assert_eq!(comments.len(), 3);
-    assert_eq!(comments[0].author, "alice");
-    assert_eq!(comments[0].state, "APPROVED");
-    assert_eq!(comments[1].author, "bob");
-    assert_eq!(comments[1].state, "CHANGES_REQUESTED");
-    assert_eq!(comments[2].author, "charlie");
-    assert_eq!(comments[2].state, "COMMENTED");
-}
-
-#[test]
-fn parse_review_comments_empty_body_filtered() {
-    let json = r#"{
-        "reviews": [
-            {
-                "id": 1,
-                "author": {"login": "alice"},
-                "body": "",
-                "state": "APPROVED",
-                "submittedAt": "2026-03-20T10:00:00Z"
-            },
-            {
-                "id": 2,
-                "author": {"login": "bob"},
-                "body": "Good work",
-                "state": "APPROVED",
-                "submittedAt": "2026-03-20T11:00:00Z"
-            }
-        ]
-    }"#;
-    let v: serde_json::Value = serde_json::from_str(json).unwrap();
-    let arr = v["reviews"].as_array().unwrap();
-    let comments: Vec<ReviewComment> = arr
-        .iter()
-        .map(|r| ReviewComment {
-            id: r["id"].as_u64().unwrap_or(0),
-            author: r["author"]["login"].as_str().unwrap_or("").to_string(),
-            body: r["body"].as_str().unwrap_or("").to_string(),
-            state: r["state"].as_str().unwrap_or("COMMENTED").to_string(),
-            created_at: r["submittedAt"].as_str().unwrap_or("").to_string(),
-        })
-        .filter(|r| !r.body.is_empty())
-        .collect();
-
-    assert_eq!(comments.len(), 1, "empty body should be filtered");
-    assert_eq!(comments[0].author, "bob");
-}
-
-#[test]
-fn parse_inline_comment_with_line_ref() {
-    let json = r#"[{
-        "id": 100,
-        "user": {"login": "reviewer"},
-        "body": "This variable is unused",
-        "path": "src/main.rs",
-        "line": 42,
-        "created_at": "2026-03-20T10:00:00Z",
-        "in_reply_to_id": null,
-        "pull_request_review_id": 500
-    }]"#;
-    let v: serde_json::Value = serde_json::from_str(json).unwrap();
-    let c = &v[0];
-    let comment = InlineReviewComment {
-        id: c["id"].as_u64().unwrap_or(0),
-        author: c["user"]["login"].as_str().unwrap_or("").to_string(),
-        body: c["body"].as_str().unwrap_or("").to_string(),
-        path: c["path"].as_str().unwrap_or("").to_string(),
-        line: c["line"].as_u64().map(|n| n as u32),
-        side: c["side"].as_str().map(|s| s.to_string()),
-        created_at: c["created_at"].as_str().unwrap_or("").to_string(),
-        in_reply_to_id: c["in_reply_to_id"].as_u64(),
-        pull_request_review_id: c["pull_request_review_id"].as_u64(),
-    };
-
-    assert_eq!(comment.path, "src/main.rs");
-    assert_eq!(comment.line, Some(42));
-    assert_eq!(comment.pull_request_review_id, Some(500));
-    assert!(comment.in_reply_to_id.is_none());
-}
-
-#[test]
-fn parse_inline_comment_thread_reply() {
-    let json = r#"[{
-        "id": 101,
-        "user": {"login": "author"},
-        "body": "Fixed in next commit",
-        "path": "src/main.rs",
-        "line": 42,
-        "created_at": "2026-03-20T11:00:00Z",
-        "in_reply_to_id": 100,
-        "pull_request_review_id": 500
-    }]"#;
-    let v: serde_json::Value = serde_json::from_str(json).unwrap();
-    let c = &v[0];
-    let comment = InlineReviewComment {
-        id: c["id"].as_u64().unwrap_or(0),
-        author: c["user"]["login"].as_str().unwrap_or("").to_string(),
-        body: c["body"].as_str().unwrap_or("").to_string(),
-        path: c["path"].as_str().unwrap_or("").to_string(),
-        line: c["line"].as_u64().map(|n| n as u32),
-        side: c["side"].as_str().map(|s| s.to_string()),
-        created_at: c["created_at"].as_str().unwrap_or("").to_string(),
-        in_reply_to_id: c["in_reply_to_id"].as_u64(),
-        pull_request_review_id: c["pull_request_review_id"].as_u64(),
-    };
-
-    assert_eq!(comment.in_reply_to_id, Some(100));
-    assert_eq!(comment.pull_request_review_id, Some(500));
 }
 
 // ═══════════════════════════════════════

@@ -372,16 +372,20 @@ describe("materializeAndSend", () => {
       expect(renameWorkspace).not.toHaveBeenCalled();
     });
 
-    it("empty composer text leaves a project workspace with its default title", async () => {
+    it.each([
+      { kind: "home", cwd: "/home/user" },
+      { kind: "project", cwd: "/projects/foo" },
+    ] as const)("empty composer text leaves a $kind workspace with its default title", async ({ kind, cwd }) => {
       const actions = makeActions();
       const draft = makeDraft({
-        target: { kind: "project", projectPath: "/projects/foo" },
+        target: kind === "home" ? { kind } : { kind, projectPath: cwd },
       });
-
-      await materializeAndSend(draft, "   ", "/projects/foo", actions);
+      // An empty or whitespace-only first message has no title to derive —
+      // the caller must skip the rename, keeping the default.
+      await materializeAndSend(draft, "   ", cwd, actions);
 
       await flushAutoName();
-      expect(createEmptyWorkspace).toHaveBeenCalledWith("/projects/foo", { initialChat: { provider: "claude", thread_id: draft.threadId } });
+      expect(createEmptyWorkspace).toHaveBeenCalledWith(cwd, expect.anything());
       expect(generateWorkspaceTitle).not.toHaveBeenCalled();
       expect(renameWorkspace).not.toHaveBeenCalled();
     });
@@ -407,34 +411,15 @@ describe("materializeAndSend", () => {
       );
     });
 
-    it("empty composer text leaves the home workspace with its default title (no rename call)", async () => {
-      const actions = makeActions();
-      const draft = makeDraft();
-      // An empty or whitespace-only first message means
-      // `deriveTitleFromFirstMessage` returns null — the caller must
-      // skip the rename, keeping the path-derived basename.
-      await materializeAndSend(draft, "   ", "/home/user", actions);
-      expect(createEmptyWorkspace).toHaveBeenCalledWith("/home/user", {
-        skipSetup: true,
-        initialChat: { provider: "claude", thread_id: draft.threadId },
-      });
-      expect(renameWorkspace).not.toHaveBeenCalled();
-    });
-
-    it("rename failure is non-fatal — workspace + session still proceed", async () => {
-      vi.mocked(renameWorkspace).mockRejectedValueOnce(
-        new Error("rename crashed"),
-      );
+    it.each([
+      { step: "renameWorkspace", fail: () => vi.mocked(renameWorkspace).mockRejectedValueOnce(new Error("rename crashed")) },
+      { step: "activateWorkspace", fail: () => vi.mocked(activateWorkspace).mockRejectedValueOnce(new Error("boom")) },
+    ])("a rejecting $step is non-fatal — workspace + session still proceed", async ({ fail }) => {
+      fail();
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       const actions = makeActions();
-      const draft = makeDraft();
 
-      const result = await materializeAndSend(
-        draft,
-        "title this",
-        "/home/user",
-        actions,
-      );
+      const result = await materializeAndSend(makeDraft(), "title this", "/home/user", actions);
 
       expect(result.success).toBe(true);
       expect(actions.markPromoted).toHaveBeenCalled();
@@ -467,22 +452,10 @@ describe("materializeAndSend", () => {
       expect(agentChatCreatePane).not.toHaveBeenCalled();
     });
 
-    it("passes the draft's pre-minted thread_id to start_session unchanged", async () => {
-      const actions = makeActions();
-      const draft = makeDraft({ threadId: "my-custom-pre-minted-id" });
-
-      await materializeAndSend(draft, "hello", "/home/user", actions);
-
-      expect(agentChatStartSession).toHaveBeenCalledTimes(1);
-      const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
-      expect(input.thread_id).toBe("my-custom-pre-minted-id");
-      expect(input.cwd).toBe("/home/user");
-      expect(input.resume_cursor).toBeNull();
-    });
-
-    it("threads session config (model, effort, contextWindow, permissionMode) through to start_session", async () => {
+    it("threads the pre-minted thread_id and session config (model, effort, contextWindow, permissionMode) through to start_session", async () => {
       const actions = makeActions();
       const draft = makeDraft({
+        threadId: "my-custom-pre-minted-id",
         model: "claude-opus-4-7",
         effort: "high",
         contextWindow: "1m",
@@ -491,7 +464,11 @@ describe("materializeAndSend", () => {
 
       await materializeAndSend(draft, "hello", "/home/user", actions);
 
+      expect(agentChatStartSession).toHaveBeenCalledTimes(1);
       const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
+      expect(input.thread_id).toBe("my-custom-pre-minted-id");
+      expect(input.cwd).toBe("/home/user");
+      expect(input.resume_cursor).toBeNull();
       expect(input.model).toBe("claude-opus-4-7");
       expect(input.effort).toBe("high");
       expect(input.context_window).toBe("1m");
@@ -530,20 +507,6 @@ describe("materializeAndSend", () => {
         effort_override: "high",
         permission_mode_override: null,
       });
-    });
-
-    it("does not fail when activateWorkspace rejects — treats it as non-fatal", async () => {
-      vi.mocked(activateWorkspace).mockRejectedValueOnce(new Error("boom"));
-      const actions = makeActions();
-      const draft = makeDraft();
-      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-      const result = await materializeAndSend(draft, "hi", "/home/user", actions);
-
-      expect(result.success).toBe(true);
-      expect(actions.markPromoted).toHaveBeenCalled();
-      expect(actions.markSendFailed).not.toHaveBeenCalled();
-      warnSpy.mockRestore();
     });
   });
 
@@ -593,23 +556,6 @@ describe("materializeAndSend", () => {
         "first turn text",
         expect.any(String),
         [],
-      );
-    });
-
-    it("rolls the optimistic message back (by nonce) when startSession fails afterwards", async () => {
-      vi.mocked(agentChatStartSession).mockRejectedValueOnce(
-        new Error("start failed"),
-      );
-      const actions = makeActions();
-
-      await materializeAndSend(makeDraft(), "hello", "/home/user", actions);
-
-      expect(actions.appendUserMessage).toHaveBeenCalledTimes(1);
-      // Same nonce the append used is passed to the rollback.
-      const nonce = actions.appendUserMessage.mock.calls[0][2];
-      expect(actions.removeUserMessageByNonce).toHaveBeenCalledWith(
-        "pre-minted-thread-xyz",
-        nonce,
       );
     });
   });
@@ -679,26 +625,15 @@ describe("materializeAndSend", () => {
     it("forwards effort and contextWindow only when the draft has them set", async () => {
       const actions = makeActions();
       const draft = makeDraft({ effort: "high", contextWindow: "1m" });
-
       await materializeAndSend(draft, "hi", "/home/user", actions);
-
       expect(actions.setEffort).toHaveBeenCalledWith(draft.threadId, "high");
-      expect(actions.setContextWindow).toHaveBeenCalledWith(
-        draft.threadId,
-        "1m",
-      );
+      expect(actions.setContextWindow).toHaveBeenCalledWith(draft.threadId, "1m");
+
+      const unset = makeActions();
+      await materializeAndSend(makeDraft({ effort: null, contextWindow: null }), "hi", "/home/user", unset);
+      expect(unset.setEffort).not.toHaveBeenCalled();
+      expect(unset.setContextWindow).not.toHaveBeenCalled();
     });
-
-    it("does not call setEffort / setContextWindow when the draft's values are null", async () => {
-      const actions = makeActions();
-      const draft = makeDraft({ effort: null, contextWindow: null });
-
-      await materializeAndSend(draft, "hi", "/home/user", actions);
-
-      expect(actions.setEffort).not.toHaveBeenCalled();
-      expect(actions.setContextWindow).not.toHaveBeenCalled();
-    });
-
   });
 
   describe("failure paths", () => {
@@ -779,8 +714,14 @@ describe("materializeAndSend", () => {
         "session boom",
       );
       expect(actions.markPromoted).not.toHaveBeenCalled();
-      // Optimistic write happened before the failing step.
+      // Optimistic write happened before the failing step, and is rolled
+      // back with the same nonce the append used.
       expect(actions.appendUserMessage).toHaveBeenCalledTimes(1);
+      const nonce = actions.appendUserMessage.mock.calls[0][2];
+      expect(actions.removeUserMessageByNonce).toHaveBeenCalledWith(
+        "pre-minted-thread-xyz",
+        nonce,
+      );
       expect(agentChatSendTurn).not.toHaveBeenCalled();
       expect(activateWorkspace).not.toHaveBeenCalled();
     });
@@ -808,87 +749,34 @@ describe("materializeAndSend", () => {
       expect(actions.appendUserMessage).toHaveBeenCalled();
     });
 
-    it("extracts error.message for Error instances", async () => {
-      vi.mocked(agentChatCreatePane).mockRejectedValueOnce(
-        new Error("descriptive message"),
-      );
-      const actions = makeActions();
-
-      const result = await materializeAndSend(
-        makeDraft(),
-        "hi",
-        "/home/user",
-        actions,
-      );
-
-      expect(result).toEqual({ success: false, error: "descriptive message" });
-    });
-
-    it("uses plain strings verbatim when Tauri rejects with a string", async () => {
-      vi.mocked(agentChatCreatePane).mockRejectedValueOnce("backend said no");
-      const actions = makeActions();
-
-      const result = await materializeAndSend(
-        makeDraft(),
-        "hi",
-        "/home/user",
-        actions,
-      );
-
-      expect(result).toEqual({ success: false, error: "backend said no" });
-    });
-
-    it("renders a provider-error rejection as a sentence, not raw JSON", async () => {
-      // Provider commands reject with a JSON `SerializableProviderError`.
-      // It lands in `draft.lastSendError`, which the draft composer shows
-      // verbatim — so it must be formatted here, not dumped.
-      vi.mocked(agentChatStartSession).mockRejectedValueOnce(
-        JSON.stringify({
-          kind: "not_authenticated",
-          provider: "claude",
-          hint: "Run `claude login`.",
-        }),
-      );
-      const actions = makeActions();
-
-      const result = await materializeAndSend(
-        makeDraft(),
-        "hi",
-        "/home/user",
-        actions,
-      );
-
-      expect(result).toEqual({
-        success: false,
+    // Provider commands reject with a JSON `SerializableProviderError`. It
+    // lands in `draft.lastSendError`, which the draft composer shows
+    // verbatim — so it must be formatted here, not dumped.
+    it.each([
+      {
+        name: "a plain string verbatim",
+        rejection: "backend said no",
+        error: "backend said no",
+      },
+      {
+        name: "a provider-error JSON string as a sentence",
+        rejection: JSON.stringify({ kind: "not_authenticated", provider: "claude", hint: "Run `claude login`." }),
         error: "Claude CLI is not authenticated. Run `claude login`.",
-      });
-      expect(actions.markSendFailed).toHaveBeenCalledWith(
-        "draft-1",
-        "Claude CLI is not authenticated. Run `claude login`.",
-      );
-    });
-
-    it("formats a provider error delivered as an Error message", async () => {
-      // Tauri's JS bridge sometimes wraps the rejection in an Error.
-      vi.mocked(agentChatSendTurn).mockRejectedValueOnce(
-        new Error(
-          JSON.stringify({ kind: "session_closed", provider: "codex" }),
-        ),
-      );
+      },
+      {
+        // Tauri's JS bridge sometimes wraps the rejection in an Error.
+        name: "a provider error delivered as an Error message",
+        rejection: new Error(JSON.stringify({ kind: "session_closed", provider: "codex" })),
+        error: "The chat session has been closed. Try sending again to restart it.",
+      },
+    ])("surfaces $name", async ({ rejection, error }) => {
+      vi.mocked(agentChatStartSession).mockRejectedValueOnce(rejection);
       const actions = makeActions();
 
-      const result = await materializeAndSend(
-        makeDraft(),
-        "hi",
-        "/home/user",
-        actions,
-      );
+      const result = await materializeAndSend(makeDraft(), "hi", "/home/user", actions);
 
-      expect(result).toEqual({
-        success: false,
-        error:
-          "The chat session has been closed. Try sending again to restart it.",
-      });
+      expect(result).toEqual({ success: false, error });
+      expect(actions.markSendFailed).toHaveBeenCalledWith("draft-1", error);
     });
   });
 
@@ -1011,50 +899,12 @@ describe("materializeAndSend", () => {
       );
     });
 
-    it("falls back to generateRandomBranchName when generateBranchName throws", async () => {
+    it.each([
+      { how: "throws", stub: () => vi.mocked(generateBranchName).mockRejectedValueOnce(new Error("no api key")) },
+      { how: "resolves empty", stub: () => vi.mocked(generateBranchName).mockResolvedValueOnce("   ") },
+    ])("falls back to generateRandomBranchName when generateBranchName $how", async ({ stub }) => {
       seedCreatedWorktreeWorkspace("/projects/foo-random-branch");
-      vi.mocked(generateBranchName).mockRejectedValueOnce(
-        new Error("no api key"),
-      );
-      const actions = makeActions();
-      const draft = makeDraft({
-        target: { kind: "project", projectPath: "/projects/foo" },
-        checkoutMode: "worktree",
-        worktreeName: "",
-        baseBranch: "main",
-      });
-
-      const result = await materializeAndSend(
-        draft,
-        "fix the login bug",
-        "/projects/foo",
-        actions,
-        null,
-        null,
-        [],
-        [],
-        "/projects/foo",
-      );
-
-      expect(result.success).toBe(true);
-      expect(generateRandomBranchName).toHaveBeenCalledWith("/projects/foo");
-      expect(createWorktreeWorkspaceResult).toHaveBeenCalledWith(
-        "/projects/foo",
-        "random-branch",
-        true,
-        "empty",
-        "main",
-        null,
-        null,
-        null,
-        null,
-        { provider: "claude", thread_id: draft.threadId },
-      );
-    });
-
-    it("falls back to generateRandomBranchName when generateBranchName resolves empty", async () => {
-      seedCreatedWorktreeWorkspace("/projects/foo-random-branch");
-      vi.mocked(generateBranchName).mockResolvedValueOnce("   ");
+      stub();
       const actions = makeActions();
       const draft = makeDraft({
         target: { kind: "project", projectPath: "/projects/foo" },
@@ -2157,7 +2007,7 @@ describe("materializeWithPreset", () => {
       );
     });
 
-    it("draft.mode='plan' overrides permission_mode to 'plan' on start_session", async () => {
+    it("draft.mode='plan' boots the session and slice into plan, overriding the picker", async () => {
       const actions = makeActions();
       const draft = makeDraft({
         target: { kind: "project", projectPath: "/projects/foo" },
@@ -2172,6 +2022,9 @@ describe("materializeWithPreset", () => {
         "claude",
         expect.objectContaining({ permission_mode: "plan" }),
       );
+      expect(actions.setPermissionMode).toHaveBeenCalledWith(draft.threadId, "plan");
+      expect(actions.setSessionLaunchMode).toHaveBeenCalledWith(draft.threadId, "plan");
+      expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, "plan");
     });
 
     it("a Codex draft in Plan launches in its own mode and plans its first turn", async () => {
@@ -2215,27 +2068,6 @@ describe("materializeWithPreset", () => {
       );
     });
 
-    it("slice seeding mirrors the effective permission_mode (Plan boots into plan)", async () => {
-      const actions = makeActions();
-      const draft = makeDraft({
-        target: { kind: "project", projectPath: "/projects/foo" },
-        permissionMode: "bypassPermissions",
-        mode: "plan",
-      });
-
-      await materializeAndSend(draft, "hi", "/projects/foo", actions);
-
-      expect(actions.setPermissionMode).toHaveBeenCalledWith(
-        draft.threadId,
-        "plan",
-      );
-      expect(actions.setSessionLaunchMode).toHaveBeenCalledWith(
-        draft.threadId,
-        "plan",
-      );
-      expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, "plan");
-    });
-
     it("ChatAgent preset path also honours draft.mode", async () => {
       const actions = makeActions();
       const draft = makeDraft({
@@ -2253,6 +2085,8 @@ describe("materializeWithPreset", () => {
         expect.objectContaining({ permission_mode: "plan" }),
       );
       expect(actions.setMode).toHaveBeenCalledWith(draft.threadId, "plan");
+      const sentText = vi.mocked(agentChatSendTurn).mock.calls[0]![1].text;
+      expect(sentText).not.toContain("You are in ASK mode");
     });
   });
 
@@ -2349,35 +2183,21 @@ describe("materializeWithPreset", () => {
   });
 
   describe("activateWorkspace is non-fatal for either dispatch", () => {
-    it("CLI: preset still dispatches when activateWorkspace rejects", async () => {
+    it.each([
+      { kind: "cli", dispatched: () => applyPreset },
+      { kind: "chat_agent", dispatched: () => agentChatCreatePane },
+    ] as const)("$kind: preset still dispatches when activateWorkspace rejects", async ({ kind, dispatched }) => {
       vi.mocked(activateWorkspace).mockRejectedValueOnce(new Error("boom"));
       const actions = makeActions();
       const draft = makeDraft({
         target: { kind: "project", projectPath: "/projects/foo" },
       });
-      const preset = makePreset({ kind: "cli" });
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-      const result = await materializeWithPreset(draft, preset, "hi", actions);
+      const result = await materializeWithPreset(draft, makePreset({ kind }), "hi", actions);
 
       expect(result.success).toBe(true);
-      expect(applyPreset).toHaveBeenCalled();
-      warnSpy.mockRestore();
-    });
-
-    it("ChatAgent: preset still dispatches when activateWorkspace rejects", async () => {
-      vi.mocked(activateWorkspace).mockRejectedValueOnce(new Error("boom"));
-      const actions = makeActions();
-      const draft = makeDraft({
-        target: { kind: "project", projectPath: "/projects/foo" },
-      });
-      const preset = makePreset({ kind: "chat_agent" });
-      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-      const result = await materializeWithPreset(draft, preset, "hi", actions);
-
-      expect(result.success).toBe(true);
-      expect(agentChatCreatePane).toHaveBeenCalled();
+      expect(dispatched()).toHaveBeenCalled();
       warnSpy.mockRestore();
     });
   });
@@ -2419,29 +2239,19 @@ describe("autoNameWorkspace", () => {
     useAppStore.setState({ appState: null });
   });
 
-  it("titles a workspace still carrying the backend default title", async () => {
-    seedWorkspace("ws-58", "Workspace 58");
+  it.each([
+    { name: "the backend default title", title: "Workspace 58", branch: null },
+    // "Open project" / "Clone" workspaces land on the directory name, so a
+    // first prompt must still be able to upgrade them.
+    { name: "the directory-name default", title: "foo", branch: null },
+    // The backend titles a worktree workspace with its branch; the title
+    // and branch are meant to differ, so the branch slug is replaceable.
+    { name: "its branch name", title: "fix-sidebar", branch: "fix-sidebar" },
+  ])("titles a workspace still wearing $name", async ({ title, branch }) => {
+    seedWorkspace("ws-58", title, "/projects/foo", branch);
     autoNameWorkspace("ws-58", "fix the sidebar");
     await flushAutoName();
     expect(generateWorkspaceTitle).toHaveBeenCalledWith("fix the sidebar", UTILITY);
-    expect(renameWorkspace).toHaveBeenCalledWith("ws-58", "Fix Sidebar Ordering");
-  });
-
-  it("renames a workspace still wearing the directory-name default", async () => {
-    // The current backend default. "Open project" / "Clone" workspaces
-    // land here, so a first prompt must still be able to upgrade them.
-    seedWorkspace("ws-58", "foo", "/projects/foo");
-    autoNameWorkspace("ws-58", "fix the sidebar");
-    await flushAutoName();
-    expect(renameWorkspace).toHaveBeenCalledWith("ws-58", "Fix Sidebar Ordering");
-  });
-
-  it("titles a worktree workspace still named after its branch", async () => {
-    // The backend titles a worktree workspace with its branch; the title
-    // and branch are meant to differ, so the branch slug is replaceable.
-    seedWorkspace("ws-58", "fix-sidebar", "/projects/foo", "fix-sidebar");
-    autoNameWorkspace("ws-58", "fix the sidebar");
-    await flushAutoName();
     expect(renameWorkspace).toHaveBeenCalledWith("ws-58", "Fix Sidebar Ordering");
   });
 
@@ -2489,19 +2299,12 @@ describe("autoNameWorkspace", () => {
     );
   });
 
-  it("falls back to the message text when no title is generated", async () => {
+  it.each([
     // `null` covers no Utility model, a timeout, or an unusable reply.
-    vi.mocked(generateWorkspaceTitle).mockResolvedValueOnce(null);
-    seedWorkspace("ws-58", "Workspace 58");
-
-    autoNameWorkspace("ws-58", "fix the sidebar");
-    await flushAutoName();
-
-    expect(renameWorkspace).toHaveBeenCalledWith("ws-58", "fix the sidebar");
-  });
-
-  it("falls back to the message text when the namer IPC rejects", async () => {
-    vi.mocked(generateWorkspaceTitle).mockRejectedValueOnce(new Error("no ipc"));
+    { how: "no title is generated", stub: () => vi.mocked(generateWorkspaceTitle).mockResolvedValueOnce(null) },
+    { how: "the namer IPC rejects", stub: () => vi.mocked(generateWorkspaceTitle).mockRejectedValueOnce(new Error("no ipc")) },
+  ])("falls back to the message text when $how", async ({ stub }) => {
+    stub();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     seedWorkspace("ws-58", "Workspace 58");
 

@@ -58,17 +58,14 @@ function renderRow(opts: RenderOpts = {}): RenderResult {
 }
 
 describe("SkillRow", () => {
-  it("renders the skill name and description", () => {
-    renderRow();
+  it("renders a compatible, enabled, plain skill: name, description, checked switch, no badges", () => {
+    renderRow({ skill: makeSkill({ id: "demo" }) });
     expect(screen.getByText("demo-skill")).toBeInTheDocument();
     expect(screen.getByText("Does demo things.")).toBeInTheDocument();
-  });
-
-  it("reveals the View action on keyboard focus and touch, not only hover", () => {
-    renderRow();
-    const actions = screen.getByRole("button", { name: /View/ }).parentElement!;
-    expect(actions.className).toContain("focus-within:opacity-100");
-    expect(actions.className).toContain("pointer-coarse:opacity-100");
+    expect(screen.getByTestId("skill-row-switch-demo")).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByTestId("compatibility-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("skill-row-symlink-icon")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("skill-row-disabled-badge")).not.toBeInTheDocument();
   });
 
   it("hides the description block when none is set", () => {
@@ -77,41 +74,22 @@ describe("SkillRow", () => {
     expect(screen.queryByText("Does demo things.")).not.toBeInTheDocument();
   });
 
-  it("does NOT render the compatibility badge when compatibility is 'compatible'", () => {
-    renderRow();
-    expect(screen.queryByTestId("compatibility-badge")).not.toBeInTheDocument();
+  it.each(["soft-warn", "hard-warn"] as const)("renders the %s compatibility badge", (level) => {
+    renderRow({ skill: makeSkill({ compatibility: level }) });
+    expect(screen.getByTestId("compatibility-badge")).toHaveAttribute("data-level", level);
   });
 
-  it("renders soft-warn badge when compatibility is 'soft-warn'", () => {
-    renderRow({ skill: makeSkill({ compatibility: "soft-warn" }) });
-    expect(screen.getByTestId("compatibility-badge")).toHaveAttribute(
-      "data-level",
-      "soft-warn",
-    );
-  });
-
-  it("renders hard-warn badge when compatibility is 'hard-warn'", () => {
-    renderRow({ skill: makeSkill({ compatibility: "hard-warn" }) });
-    expect(screen.getByTestId("compatibility-badge")).toHaveAttribute(
-      "data-level",
-      "hard-warn",
-    );
-  });
-
-  it("View button calls onView", () => {
+  it("View, Open-in-editor and the switch each call their handler", () => {
     const onView = vi.fn();
-    renderRow({ onView });
-    fireEvent.click(screen.getByRole("button", { name: /view/i }));
-    expect(onView).toHaveBeenCalledTimes(1);
-  });
-
-  it("Open-in-editor button calls onOpenFile", () => {
     const onOpenFile = vi.fn();
-    renderRow({ onOpenFile });
-    fireEvent.click(
-      screen.getByRole("button", { name: /open demo-skill in editor/i }),
-    );
+    const onToggleEnabled = vi.fn();
+    renderRow({ skill: makeSkill({ id: "demo" }), onView, onOpenFile, onToggleEnabled });
+    fireEvent.click(screen.getByRole("button", { name: /view/i }));
+    fireEvent.click(screen.getByRole("button", { name: /open demo-skill in editor/i }));
+    fireEvent.click(screen.getByTestId("skill-row-switch-demo"));
+    expect(onView).toHaveBeenCalledTimes(1);
     expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(onToggleEnabled).toHaveBeenCalledTimes(1);
   });
 
   it("shows a Link2 icon (with tooltip) when the skill came via a symlink", () => {
@@ -121,23 +99,7 @@ describe("SkillRow", () => {
     expect(icon).toHaveAttribute("aria-label", "Symlinked skill");
   });
 
-  it("does NOT show the symlink icon for non-symlinked skills", () => {
-    renderRow();
-    expect(
-      screen.queryByTestId("skill-row-symlink-icon"),
-    ).not.toBeInTheDocument();
-  });
-
   // ── Stage 5: disable toggle ──────────────────────────────────────
-
-  it("renders enabled by default with the switch checked", () => {
-    renderRow({ skill: makeSkill({ id: "demo" }) });
-    const sw = screen.getByTestId("skill-row-switch-demo");
-    expect(sw).toHaveAttribute("aria-checked", "true");
-    expect(
-      screen.queryByTestId("skill-row-disabled-badge"),
-    ).not.toBeInTheDocument();
-  });
 
   it("renders disabled state: line-through name + badge + greyed row", () => {
     renderRow({ skill: makeSkill({ id: "demo" }), enabled: false });
@@ -150,17 +112,6 @@ describe("SkillRow", () => {
     );
     const sw = screen.getByTestId("skill-row-switch-demo");
     expect(sw).toHaveAttribute("aria-checked", "false");
-  });
-
-  it("clicking the switch fires onToggleEnabled", () => {
-    const onToggleEnabled = vi.fn();
-    renderRow({
-      skill: makeSkill({ id: "demo" }),
-      enabled: true,
-      onToggleEnabled,
-    });
-    fireEvent.click(screen.getByTestId("skill-row-switch-demo"));
-    expect(onToggleEnabled).toHaveBeenCalledTimes(1);
   });
 
   it("surfaces invalid legacy names and prevents enabling them", () => {

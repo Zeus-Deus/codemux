@@ -21,26 +21,13 @@ describe("pane registry", () => {
 
   // The browser is a deck pane, not a jump-out to a workspace pane: it
   // must be in the registry so the `+` menu builds it like any other, and
-  // it must NOT be conditional (there is always a browser to open).
-  it("declares the browser as an always-available pane", () => {
-    expect(PANE_REGISTRY.map((meta) => meta.id)).toContain("browser");
+  // it must NOT be conditional (there is always a browser to open). Dynamic
+  // workflows likewise stay independent of native orchestration.
+  it("resolves metadata by id, with browser and workflows always available", () => {
     expect(paneMeta("browser")?.label).toBe("Browser");
-    expect(paneMeta("browser")?.conditional).toBeUndefined();
-  });
-
-  it("keeps dynamic workflows independent of native orchestration", () => {
     expect(paneMeta("workflows")?.label).toBe("Workflows");
-    expect(paneMeta("workflows")?.conditional).toBeUndefined();
-    expect(paneMeta("orchestration")?.conditional).toBe(true);
-  });
-
-  it("lists exactly the availability-gated panes as conditional", () => {
-    expect([...CONDITIONAL_PANES]).toEqual(["tasks", "subagents", "side-chat", "orchestration"]);
-  });
-
-  it("resolves metadata by id and returns null for an unknown one", () => {
-    expect(paneMeta("changes")?.label).toBe("Changes");
     expect(paneMeta("nope" as never)).toBeNull();
+    expect([...CONDITIONAL_PANES]).toEqual(["tasks", "subagents", "side-chat", "orchestration"]);
   });
 });
 

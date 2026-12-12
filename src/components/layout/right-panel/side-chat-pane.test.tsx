@@ -115,17 +115,12 @@ describe("SideChatPane", () => {
     expect(screen.getByTestId("side-chat-model")).toHaveTextContent("GPT-5.6 Sol");
   });
 
-  it("renders the question as the transcript's user bubble", () => {
-    render(<SideChatPane chat={chat()} workspaceId="ws-1" cwd={null} />);
+  it("shows the question as the transcript's user bubble and the rendered answer", () => {
+    render(<SideChatPane chat={chat()} workspaceId="ws-1" cwd="/repo" />);
     const bubble = screen.getByText("What is the retry policy?").parentElement!;
     expect(bubble.className).toContain("conversation-text");
     expect(bubble.className).toContain("bg-soft");
     expect(screen.queryByTestId("revert-turn-button")).toBeNull();
-  });
-
-  it("shows the question and the rendered answer", () => {
-    render(<SideChatPane chat={chat()} workspaceId="ws-1" cwd="/repo" />);
-    expect(screen.getByText("What is the retry policy?")).toBeInTheDocument();
     expect(screen.getByTestId("markdown")).toHaveTextContent("Six attempts.");
   });
 
@@ -141,21 +136,15 @@ describe("SideChatPane", () => {
     expect(screen.getByRole("button", { name: "Send reply" })).toBeDisabled();
   });
 
-  it("sends a follow-up on Enter and clears the box", () => {
+  it("sends a trimmed follow-up on Enter and clears the box, but not on Shift+Enter", () => {
     render(<SideChatPane chat={chat()} workspaceId="ws-1" cwd={null} />);
     const box = screen.getByRole("textbox", { name: "Reply in this side chat" });
     fireEvent.change(box, { target: { value: "  and the backoff? " } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(sendSideChat).not.toHaveBeenCalled();
     fireEvent.keyDown(box, { key: "Enter" });
     expect(sendSideChat).toHaveBeenCalledWith("side-1", "and the backoff?");
     expect(box).toHaveValue("");
-  });
-
-  it("Shift+Enter does not send", () => {
-    render(<SideChatPane chat={chat()} workspaceId="ws-1" cwd={null} />);
-    const box = screen.getByRole("textbox", { name: "Reply in this side chat" });
-    fireEvent.change(box, { target: { value: "draft" } });
-    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
-    expect(sendSideChat).not.toHaveBeenCalled();
   });
 
   it("shows errors and disables the reply box once the fork ended", () => {

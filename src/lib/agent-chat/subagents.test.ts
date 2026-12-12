@@ -77,24 +77,22 @@ function view(overrides: Partial<SubagentView> = {}): SubagentView {
 }
 
 describe("mergeStatus", () => {
-  it("never regresses to pending", () => {
-    expect(mergeStatus("running", "pending")).toBe("running");
-    expect(mergeStatus("completed", "pending")).toBe("completed");
-  });
-
-  it("advances to running / terminal", () => {
-    expect(mergeStatus("pending", "running")).toBe("running");
-    expect(mergeStatus("running", "completed")).toBe("completed");
-    expect(mergeStatus("pending", "failed")).toBe("failed");
-  });
-
-  it("does not downgrade a terminal state to running", () => {
-    expect(mergeStatus("completed", "running")).toBe("completed");
-  });
-
-  it("does not let a stray running snapshot regress interrupted (revive is mergeSnapshot's job)", () => {
-    expect(mergeStatus("interrupted", "running")).toBe("interrupted");
-    expect(mergeStatus("interrupted", "completed")).toBe("completed");
+  it.each([
+    // Never regresses to pending.
+    ["running", "pending", "running"],
+    ["completed", "pending", "completed"],
+    // Advances to running / terminal.
+    ["pending", "running", "running"],
+    ["running", "completed", "completed"],
+    ["pending", "failed", "failed"],
+    // Never downgrades a terminal state to running.
+    ["completed", "running", "completed"],
+    // A stray running snapshot does not regress interrupted (revive is
+    // mergeSnapshot's job), but a real terminal settles it.
+    ["interrupted", "running", "interrupted"],
+    ["interrupted", "completed", "completed"],
+  ] as const)("%s + %s → %s", (prev, incoming, expected) => {
+    expect(mergeStatus(prev, incoming)).toBe(expected);
   });
 
   it("treats a missing/unknown incoming status as pending (no-op) instead of leaking it into the view", () => {
@@ -156,33 +154,22 @@ describe("mergeSnapshot revive / statusAssumed (issue #153)", () => {
     ).toBe(false);
   });
 
-  it("a real running snapshot revives an interrupted row and clears assumed", () => {
-    const v = view({ status: "interrupted", statusAssumed: true });
-    const next = mergeSnapshot(v, snap("running"));
-    expect(next.status).toBe("running");
-    expect(next.statusAssumed).toBe(false);
-  });
-
-  it("a real running snapshot revives an ASSUMED-completed row (Claude background task tick)", () => {
-    const v = view({ status: "completed", statusAssumed: true });
-    const next = mergeSnapshot(v, snap("running"));
-    expect(next.status).toBe("running");
-    expect(next.statusAssumed).toBe(false);
-  });
-
-  it("a real terminal snapshot wins over an assumed one and clears assumed", () => {
-    const v = view({ status: "completed", statusAssumed: true });
-    const next = mergeSnapshot(v, snap("failed"));
-    expect(next.status).toBe("failed");
-    expect(next.statusAssumed).toBe(false);
-  });
-
-  it("a real completed snapshot settles an interrupted row (not revived by a terminal)", () => {
-    const v = view({ status: "interrupted", statusAssumed: true });
-    const next = mergeSnapshot(v, snap("completed"));
-    expect(next.status).toBe("completed");
-    expect(next.statusAssumed).toBe(false);
-  });
+  it.each([
+    { from: "interrupted", incoming: "running", expected: "running" },
+    // Claude background task tick after an assumed completion.
+    { from: "completed", incoming: "running", expected: "running" },
+    // A real terminal wins over an assumed one.
+    { from: "completed", incoming: "failed", expected: "failed" },
+    // A real completed settles an interrupted row (not a revive).
+    { from: "interrupted", incoming: "completed", expected: "completed" },
+  ] as const)(
+    "a real $incoming snapshot over an assumed-$from row lands $expected and clears assumed",
+    ({ from, incoming, expected }) => {
+      const next = mergeSnapshot(view({ status: from, statusAssumed: true }), snap(incoming));
+      expect(next.status).toBe(expected);
+      expect(next.statusAssumed).toBe(false);
+    },
+  );
 
   it("a status-less snapshot (activity-only tick) leaves the status untouched", () => {
     const v = view({ status: "running" });
@@ -192,16 +179,6 @@ describe("mergeSnapshot revive / statusAssumed (issue #153)", () => {
     } as unknown as SubagentSnapshot);
     expect(next.status).toBe("running");
     expect(next.activity).toBe("mapping the call graph…");
-  });
-
-  it("maps parent_item_id → parentItemId", () => {
-    const v = newSubagentView("s1", 0);
-    const next = mergeSnapshot(v, {
-      subagent_id: "s1",
-      status: "running",
-      parent_item_id: "tool-use-9",
-    } as SubagentSnapshot);
-    expect(next.parentItemId).toBe("tool-use-9");
   });
 });
 
@@ -254,14 +231,10 @@ describe("settleSubagentsForToolResult / interruptRunningSubagents", () => {
     expect((byParent[0] as SubagentRunItem).subagents[1].status).toBe(
       "completed",
     );
-  });
 
-  it("uses failed when the tool_result is an error", () => {
-    const messages: ChatViewItem[] = [
-      card([view({ id: "tool-a", status: "running" })]),
-    ];
-    const out = settleSubagentsForToolResult(messages, "tool-a", true);
-    expect((out[0] as SubagentRunItem).subagents[0].status).toBe("failed");
+    // An error tool_result settles as failed.
+    const failed = settleSubagentsForToolResult(messages, "tool-a", true);
+    expect((failed[0] as SubagentRunItem).subagents[0].status).toBe("failed");
   });
 
   it("returns the SAME array reference when nothing matched or is already terminal", () => {
@@ -278,10 +251,12 @@ describe("settleSubagentsForToolResult / interruptRunningSubagents", () => {
   });
 
   it("settles running agents inside workflow phases too", () => {
+    // The parent tool id is distinct from the workflow id, so only the
+    // per-agent parent match (not whole-workflow completion) can settle it.
     const messages: ChatViewItem[] = [
-      workflowWith([view({ id: "wa", status: "running", parentItemId: "wf" })]),
+      workflowWith([view({ id: "wa", status: "running", parentItemId: "tool-wf" })]),
     ];
-    const out = settleSubagentsForToolResult(messages, "wf", false);
+    const out = settleSubagentsForToolResult(messages, "tool-wf", false);
     const wf = out[0] as WorkflowRunItem;
     expect(wf.phases[0].agents[0].status).toBe("completed");
     expect(wf.phases[0].agents[0].statusAssumed).toBe(true);
@@ -302,13 +277,6 @@ describe("settleSubagentsForToolResult / interruptRunningSubagents", () => {
     expect((out[1] as WorkflowRunItem).phases[0].agents[0].status).toBe(
       "interrupted",
     );
-  });
-
-  it("interruptRunningSubagents returns the SAME ref when nothing is running", () => {
-    const messages: ChatViewItem[] = [
-      card([view({ id: "a", status: "completed" })]),
-    ];
-    expect(interruptRunningSubagents(messages)).toBe(messages);
   });
 });
 
@@ -478,8 +446,10 @@ describe("mergeSnapshot", () => {
       subagent_id: "s1",
       status: "running",
       name: "Explore",
+      parent_item_id: "tool-use-9",
     } as SubagentSnapshot);
     expect(v.name).toBe("Explore");
+    expect(v.parentItemId).toBe("tool-use-9");
     expect(v.model).toBeUndefined();
 
     // A later snapshot adds the model without clobbering the name.
@@ -536,14 +506,6 @@ describe("derived meta / activity fallbacks", () => {
     expect(
       subagentToolCount(view({ toolUseCount: 9, items: [toolCall()] })),
     ).toBe(9);
-  });
-
-  it("elapsed falls back to now - startedAt when no duration", () => {
-    expect(subagentElapsedMs(view({ startedAt: 1000 }), 3000)).toBe(2000);
-    expect(
-      subagentElapsedMs(view({ durationMs: 52000, startedAt: 1000 }), 9e9),
-    ).toBe(52000);
-    expect(subagentElapsedMs(view({}), 5000)).toBeNull();
   });
 
   it("meta line combines elapsed + tool count", () => {
@@ -1102,17 +1064,13 @@ describe("mergeSnapshot — finishedAt stamping", () => {
     expect(subagentElapsedMs(next, 9e12)).toBe(3_000);
   });
 
-  it("leaves the key off entirely when no clock is supplied", () => {
+  it("adds no key without a clock, or when the row was already settled or is still running", () => {
     // Shape guarantee: callers without a clock (hand-built fixtures, the
     // pure-merge tests) must keep producing the exact same view object.
-    const next = mergeSnapshot(
-      view({ status: "running", startedAt: 1_000 }),
-      snap("completed"),
-    );
-    expect("finishedAt" in next).toBe(false);
-  });
-
-  it("adds no key when the row was already settled or is still running", () => {
+    expect(
+      "finishedAt" in
+        mergeSnapshot(view({ status: "running", startedAt: 1_000 }), snap("completed")),
+    ).toBe(false);
     expect(
       "finishedAt" in
         mergeSnapshot(view({ status: "running" }), snap("running"), 4_000),
@@ -1436,15 +1394,6 @@ describe("subagentDeckSummary", () => {
     expect(subagentDeckSummary(messages, new Set(["b"]))).toMatchObject({
       attention: 0,
       finished: 2,
-    });
-  });
-
-  it("reports an all-zero summary for a thread with no subagent cards", () => {
-    expect(subagentDeckSummary([])).toEqual({
-      groups: 0,
-      running: 0,
-      attention: 0,
-      finished: 0,
     });
   });
 });

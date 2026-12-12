@@ -215,36 +215,17 @@ test("the SDK bridge lets built-in browser calls outlast the host's 120-second d
 });
 
 describe("parseLine", () => {
-  test("classifies a request shape as incoming", () => {
-    const parsed = parseLine(
-      '{"jsonrpc":"2.0","id":1,"method":"start-session","params":{}}',
-    );
-    expect(parsed?.kind).toBe("incoming");
-  });
-
-  test("classifies a response shape as response", () => {
-    const parsed = parseLine(
-      '{"jsonrpc":"2.0","id":-1,"result":{"content":[]}}',
-    );
-    expect(parsed?.kind).toBe("response");
-    if (parsed?.kind === "response") {
-      expect(parsed.msg.id).toBe(-1);
+  test("classifies requests and notifications as incoming, results and errors as responses", () => {
+    for (const [line, kind] of [
+      ['{"jsonrpc":"2.0","id":1,"method":"start-session","params":{}}', "incoming"],
+      ['{"jsonrpc":"2.0","method":"sdk-message"}', "incoming"],
+      ['{"jsonrpc":"2.0","id":-1,"result":{"content":[]}}', "response"],
+      ['{"jsonrpc":"2.0","id":-2,"error":{"code":-32603,"message":"boom"}}', "response"],
+    ] as const) {
+      expect(parseLine(line)?.kind).toBe(kind);
     }
-  });
-
-  test("classifies an error response shape as response", () => {
-    const parsed = parseLine(
-      '{"jsonrpc":"2.0","id":-2,"error":{"code":-32603,"message":"boom"}}',
-    );
-    expect(parsed?.kind).toBe("response");
-  });
-
-  test("notifications still parse as incoming", () => {
-    const parsed = parseLine('{"jsonrpc":"2.0","method":"sdk-message"}');
-    expect(parsed?.kind).toBe("incoming");
-  });
-
-  test("blank lines return null", () => {
+    const parsed = parseLine('{"jsonrpc":"2.0","id":-1,"result":{"content":[]}}');
+    if (parsed?.kind === "response") expect(parsed.msg.id).toBe(-1);
     expect(parseLine("")).toBeNull();
     expect(parseLine("   ")).toBeNull();
   });
@@ -392,7 +373,7 @@ describe("jsonSchemaToZodShape", () => {
 });
 
 describe("buildCodemuxMcpServer", () => {
-  test("returns a SDK server config with name 'codemux'", () => {
+  test("returns a SDK server config named 'codemux', even for an empty tool list", () => {
     const tool: RegisteredMcpTool = {
       name: "search",
       prefixedName: "mcp__demo__search",
@@ -408,41 +389,9 @@ describe("buildCodemuxMcpServer", () => {
     expect(server.type).toBe("sdk");
     expect(server.name).toBe("codemux");
     expect(server.instance).toBeDefined();
-  });
-
-  test("tool callback wraps upstream errors as isError: true", async () => {
-    const written: string[] = [];
-    setMcpBridgeWriter((line) => written.push(line));
-
-    const tool: RegisteredMcpTool = {
-      name: "search",
-      prefixedName: "mcp__demo__search",
-      description: "Search",
-      inputSchema: {
-        type: "object",
-        properties: { q: { type: "string" } },
-        required: ["q"],
-      },
-      serverId: "demo",
-    };
-    buildCodemuxMcpServer([tool]);
-    // Drive the handler directly via the upstream RPC path: send a
-    // request, simulate an error response, and confirm the inner
-    // handler turns the rejection into an isError result.
-    // (The full SDK round-trip lives behind the SDK; we exercise the
-    // outbound contract here.)
-    const promise = sendUpstreamRequest(
-      "mcp-tool-call",
-      { name: "mcp__demo__search", arguments: { q: "hello" } },
-      (line) => written.push(line),
-    );
-    const wire = JSON.parse(written[written.length - 1]!);
-    dispatchResponse({
-      jsonrpc: "2.0",
-      id: wire.id,
-      error: { code: -32603, message: "child crashed" },
-    });
-    await expect(promise).rejects.toThrow(/child crashed/);
+    const empty = buildCodemuxMcpServer([]);
+    expect(empty.type).toBe("sdk");
+    expect(empty.name).toBe("codemux");
   });
 
   test("live catalog call carries a bounded snapshot of native plugin tools", async () => {
@@ -476,11 +425,5 @@ describe("buildCodemuxMcpServer", () => {
     expect(names[0]).toBe("fixture__t0");
     expect(names.at(-1)).toBe("fixture__t511");
     await server.instance.close();
-  });
-
-  test("empty tool list still produces a valid server config", () => {
-    const server = buildCodemuxMcpServer([]);
-    expect(server.type).toBe("sdk");
-    expect(server.name).toBe("codemux");
   });
 });

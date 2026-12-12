@@ -126,6 +126,24 @@ function makePreview(
   };
 }
 
+const NO_HOST: Partial<AdoptionPreview> = {
+  can_host_adopt: false,
+  host_configured: false,
+  host_label: null,
+};
+const LANDING_PATH = "/home/zeus/.codemux/worktrees/codemux/feature-x";
+
+function openDialog(
+  preview: Partial<AdoptionPreview> = {},
+  row: Partial<WorkspaceSyncView> = {},
+  onOpenChange: (open: boolean) => void = () => {},
+) {
+  mockPreview.mockResolvedValue(makePreview(preview));
+  return render(
+    <PullToDeviceDialog syncRow={makeSyncRow(row)} onOpenChange={onOpenChange} />,
+  );
+}
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -154,13 +172,7 @@ describe("PullToDeviceDialog", () => {
   });
 
   it("renders the host-backed summary when preview returns can_host_adopt", async () => {
-    mockPreview.mockResolvedValue(makePreview());
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow()}
-        onOpenChange={() => {}}
-      />,
-    );
+    openDialog();
     await waitFor(() => expect(mockPreview).toHaveBeenCalledWith("42"));
     // Radix Dialog portals content to document.body — use `screen`
     // rather than the container returned by `render`.
@@ -168,55 +180,30 @@ describe("PullToDeviceDialog", () => {
       expect(screen.getAllByText(/homedesk/).length).toBeGreaterThan(0),
     );
     expect(screen.getByText("feature-x")).toBeInTheDocument();
-    expect(
-      screen.getByText("/home/zeus/.codemux/worktrees/codemux/feature-x"),
-    ).toBeInTheDocument();
+    expect(screen.getByText(LANDING_PATH)).toBeInTheDocument();
     // "What this does" should be pre-expanded on first pull
     // (localStorage flag absent).
     expect(
       screen.getByText(/Copies the workspace files from/i),
     ).toBeInTheDocument();
-    // Pull button is enabled.
     expect(screen.queryByText("Pull workspace")).toBeInTheDocument();
   });
 
   it("renders 'configure the device first' when host isn't on this device and no clone fallback applies", async () => {
-    mockPreview.mockResolvedValue(
-      makePreview({
-        can_host_adopt: false,
-        // Force clone-fallback OFF so the host-not-configured block
-        // is the variant rendered (the dialog now picks clone over
-        // host-not-configured when project_remote is set).
-        can_clone_adopt: false,
-        host_configured: false,
-        host_label: null,
-      }),
-    );
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow()}
-        onOpenChange={() => {}}
-      />,
-    );
+    // Force clone-fallback OFF so the host-not-configured block is the
+    // variant rendered (the dialog picks clone over host-not-configured
+    // when project_remote is set).
+    openDialog({ ...NO_HOST, can_clone_adopt: false });
     await waitFor(() =>
       expect(
         screen.getByText(/haven't configured here yet/i),
       ).toBeInTheDocument(),
     );
-    // Pull button is NOT shown when host is missing.
     expect(screen.queryByText("Pull workspace")).toBeNull();
   });
 
   it("renders 'path in use' when the suggested path collides with a local workspace", async () => {
-    mockPreview.mockResolvedValue(
-      makePreview({ is_path_in_use: true }),
-    );
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow()}
-        onOpenChange={() => {}}
-      />,
-    );
+    openDialog({ is_path_in_use: true });
     await waitFor(() =>
       expect(screen.getByText(/already using/i)).toBeInTheDocument(),
     );
@@ -229,68 +216,39 @@ describe("PullToDeviceDialog", () => {
     // the same project. Pulling would silently create a parallel
     // copy of work — so the dialog must NOT show the Pull button and
     // must offer to open the existing local workspace instead.
-    mockPreview.mockResolvedValue(
-      makePreview({
-        same_branch_project_exists_at: "workspace-local-77",
-      }),
-    );
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow()}
-        onOpenChange={() => {}}
-      />,
-    );
+    openDialog({ same_branch_project_exists_at: "workspace-local-77" });
     await waitFor(() =>
       expect(
         screen.getByText(/already have this branch open on this device/i),
       ).toBeInTheDocument(),
     );
-    // The "create parallel copy" warning must be present — that's the
-    // user-facing explanation for why Pull is gone.
     expect(
       screen.getByText(/create a parallel copy of work/i),
     ).toBeInTheDocument();
-    // Pull button is hidden.
     expect(screen.queryByText("Pull workspace")).toBeNull();
-    // Clicking "Open the existing workspace" activates the local one.
     fireEvent.click(screen.getByText("Open the existing workspace"));
     expect(mockActivate).toHaveBeenCalledWith("workspace-local-77");
   });
 
   it("offers 'Open it' when the row is already adopted on this device", async () => {
-    mockPreview.mockResolvedValue(
-      makePreview({ already_adopted_workspace_id: "workspace-42" }),
-    );
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow()}
-        onOpenChange={() => {}}
-      />,
-    );
+    openDialog({ already_adopted_workspace_id: "workspace-42" });
     await waitFor(() =>
       expect(
         screen.getByText(/already pulled this workspace/i),
       ).toBeInTheDocument(),
     );
-    const openBtn = screen.getByText("Open it");
-    fireEvent.click(openBtn);
+    fireEvent.click(screen.getByText("Open it"));
     expect(mockActivate).toHaveBeenCalledWith("workspace-42");
   });
 
   it("calls workspacesAdoptSynced and closes the dialog on submit", async () => {
-    mockPreview.mockResolvedValue(makePreview());
     mockAdopt.mockResolvedValue({
       workspace_id: "workspace-99",
-      worktree_path: "/home/zeus/.codemux/worktrees/codemux/feature-x",
+      worktree_path: LANDING_PATH,
       message: "Workspace pulled back from homedesk",
     });
     const onOpenChange = vi.fn();
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow()}
-        onOpenChange={onOpenChange}
-      />,
-    );
+    openDialog({}, {}, onOpenChange);
     await waitFor(() => expect(screen.getByText("Pull workspace")).toBeInTheDocument());
 
     fireEvent.click(screen.getByText("Pull workspace"));
@@ -306,45 +264,24 @@ describe("PullToDeviceDialog", () => {
     } catch {
       // skip if localStorage unavailable
     }
-    mockPreview.mockResolvedValue(makePreview());
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow()}
-        onOpenChange={() => {}}
-      />,
-    );
-    // Wait for the preview-driven render. "Will land" path is a
-    // good marker — only the host-backed form variant renders it.
+    openDialog();
+    // The landing path only renders in the host-backed form variant.
     await waitFor(() =>
-      expect(
-        screen.getByText(
-          "/home/zeus/.codemux/worktrees/codemux/feature-x",
-        ),
-      ).toBeInTheDocument(),
+      expect(screen.getByText(LANDING_PATH)).toBeInTheDocument(),
     );
-    // The detail bullets should NOT be visible by default this time.
     expect(screen.queryByText(/Copies the workspace files from/i)).toBeNull();
-    // The toggle is still there.
     expect(screen.getByText("What this does")).toBeInTheDocument();
   });
 
   // ── Phase-3 clone-fallback variant ───────────────────────────
 
-  it("renders the clone-fallback variant when no shared host but project_remote is set", async () => {
-    mockPreview.mockResolvedValue(
-      makePreview({
-        can_host_adopt: false,
-        can_clone_adopt: true,
-        host_configured: false,
-        host_label: null,
-      }),
-    );
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow({ host_server_id: null })}
-        onOpenChange={() => {}}
-      />,
-    );
+  it("offers the clone fallback without a shared host and submits through workspacesAdoptViaClone", async () => {
+    mockAdoptClone.mockResolvedValue({
+      workspace_id: "workspace-cloned",
+      worktree_path: LANDING_PATH,
+      message: "Cloned",
+    });
+    openDialog({ ...NO_HOST, can_clone_adopt: true }, { host_server_id: null });
     await waitFor(() =>
       expect(
         screen.getByText(/We'll clone it from git/i),
@@ -355,32 +292,6 @@ describe("PullToDeviceDialog", () => {
         /Uncommitted work on the other device will NOT come over/i,
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Clone and open")).toBeInTheDocument();
-  });
-
-  it("calls workspacesAdoptViaClone (not workspacesAdoptSynced) when submitting in clone mode", async () => {
-    mockPreview.mockResolvedValue(
-      makePreview({
-        can_host_adopt: false,
-        can_clone_adopt: true,
-        host_configured: false,
-        host_label: null,
-      }),
-    );
-    mockAdoptClone.mockResolvedValue({
-      workspace_id: "workspace-cloned",
-      worktree_path: "/home/zeus/.codemux/worktrees/codemux/feature-x",
-      message: "Cloned",
-    });
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow({ host_server_id: null })}
-        onOpenChange={() => {}}
-      />,
-    );
-    await waitFor(() =>
-      expect(screen.getByText("Clone and open")).toBeInTheDocument(),
-    );
     fireEvent.click(screen.getByText("Clone and open"));
     await waitFor(() =>
       expect(mockAdoptClone).toHaveBeenCalledWith("42"),
@@ -389,22 +300,9 @@ describe("PullToDeviceDialog", () => {
   });
 
   it("renders the no-options block when neither host_configured nor can_clone_adopt", async () => {
-    mockPreview.mockResolvedValue(
-      makePreview({
-        can_host_adopt: false,
-        can_clone_adopt: false,
-        host_configured: false,
-        host_label: null,
-      }),
-    );
-    render(
-      <PullToDeviceDialog
-        syncRow={makeSyncRow({
-          host_server_id: null,
-          project_remote: null,
-        })}
-        onOpenChange={() => {}}
-      />,
+    openDialog(
+      { ...NO_HOST, can_clone_adopt: false },
+      { host_server_id: null, project_remote: null },
     );
     await waitFor(() =>
       expect(

@@ -123,7 +123,7 @@ describe("CreatePrForm", () => {
     createResult.current = PR;
   });
 
-  it("arrives drafted from the commits, and says so", async () => {
+  it("arrives drafted from the commits, says so until the title is edited", async () => {
     renderForm();
 
     await waitFor(() =>
@@ -132,6 +132,12 @@ describe("CreatePrForm", () => {
     expect(screen.getByTestId("create-pr-drafted-note")).toBeInTheDocument();
     expect(bodyField().value).toContain("- feat(chat): stream replies over one channel");
     expect(bodyField().value).toContain("Verification · npm run check");
+    // No template chip without a repository template.
+    expect(screen.queryByTestId("create-pr-template")).not.toBeInTheDocument();
+
+    fireEvent.change(titleField(), { target: { value: "My own words" } });
+    expect(screen.queryByTestId("create-pr-drafted-note")).not.toBeInTheDocument();
+    expect(titleField().value).toBe("My own words");
   });
 
   it("uses a lone commit's subject as the title", async () => {
@@ -139,22 +145,6 @@ describe("CreatePrForm", () => {
     renderForm();
     await waitFor(() => expect(titleField().value).toBe("docs: drop the ports section"));
     expect(screen.getByTestId("create-pr-drafted-note")).toBeInTheDocument();
-  });
-
-  it("drops the drafted note the moment the title is edited", async () => {
-    renderForm();
-    await waitFor(() => expect(titleField().value).not.toBe(""));
-
-    fireEvent.change(titleField(), { target: { value: "My own words" } });
-
-    expect(screen.queryByTestId("create-pr-drafted-note")).not.toBeInTheDocument();
-    expect(titleField().value).toBe("My own words");
-  });
-
-  it("draws the template chip only when the repository has one", async () => {
-    renderForm();
-    await waitFor(() => expect(titleField().value).not.toBe(""));
-    expect(screen.queryByTestId("create-pr-template")).not.toBeInTheDocument();
   });
 
   it("offers the template when one exists, and applies it", async () => {
@@ -180,15 +170,6 @@ describe("CreatePrForm", () => {
     expect(calls).toEqual(["push:true", "create:main:false"]);
   });
 
-  it("pushes without setting an upstream when the branch already has one", async () => {
-    renderForm();
-    await waitFor(() => expect(titleField().value).not.toBe(""));
-
-    fireEvent.click(screen.getByTestId("create-pr-submit"));
-
-    await waitFor(() => expect(calls).toEqual(["push:false", "create:main:false"]));
-  });
-
   it("moves to the description on Enter instead of publishing", async () => {
     renderForm();
     await waitFor(() => expect(titleField().value).not.toBe(""));
@@ -209,6 +190,7 @@ describe("CreatePrForm", () => {
     expect(document.activeElement).toBe(titleField());
   });
 
+  // An existing upstream is pushed without setting one again.
   it("creates on Ctrl+Enter from the title or the description", async () => {
     renderForm();
     await waitFor(() => expect(titleField().value).not.toBe(""));

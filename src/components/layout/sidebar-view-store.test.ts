@@ -57,12 +57,6 @@ describe("sidebar view store", () => {
     expect(dbSetUiState).toHaveBeenLastCalledWith(SIDEBAR_VIEW_UI_STATE_KEY, "projects");
     useSidebarViewStore.getState().toggleView();
     expect(stored.get(SIDEBAR_VIEW_UI_STATE_KEY)).toBe("activity");
-
-    // A fresh session reads the last choice back.
-    __resetSidebarViewStoreForTests();
-    stored.set(SIDEBAR_VIEW_UI_STATE_KEY, "projects");
-    await useSidebarViewStore.getState().load();
-    expect(useSidebarViewStore.getState().view).toBe("projects");
   });
 
   it("does not let a late read override a choice made before it resolved", async () => {

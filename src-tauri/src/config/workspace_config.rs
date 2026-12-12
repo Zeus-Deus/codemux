@@ -566,24 +566,24 @@ mod tests {
 
     #[test]
     fn test_read_config_from_workspace_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join(".codemux");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(
-            config_dir.join("config.json"),
-            r#"{"setup": ["npm install"], "teardown": ["echo bye"]}"#,
-        )
-        .unwrap();
-
-        let config = read_workspace_config(dir.path()).unwrap();
+        let read = |json: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(json) = json {
+                let config_dir = dir.path().join(".codemux");
+                fs::create_dir_all(&config_dir).unwrap();
+                fs::write(config_dir.join("config.json"), json).unwrap();
+            }
+            read_workspace_config(dir.path())
+        };
+        let config = read(Some(r#"{"setup": ["npm install"], "teardown": ["echo bye"]}"#)).unwrap();
         assert_eq!(config.setup, vec!["npm install"]);
         assert_eq!(config.teardown, vec!["echo bye"]);
-    }
+        assert_eq!(config.run, None);
 
-    #[test]
-    fn test_read_config_returns_none_when_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(read_workspace_config(dir.path()).is_none());
+        let config = read(Some(r#"{"setup": ["npm install"], "teardown": [], "run": "npm run dev"}"#)).unwrap();
+        assert_eq!(config.run, Some("npm run dev".to_string()));
+
+        assert!(read(None).is_none());
     }
 
     #[test]
@@ -675,37 +675,6 @@ mod tests {
 
         let result = find_git_root(dir.path());
         assert_eq!(result, None);
-    }
-
-    #[test]
-    fn test_read_config_with_run_field() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join(".codemux");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(
-            config_dir.join("config.json"),
-            r#"{"setup": ["npm install"], "teardown": [], "run": "npm run dev"}"#,
-        )
-        .unwrap();
-
-        let config = read_workspace_config(dir.path()).unwrap();
-        assert_eq!(config.setup, vec!["npm install"]);
-        assert_eq!(config.run, Some("npm run dev".to_string()));
-    }
-
-    #[test]
-    fn test_read_config_without_run_field() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join(".codemux");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(
-            config_dir.join("config.json"),
-            r#"{"setup": ["npm install"], "teardown": ["echo bye"]}"#,
-        )
-        .unwrap();
-
-        let config = read_workspace_config(dir.path()).unwrap();
-        assert_eq!(config.run, None);
     }
 
     #[test]

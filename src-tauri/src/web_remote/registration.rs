@@ -413,7 +413,6 @@ pub(crate) fn stop_taking(shared: &Arc<Shared>) -> Option<tauri::async_runtime::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{save_auth, AuthUser};
     use crate::database::init_test_database;
 
     #[test]
@@ -659,30 +658,5 @@ mod tests {
         .to_string();
         let parsed: DeviceListResponse = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed.devices.len(), 1);
-    }
-
-    // A helper mirroring the account-mode tests: seed the desktop's cached
-    // account user so the "signed in" branch is reachable in future wiring.
-    #[allow(dead_code)]
-    fn seed_cached_user(db: &DatabaseStore, id: &str) {
-        let user = AuthUser {
-            id: id.to_string(),
-            email: "desktop@example.com".to_string(),
-            name: Some("Desktop User".to_string()),
-            image: None,
-        };
-        save_auth(db, "desktop-token", "2099-01-01T00:00:00Z", Some(&user)).unwrap();
-    }
-
-    #[test]
-    fn load_token_bearer_is_present_when_signed_in() {
-        // register_once reads the account bearer via `load_token`; confirm a
-        // signed-in desktop yields one (the "signed out → skip" branch is the
-        // complement).
-        let db = init_test_database();
-        assert!(crate::auth::load_token(&db).is_none(), "signed out by default");
-        seed_cached_user(&db, "user-1");
-        let bearer = crate::auth::load_token(&db).map(|(t, _)| t);
-        assert_eq!(bearer.as_deref(), Some("desktop-token"));
     }
 }

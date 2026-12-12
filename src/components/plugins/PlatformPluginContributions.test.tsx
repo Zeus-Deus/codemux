@@ -74,21 +74,18 @@ describe("PlatformPluginContributions", () => {
     }
   });
 
-  it("withdraws every entry point at once when the plugin stops, and in safe mode", () => {
+  it("withdraws every entry point at once when the plugin stops, says so once, and stays withdrawn in safe mode", () => {
     render(<PlatformPluginContributions />);
-    setCatalogue({ installations: [{ ...plugin, status: "quarantined", error: "Crashed 3 times" }] });
+    const stopped = { installations: [{ ...plugin, status: "quarantined" as const, error: "Crashed 3 times" }] };
+    setCatalogue(stopped);
     expect(ids(PALETTE_AREA).some((id) => id.startsWith("@inst-1:"))).toBe(false);
     expect(ids(RIGHT_PANEL_AREA)).not.toContain("@inst-1:view.panel");
-    setCatalogue({ installations: [plugin], executionDisabled: true });
-    expect(ids(PALETTE_AREA).some((id) => id.startsWith("@inst-1:"))).toBe(false);
-  });
-
-  it("says once that a plugin stopped, with a way to its details", () => {
-    render(<PlatformPluginContributions />);
-    setCatalogue({ installations: [{ ...plugin, status: "quarantined", error: "Crashed 3 times" }] });
+    // One toast, with a way to its details, however often the host repeats it.
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error.mock.calls[0]![0]).toBe("Realm needs attention");
-    setCatalogue({ installations: [{ ...plugin, status: "quarantined", error: "Crashed 3 times" }] });
+    setCatalogue(stopped);
     expect(toast.error).toHaveBeenCalledTimes(1);
+    setCatalogue({ installations: [plugin], executionDisabled: true });
+    expect(ids(PALETTE_AREA).some((id) => id.startsWith("@inst-1:"))).toBe(false);
   });
 });

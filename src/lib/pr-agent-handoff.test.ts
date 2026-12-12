@@ -154,10 +154,7 @@ describe("buildHandoffPrompt — failing check", () => {
     expect(prompt).toContain("web-checks (windows-latest)");
     expect(prompt).toContain("AssertionError: expected 2 calls, received 1");
     expect(prompt).toContain("https://github.com/acme/app/actions/runs/9");
-  });
-
-  it("asks for the smallest relevant verification, not the whole suite", () => {
-    const prompt = buildHandoffPrompt(req(task));
+    // Asks for the smallest relevant verification, not the whole suite.
     expect(prompt).toContain("smallest relevant check");
     expect(prompt).toContain("AGENTS.md");
     expect(prompt).toMatch(/push to `fix-windows-shutdown`/);
@@ -525,12 +522,9 @@ describe("handOffToAgent — routes", () => {
     // handoff must not let the instruction evaporate.
     expect(out.route).toBe("adopted");
     expect(mockApplyPreset).toHaveBeenCalledTimes(1);
-    const [wsId, , mode, prompt] = mockApplyPreset.mock.calls[0];
-    expect(wsId).toBe("ws-adopted");
-    expect(mode).toBe("current_terminal");
-    expect(prompt).toBeNull();
-    expect(mockApplyPreset.mock.calls[0][5]).toBe(true);
-    expect(mockApplyPreset.mock.calls[0][6]).toBe("tab-1");
+    expect(mockApplyPreset).toHaveBeenCalledWith(
+      "ws-adopted", "builtin-claude", "current_terminal", null, null, true, "tab-1",
+    );
     expect(Object.values(useChatDraftStore.getState().draftsById)[0].inputDraft).toBe(out.prompt);
   });
 
@@ -561,17 +555,13 @@ describe("handOffToAgent — routes", () => {
     expect(saved.manualPromptRequired).toBe(false);
   });
 
-  it("uses the remembered agent preset when there is one", async () => {
-    lastSelectedAgentId = "builtin-claude";
-    await handOffToAgent(req(CHECK_TASK, { currentWorkspaceId: "ws-here" }));
-    expect(mockApplyPreset.mock.calls[0][1]).toBe("builtin-claude");
-  });
-
   it("refuses to route a PR with no head branch", async () => {
     await expect(
       handOffToAgent(req(CHECK_TASK, { pr: { ...PR, head_branch: null } })),
     ).rejects.toThrow(/head branch/);
     expect(mockCreateWorktree).not.toHaveBeenCalled();
+    // The timeline is a record of what happened, not of what was tried.
+    expect(usePrAgentRunsStore.getState().runs).toEqual([]);
   });
 });
 
@@ -616,13 +606,5 @@ describe("handOffToAgent — the run it records", () => {
       ),
     );
     expect(usePrAgentRunsStore.getState().runs[0].summary).toBe("AGENTS.md:12");
-  });
-
-  it("records nothing when the handoff never started a thread", async () => {
-    await expect(
-      handOffToAgent(req(CHECK_TASK, { pr: { ...PR, head_branch: null } })),
-    ).rejects.toThrow();
-    // The timeline is a record of what happened, not of what was tried.
-    expect(usePrAgentRunsStore.getState().runs).toEqual([]);
   });
 });

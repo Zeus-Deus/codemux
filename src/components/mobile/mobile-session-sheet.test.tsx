@@ -109,14 +109,21 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-function show() {
-  render(
+function sheet(
+  props: Partial<Parameters<typeof MobileSessionSheet>[0]> = {},
+) {
+  return (
     <MobileSessionSheet
       workspace={workspace}
       open
       onOpenChange={mocks.onOpenChange}
-    />,
+      {...props}
+    />
   );
+}
+
+function show(props: Partial<Parameters<typeof MobileSessionSheet>[0]> = {}) {
+  return render(sheet(props));
 }
 
 describe("MobileSessionSheet", () => {
@@ -125,41 +132,15 @@ describe("MobileSessionSheet", () => {
     document.body.append(trigger);
     trigger.focus();
     const returnFocusRef = { current: trigger };
-    const view = render(
-      <MobileSessionSheet
-        workspace={workspace}
-        open
-        onOpenChange={mocks.onOpenChange}
-        returnFocusRef={returnFocusRef}
-      />,
-    );
-    view.rerender(
-      <MobileSessionSheet
-        workspace={workspace}
-        open={false}
-        onOpenChange={mocks.onOpenChange}
-        returnFocusRef={returnFocusRef}
-      />,
-    );
+    const view = show({ returnFocusRef });
+    view.rerender(sheet({ open: false, returnFocusRef }));
     await waitFor(() => expect(trigger).toHaveFocus());
     trigger.remove();
   });
 
   it("dismisses when the launcher activates a different tab", () => {
-    const view = render(
-      <MobileSessionSheet
-        workspace={workspace}
-        open
-        onOpenChange={mocks.onOpenChange}
-      />,
-    );
-    view.rerender(
-      <MobileSessionSheet
-        workspace={{ ...workspace, active_tab_id: "new-chat" }}
-        open
-        onOpenChange={mocks.onOpenChange}
-      />,
-    );
+    const view = show();
+    view.rerender(sheet({ workspace: { ...workspace, active_tab_id: "new-chat" } }));
     expect(mocks.onOpenChange).toHaveBeenCalledWith(false);
   });
 
@@ -170,22 +151,10 @@ describe("MobileSessionSheet", () => {
         resolvePane = resolve;
       }),
     );
-    const view = render(
-      <MobileSessionSheet
-        workspace={{ ...workspace, active_tab_id: "editor" }}
-        open
-        onOpenChange={mocks.onOpenChange}
-      />,
-    );
+    const view = show({ workspace: { ...workspace, active_tab_id: "editor" } });
     fireEvent.click(screen.getByRole("button", { name: "Open Preview" }));
     await waitFor(() => expect(mocks.activatePane).toHaveBeenCalledWith("p2"));
-    view.rerender(
-      <MobileSessionSheet
-        workspace={workspace}
-        open
-        onOpenChange={mocks.onOpenChange}
-      />,
-    );
+    view.rerender(sheet());
     expect(mocks.onOpenChange).not.toHaveBeenCalled();
     await act(async () => resolvePane());
     expect(mocks.onOpenChange).toHaveBeenCalledWith(false);

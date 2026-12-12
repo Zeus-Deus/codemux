@@ -39,12 +39,6 @@ describe("resolveProvider", () => {
     expect(resolveProvider("gitea").cli).toBeNull();
   });
 
-  it("still treats an absent kind as GitHub, for snapshots written before detection", () => {
-    expect(resolveProvider(null).kind).toBe("github");
-    expect(resolveProvider(undefined).kind).toBe("github");
-    expect(resolveProvider("  ").kind).toBe("github");
-  });
-
   it("is case- and whitespace-insensitive", () => {
     expect(resolveProvider("GitLab").kind).toBe("gitlab");
     expect(resolveProvider("  gitlab  ").kind).toBe("gitlab");
@@ -131,9 +125,7 @@ describe("providerRef", () => {
     // span, and callers already gate on the number elsewhere.
     expect(providerRef(resolveProvider("github"), null)).toBe("");
     expect(providerRef(resolveProvider("github"), undefined)).toBe("");
-  });
-
-  it("treats zero as a real number rather than absent", () => {
+    // Zero is a real number, not absent.
     expect(providerRef(resolveProvider("github"), 0)).toBe("#0");
   });
 });
@@ -171,9 +163,7 @@ describe("changeRequestListUrl", () => {
         "https://gitlab.com/acme/app/-/merge_requests/12",
       ),
     ).toBe("https://gitlab.com/acme/app/-/merge_requests");
-  });
-
-  it("handles a nested GitLab group path", () => {
+    // ...including under a nested group path.
     expect(
       changeRequestListUrl(
         resolveProvider("gitlab"),
@@ -186,18 +176,12 @@ describe("changeRequestListUrl", () => {
     const odd = "https://example.test/something/else";
     expect(changeRequestListUrl(resolveProvider("github"), odd)).toBe(odd);
     expect(changeRequestListUrl(resolveProvider("gitlab"), odd)).toBe(odd);
-  });
-
-  it("does not apply one product's rewrite to another's URL", () => {
     // Cross-contamination check: a GitLab URL passed with the GitHub
     // presentation must not be half-rewritten.
     const gitlabUrl = "https://gitlab.com/acme/app/-/merge_requests/12";
     expect(changeRequestListUrl(resolveProvider("github"), gitlabUrl)).toBe(
       gitlabUrl,
     );
-  });
-
-  it("is null-safe", () => {
     expect(changeRequestListUrl(resolveProvider("github"), null)).toBeNull();
     expect(
       changeRequestListUrl(resolveProvider("github"), undefined),

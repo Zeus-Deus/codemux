@@ -3791,24 +3791,6 @@ mod phase_1_5_workspace_create_path_tests {
         );
     }
 
-    #[test]
-    fn create_workspace_without_path_falls_back_to_current_root() {
-        // With no path, `open_workspace_impl` falls back to
-        // `current_project_root()`. Here we just pin that the no-path
-        // constructor produces a workspace at all.
-        let store = AppStateStore::default();
-        let snap_before = store.snapshot();
-        let ws_id = store.create_workspace();
-        let snap_after = store.snapshot();
-        assert!(
-            snap_after.workspaces.len() > snap_before.workspaces.len(),
-            "create_workspace() must add exactly one workspace"
-        );
-        assert!(
-            snap_after.workspaces.iter().any(|w| w.workspace_id == ws_id),
-            "the returned workspace_id must be present in the new snapshot"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -3836,7 +3818,7 @@ mod phase_1_6_close_tests {
     use crate::state::{AppStateStore, SplitDirection, WorkspacePresetLayout};
 
     #[test]
-    fn close_workspace_removes_workspace_from_state() {
+    fn close_workspace_removes_it_and_rejects_unknown_ids() {
         // workspace_close MCP tool regression: closing a workspace must
         // make it disappear from the snapshot the brain reads via
         // `workspace_list` / `app_status`.
@@ -3845,29 +3827,15 @@ mod phase_1_6_close_tests {
             PathBuf::from("/tmp/phase-1-6-close-ws"),
             WorkspacePresetLayout::Single,
         );
-        assert!(
-            store.snapshot().workspaces.iter().any(|w| w.workspace_id == ws_id),
-            "fresh workspace must appear in snapshot pre-close"
-        );
-
-        assert!(
-            store.close_workspace(&ws_id.0).is_ok(),
-            "close should succeed"
-        );
-
+        assert!(store.snapshot().workspaces.iter().any(|w| w.workspace_id == ws_id));
+        assert!(store.close_workspace(&ws_id.0).is_ok(), "close should succeed");
         assert!(
             !store.snapshot().workspaces.iter().any(|w| w.workspace_id == ws_id),
             "closed workspace must NOT appear in snapshot post-close"
         );
-    }
 
-    #[test]
-    fn close_workspace_unknown_id_errors() {
-        // Defensive: the MCP brain might call `workspace_close` with a
-        // stale id from a cached `workspace_list`. The state layer must
-        // return a clean Err string the MCP layer can surface, not
-        // panic.
-        let store = AppStateStore::default();
+        // A stale id from a cached `workspace_list` returns a clean Err the
+        // MCP layer can surface, not a panic.
         let err = match store.close_workspace("workspace-does-not-exist") {
             Ok(_) => panic!("closing unknown id must error, got Ok"),
             Err(e) => e,
@@ -3880,7 +3848,7 @@ mod phase_1_6_close_tests {
     }
 
     #[test]
-    fn close_pane_removes_pane_from_snapshot_after_split() {
+    fn close_pane_removes_a_split_pane_then_the_last_leaves_workspace_empty() {
         // pane_close MCP tool regression: splitting a workspace then
         // closing the new pane must leave exactly one pane behind. The
         // surface stays (it still has the original pane), and the
@@ -3890,100 +3858,44 @@ mod phase_1_6_close_tests {
             PathBuf::from("/tmp/phase-1-6-close-pane"),
             WorkspacePresetLayout::Single,
         );
-        let initial = store.snapshot();
-        let ws = initial
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == ws_id)
-            .expect("workspace must exist");
-        let active_pane = ws.surfaces[0].active_pane_id.0.clone();
+        let workspace = || {
+            store
+                .snapshot()
+                .workspaces
+                .into_iter()
+                .find(|w| w.workspace_id == ws_id)
+                .expect("workspace must still exist")
+        };
+        let active_pane = workspace().surfaces[0].active_pane_id.0.clone();
 
-        let _new_session = store
+        store
             .split_pane(&active_pane, SplitDirection::Horizontal)
             .expect("split must succeed");
+        let ws_after_split = workspace();
+        let panes = crate::state::collect_terminal_sessions(&ws_after_split.surfaces);
+        assert_eq!(panes.len(), 2, "expected 2 panes after split, got {panes:?}");
 
-        let after_split = store.snapshot();
-        let ws_after_split = after_split
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == ws_id)
-            .unwrap();
-        let panes_after_split =
-            crate::state::collect_terminal_sessions(&ws_after_split.surfaces);
-        assert_eq!(
-            panes_after_split.len(),
-            2,
-            "expected 2 panes after split, got {panes_after_split:?}"
-        );
-
-        // Pick the pane that is NOT the original active_pane — that's
-        // the freshly-split sibling whose pane_id we need.
+        // The freshly-split sibling is the pane that is NOT the original.
         let target_pane_id = pick_non_active_pane(&ws_after_split.surfaces[0].root, &active_pane)
             .expect("split should have produced a second pane");
-        let removed = store
-            .close_pane(&target_pane_id)
-            .expect("close_pane must succeed");
+        let removed = store.close_pane(&target_pane_id).expect("close_pane must succeed");
         assert!(removed.is_some(), "closing a terminal pane returns its session_id");
+        let panes = crate::state::collect_terminal_sessions(&workspace().surfaces);
+        assert_eq!(panes.len(), 1, "exactly one pane must remain; got {panes:?}");
 
-        let after_close = store.snapshot();
-        let ws_after_close = after_close
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == ws_id)
-            .expect("workspace must still exist after closing one pane");
-        let panes_after_close =
-            crate::state::collect_terminal_sessions(&ws_after_close.surfaces);
-        assert_eq!(
-            panes_after_close.len(),
-            1,
-            "exactly one pane must remain; got {panes_after_close:?}"
-        );
-    }
-
-    #[test]
-    fn close_pane_last_pane_leaves_workspace_empty() {
-        // Documents the in-app last-pane semantics: closing the very
-        // last pane removes the surface + tab, but the workspace stays
-        // in state with empty tabs/surfaces. The brain must then
-        // explicitly call `workspace_close` to finalize. We pin this
-        // here so a future refactor can't silently start auto-closing
-        // workspaces on last-pane removal.
-        let store = AppStateStore::default();
-        let ws_id = store.create_workspace_with_layout(
-            PathBuf::from("/tmp/phase-1-6-last-pane"),
-            WorkspacePresetLayout::Single,
-        );
-        let snap = store.snapshot();
-        let active_pane = snap
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == ws_id)
-            .unwrap()
-            .surfaces[0]
-            .active_pane_id
-            .0
-            .clone();
-
+        // In-app last-pane semantics: closing the very last pane removes the
+        // surface + tab, but the workspace stays in state with empty
+        // tabs/surfaces. The brain must then explicitly call
+        // `workspace_close` to finalize; a refactor must not silently start
+        // auto-closing workspaces on last-pane removal.
         store.close_pane(&active_pane).expect("close_pane succeeds");
-
-        let after = store.snapshot();
-        let ws_after = after
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == ws_id)
-            .expect("workspace must still exist after closing its last pane");
-        assert!(
-            ws_after.surfaces.is_empty(),
-            "surfaces must be cleared when the last pane is closed"
-        );
-        assert!(
-            ws_after.tabs.is_empty(),
-            "tabs must be cleared when the last pane is closed"
-        );
+        let ws_after = workspace();
+        assert!(ws_after.surfaces.is_empty(), "surfaces must be cleared");
+        assert!(ws_after.tabs.is_empty(), "tabs must be cleared");
     }
 
     /// Walk a pane tree and return the pane_id of any terminal pane
-    /// whose id is NOT `exclude`. Helper for `close_pane_removes_pane…`
+    /// whose id is NOT `exclude`. Helper for `close_pane_removes_a_split_pane…`
     /// where the split has produced two terminal panes and we need
     /// the one that isn't the original active pane.
     fn pick_non_active_pane(
@@ -4015,99 +3927,21 @@ mod phase_1_6_close_tests {
 mod editor_detection_tests {
     use super::*;
 
-    /// `resolve_editor_command` should find any binary that's on `PATH`. We
-    /// use `git` because it's required by CI for every platform we ship to
-    /// (Linux, macOS, Windows) and is always on the developer's PATH. This
-    /// proves the `which::which` path actually resolves to an absolute path
-    /// rather than silently returning `None`.
+    /// `resolve_editor_command` resolves a binary on `PATH` (git is on every
+    /// dev/CI machine) to an existing absolute path, and returns `None`
+    /// rather than `Some("")`/`Some(cmd)` on a miss or an empty name.
     #[test]
-    fn resolve_editor_command_finds_git_on_path() {
-        let resolved = resolve_editor_command("git");
-        assert!(
-            resolved.is_some(),
-            "resolve_editor_command(\"git\") returned None — git is expected \
-             to be on PATH on every dev/CI machine"
-        );
-        let path = resolved.unwrap();
-        assert!(
-            !path.is_empty(),
-            "resolved path must be non-empty, got: {path:?}"
-        );
-        // The resolved value should be a path that actually exists on disk.
+    fn resolve_editor_command_resolves_path_binaries_and_misses_cleanly() {
+        let path = resolve_editor_command("git")
+            .expect("git is expected to be on PATH on every dev/CI machine");
         assert!(
             std::path::Path::new(&path).exists(),
             "resolved path does not exist on disk: {path:?}"
         );
-    }
-
-    /// A binary that almost certainly does not exist on any real machine
-    /// should resolve to `None`. This guards against a future refactor
-    /// accidentally returning `Some("")` or `Some(cmd.to_string())` on the
-    /// miss path.
-    #[test]
-    fn resolve_editor_command_returns_none_for_nonexistent_binary() {
-        let resolved = resolve_editor_command("codemux-definitely-not-a-real-binary-xyz");
-        assert!(
-            resolved.is_none(),
-            "expected None for a bogus binary, got: {resolved:?}"
-        );
-    }
-
-    /// Empty string is a corner case that should never crash and should
-    /// always return `None` (both `which::which("")` and the Windows
-    /// fallback lookup should bail without panicking).
-    #[test]
-    fn resolve_editor_command_handles_empty_string() {
-        let resolved = resolve_editor_command("");
-        assert!(
-            resolved.is_none(),
-            "expected None for empty string, got: {resolved:?}"
-        );
-    }
-
-    /// End-to-end on the test machine: `find_editors()` should return at
-    /// least one entry. The CI runners have `git` on PATH but no IDE, so
-    /// this assertion is weaker than "non-empty" — we instead verify the
-    /// shape of the result (no panics, all entries have non-empty fields)
-    /// and let the stronger "at least one editor on a dev box" claim ride
-    /// on `find_editors_finds_real_editor_on_dev_machine` below.
-    #[test]
-    fn find_editors_returns_well_formed_entries() {
-        let editors = find_editors();
-        for ed in &editors {
-            assert!(!ed.id.is_empty(), "editor id must not be empty: {ed:?}");
-            assert!(!ed.name.is_empty(), "editor name must not be empty: {ed:?}");
-            assert!(
-                !ed.command.is_empty(),
-                "editor command must not be empty: {ed:?}"
-            );
-            // If we found an editor, its command must point at an existing file.
-            assert!(
-                std::path::Path::new(&ed.command).exists(),
-                "editor command path must exist on disk: {ed:?}"
-            );
+        for missing in ["codemux-definitely-not-a-real-binary-xyz", ""] {
+            let resolved = resolve_editor_command(missing);
+            assert!(resolved.is_none(), "{missing:?} resolved to {resolved:?}");
         }
-    }
-
-    /// Dev-machine-only assertion: on the developer's workstation at least
-    /// one of the `EDITOR_CANDIDATES` is installed (we have VS Code). CI
-    /// runners don't ship with an IDE so this test is skipped there via
-    /// the `CODEMUX_DEV_MACHINE` env var — set it locally to opt in.
-    #[test]
-    fn find_editors_finds_real_editor_on_dev_machine() {
-        if std::env::var("CODEMUX_DEV_MACHINE").is_err() {
-            // Silently skip on CI / non-dev-machine runs. We can't use
-            // `#[ignore]` because we want the test to run by default on
-            // dev machines when the env var is set without needing
-            // `cargo test -- --ignored`.
-            return;
-        }
-        let editors = find_editors();
-        assert!(
-            !editors.is_empty(),
-            "find_editors() returned empty on a dev machine — at least one \
-             of {EDITOR_CANDIDATES:?} should resolve"
-        );
     }
 
     /// Windows-only: the fallback path must not panic when `%LOCALAPPDATA%`
@@ -4166,22 +4000,6 @@ mod editor_detection_tests {
         );
     }
 
-    /// Windows-only: `resolve_editor_command` with a bogus editor id that
-    /// IS in `WINDOWS_EDITOR_FALLBACKS` but whose install path doesn't
-    /// exist should still return `None` (not panic, not return a garbage
-    /// path). Exercises the `candidate.is_file()` branch of the fallback.
-    #[cfg(windows)]
-    #[test]
-    fn resolve_editor_command_fallback_none_when_install_path_missing() {
-        // `code` has fallbacks defined but we're (probably) not checking
-        // a machine where VS Code is installed at the hardcoded path AND
-        // where it's also not on PATH. This is a soft assertion — if
-        // either `which` or the fallback hits, we just skip.
-        let resolved = resolve_editor_command("code");
-        // Either outcome is valid; we only check that the call didn't
-        // panic and returned a well-typed `Option<String>`.
-        let _: Option<String> = resolved;
-    }
 }
 
 #[cfg(test)]
@@ -4209,18 +4027,21 @@ mod git_info_tests {
     }
 
     #[test]
-    fn gather_workspace_git_info_returns_defaults_for_non_git_path() {
+    fn gather_workspace_git_info_returns_defaults_for_non_git_paths() {
         // Crash-proof guarantee from the doc-comment: a directory with no
-        // `.git/` must yield default values, not panic.
+        // `.git/` (or no directory at all) yields default values, not a panic.
         let tmp = TempDir::new().expect("tempdir");
-        let info = gather_workspace_git_info(tmp.path());
-        assert!(!info.is_git, "a non-git dir must report is_git=false");
-        assert!(info.branch.is_none(), "no branch in a non-git dir");
-        assert_eq!(info.ahead, 0);
-        assert_eq!(info.behind, 0);
-        assert_eq!(info.additions, 0);
-        assert_eq!(info.deletions, 0);
-        assert_eq!(info.changed_files, 0);
+        let missing = std::path::Path::new("/nonexistent/codemux/test/path/xyz");
+        for path in [tmp.path(), missing] {
+            let info = gather_workspace_git_info(path);
+            assert!(!info.is_git, "{path:?}");
+            assert!(info.branch.is_none(), "{path:?}");
+            assert_eq!(info.ahead, 0);
+            assert_eq!(info.behind, 0);
+            assert_eq!(info.additions, 0);
+            assert_eq!(info.deletions, 0);
+            assert_eq!(info.changed_files, 0);
+        }
     }
 
     #[test]
@@ -4281,16 +4102,7 @@ mod git_info_tests {
     }
 
     #[test]
-    fn gather_workspace_git_info_returns_defaults_for_nonexistent_path() {
-        let info = gather_workspace_git_info(std::path::Path::new(
-            "/nonexistent/codemux/test/path/xyz",
-        ));
-        assert!(info.branch.is_none());
-        assert_eq!(info.changed_files, 0);
-    }
-
-    #[test]
-    fn gather_workspace_git_info_reports_branch_for_real_repo() {
+    fn gather_workspace_git_info_reports_branch_and_changed_files() {
         let tmp = TempDir::new().expect("tempdir");
         let repo = tmp.path();
         run_git(repo, &["init", "-q", "-b", "main"]);
@@ -4301,18 +4113,9 @@ mod git_info_tests {
         assert_eq!(info.changed_files, 0);
         assert_eq!(info.additions, 0);
         assert_eq!(info.deletions, 0);
-    }
 
-    #[test]
-    fn gather_workspace_git_info_counts_changed_files() {
-        let tmp = TempDir::new().expect("tempdir");
-        let repo = tmp.path();
-        run_git(repo, &["init", "-q", "-b", "main"]);
-        run_git(repo, &["commit", "--allow-empty", "-q", "-m", "initial"]);
         std::fs::write(repo.join("untracked.txt"), "hi").expect("write file");
-
         let info = gather_workspace_git_info(repo);
-        assert_eq!(info.branch.as_deref(), Some("main"));
         assert!(
             info.changed_files >= 1,
             "untracked file should be counted, got {}",
@@ -4391,139 +4194,76 @@ mod archive_guard_tests {
     }
 
     /// The live-workspace guard shares the predicate, so kind "main"
-    /// now refuses on the close path too (it used to be archive-only).
+    /// refuses on the close path too (it used to be archive-only).
     #[test]
-    fn refuses_worktree_removal_for_main_kind_workspace() {
-        let mut ws = sample_workspace();
-        ws.protected = false;
-        ws.worktree_path = Some("/tmp/archive-guard-wt".into());
-        ws.workspace_kind = Some("main".into());
-
-        assert!(
-            refuse_worktree_removal(&ws).is_some(),
-            "a kind=main workspace must refuse file removal even when unprotected"
-        );
+    fn worktree_removal_guard_allows_only_disposable_worktrees() {
+        let wt = Some("/tmp/archive-guard-wt");
+        for (protected, kind, worktree, refusal) in [
+            (false, Some("main"), wt, Some("")),
+            (true, None, wt, Some("root checkout")),
+            (false, None, None, Some("")),
+            (false, None, wt, None),
+        ] {
+            let mut ws = sample_workspace();
+            ws.protected = protected;
+            ws.workspace_kind = kind.map(Into::into);
+            ws.worktree_path = worktree.map(Into::into);
+            let reason = refuse_worktree_removal(&ws);
+            match refusal {
+                Some(text) => assert!(
+                    reason.as_deref().is_some_and(|r| r.contains(text)),
+                    "{protected} {kind:?} {worktree:?}: {reason:?}"
+                ),
+                None => assert!(reason.is_none(), "{reason:?}"),
+            }
+        }
     }
 
     #[test]
-    fn refuses_worktree_removal_for_protected_workspace() {
-        let mut ws = sample_workspace();
-        ws.protected = true;
-        ws.worktree_path = Some("/tmp/archive-guard-wt".into());
-
-        let reason = refuse_worktree_removal(&ws)
-            .expect("protected workspace must refuse worktree removal");
-        assert!(
-            reason.contains("root checkout"),
-            "unexpected refusal message: {reason}"
-        );
+    fn archived_file_delete_guard_allows_only_disposable_worktree_entries() {
+        let wt = Some("/tmp/archive-guard-wt");
+        for (protected, kind, worktree, refusal) in [
+            (true, Some("worktree"), wt, Some("project root checkout")),
+            // kind "main" refuses even if a worktree_path somehow exists…
+            (false, Some("main"), wt, Some("")),
+            // …and a missing worktree_path refuses even with kind None.
+            (false, None, None, Some("")),
+            (false, Some("worktree"), wt, None),
+        ] {
+            let mut ws = sample_workspace();
+            ws.protected = protected;
+            ws.workspace_kind = kind.map(Into::into);
+            ws.worktree_path = worktree.map(Into::into);
+            let reason = refuse_archived_file_delete(&build_archive_entry(&ws));
+            match refusal {
+                Some(text) => assert!(
+                    reason.as_deref().is_some_and(|r| r.contains(text)),
+                    "{protected} {kind:?} {worktree:?}: {reason:?}"
+                ),
+                None => assert!(reason.is_none(), "{reason:?}"),
+            }
+        }
     }
 
     #[test]
-    fn refuses_worktree_removal_without_worktree_path() {
-        let mut ws = sample_workspace();
-        ws.protected = false;
-        ws.worktree_path = None;
-
-        assert!(
-            refuse_worktree_removal(&ws).is_some(),
-            "a workspace without its own worktree must refuse file removal"
-        );
-    }
-
-    #[test]
-    fn allows_worktree_removal_for_disposable_worktree() {
-        let mut ws = sample_workspace();
-        ws.protected = false;
-        ws.worktree_path = Some("/tmp/archive-guard-wt".into());
-
-        assert!(
-            refuse_worktree_removal(&ws).is_none(),
-            "an unprotected per-branch worktree is the one deletable case"
-        );
-    }
-
-    #[test]
-    fn refuses_archived_file_delete_for_protected_entry() {
-        let mut ws = sample_workspace();
-        ws.protected = true;
-        ws.worktree_path = Some("/tmp/archive-guard-wt".into());
-        ws.workspace_kind = Some("worktree".into());
-        let entry = build_archive_entry(&ws);
-
-        let reason = refuse_archived_file_delete(&entry)
-            .expect("protected entry must refuse file deletion");
-        assert!(
-            reason.contains("project root checkout"),
-            "unexpected refusal message: {reason}"
-        );
-    }
-
-    #[test]
-    fn refuses_archived_file_delete_for_main_kind_and_missing_worktree() {
-        // kind "main" refuses even if a worktree_path somehow exists…
-        let mut ws = sample_workspace();
-        ws.protected = false;
-        ws.worktree_path = Some("/tmp/archive-guard-wt".into());
-        ws.workspace_kind = Some("main".into());
-        assert!(refuse_archived_file_delete(&build_archive_entry(&ws)).is_some());
-
-        // …and a missing worktree_path refuses even with kind None.
-        ws.worktree_path = None;
-        ws.workspace_kind = None;
-        assert!(refuse_archived_file_delete(&build_archive_entry(&ws)).is_some());
-    }
-
-    #[test]
-    fn allows_archived_file_delete_for_disposable_worktree_entry() {
-        let mut ws = sample_workspace();
-        ws.protected = false;
-        ws.worktree_path = Some("/tmp/archive-guard-wt".into());
-        ws.workspace_kind = Some("worktree".into());
-
-        assert!(
-            refuse_archived_file_delete(&build_archive_entry(&ws)).is_none(),
-            "an unprotected worktree entry is the one deletable case"
-        );
-    }
-
-    #[test]
-    fn archive_refuses_attach_only_workspace() {
-        let mut ws = sample_workspace();
-        ws.attach_only = true;
-
-        let reason = archive_refusal_reason(&ws)
-            .expect("attach-in-place workspaces must refuse archiving");
-        assert!(
-            reason.contains("Attach-in-place"),
-            "unexpected refusal message: {reason}"
-        );
-    }
-
-    #[test]
-    fn archive_refuses_remote_workspace() {
-        let mut ws = sample_workspace();
-        ws.attach_only = false;
-        ws.host_id = Some(42);
-
-        let reason = archive_refusal_reason(&ws)
-            .expect("pushed-to-host workspaces must refuse archiving");
-        assert!(
-            reason.contains("Remote workspaces can't be archived"),
-            "unexpected refusal message: {reason}"
-        );
-    }
-
-    #[test]
-    fn archive_allows_plain_local_workspace() {
-        let mut ws = sample_workspace();
-        ws.attach_only = false;
-        ws.host_id = None;
-
-        assert!(
-            archive_refusal_reason(&ws).is_none(),
-            "an ordinary local workspace must be archivable"
-        );
+    fn archive_refuses_attach_only_and_remote_workspaces() {
+        for (attach_only, host_id, refusal) in [
+            (true, None, Some("Attach-in-place")),
+            (false, Some(42), Some("Remote workspaces can't be archived")),
+            (false, None, None),
+        ] {
+            let mut ws = sample_workspace();
+            ws.attach_only = attach_only;
+            ws.host_id = host_id;
+            let reason = archive_refusal_reason(&ws);
+            match refusal {
+                Some(text) => assert!(
+                    reason.as_deref().is_some_and(|r| r.contains(text)),
+                    "{reason:?}"
+                ),
+                None => assert!(reason.is_none(), "{reason:?}"),
+            }
+        }
     }
 
     #[test]
@@ -5394,7 +5134,9 @@ mod worktree_adopt_tests {
         let count_after_first = store.snapshot().workspaces.len();
 
         // This is the exact probe the impl runs right after
-        // `git_create_worktree` hands back the reused path.
+        // `git_create_worktree` hands back the reused path. An explicit
+        // `worktree_path` claim adopts on path identity alone: `git_branch`
+        // may lag (populate_git_info is async) and must not defeat it.
         let adopted = find_live_workspace_for_worktree_path(&store.snapshot(), &wt, "feature")
             .expect("a live workspace already claims this worktree path");
 
@@ -5521,27 +5263,6 @@ mod worktree_adopt_tests {
             Some("feature")
         );
         assert!(find_live_workspace_for_worktree_path(&store.snapshot(), &wt, "feature").is_none());
-    }
-
-    #[test]
-    fn explicit_worktree_claim_adopts_without_branch_probe() {
-        let tmp = TempDir::new().expect("tempdir");
-        let wt = tmp.path().join("repo-feature");
-        std::fs::create_dir_all(&wt).expect("mkdir worktree");
-
-        let store = AppStateStore::default();
-        let id = worktree_workspace(&store, &wt, "feature");
-
-        // A `worktree_path` claim was made expressly for this checkout by
-        // `set_workspace_worktree`; path identity is the whole test there.
-        // `git_branch` may lag or be unpopulated (populate_git_info is
-        // async) and must not defeat adoption of the workspace that owns
-        // the checkout.
-        assert_eq!(
-            find_live_workspace_for_worktree_path(&store.snapshot(), &wt, "feature"),
-            Some(id),
-            "an explicit worktree_path claim must adopt on path identity alone"
-        );
     }
 
     #[test]

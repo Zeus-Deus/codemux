@@ -69,12 +69,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ReviewChecks — Fix with agent", () => {
-  it("is not drawn when no handoff is wired", async () => {
+  it("is not drawn when no handoff is wired, nor on passing checks", async () => {
     renderChecks();
     await flush();
     expect(screen.queryByText("Fix with agent")).not.toBeInTheDocument();
     // The rest of the failing card is unaffected.
     expect(screen.getByText("Full log")).toBeInTheDocument();
+    cleanup();
+
+    renderChecks({
+      checks: [check("build", "pass"), check("lint", "pass")],
+      onFixWithAgent: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+    expect(screen.queryByText("Fix with agent")).not.toBeInTheDocument();
   });
 
   it("renders on the failing card, with a caption saying what it does", async () => {
@@ -86,15 +94,6 @@ describe("ReviewChecks — Fix with agent", () => {
 
     expect(screen.getByText("Fix with agent")).toBeInTheDocument();
     expect(screen.getByText("opens a thread in this workspace")).toBeInTheDocument();
-  });
-
-  it("is offered only for the checks that failed", async () => {
-    renderChecks({
-      checks: [check("build", "pass"), check("lint", "pass")],
-      onFixWithAgent: vi.fn().mockResolvedValue(undefined),
-    });
-    await flush();
-    expect(screen.queryByText("Fix with agent")).not.toBeInTheDocument();
   });
 
   it("hands over the check and the excerpt it already loaded", async () => {

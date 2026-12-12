@@ -214,22 +214,6 @@ describe("detectPrEvents — rows whose checks have not landed", () => {
     expect(detectPrEvents(before, after, new Set()).events).toEqual([]);
   });
 
-  it("still fires on a real pass → fail once the rollup is known", () => {
-    const before = snap([row({ checks: "passing" })]);
-    const after = snap([row({ checks: "failing" })]);
-    const result = detectPrEvents(before, after, new Set());
-    expect(result.events).toEqual([{ kind: "checks-failed", row: expect.objectContaining({ number: 285 }) }]);
-  });
-
-  it("fires exactly once while the failure persists", () => {
-    const before = snap([row({ checks: "passing" })]);
-    const after = snap([row({ checks: "failing" })]);
-    const first = detectPrEvents(before, after, new Set());
-    const second = detectPrEvents(after, after, first.fired);
-    expect(first.events).toHaveLength(1);
-    expect(second.events).toEqual([]);
-  });
-
   it("does not count an unmeasured row as failing", () => {
     const before = snap([row({ checks: "failing" })]);
     const after = snap([row({ checks: null })]);

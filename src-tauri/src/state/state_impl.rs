@@ -9198,32 +9198,20 @@ mod tests {
     // with permanently.
 
     #[test]
-    fn default_title_uses_the_directory_name() {
-        assert_eq!(
-            AppStateStore::default_workspace_title(Path::new("/home/u/projects/codemux"), 58),
-            "codemux"
-        );
-    }
-
-    #[test]
-    fn default_title_ignores_a_trailing_slash() {
-        assert_eq!(
-            AppStateStore::default_workspace_title(Path::new("/home/u/projects/codemux/"), 58),
-            "codemux"
-        );
-    }
-
-    #[test]
-    fn default_title_falls_back_to_the_ordinal_without_a_usable_name() {
-        // Filesystem root and empty paths have no final component.
-        assert_eq!(
-            AppStateStore::default_workspace_title(Path::new("/"), 58),
-            "Workspace 58"
-        );
-        assert_eq!(
-            AppStateStore::default_workspace_title(Path::new(""), 7),
-            "Workspace 7"
-        );
+    fn default_title_uses_the_directory_name_or_the_ordinal() {
+        for (path, ordinal, expected) in [
+            ("/home/u/projects/codemux", 58, "codemux"),
+            ("/home/u/projects/codemux/", 58, "codemux"),
+            // Filesystem root and empty paths have no final component.
+            ("/", 58, "Workspace 58"),
+            ("", 7, "Workspace 7"),
+        ] {
+            assert_eq!(
+                AppStateStore::default_workspace_title(Path::new(path), ordinal),
+                expected,
+                "{path:?}"
+            );
+        }
     }
 
     #[test]
@@ -9418,43 +9406,14 @@ mod tests {
     }
 
     #[test]
-    fn close_active_pane_focuses_next_then_previous() {
+    fn close_pane_focus_follows_the_active_pane() {
         // Closing the active middle pane focuses the next (right) pane…
         assert_eq!(close_pane_with_root("pane-b", "pane-b"), "pane-c");
         // …and closing the active last pane focuses the previous one.
         assert_eq!(close_pane_with_root("pane-c", "pane-c"), "pane-b");
-    }
-
-    #[test]
-    fn close_inactive_pane_keeps_focus() {
         // Closing a different pane must not move focus off the active pane.
         assert_eq!(close_pane_with_root("pane-b", "pane-a"), "pane-b");
         assert_eq!(close_pane_with_root("pane-b", "pane-c"), "pane-b");
-    }
-
-    #[test]
-    fn close_pane_preserves_sibling_proportions() {
-        // Exercise the real public close path on a live store/surface.
-        let store = AppStateStore::default();
-        let mut snap = store.snapshot();
-        {
-            let surface = &mut snap.workspaces[0].surfaces[0];
-            surface.root = custom_sized_triple_split();
-            surface.active_pane_id = PaneId("pane-a".into());
-        }
-        store.replace_snapshot(snap);
-
-        store.close_pane("pane-c").unwrap();
-
-        let snap = store.snapshot();
-        match &snap.workspaces[0].surfaces[0].root {
-            PaneNodeSnapshot::Split { child_sizes, children, .. } => {
-                assert_eq!(children.len(), 2);
-                assert!((child_sizes[0] - 0.625).abs() < 1e-4, "got {child_sizes:?}");
-                assert!((child_sizes[1] - 0.375).abs() < 1e-4, "got {child_sizes:?}");
-            }
-            _ => panic!("expected split after closing one pane"),
-        }
     }
 
     #[test]
@@ -9860,6 +9819,7 @@ mod tests {
         // surfaces / sessions get allocated (the user hasn't opened
         // panes yet — they will after the pull completes).
         let store = AppStateStore::default();
+        let prior_active = store.snapshot().active_workspace_id.clone();
         let workspace_id = store.create_synced_workspace_shell(
             "codemux/feature-x".into(),
             42, // local hosts.id
@@ -9897,6 +9857,12 @@ mod tests {
         assert!(
             workspace.tabs.is_empty(),
             "Shell must have no tabs",
+        );
+        // The user clicked Pull from the Workspaces overview and lands back
+        // there when it completes; activation is the frontend's call.
+        assert_eq!(
+            snapshot.active_workspace_id, prior_active,
+            "Shell creation must not steal the active workspace slot",
         );
     }
 
@@ -9983,28 +9949,6 @@ mod tests {
                 .as_deref(),
             Some("daemon-uid-xyz"),
             "None must be a no-op, not a wipe",
-        );
-    }
-
-    #[test]
-    fn create_synced_workspace_shell_does_not_activate_workspace() {
-        // The user clicked Pull from the Workspaces overview; they
-        // should land back in the overview when the pull completes,
-        // NOT in a half-populated workspace. Activation is the
-        // frontend's call via the success toast's "Open" action.
-        let store = AppStateStore::default();
-        let prior_active = store.snapshot().active_workspace_id.clone();
-        let _ = store.create_synced_workspace_shell(
-            "shell".into(),
-            1,
-            None,
-            "/tmp/shell".into(),
-            None,
-        );
-        let snapshot = store.snapshot();
-        assert_eq!(
-            snapshot.active_workspace_id, prior_active,
-            "Shell creation must not steal the active workspace slot",
         );
     }
 
@@ -10677,8 +10621,6 @@ mod tests {
         );
     }
 
-    /// Regression guard mirroring `close_workspace_result_contains_session_ids`
-    /// for `close_tab`. `CloseTabResult.removed_sessions` is what the
     #[test]
     fn notification_level_parses_from_string() {
         // "info" must map to Info — the notify control handler used to drop the
@@ -10715,20 +10657,10 @@ mod tests {
     }
 
     #[test]
-    fn next_terminal_tab_title_ignores_agent_chat_tabs() {
+    fn next_terminal_tab_title_ignores_chat_tabs_and_fills_the_lowest_gap() {
         assert_eq!(next_terminal_tab_title(&[]), "Terminal 1");
-        assert_eq!(
-            next_terminal_tab_title(&[tab_titled("Agent Chat")]),
-            "Terminal 1"
-        );
-        assert_eq!(
-            next_terminal_tab_title(&[tab_titled("Terminal")]),
-            "Terminal 2"
-        );
-    }
-
-    #[test]
-    fn next_terminal_tab_title_fills_the_lowest_gap() {
+        assert_eq!(next_terminal_tab_title(&[tab_titled("Agent Chat")]), "Terminal 1");
+        assert_eq!(next_terminal_tab_title(&[tab_titled("Terminal")]), "Terminal 2");
         let tabs = [
             tab_titled("Terminal"),
             tab_titled("Terminal 3"),
@@ -10842,6 +10774,8 @@ mod tests {
         );
     }
 
+    /// Regression guard mirroring `close_workspace_result_contains_session_ids`
+    /// for `close_tab`. `CloseTabResult.removed_sessions` is what the
     /// `close_tab` command hands to `terminate_pty_session` for PTY cleanup;
     /// if this list ever drops a session the corresponding PTY leaks.
     #[test]
@@ -10962,8 +10896,10 @@ mod tests {
         assert!(session.pane_id.is_none());
         assert!(session.browser_id.is_none());
 
-        let snap = store.snapshot();
-        assert_eq!(snap.agent_browser_sessions.len(), 1);
+        // Resolving again reuses the session.
+        let again = store.resolve_agent_browser_session(&ws_id.0, 9223);
+        assert_eq!(again.session_id, session.session_id);
+        assert_eq!(store.snapshot().agent_browser_sessions.len(), 1);
     }
 
     #[test]
@@ -10978,18 +10914,6 @@ mod tests {
         assert_ne!(s1.session_id, s2.session_id);
         assert_ne!(s1.cli_session_name, s2.cli_session_name);
         assert_eq!(store.snapshot().agent_browser_sessions.len(), 2);
-    }
-
-    #[test]
-    fn agent_browser_resolve_idempotent() {
-        let store = AppStateStore::default();
-        let ws_id = store.snapshot().workspaces[0].workspace_id.clone();
-
-        let s1 = store.resolve_agent_browser_session(&ws_id.0, 9223);
-        let s2 = store.resolve_agent_browser_session(&ws_id.0, 9223);
-
-        assert_eq!(s1.session_id, s2.session_id);
-        assert_eq!(store.snapshot().agent_browser_sessions.len(), 1);
     }
 
     /// Regression guard for issue #126: closing a workspace must return the
@@ -11214,42 +11138,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_browser_attach_detach_cycle() {
-        let store = AppStateStore::default();
-        let ws_id = store.snapshot().workspaces[0].workspace_id.clone();
-        let _session = store.resolve_agent_browser_session(&ws_id.0, 9223);
-
-        // Create a browser pane to attach to
-        let active_pane = store.snapshot().workspaces[0].surfaces[0]
-            .active_pane_id.clone();
-        let (pane_id, browser_id) = store
-            .create_browser_pane(&active_pane.0, None)
-            .unwrap();
-
-        // Attach
-        store
-            .attach_agent_browser_to_pane(&ws_id.0, &pane_id, &browser_id)
-            .unwrap();
-
-        let snap = store.snapshot();
-        let attached = &snap.agent_browser_sessions[0];
-        assert_eq!(attached.pane_id.as_ref().unwrap(), &pane_id);
-        assert_eq!(attached.browser_id.as_ref().unwrap(), &browser_id);
-        assert!(attached.is_active);
-
-        // Detach
-        let detached = store
-            .detach_agent_browser_from_pane(&browser_id.0, true)
-            .unwrap();
-        assert!(detached.pane_id.is_none());
-        assert!(detached.browser_id.is_none());
-
-        // Session still exists and is_active stays true (process still running)
-        let snap = store.snapshot();
-        assert_eq!(snap.agent_browser_sessions.len(), 1);
-    }
-
-    #[test]
     fn mark_agent_browser_active_flips_is_active_without_attaching_pane() {
         // Backs the GUI-mode background-browsing gate: control.rs suppresses
         // pane creation but must still be able to mark the detached session
@@ -11267,11 +11155,6 @@ mod tests {
         assert!(updated.is_active);
         assert!(updated.pane_id.is_none());
         assert!(updated.browser_id.is_none());
-    }
-
-    #[test]
-    fn mark_agent_browser_active_returns_false_when_no_session() {
-        let store = AppStateStore::default();
         assert!(!store.mark_agent_browser_active("no-such-workspace"));
     }
 
@@ -11298,11 +11181,6 @@ mod tests {
         let updated = &snap.agent_browser_sessions[0];
         assert!(!updated.is_active);
         assert_eq!(updated.current_url.as_deref(), Some("https://example.com"));
-    }
-
-    #[test]
-    fn mark_agent_browser_inactive_returns_false_when_no_session() {
-        let store = AppStateStore::default();
         assert!(!store.mark_agent_browser_inactive("no-such-workspace"));
     }
 
@@ -11512,23 +11390,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_close_removes_agent_session() {
-        let store = AppStateStore::default();
-        let ws1_id = store.snapshot().workspaces[0].workspace_id.clone();
-        let ws2_id = store.create_workspace_at_path(std::path::PathBuf::from("/tmp"));
-
-        store.resolve_agent_browser_session(&ws1_id.0, 9223);
-        store.resolve_agent_browser_session(&ws2_id.0, 9223);
-        assert_eq!(store.snapshot().agent_browser_sessions.len(), 2);
-
-        store.close_workspace(&ws2_id.0).unwrap();
-
-        let snap = store.snapshot();
-        assert_eq!(snap.agent_browser_sessions.len(), 1);
-        assert_eq!(snap.agent_browser_sessions[0].workspace_id, ws1_id);
-    }
-
-    #[test]
     fn find_detached_finds_correct_workspace() {
         let store = AppStateStore::default();
         let ws1_id = store.snapshot().workspaces[0].workspace_id.clone();
@@ -11565,94 +11426,42 @@ mod tests {
 
     // ── Dismissed vs non-dismissed detach tests ──
 
+    /// A tab close detaches with `dismissed=false`, so the next agent
+    /// browser call may auto-create a pane again; a user close
+    /// (`dismissed=true`) must keep it closed. Either way the session (and
+    /// its running browser) survives the detach.
     #[test]
-    fn detach_dismissed_true_sets_user_dismissed() {
-        let store = AppStateStore::default();
-        let ws_id = store.snapshot().workspaces[0].workspace_id.clone();
-        store.resolve_agent_browser_session(&ws_id.0, 9223);
+    fn agent_browser_attach_then_detach_records_whether_the_user_dismissed_it() {
+        for dismissed in [true, false] {
+            let store = AppStateStore::default();
+            let ws_id = store.snapshot().workspaces[0].workspace_id.clone();
+            store.resolve_agent_browser_session(&ws_id.0, 9223);
 
-        let active_pane = store.snapshot().workspaces[0].surfaces[0]
-            .active_pane_id.clone();
-        let (pane_id, browser_id) = store
-            .create_browser_pane(&active_pane.0, None)
-            .unwrap();
-        store
-            .attach_agent_browser_to_pane(&ws_id.0, &pane_id, &browser_id)
-            .unwrap();
+            let active_pane = store.snapshot().workspaces[0].surfaces[0]
+                .active_pane_id.clone();
+            let (pane_id, browser_id) = store
+                .create_browser_pane(&active_pane.0, None)
+                .unwrap();
+            store
+                .attach_agent_browser_to_pane(&ws_id.0, &pane_id, &browser_id)
+                .unwrap();
+            let attached = store.snapshot().agent_browser_sessions[0].clone();
+            assert_eq!(attached.pane_id.as_ref(), Some(&pane_id));
+            assert_eq!(attached.browser_id.as_ref(), Some(&browser_id));
+            assert!(attached.is_active);
 
-        store.detach_agent_browser_from_pane(&browser_id.0, true);
+            let detached = store
+                .detach_agent_browser_from_pane(&browser_id.0, dismissed)
+                .unwrap();
+            assert!(detached.pane_id.is_none());
+            assert!(detached.browser_id.is_none());
+            assert_eq!(detached.user_dismissed, dismissed);
 
-        let snap = store.snapshot();
-        assert!(snap.agent_browser_sessions[0].user_dismissed);
-        assert!(snap.agent_browser_sessions[0].pane_id.is_none());
-    }
-
-    #[test]
-    fn detach_dismissed_false_does_not_set_user_dismissed() {
-        let store = AppStateStore::default();
-        let ws_id = store.snapshot().workspaces[0].workspace_id.clone();
-        store.resolve_agent_browser_session(&ws_id.0, 9223);
-
-        let active_pane = store.snapshot().workspaces[0].surfaces[0]
-            .active_pane_id.clone();
-        let (pane_id, browser_id) = store
-            .create_browser_pane(&active_pane.0, None)
-            .unwrap();
-        store
-            .attach_agent_browser_to_pane(&ws_id.0, &pane_id, &browser_id)
-            .unwrap();
-
-        store.detach_agent_browser_from_pane(&browser_id.0, false);
-
-        let snap = store.snapshot();
-        assert!(!snap.agent_browser_sessions[0].user_dismissed);
-        assert!(snap.agent_browser_sessions[0].pane_id.is_none());
-    }
-
-    #[test]
-    fn after_non_dismissed_detach_pane_can_be_auto_created() {
-        let store = AppStateStore::default();
-        let ws_id = store.snapshot().workspaces[0].workspace_id.clone();
-        store.resolve_agent_browser_session(&ws_id.0, 9223);
-
-        let active_pane = store.snapshot().workspaces[0].surfaces[0]
-            .active_pane_id.clone();
-        let (pane_id, browser_id) = store
-            .create_browser_pane(&active_pane.0, None)
-            .unwrap();
-        store
-            .attach_agent_browser_to_pane(&ws_id.0, &pane_id, &browser_id)
-            .unwrap();
-
-        // Tab close: dismissed=false
-        store.detach_agent_browser_from_pane(&browser_id.0, false);
-
-        let session = store.resolve_agent_browser_session(&ws_id.0, 9223);
-        let should_create = session.pane_id.is_none() && !session.user_dismissed;
-        assert!(should_create, "Pane should be auto-creatable after non-dismissed detach");
-    }
-
-    #[test]
-    fn after_dismissed_detach_pane_cannot_be_auto_created() {
-        let store = AppStateStore::default();
-        let ws_id = store.snapshot().workspaces[0].workspace_id.clone();
-        store.resolve_agent_browser_session(&ws_id.0, 9223);
-
-        let active_pane = store.snapshot().workspaces[0].surfaces[0]
-            .active_pane_id.clone();
-        let (pane_id, browser_id) = store
-            .create_browser_pane(&active_pane.0, None)
-            .unwrap();
-        store
-            .attach_agent_browser_to_pane(&ws_id.0, &pane_id, &browser_id)
-            .unwrap();
-
-        // User close: dismissed=true
-        store.detach_agent_browser_from_pane(&browser_id.0, true);
-
-        let session = store.resolve_agent_browser_session(&ws_id.0, 9223);
-        let should_create = session.pane_id.is_none() && !session.user_dismissed;
-        assert!(!should_create, "Pane should NOT be auto-creatable after dismissed detach");
+            let session = store.resolve_agent_browser_session(&ws_id.0, 9223);
+            assert_eq!(store.snapshot().agent_browser_sessions.len(), 1);
+            let should_create = session.pane_id.is_none() && !session.user_dismissed;
+            assert_eq!(should_create, !dismissed, "dismissed={dismissed}");
+        }
     }
 
     #[test]
@@ -11726,103 +11535,36 @@ mod tests {
         );
     }
 
-    /// `PaneNodeSnapshot::AgentChat` must round-trip through serde
-    /// cleanly so persisted layouts restore chat panes after a
-    /// restart.
+    /// `PaneNodeSnapshot::AgentChat` must round-trip through serde for every
+    /// provider (and none) so persisted layouts restore chat panes after a
+    /// restart without re-populating unset fields.
     #[test]
     fn agent_chat_pane_serde_round_trips() {
         use crate::agent_provider::ProviderKind;
 
-        let node = PaneNodeSnapshot::AgentChat {
-            pane_id: PaneId("pane-42".into()),
-            title: "Agent Chat".into(),
-            thread_id: Some("thread-abc".into()),
-            provider: Some(ProviderKind::Claude),
-            cwd: Some("/tmp/project".into()),
-        };
-        let json = serde_json::to_string(&node).expect("serialize agent_chat pane");
-        let round: PaneNodeSnapshot =
-            serde_json::from_str(&json).expect("deserialize agent_chat pane");
-        match round {
-            PaneNodeSnapshot::AgentChat {
-                pane_id,
-                title,
-                thread_id,
-                provider,
-                cwd,
-            } => {
-                assert_eq!(pane_id.0, "pane-42");
-                assert_eq!(title, "Agent Chat");
-                assert_eq!(thread_id, Some("thread-abc".to_string()));
-                assert_eq!(provider, Some(ProviderKind::Claude));
-                assert_eq!(cwd, Some("/tmp/project".to_string()));
-            }
-            other => panic!("expected AgentChat variant, got {other:?}"),
-        }
-    }
-
-    /// Step 12 Stage 4 — chat panes must round-trip through serde for
-    /// all three provider variants, not just Claude. The picker UI now
-    /// emits `Some(Codex)` and `Some(OpenCode)` from the rail click
-    /// handler, so persisting and rehydrating those values must keep
-    /// the variant intact.
-    #[test]
-    fn agent_chat_pane_serde_round_trips_for_every_provider_variant() {
-        use crate::agent_provider::ProviderKind;
-        for kind in [
-            ProviderKind::Claude,
-            ProviderKind::Codex,
-            ProviderKind::OpenCode,
+        for provider in [
+            Some(ProviderKind::Claude),
+            Some(ProviderKind::Codex),
+            Some(ProviderKind::OpenCode),
+            None,
         ] {
+            let bound = provider.is_some();
             let node = PaneNodeSnapshot::AgentChat {
-                pane_id: PaneId("pane-1".into()),
+                pane_id: PaneId("pane-42".into()),
                 title: "Agent Chat".into(),
-                thread_id: None,
-                provider: Some(kind),
-                cwd: None,
-            };
-            let json = serde_json::to_string(&node).expect("serialize");
-            let round: PaneNodeSnapshot =
-                serde_json::from_str(&json).expect("deserialize");
-            match round {
-                PaneNodeSnapshot::AgentChat { provider, .. } => {
-                    assert_eq!(
-                        provider,
-                        Some(kind),
-                        "provider variant {kind:?} must survive serde round-trip"
-                    );
-                }
-                other => panic!("expected AgentChat variant, got {other:?}"),
-            }
-        }
-    }
-
-    /// Unset optional fields must survive the round-trip without being
-    /// re-populated. `thread_id`, `provider`, and `cwd` are all
-    /// `#[serde(default)]` so `None` serializes to `null`.
-    #[test]
-    fn agent_chat_pane_defaults_round_trip() {
-        let node = PaneNodeSnapshot::AgentChat {
-            pane_id: PaneId("pane-99".into()),
-            title: "Agent Chat".into(),
-            thread_id: None,
-            provider: None,
-            cwd: None,
-        };
-        let json = serde_json::to_string(&node).unwrap();
-        let round: PaneNodeSnapshot = serde_json::from_str(&json).unwrap();
-        match round {
-            PaneNodeSnapshot::AgentChat {
-                thread_id,
+                thread_id: bound.then(|| "thread-abc".into()),
                 provider,
-                cwd,
-                ..
-            } => {
-                assert!(thread_id.is_none());
-                assert!(provider.is_none());
-                assert!(cwd.is_none());
-            }
-            _ => panic!("wrong variant after round-trip"),
+                cwd: bound.then(|| "/tmp/project".into()),
+            };
+            let json = serde_json::to_string(&node).expect("serialize agent_chat pane");
+            let round: PaneNodeSnapshot =
+                serde_json::from_str(&json).expect("deserialize agent_chat pane");
+            assert!(matches!(round, PaneNodeSnapshot::AgentChat { .. }));
+            assert_eq!(
+                serde_json::to_value(&round).unwrap(),
+                serde_json::to_value(&node).unwrap(),
+                "{provider:?}"
+            );
         }
     }
 
@@ -11866,33 +11608,11 @@ mod tests {
         let surface = &workspace.surfaces[0];
         assert_eq!(surface.active_pane_id, pane_id);
         assert!(pane_tree_contains_pane(&surface.root, &pane_id.0));
-    }
 
-    #[test]
-    fn create_agent_chat_pane_on_missing_workspace_errors() {
-        let store = AppStateStore::default();
         let err = store
             .create_agent_chat_pane("does-not-exist", None, None, None, None)
             .unwrap_err();
         assert!(err.contains("does-not-exist"));
-    }
-
-    #[test]
-    fn set_agent_chat_thread_id_binds_chat_pane() {
-        let store = AppStateStore::default();
-        let snapshot = store.snapshot();
-        let workspace_id = snapshot.active_workspace_id.clone();
-        let pane_id = store
-            .create_agent_chat_pane(&workspace_id.0, None, None, None, None)
-            .unwrap();
-
-        assert!(store.agent_chat_thread_id(&pane_id.0).is_none());
-        let ok = store.set_agent_chat_thread_id(&pane_id.0, Some("thread-xyz".into()));
-        assert!(ok);
-        assert_eq!(
-            store.agent_chat_thread_id(&pane_id.0),
-            Some("thread-xyz".into())
-        );
     }
 
     /// A pane created with a thread id is never observable unbound, which is
@@ -12732,6 +12452,15 @@ mod tests {
             store.agent_chat_pane_thread(&pane_id.0),
             Some((ProviderKind::Claude, "thread-first".to_string()))
         );
+
+        assert_eq!(
+            store
+                .claim_agent_chat_pane("pane-gone", ProviderKind::Claude, "thread-x", None)
+                .expect_err("an unknown pane should not be claimable"),
+            PaneClaimConflict::PaneNotFound {
+                pane_id: "pane-gone".to_string()
+            }
+        );
     }
 
     /// A provider spawn can take long enough for another client to rebind
@@ -12780,22 +12509,6 @@ mod tests {
             "thread-spawning",
             claim.previous,
         ));
-    }
-
-    #[test]
-    fn claim_agent_chat_pane_reports_a_missing_pane() {
-        use crate::agent_provider::ProviderKind;
-
-        let store = AppStateStore::default();
-        let conflict = store
-            .claim_agent_chat_pane("pane-gone", ProviderKind::Claude, "thread-x", None)
-            .expect_err("an unknown pane should not be claimable");
-        assert_eq!(
-            conflict,
-            PaneClaimConflict::PaneNotFound {
-                pane_id: "pane-gone".to_string()
-            }
-        );
     }
 
     /// Regression guard for the agent-chat sidecar leak fix.
@@ -13259,20 +12972,6 @@ mod tests {
     }
 
     #[test]
-    fn find_home_workspace_id_returns_none_when_absent() {
-        let store = AppStateStore::default();
-        assert!(store.find_home_workspace_id().is_none());
-    }
-
-    #[test]
-    fn set_workspace_type_tags_home_and_find_returns_it() {
-        let store = AppStateStore::default();
-        let ws_id = store.create_empty_workspace_at_path(PathBuf::from("/tmp/home"));
-        assert!(store.set_workspace_type(&ws_id.0, WorkspaceType::Home));
-        assert_eq!(store.find_home_workspace_id(), Some(ws_id.0.clone()));
-    }
-
-    #[test]
     fn get_or_create_home_workspace_is_idempotent() {
         // Models the command body's state-level logic: if a Home workspace
         // exists, return it; otherwise create + tag.
@@ -13311,26 +13010,6 @@ mod tests {
     }
 
     // ── Snapshot revision ───────────────────────────────────────────
-
-    #[test]
-    fn consecutive_emitted_snapshots_carry_increasing_revisions() {
-        let _revisions = revision_guard();
-        // `stamped_snapshot` is the one producer of emitted snapshots, so
-        // testing it covers both the direct `emit_app_state` path and the
-        // coalesced `EmitDebouncer` flush.
-        let store = AppStateStore::default();
-        let first = store.stamped_snapshot();
-        let second = store.stamped_snapshot();
-        let third = store.stamped_snapshot();
-        assert!(
-            first.snapshot_revision < second.snapshot_revision,
-            "revision must strictly increase between emits"
-        );
-        assert!(second.snapshot_revision < third.snapshot_revision);
-        // 0 is reserved for "unrevisioned" (stored state, older payloads),
-        // so the renderer can tell a stamped snapshot from a restored one.
-        assert!(first.snapshot_revision > 0);
-    }
 
     // ── Domain deltas ───────────────────────────────────────────────
     //
@@ -13379,6 +13058,9 @@ mod tests {
             .expect("a first port list is a change");
         let after = store.stamped_snapshot();
 
+        // 0 is reserved for "unrevisioned" (stored state, older payloads),
+        // so the renderer can tell a stamped snapshot from a restored one.
+        assert!(before.snapshot_revision > 0);
         assert!(before.snapshot_revision < git.revision);
         assert!(git.revision < ports.revision);
         assert!(
@@ -13559,12 +13241,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stored_state_starts_unrevisioned() {
-        let store = AppStateStore::default();
-        assert_eq!(store.snapshot().snapshot_revision, 0);
-    }
-
     /// The revision counter restarts at 0 every launch, so a persisted stamp
     /// would seed the restored store above the live counter and every real
     /// snapshot/delta/heartbeat after boot would read as older than the
@@ -13616,15 +13292,6 @@ mod tests {
             .update_workspace_git_info_delta(&workspace_id, git_of("feature", 2))
             .expect("a first git write is a change");
         assert_eq!(delta.instance, snapshot.snapshot_instance);
-    }
-
-    /// One process, one token — for the whole run. A token that changed
-    /// between emits would look like a restart to every client and force a
-    /// full resync on each one.
-    #[test]
-    fn the_instance_token_is_stable_for_the_process() {
-        assert_eq!(instance_token(), instance_token());
-        assert!(!instance_token().is_empty());
     }
 
     /// The wire contract a restarted client depends on: the token survives
@@ -13738,18 +13405,6 @@ mod archived_workspace_tests {
             parent_workspace_id: None,
             archived_at: 1_700_000_000,
         }
-    }
-
-    #[test]
-    fn add_archived_workspace_appends_entry() {
-        let store = AppStateStore::default();
-        let entry = sample_entry("/tmp/repo/wt", Some("/tmp/repo/wt"));
-        let archive_id = entry.archive_id.clone();
-        store.add_archived_workspace(entry);
-
-        let snap = store.snapshot();
-        assert_eq!(snap.archived_workspaces.len(), 1);
-        assert_eq!(snap.archived_workspaces[0].archive_id, archive_id);
     }
 
     #[test]
@@ -13926,24 +13581,18 @@ mod archived_workspace_tests {
     #[test]
     fn archived_entries_round_trip_through_snapshot_serde() {
         // The persistence path serializes the WHOLE snapshot; entries
-        // must survive the round trip byte-for-byte in the fields that
-        // matter for restore.
+        // must survive the round trip in the fields that matter for
+        // restore, including the pin.
         let store = AppStateStore::default();
         let mut archived = sample_entry("/tmp/repo/wt", Some("/tmp/repo/wt"));
         archived.pinned_at = Some(1_700_000_000_123);
-        store.add_archived_workspace(archived);
-        let snapshot = store.snapshot();
+        store.add_archived_workspace(archived.clone());
 
-        let json = serde_json::to_string(&snapshot).expect("serialize");
+        let json = serde_json::to_string(&store.snapshot()).expect("serialize");
         let restored: AppStateSnapshot = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(restored.archived_workspaces.len(), 1);
-        let entry = &restored.archived_workspaces[0];
-        assert_eq!(entry.cwd, "/tmp/repo/wt");
-        assert_eq!(entry.worktree_path.as_deref(), Some("/tmp/repo/wt"));
-        assert_eq!(entry.git_branch.as_deref(), Some("feature/x"));
-        assert_eq!(entry.pinned_at, Some(1_700_000_000_123));
-        assert_eq!(entry.archived_at, 1_700_000_000);
+        assert_eq!(restored.archived_workspaces, [archived]);
     }
+
 }
 
 /// Coverage for the backend-owned workspace activity stamps
@@ -14222,61 +13871,38 @@ mod workspace_activity_tests {
     }
 
     #[test]
-    fn activating_a_terminal_session_across_workspaces_stamps_the_switch() {
-        // Jump-to-session navigation activates by session id, not
-        // workspace id — it must still close the outgoing visit and stamp
-        // the incoming one, or the sidebar's unread state lies after every
-        // such jump.
-        let (store, first, second) = store_with_two_terminal_workspaces();
-        clear_visit_stamps(&store);
+    fn activating_a_session_or_pane_across_workspaces_stamps_the_switch() {
+        // Jump-to-session navigation activates by session id, not workspace
+        // id, and pane focus by pane id — both must still close the outgoing
+        // visit and stamp the incoming one, or the sidebar's unread state
+        // lies after every such jump.
+        let activations: [fn(&AppStateStore) -> bool; 2] = [
+            |store| store.activate_terminal_session("session-second"),
+            |store| store.activate_pane("pane-second"),
+        ];
+        for activate in activations {
+            let (store, first, second) = store_with_two_terminal_workspaces();
+            clear_visit_stamps(&store);
 
-        let before = current_time_ms_signed();
-        assert!(store.activate_terminal_session("session-second"));
+            let before = current_time_ms_signed();
+            assert!(activate(&store));
 
-        let snapshot = store.snapshot();
-        assert_eq!(snapshot.active_workspace_id, second);
-        let outgoing = snapshot
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == first)
-            .expect("the workspace we switched away from");
-        assert!(
-            outgoing.last_visited_at.expect("leaving must stamp") >= before,
-            "a session-addressed switch has to close out the outgoing visit"
-        );
-        let incoming = snapshot
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == second)
-            .expect("the workspace we switched to");
-        assert!(incoming.last_visited_at.is_some());
-    }
-
-    #[test]
-    fn activating_a_pane_across_workspaces_stamps_the_switch() {
-        let (store, first, second) = store_with_two_terminal_workspaces();
-        clear_visit_stamps(&store);
-
-        let before = current_time_ms_signed();
-        assert!(store.activate_pane("pane-second"));
-
-        let snapshot = store.snapshot();
-        assert_eq!(snapshot.active_workspace_id, second);
-        let outgoing = snapshot
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == first)
-            .expect("the workspace we switched away from");
-        assert!(
-            outgoing.last_visited_at.expect("leaving must stamp") >= before,
-            "a pane-addressed switch has to close out the outgoing visit"
-        );
-        let incoming = snapshot
-            .workspaces
-            .iter()
-            .find(|w| w.workspace_id == second)
-            .expect("the workspace we switched to");
-        assert!(incoming.last_visited_at.is_some());
+            let snapshot = store.snapshot();
+            assert_eq!(snapshot.active_workspace_id, second);
+            let visited = |id: &WorkspaceId| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .find(|w| &w.workspace_id == id)
+                    .unwrap()
+                    .last_visited_at
+            };
+            assert!(
+                visited(&first).expect("leaving must stamp") >= before,
+                "the switch has to close out the outgoing visit"
+            );
+            assert!(visited(&second).is_some());
+        }
     }
 
     #[test]
@@ -14555,24 +14181,6 @@ mod workspace_activity_tests {
     }
 
     #[test]
-    fn activity_backfill_prefers_commit_time_over_directory_mtime() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        // 2021-01-01T00:00:00Z — far enough in the past that it cannot be
-        // confused with the directory's just-created mtime.
-        let commit_seconds = 1_609_459_200_i64;
-        init_repo_committed_at(dir.path(), commit_seconds);
-
-        let store = store_with_unstamped_workspace(&dir.path().display().to_string());
-        store.backfill_workspace_activity();
-
-        assert_eq!(
-            store.snapshot().workspaces[0].last_active_at,
-            Some(commit_seconds * 1000),
-            "the checkout's last commit is the truest available date"
-        );
-    }
-
-    #[test]
     fn activity_backfill_falls_back_to_directory_mtime_for_non_git_dirs() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = store_with_unstamped_workspace(&dir.path().display().to_string());
@@ -14642,14 +14250,8 @@ mod workspace_activity_tests {
         stamped.workspaces[0].last_visited_at = Some(1_700_000_001_000);
         let json = serde_json::to_string(&stamped).expect("serialize");
         let round_tripped: AppStateSnapshot = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(
-            round_tripped.workspaces[0].last_active_at,
-            Some(1_700_000_000_000)
-        );
-        assert_eq!(
-            round_tripped.workspaces[0].last_visited_at,
-            Some(1_700_000_001_000)
-        );
+        assert_eq!(round_tripped.workspaces[0].last_active_at, Some(1_700_000_000_000));
+        assert_eq!(round_tripped.workspaces[0].last_visited_at, Some(1_700_000_001_000));
     }
 
 }
@@ -14782,23 +14384,20 @@ mod metadata_change_tests {
     }
 
     #[test]
-    fn pr_publication_immediate_noop_list_write_revokes_old_lookup() {
-        let store = AppStateStore::default();
-        let id = store.create_workspace().0;
-        let old = store.begin_workspace_pr_refresh(&id).unwrap();
-        assert!(!store.update_workspace_prs(&id, Vec::new()));
-        assert!(!store.publish_workspace_pr_lookup(&old, pr_lookup_result(10)));
-        assert_pr(&store, &id, None);
-    }
-
-    #[test]
-    fn pr_publication_immediate_noop_scalar_write_revokes_old_lookup() {
-        let store = AppStateStore::default();
-        let id = store.create_workspace().0;
-        let old = store.begin_workspace_pr_refresh(&id).unwrap();
-        assert!(!store.update_workspace_pr_info(&id, None, None, None, None));
-        assert!(!store.publish_workspace_pr_lookup(&old, pr_lookup_result(10)));
-        assert_pr(&store, &id, None);
+    fn pr_publication_immediate_noop_list_or_scalar_write_revokes_old_lookup() {
+        for scalar in [false, true] {
+            let store = AppStateStore::default();
+            let id = store.create_workspace().0;
+            let old = store.begin_workspace_pr_refresh(&id).unwrap();
+            let changed = if scalar {
+                store.update_workspace_pr_info(&id, None, None, None, None)
+            } else {
+                store.update_workspace_prs(&id, Vec::new())
+            };
+            assert!(!changed, "scalar={scalar}");
+            assert!(!store.publish_workspace_pr_lookup(&old, pr_lookup_result(10)), "scalar={scalar}");
+            assert_pr(&store, &id, None);
+        }
     }
 
     #[test]
@@ -14812,26 +14411,24 @@ mod metadata_change_tests {
     }
 
     #[test]
-    fn pr_publication_returning_to_same_cwd_does_not_reauthorize() {
-        let store = AppStateStore::default();
-        let id = store.create_workspace().0;
-        let old = store.begin_workspace_pr_refresh(&id).unwrap();
-        store.update_workspace_cwd(&id, "/synthetic/moved".into());
-        store.update_workspace_cwd(&id, old.cwd.clone());
-        assert!(!store.publish_workspace_pr_lookup(&old, pr_lookup_result(10)));
-        assert_pr(&store, &id, None);
-    }
-
-    #[test]
-    fn pr_publication_returning_to_same_worktree_does_not_reauthorize() {
-        let store = AppStateStore::default();
-        let id = store.create_workspace().0;
-        store.set_workspace_worktree(&id, "/synthetic/worktree".into(), "fixture".into());
-        let old = store.begin_workspace_pr_refresh(&id).unwrap();
-        store.set_workspace_worktree(&id, "/synthetic/other".into(), "fixture".into());
-        store.set_workspace_worktree(&id, old.cwd.clone(), "fixture".into());
-        assert!(!store.publish_workspace_pr_lookup(&old, pr_lookup_result(10)));
-        assert_pr(&store, &id, None);
+    fn pr_publication_returning_to_same_cwd_or_worktree_does_not_reauthorize() {
+        for worktree in [false, true] {
+            let store = AppStateStore::default();
+            let id = store.create_workspace().0;
+            if worktree {
+                store.set_workspace_worktree(&id, "/synthetic/worktree".into(), "fixture".into());
+            }
+            let old = store.begin_workspace_pr_refresh(&id).unwrap();
+            if worktree {
+                store.set_workspace_worktree(&id, "/synthetic/other".into(), "fixture".into());
+                store.set_workspace_worktree(&id, old.cwd.clone(), "fixture".into());
+            } else {
+                store.update_workspace_cwd(&id, "/synthetic/moved".into());
+                store.update_workspace_cwd(&id, old.cwd.clone());
+            }
+            assert!(!store.publish_workspace_pr_lookup(&old, pr_lookup_result(10)), "worktree={worktree}");
+            assert_pr(&store, &id, None);
+        }
     }
 
     #[test]

@@ -125,261 +125,88 @@ function makeWorkspace(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSna
   };
 }
 
+function renderRow(overrides: Partial<WorkspaceSnapshot> = {}, isActive = false) {
+  return render(
+    <TooltipProvider>
+      <SidebarWorkspaceRow workspace={makeWorkspace(overrides)} isActive={isActive} />
+    </TooltipProvider>,
+  );
+}
+
+const WORKTREE = "/home/user/.worktrees/feature";
+const pr = (pr_state: string) => ({
+  worktree_path: WORKTREE,
+  pr_state,
+  pr_number: 39,
+  pr_url: "https://github.com/u/r/pull/39",
+});
+
 describe("SidebarWorkspaceRow", () => {
-  it("shows Laptop icon for primary checkout (no worktree_path)", () => {
-    const ws = makeWorkspace({ worktree_path: null });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    // Laptop icon renders as an SVG — check for the lucide class
-    const laptopIcon = container.querySelector("svg.lucide-laptop");
-    expect(laptopIcon).toBeInTheDocument();
-  });
-
-  it("shows GitBranch icon for worktree checkout", () => {
-    const ws = makeWorkspace({ worktree_path: "/home/user/.worktrees/feature" });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    const branchIcon = container.querySelector("svg.lucide-git-branch");
-    expect(branchIcon).toBeInTheDocument();
-  });
-
-  // ── PR-state icon replaces the GitBranch icon ──
-  //
-  // When a worktree workspace has a pull request, the leading icon turns
-  // into the PR-state-colored icon so the row carries the open/merged/
-  // closed signal at its leading edge. The right cluster keeps just the
-  // muted "#39" number.
-
-  it("shows GitPullRequest icon (not GitBranch) when the worktree has an open PR", () => {
-    const ws = makeWorkspace({
-      worktree_path: "/home/user/.worktrees/feature",
-      pr_state: "OPEN",
-      pr_number: 39,
-      pr_url: "https://github.com/u/r/pull/39",
-    });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    // PrStatusIcon for "open" renders the GitPullRequest lucide icon.
-    expect(container.querySelector("svg.lucide-git-pull-request")).toBeInTheDocument();
-    // The plain branch icon is replaced.
-    expect(container.querySelector("svg.lucide-git-branch")).toBeNull();
-  });
-
-  it("shows GitMerge icon when the worktree's PR is merged", () => {
-    const ws = makeWorkspace({
-      worktree_path: "/home/user/.worktrees/feature",
-      pr_state: "MERGED",
-      pr_number: 39,
-      pr_url: "https://github.com/u/r/pull/39",
-    });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(container.querySelector("svg.lucide-git-merge")).toBeInTheDocument();
-    expect(container.querySelector("svg.lucide-git-branch")).toBeNull();
-  });
-
-  it("shows the closed PR icon when the worktree's PR is closed", () => {
-    const ws = makeWorkspace({
-      worktree_path: "/home/user/.worktrees/feature",
-      pr_state: "CLOSED",
-      pr_number: 39,
-      pr_url: "https://github.com/u/r/pull/39",
-    });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(container.querySelector("svg.lucide-git-pull-request-closed")).toBeInTheDocument();
-    expect(container.querySelector("svg.lucide-git-branch")).toBeNull();
+  // The leading icon names the checkout kind; on a worktree with a pull
+  // request it turns into the PR-state icon, so the row carries the
+  // open/merged/closed signal at its leading edge.
+  it.each([
+    ["primary checkout", { worktree_path: null }, "lucide-laptop"],
+    ["worktree with no PR", { worktree_path: WORKTREE }, "lucide-git-branch"],
+    ["open PR", pr("OPEN"), "lucide-git-pull-request"],
+    ["merged PR", pr("MERGED"), "lucide-git-merge"],
+    ["closed PR", pr("CLOSED"), "lucide-git-pull-request-closed"],
+  ])("shows the leading icon for a %s", (_label, overrides, icon) => {
+    const { container } = renderRow(overrides);
+    expect(container.querySelector(`svg.${icon}`)).toBeInTheDocument();
+    if ("pr_state" in overrides) {
+      // The plain branch icon is replaced.
+      expect(container.querySelector("svg.lucide-git-branch")).toBeNull();
+    }
   });
 
   it("opens the PR URL when the leading PR icon is clicked (stops propagation, does not activate workspace)", () => {
     mockOpenUrl.mockClear();
-    (activateWorkspace as ReturnType<typeof vi.fn>).mockClear();
-    const ws = makeWorkspace({
-      worktree_path: "/home/user/.worktrees/feature",
-      pr_state: "OPEN",
-      pr_number: 39,
-      pr_url: "https://github.com/u/r/pull/39",
-    });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    const btn = container.querySelector("button[aria-label*='Open PR #39']");
-    expect(btn).not.toBeNull();
-    fireEvent.click(btn!);
+    vi.mocked(activateWorkspace).mockClear();
+    const { container } = renderRow(pr("OPEN"));
+    // The only PR button is the leading icon; the "#39" duplicate in the
+    // trailing slot is gone — the icon's tooltip already carries the number.
+    const buttons = container.querySelectorAll("button[aria-label*='Open PR #39']");
+    expect(buttons).toHaveLength(1);
+    expect(container.textContent).not.toContain("#39");
+    fireEvent.click(buttons[0]);
     expect(mockOpenUrl).toHaveBeenCalledWith("https://github.com/u/r/pull/39");
     // The icon click must NOT activate the workspace — that's reserved
     // for the rest of the row.
     expect(activateWorkspace).not.toHaveBeenCalled();
   });
 
-  it("does NOT render the PR number in the trailing cluster (PR signal is fully on the leading icon)", () => {
-    const ws = makeWorkspace({
-      worktree_path: "/home/user/.worktrees/feature",
-      pr_state: "OPEN",
-      pr_number: 39,
-      pr_url: "https://github.com/u/r/pull/39",
-    });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    // The "#39" duplicate is gone — the leading icon's tooltip already
-    // carries the PR number, so showing it again in the row's trailing
-    // slot is redundant noise.
-    expect(container.textContent).not.toContain("#39");
-    // The only PR aria-label belongs to the leading icon button in the
-    // icon column — the old colored-pill button is gone.
-    const prButtons = container.querySelectorAll("button[aria-label*='Open PR']");
-    expect(prButtons.length).toBe(1);
-  });
-
-  it("falls back to GitBranch when the worktree has no PR", () => {
-    const ws = makeWorkspace({
-      worktree_path: "/home/user/.worktrees/feature",
-      pr_state: null,
-      pr_number: null,
-      pr_url: null,
-    });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(container.querySelector("svg.lucide-git-branch")).toBeInTheDocument();
-    expect(container.querySelector("svg.lucide-git-pull-request")).toBeNull();
-  });
-
-  // The hover-reveal action is the (non-destructive) archive button and
-  // renders for EVERY row — primary/protected included — since archiving
-  // never touches files. The old delete-only X button is gone.
-  it("shows the archive button for primary checkout", () => {
-    const ws = makeWorkspace({ worktree_path: null });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(container.querySelector("[aria-label='Archive workspace']")).not.toBeNull();
-  });
-
-  it("shows the archive button for worktree checkout", () => {
-    const ws = makeWorkspace({ worktree_path: "/home/user/.worktrees/feature" });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(container.querySelector("[aria-label='Archive workspace']")).not.toBeNull();
-  });
-
-  it("shows ahead/behind indicators when counts > 0", () => {
-    const ws = makeWorkspace({ git_ahead: 3, git_behind: 1 });
-    render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
+  it("shows ahead/behind indicators only when counts > 0", () => {
+    const { container } = renderRow();
+    expect(container.textContent).not.toMatch(/[↑↓]\d/);
+    cleanup();
+    renderRow({ git_ahead: 3, git_behind: 1 });
     expect(screen.getByText("↑3")).toBeInTheDocument();
     expect(screen.getByText("↓1")).toBeInTheDocument();
   });
 
-  it("hides ahead/behind when both are 0", () => {
-    const ws = makeWorkspace({ git_ahead: 0, git_behind: 0 });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(container.textContent).not.toMatch(/↑\d/);
-    expect(container.textContent).not.toMatch(/↓\d/);
-  });
-
-  it("shows diff counts on non-active workspaces", () => {
-    const ws = makeWorkspace({ git_additions: 42, git_deletions: 7 });
-    render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
+  it.each([false, true])("shows diff counts (active: %s)", (isActive) => {
+    renderRow({ git_additions: 42, git_deletions: 7 }, isActive);
     expect(screen.getByText("+42")).toBeInTheDocument();
     expect(screen.getByText("−7")).toBeInTheDocument();
   });
 
-  it("shows diff counts on active workspace too", () => {
-    const ws = makeWorkspace({ git_additions: 10, git_deletions: 3 });
-    render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={true} />
-      </TooltipProvider>,
-    );
-    expect(screen.getByText("+10")).toBeInTheDocument();
-    expect(screen.getByText("−3")).toBeInTheDocument();
-  });
-
-  it("shows linked issue number when linked_issue is present", () => {
-    const ws = makeWorkspace({
-      linked_issue: { number: 92, title: "Backend endpoints", state: "Open", labels: [] },
-    });
-    render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(screen.getByText("#92")).toBeInTheDocument();
-  });
-
-  it("does NOT show linked issue when linked_issue is null", () => {
-    const ws = makeWorkspace({ linked_issue: null });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    // No issue number should appear
+  it("shows the linked issue number with a green dot for open and a muted dot for closed", () => {
+    const { container } = renderRow();
     expect(container.textContent).not.toMatch(/#\d+/);
-  });
+    cleanup();
 
-  it("shows green dot for open issues and muted dot for closed", () => {
-    const wsOpen = makeWorkspace({
+    const open = renderRow({
       linked_issue: { number: 10, title: "Open issue", state: "Open", labels: [] },
     });
-    const { container: c1 } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={wsOpen} isActive={false} />
-      </TooltipProvider>,
-    );
-    const openDot = c1.querySelector(".bg-success");
-    expect(openDot).toBeInTheDocument();
+    expect(screen.getByText("#10")).toBeInTheDocument();
+    expect(open.container.querySelector(".bg-success")).toBeInTheDocument();
+    cleanup();
 
-    const wsClosed = makeWorkspace({
-      workspace_id: "ws-closed",
+    const closed = renderRow({
       linked_issue: { number: 11, title: "Closed issue", state: "Closed", labels: [] },
     });
-    const { container: c2 } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={wsClosed} isActive={false} />
-      </TooltipProvider>,
-    );
-    const closedDot = c2.querySelector(".bg-muted-foreground");
-    expect(closedDot).toBeInTheDocument();
+    expect(closed.container.querySelector(".bg-muted-foreground")).toBeInTheDocument();
   });
 
   describe("workspace-row click vs. active draft (Bug 2)", () => {
@@ -398,37 +225,12 @@ describe("SidebarWorkspaceRow", () => {
       // keep the draft surface on screen after activation.
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      expect(useChatDraftStore.getState().activeDraftId).toBe(draft.draftId);
 
-      const ws = makeWorkspace({ workspace_id: "ws-target" });
-      const { container } = render(
-        <TooltipProvider>
-          <SidebarWorkspaceRow workspace={ws} isActive={false} />
-        </TooltipProvider>,
-      );
-      const row = container.querySelector("[role='button']") as HTMLElement;
-      fireEvent.click(row);
+      const { container } = renderRow({ workspace_id: "ws-target" });
+      fireEvent.click(container.querySelector("[role='button']") as HTMLElement);
 
       expect(useChatDraftStore.getState().activeDraftId).toBeNull();
       expect(activateWorkspace).toHaveBeenCalledWith("ws-target");
-    });
-
-    it("clicking the row is a no-op for draft store when no draft is active", () => {
-      // No draft pre-seeded; the `setActiveDraft(null)` call is safe
-      // (already null) and the click still activates the workspace.
-      expect(useChatDraftStore.getState().activeDraftId).toBeNull();
-
-      const ws = makeWorkspace({ workspace_id: "ws-target-2" });
-      const { container } = render(
-        <TooltipProvider>
-          <SidebarWorkspaceRow workspace={ws} isActive={false} />
-        </TooltipProvider>,
-      );
-      const row = container.querySelector("[role='button']") as HTMLElement;
-      fireEvent.click(row);
-
-      expect(activateWorkspace).toHaveBeenCalledWith("ws-target-2");
-      expect(useChatDraftStore.getState().activeDraftId).toBeNull();
     });
 
     // The row must go through the optimistic helper like every other
@@ -437,12 +239,7 @@ describe("SidebarWorkspaceRow", () => {
     // would strand another row's pending id until its 5 s timeout.
     it("sets the optimistic pending id in the click's own task", () => {
       useAppStore.setState({ pendingActiveWorkspaceId: null });
-      const ws = makeWorkspace({ workspace_id: "ws-optimistic" });
-      const { container } = render(
-        <TooltipProvider>
-          <SidebarWorkspaceRow workspace={ws} isActive={false} />
-        </TooltipProvider>,
-      );
+      const { container } = renderRow({ workspace_id: "ws-optimistic" });
 
       fireEvent.click(container.querySelector("[role='button']") as HTMLElement);
 

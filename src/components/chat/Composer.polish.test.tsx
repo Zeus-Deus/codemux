@@ -113,54 +113,26 @@ describe("Composer Stage 7 polish", () => {
   });
 
   describe("drag-drop visual feedback", () => {
-    it("does not show the dragging state initially", () => {
+    it("shows the dragging state only for a Files drag, until a matching dragleave or drop", () => {
       const { getByTestId } = renderControlled();
       const wrapper = getByTestId("composer-wrapper");
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
       // The drop target is the box's line turning to ink, never a colour.
       expect(wrapper.className).not.toContain("border-foreground ");
-    });
 
-    it("flips data-dragging on dragenter with Files payload", () => {
-      const { getByTestId } = renderControlled();
-      const wrapper = getByTestId("composer-wrapper");
-      fireEvent.dragEnter(wrapper, {
-        dataTransfer: { types: ["Files"], files: [] },
-      });
+      // Non-Files drags (text selection) never trigger it.
+      fireEvent.dragEnter(wrapper, { dataTransfer: { types: ["text/plain"] } });
+      expect(wrapper.getAttribute("data-dragging")).toBeNull();
+
+      fireEvent.dragEnter(wrapper, { dataTransfer: { types: ["Files"], files: [] } });
       expect(wrapper.getAttribute("data-dragging")).toBe("true");
       expect(wrapper.className.split(/\s+/)).toContain("border-foreground");
-    });
-
-    it("clears the dragging state on a matching dragleave", () => {
-      const { getByTestId } = renderControlled();
-      const wrapper = getByTestId("composer-wrapper");
-      fireEvent.dragEnter(wrapper, {
-        dataTransfer: { types: ["Files"] },
-      });
-      fireEvent.dragLeave(wrapper, {
-        dataTransfer: { types: ["Files"] },
-      });
+      fireEvent.dragLeave(wrapper, { dataTransfer: { types: ["Files"] } });
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
-    });
 
-    it("ignores non-Files drags so text-selection drag doesn't trigger", () => {
-      const { getByTestId } = renderControlled();
-      const wrapper = getByTestId("composer-wrapper");
-      fireEvent.dragEnter(wrapper, {
-        dataTransfer: { types: ["text/plain"] },
-      });
-      expect(wrapper.getAttribute("data-dragging")).toBeNull();
-    });
-
-    it("clears the dragging state on drop even when no images are present", () => {
-      const { getByTestId } = renderControlled();
-      const wrapper = getByTestId("composer-wrapper");
-      fireEvent.dragEnter(wrapper, {
-        dataTransfer: { types: ["Files"] },
-      });
-      fireEvent.drop(wrapper, {
-        dataTransfer: { types: ["Files"], files: [] },
-      });
+      // A drop clears it even when no images are present.
+      fireEvent.dragEnter(wrapper, { dataTransfer: { types: ["Files"] } });
+      fireEvent.drop(wrapper, { dataTransfer: { types: ["Files"], files: [] } });
       expect(wrapper.getAttribute("data-dragging")).toBeNull();
     });
   });
@@ -172,65 +144,37 @@ describe("Composer Stage 7 polish", () => {
       );
     }
 
-    it("hides both warnings below the soft limit", () => {
+    it.each([
+      [5, null, null],
+      [10, "composer-attachment-count-warning", "10 attachments"],
+      [20, "composer-attachment-count-hardcap", "limit reached"],
+    ] as const)("at %i attachments shows %s", (count, testId, copy) => {
       const { queryByTestId } = renderControlled({
-        stagedAttachments: manyFiles(5),
+        stagedAttachments: manyFiles(count),
       });
-      expect(
-        queryByTestId("composer-attachment-count-warning"),
-      ).toBeNull();
-      expect(
-        queryByTestId("composer-attachment-count-hardcap"),
-      ).toBeNull();
-    });
-
-    it("shows the soft warning at 10 attachments", () => {
-      const { getByTestId, queryByTestId } = renderControlled({
-        stagedAttachments: manyFiles(10),
-      });
-      const warn = getByTestId("composer-attachment-count-warning");
-      expect(warn.textContent).toContain("10 attachments");
-      expect(
-        queryByTestId("composer-attachment-count-hardcap"),
-      ).toBeNull();
-    });
-
-    it("swaps to the hard-cap copy at 20 attachments", () => {
-      const { getByTestId, queryByTestId } = renderControlled({
-        stagedAttachments: manyFiles(20),
-      });
-      expect(
-        queryByTestId("composer-attachment-count-warning"),
-      ).toBeNull();
-      const cap = getByTestId("composer-attachment-count-hardcap");
-      expect(cap.textContent).toContain("limit reached");
+      for (const id of ["composer-attachment-count-warning", "composer-attachment-count-hardcap"]) {
+        if (id === testId) expect(queryByTestId(id)!.textContent).toContain(copy);
+        else expect(queryByTestId(id)).toBeNull();
+      }
     });
   });
 
   describe("PR chip strip + expand wiring", () => {
-    it("renders PR chips in the strip alongside images", () => {
-      const { getByTestId } = renderControlled({
+    it("renders PR chips in the strip, with an expand button only when onToggleExpandPr is wired", () => {
+      const { getByTestId, queryByTestId, unmount } = renderControlled({
         stagedAttachments: [prAttachment(42)],
       });
-      const strip = getByTestId("composer-attachment-strip");
-      expect(strip.querySelector('[data-attachment-kind="pr"]')).not.toBeNull();
-    });
+      expect(getByTestId("composer-attachment-strip").querySelector('[data-attachment-kind="pr"]')).not.toBeNull();
+      expect(queryByTestId("attachment-chip-expand")).toBeNull();
+      unmount();
 
-    it("PR expand button forwards to onToggleExpandPr with the attachment id", () => {
       const onToggleExpandPr = vi.fn();
-      const { getByTestId } = renderControlled({
+      const wired = renderControlled({
         stagedAttachments: [prAttachment(42, { id: "pr-fixed" })],
         onToggleExpandPr,
       });
-      fireEvent.click(getByTestId("attachment-chip-expand"));
+      fireEvent.click(wired.getByTestId("attachment-chip-expand"));
       expect(onToggleExpandPr).toHaveBeenCalledWith("pr-fixed");
-    });
-
-    it("PR expand button is hidden when onToggleExpandPr is not wired", () => {
-      const { queryByTestId } = renderControlled({
-        stagedAttachments: [prAttachment(42)],
-      });
-      expect(queryByTestId("attachment-chip-expand")).toBeNull();
     });
   });
 

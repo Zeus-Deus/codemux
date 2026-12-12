@@ -47,29 +47,19 @@ describe("buildDeviceCards", () => {
     expect(cardRowCount(cards[0])).toBe(0);
   });
 
-  it("hides a row that is already open in place as an attach-only workspace", () => {
+  it("hides rows open in place as attach-only workspaces or still mapped to a local workspace", () => {
     const cards = buildDeviceCards({
       hosts: [host(2, "zeus")],
       statuses: {},
       syncRows: [
         row({ title: "open-here", origin_path: "/srv/passpage" }),
+        row({ title: "local", workspace_id: "ws-local" }),
         row({ title: "still-remote", origin_path: "/srv/other" }),
       ],
       attachedInPlace: [{ hostId: 2, remoteCwd: "/srv/passpage" }],
       now: NOW,
     });
     expect(titles(cards[0])).toEqual(["still-remote"]);
-  });
-
-  it("skips rows that still map to a local workspace", () => {
-    const cards = buildDeviceCards({
-      hosts: [host(2, "zeus")],
-      statuses: {},
-      syncRows: [row({ workspace_id: "ws-local" }), row({ title: "remote" })],
-      attachedInPlace: [],
-      now: NOW,
-    });
-    expect(titles(cards[0])).toEqual(["remote"]);
   });
 
   it("carries the status tone, disk and Remote Control facts onto the card", () => {

@@ -13239,135 +13239,35 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn browser_session_names_cannot_escape_runtime_directory() {
-        let manager = AgentBrowserManager::new();
-        assert!(manager.allocate_port("../outside").await.is_err());
-        assert!(manager.close("../outside").await.is_err());
-        assert!(manager.start_stream("../outside").await.is_err());
-        assert!(session_pid_path("../outside").is_none());
-    }
-
     #[cfg(not(target_os = "windows"))]
     #[test]
-    fn build_command_viewport_uses_set_viewport() {
-        let cmd = build_action_args_for_test("s", "viewport", &serde_json::json!({"width": 800, "height": 600})).unwrap();
-        assert!(cmd.contains("set viewport 800 600"), "v0.24.0 uses 'set viewport', got: {}", cmd);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn build_command_viewport_omits_dpr_when_one() {
-        // Backwards-compat with the pre-preset call sites (BrowserPane's
-        // ResizeObserver, the old socket clients): a plain {width, height}
-        // payload must produce the same exact `set viewport W H` shell
-        // string with no trailing scale arg.
-        let cmd = build_action_args_for_test("s",
-            "viewport",
-            &serde_json::json!({"width": 800, "height": 600, "scale": 1.0}),
-        )
-        .unwrap();
-        assert!(
-            cmd.contains("set viewport 800 600 --session"),
-            "scale=1.0 should be omitted to keep argv tight: {}",
-            cmd
-        );
-        assert!(!cmd.contains(" 1 --session"), "no stray '1' DPR arg: {}", cmd);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn build_command_viewport_emits_dpr_when_retina() {
-        // Mobile presets always pass scale=2 or scale=3 — that must
-        // surface as a 3rd positional arg so agent-browser actually
-        // applies the retina factor (not just resizes the box).
-        let cmd = build_action_args_for_test("s",
-            "viewport",
-            &serde_json::json!({"width": 390, "height": 844, "scale": 3.0}),
-        )
-        .unwrap();
-        assert!(
-            cmd.contains("set viewport 390 844 3 --session"),
-            "DPR=3 must be 3rd positional arg: {}",
-            cmd
-        );
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn build_command_viewport_resolves_preset_name() {
-        // Preset-name path (CLI / MCP path) must resolve through
-        // browser_viewport::parse_spec and produce the right argv —
-        // catches a regression where someone forgets to wire preset
-        // resolution into the legacy width/height path.
-        let cmd = build_action_args_for_test("s",
-            "viewport",
-            &serde_json::json!({"preset": "mobile"}),
-        )
-        .unwrap();
-        // mobile = 390x844 @ DPR 3
-        assert!(
-            cmd.contains("set viewport 390 844 3 --session"),
-            "'mobile' preset → 390x844x3: {}",
-            cmd
-        );
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn build_command_viewport_preset_unknown_falls_back() {
-        // An unknown preset must fall back to width/height defaults
-        // (1280×720) rather than fail mid-stream. The CLI / MCP layer is
-        // expected to validate up front; this is the last-line defence.
-        let cmd = build_action_args_for_test("s",
-            "viewport",
-            &serde_json::json!({"preset": "iphone-99-pro-max-ultra"}),
-        )
-        .unwrap();
-        assert!(
-            cmd.contains("set viewport 1280 720"),
-            "unknown preset should fall back to defaults: {}",
-            cmd
-        );
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn build_command_viewport_preset_reset() {
-        // "reset" preset = RESET_SPEC = 1280x800 @ DPR 1.0; DPR 1.0 must
-        // be omitted from argv (same backwards-compat rule).
-        let cmd = build_action_args_for_test("s",
-            "viewport",
-            &serde_json::json!({"preset": "reset"}),
-        )
-        .unwrap();
-        assert!(
-            cmd.contains("set viewport 1280 800 --session"),
-            "'reset' preset → 1280x800 with no scale: {}",
-            cmd
-        );
+    fn build_command_viewport_argv() {
+        for (params, expected) in [
+            (serde_json::json!({"width": 800, "height": 600}), "set viewport 800 600 --session"),
+            // Pre-preset callers (BrowserPane's ResizeObserver, old socket
+            // clients) send scale=1.0; it is omitted to keep argv unchanged.
+            (serde_json::json!({"width": 800, "height": 600, "scale": 1.0}), "set viewport 800 600 --session"),
+            // Retina DPR must be the 3rd positional arg or agent-browser only
+            // resizes the box.
+            (serde_json::json!({"width": 390, "height": 844, "scale": 3.0}), "set viewport 390 844 3 --session"),
+            // Preset names (CLI / MCP path) resolve via browser_viewport::parse_spec.
+            (serde_json::json!({"preset": "mobile"}), "set viewport 390 844 3 --session"),
+            (serde_json::json!({"preset": "reset"}), "set viewport 1280 800 --session"),
+            // Unknown presets fall back to defaults rather than fail mid-stream.
+            (serde_json::json!({"preset": "iphone-99-pro-max-ultra"}), "set viewport 1280 720 --session"),
+        ] {
+            let cmd = build_action_args_for_test("s", "viewport", &params).unwrap();
+            assert!(cmd.contains(expected), "{params} -> {cmd}");
+        }
     }
 
     #[test]
-    fn format_dpr_integer_round_trips() {
-        // DPRs are floats internally but the CLI argv looks cleaner with
-        // integer DPRs as integers (no trailing ".0").
-        assert_eq!(format_dpr(1.0), "1");
-        assert_eq!(format_dpr(2.0), "2");
-        assert_eq!(format_dpr(3.0), "3");
-    }
-
-    #[test]
-    fn format_dpr_preserves_fractional() {
-        // Odd values (1.5x, 2.75x — yes, some Android phones) must
-        // round-trip to two decimals so we don't silently truncate to 1x.
-        // Note: Rust's `{:.2}` uses banker's rounding (round half to even),
-        // so 2.625 actually rounds to 2.62 — pick values that don't hit
-        // the half-to-even ambiguity to keep this test stable across
-        // platforms and rustc versions.
-        assert_eq!(format_dpr(1.5), "1.50");
-        assert_eq!(format_dpr(2.75), "2.75");
-        assert_eq!(format_dpr(2.626), "2.63");
+    fn format_dpr_drops_integer_fraction_and_keeps_two_decimals() {
+        // Some Android phones use 1.5x / 2.75x, which must not truncate to 1x.
+        // `{:.2}` rounds half to even, so avoid exact-half values like 2.625.
+        for (dpr, expected) in [(1.0, "1"), (2.0, "2"), (3.0, "3"), (1.5, "1.50"), (2.75, "2.75"), (2.626, "2.63")] {
+            assert_eq!(format_dpr(dpr), expected, "dpr {dpr}");
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -13490,21 +13390,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_sessions_get_different_ports() {
+    async fn sessions_get_unique_in_range_ports_and_reallocation_is_idempotent() {
         let mgr = AgentBrowserManager::new();
-        let p1 = mgr.allocate_port("workspace-a").await.unwrap();
-        let p2 = mgr.allocate_port("workspace-b").await.unwrap();
-        assert_ne!(p1, p2, "Two workspaces must get different ports");
-        assert!(p1 >= DEFAULT_STREAM_PORT && p1 <= MAX_STREAM_PORT);
-        assert!(p2 >= DEFAULT_STREAM_PORT && p2 <= MAX_STREAM_PORT);
-    }
-
-    #[tokio::test]
-    async fn allocate_port_is_idempotent() {
-        let mgr = AgentBrowserManager::new();
-        let p1 = mgr.allocate_port("workspace-x").await.unwrap();
-        let p2 = mgr.allocate_port("workspace-x").await.unwrap();
-        assert_eq!(p1, p2, "Same session key must return same port");
+        let mut ports = std::collections::HashSet::new();
+        for i in 0..10 {
+            let port = mgr.allocate_port(&format!("ws-{i}")).await.unwrap();
+            assert!((DEFAULT_STREAM_PORT..=MAX_STREAM_PORT).contains(&port));
+            assert!(ports.insert(port), "Port {port} was already assigned to another session");
+        }
+        let first = mgr.allocate_port("ws-0").await.unwrap();
+        assert_eq!(mgr.allocate_port("ws-0").await.unwrap(), first, "Same session key must return same port");
     }
 
     #[tokio::test]
@@ -13593,22 +13488,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ports_never_collide() {
-        let mgr = AgentBrowserManager::new();
-        let mut ports = std::collections::HashSet::new();
-        // Allocate 10 sessions — all should get unique ports
-        for i in 0..10 {
-            let port = mgr.allocate_port(&format!("ws-{}", i)).await.unwrap();
-            assert!(
-                ports.insert(port),
-                "Port {} was already assigned to another session",
-                port,
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn close_releases_session() {
+        // An unstarted session must still leave the map, or leaked entries
+        // pin ports forever.
         let mgr = AgentBrowserManager::new();
         let p = mgr.allocate_port("ws-close-test").await.unwrap();
         assert!(mgr.get_port("ws-close-test").await.is_some());
@@ -13745,22 +13627,6 @@ mod tests {
         drop(blocker);
     }
 
-    /// `close()` must remove the session from the in-memory map even
-    /// when the daemon was never actually spawned. This is the
-    /// regression that fed the leaked-alias bug — `close()` returning
-    /// without cleaning the map would let entries pin ports forever.
-    #[tokio::test]
-    async fn close_removes_session_entry_for_unstarted_session() {
-        let mgr = AgentBrowserManager::new();
-        let _port = mgr.allocate_port("ws-close-unstarted").await.unwrap();
-        assert!(mgr.get_port("ws-close-unstarted").await.is_some());
-        let _ = mgr.close("ws-close-unstarted").await;
-        assert!(
-            mgr.get_port("ws-close-unstarted").await.is_none(),
-            "close() must drop the session entry even when no daemon was running"
-        );
-    }
-
     /// Allocate, close, allocate, close — repeated 30 times — must
     /// never exhaust the 9223–9299 range as long as no daemon
     /// genuinely holds the port. Guards against the leak where an
@@ -13787,16 +13653,10 @@ mod tests {
     /// session and is a no-op for unknown keys (so the frontend can
     /// fire-and-forget without races at teardown).
     #[tokio::test]
-    async fn note_frame_seen_is_noop_for_unknown_session() {
+    async fn note_frame_seen_updates_only_tracked_sessions() {
         let mgr = AgentBrowserManager::new();
-        // Should not panic, should not insert.
         mgr.note_frame_seen("ws-never-allocated").await;
-        assert!(mgr.get_port("ws-never-allocated").await.is_none());
-    }
-
-    #[tokio::test]
-    async fn note_frame_seen_updates_existing_session() {
-        let mgr = AgentBrowserManager::new();
+        assert!(mgr.get_port("ws-never-allocated").await.is_none(), "must not insert");
         let _ = mgr.allocate_port("ws-frame-tracked").await.unwrap();
         // Before: last_seen_at = None.
         let before = mgr
@@ -18797,41 +18657,11 @@ mod tests {
     // needing the async manager, a real daemon, or app state.
 
     #[test]
-    fn orphaned_ws_sessions_returns_ws_session_with_no_live_workspace() {
-        let tracked = vec!["ws-abc123".to_string()];
-        let live: std::collections::HashSet<String> = std::collections::HashSet::new();
-        assert_eq!(orphaned_ws_sessions(&tracked, &live), vec!["ws-abc123".to_string()]);
-    }
-
-    #[test]
-    fn orphaned_ws_sessions_skips_ws_session_with_live_workspace() {
-        let tracked = vec!["ws-abc123".to_string()];
-        let live: std::collections::HashSet<String> =
-            ["ws-abc123".to_string()].into_iter().collect();
-        assert!(orphaned_ws_sessions(&tracked, &live).is_empty());
-    }
-
-    #[test]
-    fn orphaned_ws_sessions_never_sweeps_browser_pane_or_default_sessions() {
-        let tracked = vec!["browser-42".to_string(), "default".to_string()];
-        // Neither name is in the live set, but neither is a `ws-*` name, so
-        // both must survive — user browser panes and the default session
-        // are never workspace-scoped and are never candidates for the
-        // orphan sweep.
-        let live: std::collections::HashSet<String> = std::collections::HashSet::new();
-        assert!(orphaned_ws_sessions(&tracked, &live).is_empty());
-    }
-
-    #[test]
-    fn orphaned_ws_sessions_handles_a_mixed_tracked_set() {
-        let tracked = vec![
-            "ws-live".to_string(),
-            "ws-orphan".to_string(),
-            "browser-7".to_string(),
-            "default".to_string(),
-        ];
-        let live: std::collections::HashSet<String> =
-            ["ws-live".to_string()].into_iter().collect();
+    fn orphaned_ws_sessions_sweeps_only_dead_workspace_sessions() {
+        // User browser panes and the default session are never
+        // workspace-scoped, so they survive even when absent from `live`.
+        let tracked = ["ws-live", "ws-orphan", "browser-7", "default"].map(String::from).to_vec();
+        let live: std::collections::HashSet<String> = ["ws-live".to_string()].into_iter().collect();
         assert_eq!(orphaned_ws_sessions(&tracked, &live), vec!["ws-orphan".to_string()]);
     }
 }

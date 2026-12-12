@@ -455,12 +455,7 @@ mod tests {
         assert_eq!(ttl, PAIRING_TTL);
         assert!(store.consume(&token), "first consume succeeds");
         assert!(!store.consume(&token), "second consume fails (single-use)");
-    }
-
-    #[test]
-    fn pairing_unknown_token_rejected() {
-        let store = PairingStore::default();
-        assert!(!store.consume("deadbeef"));
+        assert!(!store.consume("deadbeef"), "unknown token rejected");
     }
 
     #[test]

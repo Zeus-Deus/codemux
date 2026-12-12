@@ -188,41 +188,25 @@ describe("terminal pane header cwd hint", () => {
     expect(screen.queryByText("Terminal")).not.toBeInTheDocument();
   });
 
-  it("shows only the title when no cwd is known yet", () => {
+  it("shows the relative path only while the shell sits below the workspace root", () => {
     mount();
+    // No cwd known yet: only the title.
     expect(screen.getByText("Terminal")).toBeInTheDocument();
     expect(hint()).toBeNull();
-  });
+    const cd = (path: string) =>
+      act(() => {
+        useTerminalCwdStore.getState().setCwd("s1", path, "osc7");
+      });
 
-  it("stays quiet while the shell sits at the workspace root", () => {
-    mount();
-    act(() => {
-      useTerminalCwdStore.getState().setCwd("s1", WS_CWD, "osc7");
-    });
+    cd(WS_CWD);
     expect(hint()).toBeNull();
-  });
 
-  it("shows the relative path once the shell moves into a subdirectory", () => {
-    mount();
-    act(() => {
-      useTerminalCwdStore
-        .getState()
-        .setCwd("s1", `${WS_CWD}/src-tauri`, "osc7");
-    });
+    cd(`${WS_CWD}/src-tauri`);
     expect(hint()).toHaveTextContent("src-tauri");
     // Split panes keep their local identity alongside the useful context.
     expect(screen.getByText("Terminal")).toBeInTheDocument();
-  });
 
-  it("disappears again when the shell returns to the root", () => {
-    mount();
-    act(() => {
-      useTerminalCwdStore.getState().setCwd("s1", `${WS_CWD}/src`, "osc7");
-    });
-    expect(hint()).not.toBeNull();
-    act(() => {
-      useTerminalCwdStore.getState().setCwd("s1", WS_CWD, "osc7");
-    });
+    cd(WS_CWD);
     expect(hint()).toBeNull();
   });
 
@@ -294,14 +278,17 @@ describe("terminal pane header background browser", () => {
     expect(useBrowserPeekStore.getState().isOpen("ws-1")).toBe(true);
   });
 
-  it("does not show the header control after the browser is attached to a pane", () => {
+  it.each([
+    ["after the browser is attached to a pane", true, { pane_id: "browser-pane-1", browser_id: "browser-1" }, undefined],
+    ["when GUI chrome is disabled", false, {}, undefined],
+    ["on an inactive terminal", true, {}, "another-pane"],
+  ])("does not show the header control %s", (_label, gui, session, activePaneId) => {
     act(() => {
-      useFeatureFlags.setState({ enableAgentChat: true });
+      useFeatureFlags.setState({ enableAgentChat: gui });
     });
     mount("Terminal", {
-      agentBrowserSessions: [
-        { ...liveSession, pane_id: "browser-pane-1", browser_id: "browser-1" },
-      ],
+      agentBrowserSessions: [{ ...liveSession, ...session }],
+      ...(activePaneId ? { activePaneId } : {}),
     });
 
     expect(
@@ -311,28 +298,6 @@ describe("terminal pane header background browser", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("does not show the header control when GUI chrome is disabled", () => {
-    mount("Terminal", { agentBrowserSessions: [liveSession] });
-
-    expect(
-      screen.queryByRole("button", {
-        name: /Browser running in background/,
-      }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("does not show the header control on an inactive terminal", () => {
-    act(() => {
-      useFeatureFlags.setState({ enableAgentChat: true });
-    });
-    mount("Terminal", { agentBrowserSessions: [liveSession], activePaneId: "another-pane" });
-
-    expect(
-      screen.queryByRole("button", {
-        name: /Browser running in background/,
-      }),
-    ).not.toBeInTheDocument();
-  });
 });
 
 // In a split the old focus cue was a 3-5% fill change on a small chip, so it
@@ -402,19 +367,13 @@ describe("split resize handle", () => {
     expect(seam).toHaveAttribute("aria-valuenow", "50");
   });
 
-  it("moves the seam by a pixel step converted to the split ratio", () => {
-    const seam = mountSplit();
-    fireEvent.keyDown(seam, { key: "ArrowRight", shiftKey: true });
-    const [, sizes] = vi.mocked(resizeSplit).mock.calls[0];
-    expect(sizes[0]).toBeCloseTo(0.564);
-    expect(sizes[1]).toBeCloseTo(0.436);
-  });
-
-  it("keeps stepping when presses land before the backend echoes the last one", () => {
+  it("moves the seam by a pixel step converted to the split ratio, and keeps stepping before the backend echoes", () => {
     const seam = mountSplit();
     fireEvent.keyDown(seam, { key: "ArrowRight", shiftKey: true });
     fireEvent.keyDown(seam, { key: "ArrowRight", shiftKey: true });
     const calls = vi.mocked(resizeSplit).mock.calls;
+    expect(calls[0][1][0]).toBeCloseTo(0.564);
+    expect(calls[0][1][1]).toBeCloseTo(0.436);
     expect(calls[1][1][0]).toBeCloseTo(0.628);
   });
 

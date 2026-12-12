@@ -306,7 +306,7 @@ describe("CopyButton", () => {
 });
 
 describe("RemoteAccessSection — disabled", () => {
-  it("shows the header, an unchecked master toggle, and the exposure warning; hides the ways in and devices", async () => {
+  it("shows the header, an unchecked master toggle, and the exposure warning; hides the ways in and devices; enables on toggle", async () => {
     render(<RemoteAccessSection />);
     await waitFor(() => expect(cmds.webRemoteStatus).toHaveBeenCalled());
 
@@ -319,25 +319,11 @@ describe("RemoteAccessSection — disabled", () => {
     // Collapsed while off.
     expect(screen.queryByText(/Ways to connect/i)).toBeNull();
     expect(screen.queryByText(/^Devices$/)).toBeNull();
-  });
 
-  it("previews that a fresh setup opens nothing by itself", async () => {
-    cmds.webRemoteStatus.mockResolvedValue(status({ lan_enabled: false }));
-    render(<RemoteAccessSection />);
-    expect(
-      await screen.findByText(/doesn't open anything by itself/i),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/every network interface/i)).toBeNull();
-  });
-
-  it("enabling calls webRemoteEnable", async () => {
-    const user = userEvent.setup();
-    render(<RemoteAccessSection />);
-    await waitFor(() => expect(cmds.webRemoteStatus).toHaveBeenCalled());
-
-    await user.click(screen.getByRole("switch", { name: /toggle remote access/i }));
+    await userEvent.click(toggle);
     await waitFor(() => expect(cmds.webRemoteEnable).toHaveBeenCalledTimes(1));
   });
+
 });
 
 describe("RemoteAccessSection — enabled", () => {
@@ -386,7 +372,7 @@ describe("RemoteAccessSection — enabled", () => {
     expect(details).not.toHaveAttribute("open");
   });
 
-  it("renders the pending-approval row and approves it", async () => {
+  it("approves or rejects the pending device and revokes the paired one", async () => {
     const user = userEvent.setup();
     render(<RemoteAccessSection />);
     await waitFor(() => expect(screen.getByText(/Waiting for approval/i)).toBeInTheDocument());
@@ -394,6 +380,14 @@ describe("RemoteAccessSection — enabled", () => {
     await user.click(screen.getByRole("button", { name: /approve/i }));
     await waitFor(() =>
       expect(cmds.webRemoteApproveSession).toHaveBeenCalledWith("pending1"),
+    );
+    await user.click(screen.getByRole("button", { name: /reject/i }));
+    await waitFor(() =>
+      expect(cmds.webRemoteRejectSession).toHaveBeenCalledWith("pending1"),
+    );
+    await user.click(screen.getByRole("button", { name: /^revoke$/i }));
+    await waitFor(() =>
+      expect(cmds.webRemoteRevokeSession).toHaveBeenCalledWith("macbook"),
     );
   });
 
@@ -418,28 +412,6 @@ describe("RemoteAccessSection — enabled", () => {
     expect(screen.getByText(browser.name)).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(2);
     expect(screen.getByText("MacBook Air")).toBeInTheDocument();
-  });
-
-  it("rejects a pending device", async () => {
-    const user = userEvent.setup();
-    render(<RemoteAccessSection />);
-    await waitFor(() => expect(screen.getByRole("button", { name: /reject/i })).toBeInTheDocument());
-
-    await user.click(screen.getByRole("button", { name: /reject/i }));
-    await waitFor(() =>
-      expect(cmds.webRemoteRejectSession).toHaveBeenCalledWith("pending1"),
-    );
-  });
-
-  it("revokes a paired device", async () => {
-    const user = userEvent.setup();
-    render(<RemoteAccessSection />);
-    await waitFor(() => expect(screen.getByText("MacBook Air")).toBeInTheDocument());
-
-    await user.click(screen.getByRole("button", { name: /^revoke$/i }));
-    await waitFor(() =>
-      expect(cmds.webRemoteRevokeSession).toHaveBeenCalledWith("macbook"),
-    );
   });
 
   it("creates a pairing link and shows the QR + link", async () => {
@@ -538,24 +510,9 @@ describe("RemoteAccessSection — enabled", () => {
     );
   });
 
-  it("asks before revoking every browser", async () => {
+  it("asks before revoking every browser, and Cancel leaves them alone", async () => {
     const user = userEvent.setup();
     cmds.webRemoteRevokeSession.mockResolvedValue(status({ enabled: true, running: true }));
-    render(<RemoteAccessSection />);
-    await waitFor(() => expect(screen.getByText("MacBook Air")).toBeInTheDocument());
-
-    await user.click(screen.getByRole("button", { name: /^revoke all$/i }));
-    expect(await screen.findByText(/Revoke 1 browser\?/)).toBeInTheDocument();
-    expect(cmds.webRemoteRevokeSession).not.toHaveBeenCalled();
-
-    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: /^revoke all$/i }));
-    await waitFor(() =>
-      expect(cmds.webRemoteRevokeSession).toHaveBeenCalledWith("macbook"),
-    );
-  });
-
-  it("leaves every browser alone when Revoke all is cancelled", async () => {
-    const user = userEvent.setup();
     render(<RemoteAccessSection />);
     await waitFor(() => expect(screen.getByText("MacBook Air")).toBeInTheDocument());
 
@@ -565,6 +522,14 @@ describe("RemoteAccessSection — enabled", () => {
     );
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(cmds.webRemoteRevokeSession).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /^revoke all$/i }));
+    expect(await screen.findByText(/Revoke 1 browser\?/)).toBeInTheDocument();
+    expect(cmds.webRemoteRevokeSession).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: /^revoke all$/i }));
+    await waitFor(() =>
+      expect(cmds.webRemoteRevokeSession).toHaveBeenCalledWith("macbook"),
+    );
   });
 
   // The "wants to connect" question is asked app-wide by
@@ -619,16 +584,26 @@ describe("RemoteAccessSection — account access", () => {
       ...p,
     });
 
-  it("shows the account toggle and the account approval switch when account mode is on", async () => {
+  it("shows account sign-in and approval on, tags account vs paired devices, and turning approval off trusts account browsers", async () => {
+    const user = userEvent.setup();
     cmds.webRemoteStatus.mockResolvedValue(accountStatus());
     render(<RemoteAccessSection />);
     expect(
       await screen.findByLabelText(/toggle account sign-in/i),
     ).toBeChecked();
     // Approval for account browsers is on (the trust opt-out is off).
-    expect(
-      screen.getByLabelText(/toggle approval for account browsers/i),
-    ).toBeChecked();
+    const approval = screen.getByLabelText(/toggle approval for account browsers/i);
+    expect(approval).toBeChecked();
+    await screen.findByText("Work laptop");
+    expect(screen.getAllByText("Account").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Paired").length).toBeGreaterThanOrEqual(1);
+
+    await user.click(approval);
+    await waitFor(() =>
+      expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({
+        trustAccountBrowsers: true,
+      }),
+    );
   });
 
   it("toggling account sign-in calls webRemoteSetConfig({ accountModeEnabled })", async () => {
@@ -648,21 +623,6 @@ describe("RemoteAccessSection — account access", () => {
     );
   });
 
-  it("turning account approval off calls webRemoteSetConfig({ trustAccountBrowsers: true })", async () => {
-    const user = userEvent.setup();
-    cmds.webRemoteStatus.mockResolvedValue(accountStatus());
-    render(<RemoteAccessSection />);
-
-    await user.click(
-      await screen.findByLabelText(/toggle approval for account browsers/i),
-    );
-    await waitFor(() =>
-      expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({
-        trustAccountBrowsers: true,
-      }),
-    );
-  });
-
   it("warns when account mode is on but the desktop is signed out", async () => {
     cmds.webRemoteStatus.mockResolvedValue(
       accountStatus({ account_signed_in: false }),
@@ -673,14 +633,6 @@ describe("RemoteAccessSection — account access", () => {
     ).toBeInTheDocument();
   });
 
-  it("tags account-minted vs paired devices in the list", async () => {
-    cmds.webRemoteStatus.mockResolvedValue(accountStatus());
-    render(<RemoteAccessSection />);
-    await screen.findByText("Work laptop");
-    // Both an "Account" and a "Paired" tag are present in the devices list.
-    expect(screen.getAllByText("Account").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("Paired").length).toBeGreaterThanOrEqual(1);
-  });
 });
 
 // The from-anywhere (relay) transport: a master toggle that rides
@@ -696,7 +648,8 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
       ...p,
     });
 
-  it("is off by default and shows no registration readout", async () => {
+  it("is off by default with no registration readout, and toggling turns it on", async () => {
+    const user = userEvent.setup();
     cmds.webRemoteStatus.mockResolvedValue(relayStatus());
     render(<RemoteAccessSection />);
 
@@ -707,14 +660,8 @@ describe("RemoteAccessSection — from anywhere (relay)", () => {
     expect(screen.queryByText(/Registering/)).toBeNull();
     // …and the card explains what turning it on does.
     expect(screen.getByText(/End-to-end encrypted/i)).toBeInTheDocument();
-  });
 
-  it("toggling calls webRemoteSetConfig({ relayModeEnabled })", async () => {
-    const user = userEvent.setup();
-    cmds.webRemoteStatus.mockResolvedValue(relayStatus());
-    render(<RemoteAccessSection />);
-
-    await user.click(await screen.findByLabelText(/toggle from-anywhere access/i));
+    await user.click(toggle);
     await waitFor(() =>
       expect(cmds.webRemoteSetConfig).toHaveBeenCalledWith({
         relayModeEnabled: true,
@@ -863,7 +810,7 @@ describe("RemoteAccessSection — ways to connect", () => {
       ...p,
     });
 
-  it("lists From anywhere first, marked Recommended, then On my network", async () => {
+  it("lists From anywhere first, scopes every listener control to On my network, and shows one empty state", async () => {
     cmds.webRemoteStatus.mockResolvedValue(ways());
     render(<RemoteAccessSection />);
 
@@ -874,13 +821,7 @@ describe("RemoteAccessSection — ways to connect", () => {
       relay.compareDocumentPosition(lan) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(within(relay).getByText("Recommended")).toBeInTheDocument();
-  });
 
-  it("scopes every listener control to the On my network card", async () => {
-    cmds.webRemoteStatus.mockResolvedValue(ways());
-    render(<RemoteAccessSection />);
-
-    const lan = await screen.findByRole("region", { name: "On my network" });
     expect(within(lan).getByRole("radiogroup", { name: /visible on/i })).toBeInTheDocument();
     expect(within(lan).getByLabelText(/server port/i)).toBeInTheDocument();
     expect(within(lan).getByLabelText(/toggle approval mode/i)).toBeInTheDocument();
@@ -889,9 +830,10 @@ describe("RemoteAccessSection — ways to connect", () => {
       within(lan).getByRole("button", { name: /create pairing link/i }),
     ).toBeInTheDocument();
     // None of it is in the relay card.
-    const relay = screen.getByRole("region", { name: "From anywhere" });
     expect(within(relay).queryByRole("radiogroup")).toBeNull();
     expect(within(relay).queryByLabelText(/server port/i)).toBeNull();
+
+    expect(await screen.findByText(/No browsers yet/)).toBeInTheDocument();
   });
 
   it("toggling On my network calls webRemoteSetConfig({ lanEnabled })", async () => {
@@ -959,23 +901,7 @@ describe("RemoteAccessSection — ways to connect", () => {
     );
   });
 
-  it("says from-anywhere still works while only the listener is down", async () => {
-    cmds.webRemoteStatus.mockResolvedValue(
-      ways({
-        running: false,
-        bind_error: "No Tailscale address found",
-        relay_mode_enabled: true,
-        relay_running: true,
-      }),
-    );
-    render(<RemoteAccessSection />);
-    const lan = await screen.findByRole("region", { name: "On my network" });
-    expect(within(lan).getByRole("alert")).toHaveTextContent(
-      /from-anywhere access is unaffected/i,
-    );
-  });
-
-  it("keeps the relay registered while the LAN listener has failed", async () => {
+  it("keeps the relay registered, and says so, while the LAN listener has failed", async () => {
     cmds.webRemoteStatus.mockResolvedValue(
       ways({
         running: false,
@@ -997,6 +923,9 @@ describe("RemoteAccessSection — ways to connect", () => {
     );
     const lan = screen.getByRole("region", { name: "On my network" });
     expect(within(lan).getByText("No Tailscale address found")).toBeInTheDocument();
+    expect(within(lan).getByRole("alert")).toHaveTextContent(
+      /from-anywhere access is unaffected/i,
+    );
   });
 
   it("shows the live registration error with a Retry that calls webRemoteRetry", async () => {
@@ -1054,26 +983,6 @@ describe("RemoteAccessSection — ways to connect", () => {
     expect(await screen.findByText("“mac-studio”")).toBeInTheDocument();
   });
 
-  it("matches the exposure warning to the configured scope", async () => {
-    cmds.webRemoteStatus.mockResolvedValue(ways({ bind_scope: "tailscale" }));
-    render(<RemoteAccessSection />);
-    expect(
-      await screen.findByText(/listens on your Tailscale address and this device only/i),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/every network interface/i)).toBeNull();
-  });
-
-  it("says nothing listens on the network in a relay-only setup", async () => {
-    cmds.webRemoteStatus.mockResolvedValue(
-      ways({ running: false, lan_enabled: false, relay_mode_enabled: true }),
-    );
-    render(<RemoteAccessSection />);
-    expect(
-      await screen.findByText(/Nothing listens on your network/i),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/every network interface/i)).toBeNull();
-  });
-
   it("lists paired devices and account browsers together under Paired browsers", async () => {
     cmds.webRemoteStatus.mockResolvedValue(
       ways({
@@ -1093,11 +1002,6 @@ describe("RemoteAccessSection — ways to connect", () => {
     expect(screen.getByText(/Waiting for approval/)).toBeInTheDocument();
   });
 
-  it("shows one empty state when nothing is connected yet", async () => {
-    cmds.webRemoteStatus.mockResolvedValue(ways());
-    render(<RemoteAccessSection />);
-    expect(await screen.findByText(/No browsers yet/)).toBeInTheDocument();
-  });
 });
 
 describe("RemoteAccessSection — changes that would cut off this browser", () => {

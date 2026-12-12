@@ -50,7 +50,11 @@ describe("InterfaceSection", () => {
     resetStore(true);
   });
 
-  it("renders headline + toggle description without any Beta framing", () => {
+  it.each([
+    [true, "checked"],
+    [false, "unchecked"],
+  ])("renders the headline without Beta framing, with the switch reflecting GUI-on=%s", (enabled, state) => {
+    resetStore(enabled);
     render(<InterfaceSection />);
 
     expect(screen.getByText("Chat interface")).toBeInTheDocument();
@@ -58,23 +62,8 @@ describe("InterfaceSection", () => {
     // The GUI is a promoted default, not a preview surface.
     expect(screen.queryByText(/beta/i)).toBeNull();
     // Description copy explains the way back to the CLI view.
-    expect(
-      screen.getByText(/classic terminal-first/i),
-    ).toBeInTheDocument();
-  });
-
-  it("shows the Switch checked in the default (GUI-on) state", () => {
-    resetStore(true);
-    render(<InterfaceSection />);
-    const sw = screen.getByRole("switch");
-    expect(sw).toHaveAttribute("data-state", "checked");
-  });
-
-  it("shows the Switch unchecked when the user opted back into CLI", () => {
-    resetStore(false);
-    render(<InterfaceSection />);
-    const sw = screen.getByRole("switch");
-    expect(sw).toHaveAttribute("data-state", "unchecked");
+    expect(screen.getByText(/classic terminal-first/i)).toBeInTheDocument();
+    expect(screen.getByRole("switch")).toHaveAttribute("data-state", state);
   });
 
   it('"What\'s included" expander toggles the details list', async () => {

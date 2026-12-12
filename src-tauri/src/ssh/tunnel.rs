@@ -627,46 +627,26 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
     }
 
     #[test]
-    #[allow(non_snake_case)]
-    fn build_tunnel_argv_uses_dash_L_for_forwarding() {
+    fn build_tunnel_argv_forwards_the_socket_then_runs_the_remote_command() {
         let (_path, opts) = options();
         let argv = build_tunnel_argv(&opts);
-        // Find the `-L` arg + the spec right after it.
         let l_idx = argv.iter().position(|a| a == "-L").expect("has -L");
         let spec = &argv[l_idx + 1];
-        assert!(
-            spec.contains(":"),
-            "spec must be local:remote, got {spec}"
-        );
+        assert!(spec.contains(':'), "spec must be local:remote, got {spec}");
         assert!(spec.contains("codemux-test-local.sock"));
         assert!(spec.contains("codemux-ptyd-abc.sock"));
-    }
 
-    #[test]
-    fn build_tunnel_argv_puts_remote_command_last() {
-        let (_path, opts) = options();
-        let argv = build_tunnel_argv(&opts);
-        let last = argv.last().unwrap();
+        let target_idx = argv.iter().position(|a| a == "user@host").unwrap();
+        assert_eq!(argv[target_idx - 1], "--");
+        assert!(target_idx < argv.len() - 1, "target must come before the remote command");
         // The remote command must include the binary + pty-daemon
         // subcommand + matching socket path. A drift here is
         // exactly the kind of bug a quick visual diff would miss.
+        let last = argv.last().unwrap();
         assert!(last.contains("codemux-remote"));
         assert!(last.contains("pty-daemon"));
         assert!(last.contains("/tmp/codemux-ptyd-abc.sock"));
         assert!(last.contains("exec "));
-    }
-
-    #[test]
-    fn build_tunnel_argv_places_target_before_command() {
-        let (_path, opts) = options();
-        let argv = build_tunnel_argv(&opts);
-        let target_idx = argv.iter().position(|a| a == "user@host").unwrap();
-        assert_eq!(argv[target_idx - 1], "--");
-        let last_idx = argv.len() - 1;
-        assert!(
-            target_idx < last_idx,
-            "target must come before the remote command"
-        );
     }
 
     // ── Persistence-aware remote command (the "survive app close + reattach"
@@ -674,7 +654,7 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
     //    outlive the SSH connection and be reused on reconnect. ──
 
     #[test]
-    fn remote_command_reuses_a_live_daemon_via_pidfile_probe() {
+    fn remote_command_reuses_or_detaches_the_daemon_and_holds_the_forward() {
         let cmd = build_remote_command("/tmp/codemux-ptyd-abc.sock", "codemux-remote");
         // Liveness probe: the pidfile + kill -0 check is what tells a
         // reconnect "a detached daemon is already serving — don't respawn,
@@ -682,17 +662,11 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         // "fresh daemon, sessions lost."
         assert!(cmd.contains("$1.pid"), "must probe the per-socket pidfile");
         assert!(cmd.contains("kill -0"), "must verify the pid is alive");
-        // The socket path + binary still appear (same as the old command);
-        // the daemon is invoked via the `$BIN` var so the literal is
+        // The daemon is invoked via the `$BIN` var so the literal is
         // `"$BIN" pty-daemon --socket "$SOCK"`.
         assert!(cmd.contains("/tmp/codemux-ptyd-abc.sock"));
         assert!(cmd.contains("codemux-remote"));
         assert!(cmd.contains("pty-daemon --socket \"$SOCK\""));
-    }
-
-    #[test]
-    fn remote_command_spawns_detached_so_it_survives_ssh_close() {
-        let cmd = build_remote_command("/tmp/codemux-ptyd-abc.sock", "codemux-remote");
         // The daemon must detach from the SSH session — otherwise the
         // channel-close SIGHUP kills every host agent when the app quits.
         // setsid (Linux) with a nohup fallback (macOS) is the contract.
@@ -703,14 +677,9 @@ printf '%s\n' 'hostname localhost' 'stricthostkeychecking ask'
         );
         // stdin detached so the daemon can't be wedged on a closed channel.
         assert!(cmd.contains("</dev/null"));
-    }
-
-    #[test]
-    fn remote_command_holds_the_forward_open() {
-        let cmd = build_remote_command("/tmp/codemux-ptyd-abc.sock", "codemux-remote");
         // The SSH `-L` forward only lives as long as the remote command
-        // does. Since the daemon is now detached (not the foreground exec),
-        // we hold the forward with a long-lived `exec sleep`.
+        // does. Since the daemon is detached (not the foreground exec),
+        // a long-lived `exec sleep` holds the forward.
         assert!(cmd.contains("exec sleep"), "must hold the -L forward open");
     }
 

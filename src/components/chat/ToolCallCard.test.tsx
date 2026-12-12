@@ -58,6 +58,17 @@ function makePendingApproval(
   };
 }
 
+/** A Bash card waiting on its approval request. */
+function pendingCard(onDecide: (decision: unknown) => void = vi.fn(), requestId = "req-1") {
+  return (
+    <ToolCallCard
+      item={makeTool({ approval_request_id: requestId })}
+      approval={makePendingApproval({ request_id: requestId })}
+      onDecide={onDecide}
+    />
+  );
+}
+
 /** The `data-state` each Collapse held before it changed while `run` ran. A
  *  body mounted already open never changes, so it records nothing. */
 function revealStatesBefore(run: () => void): (string | null)[] {
@@ -108,7 +119,9 @@ describe("ToolCallCard", () => {
         />,
       ),
     );
-    // Mounted open: no collapsed frame for the height to ease out of.
+    // An error auto-expands without user action, and mounted open there is
+    // no collapsed frame for the height to ease out of.
+    expect(screen.getByText(/boom/)).toBeInTheDocument();
     expect(states).toEqual([]);
     const toggle = screen.getByRole("button", { expanded: true });
     expect(
@@ -116,49 +129,26 @@ describe("ToolCallCard", () => {
     ).toHaveAttribute("data-state", "open");
   });
 
-  it("pending_approval state renders the approval controls and input preview", () => {
+  it("flat 'Allow' dispatches one one-shot allow with NO updated_permissions, even on a double-click", () => {
     const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
-    expect(screen.getByText("Allow")).toBeInTheDocument();
-    // The persistent variants live behind the "Allow always" dropdown
-    // trigger since Stage 5 — the flat session-only button is gone.
-    expect(screen.getByText("Allow always")).toBeInTheDocument();
-    expect(screen.getByText("Deny")).toBeInTheDocument();
-  });
-
-  it("flat 'Allow' dispatches a one-shot allow with NO updated_permissions", () => {
-    const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
-    fireEvent.click(screen.getByText("Allow"));
+    render(pendingCard(onDecide));
+    const allow = screen.getByText("Allow");
+    // Two clicks fired before React has a chance to re-render with
+    // approval.resolution = "responding" — without the in-flight ref
+    // the SDK would receive two decisions for the same request_id.
+    fireEvent.click(allow);
+    fireEvent.click(allow);
     // Stage 5 contract: one-shot allows omit the field entirely so the
-    // SDK doesn't persist any rule.
-    expect(onDecide).toHaveBeenCalledWith({ decision: "allow" });
-    const payload = onDecide.mock.calls[0][0];
-    expect(payload).not.toHaveProperty("updated_permissions");
+    // SDK doesn't persist any rule, and only persistent scopes toast.
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith({ decision: "allow" });
+    // toHaveBeenCalledWith accepts an own `updated_permissions: undefined`.
+    expect(onDecide.mock.calls[0][0]).not.toHaveProperty("updated_permissions");
     expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("'Allow always' names each rule exactly, the scoped rule before the any-input one", async () => {
     const user = userEvent.setup();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={vi.fn()}
-      />,
-    );
+    render(pendingCard());
     await user.click(screen.getByText("Allow always"));
     const groups = await screen.findAllByRole("group");
     expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual([
@@ -179,22 +169,16 @@ describe("ToolCallCard", () => {
     }
   });
 
-  it("the scoped rule's 'For this project' writes that rule to localSettings", async () => {
+  it("the scoped rule's 'For this project' writes that rule to localSettings once, even on a double-pick", async () => {
     const user = userEvent.setup();
     const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
+    render(pendingCard(onDecide));
     await user.click(screen.getByText("Allow always"));
     const [scoped] = await screen.findAllByRole("group");
-    await user.click(
-      within(scoped).getByRole("menuitem", { name: /For this project/ }),
-    );
-    expect(onDecide).toHaveBeenCalledWith({
+    const item = within(scoped).getByRole("menuitem", { name: /For this project/ });
+    fireEvent.click(item);
+    fireEvent.click(item);
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith({
       decision: "allow",
       updated_permissions: [
         {
@@ -205,7 +189,7 @@ describe("ToolCallCard", () => {
         },
       ],
     });
-    expect(toast.success).toHaveBeenCalledWith(
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith(
       "Allowing Bash(ls:*) for this project",
       { description: "Rule saved to .claude/settings.local.json" },
     );
@@ -214,13 +198,7 @@ describe("ToolCallCard", () => {
   it("'For this session' keeps the rule in the session only", async () => {
     const user = userEvent.setup();
     const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
+    render(pendingCard(onDecide));
     await user.click(screen.getByText("Allow always"));
     const [scoped] = await screen.findAllByRole("group");
     await user.click(
@@ -279,13 +257,7 @@ describe("ToolCallCard", () => {
   });
 
   it("a pending card stands out from finished cards", () => {
-    const { container } = render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={vi.fn()}
-      />,
-    );
+    const { container } = render(pendingCard());
     const card = container.firstElementChild as HTMLElement;
     expect(card).toHaveAttribute("data-approval-pending", "true");
     // It reads as a question to the person: a named region whose title
@@ -296,23 +268,11 @@ describe("ToolCallCard", () => {
   });
 
   it("focuses Allow when nothing else has focus, once per request", () => {
-    const first = render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-focus" })}
-        approval={makePendingApproval({ request_id: "req-focus" })}
-        onDecide={vi.fn()}
-      />,
-    );
+    const first = render(pendingCard(vi.fn(), "req-focus"));
     expect(document.activeElement).toBe(screen.getByText("Allow"));
     first.unmount();
     // A virtualized remount of the same request leaves focus alone.
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-focus" })}
-        approval={makePendingApproval({ request_id: "req-focus" })}
-        onDecide={vi.fn()}
-      />,
-    );
+    render(pendingCard(vi.fn(), "req-focus"));
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -320,25 +280,13 @@ describe("ToolCallCard", () => {
     const composer = document.createElement("textarea");
     document.body.appendChild(composer);
     composer.focus();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-typing" })}
-        approval={makePendingApproval({ request_id: "req-typing" })}
-        onDecide={vi.fn()}
-      />,
-    );
+    render(pendingCard(vi.fn(), "req-typing"));
     expect(document.activeElement).toBe(composer);
     composer.remove();
   });
 
   it("A opens the Allow-always menu and D starts a denial", async () => {
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-keys" })}
-        approval={makePendingApproval({ request_id: "req-keys" })}
-        onDecide={vi.fn()}
-      />,
-    );
+    render(pendingCard(vi.fn(), "req-keys"));
     const allow = screen.getByText("Allow");
     fireEvent.keyDown(allow, { key: "a" });
     expect(await screen.findAllByRole("group")).toHaveLength(2);
@@ -348,13 +296,7 @@ describe("ToolCallCard", () => {
   });
 
   it("D typed inside the open Allow-always menu leaves the menu alone", async () => {
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-menu-keys" })}
-        approval={makePendingApproval({ request_id: "req-menu-keys" })}
-        onDecide={vi.fn()}
-      />,
-    );
+    render(pendingCard(vi.fn(), "req-menu-keys"));
     fireEvent.keyDown(screen.getByText("Allow"), { key: "a" });
     const [group] = await screen.findAllByRole("group");
     fireEvent.keyDown(within(group).getAllByRole("menuitem")[0], { key: "d" });
@@ -367,11 +309,7 @@ describe("ToolCallCard", () => {
     const onDecide = vi.fn();
     render(
       <ChatProviderContext.Provider value="codex">
-        <ToolCallCard
-          item={makeTool({ approval_request_id: "req-codex" })}
-          approval={makePendingApproval({ request_id: "req-codex" })}
-          onDecide={onDecide}
-        />
+        {pendingCard(onDecide, "req-codex")}
       </ChatProviderContext.Provider>,
     );
     await user.click(screen.getByText("Allow always"));
@@ -386,11 +324,7 @@ describe("ToolCallCard", () => {
   it("offers Antigravity only Allow and Deny, never a lasting allow", () => {
     render(
       <ChatProviderContext.Provider value="antigravity">
-        <ToolCallCard
-          item={makeTool({ approval_request_id: "req-agy" })}
-          approval={makePendingApproval({ request_id: "req-agy" })}
-          onDecide={vi.fn()}
-        />
+        {pendingCard(vi.fn(), "req-agy")}
       </ChatProviderContext.Provider>,
     );
     expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
@@ -570,20 +504,16 @@ describe("ToolCallCard", () => {
     expect(onDecide).toHaveBeenCalledWith({ decision: "provider_option", option_id: "always" });
   });
 
-  it("Deny reveals the reason textarea and Confirm deny ships the reason", () => {
+  it("Deny reveals the reason textarea and Confirm deny ships the reason once", () => {
     const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
+    render(pendingCard(onDecide));
     fireEvent.click(screen.getByText("Deny"));
     const textarea = screen.getByPlaceholderText("Reason (optional)");
     fireEvent.change(textarea, { target: { value: "looks dangerous" } });
-    fireEvent.click(screen.getByText("Confirm deny"));
-    expect(onDecide).toHaveBeenCalledWith({
+    const confirm = screen.getByText("Confirm deny");
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(onDecide).toHaveBeenCalledExactlyOnceWith({
       decision: "deny",
       message: "looks dangerous",
     });
@@ -799,16 +729,6 @@ describe("ToolCallCard", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
-  it("error state auto-expands the body and keeps the target text visible", () => {
-    const item = makeTool({
-      status: "error",
-      result_content: "permission denied",
-    });
-    render(<ToolCallCard item={item} approval={null} onDecide={() => {}} />);
-    // Body visible without user action because error auto-expands.
-    expect(screen.getByText(/permission denied/)).toBeInTheDocument();
-  });
-
   it("unknown tool uses the fallback icon and passes through", () => {
     render(
       <ToolCallCard
@@ -826,75 +746,9 @@ describe("ToolCallCard", () => {
   // soft toast wording. Edge cases identified by the Stage 5 review.
   // ─────────────────────────────────────────────────────────────────
 
-  it("rapid double-click on Allow dispatches onDecide exactly once", () => {
-    const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
-    const allow = screen.getByText("Allow");
-    // Two clicks fired before React has a chance to re-render with
-    // approval.resolution = "responding" — without the in-flight ref
-    // the SDK would receive two decisions for the same request_id.
-    fireEvent.click(allow);
-    fireEvent.click(allow);
-    expect(onDecide).toHaveBeenCalledTimes(1);
-  });
-
-  it("rapid double-pick on a dropdown item dispatches onDecide exactly once", async () => {
-    const user = userEvent.setup();
-    const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
-    await user.click(screen.getByText("Allow always"));
-    const [scoped] = await screen.findAllByRole("group");
-    const item = within(scoped).getByRole("menuitem", {
-      name: /For this project/,
-    });
-    // Two onSelect-equivalent fires; only the first should reach
-    // the SDK. Toast also fires only once.
-    fireEvent.click(item);
-    fireEvent.click(item);
-    expect(onDecide).toHaveBeenCalledTimes(1);
-    expect(toast.success).toHaveBeenCalledTimes(1);
-  });
-
-  it("rapid double-click on Confirm deny dispatches onDecide exactly once", () => {
-    const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
-    fireEvent.click(screen.getByText("Deny"));
-    fireEvent.change(screen.getByPlaceholderText("Reason (optional)"), {
-      target: { value: "no" },
-    });
-    const confirm = screen.getByText("Confirm deny");
-    fireEvent.click(confirm);
-    fireEvent.click(confirm);
-    expect(onDecide).toHaveBeenCalledTimes(1);
-  });
-
   it("changing approval.request_id remounts the footer and clears the deny textarea", () => {
     const onDecide = vi.fn();
-    const { rerender } = render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval({ request_id: "req-1" })}
-        onDecide={onDecide}
-      />,
-    );
+    const { rerender } = render(pendingCard(onDecide));
     // Open deny on approval #1 and type a reason.
     fireEvent.click(screen.getByText("Deny"));
     fireEvent.change(screen.getByPlaceholderText("Reason (optional)"), {
@@ -903,31 +757,13 @@ describe("ToolCallCard", () => {
     // A new approval lands (different request_id) on the same
     // ToolCallCard instance. The footer must remount fresh — the
     // user should not see stale text from a prior denial.
-    rerender(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-2" })}
-        approval={makePendingApproval({ request_id: "req-2" })}
-        onDecide={onDecide}
-      />,
-    );
+    rerender(pendingCard(onDecide, "req-2"));
     // Back to the action row (Allow + Allow always + Deny), no
     // textarea showing.
     expect(screen.getByText("Allow")).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Reason (optional)")).toBeNull();
   });
 
-  it("toast does NOT fire for the one-shot 'Allow' (only persistent scopes show toasts)", () => {
-    const onDecide = vi.fn();
-    render(
-      <ToolCallCard
-        item={makeTool({ approval_request_id: "req-1" })}
-        approval={makePendingApproval()}
-        onDecide={onDecide}
-      />,
-    );
-    fireEvent.click(screen.getByText("Allow"));
-    expect(toast.success).not.toHaveBeenCalled();
-  });
 });
 
 it("plugin bridge approval displays and allows the target tool, not the bridge", async () => {

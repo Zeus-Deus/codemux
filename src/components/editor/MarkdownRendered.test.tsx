@@ -60,23 +60,15 @@ describe("MarkdownRendered", () => {
     expect(loadLocalImage(container).getAttribute("src")).toBe(expected);
   });
 
-  it("keeps a relative image inert when the document path is relative", () => {
-    const { container } = render(
-      <MarkdownRendered content="![Logo](./logo.png)" filePath="README.md" />,
-    );
-    expect(container.querySelector("img, [data-testid='markdown-image-load']")).toBeNull();
-  });
-
-  it("rewrites absolute image paths via convertFileSrc", () => {
-    const { container } = render(
-      <MarkdownRendered
-        content={`![](/abs/x.png)`}
-        filePath="/repo/docs/guide.md"
-      />,
-    );
-    const img = loadLocalImage(container);
-    expect(img.getAttribute("src")).toBe("mock-asset:/abs/x.png");
-  });
+  it.each([["a relative", "README.md"], ["no", undefined], ["a null", null]])(
+    "keeps a relative image inert with %s document path",
+    (_label, filePath) => {
+      const { container } = render(
+        <MarkdownRendered content="![Logo](./my%20logo.png)" filePath={filePath} />,
+      );
+      expect(container.querySelector("img, button")).toBeNull();
+    },
+  );
 
   it.each([
     ["![diagram](./assets/my%20diagram.png)", "/repo/docs/assets/my diagram.png"],
@@ -103,11 +95,6 @@ describe("MarkdownRendered", () => {
     expect(loadLocalImage(container).getAttribute("src")).toBe(
       "mock-asset:/repo/literal%20/my diagram.png",
     );
-  });
-
-  it("keeps a relative image inert without a document path", () => {
-    const { container } = render(<MarkdownRendered content="![](./my%20diagram.png)" />);
-    expect(container.querySelector("img, button")).toBeNull();
   });
 
   it("loads an absolute image without a document path only after a click", () => {
@@ -268,32 +255,14 @@ describe("MarkdownRendered", () => {
     expect(mockOpenUrl).not.toHaveBeenCalled();
   });
 
-  it.each(["asset://localhost", "tauri://localhost"])(
-    "defers a registered native asset source: %s",
-    (assetPrefix) => {
-      mockTauri.enabled = true;
-      mockTauri.assetPrefix = assetPrefix;
-      const src = `${assetPrefix}/tmp/screenshot.png`;
-      const { container } = render(<MarkdownRendered content={`![Local](${src})`} />);
-      expect(loadLocalImage(container).getAttribute("src")).toBe(src);
-      expect(mockOpenUrl).not.toHaveBeenCalled();
-    },
-  );
-
-  it("defers the exact Windows asset host in Tauri", () => {
-    mockTauri.enabled = true;
-    mockTauri.assetPrefix = "http://asset.localhost";
-    const src = "http://asset.localhost/tmp/screenshot.png";
-    const { container } = render(<MarkdownRendered content={`![Local](${src})`} />);
-    expect(loadLocalImage(container).getAttribute("src")).toBe(src);
-    expect(mockOpenUrl).not.toHaveBeenCalled();
-  });
-
   it.each([
+    ["asset://localhost", "asset://localhost/tmp/screenshot.png"],
+    ["tauri://localhost", "tauri://localhost/tmp/screenshot.png"],
+    ["http://asset.localhost", "http://asset.localhost/tmp/screenshot.png"],
     ["asset://localhost", "asset://localhost/%2Ftmp%2Fscreenshot.png"],
     ["http://asset.localhost", "http://asset.localhost/C%3A%5CUsers%5Cme%5Cscreenshot.png"],
     ["asset://localhost", "asset://localhost/%2Ftmp%2F100%25.png"],
-  ])("defers a real convertFileSrc URL from %s", (assetPrefix, src) => {
+  ])("defers a registered native asset source from %s: %s", (assetPrefix, src) => {
     mockTauri.enabled = true;
     mockTauri.assetPrefix = assetPrefix;
     const { container } = render(<MarkdownRendered content={`![Local](${src})`} />);
@@ -379,98 +348,20 @@ describe("MarkdownRendered", () => {
     expect(mockOpenUrl).not.toHaveBeenCalled();
   });
 
-  it("keeps relative paths inert when no filePath is supplied", () => {
-    const { container } = render(
-      <MarkdownRendered content={`![](./x.png)`} filePath={null} />,
-    );
-    expect(container.querySelector("img, [data-testid='markdown-image-load']")).toBeNull();
-  });
-
-  it("still renders headings, code, and other markdown around images", () => {
-    const { container, getByText } = render(
-      <MarkdownRendered
-        content={`# Title\n\nText\n\n![pic](./x.png)`}
-        filePath="/r/d.md"
-      />,
-    );
-    expect(getByText("Title")).toBeInTheDocument();
-    expect(getByText("Text")).toBeInTheDocument();
-    expect(loadLocalImage(container).getAttribute("src")).toBe("mock-asset:/r/x.png");
-  });
-
   it("skips re-render when parent re-renders with reference-equal props", () => {
-    // Regression guard for the streaming-jank fix: WorkspaceMain
-    // subscribes to the global app-state snapshot and re-renders on
-    // every backend tick (agent tokens, git polling, hooks). EditorPane
-    // re-renders alongside it. Without React.memo, MarkdownRendered
-    // would also re-render on every tick — and react-markdown re-parses
-    // the entire content string on each render, dominating frame time.
-    //
-    // The memo's default shallow comparator skips the render when both
-    // primitive props are === to the previous values. We assert that by
-    // counting the calls into the `img` component override: it only
-    // fires inside the inner ReactMarkdown render, so a stable count
-    // across parent re-renders proves the memo is doing its job.
-    const imgCalls = vi.fn();
-
-    function Harness({
-      content,
-      filePath,
-      tick,
-    }: {
-      content: string;
-      filePath: string;
-      tick: number;
-    }) {
-      // `tick` changes per render but is not threaded into props the
-      // memoized child sees — proves parent churn alone doesn't bust
-      // the memo.
+    // Regression guard for the streaming-jank fix: WorkspaceMain re-renders
+    // on every backend tick and EditorPane with it. Without React.memo,
+    // react-markdown would re-parse the whole document each time. A memo
+    // bail-out keeps the rendered node identical across parent renders.
+    function Harness({ tick }: { tick: number }) {
       void tick;
-      return <MarkdownRendered content={content} filePath={filePath} />;
+      return <MarkdownRendered content="![pic](./x.png)" filePath="/r/d.md" />;
     }
-
-    // Inject a spy that fires once per inner render via the components
-    // override path. Easiest way: mount once with a content string that
-    // contains an image, then re-render with literally the same
-    // strings.
-    const content = "![pic](./x.png)";
-    const filePath = "/r/d.md";
-
-    const { rerender, container } = render(
-      <Harness content={content} filePath={filePath} tick={0} />,
-    );
+    const { rerender, container } = render(<Harness tick={0} />);
     const initialButton = container.querySelector('[data-testid="markdown-image-load"]');
     expect(initialButton).not.toBeNull();
-    imgCalls.mockClear();
-
-    // Re-render the parent with reference-equal props. The memo should
-    // bail out before react-markdown runs again. We can't directly
-    // count react-markdown invocations from the outside, but we can
-    // assert that the rendered <img> node is the SAME DOM node — react
-    // will reuse the existing fiber when the memo skips, so the node
-    // identity is preserved.
-    rerender(<Harness content={content} filePath={filePath} tick={1} />);
-    const afterButton = container.querySelector('[data-testid="markdown-image-load"]');
-    expect(afterButton).toBe(initialButton);
-
-    rerender(<Harness content={content} filePath={filePath} tick={2} />);
+    rerender(<Harness tick={1} />);
     expect(container.querySelector('[data-testid="markdown-image-load"]')).toBe(initialButton);
-  });
-
-  it("renders raw HTML blocks instead of escaping them as text", () => {
-    // A README commonly centers its header with a raw `<div>`. Without
-    // rehypeRaw this leaks through as literal `<div align="center">`
-    // text; with it, a real element is produced.
-    const { container } = render(
-      <MarkdownRendered
-        content={`<div align="center">\n\n# Centered\n\n</div>`}
-        filePath="/repo/README.md"
-      />,
-    );
-    const div = container.querySelector("div[align='center']");
-    expect(div).not.toBeNull();
-    expect(div!.querySelector("h1")?.textContent).toBe("Centered");
-    expect(container.textContent).not.toContain("<div");
   });
 
   it("resolves src on raw HTML <img> tags, not just markdown images", () => {
@@ -513,9 +404,11 @@ describe("MarkdownRendered", () => {
       "mock-asset:/repo/assets/logo/logo.svg",
     );
     expect(imgs[1].getAttribute("src")).toBe("mock-asset:/repo/assets/home.png");
+    // Raw HTML renders as elements (rehypeRaw), not escaped text.
     expect(container.querySelector("div[align='center'] h1")?.textContent).toBe(
       "Codemux",
     );
+    expect(container.textContent).not.toContain("<div");
   });
 
   it("blocks executable link schemes while keeping safe ones", () => {

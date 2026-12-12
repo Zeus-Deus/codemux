@@ -1452,38 +1452,35 @@ mod tests {
     }
 
     #[test]
-    fn parse_response_extracts_status_type_and_body() {
+    fn parse_response_extracts_status_type_and_decoded_body() {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
         let parsed = parse_http_response(raw, &Method::GET).expect("parses");
         assert_eq!(parsed.status, StatusCode::OK);
         assert_eq!(parsed.content_type.as_deref(), Some("application/json"));
         assert_eq!(parsed.body, b"{\"ok\":true}");
+
+        for (raw, status, body) in [
+            (b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nnope".as_slice(), StatusCode::NOT_FOUND, b"nope".as_slice()),
+            (
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+                StatusCode::OK,
+                b"hello world",
+            ),
+            // Chunk extensions and trailers are skipped.
+            (
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;source=test\r\nhello\r\n0\r\nX-Trace: complete\r\n\r\n",
+                StatusCode::OK,
+                b"hello",
+            ),
+        ] {
+            let parsed = parse_http_response(raw, &Method::GET).expect("parses");
+            assert_eq!((parsed.status, parsed.body.as_slice()), (status, body), "{raw:?}");
+        }
     }
 
     #[test]
-    fn parse_response_preserves_error_status() {
-        let raw = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nnope";
-        let parsed = parse_http_response(raw, &Method::GET).expect("parses");
-        assert_eq!(parsed.status, StatusCode::NOT_FOUND);
-        assert_eq!(parsed.body, b"nope");
-    }
-
-    #[test]
-    fn parse_response_decodes_chunked_body() {
-        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        let parsed = parse_http_response(raw, &Method::GET).expect("parses");
-        assert_eq!(parsed.status, StatusCode::OK);
-        assert_eq!(parsed.body, b"hello world");
-    }
-
-    #[test]
-    fn parse_response_decodes_chunk_extensions_and_trailers() {
-        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;source=test\r\nhello\r\n0\r\nX-Trace: complete\r\n\r\n";
-        assert_eq!(parse_http_response(raw, &Method::GET).unwrap().body, b"hello");
-    }
-
-    #[test]
-    fn parse_response_rejects_incomplete_or_malformed_chunks() {
+    fn parse_response_rejects_garbage_and_incomplete_or_malformed_chunks() {
+        assert!(parse_http_response(b"not http at all", &Method::GET).is_none());
         for body in [
             b"5\r\nhel".as_slice(),
             b"5\r\nhello\r\n",
@@ -1498,11 +1495,6 @@ mod tests {
                 "accepted malformed chunk body {body:?}"
             );
         }
-    }
-
-    #[test]
-    fn parse_response_rejects_garbage() {
-        assert!(parse_http_response(b"not http at all", &Method::GET).is_none());
     }
 
     // Feed `raw` through a duplex pipe (writer drops → EOF) and read it back.
@@ -1539,37 +1531,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_response_errors_on_truncated_headers() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/pla"; // no header terminator
-        assert!(read_via_pipe(raw).await.is_err());
+    async fn read_response_rejects_truncated_ambiguous_or_oversized_framing() {
+        for raw in [
+            // No header terminator.
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/pla".as_slice(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n",
+            // Declared body above the 16 MiB safety cap.
+            b"HTTP/1.1 200 OK\r\nContent-Length: 16777217\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: invalid\r\n\r\nhello",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5, 10\r\n\r\nhello",
+        ] {
+            assert!(read_via_pipe(raw).await.is_err(), "{:?}", String::from_utf8_lossy(raw));
+        }
     }
 
     #[tokio::test]
-    async fn read_response_preserves_head_content_length_metadata() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 123\r\n\r\n";
-        let response = read_via_pipe_with_method(raw, &Method::HEAD).await.unwrap();
-        let parsed = parse_http_response(&response, &Method::HEAD).unwrap();
-        assert_eq!(parsed.status, StatusCode::OK);
-        assert!(parsed.body.is_empty());
-    }
-
-    #[tokio::test]
-    async fn read_response_preserves_not_modified_content_length_metadata() {
-        let raw = b"HTTP/1.1 304 Not Modified\r\nContent-Length: 123\r\n\r\n";
-        let response = read_via_pipe(raw).await.unwrap();
-        let parsed = parse_http_response(&response, &Method::GET).unwrap();
-        assert_eq!(parsed.status, StatusCode::NOT_MODIFIED);
-        assert!(parsed.body.is_empty());
-    }
-
-    #[tokio::test]
-    async fn read_response_preserves_bodyless_transfer_encoding_metadata() {
-        for (raw, method) in [
-            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".as_slice(), Method::HEAD),
-            (b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", Method::GET),
+    async fn read_response_keeps_bodyless_framing_metadata_without_reading_a_body() {
+        // HEAD and 304 responses carry Content-Length / Transfer-Encoding for
+        // a body that is never sent.
+        for (raw, method, status) in [
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 123\r\n\r\n".as_slice(), Method::HEAD, StatusCode::OK),
+            (b"HTTP/1.1 304 Not Modified\r\nContent-Length: 123\r\n\r\n", Method::GET, StatusCode::NOT_MODIFIED),
+            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", Method::HEAD, StatusCode::OK),
+            (b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", Method::GET, StatusCode::NOT_MODIFIED),
         ] {
             let response = read_via_pipe_with_method(raw, &method).await.unwrap();
-            assert!(parse_http_response(&response, &method).unwrap().body.is_empty());
+            let parsed = parse_http_response(&response, &method).unwrap();
+            assert_eq!(parsed.status, status, "{method} {raw:?}");
+            assert!(parsed.body.is_empty(), "{method} {raw:?}");
         }
     }
 
@@ -1585,40 +1576,6 @@ mod tests {
         assert_eq!(parsed.status, StatusCode::NO_CONTENT);
         assert!(parsed.body.is_empty());
         drop(writer);
-    }
-
-    #[tokio::test]
-    async fn read_response_rejects_truncated_content_length_body() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort";
-        assert!(read_via_pipe(raw).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn read_response_rejects_overflowing_content_length() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n";
-        assert!(read_via_pipe(raw).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn read_response_rejects_declared_body_above_safety_cap() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 16777217\r\n\r\n";
-        assert!(read_via_pipe(raw).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn read_response_rejects_invalid_content_length() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: invalid\r\n\r\nhello";
-        assert!(read_via_pipe(raw).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn read_response_rejects_conflicting_content_lengths() {
-        for raw in [
-            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello".as_slice(),
-            b"HTTP/1.1 200 OK\r\nContent-Length: 5, 10\r\n\r\nhello",
-        ] {
-            assert!(read_via_pipe(raw).await.is_err());
-        }
     }
 
     #[tokio::test]

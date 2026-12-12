@@ -131,22 +131,12 @@ describe("buildTranscriptSlots — activity grouping", () => {
     }
   });
 
-  it("shows a single running tool as a WORKING activity block on the streaming tail (GROUP_MIN drops to 1)", () => {
-    const slots = buildTranscriptSlots([tool(0, { status: "running" })], true);
+  // GROUP_MIN drops to 1 for a lone tool; only the streaming tail is working.
+  it.each([true, false])("gives a single running tool a compact activity block (streaming: %s)", (streaming) => {
+    const slots = buildTranscriptSlots([tool(0, { status: "running" })], streaming);
     expect(slots).toHaveLength(1);
-    expect(slots[0].body.kind).toBe("activity");
-    if (slots[0].body.kind === "activity") {
-      expect(slots[0].body.working).toBe(true);
-      expect(slots[0].body.items).toHaveLength(1);
-    }
-  });
-
-  it("uses the same compact activity treatment for a lone non-streaming tool", () => {
-    const slots = buildTranscriptSlots([tool(0, { status: "running" })], false);
-    expect(slots[0].body.kind).toBe("activity");
-    if (slots[0].body.kind === "activity") {
-      expect(slots[0].body.working).toBe(false);
-    }
+    expect(slots[0].body).toMatchObject({ kind: "activity", working: streaming });
+    if (slots[0].body.kind === "activity") expect(slots[0].body.items).toHaveLength(1);
   });
 
   it("marks working only on the tail run of an active turn; earlier runs settle", () => {

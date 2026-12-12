@@ -56,7 +56,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("lists only this provider's accounts, flags signed-out ones, and shows their sign-in command", async () => {
+it("lists only this provider's accounts, then makes one the default and adds a new one", async () => {
   render(<ProviderAccountsSettings provider="claude" />);
   const section = await screen.findByRole("region", { name: "Accounts" });
   await within(section).findByText("Work");
@@ -66,12 +66,7 @@ it("lists only this provider's accounts, flags signed-out ones, and shows their 
   expect(within(section).getByText(/CLAUDE_CONFIG_DIR=/)).toBeTruthy();
   // The CLI's own sign-in is the default until another account is chosen.
   expect(within(section).getAllByText("Default for new chats")).toHaveLength(1);
-});
 
-it("makes an account the default and adds a new one", async () => {
-  render(<ProviderAccountsSettings provider="claude" />);
-  const section = await screen.findByRole("region", { name: "Accounts" });
-  await within(section).findByText("Work");
   fireEvent.click(within(section).getByRole("button", { name: "Make default" }));
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("provider_account_set_default", {

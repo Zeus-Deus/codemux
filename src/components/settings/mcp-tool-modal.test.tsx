@@ -96,38 +96,13 @@ describe("McpToolModal", () => {
     expect(screen.getByText("mcp__codemux__browser_screenshot")).toBeInTheDocument();
   });
 
-  it("shows the empty state when server has no tools", async () => {
+  it.each([
+    ["running", makeRuntime(), "No tools exposed"],
+    ["not running", makeRuntime({ status: { kind: "errored", message: "boom" } }), "Server not running"],
+  ])("explains an empty tool list for a %s server", async (_label, runtime, copy) => {
     listMcpToolsForServerMock.mockResolvedValueOnce([]);
-    render(
-      <McpToolModal
-        server={makeServer()}
-        runtime={makeRuntime()}
-        onClose={() => {}}
-      />,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("mcp-tool-modal-empty")).toBeInTheDocument();
-    });
-    expect(screen.getByTestId("mcp-tool-modal-empty").textContent).toContain(
-      "No tools exposed",
-    );
-  });
-
-  it("shows the not-running message for non-running servers", async () => {
-    listMcpToolsForServerMock.mockResolvedValueOnce([]);
-    render(
-      <McpToolModal
-        server={makeServer()}
-        runtime={makeRuntime({ status: { kind: "errored", message: "boom" } })}
-        onClose={() => {}}
-      />,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("mcp-tool-modal-empty")).toBeInTheDocument();
-    });
-    expect(screen.getByTestId("mcp-tool-modal-empty").textContent).toContain(
-      "Server not running",
-    );
+    render(<McpToolModal server={makeServer()} runtime={runtime} onClose={() => {}} />);
+    expect(await screen.findByTestId("mcp-tool-modal-empty")).toHaveTextContent(copy);
   });
 
   it("surfaces backend errors", async () => {

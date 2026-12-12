@@ -475,19 +475,12 @@ mod tests {
     }
 
     #[test]
-    fn build_argv_claude_appends_model_when_set() {
-        let (_, args) = build_resolver_argv(
-            "claude",
-            Some("sonnet"),
-            "sys",
-            "user",
-        );
-        let idx = args.iter().position(|a| a == "--model").expect("model flag missing");
-        assert_eq!(args.get(idx + 1).map(String::as_str), Some("sonnet"));
-    }
-
-    #[test]
-    fn build_argv_claude_omits_model_when_none() {
+    fn build_argv_appends_model_only_when_set() {
+        for (cli, model) in [("claude", "sonnet"), ("codex", "gpt-5"), ("opencode", "anthropic/claude-sonnet-4-6")] {
+            let (_, args) = build_resolver_argv(cli, Some(model), "sys", "user");
+            let idx = args.iter().position(|a| a == "--model").unwrap_or_else(|| panic!("{cli}: model flag missing"));
+            assert_eq!(args.get(idx + 1).map(String::as_str), Some(model), "{cli}");
+        }
         let (_, args) = build_resolver_argv("claude", None, "sys", "user");
         assert!(!args.iter().any(|a| a == "--model"), "argv: {args:?}");
     }
@@ -521,18 +514,6 @@ mod tests {
     }
 
     #[test]
-    fn build_argv_codex_appends_model_when_set() {
-        let (_, args) = build_resolver_argv(
-            "codex",
-            Some("gpt-5"),
-            "sys",
-            "user",
-        );
-        let idx = args.iter().position(|a| a == "--model").expect("model flag missing");
-        assert_eq!(args.get(idx + 1).map(String::as_str), Some("gpt-5"));
-    }
-
-    #[test]
     fn build_argv_opencode_passes_dangerously_skip_permissions() {
         let (program, args) = build_resolver_argv(
             "opencode",
@@ -547,18 +528,6 @@ mod tests {
             args.iter().any(|a| a == "--dangerously-skip-permissions"),
             "opencode argv MUST include --dangerously-skip-permissions, got: {args:?}"
         );
-    }
-
-    #[test]
-    fn build_argv_opencode_appends_model_when_set() {
-        let (_, args) = build_resolver_argv(
-            "opencode",
-            Some("anthropic/claude-sonnet-4-6"),
-            "sys",
-            "user",
-        );
-        let idx = args.iter().position(|a| a == "--model").expect("model flag missing");
-        assert_eq!(args.get(idx + 1).map(String::as_str), Some("anthropic/claude-sonnet-4-6"));
     }
 
     #[test]

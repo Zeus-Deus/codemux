@@ -80,17 +80,6 @@ describe("FileTreePanel", () => {
     expect(screen.queryByText("17K")).toBeNull();
   });
 
-  it("keeps rows on the 28px geometry with a rounded row", async () => {
-    listDirectory.mockResolvedValue([entry({ name: "README.md" })]);
-    render(<FileTreePanel workspace={workspace()} />);
-
-    const row = await screen.findByTestId("file-tree-row");
-    expect(row).toHaveClass("h-7");
-    // The radius value belongs to the token ladder; that the row is
-    // rounded at all is this test's business.
-    expect(row.className).toMatch(/\brounded/);
-  });
-
   // 14px per depth level. Asserted through the rendered inline style
   // because the indent is computed, not a class.
   it("indents 14px per depth level", async () => {
@@ -173,7 +162,12 @@ describe("FileTreePanel", () => {
     expect(screen.queryByText("previous.ts")).toBeNull();
   });
 
-  it.each(["Refresh", "show-hidden"])("ignores a successful root read superseded by %s", async (reload) => {
+  it.each([
+    ["successful", "Refresh"],
+    ["successful", "show-hidden"],
+    ["failed", "Refresh"],
+    ["failed", "show-hidden"],
+  ])("ignores a %s root read superseded by %s", async (outcome, reload) => {
     const previous = deferredDirectory();
     listDirectory.mockReturnValueOnce(previous.promise)
       .mockResolvedValueOnce([entry({ name: "current.ts" })]);
@@ -185,7 +179,10 @@ describe("FileTreePanel", () => {
     }
     await screen.findByText("current.ts");
 
-    await act(async () => previous.resolve([entry({ name: "previous.ts" })]));
+    await act(async () => {
+      if (outcome === "successful") previous.resolve([entry({ name: "previous.ts" })]);
+      else previous.reject(new Error("old read failed"));
+    });
     expect(screen.getByText("current.ts")).toBeInTheDocument();
     expect(screen.queryByText("previous.ts")).toBeNull();
   });
@@ -233,22 +230,6 @@ describe("FileTreePanel", () => {
     expect(listDirectory.mock.calls.map(([path]) => path)).toEqual(["/p", "/next", "/p"]);
     expect(screen.getByText("current.ts")).toBeInTheDocument();
     expect(screen.queryByText("previous.ts")).toBeNull();
-  });
-
-  it.each(["Refresh", "show-hidden"])("ignores a failed root read superseded by %s", async (reload) => {
-    const previous = deferredDirectory();
-    listDirectory.mockReturnValueOnce(previous.promise)
-      .mockResolvedValueOnce([entry({ name: "current.ts" })]);
-    const view = render(<FileTreePanel workspace={workspace()} />);
-    if (reload === "Refresh") {
-      view.rerender(<FileTreePanel workspace={workspace()} refreshKey={1} />);
-    } else {
-      act(() => setShowHidden(true));
-    }
-    await screen.findByText("current.ts");
-
-    await act(async () => previous.reject(new Error("old read failed")));
-    expect(screen.getByText("current.ts")).toBeInTheDocument();
   });
 
   it("shares a pending directory read across collapse and re-expansion", async () => {

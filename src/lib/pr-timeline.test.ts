@@ -90,22 +90,7 @@ function check(name: string, conclusion: string): CheckInfo {
 const ids = (entries: TimelineEntry[]) => entries.map((e) => e.id);
 
 describe("the timeline model", () => {
-  it("puts a local agent run between the host events it sits between", () => {
-    const entries = buildTimeline({
-      pr: pr(),
-      events: HOST_EVENTS,
-      runs: [run()],
-      checks: [],
-      filter: "everything",
-    });
-
-    // Opened is synthesized and always leads; the run interleaves by its
-    // own timestamp rather than being appended to either group.
-    expect(ids(entries)).toEqual(["opened", "e1", "run-1", "e2"]);
-    expect(entries[2].type).toBe("agent");
-  });
-
-  it("removes agent runs under Host only, and moves nothing else", () => {
+  it("interleaves a local agent run by time, and Host only removes it without moving anything", () => {
     const args = {
       pr: pr(),
       events: HOST_EVENTS,
@@ -116,11 +101,15 @@ describe("the timeline model", () => {
     const everything = buildTimeline({ ...args, filter: "everything" });
     const hostOnly = buildTimeline({ ...args, filter: "host" });
 
-    expect(ids(hostOnly)).toEqual(["opened", "e1", "e2"]);
+    // Opened is synthesized and always leads; the run interleaves by its
+    // own timestamp rather than being appended to either group.
+    expect(ids(everything)).toEqual(["opened", "e1", "run-1", "e2"]);
+    expect(everything[2].type).toBe("agent");
     // The point of the filter: what a teammate would see, with the host
     // entries in exactly the order they were already in.
-    expect(hostOnly.every((e) => e.type !== "agent")).toBe(true);
-    expect(ids(everything).filter((id) => id !== "run-1")).toEqual(ids(hostOnly));
+    expect(ids(hostOnly)).toEqual(["opened", "e1", "e2"]);
+    // No checks, no synthesized checks row.
+    expect(everything.some((e) => e.type === "checks")).toBe(false);
   });
 
   it("synthesizes the opened row the host never sends, counting commits from the history", () => {
@@ -157,12 +146,13 @@ describe("the timeline model", () => {
 });
 
 describe("the synthesized checks row", () => {
-  it("reads the live checks query rather than the timeline payload", () => {
+  it("reads the live checks query rather than the timeline payload, and is always last", () => {
     const entries = buildTimeline({
       pr: pr(),
       // The host history says nothing at all about checks…
       events: HOST_EVENTS,
-      runs: [],
+      // A run is newer than the opened row but the checks row still trails it.
+      runs: [run()],
       // …and the row still reflects what the checks query returned.
       checks: [
         check("build", "pass"),
@@ -179,28 +169,6 @@ describe("the synthesized checks row", () => {
     if (last.type !== "checks") throw new Error("unreachable");
     expect(last.checks.sentence).toBe("4 checks passed, 1 running");
     expect(last.checks.spinning).toBe(true);
-  });
-
-  it("is always last, even though its timestamp is now", () => {
-    const entries = buildTimeline({
-      pr: pr(),
-      events: HOST_EVENTS,
-      runs: [run()],
-      checks: [check("build", "pass")],
-      filter: "everything",
-    });
-    expect(entries[entries.length - 1].type).toBe("checks");
-  });
-
-  it("is absent entirely when there are no checks", () => {
-    const entries = buildTimeline({
-      pr: pr(),
-      events: HOST_EVENTS,
-      runs: [],
-      checks: [],
-      filter: "everything",
-    });
-    expect(entries.some((e) => e.type === "checks")).toBe(false);
   });
 
   it("names only the buckets that have something in them", () => {

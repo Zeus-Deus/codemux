@@ -60,11 +60,8 @@ function makeSessionAttachment(
 }
 
 describe("parseFileTokens", () => {
-  it("returns no matches when text is empty", () => {
+  it("returns no matches for empty text or no staged attachments", () => {
     expect(parseFileTokens("", [makeFileAttachment()])).toEqual([]);
-  });
-
-  it("returns no matches when no attachments are staged", () => {
     expect(parseFileTokens("@Composer.tsx", [])).toEqual([]);
   });
 
@@ -81,13 +78,9 @@ describe("parseFileTokens", () => {
     expect(matches[0]?.end).toBe(8 + "@Composer.tsx".length);
   });
 
-  it("requires whitespace or start-of-text before @ (rejects in-word)", () => {
+  it("anchors at start-of-text or whitespace, never in-word", () => {
     const att = makeFileAttachment();
     expect(parseFileTokens("a@Composer.tsx", [att])).toEqual([]);
-  });
-
-  it("matches at start of text", () => {
-    const att = makeFileAttachment();
     const matches = parseFileTokens("@Composer.tsx and more", [att]);
     expect(matches).toHaveLength(1);
     expect(matches[0]?.start).toBe(0);
@@ -221,10 +214,6 @@ describe("activeAttachments", () => {
     // No text token for the file → file dropped, image kept.
     expect(activeAttachments("nothing", [file, img])).toEqual([img]);
   });
-
-  it("returns the input unchanged when the list is already empty", () => {
-    expect(activeAttachments("anything", [])).toEqual([]);
-  });
 });
 
 describe("segmentDraftHighlight", () => {
@@ -309,30 +298,12 @@ describe("segmentDraftHighlight", () => {
     ]);
   });
 
-  it("propagates isLoading=true to the segment", () => {
-    const att = makeFileAttachment({
-      metadata: { label: "Composer.tsx", isLoading: true },
-    });
-    const out = segmentDraftHighlight("@Composer.tsx", [], [att]);
-    const chip = out.find((s) => s.kind === "attachment");
-    expect(chip?.kind).toBe("attachment");
-    if (chip?.kind === "attachment") {
-      expect(chip.isLoading).toBe(true);
-      expect(chip.hasError).toBe(false);
-    }
-  });
-
-  it("propagates hasError=true when metadata.error is set", () => {
-    const att = makeFileAttachment({
-      metadata: { label: "Composer.tsx", error: "permission denied" },
-    });
-    const out = segmentDraftHighlight("@Composer.tsx", [], [att]);
-    const chip = out.find((s) => s.kind === "attachment");
-    if (chip?.kind === "attachment") {
-      expect(chip.hasError).toBe(true);
-    } else {
-      throw new Error("expected an attachment segment");
-    }
+  it.each([
+    { metadata: { label: "Composer.tsx", isLoading: true }, isLoading: true, hasError: false },
+    { metadata: { label: "Composer.tsx", error: "permission denied" }, isLoading: false, hasError: true },
+  ])("propagates isLoading=$isLoading / hasError=$hasError to the segment", ({ metadata, isLoading, hasError }) => {
+    const out = segmentDraftHighlight("@Composer.tsx", [], [makeFileAttachment({ metadata })]);
+    expect(out).toContainEqual(expect.objectContaining({ kind: "attachment", isLoading, hasError }));
   });
 
   it("preserves text byte-for-byte across plain runs (cursor alignment)", () => {
@@ -360,134 +331,6 @@ function makeIssueAttachment(
   };
 }
 
-describe("parseIssueTokens", () => {
-  it("matches @#<n> against a staged issue attachment by ref", () => {
-    const att = makeIssueAttachment();
-    const matches = parseIssueTokens("triage @#21 today", [att]);
-    expect(matches).toHaveLength(1);
-    expect(matches[0]).toMatchObject({
-      basename: "#21",
-      token: "@#21",
-      attachment: att,
-    });
-  });
-
-  it("ignores @#<n> when no staged issue matches the number", () => {
-    const att = makeIssueAttachment({ ref: "#21" });
-    expect(parseIssueTokens("look at @#42", [att])).toHaveLength(0);
-  });
-
-  it("ignores file-style @<name> tokens — those go through parseFileTokens", () => {
-    const issueAtt = makeIssueAttachment();
-    expect(parseIssueTokens("@Composer.tsx", [issueAtt])).toHaveLength(0);
-  });
-
-  it("anchors at start-of-text or whitespace, not inside a word", () => {
-    const att = makeIssueAttachment();
-    // `a@#21` should NOT match — `@` is mid-word.
-    expect(parseIssueTokens("a@#21", [att])).toHaveLength(0);
-    expect(parseIssueTokens("@#21", [att])).toHaveLength(1);
-    expect(parseIssueTokens(" @#21", [att])).toHaveLength(1);
-    expect(parseIssueTokens("\n@#21", [att])).toHaveLength(1);
-  });
-
-  it("stops the match at non-digit characters (no comma sweep)", () => {
-    const att = makeIssueAttachment();
-    const matches = parseIssueTokens("see @#21, please", [att]);
-    expect(matches).toHaveLength(1);
-    expect(matches[0]?.token).toBe("@#21");
-  });
-
-  it("returns empty list when no issue attachments are staged", () => {
-    const fileAtt = makeFileAttachment();
-    expect(parseIssueTokens("@#21", [fileAtt])).toHaveLength(0);
-  });
-});
-
-describe("activeAttachments — issue tokens", () => {
-  it("includes a staged issue when its @#<n> token appears in text", () => {
-    const att = makeIssueAttachment();
-    const out = activeAttachments("close @#21 first", [att]);
-    expect(out).toEqual([att]);
-  });
-
-  it("excludes a staged issue whose @#<n> token was deleted", () => {
-    const att = makeIssueAttachment();
-    expect(activeAttachments("nothing here", [att])).toEqual([]);
-  });
-
-  it("interleaves file + issue tokens by source position", () => {
-    const issue = makeIssueAttachment();
-    const file = makeFileAttachment();
-    const out = activeAttachments(
-      "see @#21 then @Composer.tsx",
-      [file, issue],
-    );
-    // `@#21` appears first → issue ordered before file even though
-    // the staged-attachments array had file first.
-    expect(out).toEqual([issue, file]);
-  });
-});
-
-describe("segmentDraftHighlight — issue tokens", () => {
-  it("emits an `issue-attachment` segment with state from metadata", () => {
-    const att = makeIssueAttachment({
-      metadata: { label: "#21 …", state: "open" },
-    });
-    const out = segmentDraftHighlight("see @#21 now", [], [att]);
-    const seg = out.find((s) => s.kind === "issue-attachment");
-    expect(seg).toBeDefined();
-    if (seg?.kind === "issue-attachment") {
-      expect(seg.text).toBe("@#21");
-      expect(seg.ref).toBe("#21");
-      expect(seg.state).toBe("open");
-      expect(seg.isLoading).toBe(false);
-      expect(seg.hasError).toBe(false);
-    }
-  });
-
-  it("flags state=closed when the staged attachment was closed", () => {
-    const att = makeIssueAttachment({
-      metadata: { label: "#21 …", state: "closed" },
-    });
-    const out = segmentDraftHighlight("see @#21 now", [], [att]);
-    const seg = out.find((s) => s.kind === "issue-attachment");
-    if (seg?.kind === "issue-attachment") {
-      expect(seg.state).toBe("closed");
-    }
-  });
-
-  it("forwards isLoading + hasError flags from the attachment metadata", () => {
-    const loading = makeIssueAttachment({
-      id: "att-loading",
-      ref: "#21",
-      metadata: { label: "#21", state: "open", isLoading: true },
-    });
-    const errored = makeIssueAttachment({
-      id: "att-error",
-      ref: "#22",
-      metadata: { label: "#22", state: "open", error: "rate-limited" },
-    });
-    const out = segmentDraftHighlight("@#21 @#22", [], [loading, errored]);
-    const segs = out.filter(
-      (s) => s.kind === "issue-attachment",
-    ) as Array<Extract<typeof out[number], { kind: "issue-attachment" }>>;
-    expect(segs).toHaveLength(2);
-    expect(segs[0]?.isLoading).toBe(true);
-    expect(segs[0]?.hasError).toBe(false);
-    expect(segs[1]?.isLoading).toBe(false);
-    expect(segs[1]?.hasError).toBe(true);
-  });
-
-  it("preserves byte-for-byte text across plain runs with mixed tokens", () => {
-    const file = makeFileAttachment();
-    const issue = makeIssueAttachment();
-    const text = "fix @Composer.tsx for @#21 now";
-    const out = segmentDraftHighlight(text, [], [file, issue]);
-    expect(out.map((s) => s.text).join("")).toBe(text);
-  });
-});
-
 function makePrAttachment(overrides: Partial<Attachment> = {}): Attachment {
   return {
     id: "att-pr-7",
@@ -502,121 +345,105 @@ function makePrAttachment(overrides: Partial<Attachment> = {}): Attachment {
   };
 }
 
-describe("parsePrTokens", () => {
-  it("matches @!<n> against a staged PR by ref", () => {
-    const att = makePrAttachment();
-    const matches = parsePrTokens("review @!7 today", [att]);
+// Issues (`@#<n>`) and PRs (`@!<n>`) share one token model; each case runs
+// against both parsers.
+describe.each([
+  { kind: "issue", parse: parseIssueTokens, make: makeIssueAttachment, token: "@#21", other: "@#42", foreign: "@!21", segment: "issue-attachment" },
+  { kind: "pr", parse: parsePrTokens, make: makePrAttachment, token: "@!7", other: "@!42", foreign: "@#7", segment: "pr-attachment" },
+] as const)("$kind tokens", ({ parse, make, token, other, foreign, segment }) => {
+  const ref = token.slice(1);
+
+  it("matches the token against a staged attachment by ref", () => {
+    const att = make();
+    const matches = parse(`triage ${token} today`, [att]);
     expect(matches).toHaveLength(1);
-    expect(matches[0]).toMatchObject({
-      basename: "!7",
-      token: "@!7",
-      attachment: att,
-    });
+    expect(matches[0]).toMatchObject({ basename: ref, token, attachment: att });
   });
 
-  it("ignores @!<n> for an unstaged PR number", () => {
-    const att = makePrAttachment({ ref: "!7" });
-    expect(parsePrTokens("@!42", [att])).toHaveLength(0);
+  it("ignores unstaged numbers, the other kind's sigil, and file-style tokens", () => {
+    const att = make();
+    expect(parse(`look at ${other}`, [att])).toHaveLength(0);
+    expect(parse(foreign, [att])).toHaveLength(0);
+    expect(parse("@Composer.tsx", [att])).toHaveLength(0);
+    expect(parse(token, [makeFileAttachment()])).toHaveLength(0);
   });
 
-  it("ignores @#<n> issue tokens — those go through parseIssueTokens", () => {
-    const pr = makePrAttachment();
-    expect(parsePrTokens("@#7", [pr])).toHaveLength(0);
-  });
-
-  it("anchors at start-of-text or whitespace", () => {
-    const att = makePrAttachment();
-    expect(parsePrTokens("a@!7", [att])).toHaveLength(0);
-    expect(parsePrTokens("@!7", [att])).toHaveLength(1);
-    expect(parsePrTokens(" @!7", [att])).toHaveLength(1);
-    expect(parsePrTokens("\n@!7", [att])).toHaveLength(1);
+  it("anchors at start-of-text or whitespace, not inside a word", () => {
+    const att = make();
+    expect(parse(`a${token}`, [att])).toHaveLength(0);
+    expect(parse(token, [att])).toHaveLength(1);
+    expect(parse(` ${token}`, [att])).toHaveLength(1);
+    expect(parse(`\n${token}`, [att])).toHaveLength(1);
   });
 
   it("stops the match at non-digit characters (no comma sweep)", () => {
-    const att = makePrAttachment();
-    const matches = parsePrTokens("see @!7, please", [att]);
+    const matches = parse(`see ${token}, please`, [make()]);
     expect(matches).toHaveLength(1);
-    expect(matches[0]?.token).toBe("@!7");
-  });
-});
-
-describe("activeAttachments — PR tokens", () => {
-  it("includes a staged PR when its @!<n> token appears", () => {
-    const att = makePrAttachment();
-    expect(activeAttachments("merge @!7 first", [att])).toEqual([att]);
+    expect(matches[0]?.token).toBe(token);
   });
 
-  it("excludes a staged PR whose @!<n> token was deleted", () => {
-    const att = makePrAttachment();
+  it("is active only while its token is in the text", () => {
+    const att = make();
+    expect(activeAttachments(`close ${token} first`, [att])).toEqual([att]);
     expect(activeAttachments("nothing here", [att])).toEqual([]);
   });
 
+  it("emits a segment carrying ref, state and load/error flags from metadata", () => {
+    const out = segmentDraftHighlight(`see ${token} now`, [], [make()]);
+    expect(out).toContainEqual({
+      kind: segment,
+      text: token,
+      ref,
+      state: "open",
+      isLoading: false,
+      hasError: false,
+    });
+    const flagged = segmentDraftHighlight(token, [], [
+      make({ metadata: { label: ref, state: "open", isLoading: true, error: "rate-limited" } }),
+    ]);
+    expect(flagged).toContainEqual(
+      expect.objectContaining({ kind: segment, isLoading: true, hasError: true }),
+    );
+  });
+});
+
+describe("activeAttachments / segmentDraftHighlight — mixed tokens", () => {
   it("interleaves file + issue + PR tokens by source position", () => {
     const file = makeFileAttachment();
     const issue = makeIssueAttachment();
     const pr = makePrAttachment();
-    // Tokens appear in source order: pr → file → issue.
+    // Tokens appear in source order: pr → file → issue, regardless of the
+    // staged-attachments array order.
     const out = activeAttachments(
       "see @!7 then @Composer.tsx and @#21",
       [file, issue, pr],
     );
     expect(out).toEqual([pr, file, issue]);
   });
-});
 
-describe("segmentDraftHighlight — PR tokens", () => {
-  it("emits a `pr-attachment` segment with state from metadata", () => {
-    const att = makePrAttachment({
-      metadata: { label: "#7 …", state: "open" },
-    });
-    const out = segmentDraftHighlight("review @!7 now", [], [att]);
-    const seg = out.find((s) => s.kind === "pr-attachment");
-    expect(seg).toBeDefined();
-    if (seg?.kind === "pr-attachment") {
-      expect(seg.text).toBe("@!7");
-      expect(seg.ref).toBe("!7");
-      expect(seg.state).toBe("open");
-      expect(seg.isLoading).toBe(false);
-      expect(seg.hasError).toBe(false);
-    }
-  });
-
-  it("forwards merged / draft / closed states", () => {
+  it("forwards issue and PR states, defaulting an unknown state to 'open'", () => {
+    const stateOf = (att: Attachment, text: string) => {
+      const seg = segmentDraftHighlight(text, [], [att]).find(
+        (s) => s.kind === "issue-attachment" || s.kind === "pr-attachment",
+      );
+      return seg && "state" in seg ? seg.state : undefined;
+    };
+    expect(stateOf(makeIssueAttachment({ metadata: { label: "#21", state: "closed" } }), "@#21")).toBe("closed");
     for (const state of ["merged", "draft", "closed"] as const) {
-      const att = makePrAttachment({
-        id: `att-${state}`,
-        ref: "!7",
-        metadata: { label: "#7", state },
-      });
-      const out = segmentDraftHighlight("@!7", [], [att]);
-      const seg = out.find((s) => s.kind === "pr-attachment");
-      if (seg?.kind === "pr-attachment") {
-        expect(seg.state).toBe(state);
-      } else {
-        throw new Error(`expected pr-attachment seg for state=${state}`);
-      }
+      expect(stateOf(makePrAttachment({ metadata: { label: "#7", state } }), "@!7")).toBe(state);
     }
-  });
-
-  it("defaults unknown state to 'open'", () => {
-    // Edge: an addStagedAttachment without state set still resolves
-    // to a sensible default rather than crashing the renderer.
-    const att = makePrAttachment({
-      metadata: { label: "#7" },
-    });
-    const out = segmentDraftHighlight("@!7", [], [att]);
-    const seg = out.find((s) => s.kind === "pr-attachment");
-    if (seg?.kind === "pr-attachment") {
-      expect(seg.state).toBe("open");
-    }
+    // An addStagedAttachment without state set still resolves to a sensible
+    // default rather than crashing the renderer.
+    expect(stateOf(makePrAttachment({ metadata: { label: "#7" } }), "@!7")).toBe("open");
   });
 
   it("preserves byte-for-byte text with file + issue + pr tokens", () => {
-    const file = makeFileAttachment();
-    const issue = makeIssueAttachment();
-    const pr = makePrAttachment();
     const text = "fix @Composer.tsx + @#21 + @!7";
-    const out = segmentDraftHighlight(text, [], [file, issue, pr]);
+    const out = segmentDraftHighlight(text, [], [
+      makeFileAttachment(),
+      makeIssueAttachment(),
+      makePrAttachment(),
+    ]);
     expect(out.map((s) => s.text).join("")).toBe(text);
   });
 });

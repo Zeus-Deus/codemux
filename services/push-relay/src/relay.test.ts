@@ -387,29 +387,18 @@ describe("APNs delivery", () => {
     expect(t.apnsCalls[0].body.aps["thread-id"]).toBe("test");
   });
 
-  it("signs one provider token for concurrent sends, cold and after expiry", async () => {
+  it("caches the provider token for 50 minutes, signing one for concurrent sends cold and after expiry", async () => {
     const t = setup();
     const device = await t.register("ios");
     await Promise.all([t.notify(device), t.notify(device), t.notify(device)]);
-    t.advance(51 * 60 * 1000);
-    await Promise.all([t.notify(device), t.notify(device)]);
-    const tokens = t.apnsCalls.map((call) => call.headers.authorization);
-    expect(new Set(tokens.slice(0, 3)).size).toBe(1);
-    expect(new Set(tokens.slice(3)).size).toBe(1);
-    expect(tokens[3]).not.toBe(tokens[0]);
-  });
-
-  it("caches the provider token for 50 minutes", async () => {
-    const t = setup();
-    const device = await t.register("ios");
-    await t.notify(device);
     t.advance(49 * 60 * 1000);
     await t.notify(device);
     t.advance(2 * 60 * 1000);
-    await t.notify(device);
-    const [a, b, c] = t.apnsCalls.map((call) => call.headers.authorization);
-    expect(b).toBe(a);
-    expect(c).not.toBe(a);
+    await Promise.all([t.notify(device), t.notify(device)]);
+    const tokens = t.apnsCalls.map((call) => call.headers.authorization);
+    expect(new Set(tokens.slice(0, 4)).size).toBe(1);
+    expect(new Set(tokens.slice(4)).size).toBe(1);
+    expect(tokens[4]).not.toBe(tokens[0]);
   });
 
   it.each([

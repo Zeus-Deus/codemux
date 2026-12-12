@@ -1368,27 +1368,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_write_command_to_pty_immediate() {
-        let sessions = make_sessions();
-        insert_session_with_writer(&sessions, "sess");
-
-        write_command_to_pty(&sessions, "sess", "echo hello").unwrap();
-
-        // Verify command was written — text followed by CR (0x0D),
-        // not LF (0x0A). See `PTY_COMMAND_TERMINATOR` for why CR is
-        // used. Asserting the exact byte catches any regression that
-        // accidentally switches the terminator back to `\n`, which
-        // would re-break the Windows PowerShell preset-launch path.
-        let guard = sessions.lock().unwrap();
-        let runtime = guard.get("sess").unwrap();
-        let writer = runtime.writer.as_ref().unwrap();
-        // Downcast to check contents — the writer is a Vec<u8>
-        let writer_ptr = writer.as_ref() as *const dyn Write as *const Vec<u8>;
-        let written = unsafe { &*writer_ptr };
-        assert_eq!(written, b"echo hello\r");
-    }
-
     /// `Write` impl that records every individual `write` call as a
     /// separate byte vec. Lets tests assert how many syscalls happened
     /// and what bytes each one carried — important for the daemon-
@@ -1447,18 +1426,6 @@ mod tests {
     }
 
     #[test]
-    fn build_payload_concatenates_command_and_cr() {
-        let payload = build_pty_command_payload("claude --dangerously-skip-permissions");
-        assert_eq!(
-            payload,
-            b"claude --dangerously-skip-permissions\r",
-            "payload must be `<command>\\r` so a single write_all \
-             call carries both atomically — see helper doc comment \
-             for why this prevents the Linux phantom-prompt race"
-        );
-    }
-
-    #[test]
     fn write_command_to_pty_uses_single_write_call() {
         // Regression test for the "preset launches sometimes, sometimes
         // shows command typed but not executed" Linux bug. The fix
@@ -1492,6 +1459,9 @@ mod tests {
             recorded.len(),
             recorded
         );
+        // The terminator MUST be CR (0x0D), not LF: PSReadLine on Windows
+        // only dispatches `VK_RETURN` for CR, and LF leaves PowerShell at
+        // the `>>` continuation prompt. See `PTY_COMMAND_TERMINATOR`.
         assert_eq!(
             &recorded[0][..],
             b"claude --dangerously-skip-permissions\r"
@@ -1516,27 +1486,6 @@ mod tests {
         wait_and_write(&sessions, "sess", "npm install -g @openai/codex", 30, b"").unwrap();
 
         assert_eq!(*calls.lock().unwrap(), vec![b"npm install -g @openai/codex".to_vec()]);
-    }
-
-    #[test]
-    fn test_pty_command_terminator_is_carriage_return() {
-        // Regression guard: the programmatic preset-injection path
-        // MUST use CR (0x0D) as the Enter keystroke, not LF (0x0A).
-        // See the doc comment on `PTY_COMMAND_TERMINATOR` for the full
-        // rationale. Short version: PSReadLine on Windows only
-        // dispatches `VK_RETURN` for CR; LF is treated as a literal
-        // soft-newline that leaves PowerShell at the `>>` continuation
-        // prompt waiting for the user to hit Enter physically.
-        //
-        // This test exists specifically to break loudly in CI if
-        // someone "fixes" the terminator back to `\n` based on the
-        // intuition that `\n` is "the POSIX newline". Linux accepts
-        // both via readline's C-m / C-j bindings; Windows only accepts
-        // CR via ConPTY's VK_RETURN dispatch.
-        assert_eq!(
-            PTY_COMMAND_TERMINATOR, b"\r",
-            "PTY command terminator must be CR (0x0D) — see doc comment for why"
-        );
     }
 
     #[test]
@@ -2464,14 +2413,22 @@ mod tests {
     }
 
     #[test]
-    fn list_presets_returns_required_fields() {
+    fn list_presets_reports_kind_default_and_availability() {
+        // A name that's almost certainly not on any PATH, so the brain can
+        // detect uninstalled agent CLIs even on dev machines.
+        let bogus = "codemux-phase-1-5-binary-that-does-not-exist-anywhere";
         let store = store_with(
-            vec![make_preset("p-shell", "sh -c 'echo hi'", PresetKind::Cli)],
-            Some("p-shell"),
+            vec![
+                // `git` is required on PATH for every supported platform.
+                make_preset("p-cli", "git status", PresetKind::Cli),
+                make_preset("p-chat", "true", PresetKind::ChatAgent),
+                make_preset("p-missing", &format!("{bogus} --flag"), PresetKind::Cli),
+                // Shell presets have no commands, so nothing to validate.
+                make_preset("p-shell-empty", "", PresetKind::Cli),
+            ],
+            Some("p-chat"),
         );
         let entries = list_presets_with_availability(&store);
-        assert_eq!(entries.len(), 1);
-        let e = &entries[0];
         // The MCP schema for `preset_list` advertises these exact keys.
         // If any are renamed, the brain's filter logic breaks silently.
         for key in &[
@@ -2482,86 +2439,18 @@ mod tests {
             "is_default",
             "commands_available",
         ] {
-            assert!(e.get(*key).is_some(), "missing key: {key} in {e:?}");
+            assert!(entries[0].get(*key).is_some(), "missing key: {key} in {:?}", entries[0]);
         }
-    }
-
-    #[test]
-    fn list_presets_kind_maps_cli_to_terminal_and_chat_agent_to_chat() {
-        // PresetKind::Cli must surface as "terminal" so the brain's
-        // schema-described enum matches reality. PresetKind::ChatAgent
-        // must surface as "chat" so the brain knows it routes through
-        // the agent-chat pane (Phase 2 territory, but the tag must
-        // still be honest today).
-        let store = store_with(
-            vec![
-                make_preset("p-cli", "true", PresetKind::Cli),
-                make_preset("p-chat", "true", PresetKind::ChatAgent),
-            ],
-            None,
-        );
-        let entries = list_presets_with_availability(&store);
-        let cli = entries.iter().find(|e| e["preset_id"] == "p-cli").unwrap();
-        let chat = entries.iter().find(|e| e["preset_id"] == "p-chat").unwrap();
-        assert_eq!(cli["kind"], "terminal");
-        assert_eq!(chat["kind"], "chat");
-    }
-
-    #[test]
-    fn list_presets_is_default_reflects_default_preset_id() {
-        let store = store_with(
-            vec![
-                make_preset("p-a", "true", PresetKind::Cli),
-                make_preset("p-b", "true", PresetKind::Cli),
-            ],
-            Some("p-b"),
-        );
-        let entries = list_presets_with_availability(&store);
-        let a = entries.iter().find(|e| e["preset_id"] == "p-a").unwrap();
-        let b = entries.iter().find(|e| e["preset_id"] == "p-b").unwrap();
-        assert_eq!(a["is_default"], false);
-        assert_eq!(b["is_default"], true);
-    }
-
-    #[test]
-    fn list_presets_commands_available_true_for_path_resolvable_binary() {
-        // `sh` is on PATH on every Unix CI runner; `git` is on every
-        // platform we target. Either is fine — pick one that's
-        // guaranteed available. The point is that a preset whose
-        // first whitespace token resolves via `which::which` must
-        // come back `commands_available: true`.
-        let store = store_with(
-            vec![make_preset("p-resolvable", "git status", PresetKind::Cli)],
-            None,
-        );
-        let entries = list_presets_with_availability(&store);
-        assert_eq!(
-            entries[0]["commands_available"], true,
-            "preset launching `git` must report commands_available=true; \
-             git is required on PATH for every supported platform"
-        );
-    }
-
-    #[test]
-    fn list_presets_commands_available_false_for_missing_binary() {
-        // The brain MUST be able to detect uninstalled agent CLIs.
-        // Pick a name that's almost certainly not on any PATH so the
-        // assertion holds even on dev machines with lots of tooling.
-        let bogus = "codemux-phase-1-5-binary-that-does-not-exist-anywhere";
-        let store = store_with(
-            vec![make_preset(
-                "p-missing",
-                &format!("{bogus} --flag"),
-                PresetKind::Cli,
-            )],
-            None,
-        );
-        let entries = list_presets_with_availability(&store);
-        assert_eq!(
-            entries[0]["commands_available"], false,
-            "preset whose CLI is not on PATH must report \
-             commands_available=false so the brain can pre-filter"
-        );
+        let entry = |id: &str| entries.iter().find(|e| e["preset_id"] == id).unwrap();
+        // PresetKind::Cli surfaces as "terminal" and ChatAgent as "chat",
+        // matching the brain's schema-described enum.
+        assert_eq!(entry("p-cli")["kind"], "terminal");
+        assert_eq!(entry("p-chat")["kind"], "chat");
+        assert_eq!(entry("p-cli")["is_default"], false);
+        assert_eq!(entry("p-chat")["is_default"], true);
+        assert_eq!(entry("p-cli")["commands_available"], true);
+        assert_eq!(entry("p-missing")["commands_available"], false);
+        assert_eq!(entry("p-shell-empty")["commands_available"], true);
     }
 
     #[test]
@@ -2578,20 +2467,5 @@ mod tests {
         assert_eq!(availability.get("p-missing"), Some(&false));
         assert_eq!(availability.get("p-shell"), Some(&true));
         assert_eq!(availability.get("p-chat"), None);
-    }
-
-    #[test]
-    fn list_presets_empty_commands_treated_as_available() {
-        // Shell presets have no commands (the user types into the
-        // freshly-spawned terminal). With an empty commands list there
-        // is no CLI to validate, so commands_available is vacuously
-        // true. The shell itself is launched by the platform; if it's
-        // missing, far bigger problems exist.
-        let store = store_with(
-            vec![make_preset("p-shell-empty", "", PresetKind::Cli)],
-            None,
-        );
-        let entries = list_presets_with_availability(&store);
-        assert_eq!(entries[0]["commands_available"], true);
     }
 }

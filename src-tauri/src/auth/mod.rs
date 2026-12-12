@@ -1352,21 +1352,11 @@ mod tests {
     }
 
     #[test]
-    fn encrypt_decrypt_roundtrip() {
-        let plaintext = b"hello world token data";
-        let encrypted = encrypt_data(plaintext).unwrap();
-        let decrypted = decrypt_data(&encrypted).unwrap();
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn encrypted_data_is_not_plaintext() {
+    fn encrypt_decrypt_roundtrip_hides_the_plaintext() {
         let plaintext = b"secret-token-value-12345";
         let encrypted = encrypt_data(plaintext).unwrap();
-        let plaintext_str = std::str::from_utf8(plaintext).unwrap();
-        let encrypted_str = String::from_utf8_lossy(&encrypted);
-        assert!(!encrypted_str.contains(plaintext_str));
         assert!(encrypted.windows(plaintext.len()).all(|w| w != plaintext));
+        assert_eq!(decrypt_data(&encrypted).unwrap(), plaintext);
     }
 
     #[test]
@@ -1548,15 +1538,15 @@ mod tests {
     #[test]
     fn token_save_load_roundtrip() {
         let db = test_db();
+        // Empty database — no token stored.
+        assert!(load_token(&db).is_none());
+        assert!(load_cached_user(&db).is_none());
+
         let token = "test-token-abc123";
         let expires = "2099-01-01T00:00:00Z";
         save_token(&db, token, expires).unwrap();
-
-        let loaded = load_token(&db);
-        assert!(loaded.is_some());
-        let (t, e) = loaded.unwrap();
-        assert_eq!(t, token);
-        assert_eq!(e, expires);
+        assert_eq!(load_token(&db), Some((token.to_string(), expires.to_string())));
+        assert!(load_cached_user(&db).is_none(), "no user was saved");
 
         clear_token(&db).unwrap();
         assert!(load_token(&db).is_none());
@@ -1623,17 +1613,12 @@ mod tests {
     }
 
     #[test]
-    fn csrf_state_generate_and_validate() {
+    fn csrf_state_is_single_use_and_unknown_states_fail() {
         let state = AuthState::default();
         let (token, _) = state.generate_csrf_state(&test_db()).unwrap();
         assert!(!token.is_empty());
         assert!(state.validate_csrf_state(&token));
         assert!(!state.validate_csrf_state(&token));
-    }
-
-    #[test]
-    fn csrf_state_invalid_token_fails() {
-        let state = AuthState::default();
         assert!(!state.validate_csrf_state("nonexistent-state"));
     }
 
@@ -1880,89 +1865,38 @@ mod tests {
 
     // ── Security tests for cached user data ─────────────────────────
 
-    fn test_user() -> AuthUser {
-        AuthUser {
+    #[test]
+    fn cached_user_is_encrypted_at_rest_and_round_trips() {
+        let db = test_db();
+        let token = "sec-token-leakcheck-Qw7pR";
+        let expires = "2099-06-15T12:00:00Z";
+        let user = AuthUser {
             id: "usr-sec-test-9283".into(),
             email: "sectest@example.com".into(),
             name: Some("Security Test User".into()),
             image: None,
-        }
-    }
-
-    #[test]
-    fn encryption_integrity_with_user_data() {
-        let db = test_db();
-        let token = "sec-token-integrity-xK9mZ";
-        let expires = "2099-01-01T00:00:00Z";
-        let user = test_user();
+        };
         save_auth(&db, token, expires, Some(&user)).unwrap();
 
-        // Read raw encrypted bytes from SQLite — must NOT be valid JSON
+        // Raw bytes in SQLite must be neither JSON nor contain any secret.
         let raw = db.load_auth_token().unwrap();
         assert!(
             serde_json::from_slice::<serde_json::Value>(&raw).is_err(),
             "raw encrypted bytes must not be valid JSON"
         );
-    }
-
-    #[test]
-    fn no_plaintext_leakage_in_encrypted_data() {
-        let db = test_db();
-        let token = "sec-token-leakcheck-Qw7pR";
-        let expires = "2099-01-01T00:00:00Z";
-        let user = test_user();
-        save_auth(&db, token, expires, Some(&user)).unwrap();
-
-        let raw = db.load_auth_token().unwrap();
-
-        let sensitive = [
-            token.as_bytes(),
-            user.email.as_bytes(),
-            user.name.as_ref().unwrap().as_bytes(),
-            user.id.as_bytes(),
-        ];
-        for secret in &sensitive {
+        for secret in [token, &user.email, user.name.as_deref().unwrap(), &user.id] {
             assert!(
-                raw.windows(secret.len()).all(|w| w != *secret),
-                "plaintext leaked in encrypted data: {:?}",
-                std::str::from_utf8(secret).unwrap()
+                raw.windows(secret.len()).all(|w| w != secret.as_bytes()),
+                "plaintext leaked in encrypted data: {secret:?}"
             );
         }
-    }
 
-    #[test]
-    fn decryption_roundtrip_with_user() {
-        let db = test_db();
-        let token = "sec-token-roundtrip-Lm3nB";
-        let expires = "2099-06-15T12:00:00Z";
-        let user = test_user();
-        save_auth(&db, token, expires, Some(&user)).unwrap();
-
-        let (t, e) = load_token(&db).unwrap();
-        assert_eq!(t, token);
-        assert_eq!(e, expires);
-
+        assert_eq!(load_token(&db), Some((token.to_string(), expires.to_string())));
         let cached = load_cached_user(&db).unwrap();
         assert_eq!(cached.id, user.id);
         assert_eq!(cached.email, user.email);
         assert_eq!(cached.name, user.name);
         assert_eq!(cached.image, user.image);
-    }
-
-    #[test]
-    fn save_token_without_user() {
-        let db = test_db();
-        let token = "sec-token-compat-Hj8kW";
-        let expires = "2099-01-01T00:00:00Z";
-
-        save_token(&db, token, expires).unwrap();
-
-        let (t, e) = load_token(&db).unwrap();
-        assert_eq!(t, token);
-        assert_eq!(e, expires);
-
-        // No user was saved
-        assert!(load_cached_user(&db).is_none());
     }
 
     #[test]
@@ -1973,15 +1907,6 @@ mod tests {
         let garbage: Vec<u8> = (0u32..300).map(|i| (i.wrapping_mul(0xDE)) as u8).collect();
         db.save_auth_token(&garbage).unwrap();
 
-        assert!(load_token(&db).is_none());
-        assert!(load_cached_user(&db).is_none());
-    }
-
-    #[test]
-    fn missing_data_returns_none_gracefully() {
-        let db = test_db();
-
-        // Empty database — no token stored
         assert!(load_token(&db).is_none());
         assert!(load_cached_user(&db).is_none());
     }

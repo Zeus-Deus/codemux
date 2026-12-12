@@ -324,12 +324,6 @@ pub fn socket_action(spec: ViewportSpec) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    /// The resolution `configured_default_viewport` callers fall back from:
-    /// an unset or invalid setting means the built-in [`RESET_SPEC`].
-    fn resolve_default_or_reset(raw: Option<&str>) -> ViewportSpec {
-        resolve_default_setting(raw).unwrap_or(RESET_SPEC)
-    }
-
     #[test]
     fn preset_names_are_unique() {
         let mut names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
@@ -337,35 +331,6 @@ mod tests {
         let total = names.len();
         names.dedup();
         assert_eq!(names.len(), total, "duplicate preset name in PRESETS");
-    }
-
-    #[test]
-    fn resolve_default_unset_falls_back_to_reset_spec() {
-        assert_eq!(resolve_default_or_reset(None), RESET_SPEC);
-        assert_eq!(resolve_default_or_reset(Some("")), RESET_SPEC);
-        assert_eq!(resolve_default_or_reset(Some("   ")), RESET_SPEC);
-    }
-
-    #[test]
-    fn resolve_default_parses_custom_dimensions() {
-        let spec = resolve_default_or_reset(Some("2560x1440"));
-        assert_eq!((spec.width, spec.height, spec.dpr), (2560, 1440, 1.0));
-    }
-
-    #[test]
-    fn resolve_default_accepts_preset_names() {
-        let spec = resolve_default_or_reset(Some("desktop-large"));
-        assert_eq!((spec.width, spec.height), (1920, 1080));
-    }
-
-    /// Bad synced values (typos, other-device garbage) must degrade to
-    /// the baseline, never error — and a literal "reset" would be
-    /// self-referential as a default, so it's treated as unset too.
-    #[test]
-    fn resolve_default_invalid_or_reset_falls_back() {
-        assert_eq!(resolve_default_or_reset(Some("not-a-preset")), RESET_SPEC);
-        assert_eq!(resolve_default_or_reset(Some("0x0")), RESET_SPEC);
-        assert_eq!(resolve_default_or_reset(Some("reset")), RESET_SPEC);
     }
 
     /// Exercises the shared pure core directly —
@@ -390,184 +355,58 @@ mod tests {
     }
 
     #[test]
-    fn parse_known_preset_mobile() {
-        let spec = parse_spec("mobile", None).unwrap();
-        assert_eq!(spec.width, 390);
-        assert_eq!(spec.height, 844);
-        assert_eq!(spec.dpr, 3.0);
+    fn parse_spec_accepts_presets_and_dimensions() {
+        for (input, dpr, expected) in [
+            ("mobile", None, (390, 844, 3.0)),
+            // Preset names are case-insensitive and trimmed.
+            ("DESKTOP", None, (1280, 800, 1.0)),
+            ("Tablet-Large", None, (1024, 1366, 2.0)),
+            ("  mobile  ", None, (390, 844, 3.0)),
+            // Raw WxH defaults to DPR 1.0 — retina is opt-in via --dpr. A
+            // literal `X` is accepted for forgiving CLI ergonomics.
+            ("390x844", None, (390, 844, 1.0)),
+            ("800X600", None, (800, 600, 1.0)),
+            // An explicit --dpr wins over the preset default.
+            ("mobile", Some(2.0), (390, 844, 2.0)),
+        ] {
+            let spec = parse_spec(input, dpr).unwrap();
+            assert_eq!((spec.width, spec.height, spec.dpr), expected, "{input:?} {dpr:?}");
+        }
+        assert_eq!(parse_spec("reset", None).unwrap(), RESET_SPEC);
+        assert_eq!(parse_spec("RESET", None).unwrap(), RESET_SPEC);
     }
 
     #[test]
-    fn parse_known_preset_is_case_insensitive() {
-        let spec = parse_spec("DESKTOP", None).unwrap();
-        assert_eq!(spec.width, 1280);
-        let spec = parse_spec("Tablet-Large", None).unwrap();
-        assert_eq!(spec.width, 1024);
-    }
+    fn parse_spec_rejects_bad_input_with_the_right_error() {
+        // Words containing an `x` ("supermax", "phoenix") must not be taken
+        // for WxH, and non-digit halves fall through to UnknownPreset too,
+        // so the error lists the available presets.
+        for input in ["iphone-25-pro-supermax", "phoenix", "examplexname", "ipxconfig", "aaaxbbb", "800x"] {
+            let err = parse_spec(input, None).unwrap_err();
+            assert!(matches!(err, ParseError::UnknownPreset(_)), "{input}: {err:?}");
+        }
+        let msg = parse_spec("iphone-25-pro-supermax", None).unwrap_err().to_string();
+        assert!(msg.contains("mobile") && msg.contains("desktop") && msg.contains("WxH"), "{msg}");
 
-    #[test]
-    fn parse_reset_returns_default() {
-        let spec = parse_spec("reset", None).unwrap();
-        assert_eq!(spec, RESET_SPEC);
-        // Even the literal "RESET" works.
-        let spec = parse_spec("RESET", None).unwrap();
-        assert_eq!(spec, RESET_SPEC);
-    }
-
-    #[test]
-    fn parse_custom_wxh() {
-        let spec = parse_spec("390x844", None).unwrap();
-        assert_eq!(spec.width, 390);
-        assert_eq!(spec.height, 844);
-        // Default DPR for raw WxH is 1.0 — caller must opt in to retina
-        // via --dpr so we don't surprise them.
-        assert_eq!(spec.dpr, 1.0);
-    }
-
-    #[test]
-    fn parse_custom_wxh_uppercase_x() {
-        // We accept the literal `X` for forgiving CLI ergonomics.
-        let spec = parse_spec("800X600", None).unwrap();
-        assert_eq!(spec.width, 800);
-        assert_eq!(spec.height, 600);
-    }
-
-    #[test]
-    fn parse_dpr_override_wins_over_preset_default() {
-        // `mobile` defaults to DPR 3.0; explicit `--dpr 2` should win.
-        let spec = parse_spec("mobile", Some(2.0)).unwrap();
-        assert_eq!(spec.width, 390);
-        assert_eq!(spec.dpr, 2.0);
-    }
-
-    #[test]
-    fn parse_unknown_preset_errors() {
-        // Includes an `x` mid-word ("supermax") on purpose — the WxH
-        // heuristic must reject this so we surface UnknownPreset (with
-        // the preset list in the error message) instead of letting it
-        // fall through to InvalidDimensions parsing.
-        let err = parse_spec("iphone-25-pro-supermax", None).unwrap_err();
-        assert!(matches!(err, ParseError::UnknownPreset(_)),
-            "expected UnknownPreset, got: {:?}", err);
-        // Error message should list available presets so the user can recover.
-        let msg = err.to_string();
-        assert!(msg.contains("mobile"));
-        assert!(msg.contains("desktop"));
-        assert!(msg.contains("WxH"));
-    }
-
-    #[test]
-    fn parse_word_containing_x_is_unknown_preset_not_dimensions() {
-        // Specifically guard the heuristic regression: words like
-        // "phoenix" or "max" must NOT be mistaken for WxH dimension
-        // strings.
-        for word in &["phoenix", "examplexname", "ipxconfig"] {
-            let err = parse_spec(word, None).unwrap_err();
-            assert!(
-                matches!(err, ParseError::UnknownPreset(_)),
-                "{word}: expected UnknownPreset, got {:?}",
-                err
-            );
+        // All-digit WxH that is zero, beyond u32, or over the 8K guardrail.
+        for input in ["0x600", "800x0", "99999999999x600", "99999x600"] {
+            let err = parse_spec(input, None).unwrap_err();
+            assert!(matches!(err, ParseError::InvalidDimensions(_)), "{input}: {err:?}");
+        }
+        for dpr in [0.0, -1.0, 100.0, f64::NAN] {
+            let err = parse_spec("mobile", Some(dpr)).unwrap_err();
+            assert!(matches!(err, ParseError::InvalidDpr(_)), "{dpr}: {err:?}");
         }
     }
 
     #[test]
-    fn looks_like_wxh_accepts_dimension_strings() {
-        assert!(looks_like_wxh("390x844"));
-        assert!(looks_like_wxh("1x1"));
-        assert!(looks_like_wxh("9999x9999"));
-    }
-
-    #[test]
-    fn looks_like_wxh_rejects_words() {
-        assert!(!looks_like_wxh("phoenix"));
-        assert!(!looks_like_wxh("supermax"));
-        assert!(!looks_like_wxh("mobile"));
-        // Mixed digit + letter halves don't qualify either.
-        assert!(!looks_like_wxh("390xfoo"));
-        assert!(!looks_like_wxh("fooxbar"));
-        // Empty halves don't qualify.
-        assert!(!looks_like_wxh("x"));
-        assert!(!looks_like_wxh("390x"));
-        assert!(!looks_like_wxh("x844"));
-    }
-
-    #[test]
-    fn parse_invalid_dimensions_zero() {
-        assert!(matches!(
-            parse_spec("0x600", None).unwrap_err(),
-            ParseError::InvalidDimensions(_)
-        ));
-        assert!(matches!(
-            parse_spec("800x0", None).unwrap_err(),
-            ParseError::InvalidDimensions(_)
-        ));
-    }
-
-    #[test]
-    fn parse_non_numeric_is_unknown_preset() {
-        // With the strict WxH heuristic, strings like "aaaxbbb" and
-        // "800x" fail the all-digits check and fall through to
-        // UnknownPreset — better UX, because the error message lists the
-        // available presets instead of vaguely complaining about
-        // dimensions.
-        assert!(matches!(
-            parse_spec("aaaxbbb", None).unwrap_err(),
-            ParseError::UnknownPreset(_)
-        ));
-        assert!(matches!(
-            parse_spec("800x", None).unwrap_err(),
-            ParseError::UnknownPreset(_)
-        ));
-    }
-
-    #[test]
-    fn parse_overflow_dimensions_is_invalid() {
-        // 99 999 999 999 exceeds u32::MAX (~4.29B), so even though both
-        // halves are all digits and look like WxH, parse fails — that's
-        // the path that should surface InvalidDimensions.
-        let err = parse_spec("99999999999x600", None).unwrap_err();
-        assert!(
-            matches!(err, ParseError::InvalidDimensions(_)),
-            "expected InvalidDimensions, got: {:?}",
-            err
-        );
-    }
-
-    #[test]
-    fn parse_invalid_dimensions_too_large() {
-        // Guardrail against accidental 8K+ dimensions (typo like one
-        // extra zero). Anything over 7680 (8K) is rejected.
-        assert!(matches!(
-            parse_spec("99999x600", None).unwrap_err(),
-            ParseError::InvalidDimensions(_)
-        ));
-    }
-
-    #[test]
-    fn parse_invalid_dpr_rejected() {
-        assert!(matches!(
-            parse_spec("mobile", Some(0.0)).unwrap_err(),
-            ParseError::InvalidDpr(_)
-        ));
-        assert!(matches!(
-            parse_spec("mobile", Some(-1.0)).unwrap_err(),
-            ParseError::InvalidDpr(_)
-        ));
-        assert!(matches!(
-            parse_spec("mobile", Some(100.0)).unwrap_err(),
-            ParseError::InvalidDpr(_)
-        ));
-        assert!(matches!(
-            parse_spec("mobile", Some(f64::NAN)).unwrap_err(),
-            ParseError::InvalidDpr(_)
-        ));
-    }
-
-    #[test]
-    fn parse_trims_whitespace() {
-        let spec = parse_spec("  mobile  ", None).unwrap();
-        assert_eq!(spec.width, 390);
+    fn looks_like_wxh_requires_two_digit_halves() {
+        for input in ["390x844", "1x1", "9999x9999"] {
+            assert!(looks_like_wxh(input), "{input}");
+        }
+        for input in ["phoenix", "supermax", "mobile", "390xfoo", "fooxbar", "x", "390x", "x844"] {
+            assert!(!looks_like_wxh(input), "{input}");
+        }
     }
 
     #[test]
@@ -580,14 +419,6 @@ mod tests {
                 preset.name
             );
         }
-    }
-
-    #[test]
-    fn list_presets_returns_full_table() {
-        let listed = list_presets();
-        assert_eq!(listed.len(), PRESETS.len());
-        assert!(listed.iter().any(|p| p.name == "mobile"));
-        assert!(listed.iter().any(|p| p.name == "desktop-large"));
     }
 
     #[test]

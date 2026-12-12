@@ -142,7 +142,7 @@ it("hides every inbound privileged control from remote clients without IPC", asy
   for (const fn of [api.status, api.listen, api.remoteListen, api.issue, api.revokeAll, api.config]) expect(fn).not.toHaveBeenCalled();
 });
 
-it("shows a fresh user only the local rows and the network switch", async () => {
+it("shows a fresh user only the local rows, the network switch and the guide, without web-remote subscriptions", async () => {
   render(<OutsideAssistantsSection />);
   expect(await screen.findByText(CODEX_COMMAND)).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "On this computer" })).toBeInTheDocument();
@@ -153,11 +153,9 @@ it("shows a fresh user only the local rows and the network switch", async () => 
   expect(screen.queryByRole("button", { name: "Create token" })).not.toBeInTheDocument();
   expect(screen.queryByText(/Remote access/i)).not.toBeInTheDocument();
   expect(screen.getByText(/only names the assistant on the messages it sends/)).toHaveTextContent(/Hermes starts as Supervised/);
-});
-
-it("opens the outside-agent guide", async () => {
-  render(<OutsideAssistantsSection />);
-  fireEvent.click(await screen.findByRole("button", { name: "Setup guide" }));
+  expect(api.listen).toHaveBeenCalledTimes(1);
+  expect(api.remoteListen).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Setup guide" }));
   expect(api.openUrl).toHaveBeenCalledWith(OUTSIDE_AGENTS_GUIDE_URL);
 });
 
@@ -439,13 +437,6 @@ it("follows the connector's own listener through change events without trusting 
   expect(screen.queryByRole("button", { name: "Copy local MCP URL" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
   expect(api.status).toHaveBeenCalledTimes(3);
-});
-
-it("does not subscribe to web-remote state", async () => {
-  render(<OutsideAssistantsSection />);
-  await screen.findByText(CODEX_COMMAND);
-  expect(api.listen).toHaveBeenCalledTimes(1);
-  expect(api.remoteListen).not.toHaveBeenCalled();
 });
 
 it("refreshes successfully after status failure without leaking the raw message", async () => {
@@ -847,6 +838,7 @@ it.each(["read_only", "supervised", "full_access"] as const)("shows decided nati
   expect(group.getByText(/Continue.*browser/i)).toBeInTheDocument();
   expect(screen.queryByRole("group", { name: /^Signed-in assistant/ })).not.toBeInTheDocument();
   expect(api.approve).toHaveBeenCalledTimes(1);
+  expect(api.approve).toHaveBeenCalledWith("request-1", access);
   expect(api.deny).not.toHaveBeenCalled();
 });
 
@@ -869,20 +861,11 @@ it.each(["read_only", "supervised", "full_access"] as const)("discloses instance
     expect(group.queryByText(/requires human worker permissions for changes/i)).not.toBeInTheDocument();
   }
   if (access === "full_access") {
+    expect(group.getByText(/can run commands/i)).toBeInTheDocument();
     expect(authority).toHaveTextContent(/not a project-confined sandbox/i);
     expect(authority).toHaveTextContent(/Approve only an assistant you trust/i);
   }
   expect(api.approve).not.toHaveBeenCalled();
-});
-
-it.each(["supervised", "full_access"] as const)("explains and explicitly approves %s access", async (access) => {
-  api.status.mockResolvedValue(snapshot({ ...LISTENING, pending: [request] }));
-  render(<OutsideAssistantsSection />);
-  fireEvent.change(await screen.findByRole("combobox", { name: "Access for " + request.clientName }), { target: { value: access } });
-  expect(screen.getByText(access === "supervised" ? /some modes allow file edits/i : /can run commands/i)).toBeInTheDocument();
-  if (access === "supervised") expect(screen.getByText(/cannot approve its own requests/i)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-  await waitFor(() => expect(api.approve).toHaveBeenCalledWith("request-1", access));
 });
 
 it("denies pending requests without granting a client", async () => {

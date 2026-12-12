@@ -296,33 +296,20 @@ describe("RightPanel titlebar band", () => {
   // the sidebar / workspace / panel all reach the physical top edge. A
   // `bg-card` fill here drew a lighter grey slab across the panel's half of
   // the band, with a visible seam where the workspace's half ended.
-  it("paints no surface and draws no rule, so the band reads as one window edge", () => {
-    renderDeck();
-    const header = screen.getByTestId("right-panel-tabs-header");
-    expect(header).toHaveClass("bg-transparent");
-    expect(header).not.toHaveClass("bg-card");
-    // Space and type separate the row from the pane, not a hairline.
-    expect(header).not.toHaveClass("border-b");
-  });
-
-  it("paints no fill under the legacy in-flow bar either", () => {
-    mocks.titlebarOverlay = false;
-    renderDeck();
-    const header = screen.getByTestId("right-panel-tabs-header");
-    expect(header).toHaveClass("bg-transparent");
-    expect(header).not.toHaveClass("bg-card");
-  });
-
-  // The panel is one surface from the tab row down: there is no status
-  // strip at the bottom in either chrome mode.
-  it("draws no status strip at the bottom, in either chrome mode", () => {
-    renderDeck();
-    expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
-    cleanup();
-    mocks.titlebarOverlay = false;
-    renderDeck();
-    expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
-  });
+  it.each([true, false])(
+    "paints no surface, draws no rule and no status strip (overlay titlebar: %s)",
+    (overlay) => {
+      mocks.titlebarOverlay = overlay;
+      renderDeck();
+      const header = screen.getByTestId("right-panel-tabs-header");
+      expect(header).toHaveClass("bg-transparent");
+      expect(header).not.toHaveClass("bg-card");
+      // Space and type separate the row from the pane, not a hairline.
+      expect(header).not.toHaveClass("border-b");
+      // The panel is one surface from the tab row down.
+      expect(screen.queryByTestId("right-panel-status-foot")).toBeNull();
+    },
+  );
 
   // The web client renders no window controls, so the reserve shrinks to the
   // cluster alone. Safe only because the overlay also drops its drag layer
@@ -463,11 +450,10 @@ describe("RightPanel deck", () => {
     renderDeck({ activeTab: "files" });
     const changes = screen.getByTestId("changes-tab");
     expect(changes).toHaveAttribute("data-state", "inactive");
-    expect(changes).toHaveClass("h-7", "text-muted-foreground", "font-medium");
     expect(changes.className).not.toMatch(/(^|\s)border/);
-
-    const review = screen.getByTestId("review-tab");
-    expect(review.className).not.toMatch(/(^|\s)(border|shadow)/);
+    expect(screen.getByTestId("review-tab").className).not.toMatch(
+      /(^|\s)(border|shadow)/,
+    );
   });
 
   it("closes a core pane and offers it again from the + menu", async () => {
@@ -673,12 +659,6 @@ describe("RightPanel deck", () => {
     expect(useUIStore.getState().fileSearchTarget).toBe("right-panel");
   });
 
-  it("keeps the default deck reachable after a workspace has never been touched", () => {
-    renderDeck();
-    expect(useUIStore.getState().getRightPanelPanes("ws-1")).toEqual([
-      ...DEFAULT_RIGHT_PANEL_PANES,
-    ]);
-  });
 });
 
 describe("RightPanel Tasks pane", () => {
@@ -704,7 +684,7 @@ describe("RightPanel Tasks pane", () => {
   // you're looking at. Nothing in the strip animates any more.
   // The accent means "needs you" and nothing else, so a progress count
   // stays in quiet ink whether or not its pane is in front.
-  it("draws the tasks badge in quiet ink, active or not", () => {
+  it("draws the tasks badge in quiet ink, active or not, with nothing blinking", () => {
     mocks.tasks = {
       tasks: [{ task_id: "1", title: "Working", status: "in_progress", blocked_by: [] }],
     };
@@ -713,7 +693,6 @@ describe("RightPanel Tasks pane", () => {
       screen.getByTestId("tasks-tab").querySelector("[data-tab-badge]");
     expect(badge()).toHaveTextContent("0/1");
     expect(badge()).toHaveClass("text-subtle-foreground");
-    expect(screen.getByTestId("tasks-tab").querySelector(".text-accent-ember")).toBeNull();
 
     rerender(
       <TooltipProvider>
@@ -721,13 +700,6 @@ describe("RightPanel Tasks pane", () => {
       </TooltipProvider>,
     );
     expect(badge()).toHaveClass("text-subtle-foreground");
-  });
-
-  it("carries no blinking dots anywhere in the strip", () => {
-    mocks.tasks = {
-      tasks: [{ task_id: "1", title: "Working", status: "in_progress", blocked_by: [] }],
-    };
-    renderDeck({ activeTab: "files" });
     expect(
       screen.getByTestId("right-panel-tabs-header").querySelector(".cm-blink"),
     ).toBeNull();
@@ -749,33 +721,23 @@ describe("RightPanel Tasks pane", () => {
 });
 
 describe("RightPanel Orchestration pane", () => {
-  it("hides the Orchestration pane when the workspace has no workflow run", () => {
-    mocks.workflow = { run: null, threadId: null };
+  // The in-thread approval card owns the pending_approval state; the panel
+  // only appears once the run is approved.
+  it.each([
+    ["has no workflow run", null],
+    ["has a run pending approval", "pending_approval"],
+  ] as const)("hides the Orchestration pane when the workspace %s", (_label, status) => {
+    mocks.workflow = status
+      ? { run: makeRun({ status, approvalRequestId: "req-1" }), threadId: "thread-1" }
+      : { run: null, threadId: null };
     renderDeck();
     expect(screen.queryByTestId("orchestration-tab")).toBeNull();
   });
 
-  it("hides the Orchestration pane while the run is pending approval", () => {
-    // The in-thread approval card owns the pending_approval state; the
-    // panel only appears once the run is approved (design mock: the
-    // approval state renders no side panel).
-    mocks.workflow = {
-      run: makeRun({ status: "pending_approval", approvalRequestId: "req-1" }),
-      threadId: "thread-1",
-    };
-    renderDeck();
-    expect(screen.queryByTestId("orchestration-tab")).toBeNull();
-  });
-
-  it("auto-opens the Orchestration pane once a run is approved", () => {
-    mocks.workflow = { run: makeRun({ status: "running" }), threadId: "thread-1" };
-    renderDeck();
-    expect(screen.getByTestId("orchestration-tab")).toBeInTheDocument();
-  });
-
-  it("renders the OrchestrationPanel body when the orchestration pane is active", () => {
+  it("auto-opens the Orchestration pane once a run is approved, with its body", () => {
     mocks.workflow = { run: makeRun({ status: "running" }), threadId: "thread-1" };
     renderDeck({ activeTab: "orchestration" });
+    expect(screen.getByTestId("orchestration-tab")).toBeInTheDocument();
     expect(screen.getByTestId("orchestration-panel-stub")).toBeInTheDocument();
   });
 

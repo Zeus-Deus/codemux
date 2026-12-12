@@ -816,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_allocates_and_registers_top_level_channel() {
+    fn rewrite_allocates_and_registers_top_level_and_nested_channels() {
         let router = Arc::new(ChannelRouter::default());
         let (tx, _rx) = crate::web_remote::server::test_outbound();
         let mut args = json!({ "channel": "__CHANNEL__:7", "sessionId": "s1" });
@@ -829,19 +829,16 @@ mod tests {
         // Non-channel args are untouched.
         assert_eq!(args["sessionId"], json!("s1"));
         assert_eq!(router.routes.lock().unwrap().len(), 1);
-    }
 
-    #[test]
-    fn rewrite_handles_nested_channels() {
-        let router = Arc::new(ChannelRouter::default());
-        let (tx, _rx) = crate::web_remote::server::test_outbound();
         let mut args = json!({ "opts": { "cb": "__CHANNEL__:3" }, "list": ["__CHANNEL__:4"] });
         rewrite_channel_markers(&mut args, &router, 9, &tx, false);
-        assert_eq!(router.routes.lock().unwrap().len(), 2);
+        assert_eq!(router.routes.lock().unwrap().len(), 3);
     }
 
     #[test]
     fn route_json_body_emits_chan_frame_with_client_id_and_idx() {
+        // Untagged commands keep the JSON `chan` frame even for a byte-array
+        // body — the raw-byte-stream tag is the only thing that changes it.
         let router = Arc::new(ChannelRouter::default());
         let (tx, mut rx) = crate::web_remote::server::test_outbound();
         let server_cb = register_route(&router, &tx, 42, false);
@@ -855,6 +852,9 @@ mod tests {
         assert_eq!(frame["ch"], json!(42), "client callback id preserved");
         assert_eq!(frame["idx"], json!(5));
         assert_eq!(frame["data"], json!([27, 91, 65]));
+
+        let body = InvokeResponseBody::Json("null".to_string());
+        assert!(!router.route(999, 0, &body), "unknown id must not be consumed");
     }
 
     #[test]
@@ -913,22 +913,6 @@ mod tests {
     }
 
     #[test]
-    fn untagged_route_keeps_the_json_chan_frame_for_the_same_body() {
-        // Byte-identical behaviour for every command that isn't a raw byte
-        // stream — the tag is the only thing that changes the encoding.
-        let router = Arc::new(ChannelRouter::default());
-        let (tx, mut rx) = crate::web_remote::server::test_outbound();
-        let server_cb = register_route(&router, &tx, 42, false);
-
-        let body = InvokeResponseBody::Json("[27,91,65]".to_string());
-        assert!(router.route(server_cb, 5, &body));
-
-        let frame = drain_text(&mut rx);
-        assert_eq!(frame["t"], json!("chan"));
-        assert_eq!(frame["data"], json!([27, 91, 65]));
-    }
-
-    #[test]
     fn tagged_route_falls_back_to_chan_frame_for_non_byte_array_json() {
         // Defensive: if a tagged command's channel body shape ever changes (an
         // object, or numbers outside 0..=255), the JSON frame still goes out.
@@ -950,28 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn route_unknown_id_is_ignored() {
-        let router = Arc::new(ChannelRouter::default());
-        let body = InvokeResponseBody::Json("null".to_string());
-        assert!(!router.route(999, 0, &body), "unknown id must not be consumed");
-    }
-
-    #[test]
     fn remove_conn_drops_only_that_connections_routes() {
-        let router = Arc::new(ChannelRouter::default());
-        let (tx_a, _ra) = crate::web_remote::server::test_outbound();
-        let (tx_b, _rb) = crate::web_remote::server::test_outbound();
-        router.alloc(1, 100, tx_a, false).unwrap();
-        router.alloc(2, 200, tx_b, false).unwrap();
-        assert_eq!(router.routes.lock().unwrap().len(), 2);
-        router.remove_conn(100);
-        let routes = router.routes.lock().unwrap();
-        assert_eq!(routes.len(), 1);
-        assert!(routes.values().all(|r| r.conn_id == 200));
-    }
-
-    #[test]
-    fn routed_ids_lists_only_live_routes() {
         let router = Arc::new(ChannelRouter::default());
         let (tx_a, _ra) = crate::web_remote::server::test_outbound();
         let (tx_b, _rb) = crate::web_remote::server::test_outbound();
@@ -980,8 +943,12 @@ mod tests {
         assert_eq!(router.routed_ids(), [a, b].into_iter().collect());
         router.remove_conn(100);
         assert_eq!(router.routed_ids(), [b].into_iter().collect());
+        let routes = router.routes.lock().unwrap();
+        assert_eq!(routes.len(), 1);
+        assert!(routes.values().all(|r| r.conn_id == 200));
     }
 }
+
 
 
 #[cfg(test)]

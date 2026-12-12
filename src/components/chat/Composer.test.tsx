@@ -194,32 +194,23 @@ describe("Composer", () => {
       expect(alert.textContent).toContain("Press Enter to retry");
     });
 
-    it("does not render the banner when errorMessage is null", () => {
-      const { queryByRole } = renderComposer({ errorMessage: null });
+    it("does not render the banner when errorMessage is null or omitted", () => {
+      const { queryByRole, rerender } = renderComposer();
       expect(queryByRole("alert")).toBeNull();
-    });
-
-    it("does not render the banner when errorMessage is undefined (omitted)", () => {
-      const { queryByRole } = renderComposer();
+      rerender(<TooltipProvider><Composer {...baseProps()} errorMessage={null} /></TooltipProvider>);
       expect(queryByRole("alert")).toBeNull();
     });
   });
 
-  it("renders manual-entry guidance without calling a successful launch a failure", () => {
+  it("renders manual-entry guidance with its copy action without calling a successful launch a failure", () => {
+    const onClick = vi.fn();
     const { getByRole, queryByRole } = renderComposer({
       noticeMessage: "Agent opened. Copy this prompt into the terminal agent.",
+      noticeAction: { label: "Copy prompt", onClick },
     });
     expect(getByRole("status")).toHaveTextContent("Copy this prompt");
     expect(queryByRole("alert")).toBeNull();
     expect(getByRole("status")).not.toHaveTextContent("Press Enter to retry");
-  });
-
-  it("offers a copy action with manual-entry guidance", () => {
-    const onClick = vi.fn();
-    const { getByRole } = renderComposer({
-      noticeMessage: "Agent opened without this prompt.",
-      noticeAction: { label: "Copy prompt", onClick },
-    });
     fireEvent.click(getByRole("button", { name: "Copy prompt" }));
     expect(onClick).toHaveBeenCalledOnce();
   });
@@ -240,12 +231,7 @@ describe("Composer", () => {
       expect(send!.disabled).toBe(true);
     });
 
-    it("renders the Stop button while streaming by default", () => {
-      const { container } = renderComposer({ streaming: true });
-      expect(container.querySelector('button[aria-label="Stop"]')).not.toBeNull();
-    });
-
-    it("names the stop key in the Stop button's tooltip", () => {
+    it("renders the Stop button while streaming by default, naming the stop key in its tooltip", () => {
       const { container } = renderComposer({ streaming: true });
       // Focus opens the app tooltip at once; hover would wait out its delay.
       fireEvent.focus(container.querySelector('button[aria-label="Stop"]')!);
@@ -325,16 +311,12 @@ describe("Composer", () => {
       ).not.toBeNull();
     });
 
-    it("falls back to the cwd label when no override is provided", () => {
-      const { getByText } = renderComposer({
+    it("falls back to the cwd label when no override is provided, and hides it without a cwd", () => {
+      const { getByText, container, rerender } = renderComposer({
         cwd: "/home/user/projects/foo",
       });
       expect(getByText("/home/user/projects/foo")).toBeInTheDocument();
-    });
-
-    it("hides the cwd strip when both override and cwd are absent", () => {
-      const { container } = renderComposer({ cwd: null });
-      // Nothing rendered above the textarea.
+      rerender(<TooltipProvider><Composer {...baseProps()} cwd={null} /></TooltipProvider>);
       expect(container.textContent).not.toContain("Home");
     });
 
@@ -391,58 +373,36 @@ describe("Composer", () => {
       };
     }
 
-    it("does not render the strip when stagedAttachments is empty", () => {
-      const { queryByTestId } = renderComposer();
+    it("does not render the strip when nothing, or only file/folder kinds (those go inline), are staged", () => {
+      const { queryByTestId, rerender } = renderComposer();
+      expect(queryByTestId("composer-attachment-strip")).toBeNull();
+      rerender(
+        <TooltipProvider>
+          <Composer
+            {...baseProps()}
+            stagedAttachments={[
+              { id: "a", kind: "file", ref: "/repo/Composer.tsx", metadata: { label: "Composer.tsx" } },
+            ]}
+          />
+        </TooltipProvider>,
+      );
       expect(queryByTestId("composer-attachment-strip")).toBeNull();
     });
 
-    it("does not render the strip when only file/folder kinds are staged (those go inline)", () => {
-      const { queryByTestId } = renderComposer({
-        stagedAttachments: [
-          {
-            id: "a",
-            kind: "file",
-            ref: "/repo/Composer.tsx",
-            metadata: { label: "Composer.tsx" },
-          },
-        ],
-      });
-      expect(queryByTestId("composer-attachment-strip")).toBeNull();
-    });
-
-    it("renders one chip per image attachment in the strip", () => {
-      const { getByTestId, getByText } = renderComposer({
-        stagedAttachments: [
-          makeImageAttachment({ id: "a", metadata: { label: "a.png" } }),
-          makeImageAttachment({ id: "b", metadata: { label: "b.png" } }),
-          makeImageAttachment({ id: "c", metadata: { label: "c.png" } }),
-        ],
-      });
-      const strip = getByTestId("composer-attachment-strip");
-      expect(strip).toBeInTheDocument();
-      expect(getByText("a.png")).toBeInTheDocument();
-      expect(getByText("b.png")).toBeInTheDocument();
-      expect(getByText("c.png")).toBeInTheDocument();
-    });
-
-    it("file attachments are NOT rendered in the strip even if interleaved with images", () => {
+    it("renders one chip per image attachment; interleaved files never reach the strip", () => {
       const { getByTestId, getByText, queryByText } = renderComposer({
         stagedAttachments: [
-          {
-            id: "f",
-            kind: "file",
-            ref: "/repo/Composer.tsx",
-            metadata: { label: "Composer.tsx" },
-          },
-          makeImageAttachment({ id: "i", metadata: { label: "shot.png" } }),
+          makeImageAttachment({ id: "a", metadata: { label: "a.png" } }),
+          { id: "f", kind: "file", ref: "/repo/Composer.tsx", metadata: { label: "Composer.tsx" } },
+          makeImageAttachment({ id: "b", metadata: { label: "b.png" } }),
         ],
       });
-      const strip = getByTestId("composer-attachment-strip");
-      expect(strip).toBeInTheDocument();
-      expect(getByText("shot.png")).toBeInTheDocument();
-      // The file's basename never reaches the strip. The mirror
-      // shows it inline only when the matching `@<basename>` token
-      // is in the textarea — empty draft means no chip anywhere.
+      expect(getByTestId("composer-attachment-strip")).toBeInTheDocument();
+      expect(getByText("a.png")).toBeInTheDocument();
+      expect(getByText("b.png")).toBeInTheDocument();
+      // The mirror shows a file inline only when the matching
+      // `@<basename>` token is in the textarea — empty draft means no
+      // chip anywhere.
       expect(queryByText("Composer.tsx")).toBeNull();
     });
 
@@ -456,15 +416,6 @@ describe("Composer", () => {
       expect(onRemoveAttachment).toHaveBeenCalledWith("img-1");
     });
 
-    it("the strip wraps gracefully (chip strip uses flex-wrap)", () => {
-      const { getByTestId } = renderComposer({
-        stagedAttachments: Array.from({ length: 8 }).map((_, i) =>
-          makeImageAttachment({ id: `img-${i}`, metadata: { label: `i${i}.png` } }),
-        ),
-      });
-      const strip = getByTestId("composer-attachment-strip");
-      expect(strip.className).toContain("flex-wrap");
-    });
   });
 
   describe("mode tab on the card's top edge", () => {
@@ -571,41 +522,19 @@ describe("Composer", () => {
       expect(chip.textContent).toBe("@Composer.tsx");
     });
 
-    it("dims the chip when the attachment is loading", () => {
+    it.each([
+      ["dims the chip while the attachment is loading", { isLoading: true }, "text-subtle-foreground", "data-loading"],
+      ["renders a destructive chip when the attachment has an error", { error: "permission denied" }, "text-bad", "data-error"],
+    ])("%s", (_name, metadata, className, flag) => {
       const { getByTestId } = renderComposer({
         draft: "look at @Composer.tsx",
         stagedAttachments: [
-          {
-            id: "f",
-            kind: "file",
-            ref: "/repo/Composer.tsx",
-            metadata: { label: "Composer.tsx", isLoading: true },
-          },
+          { id: "f", kind: "file", ref: "/repo/Composer.tsx", metadata: { label: "Composer.tsx", ...metadata } },
         ],
       });
       const chip = getByTestId("composer-attachment-token-Composer.tsx");
-      expect(chip.className).toContain("text-subtle-foreground");
-      expect(chip.getAttribute("data-loading")).toBe("true");
-    });
-
-    it("renders a destructive chip when the attachment has an error", () => {
-      const { getByTestId } = renderComposer({
-        draft: "look at @Composer.tsx",
-        stagedAttachments: [
-          {
-            id: "f",
-            kind: "file",
-            ref: "/repo/Composer.tsx",
-            metadata: {
-              label: "Composer.tsx",
-              error: "permission denied",
-            },
-          },
-        ],
-      });
-      const chip = getByTestId("composer-attachment-token-Composer.tsx");
-      expect(chip.className).toContain("text-bad");
-      expect(chip.getAttribute("data-error")).toBe("true");
+      expect(chip.className).toContain(className);
+      expect(chip.getAttribute(flag)).toBe("true");
     });
   });
 
@@ -695,35 +624,13 @@ describe("Composer", () => {
   });
 
   describe("Stage 3 — mode integration", () => {
-    it("swaps the textarea placeholder to match the active mode", () => {
-      const { getByPlaceholderText } = renderComposer({
-        mode: "plan",
-        sessionReady: true,
-      });
-      expect(
-        getByPlaceholderText("Plan and design before coding…"),
-      ).toBeInTheDocument();
-    });
-
-    it("uses the live-session default placeholder when mode is default", () => {
-      const { getByPlaceholderText } = renderComposer({
-        mode: "default",
-        sessionReady: true,
-      });
-      expect(
-        getByPlaceholderText("Reply or steer the agent…"),
-      ).toBeInTheDocument();
-    });
-
-    it("uses the draft-variant default placeholder when isDraft is set", () => {
-      const { getByPlaceholderText } = renderComposer({
-        mode: "default",
-        sessionReady: true,
-        isDraft: true,
-      });
-      expect(
-        getByPlaceholderText("Describe what you want the agent to do…"),
-      ).toBeInTheDocument();
+    it.each([
+      ["plan", false, "Plan and design before coding…"],
+      ["default", false, "Reply or steer the agent…"],
+      ["default", true, "Describe what you want the agent to do…"],
+    ] as const)("uses the %s placeholder (draft=%s)", (mode, isDraft, placeholder) => {
+      const { getByPlaceholderText } = renderComposer({ mode, sessionReady: true, isDraft });
+      expect(getByPlaceholderText(placeholder)).toBeInTheDocument();
     });
 
     it("shows the progress placeholder only while a session is really starting", () => {
@@ -776,7 +683,7 @@ describe("Composer", () => {
       return container.querySelector("textarea") as HTMLTextAreaElement;
     }
 
-    it("typing '/' at the start opens the popup with all three modes", () => {
+    it("typing '/' at the start opens the popup with all three modes; /de filters to Debug", () => {
       const { container, queryByTestId } = renderComposer({ mode: "default" });
       expect(queryByTestId("slash-command-popup")).toBeNull();
       type(getTextarea(container), "/");
@@ -784,6 +691,11 @@ describe("Composer", () => {
       expect(queryByTestId("slash-item-mode:plan")).not.toBeNull();
       expect(queryByTestId("slash-item-mode:ask")).not.toBeNull();
       expect(queryByTestId("slash-item-mode:debug")).not.toBeNull();
+      type(getTextarea(container), "/de");
+      expect(queryByTestId("slash-command-popup")).not.toBeNull();
+      expect(queryByTestId("slash-item-mode:debug")).not.toBeNull();
+      expect(queryByTestId("slash-item-mode:plan")).toBeNull();
+      expect(queryByTestId("slash-item-mode:ask")).toBeNull();
     });
 
     it("keeps Plan disabled and Ask selectable for Grok", () => {
@@ -840,15 +752,6 @@ describe("Composer", () => {
       );
     });
 
-    it("filters items as the user types (/pl → only Plan)", () => {
-      const { container, queryByTestId } = renderComposer({ mode: "default" });
-      const textarea = getTextarea(container);
-      type(textarea, "/pl");
-      expect(queryByTestId("slash-item-mode:plan")).not.toBeNull();
-      expect(queryByTestId("slash-item-mode:ask")).toBeNull();
-      expect(queryByTestId("slash-item-mode:debug")).toBeNull();
-    });
-
     it("opens the popup when '/' is typed mid-prose after a space", () => {
       const { container, queryByTestId } = renderComposer({
         mode: "default",
@@ -867,40 +770,23 @@ describe("Composer", () => {
       expect(queryByTestId("slash-command-popup")).toBeNull();
     });
 
-    it("Enter on a highlighted item activates the mode and strips the slash text", () => {
+    // The composer asks the parent to drop the typed `/pl`; text before the
+    // slash is preserved verbatim.
+    it.each(["", "hello "])("Enter on a highlighted item activates the mode and strips only the slash text (prefix=%j)", (prefix) => {
       const onDraftChange = vi.fn();
       const onModeActivate = vi.fn();
       const { container } = renderComposer({
         mode: "default",
+        draft: prefix,
         onDraftChange,
         onModeActivate,
       });
       const textarea = getTextarea(container);
-      type(textarea, "/pl");
-      // After filter, only Plan is visible — auto-highlighted by the
-      // useEffect that initialises highlight to the first visible item.
+      type(textarea, `${prefix}/pl`);
+      // After filter, only Plan is visible — auto-highlighted.
       fireEvent.keyDown(textarea, { key: "Enter" });
       expect(onModeActivate).toHaveBeenCalledWith("plan");
-      // Composer asks the parent to drop the typed `/pl` from the draft.
-      expect(onDraftChange).toHaveBeenLastCalledWith("");
-    });
-
-    it("Enter mid-prose preserves text before the slash", () => {
-      const onDraftChange = vi.fn();
-      const onModeActivate = vi.fn();
-      const { container } = renderComposer({
-        mode: "default",
-        draft: "hello ",
-        onDraftChange,
-        onModeActivate,
-      });
-      const textarea = getTextarea(container);
-      type(textarea, "hello /pl");
-      fireEvent.keyDown(textarea, { key: "Enter" });
-      expect(onModeActivate).toHaveBeenCalledWith("plan");
-      // Last call from the picker handler — the text before the slash
-      // is preserved verbatim, the slash and "pl" are stripped.
-      expect(onDraftChange).toHaveBeenLastCalledWith("hello ");
+      expect(onDraftChange).toHaveBeenLastCalledWith(prefix);
     });
 
     it("Esc closes the popup, and the slash is reported back to the parent (preserved)", () => {
@@ -1002,16 +888,6 @@ describe("Composer", () => {
       expect(queryByTestId("slash-item-mode:plan")).not.toBeNull();
       expect(queryByTestId("slash-item-mode:ask")).toBeNull();
       expect(queryByTestId("slash-item-mode:debug")).toBeNull();
-    });
-
-    it("typing /de filters to Debug only and keeps the popup open", () => {
-      const { container, queryByTestId } = renderComposer({ mode: "default" });
-      const textarea = getTextarea(container);
-      type(textarea, "/de");
-      expect(queryByTestId("slash-command-popup")).not.toBeNull();
-      expect(queryByTestId("slash-item-mode:debug")).not.toBeNull();
-      expect(queryByTestId("slash-item-mode:plan")).toBeNull();
-      expect(queryByTestId("slash-item-mode:ask")).toBeNull();
     });
 
     it("typing /zzz keeps the popup open with the empty-state message", () => {
@@ -1280,47 +1156,23 @@ describe("Composer", () => {
       return container.querySelector("textarea") as HTMLTextAreaElement;
     }
 
-    it("cycles default → plan", () => {
+    it.each([
+      ["default", "plan"],
+      ["plan", "ask"],
+      ["ask", "debug"],
+    ] as const)("cycles %s → %s", (mode, next) => {
       const onModeActivate = vi.fn();
       const onModeRemove = vi.fn();
-      const { container } = renderComposer({
-        mode: "default",
-        onModeActivate,
-        onModeRemove,
-      });
+      const { container } = renderComposer({ mode, onModeActivate, onModeRemove });
       fireEvent.keyDown(getTextarea(container), { key: "Tab", shiftKey: true });
-      expect(onModeActivate).toHaveBeenCalledWith("plan");
+      expect(onModeActivate).toHaveBeenCalledWith(next);
       expect(onModeRemove).not.toHaveBeenCalled();
-    });
-
-    it("cycles plan → ask", () => {
-      const onModeActivate = vi.fn();
-      const { container } = renderComposer({
-        mode: "plan",
-        onModeActivate,
-      });
-      fireEvent.keyDown(getTextarea(container), { key: "Tab", shiftKey: true });
-      expect(onModeActivate).toHaveBeenCalledWith("ask");
-    });
-
-    it("cycles ask → debug", () => {
-      const onModeActivate = vi.fn();
-      const { container } = renderComposer({
-        mode: "ask",
-        onModeActivate,
-      });
-      fireEvent.keyDown(getTextarea(container), { key: "Tab", shiftKey: true });
-      expect(onModeActivate).toHaveBeenCalledWith("debug");
     });
 
     it("cycles debug → default (calls onModeRemove, not onModeActivate)", () => {
       const onModeActivate = vi.fn();
       const onModeRemove = vi.fn();
-      const { container } = renderComposer({
-        mode: "debug",
-        onModeActivate,
-        onModeRemove,
-      });
+      const { container } = renderComposer({ mode: "debug", onModeActivate, onModeRemove });
       fireEvent.keyDown(getTextarea(container), { key: "Tab", shiftKey: true });
       expect(onModeRemove).toHaveBeenCalled();
       expect(onModeActivate).not.toHaveBeenCalled();
@@ -1372,29 +1224,13 @@ describe("Composer", () => {
       return container.querySelector("textarea") as HTMLTextAreaElement;
     }
 
-    it("Enter still submits when popup is closed", () => {
+    it("Enter submits when the popup is closed; Shift+Enter does NOT (newline path preserved)", () => {
       const onSubmit = vi.fn();
-      const { container } = renderComposer({
-        mode: "default",
-        draft: "hello",
-        onSubmit,
-      });
-      fireEvent.keyDown(getTextarea(container), { key: "Enter" });
-      expect(onSubmit).toHaveBeenCalled();
-    });
-
-    it("Shift+Enter does NOT submit (newline path preserved)", () => {
-      const onSubmit = vi.fn();
-      const { container } = renderComposer({
-        mode: "default",
-        draft: "hello",
-        onSubmit,
-      });
-      fireEvent.keyDown(getTextarea(container), {
-        key: "Enter",
-        shiftKey: true,
-      });
+      const { container } = renderComposer({ mode: "default", draft: "hello", onSubmit });
+      fireEvent.keyDown(getTextarea(container), { key: "Enter", shiftKey: true });
       expect(onSubmit).not.toHaveBeenCalled();
+      fireEvent.keyDown(getTextarea(container), { key: "Enter" });
+      expect(onSubmit).toHaveBeenCalledOnce();
     });
   });
 
@@ -1468,53 +1304,23 @@ describe("Composer", () => {
   describe("Continue-run chip (issue #154)", () => {
     const CHIP = "composer-continue-run-chip";
 
-    it("renders when interrupted with nothing in flight and a handler wired", () => {
-      const { getByTestId } = renderComposer({
-        interrupted: true,
-        onContinueRun: vi.fn(),
-      });
+    it("renders when interrupted with nothing in flight and a handler wired; a click continues once", () => {
+      const onContinueRun = vi.fn();
+      const { getByTestId } = renderComposer({ interrupted: true, onContinueRun });
       const chip = getByTestId(CHIP);
       expect(chip).toHaveTextContent("Continue run");
-    });
-
-    it("clicking the chip calls onContinueRun exactly once", () => {
-      const onContinueRun = vi.fn();
-      const { getByTestId } = renderComposer({
-        interrupted: true,
-        onContinueRun,
-      });
-      fireEvent.click(getByTestId(CHIP));
+      fireEvent.click(chip);
       expect(onContinueRun).toHaveBeenCalledTimes(1);
     });
 
-    it("does not render while streaming (a live turn owns the composer)", () => {
-      const { queryByTestId } = renderComposer({
-        interrupted: true,
-        streaming: true,
-        onContinueRun: vi.fn(),
-      });
-      expect(queryByTestId(CHIP)).toBeNull();
-    });
-
-    it("does not render while the send RPC is in flight (sending)", () => {
-      const { queryByTestId } = renderComposer({
-        interrupted: true,
-        sending: true,
-        onContinueRun: vi.fn(),
-      });
-      expect(queryByTestId(CHIP)).toBeNull();
-    });
-
-    it("does not render without an onContinueRun handler", () => {
-      const { queryByTestId } = renderComposer({ interrupted: true });
-      expect(queryByTestId(CHIP)).toBeNull();
-    });
-
-    it("does not render when the thread is not interrupted", () => {
-      const { queryByTestId } = renderComposer({
-        interrupted: false,
-        onContinueRun: vi.fn(),
-      });
+    it.each([
+      // A live turn owns the composer.
+      ["streaming", { interrupted: true, streaming: true, onContinueRun: vi.fn() }],
+      ["the send RPC is in flight", { interrupted: true, sending: true, onContinueRun: vi.fn() }],
+      ["no onContinueRun handler is wired", { interrupted: true }],
+      ["the thread is not interrupted", { interrupted: false, onContinueRun: vi.fn() }],
+    ] as const)("does not render while %s", (_name, props) => {
+      const { queryByTestId } = renderComposer(props);
       expect(queryByTestId(CHIP)).toBeNull();
     });
 

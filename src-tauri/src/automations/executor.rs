@@ -764,29 +764,15 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn agent_command_maps_claude_to_print_mode() {
-        let (program, args) = agent_command("claude", "do the thing").unwrap();
-        assert_eq!(program, "claude");
-        assert_eq!(args, ["--print", "--", "do the thing"]);
-    }
-
-    #[test]
-    fn agent_command_maps_codex_to_exec_mode() {
-        let (program, args) = agent_command("codex", "do the thing").unwrap();
-        assert_eq!(program, "codex");
-        assert_eq!(args, ["exec", "--", "do the thing"]);
-    }
-
-    #[test]
-    fn agent_command_keeps_a_dash_prompt_after_the_option_terminator() {
-        for agent in ["claude", "codex"] {
+    fn agent_command_maps_each_agent_to_its_non_interactive_mode() {
+        for (agent, program, mode) in [("claude", "claude", "--print"), ("codex", "codex", "exec")] {
+            let (actual, args) = agent_command(agent, "do the thing").unwrap();
+            assert_eq!(actual, program);
+            assert_eq!(args, [mode, "--", "do the thing"]);
+            // A dash prompt stays after the option terminator.
             let (_, args) = agent_command(agent, "--help").unwrap();
             assert_eq!(args[args.len() - 2..], ["--", "--help"]);
         }
-    }
-
-    #[test]
-    fn agent_command_rejects_an_unknown_agent() {
         assert!(agent_command("gpt-9000", "x").is_err());
     }
 
@@ -797,37 +783,13 @@ mod tests {
             automation_branch("Daily Issue Triage!", at),
             "automation-daily-issue-triage-20260102-090700"
         );
-    }
-
-    #[test]
-    fn automation_branch_falls_back_when_name_has_no_word_chars() {
-        let at = Utc.with_ymd_and_hms(2026, 1, 2, 9, 7, 0).unwrap();
-        assert_eq!(
-            automation_branch("***", at),
-            "automation-automation-20260102-090700"
-        );
+        // A name with no word characters falls back.
+        assert_eq!(automation_branch("***", at), "automation-automation-20260102-090700");
     }
 
     #[test]
     fn prepare_worktree_creates_an_isolated_branch() {
-        // A real temp git repo with one commit, then a worktree add.
-        let repo = tempfile::tempdir().unwrap();
-        let run = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo.path())
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "git {args:?} failed");
-        };
-        run(&["init", "-q"]);
-        run(&["config", "user.email", "test@example.com"]);
-        run(&["config", "user.name", "Test"]);
-        run(&["commit", "--allow-empty", "-q", "-m", "init"]);
-
+        let repo = temp_repo();
         let dest = tempfile::tempdir().unwrap();
         let worktree = dest.path().join("wt");
         prepare_worktree(repo.path(), &worktree, "automation-test-1", None).unwrap();
@@ -836,33 +798,16 @@ mod tests {
         // the main repo.
         assert!(worktree.is_dir());
         assert!(worktree.join(".git").exists());
-    }
 
-    #[test]
-    fn prepare_worktree_rejects_a_missing_project() {
-        let dest = tempfile::tempdir().unwrap();
-        let result = prepare_worktree(
-            Path::new("/nonexistent/codemux/project"),
-            &dest.path().join("wt"),
-            "automation-test-2",
-            None,
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn prepare_worktree_rejects_a_non_git_directory() {
-        // An ordinary directory is not a repo — `git worktree add`
-        // must fail rather than silently doing nothing.
+        // A missing project or an ordinary directory must fail rather than
+        // silently doing nothing.
         let plain = tempfile::tempdir().unwrap();
-        let dest = tempfile::tempdir().unwrap();
-        let result = prepare_worktree(
-            plain.path(),
-            &dest.path().join("wt"),
-            "automation-test-3",
-            None,
-        );
-        assert!(result.is_err());
+        for (project, branch) in [
+            (Path::new("/nonexistent/codemux/project"), "automation-test-2"),
+            (plain.path(), "automation-test-3"),
+        ] {
+            assert!(prepare_worktree(project, &dest.path().join(branch), branch, None).is_err(), "{project:?}");
+        }
     }
 
     // ── Phase F: repo resolution (the GitHub backbone) ──

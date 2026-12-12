@@ -128,7 +128,7 @@ describe("ComposerStrip — shell", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("sits above the box as quiet rows: no border, seam or tint", () => {
+  it("sits above the box as quiet rows (no border, seam or tint), marking monitoring with the still eye", () => {
     render(<Harness monitoring />);
     const strip = screen.getByTestId("composer-strip");
     const shell = screen.getByTestId("composer-strip-shell");
@@ -140,10 +140,7 @@ describe("ComposerStrip — shell", () => {
     }
     const row = rows()[0];
     expect(row.firstElementChild?.className).toContain(STRIP_ROW_HEIGHT);
-  });
-
-  it("marks monitoring with the still Monitoring eye", () => {
-    render(<Harness monitoring />);
+    // Monitoring carries the still Monitoring eye.
     const mark = screen.getByTestId("composer-strip-monitoring-dot");
     const symbol = mark.querySelector('[data-slot="status-symbol"]');
     expect(symbol).toHaveAttribute("data-status-kind", "monitoring");
@@ -736,7 +733,10 @@ describe("ComposerStrip — usage limit", () => {
     unmount();
     render(<UsageHarness usageLimit={limit({ window: null })} />);
     expect(within(usageRow()).getByText("Usage limit reached")).toBeInTheDocument();
-    expect(screen.getByTestId("composer-strip-usage-resume")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-strip-usage-explanation")).toHaveTextContent(
+      "No reset time was reported. The agent won’t continue on its own.",
+    );
+    expect(screen.getByTestId("composer-strip-usage-resume")).toBeEnabled();
   });
 
   it("stands down while a turn is running and when there is no limit", () => {
@@ -758,14 +758,6 @@ describe("ComposerStrip — usage limit", () => {
     );
     expect(screen.getByTestId("composer-strip-usage-countdown")).toHaveTextContent("resets in");
     expect(screen.getByTestId("composer-strip-usage-try-now")).toBeEnabled();
-  });
-
-  it("explains unknown resets and still offers Resume", () => {
-    render(<UsageHarness usageLimit={limit({ window: null })} />);
-    expect(screen.getByTestId("composer-strip-usage-explanation")).toHaveTextContent(
-      "No reset time was reported. The agent won’t continue on its own.",
-    );
-    expect(screen.getByTestId("composer-strip-usage-resume")).toBeEnabled();
   });
 
   it("a manual resume stays Resuming… through the disarm that precedes its dispatch", async () => {

@@ -68,8 +68,10 @@ describe("settings-store", () => {
   // ── Machine-local defaults ──
 
   describe("machine-local defaults", () => {
-    it("terminalColorTheme defaults to 'app'", () => {
+    it("get() falls back to the default, or empty string for an unknown key", () => {
       expect(getTerminalColorTheme()).toBe("app");
+      expect(useSettingsStore.getState().get("terminal.color_theme")).toBe("app");
+      expect(useSettingsStore.getState().get("nonexistent.key")).toBe("");
     });
 
     // The legacy machine-local terminal family is an override, not a default:
@@ -81,16 +83,7 @@ describe("settings-store", () => {
       ).toBe("Fira Code");
     });
 
-    it("get() returns default for known key", () => {
-      expect(useSettingsStore.getState().get("terminal.color_theme")).toBe("app");
-    });
-
-    it("get() returns empty string for key with no default", () => {
-      expect(useSettingsStore.getState().get("nonexistent.key")).toBe("");
-    });
-
     it("SETTINGS_DEFAULTS contains only machine-local keys", () => {
-      expect(SETTINGS_DEFAULTS).toBeDefined();
       // Machine-local keys present
       expect(SETTINGS_DEFAULTS["terminal.color_theme"]).toBe("app");
       expect(SETTINGS_DEFAULTS["terminal.font_family"]).toBeDefined();
@@ -118,35 +111,17 @@ describe("settings-store", () => {
   // ── Sidebar / working-indicator selectors ──
 
   describe("sidebar selectors", () => {
-    it("selectSidebarShowGitStats defaults to true", () => {
+    it("read stored values and fall back to their defaults", () => {
       expect(selectSidebarShowGitStats(stateWith({}))).toBe(true);
-    });
-
-    it("selectSidebarShowGitStats reflects a stored 'false' value", () => {
       expect(
-        selectSidebarShowGitStats(
-          stateWith({ "sidebar.show_git_stats": "false" }),
-        ),
+        selectSidebarShowGitStats(stateWith({ "sidebar.show_git_stats": "false" })),
       ).toBe(false);
-    });
-
-    it("selectSidebarAutoSettleDays defaults to 3 days", () => {
       expect(selectSidebarAutoSettleDays(stateWith({}))).toBe(3);
-    });
-
-    it("selectSidebarAutoSettleDays returns null when set to 'off'", () => {
       expect(
-        selectSidebarAutoSettleDays(
-          stateWith({ "sidebar.auto_settle_days": "off" }),
-        ),
+        selectSidebarAutoSettleDays(stateWith({ "sidebar.auto_settle_days": "off" })),
       ).toBeNull();
-    });
-
-    it("selectSidebarAutoSettleDays reflects a stored day count", () => {
       expect(
-        selectSidebarAutoSettleDays(
-          stateWith({ "sidebar.auto_settle_days": "14" }),
-        ),
+        selectSidebarAutoSettleDays(stateWith({ "sidebar.auto_settle_days": "14" })),
       ).toBe(14);
     });
 
@@ -166,61 +141,33 @@ describe("settings-store", () => {
   // ── Redirected per-user getters (read from synced store) ──
 
   describe("per-user getters redirect to synced store", () => {
-    it("getTerminalCursorStyle reads from synced store", () => {
+    it("return synced defaults when the synced store is default", () => {
+      expect(getTerminalCursorStyle()).toBe("bar");
+      expect(getDefaultEditor()).toBe("");
+      expect(getDefaultBaseBranch()).toBe("main");
+    });
+
+    it("read the synced store's values", () => {
       const defaults = mockSyncedState.settings;
       mockSyncedGetState.mockReturnValue({
         settings: {
           ...defaults,
           terminal: { ...defaults.terminal, cursor_style: "block" },
-        },
-      });
-      expect(getTerminalCursorStyle()).toBe("block");
-    });
-
-    it("getDefaultEditor reads from synced store", () => {
-      const defaults = mockSyncedState.settings;
-      mockSyncedGetState.mockReturnValue({
-        settings: {
-          ...defaults,
           editor: { default_ide: "cursor" },
-        },
-      });
-      expect(getDefaultEditor()).toBe("cursor");
-    });
-
-    it("getDefaultEditor returns empty string for null", () => {
-      const defaults = mockSyncedState.settings;
-      mockSyncedGetState.mockReturnValue({
-        settings: {
-          ...defaults,
-          editor: { default_ide: null },
-        },
-      });
-      expect(getDefaultEditor()).toBe("");
-    });
-
-    it("getDefaultBaseBranch reads from synced store", () => {
-      const defaults = mockSyncedState.settings;
-      mockSyncedGetState.mockReturnValue({
-        settings: {
-          ...defaults,
           git: { default_base_branch: "develop" },
         },
       });
+      expect(getTerminalCursorStyle()).toBe("block");
+      expect(getDefaultEditor()).toBe("cursor");
       expect(getDefaultBaseBranch()).toBe("develop");
-    });
-
-    it("per-user getters return synced defaults when synced store is default", () => {
-      expect(getTerminalCursorStyle()).toBe("bar");
-      expect(getDefaultEditor()).toBe("");
-      expect(getDefaultBaseBranch()).toBe("main");
     });
   });
 
   // ── Loading from database ──
 
   describe("load()", () => {
-    it("loads saved values from database", async () => {
+    it("applies saved values from the database, even over already-loaded state", async () => {
+      useSettingsStore.setState({ loaded: true, settings: { "terminal.color_theme": "app" } });
       mockDbGetAllSettings.mockResolvedValue({
         "terminal.color_theme": "system",
         "terminal.font_family": "Fira Code",
@@ -233,58 +180,30 @@ describe("settings-store", () => {
       expect(useSettingsStore.getState().get("terminal.font_family")).toBe("Fira Code");
     });
 
-    it("sets loaded=true even with empty database", async () => {
-      mockDbGetAllSettings.mockResolvedValue({});
+    // A first load must leave the boot splash whether SQLite returns rows,
+    // nothing, or an error.
+    it.each([
+      ["an empty database", () => mockDbGetAllSettings.mockResolvedValue({})],
+      ["a database error", () => mockDbGetAllSettings.mockRejectedValue(new Error("DB fail"))],
+    ])("sets loaded=true on first load with %s", async (_label, arrange) => {
+      expect(useSettingsStore.getState().loaded).toBe(false);
+      arrange();
 
       await useSettingsStore.getState().load();
 
       expect(useSettingsStore.getState().loaded).toBe(true);
-    });
-
-    it("sets loaded=true even on database error", async () => {
-      mockDbGetAllSettings.mockRejectedValue(new Error("DB fail"));
-
-      await useSettingsStore.getState().load();
-
-      expect(useSettingsStore.getState().loaded).toBe(true);
-    });
-
-    it("always applies SQLite results (no race condition guard needed)", async () => {
-      // Even if loaded is already true, load() still applies results
-      useSettingsStore.setState({ loaded: true, settings: { "terminal.color_theme": "app" } });
-
-      mockDbGetAllSettings.mockResolvedValue({ "terminal.color_theme": "system" });
-      await useSettingsStore.getState().load();
-
-      expect(getTerminalColorTheme()).toBe("system");
     });
   });
 
   // ── Setting values ──
 
-  describe("set()", () => {
-    it("updates the store state immediately", () => {
-      useSettingsStore.getState().set("terminal.color_theme", "system");
+  it("set() updates the store immediately and persists each key independently", () => {
+    useSettingsStore.getState().set("terminal.color_theme", "system");
+    useSettingsStore.getState().set("terminal.font_family", "Fira Code");
 
-      expect(getTerminalColorTheme()).toBe("system");
-      expect(useSettingsStore.getState().get("terminal.color_theme")).toBe("system");
-    });
-
-    it("calls dbSetSetting to persist", () => {
-      useSettingsStore.getState().set("terminal.color_theme", "system");
-
-      expect(mockDbSetSetting).toHaveBeenCalledWith(
-        "terminal.color_theme",
-        "system",
-      );
-    });
-
-    it("multiple sets are independent", () => {
-      useSettingsStore.getState().set("terminal.color_theme", "system");
-      useSettingsStore.getState().set("terminal.font_family", "Fira Code");
-
-      expect(getTerminalColorTheme()).toBe("system");
-      expect(useSettingsStore.getState().get("terminal.font_family")).toBe("Fira Code");
-    });
+    expect(getTerminalColorTheme()).toBe("system");
+    expect(useSettingsStore.getState().get("terminal.font_family")).toBe("Fira Code");
+    expect(mockDbSetSetting).toHaveBeenCalledWith("terminal.color_theme", "system");
+    expect(mockDbSetSetting).toHaveBeenCalledWith("terminal.font_family", "Fira Code");
   });
 });

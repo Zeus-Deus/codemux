@@ -4231,32 +4231,21 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_pr_info_captures_head_ref_oid() {
-        // Keep the remote SHA available as metadata without using it as the
-        // identity of a branch's PR.
-        let json = serde_json::json!({
-            "number": 1,
-            "url": "https://example",
-            "state": "MERGED",
-            "title": "T",
-            "headRefOid": "abc123def456",
-        });
-        let pr = parse_pr_json(&json);
-        assert_eq!(pr.head_ref_oid.as_deref(), Some("abc123def456"));
-    }
-
-    #[test]
-    fn test_parse_pr_info_treats_missing_head_ref_oid_as_none() {
-        // Older gh output and callers that request a smaller JSON shape may
-        // omit the SHA. Branch association must not depend on its presence.
-        let json = serde_json::json!({
-            "number": 1,
-            "url": "https://example",
-            "state": "OPEN",
-            "title": "T",
-        });
-        let pr = parse_pr_json(&json);
-        assert!(pr.head_ref_oid.is_none());
+    fn test_parse_pr_info_reads_optional_head_ref_oid_and_author() {
+        // The remote SHA is metadata only; older gh output may omit it, so
+        // branch association must not depend on it. A ghost/deleted author
+        // arrives as an empty login and must read as no author.
+        let pr = |extra: serde_json::Value| {
+            let mut json = serde_json::json!({"number": 1, "url": "https://example", "state": "OPEN", "title": "T"});
+            json.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            parse_pr_json(&json)
+        };
+        let full = pr(serde_json::json!({"headRefOid": "abc123def456", "author": {"login": "alice"}}));
+        assert_eq!(full.head_ref_oid.as_deref(), Some("abc123def456"));
+        assert_eq!(full.author.as_deref(), Some("alice"));
+        let bare = pr(serde_json::json!({"author": {"login": ""}}));
+        assert!(bare.head_ref_oid.is_none());
+        assert!(bare.author.is_none());
     }
 
     fn branch_pr(
@@ -4312,70 +4301,36 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_github_remote_supports_ssh_and_https() {
-        assert_eq!(
-            parse_github_remote("git@github.com:Zeus-Deus/codemux.git"),
-            Some(("zeus-deus".into(), "codemux".into()))
-        );
-        assert_eq!(
-            parse_github_remote("https://github.com/Zeus-Deus/codemux.git"),
-            Some(("zeus-deus".into(), "codemux".into()))
-        );
-        assert_eq!(
-            parse_github_remote("ssh://git@github.com/Zeus-Deus/codemux.git"),
-            Some(("zeus-deus".into(), "codemux".into()))
-        );
+    fn test_parse_github_remote() {
+        for (url, expected) in [
+            ("git@github.com:Zeus-Deus/codemux.git", Some(("zeus-deus", "codemux"))),
+            ("https://github.com/Zeus-Deus/codemux.git", Some(("zeus-deus", "codemux"))),
+            ("ssh://git@github.com/Zeus-Deus/codemux.git", Some(("zeus-deus", "codemux"))),
+            ("https://notgithub.com/owner/repo.git", None),
+            ("git@gitlab.com:owner/repo.git", None),
+            ("https://github.com/owner", None),
+        ] {
+            let expected = expected.map(|(owner, repo)| (owner.to_string(), repo.to_string()));
+            assert_eq!(parse_github_remote(url), expected, "{url}");
+        }
     }
 
     #[test]
-    fn test_parse_github_remote_rejects_other_hosts_and_malformed_paths() {
+    fn test_branch_head_owner_filter_names_only_a_parseable_fork_owner() {
+        let upstream = Some("https://github.com/upstream/repo.git");
+        // Same repo (case-insensitively): every PR gh returns is ours.
         assert_eq!(
-            parse_github_remote("https://notgithub.com/owner/repo.git"),
+            branch_head_owner_filter(Some("git@github.com:owner/repo.git"), Some("https://github.com/OWNER/repo.git")),
             None
         );
-        assert_eq!(parse_github_remote("git@gitlab.com:owner/repo.git"), None);
-        assert_eq!(parse_github_remote("https://github.com/owner"), None);
-    }
-
-    #[test]
-    fn test_branch_head_owner_filter_is_unset_inside_the_origin_repo() {
-        // Same repo (case-insensitively) — every PR gh returns for the branch
-        // is ours, so no owner filter is needed.
         assert_eq!(
-            branch_head_owner_filter(
-                Some("git@github.com:owner/repo.git"),
-                Some("https://github.com/OWNER/repo.git"),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn test_branch_head_owner_filter_names_the_fork_owner() {
-        assert_eq!(
-            branch_head_owner_filter(
-                Some("git@github.com:contributor/repo.git"),
-                Some("https://github.com/upstream/repo.git"),
-            ),
+            branch_head_owner_filter(Some("git@github.com:contributor/repo.git"), upstream),
             Some("contributor".to_string())
         );
-    }
-
-    #[test]
-    fn test_branch_head_owner_filter_is_unset_for_unparseable_remotes() {
-        // A non-GitHub or missing remote yields no filter rather than a
-        // filter that would reject everything.
-        assert_eq!(
-            branch_head_owner_filter(
-                Some("git@gitlab.com:contributor/repo.git"),
-                Some("https://github.com/upstream/repo.git"),
-            ),
-            None
-        );
-        assert_eq!(
-            branch_head_owner_filter(None, Some("https://github.com/upstream/repo.git")),
-            None
-        );
+        // A non-GitHub or missing remote yields no filter rather than one
+        // that would reject everything.
+        assert_eq!(branch_head_owner_filter(Some("git@gitlab.com:contributor/repo.git"), upstream), None);
+        assert_eq!(branch_head_owner_filter(None, upstream), None);
     }
 
     #[test]
@@ -4447,17 +4402,13 @@ mod tests {
     }
 
     #[test]
-    fn test_select_branch_pr_hides_historical_prs_on_default_branch() {
+    fn test_select_branch_pr_shows_only_open_prs_on_default_branch() {
         let merged = branch_pr(23, "MERGED", "main", "2026-08-01T10:00:00Z", None);
         let closed = branch_pr(24, "CLOSED", "main", "2026-08-02T10:00:00Z", None);
-        assert!(select_branch_pr([merged, closed], "main", None, true).is_none());
-    }
-
-    #[test]
-    fn test_select_branch_pr_allows_open_pr_on_default_branch() {
+        assert!(select_branch_pr([merged.clone(), closed.clone()], "main", None, true).is_none());
         let open = branch_pr(25, "OPEN", "main", "2026-08-01T10:00:00Z", None);
         assert_eq!(
-            select_branch_pr([open], "main", None, true).map(|pr| pr.number),
+            select_branch_pr([merged, open, closed], "main", None, true).map(|pr| pr.number),
             Some(25)
         );
     }
@@ -4524,21 +4475,13 @@ mod tests {
 
     #[test]
     fn test_reflog_candidates_find_the_side_branch_the_worktree_returned_from() {
-        let candidates =
-            parse_recent_checkout_branches(SIDE_BRANCH_REFLOG, "fix-ui-borders", Some("main"), 5);
-        assert_eq!(candidates, vec!["appimage-child-env-hygiene".to_string()]);
-    }
-
-    #[test]
-    fn test_reflog_candidates_exclude_the_current_and_default_branches() {
         // The current branch already answered "no PR" authoritatively, and
         // the default branch's PR history is reverse-merge noise rather than
         // this checkout's work — the same reason `select_branch_pr`
-        // suppresses historical PRs there.
+        // suppresses historical PRs there. Both are excluded.
         let candidates =
             parse_recent_checkout_branches(SIDE_BRANCH_REFLOG, "fix-ui-borders", Some("main"), 5);
-        assert!(!candidates.iter().any(|b| b == "fix-ui-borders"));
-        assert!(!candidates.iter().any(|b| b == "main"));
+        assert_eq!(candidates, vec!["appimage-child-env-hygiene".to_string()]);
     }
 
     #[test]
@@ -4594,12 +4537,8 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
             candidates,
             vec!["f".to_string(), "e".to_string(), "d".to_string()]
         );
-    }
-
-    #[test]
-    fn test_reflog_candidates_are_empty_without_checkout_history() {
-        // A worktree created and never switched away from has nothing to
-        // fall back to, so the fallback never reaches `gh` at all.
+        // A worktree never switched away from has nothing to fall back to,
+        // so the fallback never reaches `gh` at all.
         let reflog = "aaa1111 HEAD@{0}: commit (initial): first";
         assert!(parse_recent_checkout_branches(reflog, "current", Some("main"), 5).is_empty());
     }
@@ -4714,15 +4653,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     }
 
     #[test]
-    fn test_fallback_skips_candidates_without_a_pr() {
-        let prs = vec![branch_pr(72, "OPEN", "has-pr", "2026-08-05T10:00:00Z", None)];
-        let candidates = vec!["no-pr".to_string(), "has-pr".to_string()];
-        let selected = select_first_candidate_pr(&prs, &candidates, &|_| None).unwrap();
-        assert_eq!(selected.number, 72);
-        assert_eq!(selected.head_branch.as_deref(), Some("has-pr"));
-    }
-
-    #[test]
     fn test_fallback_applies_the_open_over_history_policy_within_one_candidate() {
         // A reused branch name resolves to its open PR, not the merged one
         // that happens to be more recently updated.
@@ -4816,38 +4746,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     }
 
     #[test]
-    fn test_parse_pr_info_carries_author_when_present() {
-        // Stage 5 — `gh pr view --json author` emits `author.login`;
-        // the parser must thread it through so the chip header /
-        // tooltip can show "by alice".
-        let json = serde_json::json!({
-            "number": 7,
-            "url": "https://github.com/u/r/pull/7",
-            "state": "OPEN",
-            "title": "Tweak",
-            "author": {"login": "alice"},
-        });
-        let pr = parse_pr_json(&json);
-        assert_eq!(pr.author.as_deref(), Some("alice"));
-    }
-
-    #[test]
-    fn test_parse_pr_info_treats_empty_author_login_as_none() {
-        // Edge: gh JSON sometimes emits `{"author": {"login": ""}}`
-        // for ghost users / deleted accounts. Empty string → None
-        // so the chip doesn't render "by " with an empty trailer.
-        let json = serde_json::json!({
-            "number": 1,
-            "url": "https://example",
-            "state": "OPEN",
-            "title": "T",
-            "author": {"login": ""},
-        });
-        let pr = parse_pr_json(&json);
-        assert!(pr.author.is_none());
-    }
-
-    #[test]
     fn test_pr_detail_serialization_round_trip() {
         // The Stage 5 detail fields must serialize with the
         // camelCase shape the TS layer expects (`totalComments`).
@@ -4911,18 +4809,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     }
 
     #[test]
-    fn test_parse_pr_list() {
-        let json = r#"[
-            {"number": 1, "url": "https://github.com/u/r/pull/1", "state": "OPEN", "title": "Feature A"},
-            {"number": 2, "url": "https://github.com/u/r/pull/2", "state": "MERGED", "title": "Feature B"}
-        ]"#;
-        let prs: Vec<PullRequestInfo> = serde_json::from_str(json).unwrap();
-        assert_eq!(prs.len(), 2);
-        assert_eq!(prs[0].state, "OPEN");
-        assert_eq!(prs[1].state, "MERGED");
-    }
-
-    #[test]
     fn test_parse_checks() {
         let json = r#"[
             {"name": "build", "state": "SUCCESS", "conclusion": "SUCCESS", "elapsedTime": "2m30s", "detailUrl": "https://github.com/u/r/actions/1", "startedAt": "2026-01-01T00:00:00Z", "completedAt": "2026-01-01T00:02:30Z"},
@@ -4935,6 +4821,8 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(checks[0].conclusion.as_deref(), Some("SUCCESS"));
         assert_eq!(checks[0].elapsed_time.as_deref(), Some("2m30s"));
         assert_eq!(checks[0].detail_url.as_deref(), Some("https://github.com/u/r/actions/1"));
+        assert_eq!(checks[0].started_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(checks[0].completed_at.as_deref(), Some("2026-01-01T00:02:30Z"));
         assert!(checks[1].elapsed_time.is_none());
         assert!(checks[2].conclusion.is_none());
     }
@@ -4964,33 +4852,6 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
         assert_eq!(comment.pull_request_review_id, Some(200));
     }
 
-    #[test]
-    fn test_parse_pr_merged_state() {
-        let json = r#"{
-            "number": 5,
-            "url": "https://github.com/u/r/pull/5",
-            "state": "MERGED",
-            "title": "Done"
-        }"#;
-        let pr: PullRequestInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(pr.state, "MERGED");
-    }
-
-    #[test]
-    fn test_parse_pr_with_checks_rollup() {
-        let json = r#"{
-            "number": 7,
-            "url": "https://github.com/u/r/pull/7",
-            "state": "OPEN",
-            "title": "Test",
-            "statusCheckRollup": [
-                {"name": "CI", "state": "SUCCESS", "conclusion": "SUCCESS"}
-            ]
-        }"#;
-        let pr: PullRequestInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(pr.number, 7);
-    }
-
     // ── Issue tests ──
 
     #[test]
@@ -5014,108 +4875,34 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     }
 
     #[test]
-    fn test_parse_issue_closed() {
-        let json = r#"{
-            "number": 10,
-            "title": "Fix login",
-            "state": "CLOSED",
-            "url": "https://github.com/u/r/issues/10",
-            "labels": [],
-            "assignees": []
-        }"#;
-        let v: serde_json::Value = serde_json::from_str(json).unwrap();
-        let issue = parse_issue_json(&v);
-        assert_eq!(issue.state, IssueState::Closed);
-    }
-
-    #[test]
-    fn test_parse_issue_minimal() {
-        let json = r#"{
-            "number": 1,
-            "title": "Bug",
-            "state": "OPEN",
-            "url": "https://github.com/u/r/issues/1"
-        }"#;
-        let v: serde_json::Value = serde_json::from_str(json).unwrap();
-        let issue = parse_issue_json(&v);
-        assert_eq!(issue.number, 1);
-        assert!(issue.labels.is_empty());
-        assert!(issue.assignees.is_empty());
-    }
-
-    #[test]
-    fn test_parse_issue_list() {
-        let json = r#"[
-            {"number": 1, "url": "https://github.com/u/r/issues/1", "state": "OPEN", "title": "A", "labels": [], "assignees": []},
-            {"number": 2, "url": "https://github.com/u/r/issues/2", "state": "CLOSED", "title": "B", "labels": [{"name": "bug"}], "assignees": []}
-        ]"#;
-        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+    fn test_parse_issue_json_states_and_optional_fields() {
+        let v: serde_json::Value = serde_json::from_str(r#"[
+            {"number": 1, "url": "https://github.com/u/r/issues/1", "state": "OPEN", "title": "A"},
+            {"number": 2, "url": "https://github.com/u/r/issues/2", "state": "CLOSED", "title": "B",
+             "labels": [{"name": "bug"}], "assignees": [], "updatedAt": "2026-04-01T12:00:00Z"}
+        ]"#).unwrap();
         let issues: Vec<GitHubIssue> = v.as_array().unwrap().iter().map(parse_issue_json).collect();
-        assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].state, IssueState::Open);
+        assert!(issues[0].labels.is_empty() && issues[0].assignees.is_empty());
+        assert!(issues[0].updated_at.is_none());
         assert_eq!(issues[1].state, IssueState::Closed);
         assert_eq!(issues[1].labels, vec!["bug"]);
+        assert_eq!(issues[1].updated_at.as_deref(), Some("2026-04-01T12:00:00Z"));
+        assert!(issues[1].comments.is_empty());
+        assert_eq!(issues[1].total_comments, 0);
     }
 
     #[test]
-    fn test_issue_serialization_roundtrip() {
-        let issue = GitHubIssue {
-            number: 42,
-            title: "Test issue".into(),
-            state: IssueState::Open,
-            labels: vec!["bug".into()],
-            assignees: vec!["user1".into()],
-            url: "https://github.com/u/r/issues/42".into(),
-            body: Some("Issue body".into()),
-            comments: Vec::new(),
-            total_comments: 0,
-            updated_at: None,
-        };
-        let json = serde_json::to_string(&issue).unwrap();
-        let deserialized: GitHubIssue = serde_json::from_str(&json).unwrap();
-        assert_eq!(deserialized.number, 42);
-        assert_eq!(deserialized.state, IssueState::Open);
-        assert_eq!(deserialized.body.as_deref(), Some("Issue body"));
-    }
-
-    #[test]
-    fn test_linked_issue_serialization_roundtrip() {
-        let linked = LinkedIssue {
-            number: 99,
-            title: "Feature request".into(),
-            state: IssueState::Closed,
-            labels: vec!["feature".into(), "ui".into()],
-        };
-        let json = serde_json::to_string(&linked).unwrap();
-        let deserialized: LinkedIssue = serde_json::from_str(&json).unwrap();
-        assert_eq!(deserialized.number, 99);
-        assert_eq!(deserialized.state, IssueState::Closed);
-        assert_eq!(deserialized.labels, vec!["feature", "ui"]);
-    }
-
-    #[test]
-    fn test_suggest_branch_name_basic() {
-        assert_eq!(
-            suggest_branch_name(92, "Backend endpoints voor prospectielijst"),
-            "feature/92-backend-endpoints-voor-prospectielijst"
-        );
-    }
-
-    #[test]
-    fn test_suggest_branch_name_special_chars() {
-        assert_eq!(
-            suggest_branch_name(5, "Fix: login page (500 error) & redirect"),
-            "feature/5-fix-login-page-500-error-redirect"
-        );
-    }
-
-    #[test]
-    fn test_suggest_branch_name_unicode() {
-        // Unicode alphanumeric chars are preserved by is_alphanumeric()
-        assert_eq!(
-            suggest_branch_name(10, "Über die Straße gehen"),
-            "feature/10-über-die-straße-gehen"
-        );
+    fn test_suggest_branch_name_slugs_titles() {
+        for (number, title, expected) in [
+            (92, "Backend endpoints voor prospectielijst", "feature/92-backend-endpoints-voor-prospectielijst"),
+            (5, "Fix: login page (500 error) & redirect", "feature/5-fix-login-page-500-error-redirect"),
+            // Unicode alphanumerics are preserved by is_alphanumeric().
+            (10, "Über die Straße gehen", "feature/10-über-die-straße-gehen"),
+            (1, "fix---multiple   spaces...and!!!dots", "feature/1-fix-multiple-spaces-and-dots"),
+        ] {
+            assert_eq!(suggest_branch_name(number, title), expected, "title {title:?}");
+        }
     }
 
     #[test]
@@ -5142,58 +4929,18 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     }
 
     #[test]
-    fn test_suggest_branch_name_consecutive_special_chars() {
-        assert_eq!(
-            suggest_branch_name(1, "fix---multiple   spaces...and!!!dots"),
-            "feature/1-fix-multiple-spaces-and-dots"
-        );
-    }
-
-    #[test]
-    fn test_issue_state_display() {
+    fn test_issue_state_display_and_from_str() {
         assert_eq!(IssueState::Open.to_string(), "open");
         assert_eq!(IssueState::Closed.to_string(), "closed");
-    }
-
-    #[test]
-    fn test_issue_state_from_str() {
-        assert_eq!(IssueState::from_str("OPEN"), IssueState::Open);
-        assert_eq!(IssueState::from_str("open"), IssueState::Open);
-        assert_eq!(IssueState::from_str("CLOSED"), IssueState::Closed);
-        assert_eq!(IssueState::from_str("closed"), IssueState::Closed);
-        assert_eq!(IssueState::from_str("unknown"), IssueState::Open);
-    }
-
-    #[test]
-    fn test_issue_body_truncation_respects_char_boundaries() {
-        // Build a body that exceeds the limit with a multi-byte char at the boundary
-        let body_content = "a".repeat(50 * 1024) + "é"; // 'é' is 2 bytes, pushes past 50KB
-        assert!(body_content.len() > MAX_ISSUE_BODY_BYTES);
-
-        let json = serde_json::json!({
-            "number": 1,
-            "title": "Test",
-            "state": "OPEN",
-            "url": "https://github.com/u/r/issues/1",
-            "body": body_content,
-            "labels": [],
-            "assignees": []
-        });
-
-        // Simulate what get_github_issue does for truncation
-        let body = json["body"].as_str().unwrap();
-        let truncated = if body.len() > MAX_ISSUE_BODY_BYTES {
-            let mut end = MAX_ISSUE_BODY_BYTES;
-            while end > 0 && !body.is_char_boundary(end) {
-                end -= 1;
-            }
-            format!("{}…\n\n[Body truncated at 50KB]", &body[..end])
-        } else {
-            body.to_string()
-        };
-        // Must not panic and must be valid UTF-8
-        assert!(truncated.len() > 0);
-        assert!(truncated.ends_with("[Body truncated at 50KB]"));
+        for (input, expected) in [
+            ("OPEN", IssueState::Open),
+            ("open", IssueState::Open),
+            ("CLOSED", IssueState::Closed),
+            ("closed", IssueState::Closed),
+            ("unknown", IssueState::Open),
+        ] {
+            assert_eq!(IssueState::from_str(input), expected, "{input}");
+        }
     }
 
     #[test]
@@ -5218,68 +4965,28 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     }
 
     #[test]
-    fn test_parse_issue_comments_basic() {
-        let v: serde_json::Value = serde_json::from_str(r#"[
-            {"author": {"login": "alice"}, "body": "first", "createdAt": "2026-01-01T00:00:00Z"},
-            {"author": {"login": "bob"}, "body": "second", "createdAt": "2026-01-02T00:00:00Z"}
-        ]"#).unwrap();
-        let (comments, total) = parse_issue_comments(&v);
-        assert_eq!(total, 2);
-        assert_eq!(comments.len(), 2);
-        assert_eq!(comments[0].author, "alice");
-        assert_eq!(comments[0].body, "first");
-        assert_eq!(comments[0].created_at, "2026-01-01T00:00:00Z");
-        assert_eq!(comments[1].author, "bob");
-    }
-
-    #[test]
-    fn test_parse_issue_comments_truncates_at_max() {
-        // Build 25 comments — total should be 25, returned slice 20.
-        let mut entries: Vec<serde_json::Value> = Vec::new();
-        for i in 0..25 {
-            entries.push(serde_json::json!({
+    fn test_parse_issue_comments_keeps_the_first_max_and_counts_all() {
+        let entries: Vec<serde_json::Value> = (0..25)
+            .map(|i| serde_json::json!({
                 "author": {"login": format!("u{i}")},
                 "body": format!("c{i}"),
-                "createdAt": "2026-01-01T00:00:00Z"
-            }));
-        }
-        let v = serde_json::Value::Array(entries);
-        let (comments, total) = parse_issue_comments(&v);
+                "createdAt": format!("2026-01-01T00:00:{i:02}Z")
+            }))
+            .collect();
+        let (comments, total) = parse_issue_comments(&serde_json::Value::Array(entries));
         assert_eq!(total, 25);
         assert_eq!(comments.len(), MAX_ISSUE_COMMENTS);
-        assert_eq!(comments[0].author, "u0");
+        assert_eq!(
+            (comments[0].author.as_str(), comments[0].body.as_str(), comments[0].created_at.as_str()),
+            ("u0", "c0", "2026-01-01T00:00:00Z")
+        );
         assert_eq!(comments[19].author, "u19");
-    }
 
-    #[test]
-    fn test_parse_issue_comments_empty_or_missing() {
-        let v = serde_json::Value::Null;
-        let (comments, total) = parse_issue_comments(&v);
-        assert!(comments.is_empty());
-        assert_eq!(total, 0);
-
-        let v = serde_json::json!([]);
-        let (comments, total) = parse_issue_comments(&v);
-        assert!(comments.is_empty());
-        assert_eq!(total, 0);
-    }
-
-    #[test]
-    fn test_parse_issue_json_with_updated_at() {
-        let json = r#"{
-            "number": 5,
-            "title": "Test",
-            "state": "OPEN",
-            "url": "https://github.com/u/r/issues/5",
-            "labels": [],
-            "assignees": [],
-            "updatedAt": "2026-04-01T12:00:00Z"
-        }"#;
-        let v: serde_json::Value = serde_json::from_str(json).unwrap();
-        let issue = parse_issue_json(&v);
-        assert_eq!(issue.updated_at.as_deref(), Some("2026-04-01T12:00:00Z"));
-        assert!(issue.comments.is_empty());
-        assert_eq!(issue.total_comments, 0);
+        for empty in [serde_json::Value::Null, serde_json::json!([])] {
+            let (comments, total) = parse_issue_comments(&empty);
+            assert!(comments.is_empty());
+            assert_eq!(total, 0);
+        }
     }
 
     #[test]
@@ -5351,42 +5058,17 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     }
 
     #[test]
-    fn test_summarize_checks_status_all_success() {
-        let v: serde_json::Value = serde_json::from_str(r#"[
-            {"state": "SUCCESS", "conclusion": "SUCCESS"},
-            {"state": "COMPLETED", "conclusion": "NEUTRAL"}
-        ]"#).unwrap();
-        assert_eq!(summarize_checks_status(&v).as_deref(), Some("success"));
-    }
-
-    #[test]
-    fn test_summarize_checks_status_failure() {
-        let v: serde_json::Value = serde_json::from_str(r#"[
-            {"state": "SUCCESS", "conclusion": "SUCCESS"},
-            {"state": "COMPLETED", "conclusion": "FAILURE"}
-        ]"#).unwrap();
-        assert_eq!(summarize_checks_status(&v).as_deref(), Some("failure"));
-    }
-
-    #[test]
-    fn test_summarize_checks_status_pending() {
-        let v: serde_json::Value = serde_json::from_str(r#"[
-            {"state": "SUCCESS", "conclusion": "SUCCESS"},
-            {"state": "PENDING", "conclusion": ""}
-        ]"#).unwrap();
-        assert_eq!(summarize_checks_status(&v).as_deref(), Some("pending"));
-    }
-
-    #[test]
-    fn test_summarize_checks_status_empty() {
-        let v: serde_json::Value = serde_json::from_str("[]").unwrap();
-        assert_eq!(summarize_checks_status(&v), None);
-    }
-
-    #[test]
-    fn test_summarize_checks_status_null() {
-        let v = serde_json::Value::Null;
-        assert_eq!(summarize_checks_status(&v), None);
+    fn test_summarize_checks_status() {
+        for (rollup, expected) in [
+            (r#"[{"state": "SUCCESS", "conclusion": "SUCCESS"}, {"state": "COMPLETED", "conclusion": "NEUTRAL"}]"#, Some("success")),
+            (r#"[{"state": "SUCCESS", "conclusion": "SUCCESS"}, {"state": "COMPLETED", "conclusion": "FAILURE"}]"#, Some("failure")),
+            (r#"[{"state": "SUCCESS", "conclusion": "SUCCESS"}, {"state": "PENDING", "conclusion": ""}]"#, Some("pending")),
+            ("[]", None),
+            ("null", None),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(rollup).unwrap();
+            assert_eq!(summarize_checks_status(&v).as_deref(), expected, "{rollup}");
+        }
     }
 
     // ── Timeline mapping ──
@@ -5506,27 +5188,17 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     // missing login must yield None rather than an empty-string viewer
     // (an empty viewer silently files every PR under Watching).
     #[test]
-    fn auth_status_username_parses_modern_stdout_shape() {
-        let out = "github.com\n  \u{2713} Logged in to github.com account Zeus-Deus (keyring)\n  - Active account: true\n";
-        assert_eq!(
-            parse_auth_status_username(out).as_deref(),
-            Some("Zeus-Deus")
-        );
-    }
-
-    #[test]
-    fn auth_status_username_parses_legacy_stderr_shape() {
-        let err = "Logged in to github.com account octocat (oauth_token)\n";
-        assert_eq!(parse_auth_status_username(err).as_deref(), Some("octocat"));
-    }
-
-    #[test]
-    fn auth_status_username_ignores_unrelated_account_mentions() {
-        assert_eq!(
-            parse_auth_status_username("error: account suspended, contact support\n"),
-            None
-        );
-        assert_eq!(parse_auth_status_username(""), None);
+    fn auth_status_username_parses_modern_and_legacy_shapes_only() {
+        for (output, expected) in [
+            // Modern stdout shape.
+            ("github.com\n  \u{2713} Logged in to github.com account Zeus-Deus (keyring)\n  - Active account: true\n", Some("Zeus-Deus")),
+            // Legacy stderr shape.
+            ("Logged in to github.com account octocat (oauth_token)\n", Some("octocat")),
+            ("error: account suspended, contact support\n", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_auth_status_username(output).as_deref(), expected, "{output:?}");
+        }
     }
 
     // ── The fast/slow split ──────────────────────────────────────────
@@ -5537,37 +5209,20 @@ ccc9999 HEAD@{8}: checkout: moving from a to b";
     // field quietly moves back across the line.
 
     #[test]
-    fn overview_listing_omits_the_expensive_fields() {
-        assert!(
-            !OVERVIEW_FAST_FIELDS.contains("statusCheckRollup"),
-            "the rollup is per-row work the host does on demand; it belongs in the stats call"
-        );
-        assert!(!OVERVIEW_FAST_FIELDS.contains("additions"));
-        assert!(!OVERVIEW_FAST_FIELDS.contains("deletions"));
-    }
-
-    #[test]
-    fn overview_listing_keeps_the_fields_grouping_needs() {
-        // Triage is the reason the page exists, so "Needs your review"
-        // has to be right in the first paint — which means the author
-        // and the requested reviewers ride the fast call, not the slow
-        // one.
-        for field in ["number", "title", "author", "reviewRequests", "url"] {
-            assert!(
-                OVERVIEW_FAST_FIELDS.contains(field),
-                "the listing must carry {field}"
-            );
+    fn overview_listing_and_stats_split_the_fields() {
+        // The rollup and line counts are per-row work the host does on
+        // demand, so they belong in the stats call, keyed by number so the
+        // page can merge it into rows it has already drawn.
+        for field in ["statusCheckRollup", "additions", "deletions"] {
+            assert!(!OVERVIEW_FAST_FIELDS.contains(field), "the listing must not ask for {field}");
+            assert!(OVERVIEW_STATS_FIELDS.contains(field), "the stats call must ask for {field}");
         }
-    }
-
-    #[test]
-    fn overview_stats_asks_for_exactly_what_the_listing_refused() {
-        assert!(OVERVIEW_STATS_FIELDS.contains("statusCheckRollup"));
-        assert!(OVERVIEW_STATS_FIELDS.contains("additions"));
-        assert!(OVERVIEW_STATS_FIELDS.contains("deletions"));
-        // Keyed by number so the page can merge it into rows it has
-        // already drawn.
         assert!(OVERVIEW_STATS_FIELDS.contains("number"));
+        // Triage is the reason the page exists, so "Needs your review" has to
+        // be right in the first paint: author and reviewers ride the fast call.
+        for field in ["number", "title", "author", "reviewRequests", "url"] {
+            assert!(OVERVIEW_FAST_FIELDS.contains(field), "the listing must carry {field}");
+        }
     }
 
     #[test]

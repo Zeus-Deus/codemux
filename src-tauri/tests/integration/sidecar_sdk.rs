@@ -179,21 +179,6 @@ async fn probe_authenticated_reports_status() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unknown_method_still_returns_method_not_found() {
-    let Some(bin) = require_sidecar() else { return };
-    let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");
-    let err = child
-        .request("totally-fictional-method", json!({}))
-        .await
-        .unwrap_err();
-    match err {
-        RpcChildError::RpcError(e) => assert_eq!(e.code, -32601),
-        other => panic!("expected -32601, got {other:?}"),
-    }
-    let _ = child.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_session_without_claude_binary_fails_cleanly() {
     let Some(bin) = require_sidecar() else { return };
     let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");

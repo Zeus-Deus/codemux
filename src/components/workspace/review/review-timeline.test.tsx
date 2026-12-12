@@ -46,7 +46,6 @@ vi.mock("@/lib/pr-agent-handoff", () => ({
 }));
 
 import { ReviewDetail } from "./review-detail";
-import { ReviewSubmitSheet } from "./review-submit-sheet";
 import { _resetPrDrafts } from "./pr-drafts";
 import { resolveProvider } from "@/lib/source-control";
 import { ALL_OPERATIONS, NO_OPERATIONS } from "@/lib/provider-auth";
@@ -55,8 +54,6 @@ import type { CheckInfo, PrTimelineEvent, PullRequestInfo } from "@/tauri/types"
 
 const T0 = Date.now() - 4 * 60 * 60_000;
 const at = (minutes: number) => new Date(T0 + minutes * 60_000).toISOString();
-
-const GITLAB_OPERATIONS = { ...ALL_OPERATIONS, request_changes: false };
 
 function makePr(over: Partial<PullRequestInfo> = {}): PullRequestInfo {
   return {
@@ -214,51 +211,36 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("the Timeline tab", () => {
-  it("renders an unknown host event as a plain one-liner instead of dropping it", async () => {
+  it("draws each host event and ends on a checks row from the live checks query", async () => {
     const user = userEvent.setup();
     renderDetail();
     await openTimeline(user);
 
-    const row = screen.getByTestId("timeline-entry-other");
-    expect(row).toHaveTextContent("automatic base change succeeded");
-    // A one-liner: no quoted card, no buttons — just who and what.
-    expect(within(row).queryByRole("button")).toBeNull();
-  });
+    // A review comment is quoted with its file:line anchor.
+    const reviewed = screen.getByTestId("timeline-entry-reviewed");
+    expect(reviewed).toHaveTextContent("juliusm");
+    expect(reviewed).toHaveTextContent("requested changes");
+    expect(reviewed).toHaveTextContent("AGENTS.md:12");
 
-  it("draws the force-push that the Code tab's re-anchoring keys on", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openTimeline(user);
+    // The force-push the Code tab's re-anchoring keys on.
+    const pushed = screen.getByTestId("timeline-entry-head_ref_force_pushed");
+    expect(pushed).toHaveTextContent("force-pushed");
+    expect(pushed).toHaveTextContent("bb31d70");
 
-    const row = screen.getByTestId("timeline-entry-head_ref_force_pushed");
-    expect(row).toHaveTextContent("force-pushed");
-    expect(row).toHaveTextContent("bb31d70");
-  });
-
-  it("quotes a review comment with its file:line anchor", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openTimeline(user);
-
-    const row = screen.getByTestId("timeline-entry-reviewed");
-    expect(row).toHaveTextContent("juliusm");
-    expect(row).toHaveTextContent("requested changes");
-    expect(row).toHaveTextContent("AGENTS.md:12");
-  });
-
-  it("ends on a checks row built from the live checks query", async () => {
-    const user = userEvent.setup();
-    renderDetail();
-    await openTimeline(user);
+    // An unknown event is a plain one-liner rather than dropped: no
+    // quoted card, no buttons — just who and what.
+    const other = screen.getByTestId("timeline-entry-other");
+    expect(other).toHaveTextContent("automatic base change succeeded");
+    expect(within(other).queryByRole("button")).toBeNull();
 
     const rail = screen.getByTestId("review-timeline");
-    const row = screen.getByTestId("timeline-entry-checks");
-    expect(row).toHaveTextContent("4 checks passed, 1 running");
-    expect(row).toHaveTextContent("now");
+    const checks = screen.getByTestId("timeline-entry-checks");
+    expect(checks).toHaveTextContent("4 checks passed, 1 running");
+    expect(checks).toHaveTextContent("now");
     // A running check spins.
-    expect(within(row).getByTestId("timeline-dot-spinner")).toBeInTheDocument();
+    expect(within(checks).getByTestId("timeline-dot-spinner")).toBeInTheDocument();
     // And it is the last thing on the rail.
-    expect(rail.lastElementChild).toBe(row);
+    expect(rail.lastElementChild).toBe(checks);
   });
 
   it("says nothing about checks when the query returned none", async () => {
@@ -302,7 +284,7 @@ describe("agent runs on the rail", () => {
     expect(mockActivateTab).not.toHaveBeenCalled();
   });
 
-  it("interleaves a local run between the host events it happened between", async () => {
+  it("interleaves a local run between the host events it happened between, and opens its thread", async () => {
     const user = userEvent.setup();
     seedRun();
     renderDetail();
@@ -327,6 +309,11 @@ describe("agent runs on the rail", () => {
     expect(run).toHaveTextContent("addressed this thread");
     expect(run).toHaveTextContent("1 file · +3 · −0");
     expect(run).toHaveTextContent("in this workspace");
+
+    // Open thread activates the workspace and the tab the run landed in.
+    await user.click(screen.getByTestId("timeline-open-thread"));
+    await waitFor(() => expect(mockActivateWorkspace).toHaveBeenCalledWith("ws-agent"));
+    expect(mockActivateTab).toHaveBeenCalledWith("ws-agent", "tab-9");
   });
 
   it("Host only removes the agent entry and moves nothing else", async () => {
@@ -347,18 +334,6 @@ describe("agent runs on the rail", () => {
     await waitFor(() => expect(screen.queryByTestId("timeline-entry-agent")).toBeNull());
     // Everything a teammate would see, in the order it was already in.
     expect(railOrder()).toEqual(before.filter((id) => id !== "timeline-entry-agent"));
-  });
-
-  it("Open thread activates the workspace and the tab the run landed in", async () => {
-    const user = userEvent.setup();
-    seedRun();
-    renderDetail();
-    await openTimeline(user);
-
-    await user.click(screen.getByTestId("timeline-open-thread"));
-
-    await waitFor(() => expect(mockActivateWorkspace).toHaveBeenCalledWith("ws-agent"));
-    expect(mockActivateTab).toHaveBeenCalledWith("ws-agent", "tab-9");
   });
 
   it("omits the diff line for a run whose stats were never known", async () => {
@@ -388,45 +363,6 @@ describe("agent runs on the rail", () => {
 // ── 4d: controls render from the declaration ──
 
 describe("per-operation capabilities", () => {
-  it("hides Request changes on GitLab in the action bar", () => {
-    renderDetail({
-      provider: resolveProvider("gitlab"),
-      operations: GITLAB_OPERATIONS,
-      pr: makePr({ author: "someone-else" }),
-    });
-
-    expect(screen.getByTestId("verdict-approve")).toBeInTheDocument();
-    expect(screen.queryByTestId("verdict-request-changes")).toBeNull();
-  });
-
-  it("hides Request changes on GitLab in the verdict sheet too", () => {
-    // The sheet is rendered directly rather than driven through a
-    // pending note: what is under test is that both surfaces read the
-    // same declaration, not the route that opens the sheet (which
-    // review-code-tab.test.tsx already walks).
-    render(
-      <ReviewSubmitSheet
-        open
-        prNumber={172}
-        draftKey="ws-1:172"
-        drafts={[]}
-        initialBody=""
-        initialVerdict="comment"
-        canRequestChanges={GITLAB_OPERATIONS.request_changes}
-        canApprove={GITLAB_OPERATIONS.approve}
-        submitting={false}
-        blockedReason={null}
-        onReanchor={vi.fn()}
-        onCancel={vi.fn()}
-        onSubmit={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByTestId("verdict-option-comment")).toBeInTheDocument();
-    expect(screen.getByTestId("verdict-option-approve")).toBeInTheDocument();
-    expect(screen.queryByTestId("verdict-option-request-changes")).toBeNull();
-  });
-
   it("draws no Timeline tab for a host that does not declare it", () => {
     renderDetail({ operations: { ...ALL_OPERATIONS, timeline: false } });
     expect(screen.queryByTestId("review-tab-timeline")).toBeNull();

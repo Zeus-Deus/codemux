@@ -100,7 +100,7 @@ afterEach(() => {
 });
 
 describe("thread rendering", () => {
-  it("puts unresolved threads first and expanded, resolved ones folded behind a count", () => {
+  it("puts unresolved threads first and expanded, resolved ones folded behind a count", async () => {
     renderThreads({
       threads: [
         thread({ id: "T-resolved", is_resolved: true, comments: [
@@ -125,17 +125,11 @@ describe("thread rendering", () => {
     // Resolved: a header with the count, and the conversation folded.
     expect(screen.getByText(/Resolved · 2 comments/)).toBeInTheDocument();
     expect(screen.queryByText("Settled question.")).not.toBeInTheDocument();
-  });
+    expect(screen.getByTestId("unresolved-count")).toHaveTextContent("1 unresolved");
 
-  it("expands a resolved thread when its header is clicked", async () => {
-    const user = userEvent.setup();
-    renderThreads({
-      threads: [thread({ id: "T-resolved", is_resolved: true })],
-    });
-
-    expect(screen.queryByText(/needs a close/)).not.toBeInTheDocument();
-    await user.click(screen.getByTestId("thread-resolved-header-T-resolved"));
-    expect(screen.getByText(/needs a close/)).toBeInTheDocument();
+    // Its header unfolds it.
+    await userEvent.click(screen.getByTestId("thread-resolved-header-T-resolved"));
+    expect(screen.getByText("Settled question.")).toBeInTheDocument();
   });
 
   it("labels an outdated thread rather than hiding it", () => {
@@ -145,16 +139,6 @@ describe("thread rendering", () => {
     expect(screen.getByText(/needs a close/)).toBeInTheDocument();
   });
 
-  it("counts the unresolved threads in the section header", () => {
-    renderThreads({
-      threads: [
-        thread({ id: "A" }),
-        thread({ id: "B" }),
-        thread({ id: "C", is_resolved: true }),
-      ],
-    });
-    expect(screen.getByTestId("unresolved-count")).toHaveTextContent("2 unresolved");
-  });
 });
 
 describe("reply", () => {

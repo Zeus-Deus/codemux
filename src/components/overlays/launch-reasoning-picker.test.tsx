@@ -39,7 +39,7 @@ function renderPicker(overrides: Partial<PickerProps> = {}) {
 
 afterEach(() => cleanup());
 
-describe("LaunchReasoningPicker — visibility", () => {
+describe("LaunchReasoningPicker — visibility and label", () => {
   it("hides entirely when the model has neither reasoning nor context (e.g. Haiku)", () => {
     const { trigger } = renderPicker({
       reasoningOptions: [],
@@ -48,26 +48,12 @@ describe("LaunchReasoningPicker — visibility", () => {
     expect(trigger).toBeNull();
   });
 
-  it("renders when the model has reasoning options only", () => {
-    const { trigger } = renderPicker({ contextOptions: [] });
-    expect(trigger).not.toBeNull();
-  });
-});
-
-describe("LaunchReasoningPicker — pill label", () => {
-  it("falls back to the model defaults ('High · 1M') when nothing is picked", () => {
-    const { trigger } = renderPicker();
-    expect(trigger?.textContent).toContain("High");
-    expect(trigger?.textContent).toContain("1M");
-  });
-
-  it("reflects explicit picks over the defaults", () => {
-    const { trigger } = renderPicker({
-      selectedReasoning: "max",
-      selectedContext: "200k",
-    });
-    expect(trigger?.textContent).toContain("Max");
-    expect(trigger?.textContent).toContain("200k");
+  it.each([
+    ["falls back to the model defaults", {}, ["High", "1M"]],
+    ["reflects explicit picks over the defaults", { selectedReasoning: "max", selectedContext: "200k" }, ["Max", "200k"]],
+  ])("%s in the pill", (_label, overrides, parts) => {
+    const { trigger } = renderPicker(overrides);
+    for (const part of parts) expect(trigger?.textContent).toContain(part);
   });
 });
 
@@ -90,8 +76,9 @@ describe("LaunchReasoningPicker — interaction", () => {
     expect(onContextChange).toHaveBeenCalledWith("200k");
   });
 
-  it("omits the Context Window section when the model has no context options", async () => {
+  it("renders for reasoning only, omitting the Context window section", async () => {
     const { trigger } = renderPicker({ contextOptions: [] });
+    expect(trigger).not.toBeNull();
     await userEvent.click(trigger as HTMLElement);
     expect(screen.getByText("Reasoning")).toBeInTheDocument();
     expect(screen.queryByText("Context window")).not.toBeInTheDocument();

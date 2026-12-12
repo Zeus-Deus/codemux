@@ -414,25 +414,17 @@ mod tests {
     use tokio::net::UnixStream;
 
     #[test]
-    fn matching_protocol_is_adopted() {
+    fn adopt_handshake_classification() {
         match classify_adopt_handshake(Ok((42, "1.2.3".into(), PROTOCOL_VERSION))) {
             HandshakeVerdict::Adopt { version } => assert_eq!(version, "1.2.3"),
             _ => panic!("matching protocol must adopt"),
         }
-    }
-
-    #[test]
-    fn protocol_mismatch_keeps_replace_behavior() {
         match classify_adopt_handshake(Ok((42, "1.2.3".into(), PROTOCOL_VERSION + 1))) {
             HandshakeVerdict::Replace(reason) => assert!(reason.contains("will not adopt")),
             _ => panic!("protocol mismatch must remain a replace decision"),
         }
-    }
-
-    #[test]
-    fn timeout_and_closed_on_live_daemon_are_unresponsive_not_replace() {
-        // These two are the only variants a stalled-but-alive daemon can
-        // produce after `connect` succeeded; replacing it would orphan its
+        // Timeout and Closed are the only variants a stalled-but-alive daemon
+        // can produce after `connect` succeeded; replacing it would orphan its
         // shells and duplicate every session on the next hydration.
         assert!(matches!(
             classify_adopt_handshake(Err(PtyDaemonError::Timeout)),
@@ -442,10 +434,7 @@ mod tests {
             classify_adopt_handshake(Err(PtyDaemonError::Closed)),
             HandshakeVerdict::Unresponsive(PtyDaemonError::Closed)
         ));
-    }
-
-    #[test]
-    fn definitive_handshake_errors_still_replace() {
+        // Definitive errors still replace.
         assert!(matches!(
             classify_adopt_handshake(Err(PtyDaemonError::Daemon("nope".into()))),
             HandshakeVerdict::Replace(_)
@@ -457,22 +446,12 @@ mod tests {
     }
 
     #[test]
-    fn spawn_and_connect_errors_count_toward_circuit_but_unresponsive_does_not() {
+    fn spawn_and_connect_errors_count_toward_circuit() {
         let spawn_failure: ConnectFailure = PtyDaemonError::Daemon("spawn failed".into()).into();
         assert!(spawn_failure.counts_toward_circuit);
         let io_failure: ConnectFailure =
             PtyDaemonError::Io(std::io::Error::other("refused")).into();
         assert!(io_failure.counts_toward_circuit);
-
-        let unresponsive = match AdoptOutcome::Unresponsive(PtyDaemonError::Timeout) {
-            AdoptOutcome::Unresponsive(error) => ConnectFailure {
-                error,
-                counts_toward_circuit: false,
-            },
-            _ => unreachable!(),
-        };
-        assert!(!unresponsive.counts_toward_circuit);
-        assert!(matches!(unresponsive.error, PtyDaemonError::Timeout));
     }
 
     /// End-to-end over a real socket pair: a peer that accepts the dial but

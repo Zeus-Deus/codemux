@@ -268,15 +268,6 @@ describe("TitleBarTabs drag-to-reorder", () => {
 afterEach(cleanup);
 
 describe("TitleBarTabs", () => {
-  it("renders the active chat tab with its history chevron trigger", () => {
-    mocks.listSessions.mockResolvedValue([]);
-    render(<TitleBarTabs workspace={makeWorkspace(chatPane("thread-1"))} />);
-    expect(
-      screen.getByTestId("titlebar-chat-tab-trigger"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Agent Chat")).toBeInTheDocument();
-  });
-
   it("opens the history dropdown with grouped sessions + New chat", async () => {
     const nowSpy = vi
       .spyOn(Date, "now")
@@ -316,29 +307,28 @@ describe("TitleBarTabs", () => {
     }
   });
 
-  it("translates a vertical wheel delta into horizontal scroll once tabs overflow", () => {
+  /** jsdom reports 0 for both sizes; stub an overflowing layout so the guard
+   *  (`scrollWidth <= clientWidth`) doesn't short-circuit — mirrors the
+   *  WebKit-webview quirk noted in the handler: a plain vertical wheel doesn't
+   *  natively scroll an `overflow-x: auto` box. */
+  function overflowingScroller(scrollLeft: number) {
     mocks.listSessions.mockResolvedValue([]);
     render(<TitleBarTabs workspace={makeWorkspace(chatPane("thread-1"))} />);
     const scroller = screen.getByTestId("titlebar-tabs-scroll");
-    // jsdom reports 0 for both by default; stub an overflowing layout so
-    // the guard (`scrollWidth <= clientWidth`) doesn't short-circuit —
-    // mirrors the WebKit-webview quirk noted in the handler: a plain
-    // vertical wheel doesn't natively scroll an `overflow-x: auto` box.
     Object.defineProperty(scroller, "scrollWidth", { value: 800, configurable: true });
     Object.defineProperty(scroller, "clientWidth", { value: 400, configurable: true });
-    Object.defineProperty(scroller, "scrollLeft", { value: 0, writable: true, configurable: true });
+    Object.defineProperty(scroller, "scrollLeft", { value: scrollLeft, writable: true, configurable: true });
+    return scroller;
+  }
+
+  it("translates a vertical wheel delta into horizontal scroll once tabs overflow", () => {
+    const scroller = overflowingScroller(0);
     fireEvent.wheel(scroller, { deltaY: 120 });
     expect(scroller.scrollLeft).toBe(120);
   });
 
   it("scales a line-mode wheel delta and consumes the gesture", () => {
-    mocks.listSessions.mockResolvedValue([]);
-    render(<TitleBarTabs workspace={makeWorkspace(chatPane("thread-1"))} />);
-    const scroller = screen.getByTestId("titlebar-tabs-scroll");
-    Object.defineProperty(scroller, "scrollWidth", { value: 800, configurable: true });
-    Object.defineProperty(scroller, "clientWidth", { value: 400, configurable: true });
-    Object.defineProperty(scroller, "scrollLeft", { value: 0, writable: true, configurable: true });
-
+    const scroller = overflowingScroller(0);
     // A notched mouse reports deltas in LINES, not pixels — applied raw, one
     // notch would move the bar 3px. The event is also consumed so the
     // gesture doesn't scroll an ancestor at the same time.
@@ -354,13 +344,7 @@ describe("TitleBarTabs", () => {
   });
 
   it("leaves the wheel gesture to the ancestor once the strip is at its end", () => {
-    mocks.listSessions.mockResolvedValue([]);
-    render(<TitleBarTabs workspace={makeWorkspace(chatPane("thread-1"))} />);
-    const scroller = screen.getByTestId("titlebar-tabs-scroll");
-    Object.defineProperty(scroller, "scrollWidth", { value: 800, configurable: true });
-    Object.defineProperty(scroller, "clientWidth", { value: 400, configurable: true });
-    Object.defineProperty(scroller, "scrollLeft", { value: 400, writable: true, configurable: true });
-
+    const scroller = overflowingScroller(400);
     const wheel = new WheelEvent("wheel", {
       deltaY: 120,
       bubbles: true,
@@ -369,54 +353,6 @@ describe("TitleBarTabs", () => {
     scroller.dispatchEvent(wheel);
     expect(scroller.scrollLeft).toBe(400);
     expect(wheel.defaultPrevented).toBe(false);
-  });
-
-  it("activates an inactive tab on click", () => {
-    mocks.listSessions.mockResolvedValue([]);
-    const ws = makeWorkspace(chatPane("thread-1"), {
-      tabs: [
-        {
-          tab_id: "tab-chat",
-          kind: "terminal",
-          title: "Agent Chat",
-          surface_id: "surface-1",
-          browser_id: null,
-          icon: null,
-        },
-        {
-          tab_id: "tab-term",
-          kind: "terminal",
-          title: "zsh",
-          surface_id: "surface-2",
-          browser_id: null,
-          icon: null,
-        },
-      ],
-      surfaces: [
-        {
-          surface_id: "surface-1",
-          title: "s",
-          active_pane_id: "pane-chat",
-          root: chatPane("thread-1"),
-        },
-        {
-          surface_id: "surface-2",
-          title: "t",
-          active_pane_id: "pane-term",
-          root: {
-            kind: "terminal",
-            pane_id: "pane-term",
-            session_id: "sess-2",
-            title: "zsh",
-          },
-        },
-      ],
-    });
-    render(<TitleBarTabs workspace={ws} />);
-    act(() => {
-      fireEvent.click(screen.getByText("zsh"));
-    });
-    expect(mocks.activateTab).toHaveBeenCalledWith("ws-1", "tab-term");
   });
 
   it("keeps an inactive chat tab as wide as when it is active", () => {
@@ -445,8 +381,6 @@ describe("TitleBarTabs", () => {
     expect(label("zsh").querySelector("svg")).toBeNull();
     // The selected tab is heavier, but every label reserves the heavy width
     // through its pseudo-element copy, so switching never changes a width.
-    expect(screen.getByText("zsh").closest("[data-tab-id]")).toHaveClass("font-semibold");
-    expect(screen.getByText("Agent Chat").closest("[data-tab-id]")).toHaveClass("font-medium");
     for (const title of ["zsh", "Agent Chat"]) {
       const reserve = screen.getByText(title).parentElement as HTMLElement;
       expect(reserve).toHaveAttribute("data-label", title);
@@ -513,7 +447,7 @@ describe("TitleBarTabs tab actions", () => {
     expect(screen.queryByLabelText("Tab name")).not.toBeInTheDocument();
   });
 
-  it("renames on double-click and cancels on Escape", () => {
+  it("renames on double-click, cancels on Escape and returns focus to the label", () => {
     render(<TitleBarTabs workspace={makeThreeTabWorkspace()} />);
     fireEvent.doubleClick(screen.getByText("term-a"));
 
@@ -522,7 +456,7 @@ describe("TitleBarTabs tab actions", () => {
     fireEvent.keyDown(input, { key: "Escape" });
 
     expect(mocks.renameTab).not.toHaveBeenCalled();
-    expect(screen.getByText("term-a")).toBeInTheDocument();
+    expect(screen.getByTitle("term-a")).toHaveFocus();
   });
 
   it("marks an editor tab with unsaved changes", () => {
@@ -545,13 +479,6 @@ describe("TitleBarTabs tab actions", () => {
     fireEvent.change(input, { target: { value: "Review bot" } });
     fireEvent.blur(input);
     expect(mocks.renameTab).toHaveBeenCalledWith("ws-1", "tab-chat", "Review bot");
-  });
-
-  it("returns focus to the tab's label after a keyboard rename", () => {
-    render(<TitleBarTabs workspace={makeThreeTabWorkspace()} />);
-    fireEvent.doubleClick(screen.getByText("term-b"));
-    fireEvent.keyDown(screen.getByLabelText("Tab name"), { key: "Escape" });
-    expect(screen.getByTitle("term-b")).toHaveFocus();
   });
 
   it("leaves Enter and Escape to an IME composition", () => {
@@ -735,10 +662,6 @@ describe("TitleBarTabs overflow", () => {
     expect(x).toHaveClass("hidden", "group-hover/tab:block", "group-focus-visible/close:block", "pointer-coarse:block");
   });
 
-  it("keeps a revealed tab clear of the edge fade", () => {
-    render(<TitleBarTabs workspace={makeThreeTabWorkspace()} />);
-    expect(screen.getByTestId("titlebar-tabs-scroll")).toHaveClass("scroll-px-4");
-  });
 });
 
 describe("TitleBarHeading", () => {

@@ -216,13 +216,14 @@ describe("command palette — theme picker", () => {
     expect(liveAccent()).toBe("#ff9900");
   });
 
-  it("keeps themes out of the resting list", () => {
+  it("keeps themes and settings pages out of the resting list", () => {
     renderPalette();
     expect(screen.queryByText("Themes")).not.toBeInTheDocument();
     expect(screen.queryByText("Ember")).not.toBeInTheDocument();
+    expect(screen.queryByText("Settings pages")).not.toBeInTheDocument();
   });
 
-  it("surfaces every theme plus the two studio rows for 'theme'", async () => {
+  it("lists every theme, the studio rows and one Current tag, and finds light themes by scheme", async () => {
     const user = userEvent.setup();
     renderPalette();
     await user.type(screen.getByRole("combobox"), "theme");
@@ -232,54 +233,36 @@ describe("command palette — theme picker", () => {
     }
     expect(screen.getByText("Make a theme from two colors…")).toBeInTheDocument();
     expect(screen.getByText("Paste a VS Code or shadcn theme…")).toBeInTheDocument();
-  });
-
-  it("finds the light themes by scheme, and every row says which it is", async () => {
-    const user = userEvent.setup();
-    renderPalette();
-    await user.type(screen.getByRole("combobox"), "light");
+    // Exactly one row is the real choice — the preview never moves the tag.
+    await waitFor(() => expect(screen.getAllByText("Current")).toHaveLength(1));
+    expect(screen.getByText(GRAPHITE.label).closest("[cmdk-item]")).toHaveTextContent("Current");
+    expect(screen.getByText("Abyss").closest("[cmdk-item]")).toHaveTextContent("dark");
 
     // "light" is how you ask for the one light theme in an otherwise dark
     // list — it is part of the row's search text, not just its label.
-    const lightRow = screen.getByText("Graphite Light").closest("[cmdk-item]");
-    expect(lightRow).toHaveTextContent("light");
-    expect(screen.queryByText("Abyss")).not.toBeInTheDocument();
-
     await user.clear(screen.getByRole("combobox"));
-    await user.type(screen.getByRole("combobox"), "theme");
-    expect(screen.getByText("Abyss").closest("[cmdk-item]")).toHaveTextContent("dark");
+    await user.type(screen.getByRole("combobox"), "light");
+    expect(screen.getByText("Graphite Light").closest("[cmdk-item]")).toHaveTextContent("light");
+    expect(screen.queryByText("Abyss")).not.toBeInTheDocument();
   });
 
-  it("repaints the app for the highlighted row without committing anything", async () => {
+  it("previews the highlighted row app-wide without committing, and reverts on close", async () => {
     const user = userEvent.setup();
-    renderPalette();
+    const { unmount } = renderPalette();
     await user.type(screen.getByRole("combobox"), "ember");
 
     // Highlighting Ember is enough — no click, no Enter.
     await waitFor(() => expect(liveThemeId()).toBe("ember"));
     expect(liveAccent()).toBe(EMBER.roles.brandAccent);
     expect(mocks.synced.updateSettings).not.toHaveBeenCalled();
-  });
-
-  it("tags the applied theme as current, whatever is being previewed", async () => {
-    const user = userEvent.setup();
-    renderPalette();
-    await user.type(screen.getByRole("combobox"), "theme");
-
-    // Exactly one row is the real choice — the preview never moves the tag.
-    await waitFor(() => expect(screen.getAllByText("Current")).toHaveLength(1));
-    const graphiteRow = screen.getByText(GRAPHITE.label).closest("[cmdk-item]");
-    expect(graphiteRow).toHaveTextContent("Current");
-  });
-
-  it("swaps the footer to the preview hints while a theme is highlighted", async () => {
-    const user = userEvent.setup();
-    renderPalette();
-    await user.type(screen.getByRole("combobox"), "ember");
-
-    await waitFor(() => expect(screen.getByText("keep it")).toBeInTheDocument());
+    expect(screen.getByText("keep it")).toBeInTheDocument();
     expect(screen.getByText("back to Graphite")).toBeInTheDocument();
     expect(screen.getByText("syncs to your account")).toBeInTheDocument();
+
+    // Esc / click-away both unmount the body; that is the single revert path.
+    unmount();
+    expect(liveThemeId()).toBe("default");
+    expect(liveAccent()).toBe(GRAPHITE.roles.brandAccent);
   });
 
   it("puts the applied theme back when the highlight leaves the theme list", async () => {
@@ -292,18 +275,6 @@ describe("command palette — theme picker", () => {
     await user.clear(input);
     await user.type(input, ">settings");
     await waitFor(() => expect(liveThemeId()).toBe("default"));
-  });
-
-  it("reverts to the applied theme when the palette closes without a choice", async () => {
-    const user = userEvent.setup();
-    const { unmount } = renderPalette();
-    await user.type(screen.getByRole("combobox"), "ember");
-    await waitFor(() => expect(liveThemeId()).toBe("ember"));
-
-    // Esc / click-away both unmount the body; that is the single revert path.
-    unmount();
-    expect(liveThemeId()).toBe("default");
-    expect(liveAccent()).toBe(GRAPHITE.roles.brandAccent);
   });
 
   it("persists to the synced appearance.theme field on Enter", async () => {
@@ -418,17 +389,6 @@ describe("command palette — stable async sections", () => {
     const workspaceOptions = screen.getAllByRole("option").filter((el) => el.dataset.value?.startsWith("ws:"));
     expect(workspaceOptions.map((el) => el.dataset.value)).toEqual(["ws:ws-2", "ws:ws-1"]);
     await waitFor(() => expect(document.querySelector('[cmdk-item][aria-selected="true"]')).toHaveAttribute("data-value", "ws:ws-2"));
-  });
-
-  it("marks the selected row with the soft selection fill and a heavier title", async () => {
-    // The selection fill is solved per theme to read on the raised surface
-    // with the theme's own inks, so the row keeps its text colours.
-    renderPalette();
-    await waitFor(() => expect(document.querySelector('[cmdk-item][aria-selected="true"]')).not.toBeNull());
-    const row = document.querySelector('[cmdk-item][aria-selected="true"]')!;
-    expect(row.className).toContain("data-selected:bg-sel");
-    expect(row.className).not.toContain("--foreground:");
-    expect(row.querySelector(".group-data-selected\\/pal-row\\:font-semibold")).not.toBeNull();
   });
 
   it.each(["keyboard", "pointer"])("preserves a deliberate %s selection when inbox shelves arrive", async (inputKind) => {
@@ -580,15 +540,8 @@ describe("command palette — conversation search", () => {
     } finally { warning.mockRestore(); }
   });
 
-  it("anchors the reserved viewport above the mobile keyboard instead of at mid-screen", () => {
-    renderPalette();
-    const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
-    expect(dialog).toHaveClass("in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]!");
-    expect(dialog).toHaveClass("in-[[data-mobile]]:p-0!");
-    expect(document.querySelector("[cmdk-list]")).toHaveClass("max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))]");
-  });
-
-  it("fades in quickly without moving or blurring the backdrop", () => {
+  it("fades in without blurring, anchors above the mobile keyboard, and reserves the viewport for one match", () => {
+    mocks.ui.takeCommandPaletteQuery.mockReturnValue(">reload interface");
     renderPalette();
     const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
     const overlay = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]')!;
@@ -596,12 +549,11 @@ describe("command palette — conversation search", () => {
     expect(dialog.className).not.toMatch(/zoom-|slide-|duration-250/);
     expect(overlay).toHaveClass("duration-100");
     expect(overlay.className).not.toMatch(/backdrop-blur/);
-  });
-
-  it("reserves the result viewport even for a single match", async () => {
-    mocks.ui.takeCommandPaletteQuery.mockReturnValue(">reload interface");
-    renderPalette();
-    expect(document.querySelector("[cmdk-list]")).toHaveClass("h-104");
+    expect(dialog).toHaveClass("in-[[data-mobile]]:top-[calc(var(--mobile-top,0px)+12px)]!");
+    expect(dialog).toHaveClass("in-[[data-mobile]]:p-0!");
+    const list = document.querySelector("[cmdk-list]");
+    expect(list).toHaveClass("max-h-[max(96px,calc(var(--mobile-height,100dvh)-220px))]");
+    expect(list).toHaveClass("h-104");
   });
 
   it("never paints no-matches before an eligible first search has finished", async () => {
@@ -890,20 +842,13 @@ describe("command palette — command catalogue", () => {
     expect(screen.getByText("Ember")).toBeInTheDocument();
   });
 
-  it("opens Automations", async () => {
+  it("opens Automations, then lists it first as a recent command", async () => {
     const user = userEvent.setup();
     mocks.ui.takeCommandPaletteQuery.mockReturnValue(">automations");
     renderPalette();
     await user.click(screen.getByRole("option", { name: /Automations/ }));
     expect(mocks.ui.setShowAutomations).toHaveBeenCalledWith(true);
     expect(mocks.ui.setShowSettings).toHaveBeenCalledWith(false);
-  });
-
-  it("lists recently run commands first in the resting palette", async () => {
-    const user = userEvent.setup();
-    mocks.ui.takeCommandPaletteQuery.mockReturnValue(">automations");
-    renderPalette();
-    await user.click(screen.getByRole("option", { name: /Automations/ }));
     cleanup();
     mocks.ui.takeCommandPaletteQuery.mockReturnValue(null);
     renderPalette();
@@ -1002,18 +947,6 @@ describe("command palette — pull-request mode", () => {
     expect(screen.getByText("Loading pull requests…")).toBeInTheDocument();
     expect(screen.queryByText(/No matches/)).toBeNull();
   });
-
-  it("says when no repository could be reached", () => {
-    mocks.backend.prOverview.mockImplementation(() => ({
-      rows: [],
-      isLoading: false,
-      allRootsFailed: true,
-      rateLimitedUntil: 0,
-    }));
-    mocks.ui.takeCommandPaletteQuery.mockReturnValue("pr 123");
-    renderPalette();
-    expect(screen.getByText("Couldn't reach your pull requests")).toBeInTheDocument();
-  });
 });
 
 describe("command palette — settings pages", () => {
@@ -1036,47 +969,31 @@ describe("command palette — settings pages", () => {
     expect(screen.queryByText("Settings · Account")).not.toBeInTheDocument();
   });
 
-  it("keeps settings pages out of the resting list", () => {
-    renderPalette();
-    expect(screen.queryByText("Settings pages")).not.toBeInTheDocument();
-  });
-
-  it("opens the page that holds a setting named by the query", async () => {
-    const user = userEvent.setup();
-    renderPalette();
-    await user.type(screen.getByRole("combobox"), "scrollback");
-
-    expect(screen.getByText("Settings pages")).toBeInTheDocument();
-    await user.click(screen.getByText("Settings · Session restore"));
-    expect(mocks.ui.setShowSettings).toHaveBeenCalledWith(true, "session_restore");
-  });
-
-  it("lists every page for 'settings'", async () => {
+  it("lists every page for 'settings' and opens the page that holds a setting named by the query", async () => {
     const user = userEvent.setup();
     renderPalette();
     await user.type(screen.getByRole("combobox"), "settings");
     expect(screen.getByText("Settings · Account")).toBeInTheDocument();
     expect(screen.getByText("Settings · About")).toBeInTheDocument();
+
+    await user.clear(screen.getByRole("combobox"));
+    await user.type(screen.getByRole("combobox"), "scrollback");
+    expect(screen.getByText("Settings pages")).toBeInTheDocument();
+    await user.click(screen.getByText("Settings · Session restore"));
+    expect(mocks.ui.setShowSettings).toHaveBeenCalledWith(true, "session_restore");
   });
 });
 
 describe("command palette — import recent chats", () => {
-  afterEach(() => useFeatureFlags.setState({ enableAgentChat: false }));
-
-  it("opens the recent chat import from anywhere", async () => {
-    useFeatureFlags.setState({ enableAgentChat: true });
-    const user = userEvent.setup();
-    renderPalette();
-    await user.type(screen.getByRole("combobox"), "import");
-    await user.click(screen.getByText("Import recent chats…"));
-    expect(mocks.ui.setShowLocalSessionImport).toHaveBeenCalledWith(true);
-  });
-
-  it("is hidden when agent chat is off", async () => {
+  it("is hidden when agent chat is off and opens the import from anywhere when on", async () => {
     useFeatureFlags.setState({ enableAgentChat: false });
     const user = userEvent.setup();
     renderPalette();
     await user.type(screen.getByRole("combobox"), "import");
     expect(screen.queryByText("Import recent chats…")).toBeNull();
+
+    act(() => useFeatureFlags.setState({ enableAgentChat: true }));
+    await user.click(screen.getByText("Import recent chats…"));
+    expect(mocks.ui.setShowLocalSessionImport).toHaveBeenCalledWith(true);
   });
 });

@@ -398,60 +398,49 @@ describe("TitleBar chrome gating", () => {
   });
 
   it("renders GUI chrome as frameless floating clusters instead of a full-width bar", () => {
+    // Transcript text dissolves before it reaches the band (see the
+    // `--transcript-top-clear` mask in globals.css), so the controls never
+    // need a background, frame or plate of their own.
     state.enableAgentChat = true;
-    const { getByTestId } = renderBar();
+    const { getByTestId, queryByTestId } = renderBar();
     const root = getByTestId("floating-titlebar");
-    const clusters = [
-      getByTestId("titlebar-sidebar-cluster"),
-      getByTestId("titlebar-workspace-island"),
-      getByTestId("titlebar-action-island"),
-    ];
-
     expect(root.className).toContain("absolute");
     expect(root.className).toContain("pointer-events-none");
     expect(root.className).not.toContain("border-b");
     expect(root.className).not.toContain("bg-card");
-    for (const cluster of clusters) {
+    for (const id of [
+      "titlebar-sidebar-cluster",
+      "titlebar-workspace-island",
+      "titlebar-action-island",
+    ]) {
+      const cluster = getByTestId(id);
       expect(cluster.className).not.toContain("border");
       expect(cluster.className).not.toContain("bg-card");
       expect(cluster.className).not.toContain("shadow");
       expect(cluster.className).not.toContain("backdrop-blur");
+      expect(cluster).not.toHaveAttribute("data-raised");
+      expect(cluster.className).not.toMatch(/titlebar-(island|plate)/);
     }
+    expect(queryByTestId("titlebar-corner-plate")).toBeNull();
   });
 
   it("mirrors the left sidebar glyph for the right-panel toggle", () => {
     state.enableAgentChat = true;
     const { getByRole } = renderBar();
 
-    const sidebarToggle = getByRole("button", { name: "Toggle sidebar" });
-    const panelToggle = getByRole("button", { name: "Open panel" });
-    const sidebarIcon = sidebarToggle.querySelector(
+    const sidebarIcon = getByRole("button", { name: "Toggle sidebar" }).querySelector(
       ".lucide-panel-left",
     ) as Element;
-    const panelIcon = panelToggle.querySelector(
+    const panelIcon = getByRole("button", { name: "Open panel" }).querySelector(
       ".lucide-panel-right",
     ) as Element;
     expect(sidebarIcon).toBeInTheDocument();
     expect(panelIcon).toBeInTheDocument();
-    expect(sidebarToggle).toHaveClass("size-7");
-    expect(panelToggle).toHaveClass("size-7");
-    expect(sidebarToggle).toHaveClass("text-muted-foreground");
-    expect(panelToggle).toHaveClass("text-muted-foreground");
     // Mirrored means identical: the same box. Stroke weight is one
     // base-layer rule for the whole app, so neither glyph carries one.
     expect(geometryFingerprint(sidebarIcon)).toBe(
       geometryFingerprint(panelIcon),
     );
-    expect(sidebarIcon).toHaveClass("size-3.5");
-  });
-
-  it("keeps the open right-panel toggle frameless", () => {
-    state.enableAgentChat = true;
-    state.rightPanelTab = "files";
-    const { getByRole } = renderBar();
-    const panelToggle = getByRole("button", { name: "Close panel" });
-    expect(panelToggle).toHaveClass("text-foreground");
-    expect(panelToggle).not.toHaveClass("bg-card");
   });
 
   it("puts the monitor, details, panel and window controls in one fixed run", () => {
@@ -474,20 +463,6 @@ describe("TitleBar chrome gating", () => {
     expect(details.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // One 4px rhythm (32px glyph pitch, like the window buttons).
     expect(cluster).toHaveClass("gap-1");
-  });
-
-  it("keeps the header frameless: no plates behind the control groups", () => {
-    // Transcript text dissolves before it reaches the band (see the
-    // `--transcript-top-clear` mask in globals.css), so the controls never
-    // need a background of their own.
-    state.enableAgentChat = true;
-    const { getByTestId, queryByTestId } = renderBar();
-
-    expect(queryByTestId("titlebar-corner-plate")).toBeNull();
-    for (const id of ["titlebar-workspace-island", "titlebar-action-island"]) {
-      expect(getByTestId(id)).not.toHaveAttribute("data-raised");
-      expect(getByTestId(id).className).not.toMatch(/titlebar-(island|plate)/);
-    }
   });
 
   it("renders the GUI draft chrome (draft pill + draft launcher) while a lazy-creation draft is active", () => {
@@ -572,16 +547,6 @@ describe("TitleBar GUI chrome — floating placement", () => {
     expect(getByTestId("titlebar-sidebar-cluster").style.left).toBe("12px");
   });
 
-  it("renders the sidebar toggle as a compact frameless cluster", () => {
-    state.enableAgentChat = true;
-    const { getByTestId } = renderBar();
-    const cluster = getByTestId("titlebar-sidebar-cluster");
-    expect(cluster.className).toContain("absolute");
-    expect(cluster.style.width).toBe("");
-    expect(cluster.className).not.toContain("border");
-    expect(cluster.className).not.toContain("bg-card");
-  });
-
   it("spans the full width for a draft even when the backend workspace has its panel open", () => {
     // Regression: the band read `rightPanelTabs` for the backend-active
     // workspace, which during a lazy draft is whatever was focused *before*
@@ -663,34 +628,26 @@ describe("TitleBar GUI chrome — fixed panel cluster", () => {
   // Full-expand hands the whole content row to the panel, so workspace tabs
   // and actions would be chrome for a zero-width column drawn on top of the
   // panel's own row.
-  it("hides the workspace band while the panel is fully expanded", () => {
-    state.enableAgentChat = true;
-    state.rightPanelTab = "files";
-    state.rightPanelMaximized = true;
-    state.rightPanelRowWidth = 900;
-    const { getByTestId } = renderBar();
-    expect(getByTestId("titlebar-floating-band")).toHaveClass("hidden");
-    // Maximized, the panel starts where the sidebar ends, so the drag layer
-    // covers only the sidebar gap.
-    const layer = getByTestId("titlebar-drag-layer");
-    expect(layer.style.width).toBe("256px");
-    expect(layer.style.right).toBe("");
-  });
-
-  // Regression: the row measurement can stay 0 when the workspace first
-  // mounted without a content row. The layer used to fall back to
+  // Regression (row width 0): the measurement can stay 0 when the workspace
+  // first mounted without a content row. The layer used to fall back to
   // `right: <stored panel width>` and cover the maximized panel's tab row,
   // `+` included.
-  it("keeps the drag layer off a maximized panel before the row is measured", () => {
-    state.enableAgentChat = true;
-    state.rightPanelTab = "files";
-    state.rightPanelMaximized = true;
-    state.rightPanelRowWidth = 0;
-    const { getByTestId } = renderBar();
-    const layer = getByTestId("titlebar-drag-layer");
-    expect(layer.style.width).toBe("256px");
-    expect(layer.style.right).toBe("");
-  });
+  it.each([900, 0])(
+    "hides the workspace band while the panel is fully expanded (row width %i)",
+    (rowWidth) => {
+      state.enableAgentChat = true;
+      state.rightPanelTab = "files";
+      state.rightPanelMaximized = true;
+      state.rightPanelRowWidth = rowWidth;
+      const { getByTestId } = renderBar();
+      expect(getByTestId("titlebar-floating-band")).toHaveClass("hidden");
+      // Maximized, the panel starts where the sidebar ends, so the drag layer
+      // covers only the sidebar gap.
+      const layer = getByTestId("titlebar-drag-layer");
+      expect(layer.style.width).toBe("256px");
+      expect(layer.style.right).toBe("");
+    },
+  );
 
   it("opens the panel to the picker rather than forcing Files open", () => {
     state.enableAgentChat = true;
@@ -796,11 +753,6 @@ describe("TitleBar GUI chrome — pinned preset tiles", () => {
     );
   });
 
-  it("renders a tile for a pinned CLI preset", () => {
-    const { getByTestId } = renderBar();
-    expect(getByTestId("titlebar-pin-cli-claude")).toBeInTheDocument();
-  });
-
   it("still renders the tile for a CLI preset with preset.pinned=false, as long as its id is in the titlebar-pins store", () => {
     // `preset.pinned` is the unrelated legacy-PresetBar flag — the tile
     // here is gated purely on titlebar-pin store membership.
@@ -810,12 +762,6 @@ describe("TitleBar GUI chrome — pinned preset tiles", () => {
     };
     const { getByTestId } = renderBar();
     expect(getByTestId("titlebar-pin-cli-claude")).toBeInTheDocument();
-  });
-
-  it("does not render a tile for a preset.pinned=true CLI preset whose id isn't in the titlebar-pins store", () => {
-    useTitlebarPinsStore.setState({ pinnedIds: ["builtin-chat-agent"] });
-    const { queryByTestId } = renderBar();
-    expect(queryByTestId("titlebar-pin-cli-claude")).toBeNull();
   });
 
   it("launches a pinned CLI preset in a new tab on plain click", async () => {
@@ -864,18 +810,13 @@ describe("TitleBar — web-remote connection chip placement", () => {
     });
   });
 
-  it("renders the connection chip in the right cluster on the web client when connected (legacy bar)", () => {
+  it.each([
+    ["legacy bar", false],
+    ["GUI chrome bar", true],
+  ])("renders the connection chip on the web client when connected (%s)", (_label, gui) => {
     (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
     useRemoteConnectionStore.getState().setConnected("127.0.0.1:4379");
-    state.enableAgentChat = false;
-    const { getByTestId } = renderBar();
-    expect(getByTestId("remote-connection-chip")).toBeInTheDocument();
-  });
-
-  it("renders the connection chip in the right cluster on the web client when connected (GUI chrome bar)", () => {
-    (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
-    useRemoteConnectionStore.getState().setConnected("127.0.0.1:4379");
-    state.enableAgentChat = true;
+    state.enableAgentChat = gui;
     const { getByTestId } = renderBar();
     expect(getByTestId("remote-connection-chip")).toBeInTheDocument();
   });

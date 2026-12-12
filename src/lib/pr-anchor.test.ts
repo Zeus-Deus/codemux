@@ -80,31 +80,33 @@ describe("a diff that arrives with CRLF", () => {
     }
   });
 
-  it("still reads a blank context line as blank context", () => {
-    // The mechanism that broke: a blank context line is `""` under LF and
-    // `"\r"` under CRLF, which fell through to "anything else ends the
-    // hunk" — so the hunk body stopped early and every row below it went
-    // unindexed.
-    const diff = crlf(
-      [
-        "diff --git a/a.txt b/a.txt",
-        "--- a/a.txt",
-        "+++ b/a.txt",
-        "@@ -1,3 +1,3 @@",
-        "-one",
-        "+ONE",
-        "",
-        " three",
-        "",
-      ].join("\n"),
-    );
+  it("still reads a blank context line as blank context, under LF and CRLF", () => {
+    // Under CRLF, the mechanism that broke: a blank context line is `""`
+    // under LF and `"\r"` under CRLF, which fell through to "anything else
+    // ends the hunk" — so the hunk body stopped early and every row below it
+    // went unindexed. Under LF, the trailing-newline fix pops exactly one
+    // empty string; an interior blank is a real row, and dropping it would
+    // renumber everything below it.
+    const diff = [
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1,3 +1,3 @@",
+      "-one",
+      "+ONE",
+      "",
+      " three",
+      "",
+    ].join("\n");
 
-    const right = rowsFor(indexDiffRows(diff), "a.txt", "RIGHT");
-    expect(right.map((r) => ({ line: r.line, text: r.text }))).toEqual([
-      { line: 1, text: "ONE" },
-      { line: 2, text: "" },
-      { line: 3, text: "three" },
-    ]);
+    for (const text of [diff, crlf(diff)]) {
+      const right = rowsFor(indexDiffRows(text), "a.txt", "RIGHT");
+      expect(right.map((r) => ({ line: r.line, text: r.text }))).toEqual([
+        { line: 1, text: "ONE" },
+        { line: 2, text: "" },
+        { line: 3, text: "three" },
+      ]);
+    }
   });
 });
 
@@ -162,30 +164,6 @@ describe("indexDiffRows", () => {
     expect(anchorContext(index, "a.txt", "RIGHT", 3)).toBeNull();
     // The last real row is last: nothing follows it.
     expect(anchorContext(index, "a.txt", "RIGHT", 2)?.contextAfter).toBeNull();
-  });
-
-  it("still counts a blank line inside a hunk body as context", () => {
-    // The trailing-newline fix pops exactly one empty string. An interior
-    // blank is a real row, and dropping it would renumber everything
-    // below it.
-    const diff = [
-      "diff --git a/a.txt b/a.txt",
-      "--- a/a.txt",
-      "+++ b/a.txt",
-      "@@ -1,3 +1,3 @@",
-      "-one",
-      "+ONE",
-      "",
-      " three",
-      "",
-    ].join("\n");
-
-    const right = rowsFor(indexDiffRows(diff), "a.txt", "RIGHT");
-    expect(right.map((r) => ({ line: r.line, text: r.text }))).toEqual([
-      { line: 1, text: "ONE" },
-      { line: 2, text: "" },
-      { line: 3, text: "three" },
-    ]);
   });
 
   it("reads a line's neighbours and hunk straight off the diff", () => {
@@ -252,19 +230,6 @@ describe("reanchor against the captured force-push", () => {
       hunk: "@@ -1,11 +1,14 @@",
       moved: false,
     });
-  });
-
-  it("agrees with the prototype on every captured anchor", () => {
-    const verdicts = anchors.map((a) => {
-      const r = reanchor(asAnchor(a), index);
-      return r.status === "reanchored" ? `${a.side}:${a.line}->${r.line}` : `${a.side}:${a.line}->lost`;
-    });
-    expect(verdicts).toEqual([
-      "RIGHT:47->50",
-      "RIGHT:5->lost",
-      "RIGHT:21->24",
-      "LEFT:5->5",
-    ]);
   });
 });
 

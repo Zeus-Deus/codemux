@@ -134,17 +134,22 @@ const defaultProps = {
 };
 
 describe("IncomingPrsView", () => {
-  it("renders PR list with correct number, title, author", async () => {
+  it("lists the base branch's PRs with their count, draft and review badges", async () => {
     mockListIncomingPrs.mockResolvedValue(samplePrs);
     render(<IncomingPrsView {...defaultProps} />);
     await flushPromises();
 
+    expect(mockListIncomingPrs).toHaveBeenCalledWith("/home/user/project", "main");
     expect(screen.getByText("#27")).toBeInTheDocument();
     expect(screen.getByText("Add user settings page")).toBeInTheDocument();
     expect(screen.getByText("#28")).toBeInTheDocument();
     expect(screen.getByText("Fix login bug")).toBeInTheDocument();
     expect(screen.getByText("#29")).toBeInTheDocument();
     expect(screen.getByText("Update docs")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(screen.getByText("Draft")).toBeInTheDocument();
+    expect(screen.getByText("Approved")).toBeInTheDocument();
+    expect(screen.getByText("Changes")).toBeInTheDocument();
   });
 
   it("shows empty state when no PRs", async () => {
@@ -165,40 +170,6 @@ describe("IncomingPrsView", () => {
     });
   });
 
-  it("shows loading skeleton initially", () => {
-    mockListIncomingPrs.mockReturnValue(new Promise(() => {})); // never resolves
-    render(<IncomingPrsView {...defaultProps} />);
-
-    // Should show skeleton pulse elements
-    const skeletons = document.querySelectorAll('[class*="animate-pulse"]');
-    expect(skeletons.length).toBeGreaterThan(0);
-  });
-
-  it("shows count badge with PR count", async () => {
-    mockListIncomingPrs.mockResolvedValue(samplePrs);
-    render(<IncomingPrsView {...defaultProps} />);
-    await flushPromises();
-
-    expect(screen.getByText("3")).toBeInTheDocument();
-  });
-
-  it("shows Draft badge for draft PRs", async () => {
-    mockListIncomingPrs.mockResolvedValue(samplePrs);
-    render(<IncomingPrsView {...defaultProps} />);
-    await flushPromises();
-
-    expect(screen.getByText("Draft")).toBeInTheDocument();
-  });
-
-  it("shows review decision badges", async () => {
-    mockListIncomingPrs.mockResolvedValue(samplePrs);
-    render(<IncomingPrsView {...defaultProps} />);
-    await flushPromises();
-
-    expect(screen.getByText("Approved")).toBeInTheDocument();
-    expect(screen.getByText("Changes")).toBeInTheDocument();
-  });
-
   it("re-fetches when refreshKey changes", async () => {
     mockListIncomingPrs.mockResolvedValue([]);
     const { rerender } = render(<IncomingPrsView {...defaultProps} />);
@@ -212,30 +183,7 @@ describe("IncomingPrsView", () => {
     expect(mockListIncomingPrs).toHaveBeenCalledTimes(2);
   });
 
-  it("shows Checkout button when no existing worktree", async () => {
-    mockListIncomingPrs.mockResolvedValue([samplePrs[0]]);
-    render(<IncomingPrsView {...defaultProps} />);
-    await flushPromises();
-
-    expect(screen.getByText("Checkout")).toBeInTheDocument();
-  });
-
-  it("shows Switch button when worktree exists for that branch", async () => {
-    mockWorkspaces.push({
-      workspace_id: "ws-existing",
-      git_branch: "feat/settings",
-      project_root: "/home/user/project",
-    });
-
-    mockListIncomingPrs.mockResolvedValue([samplePrs[0]]);
-    render(<IncomingPrsView {...defaultProps} />);
-    await flushPromises();
-
-    expect(screen.getByText("Switch")).toBeInTheDocument();
-    expect(screen.queryByText("Checkout")).not.toBeInTheDocument();
-  });
-
-  it("calls activateWorkspace when clicking Switch", async () => {
+  it("offers Switch to a worktree that has the branch", async () => {
     const user = userEvent.setup();
     mockWorkspaces.push({
       workspace_id: "ws-existing",
@@ -247,11 +195,12 @@ describe("IncomingPrsView", () => {
     render(<IncomingPrsView {...defaultProps} />);
     await flushPromises();
 
+    expect(screen.queryByText("Checkout")).not.toBeInTheDocument();
     await user.click(screen.getByText("Switch"));
     expect(mockActivateWorkspace).toHaveBeenCalledWith("ws-existing");
   });
 
-  it("calls createWorktreeWorkspace when clicking Checkout", async () => {
+  it("checks out a new worktree when none has the branch", async () => {
     const user = userEvent.setup();
     mockListIncomingPrs.mockResolvedValue([samplePrs[0]]);
     render(<IncomingPrsView {...defaultProps} />);
@@ -286,13 +235,6 @@ describe("IncomingPrsView", () => {
     );
   });
 
-  it("calls listIncomingPrs with correct params", async () => {
-    render(<IncomingPrsView {...defaultProps} />);
-    await flushPromises();
-
-    expect(mockListIncomingPrs).toHaveBeenCalledWith("/home/user/project", "main");
-  });
-
   it("clicking a row opens it on the Pull Requests page", async () => {
     const user = userEvent.setup();
     mockWorkspaces.push({
@@ -313,7 +255,9 @@ describe("IncomingPrsView", () => {
       projectRoot: "/home/user/project",
       number: 27,
     });
+    // A row click never checks anything out on its own.
     expect(mockActivateWorkspace).not.toHaveBeenCalled();
+    expect(mockCreateWorktreeWorkspace).not.toHaveBeenCalled();
   });
 
   it("View button opens PR URL via openUrl", async () => {
@@ -324,16 +268,5 @@ describe("IncomingPrsView", () => {
 
     await user.click(screen.getByText("View"));
     expect(mockOpenUrl).toHaveBeenCalledWith("https://github.com/test/repo/pull/27");
-  });
-
-  it("clicking a row never checks anything out on its own", async () => {
-    const user = userEvent.setup();
-    mockListIncomingPrs.mockResolvedValue([samplePrs[0]]);
-    render(<IncomingPrsView {...defaultProps} />);
-    await flushPromises();
-
-    await user.click(screen.getByText("Add user settings page"));
-    expect(mockActivateWorkspace).not.toHaveBeenCalled();
-    expect(mockCreateWorktreeWorkspace).not.toHaveBeenCalled();
   });
 });

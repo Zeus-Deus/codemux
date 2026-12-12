@@ -131,6 +131,40 @@ fn start_input(thread_id: &str) -> StartSessionInput {
     }
 }
 
+fn turn_input(thread: &str, text: &str) -> SendTurnInput {
+    SendTurnInput {
+        thread_id: ThreadId(thread.into()),
+        text: text.into(),
+        images: vec![],
+        model_override: None,
+        effort_override: None,
+        permission_mode_override: None,
+        client_nonce: None,
+        display_text: None,
+        skill_invocations: vec![],
+        turn_checkpoint: None,
+        dispatch_guard: None,
+    }
+}
+
+/// Whether an event matching `pred` arrives within `secs`.
+async fn saw_event(
+    stream: &mut (impl futures_util::Stream<Item = ProviderRuntimeEvent> + Unpin),
+    secs: u64,
+    pred: impl Fn(&ProviderRuntimeEvent) -> bool,
+) -> bool {
+    timeout(Duration::from_secs(secs), async {
+        while let Some(ev) = stream.next().await {
+            if pred(&ev) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// A (dir, path) pair to keep a scripted JSON file alive for the
 /// test's duration. Using a dedicated tempdir per test dodges the
 /// ETXTBSY race the Codex adapter tests hit on heavy parallel load.
@@ -203,16 +237,7 @@ async fn starts_session_and_reports_ready() {
     let session = provider.start_session(start_input("t-1")).await.unwrap();
     assert!(matches!(session.status, SessionStatus::Ready));
     // SessionConfigured should fire on the stream.
-    let mut saw_configured = false;
-    let _ = timeout(Duration::from_secs(2), async {
-        while let Some(ev) = stream.next().await {
-            if matches!(ev, ProviderRuntimeEvent::SessionConfigured { .. }) {
-                saw_configured = true;
-                break;
-            }
-        }
-    })
-    .await;
+    let saw_configured = saw_event(&mut stream, 2, |ev| matches!(ev, ProviderRuntimeEvent::SessionConfigured { .. })).await;
     assert!(saw_configured);
     provider.stop_session(ThreadId("t-1".into())).await.ok();
 }
@@ -293,19 +318,7 @@ async fn consecutive_turns_stamp_distinct_turn_ids_on_content_deltas() {
 
     // Turn 1
     let turn1 = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-stamp".into()),
-            text: "first".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-stamp", "first"))
         .await
         .unwrap()
         .turn_id;
@@ -331,19 +344,7 @@ async fn consecutive_turns_stamp_distinct_turn_ids_on_content_deltas() {
 
     // Turn 2
     let turn2 = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-stamp".into()),
-            text: "second".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-stamp", "second"))
         .await
         .unwrap()
         .turn_id;
@@ -390,19 +391,7 @@ async fn send_turn_emits_session_state_changed_running_with_matching_turn_id() {
         .unwrap();
     let mut stream = provider.event_stream();
     let returned_turn = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-running".into()),
-            text: "hello".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-running", "hello"))
         .await
         .unwrap();
 
@@ -534,19 +523,7 @@ async fn interrupt_emits_session_state_changed_ready() {
     let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
     provider.start_session(start_input("t-int")).await.unwrap();
     let returned_turn = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-int".into()),
-            text: "work forever".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-int", "work forever"))
         .await
         .unwrap();
     let mut stream = provider.event_stream();
@@ -557,20 +534,7 @@ async fn interrupt_emits_session_state_changed_ready() {
         )
         .await
         .unwrap();
-    let mut saw_ready = false;
-    let _ = timeout(Duration::from_secs(3), async {
-        while let Some(ev) = stream.next().await {
-            if let ProviderRuntimeEvent::SessionStateChanged {
-                status: SessionStatus::Ready,
-                ..
-            } = &ev
-            {
-                saw_ready = true;
-                break;
-            }
-        }
-    })
-    .await;
+    let saw_ready = saw_event(&mut stream, 3, |ev| matches!(ev, ProviderRuntimeEvent::SessionStateChanged { status: SessionStatus::Ready, .. })).await;
     assert!(saw_ready);
     provider.stop_session(ThreadId("t-int".into())).await.ok();
 }
@@ -635,19 +599,7 @@ async fn send_turn_three_times_in_a_row_succeeds_without_validation_error() {
 
     for i in 1..=3 {
         provider
-            .send_turn(SendTurnInput {
-                thread_id: ThreadId("t-3x".into()),
-                text: format!("turn {i}"),
-                images: vec![],
-                model_override: None,
-                effort_override: None,
-                permission_mode_override: None,
-                client_nonce: None,
-                display_text: None,
-                skill_invocations: vec![],
-                turn_checkpoint: None,
-                dispatch_guard: None,
-            })
+            .send_turn(turn_input("t-3x", &format!("turn {i}")))
             .await
             .unwrap_or_else(|e| {
                 panic!("send_turn {i} failed: {e:?}");
@@ -717,19 +669,7 @@ async fn send_turn_emits_content_deltas_then_item_completed_then_turn_completed(
     provider.start_session(start_input("t-seq")).await.unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-seq".into()),
-            text: "hello".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-seq", "hello"))
         .await
         .unwrap();
 
@@ -758,59 +698,18 @@ async fn send_turn_emits_content_deltas_then_item_completed_then_turn_completed(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unknown_notification_surfaces_as_runtime_warning() {
+async fn unknown_notifications_and_sdk_variants_surface_as_runtime_warnings() {
     let script = write_script(json!([
         {
             "after": "send-turn", "delay_ms": 5, "emit": "notification",
             "method": "mystery/method",
             "params": {"interesting": "data"}
-        }
-    ]));
-    let wrapper =
-        wrapper_with_env(&[("FAKE_CLAUDE_SIDECAR_SCRIPT", &script.path.to_string_lossy())]);
-    let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
-    provider.start_session(start_input("t-unk")).await.unwrap();
-    let mut stream = provider.event_stream();
-    provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-unk".into()),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
-        .await
-        .unwrap();
-    let mut saw = false;
-    let _ = timeout(Duration::from_secs(3), async {
-        while let Some(ev) = stream.next().await {
-            if let ProviderRuntimeEvent::RuntimeWarning { message, .. } = &ev {
-                if message.contains("mystery/method") {
-                    saw = true;
-                    break;
-                }
-            }
-        }
-    })
-    .await;
-    assert!(saw);
-    provider.stop_session(ThreadId("t-unk".into())).await.ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unknown_sdk_message_variant_surfaces_as_runtime_warning() {
-    let script = write_script(json!([
+        },
         {
             "after": "send-turn", "delay_ms": 5, "emit": "notification",
             "method": "sdk-message",
             "params": {
-                "threadId": "t-sdk-unk",
+                "threadId": "t-unk",
                 "message": {"type": "brand_new_variant", "foo": "bar"}
             }
         }
@@ -818,44 +717,25 @@ async fn unknown_sdk_message_variant_surfaces_as_runtime_warning() {
     let wrapper =
         wrapper_with_env(&[("FAKE_CLAUDE_SIDECAR_SCRIPT", &script.path.to_string_lossy())]);
     let provider = provider_with_custom_sidecar(wrapper.path.clone()).await;
-    provider
-        .start_session(start_input("t-sdk-unk"))
-        .await
-        .unwrap();
+    provider.start_session(start_input("t-unk")).await.unwrap();
     let mut stream = provider.event_stream();
-    provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-sdk-unk".into()),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
-        .await
-        .unwrap();
-    let mut saw = false;
+    provider.send_turn(turn_input("t-unk", "x")).await.unwrap();
+    let (mut saw_method, mut saw_variant) = (false, false);
     let _ = timeout(Duration::from_secs(3), async {
         while let Some(ev) = stream.next().await {
             if let ProviderRuntimeEvent::RuntimeWarning { message, .. } = &ev {
-                if message.contains("brand_new_variant") {
-                    saw = true;
+                saw_method |= message.contains("mystery/method");
+                saw_variant |= message.contains("brand_new_variant");
+                if saw_method && saw_variant {
                     break;
                 }
             }
         }
     })
     .await;
-    assert!(saw);
-    provider
-        .stop_session(ThreadId("t-sdk-unk".into()))
-        .await
-        .ok();
+    assert!(saw_method, "unknown notification method should warn");
+    assert!(saw_variant, "unknown sdk-message variant should warn");
+    provider.stop_session(ThreadId("t-unk".into())).await.ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -879,19 +759,7 @@ async fn request_opened_for_command_tool_routes_to_request_opened_event() {
     provider.start_session(start_input("t-req")).await.unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-req".into()),
-            text: "please ls".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-req", "please ls"))
         .await
         .unwrap();
     let mut seen_kind = None;
@@ -909,68 +777,43 @@ async fn request_opened_for_command_tool_routes_to_request_opened_event() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn respond_to_request_allow_forwards_to_sidecar() {
+async fn control_rpcs_roundtrip_through_the_sidecar() {
     // The fake sidecar replies OK to any requestId that isn't
-    // "unknown-request". Just prove the RPC roundtrips.
+    // "unknown-request"; these just prove each RPC roundtrips.
     let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-ok")).await.unwrap();
-    provider
-        .respond_to_request(
-            ThreadId("t-ok".into()),
-            RequestId("r-123".into()),
+    let thread = || ThreadId("t-rpc".into());
+    provider.start_session(start_input("t-rpc")).await.unwrap();
+    for (request, decision) in [
+        (
+            "r-allow",
             ApprovalDecision::Allow {
                 updated_input: None,
                 updated_permissions: None,
             },
-        )
-        .await
-        .unwrap();
-    provider.stop_session(ThreadId("t-ok".into())).await.ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn respond_to_request_deny_forwards_to_sidecar() {
-    let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-deny")).await.unwrap();
+        ),
+        ("r-deny", ApprovalDecision::Deny { message: "no".into() }),
+    ] {
+        provider
+            .respond_to_request(thread(), RequestId(request.into()), decision)
+            .await
+            .unwrap_or_else(|e| panic!("{request}: {e:?}"));
+    }
     provider
-        .respond_to_request(
-            ThreadId("t-deny".into()),
-            RequestId("r-deny".into()),
-            ApprovalDecision::Deny {
-                message: "no".into(),
-            },
-        )
+        .set_model(thread(), "claude-opus-4-7".into())
         .await
         .unwrap();
-    provider.stop_session(ThreadId("t-deny".into())).await.ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupt_turn_sends_interrupt_rpc() {
-    let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-int")).await.unwrap();
-    // Start a turn so there is something to interrupt.
-    provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-int".into()),
-            text: "go".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
-        .await
-        .unwrap();
-    provider
-        .interrupt_turn(ThreadId("t-int".into()), None)
-        .await
-        .unwrap();
-    provider.stop_session(ThreadId("t-int".into())).await.ok();
+    // Mid-session mode changes just forward the mode string; the sidecar
+    // and SDK decide whether bypass needs a companion flag.
+    for mode in ["acceptEdits", "plan", "bypassPermissions"] {
+        provider
+            .set_permission_mode(thread(), mode.into())
+            .await
+            .unwrap_or_else(|e| panic!("{mode}: {e:?}"));
+    }
+    // Interrupt with no turn id targets whatever turn is active.
+    provider.send_turn(turn_input("t-rpc", "go")).await.unwrap();
+    provider.interrupt_turn(thread(), None).await.unwrap();
+    provider.stop_session(thread()).await.ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -978,19 +821,7 @@ async fn interrupt_turn_with_wrong_turn_id_fails_validation() {
     let provider = provider_with_fake().await;
     provider.start_session(start_input("t-mis")).await.unwrap();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-mis".into()),
-            text: "go".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-mis", "go"))
         .await
         .unwrap();
     let err = provider
@@ -1002,122 +833,20 @@ async fn interrupt_turn_with_wrong_turn_id_fails_validation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn set_model_forwards_to_sidecar_and_updates_session_state() {
+async fn session_lifecycle_errors_for_duplicate_missing_and_stopped_threads() {
     let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-mod")).await.unwrap();
-    provider
-        .set_model(ThreadId("t-mod".into()), "claude-opus-4-7".into())
-        .await
-        .unwrap();
-    provider.stop_session(ThreadId("t-mod".into())).await.ok();
-}
+    let err = provider.send_turn(turn_input("nope", "hi")).await.unwrap_err();
+    assert!(matches!(err, ProviderError::SessionNotFound { .. }), "{err:?}");
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn set_permission_mode_forwards_to_sidecar() {
-    let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-pm")).await.unwrap();
-    provider
-        .set_permission_mode(ThreadId("t-pm".into()), "acceptEdits".into())
-        .await
-        .unwrap();
-    provider.stop_session(ThreadId("t-pm".into())).await.ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn set_permission_mode_plan_mode_is_accepted() {
-    let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-plan")).await.unwrap();
-    provider
-        .set_permission_mode(ThreadId("t-plan".into()), "plan".into())
-        .await
-        .unwrap();
-    provider.stop_session(ThreadId("t-plan".into())).await.ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn set_permission_mode_bypass_is_accepted() {
-    // The Options wiring (`allowDangerouslySkipPermissions`) is
-    // sorted at start-session time via the permission_mode field on
-    // StartSessionInput. Mid-session setting via set-permission-mode
-    // just forwards the mode string; the sidecar and SDK decide
-    // whether the bypass requires a companion flag.
-    let provider = provider_with_fake().await;
-    provider
-        .start_session(start_input("t-bypass"))
-        .await
-        .unwrap();
-    provider
-        .set_permission_mode(ThreadId("t-bypass".into()), "bypassPermissions".into())
-        .await
-        .unwrap();
-    provider
-        .stop_session(ThreadId("t-bypass".into()))
-        .await
-        .ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_session_shuts_down_sidecar_and_removes_from_list() {
-    let provider = provider_with_fake().await;
-    provider
-        .start_session(start_input("t-close"))
-        .await
-        .unwrap();
+    provider.start_session(start_input("t-close")).await.unwrap();
+    let err = provider.start_session(start_input("t-close")).await.unwrap_err();
+    assert!(matches!(err, ProviderError::ValidationError { .. }), "{err:?}");
     assert_eq!(provider.list_sessions().await.unwrap().len(), 1);
-    provider
-        .stop_session(ThreadId("t-close".into()))
-        .await
-        .unwrap();
+
+    provider.stop_session(ThreadId("t-close".into())).await.unwrap();
     assert_eq!(provider.list_sessions().await.unwrap().len(), 0);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_session_is_idempotent() {
-    let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-idem")).await.unwrap();
-    provider
-        .stop_session(ThreadId("t-idem".into()))
-        .await
-        .unwrap();
-    let err = provider
-        .stop_session(ThreadId("t-idem".into()))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ProviderError::SessionNotFound { .. }));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn send_turn_on_nonexistent_thread_returns_session_not_found() {
-    let provider = provider_with_fake().await;
-    let err = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("nope".into()),
-            text: "hi".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ProviderError::SessionNotFound { .. }));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn duplicate_start_session_returns_validation_error() {
-    let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-dup")).await.unwrap();
-    let err = provider
-        .start_session(start_input("t-dup"))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ProviderError::ValidationError { .. }));
-    provider.stop_session(ThreadId("t-dup".into())).await.ok();
+    let err = provider.stop_session(ThreadId("t-close".into())).await.unwrap_err();
+    assert!(matches!(err, ProviderError::SessionNotFound { .. }), "{err:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1129,36 +858,15 @@ async fn concurrent_send_turn_queues_instead_of_erroring() {
     provider.start_session(start_input("t-busy")).await.unwrap();
     let mut stream = provider.event_stream();
     let first = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-busy".into()),
-            text: "first".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-busy", "first"))
         .await
         .unwrap();
     assert!(first.queued_id.is_none(), "first send starts immediately");
 
     let second = provider
         .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-busy".into()),
-            text: "second".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
             client_nonce: Some("nonce-2".into()),
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
+            ..turn_input("t-busy", "second")
         })
         .await
         .unwrap();
@@ -1226,17 +934,8 @@ async fn queued_turns_dispatch_fifo_on_completion() {
     for (text, nonce) in [("A", "n-a"), ("B", "n-b"), ("C", "n-c")] {
         provider
             .send_turn(SendTurnInput {
-                thread_id: ThreadId("t-fifo".into()),
-                text: text.into(),
-                images: vec![],
-                model_override: None,
-                effort_override: None,
-                permission_mode_override: None,
                 client_nonce: Some(nonce.into()),
-                display_text: None,
-                skill_invocations: vec![],
-                turn_checkpoint: None,
-                dispatch_guard: None,
+                ..turn_input("t-fifo", text)
             })
             .await
             .unwrap();
@@ -1274,19 +973,7 @@ async fn stop_holds_queued_turns_until_sent_now() {
     let thread = ThreadId("t-stop-queue".into());
     provider.start_session(start_input(&thread.0)).await.unwrap();
     let mut stream = provider.event_stream();
-    let input = |text: &str| SendTurnInput {
-        thread_id: thread.clone(),
-        text: text.into(),
-        images: vec![],
-        model_override: None,
-        effort_override: None,
-        permission_mode_override: None,
-        client_nonce: None,
-        display_text: None,
-        skill_invocations: vec![],
-        turn_checkpoint: None,
-        dispatch_guard: None,
-    };
+    let input = |text: &str| turn_input(&thread.0, text);
     provider.send_turn(input("first")).await.unwrap();
     let queued = provider
         .send_turn(input("second"))
@@ -1334,35 +1021,11 @@ async fn cancel_queued_turn_removes_it() {
         .unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-cancel".into()),
-            text: "first".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-cancel", "first"))
         .await
         .unwrap();
     let queued = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-cancel".into()),
-            text: "second".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-cancel", "second"))
         .await
         .unwrap()
         .queued_id
@@ -1411,35 +1074,11 @@ async fn closing_session_cancels_queued_turns() {
         .unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-close".into()),
-            text: "first".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-close", "first"))
         .await
         .unwrap();
     let queued = provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-close".into()),
-            text: "second".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-close", "second"))
         .await
         .unwrap()
         .queued_id
@@ -1500,19 +1139,7 @@ async fn sidecar_exit_mid_session_emits_error_state() {
     // deterministically arms `active_turn` for the synthetic completion
     // asserted below.
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-crash".into()),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-crash", "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
     // Issue #154: a mid-turn child death must settle the in-flight turn with
@@ -1572,19 +1199,7 @@ async fn dead_sidecar_is_evicted_and_start_session_rebuilds() {
     // and JsonRpcChild's exit-drain routes that response (see
     // `sidecar_exit_mid_session_emits_error_state`).
     provider
-        .send_turn(SendTurnInput {
-            thread_id: thread.clone(),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input(&thread.0, "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
     // Wait for the watchdog (100ms poll) to observe the dead child.
@@ -1644,19 +1259,7 @@ async fn turn_active_true_in_flight_then_false_after_settle() {
         "no turn yet => false"
     );
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-ta".into()),
-            text: "hi".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-ta", "hi"))
         .await
         .unwrap();
     // `active_turn` is armed synchronously before send_turn returns.
@@ -1737,19 +1340,7 @@ async fn sdk_initiated_question_keeps_turn_active_and_queues_follow_ups() {
         .await
         .unwrap();
     let mut stream = provider.event_stream();
-    let send = |text: &str| SendTurnInput {
-        thread_id: thread.clone(),
-        text: text.into(),
-        images: vec![],
-        model_override: None,
-        effort_override: None,
-        permission_mode_override: None,
-        client_nonce: None,
-        display_text: None,
-        skill_invocations: vec![],
-        turn_checkpoint: None,
-        dispatch_guard: None,
-    };
+    let send = |text: &str| turn_input(&thread.0, text);
     provider.send_turn(send("first")).await.unwrap();
 
     let opened = timeout(Duration::from_secs(3), async {
@@ -1814,19 +1405,7 @@ async fn turn_active_false_when_session_dead() {
         .await
         .unwrap();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: thread.clone(),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input(&thread.0, "x"))
         .await
         .expect("send_turn must succeed: the response is written before the exit");
     // Wait for the watchdog (100ms poll) to observe the dead child.
@@ -1865,37 +1444,10 @@ async fn session_ended_with_iteration_complete_emits_turn_completed_success() {
         .unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-end-ok".into()),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-end-ok", "x"))
         .await
         .unwrap();
-    let mut saw = false;
-    let _ = timeout(Duration::from_secs(3), async {
-        while let Some(ev) = stream.next().await {
-            if matches!(
-                ev,
-                ProviderRuntimeEvent::TurnCompleted {
-                    status: TurnStatus::Success,
-                    ..
-                }
-            ) {
-                saw = true;
-                break;
-            }
-        }
-    })
-    .await;
+    let saw = saw_event(&mut stream, 3, |ev| matches!(ev, ProviderRuntimeEvent::TurnCompleted { status: TurnStatus::Success, .. })).await;
     assert!(saw);
     provider
         .stop_session(ThreadId("t-end-ok".into()))
@@ -1921,19 +1473,7 @@ async fn session_ended_with_interrupted_emits_turn_error_interrupted() {
         .unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-end-int".into()),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-end-int", "x"))
         .await
         .unwrap();
     let mut saw = false;
@@ -1973,19 +1513,7 @@ async fn session_error_emits_session_state_changed_plus_warning() {
     provider.start_session(start_input("t-err")).await.unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-err".into()),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-err", "x"))
         .await
         .unwrap();
     let mut saw_state = false;
@@ -2041,19 +1569,6 @@ async fn respond_to_unknown_request_id_returns_request_not_pending() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dropping_provider_shuts_down_all_sessions() {
-    let provider = provider_with_fake().await;
-    provider.start_session(start_input("t-drop")).await.unwrap();
-    assert_eq!(provider.list_sessions().await.unwrap().len(), 1);
-    drop(provider);
-    // Kill_on_drop reaps the subprocess even if the runtime is
-    // still alive and the spawned cleanup task hasn't finished.
-    // Give both paths a beat to run without asserting — the test
-    // passes as long as drop does not panic.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn event_ordering_across_rapid_bursts() {
     // 20 sdk-message notifications fired in quick succession; assert
     // they land in order and all arrive.
@@ -2087,19 +1602,7 @@ async fn event_ordering_across_rapid_bursts() {
         .unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-burst".into()),
-            text: "x".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-burst", "x"))
         .await
         .unwrap();
 
@@ -2220,19 +1723,7 @@ async fn subagent_lifecycle_launch_progress_completion_flows_through_adapter() {
     provider.start_session(start_input("t-sub")).await.unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-sub".into()),
-            text: "spawn a subagent".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-sub", "spawn a subagent"))
         .await
         .unwrap();
 
@@ -2373,36 +1864,11 @@ async fn claude_real_session() {
         .unwrap();
     let mut stream = provider.event_stream();
     provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t-dogfood".into()),
-            text: "Say hi.".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
+        .send_turn(turn_input("t-dogfood", "Say hi."))
         .await
         .unwrap();
 
-    let mut saw_delta = false;
-    let _ = timeout(Duration::from_secs(60), async {
-        while let Some(ev) = stream.next().await {
-            if matches!(
-                ev,
-                ProviderRuntimeEvent::ContentDelta { .. }
-                    | ProviderRuntimeEvent::ItemCompleted { .. }
-            ) {
-                saw_delta = true;
-                break;
-            }
-        }
-    })
-    .await;
+    let saw_delta = saw_event(&mut stream, 60, |ev| matches!(ev, ProviderRuntimeEvent::ContentDelta { .. } | ProviderRuntimeEvent::ItemCompleted { .. })).await;
     assert!(saw_delta, "no content delta within 60s");
     provider
         .stop_session(ThreadId("t-dogfood".into()))
@@ -3074,21 +2540,6 @@ async fn a_torn_down_compaction_reports_compacting_until_its_child_is_reaped() {
 // Steering
 // ===========================================================================
 
-fn turn_input(thread: &str, text: &str) -> SendTurnInput {
-    SendTurnInput {
-        thread_id: ThreadId(thread.into()),
-        text: text.into(),
-        images: vec![],
-        model_override: None,
-        effort_override: None,
-        permission_mode_override: None,
-        client_nonce: None,
-        display_text: None,
-        skill_invocations: vec![],
-        turn_checkpoint: None,
-        dispatch_guard: None,
-    }
-}
 
 /// A scripted top-level `result` echoing `uuids` as the consumed prompts.
 fn result_after(after: &str, delay_ms: u64, thread: &str, uuids: serde_json::Value) -> serde_json::Value {

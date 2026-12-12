@@ -9,11 +9,12 @@ import { PanelHeader } from "./panel-header";
 afterEach(() => cleanup());
 
 describe("PanelHeader", () => {
-  it("ships two documented heights, not one", () => {
+  it("ships two documented heights with the same padding, gap and slot, and no rule unless asked", () => {
     render(
       <>
         <PanelHeader variant="floating" data-testid="floating" />
         <PanelHeader variant="inline" data-testid="inline" />
+        <PanelHeader className="border-b border-line" data-testid="ruled" />
       </>,
     );
     const floating = screen.getByTestId("floating");
@@ -25,65 +26,35 @@ describe("PanelHeader", () => {
     expect(geometryFingerprint(floating)).not.toBe(
       geometryFingerprint(inline),
     );
-  });
-
-  it("draws no rule under either variant unless the caller asks for one", () => {
-    render(
-      <>
-        <PanelHeader variant="floating" data-testid="floating" />
-        <PanelHeader variant="inline" data-testid="inline" />
-        <PanelHeader className="border-b border-line" data-testid="ruled" />
-      </>,
-    );
-    // Space and type separate a header from its content. A call site that
-    // genuinely needs the seam asks for it.
-    expect(screen.getByTestId("floating").className).not.toMatch(/border-b/);
-    expect(screen.getByTestId("inline").className).not.toMatch(/border-b/);
+    for (const header of [floating, inline]) {
+      expect(header).toHaveAttribute("data-slot", "panel-header");
+      expect(header).toHaveClass("items-center", "gap-2", "px-2.5");
+      // Space and type separate a header from its content. A call site that
+      // genuinely needs the seam asks for it.
+      expect(header.className).not.toMatch(/border-b/);
+    }
     expect(screen.getByTestId("ruled")).toHaveClass("border-b", "border-line");
   });
 
-  it("gives every adopting header the same padding, gap and slot", () => {
-    render(
-      <>
-        <PanelHeader variant="floating" data-testid="floating" />
-        <PanelHeader variant="inline" data-testid="inline" />
-      </>,
-    );
-    for (const id of ["floating", "inline"]) {
-      const header = screen.getByTestId(id);
-      expect(header).toHaveAttribute("data-slot", "panel-header");
-      expect(header).toHaveClass("items-center", "gap-2", "px-2.5");
-    }
-  });
-
-  it("defaults to inline, the in-flow case", () => {
-    render(<PanelHeader data-testid="header" />);
-    expect(screen.getByTestId("header")).toHaveAttribute(
-      "data-variant",
-      "inline",
-    );
-    expect(screen.getByTestId("header")).toHaveClass("h-9");
-  });
-
-  it("lets a caller override an inset without losing the height", () => {
-    // Dense pane chrome (the browser toolbar) needs tighter padding; it
-    // must not have to re-declare the height to get it.
-    render(<PanelHeader className="px-1" data-testid="header" />);
-    const header = screen.getByTestId("header");
-    expect(header).toHaveClass("px-1", "h-9");
-    expect(header).not.toHaveClass("px-2.5");
-  });
-
-  it("renders a header landmark, or delegates with asChild", () => {
+  it("defaults to an inline header landmark that keeps its height under an inset override or asChild", () => {
     const { container } = render(
       <>
-        <PanelHeader data-testid="own" />
+        <PanelHeader data-testid="header" />
+        {/* Dense pane chrome (the browser toolbar) needs tighter padding; it
+            must not have to re-declare the height to get it. */}
+        <PanelHeader className="px-1" data-testid="dense" />
         <PanelHeader asChild>
           <div data-testid="delegated" />
         </PanelHeader>
       </>,
     );
+    const header = screen.getByTestId("header");
+    expect(header).toHaveAttribute("data-variant", "inline");
+    expect(header).toHaveClass("h-9");
     expect(container.querySelector("header")).not.toBeNull();
+    const dense = screen.getByTestId("dense");
+    expect(dense).toHaveClass("px-1", "h-9");
+    expect(dense).not.toHaveClass("px-2.5");
     expect(screen.getByTestId("delegated").tagName).toBe("DIV");
     expect(screen.getByTestId("delegated")).toHaveClass("h-9");
   });

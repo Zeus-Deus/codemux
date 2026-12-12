@@ -67,14 +67,7 @@ beforeEach(() => usePaneZoomStore.setState({ zoomedPaneBySurface: {} }));
 afterEach(() => cleanup());
 
 describe("PaneContainer zoom", () => {
-  it("renders every pane of the split when nothing is zoomed", async () => {
-    render(<PaneContainer workspace={workspace("top")} />, { wrapper: TooltipProvider });
-    await screen.findByTestId("term-s-left");
-    expect(visibility()).toEqual({ left: "true", top: "true", bottom: "true" });
-    expect(document.querySelector("[data-pane-zoom-chip]")).toBeNull();
-  });
-
-  it("fills the surface with the zoomed pane and keeps the rest mounted but hidden", async () => {
+  it("fills the surface with the zoomed pane, keeps the rest mounted but hidden, and restores from the chip", async () => {
     usePaneZoomStore.setState({ zoomedPaneBySurface: { "sf-1": "top" } });
     render(<PaneContainer workspace={workspace("top")} />, { wrapper: TooltipProvider });
     await screen.findByTestId("term-s-left");
@@ -82,16 +75,10 @@ describe("PaneContainer zoom", () => {
     expect(visibility()).toEqual({ left: "false", top: "true", bottom: "false" });
     const outer = document.querySelector<HTMLElement>('[data-split-pane-id="outer"]')!;
     expect(outer.style.gridTemplateColumns).toBe("1fr");
-    expect(document.querySelector("[data-pane-zoom-chip]")).toBeInTheDocument();
-  });
-
-  it("restores the split from the Zoomed chip", async () => {
-    usePaneZoomStore.setState({ zoomedPaneBySurface: { "sf-1": "top" } });
-    render(<PaneContainer workspace={workspace("top")} />, { wrapper: TooltipProvider });
-    await screen.findByTestId("term-s-left");
 
     fireEvent.click(document.querySelector("[data-pane-zoom-chip]")!);
     expect(visibility()).toEqual({ left: "true", top: "true", bottom: "true" });
+    expect(document.querySelector("[data-pane-zoom-chip]")).toBeNull();
   });
 
   it("ends the zoom once focus moves to another pane", async () => {

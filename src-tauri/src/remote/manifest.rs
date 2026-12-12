@@ -223,29 +223,30 @@ mod tests {
     }
 
     #[test]
-    fn write_and_read_roundtrip() {
+    fn write_read_and_remove_an_owner_only_manifest() {
         let dir = private_tempdir();
         let path = dir.path().join("manifest.json");
+        // Removing a non-existent manifest is fine.
+        remove(&path).unwrap();
         let manifest = Manifest::new("http://127.0.0.1:1234".into(), "test-host".into());
         write(&path, &manifest).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "manifest must be 0600, got {mode:o}");
 
         let loaded = read(&path).unwrap().unwrap();
         assert_eq!(loaded.endpoint, manifest.endpoint);
         assert_eq!(loaded.secret, manifest.secret);
         assert_eq!(loaded.host_id, manifest.host_id);
         assert_eq!(loaded.owner_id, None);
+
+        remove(&path).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
-    fn read_missing_returns_none() {
+    fn read_missing_returns_none_without_creating_state() {
         let dir = private_tempdir();
-        let path = dir.path().join("nope.json");
-        assert!(read(&path).unwrap().is_none());
-    }
-
-    #[test]
-    fn read_missing_state_does_not_create_it() {
-        let dir = private_tempdir();
+        assert!(read(&dir.path().join("nope.json")).unwrap().is_none());
         let state = dir.path().join("missing-state");
         assert!(read(&state.join("manifest.json")).unwrap().is_none());
         assert!(!state.exists());
@@ -302,30 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn remove_idempotent() {
-        let dir = private_tempdir();
-        let path = dir.path().join("manifest.json");
-        // Removing a non-existent manifest is fine.
-        remove(&path).unwrap();
-        // After writing, remove works.
-        let manifest = Manifest::new("http://127.0.0.1:1".into(), "h".into());
-        write(&path, &manifest).unwrap();
-        assert!(path.exists());
-        remove(&path).unwrap();
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn manifest_file_mode_is_0600() {
-        let dir = private_tempdir();
-        let path = dir.path().join("manifest.json");
-        let m = Manifest::new("http://127.0.0.1:1".into(), "h".into());
-        write(&path, &m).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "manifest must be 0600, got {mode:o}");
-    }
-
-    #[test]
     fn stale_temp_symlink_cannot_redirect_manifest_write() {
         let state = private_tempdir();
         let outside = private_tempdir();
@@ -360,18 +337,10 @@ mod tests {
     }
 
     #[test]
-    fn pid_alive_for_self() {
-        let me = std::process::id();
-        assert!(pid_alive(me), "our own pid must be alive");
-    }
-
-    #[test]
-    fn pid_alive_for_bogus_pid_is_false() {
-        // PID 0 is the kernel scheduler on Linux; kill(0, 0) returns
-        // success but means "all processes in our pgroup," which isn't
-        // what we want to test. Pick a value that's almost certainly
-        // not in use.
-        let very_high_pid = i32::MAX as u32 - 1;
-        assert!(!pid_alive(very_high_pid));
+    fn pid_alive_only_for_running_processes() {
+        assert!(pid_alive(std::process::id()), "our own pid must be alive");
+        // PID 0 would mean "all processes in our pgroup" to kill(0, 0); pick
+        // a value that's almost certainly not in use instead.
+        assert!(!pid_alive(i32::MAX as u32 - 1));
     }
 }

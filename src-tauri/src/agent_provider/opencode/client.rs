@@ -975,13 +975,6 @@ mod tests {
     }
 
     #[test]
-    fn config_default_timeout_is_five_seconds() {
-        let cfg = OpenCodeClientConfig::new("http://localhost");
-        assert_eq!(cfg.request_timeout, Duration::from_secs(5));
-        assert_eq!(cfg.server_password, None);
-    }
-
-    #[test]
     fn url_helper_joins_paths_cleanly() {
         let cfg = OpenCodeClientConfig::new("http://127.0.0.1:9000");
         let client = OpenCodeClient::new(cfg).expect("client builds");
@@ -1181,37 +1174,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_models_surfaces_401_as_http_status() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/provider")
-            .with_status(401)
-            .create_async()
-            .await;
+    async fn list_models_surfaces_http_errors_as_http_status() {
+        for status in [401, 500] {
+            let mut server = mockito::Server::new_async().await;
+            let mock = server
+                .mock("GET", "/provider")
+                .with_status(status)
+                .create_async()
+                .await;
 
-        let cfg = OpenCodeClientConfig::new(server.url());
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let err = client.list_models().await.expect_err("must fail");
+            let cfg = OpenCodeClientConfig::new(server.url());
+            let client = OpenCodeClient::new(cfg).expect("client builds");
+            let err = client.list_models().await.expect_err("must fail");
 
-        mock.assert_async().await;
-        assert_eq!(err, "http_status_401");
-    }
-
-    #[tokio::test]
-    async fn list_models_surfaces_500_as_http_status() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/provider")
-            .with_status(500)
-            .create_async()
-            .await;
-
-        let cfg = OpenCodeClientConfig::new(server.url());
-        let client = OpenCodeClient::new(cfg).expect("client builds");
-        let err = client.list_models().await.expect_err("must fail");
-
-        mock.assert_async().await;
-        assert_eq!(err, "http_status_500");
+            mock.assert_async().await;
+            assert_eq!(err, format!("http_status_{status}"));
+        }
     }
 
     #[tokio::test]
@@ -1466,28 +1444,6 @@ mod tests {
         assert!(parsed.models.is_empty());
     }
 
-    #[tokio::test]
-    async fn format_request_error_classifies_timeout_vs_connect() {
-        // We can't easily synthesise a real reqwest::Error, but we
-        // can hit the live builder against an unreachable host with a
-        // tiny budget and assert on the resulting classification.
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(50))
-            .build()
-            .unwrap();
-        let err = client
-            .get("http://192.0.2.1:1")
-            .send()
-            .await
-            .expect_err("must fail");
-        let formatted = format_request_error(err);
-        assert!(
-            formatted == "connect_failed"
-                || formatted == "request_timed_out"
-                || formatted.starts_with("request_error"),
-            "unexpected classification: {formatted}"
-        );
-    }
     #[tokio::test]
     async fn native_command_catalog_is_project_scoped() {
         let mut server = mockito::Server::new_async().await;

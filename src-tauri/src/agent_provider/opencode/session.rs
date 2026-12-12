@@ -6471,41 +6471,22 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn respond_to_request_posts_permissions_endpoint() {
-        let mut server = Server::new_async().await;
-        let mock = server
-            .mock("POST", "/session/sess_1/permissions/perm_1")
-            .match_body(r#"{"response":"once"}"#)
-            .with_status(200)
-            .with_body("true")
-            .create_async()
-            .await;
-        let (session, _tx, _rx) = mock_session(server.url(), "pw".into(), "sess_1").await;
-        session
-            .respond_to_request(
-                RequestId("perm_1".into()),
-                ApprovalDecision::Allow {
-                    updated_input: None,
-                    updated_permissions: None,
-                },
-            )
-            .await
-            .expect("respond succeeds");
-        mock.assert_async().await;
-    }
-
-    #[tokio::test]
-    async fn respond_to_request_targets_child_session_for_subagent_permission() {
+    async fn respond_to_request_posts_to_the_permission_s_own_session() {
         // A subagent's approval must POST to the CHILD session id the
         // SSE listener recorded for that permission, not the root.
         let mut server = Server::new_async().await;
-        let mock = server
-            .mock("POST", "/session/ses_child/permissions/per_1")
-            .match_body(r#"{"response":"once"}"#)
-            .with_status(200)
-            .with_body("true")
-            .create_async()
-            .await;
+        let mut mocks = Vec::new();
+        for path in ["/session/sess_1/permissions/perm_1", "/session/ses_child/permissions/per_1"] {
+            mocks.push(
+                server
+                    .mock("POST", path)
+                    .match_body(r#"{"response":"once"}"#)
+                    .with_status(200)
+                    .with_body("true")
+                    .create_async()
+                    .await,
+            );
+        }
         let (session, _tx, _rx) = mock_session(server.url(), "pw".into(), "sess_1").await;
         // Simulate the SSE listener having recorded the child permission.
         session
@@ -6513,18 +6494,21 @@ pub(crate) mod tests {
             .lock()
             .await
             .record_permission("per_1".into(), "ses_child".into());
-        session
-            .respond_to_request(
-                RequestId("per_1".into()),
-                ApprovalDecision::Allow {
-                    updated_input: None,
-                    updated_permissions: None,
-                },
-            )
-            .await
-            .expect("respond succeeds");
-        // The mock only matches the child-session URL.
-        mock.assert_async().await;
+        for request in ["perm_1", "per_1"] {
+            session
+                .respond_to_request(
+                    RequestId(request.into()),
+                    ApprovalDecision::Allow {
+                        updated_input: None,
+                        updated_permissions: None,
+                    },
+                )
+                .await
+                .expect("respond succeeds");
+        }
+        for mock in mocks {
+            mock.assert_async().await;
+        }
     }
 
     #[tokio::test]

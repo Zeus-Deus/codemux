@@ -1390,54 +1390,22 @@ mod tests {
     fn fallback_includes_core_roster() {
         let caps = claude_fallback_capabilities();
         let ids: Vec<&str> = caps.models.iter().map(|m| m.id.as_str()).collect();
-        assert!(ids.contains(&"claude-fable-5"));
-        assert!(ids.contains(&"claude-opus-4-7"));
-        assert!(ids.contains(&"claude-sonnet-4-6"));
-        assert!(ids.contains(&"claude-haiku-4-5"));
+        for id in ["claude-fable-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5"] {
+            assert!(ids.contains(&id), "{id} should be in the maintained list");
+        }
         assert_eq!(caps.effort_granularity, EffortGranularity::PerSession);
-    }
-
-    #[test]
-    fn maintained_list_includes_fable_5() {
-        let caps = claude_fallback_capabilities();
-        let fable = caps
-            .models
-            .iter()
-            .find(|m| m.id == "claude-fable-5")
-            .expect("Fable 5 should be present in the maintained list");
-        assert_eq!(fable.default_effort.as_deref(), Some("high"));
-        assert!(fable.supports_adaptive_thinking);
-        assert!(
-            fable
-                .prompt_injected_effort_levels
-                .contains(&"ultrathink".to_string())
-        );
-        assert!(
-            fable.context_window_options.iter().any(|o| o.value == "1m"),
-            "bare Fable id should offer the 1M context window"
-        );
         // The recommended default stays Opus 4.8 — `models()[0]` feeds
         // `defaultModelId` on the frontend when capabilities are served
         // from the fallback bundle.
         assert_eq!(caps.models[0].id, "claude-opus-4-8");
-    }
-
-    #[test]
-    fn opus_47_has_ultrathink_and_1m() {
-        let caps = claude_fallback_capabilities();
-        let opus = caps.models.iter().find(|m| m.id == "claude-opus-4-7").unwrap();
-        assert!(opus.prompt_injected_effort_levels.contains(&"ultrathink".into()));
-        assert!(opus.context_window_options.iter().any(|o| o.value == "1m"));
-        let default_ctx = opus
-            .context_window_options
-            .iter()
-            .find(|o| o.is_default)
-            .unwrap();
-        // Highest-is-default rule (Stage C follow-up): the larger
-        // context window is now flagged as the default across every
-        // multi-option Claude model.
-        assert_eq!(default_ctx.value, "1m");
-        assert_eq!(opus.default_effort.as_deref(), Some("high"));
+        let find = |id: &str| caps.models.iter().find(|m| m.id == id).unwrap();
+        for id in ["claude-fable-5", "claude-opus-4-7"] {
+            assert!(
+                find(id).prompt_injected_effort_levels.contains(&"ultrathink".to_string()),
+                "{id} should offer ultrathink"
+            );
+        }
+        assert!(find("claude-fable-5").supports_adaptive_thinking);
     }
 
     #[test]
@@ -1508,32 +1476,19 @@ mod tests {
     }
 
     #[test]
-    fn resolve_api_model_id_appends_1m_bracket() {
-        assert_eq!(
-            resolve_claude_api_model_id("claude-opus-4-7", Some("1m")),
-            "claude-opus-4-7[1m]"
-        );
-    }
-
-    #[test]
-    fn resolve_api_model_id_passthrough_for_default_and_null() {
-        assert_eq!(
-            resolve_claude_api_model_id("claude-opus-4-7", Some("200k")),
-            "claude-opus-4-7"
-        );
-        assert_eq!(resolve_claude_api_model_id("claude-opus-4-7", None), "claude-opus-4-7");
-        assert_eq!(resolve_claude_api_model_id("claude-sonnet-4-6", Some("")), "claude-sonnet-4-6");
-    }
-
-    #[test]
-    fn resolve_api_model_id_never_double_appends_a_pinned_suffix() {
-        // The deployed CLI reports ids with the window already pinned
-        // (`claude-fable-5[1m]`) — resolving `"1m"` against one must be
-        // a no-op, not `claude-fable-5[1m][1m]`.
-        assert_eq!(
-            resolve_claude_api_model_id("claude-fable-5[1m]", Some("1m")),
-            "claude-fable-5[1m]"
-        );
+    fn resolve_api_model_id_appends_only_a_non_default_1m_bracket() {
+        for (id, window, expected) in [
+            ("claude-opus-4-7", Some("1m"), "claude-opus-4-7[1m]"),
+            ("claude-opus-4-7", Some("200k"), "claude-opus-4-7"),
+            ("claude-opus-4-7", None, "claude-opus-4-7"),
+            ("claude-sonnet-4-6", Some(""), "claude-sonnet-4-6"),
+            // The deployed CLI reports ids with the window already pinned
+            // (`claude-fable-5[1m]`) — resolving `"1m"` against one must be
+            // a no-op, not `claude-fable-5[1m][1m]`.
+            ("claude-fable-5[1m]", Some("1m"), "claude-fable-5[1m]"),
+        ] {
+            assert_eq!(resolve_claude_api_model_id(id, window), expected, "{id} {window:?}");
+        }
     }
 
     #[test]
@@ -1595,28 +1550,13 @@ mod tests {
                 Some("high"),
                 "{id} default effort must match the CLI's `(default)` marker"
             );
+            // Highest-is-default rule: flagships offer 1M and default to it.
+            let default_ctx = m.context_window_options.iter().find(|o| o.is_default);
+            assert_eq!(default_ctx.map(|o| o.value.as_str()), Some("1m"), "{id} default window");
         }
     }
 
     // ── Live-harvest mapping tests ───────────────────────────────────
-
-    #[test]
-    fn maintained_list_includes_opus_4_8() {
-        let caps = claude_fallback_capabilities();
-        let opus48 = caps
-            .models
-            .iter()
-            .find(|m| m.id == "claude-opus-4-8")
-            .expect("Opus 4.8 should be present in the maintained list");
-        assert_eq!(opus48.default_effort.as_deref(), Some("high"));
-        assert!(
-            opus48
-                .context_window_options
-                .iter()
-                .any(|o| o.value == "1m"),
-            "Opus 4.8 should support the 1M context window"
-        );
-    }
 
     #[test]
     fn family_inference_from_id_handles_each_known_prefix() {
@@ -1789,12 +1729,13 @@ mod tests {
 
     #[test]
     fn merge_carries_the_correct_provider_chrome() {
-        // The merged bundle should serve the same effort label map,
-        // permission modes, and granularity as the fallback bundle.
-        let caps = build_capabilities_from_live(vec![]);
-        assert_eq!(caps.effort_granularity, EffortGranularity::PerSession);
-        assert_eq!(caps.default_permission_mode.as_deref(), Some("bypassPermissions"));
-        assert!(caps.permission_modes.iter().any(|m| m.value == "bypassPermissions"));
+        // Both merged bundles (API and SDK harvest) should serve the same
+        // permission modes and granularity as the fallback bundle.
+        for caps in [build_capabilities_from_live(vec![]), build_capabilities_from_sdk(vec![])] {
+            assert_eq!(caps.effort_granularity, EffortGranularity::PerSession);
+            assert_eq!(caps.default_permission_mode.as_deref(), Some("bypassPermissions"));
+            assert!(caps.permission_modes.iter().any(|m| m.value == "bypassPermissions"));
+        }
     }
 
     #[test]
@@ -2271,16 +2212,6 @@ mod tests {
         let live = vec![sdk_model("claude-opus-9-9", "", &["high"], None, None)];
         let caps = build_capabilities_from_sdk(live);
         assert_eq!(caps.models[0].label, "claude-opus-9-9");
-    }
-
-    #[test]
-    fn sdk_merge_carries_provider_chrome_through() {
-        let caps = build_capabilities_from_sdk(vec![]);
-        assert_eq!(caps.effort_granularity, EffortGranularity::PerSession);
-        assert_eq!(
-            caps.default_permission_mode.as_deref(),
-            Some("bypassPermissions")
-        );
     }
 
     // ── Description backfill (resolved-version blurbs) ────────────────

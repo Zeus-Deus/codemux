@@ -313,37 +313,28 @@ describe("WorkflowRunCard — terminal summary rows", () => {
     expect(useUIStore.getState().rightPanelTabs["ws-1"]).toBe("orchestration");
   });
 
-  it("renders a failed summary row with the failure tone", () => {
-    const item = workflowItem({ status: "failed", agentCount: 5, durationMs: 12000 });
+  it.each([
+    ["failed", /Workflow failed/, true],
+    ["stopped", /Workflow stopped/, false],
+  ] as const)("renders a %s summary row with its tone", (status, label, failureTone) => {
+    const item = workflowItem({ status, agentCount: 2, durationMs: 4000 });
     const { container } = render(
       <WorkflowRunCard item={item} approval={null} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText(/Workflow failed/)).toBeInTheDocument();
-    expect(container.querySelector(".text-bad")).not.toBeNull();
-  });
-
-  it("renders a stopped summary row with a muted tone", () => {
-    const item = workflowItem({ status: "stopped", agentCount: 2, durationMs: 4000 });
-    const { container } = render(
-      <WorkflowRunCard item={item} approval={null} onDecide={vi.fn()} />,
-    );
-    expect(screen.getByText(/Workflow stopped/)).toBeInTheDocument();
-    expect(container.querySelector(".text-bad")).toBeNull();
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(container.querySelector(".text-bad") !== null).toBe(failureTone);
   });
 });
 
 describe("formatCompactTokens", () => {
-  it("renders small counts as plain integers", () => {
-    expect(formatCompactTokens(42)).toBe("42");
-    expect(formatCompactTokens(0)).toBe("0");
-  });
-
-  it("renders thousands with a K suffix", () => {
-    expect(formatCompactTokens(12000)).toBe("12K");
-  });
-
-  it("renders millions with an M suffix, dropping a trailing .0", () => {
-    expect(formatCompactTokens(2_900_000)).toBe("2.9M");
-    expect(formatCompactTokens(3_000_000)).toBe("3M");
+  it.each([
+    [0, "0"],
+    [42, "42"],
+    [12000, "12K"],
+    // Millions drop a trailing .0.
+    [2_900_000, "2.9M"],
+    [3_000_000, "3M"],
+  ])("formats %i as %s", (count, text) => {
+    expect(formatCompactTokens(count)).toBe(text);
   });
 });

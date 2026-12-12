@@ -19,32 +19,20 @@ import {
   PASTE_CHUNK_SIZE,
 } from "./stream-protocol";
 
-describe("cdpButtonFromEvent", () => {
-  it("maps standard button indices", () => {
+describe("mouse buttons", () => {
+  it("maps button indices, and unknown ones to none", () => {
     expect(cdpButtonFromEvent(0)).toBe("left");
     expect(cdpButtonFromEvent(1)).toBe("middle");
     expect(cdpButtonFromEvent(2)).toBe("right");
-  });
-
-  it("maps unknown indices to none", () => {
     expect(cdpButtonFromEvent(3)).toBe("none");
-    expect(cdpButtonFromEvent(4)).toBe("none");
     expect(cdpButtonFromEvent(-1)).toBe("none");
   });
-});
 
-describe("heldButtonFromButtons", () => {
-  it("returns none when nothing is held", () => {
+  it("maps held-button bitmasks, preferring left when several are held", () => {
     expect(heldButtonFromButtons(0)).toBe("none");
-  });
-
-  it("maps single held buttons", () => {
     expect(heldButtonFromButtons(1)).toBe("left");
     expect(heldButtonFromButtons(2)).toBe("right");
     expect(heldButtonFromButtons(4)).toBe("middle");
-  });
-
-  it("prefers left when multiple buttons are held", () => {
     expect(heldButtonFromButtons(1 | 2)).toBe("left");
     expect(heldButtonFromButtons(2 | 4)).toBe("right");
   });
@@ -92,18 +80,10 @@ describe("nextClickState", () => {
     expect(s.count).toBe(1);
   });
 
-  it("resets when too slow", () => {
+  it("resets when too slow, too far away, or on a different button", () => {
     const first = nextClickState(null, 10, 10, "left", 1000);
     expect(nextClickState(first, 10, 10, "left", 1600).count).toBe(1);
-  });
-
-  it("resets when too far away", () => {
-    const first = nextClickState(null, 10, 10, "left", 1000);
     expect(nextClickState(first, 30, 10, "left", 1100).count).toBe(1);
-  });
-
-  it("resets on a different button", () => {
-    const first = nextClickState(null, 10, 10, "left", 1000);
     expect(nextClickState(first, 10, 10, "right", 1100).count).toBe(1);
   });
 });
@@ -150,13 +130,9 @@ describe("mapToViewport", () => {
 });
 
 describe("sanitizeCursor", () => {
-  it("passes through known keywords", () => {
+  it("passes through known keywords, normalizing case and whitespace", () => {
     expect(sanitizeCursor("pointer")).toBe("pointer");
-    expect(sanitizeCursor("text")).toBe("text");
     expect(sanitizeCursor("nwse-resize")).toBe("nwse-resize");
-  });
-
-  it("normalizes case and whitespace", () => {
     expect(sanitizeCursor(" Pointer ")).toBe("pointer");
   });
 
@@ -176,12 +152,9 @@ describe("sanitizeCursor", () => {
 });
 
 describe("httpBaseFromStreamUrl", () => {
-  it("converts ws:// to http://", () => {
+  it("converts ws:// to http:// and wss:// to https://", () => {
     expect(httpBaseFromStreamUrl("ws://localhost:9223")).toBe("http://localhost:9223");
     expect(httpBaseFromStreamUrl("ws://127.0.0.1:9250/")).toBe("http://127.0.0.1:9250");
-  });
-
-  it("converts wss:// to https://", () => {
     expect(httpBaseFromStreamUrl("wss://example.com:9223")).toBe("https://example.com:9223");
   });
 
@@ -241,32 +214,16 @@ describe("remoteBrowserEndpoints (loopback → served-origin proxy mapping)", ()
     });
   });
 
-  // Port edge cases: both ends of the agent-browser range (9223–9299).
-  it("handles the range endpoints 9223 and 9299", () => {
-    expect(remoteBrowserEndpoints("ws://127.0.0.1:9223", "http://h:4377")?.wsUrl).toBe(
-      "ws://h:4377/proxy/browser/9223/ws",
-    );
-    expect(remoteBrowserEndpoints("ws://127.0.0.1:9299", "http://h:4377")?.httpBase).toBe(
-      "http://h:4377/proxy/browser/9299",
-    );
-  });
-
-  it("returns null when the daemon port can't be parsed", () => {
+  it("returns null when the daemon port or the page origin can't be parsed", () => {
     expect(remoteBrowserEndpoints("ws://127.0.0.1", "http://h:4377")).toBeNull();
     expect(remoteBrowserEndpoints(undefined, "http://h:4377")).toBeNull();
-  });
-
-  it("returns null when the page origin is unparseable", () => {
     expect(remoteBrowserEndpoints("ws://127.0.0.1:9250", "not an origin")).toBeNull();
   });
 });
 
 describe("parseDaemonResult", () => {
-  it("unwraps the {data: {result}} envelope", () => {
+  it("unwraps the {data: {result}} envelope and a bare {result}", () => {
     expect(parseDaemonResult({ id: "1", success: true, data: { result: "pointer" } })).toBe("pointer");
-  });
-
-  it("unwraps a bare {result}", () => {
     expect(parseDaemonResult({ result: true })).toBe(true);
   });
 

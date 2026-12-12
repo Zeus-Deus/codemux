@@ -203,12 +203,14 @@ afterEach(() => {
   resetAppStore();
 });
 
-describe("SidebarInbox — domain deltas touch only their own subscribers", () => {
-  it("re-renders only the card whose git metadata moved", async () => {
-    await mountInbox();
+type Delta = Parameters<ReturnType<typeof useAppStore.getState>["applyAppStateDelta"]>[1];
 
-    await act(async () => {
-      useAppStore.getState().applyAppStateDelta(101, {
+describe("SidebarInbox — domain deltas touch only their own subscribers", () => {
+  it.each<{ name: string; delta: Delta; touched: string | null }>([
+    {
+      name: "git metadata moved",
+      touched: "ws-2",
+      delta: {
         domain: "workspace_git",
         workspace_id: "ws-2",
         git: {
@@ -220,53 +222,35 @@ describe("SidebarInbox — domain deltas touch only their own subscribers", () =
           git_deletions: 0,
           git_changed_files: 0,
         },
-      });
-    });
-    await flush();
-
-    expect(cardRenders["ws-2"]).toBeGreaterThan(0);
-    expect(cardRenders["ws-1"] ?? 0).toBe(0);
-    expect(cardRenders["ws-3"] ?? 0).toBe(0);
-  });
-
-  it("leaves every card alone for a domain no card reads", async () => {
-    await mountInbox();
-
-    await act(async () => {
-      useAppStore.getState().applyAppStateDelta(101, {
+      },
+    },
+    {
+      name: "pane status changed",
+      touched: "ws-3",
+      delta: { domain: "pane_status", pane_id: "pane-ws-3", status: "working" },
+    },
+    {
+      name: "a domain no card reads",
+      touched: null,
+      delta: {
         domain: "detected_ports",
         ports: [
-          {
-            port: 5173,
-            pid: 42,
-            process_name: "vite",
-            workspace_id: null,
-            label: null,
-            source: null,
-          },
+          { port: 5173, pid: 42, process_name: "vite", workspace_id: null, label: null, source: null },
         ],
-      });
-    });
-    await flush();
-
-    for (const id of IDS) expect(cardRenders[id] ?? 0).toBe(0);
-  });
-
-  it("re-renders only the card owning the pane whose status changed", async () => {
+      },
+    },
+  ])("re-renders only the owning card: $name", async ({ delta, touched }) => {
     await mountInbox();
 
     await act(async () => {
-      useAppStore.getState().applyAppStateDelta(101, {
-        domain: "pane_status",
-        pane_id: "pane-ws-3",
-        status: "working",
-      });
+      useAppStore.getState().applyAppStateDelta(101, delta);
     });
     await flush();
 
-    expect(cardRenders["ws-3"]).toBeGreaterThan(0);
-    expect(cardRenders["ws-1"] ?? 0).toBe(0);
-    expect(cardRenders["ws-2"] ?? 0).toBe(0);
+    for (const id of IDS) {
+      if (id === touched) expect(cardRenders[id]).toBeGreaterThan(0);
+      else expect(cardRenders[id] ?? 0).toBe(0);
+    }
   });
 
   it("keeps every card memoized across a no-op full snapshot", async () => {

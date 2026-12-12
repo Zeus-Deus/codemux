@@ -654,50 +654,41 @@ mod tests {
     const HOUR: i64 = 60 * 60 * 1000;
 
     #[test]
-    fn plan_arms_at_reported_reset_plus_grace() {
-        assert_eq!(
-            plan_auto_resume(NOW, Some(NOW + HOUR), true, 0),
-            Some(NOW + HOUR + RESUME_GRACE_MS)
-        );
-        assert_eq!(
-            plan_auto_resume(NOW, Some(NOW + HOUR), true, MAX_AUTO_ATTEMPTS - 1),
-            Some(NOW + HOUR + RESUME_GRACE_MS)
-        );
+    fn plan_arms_at_reported_reset_plus_grace_within_limits() {
+        let armed = Some(NOW + HOUR + RESUME_GRACE_MS);
+        for (reset, enabled, attempts, expected) in [
+            (Some(NOW + HOUR), true, 0, armed),
+            (Some(NOW + HOUR), true, MAX_AUTO_ATTEMPTS - 1, armed),
+            (Some(NOW + 26 * HOUR), true, 0, Some(NOW + 26 * HOUR + RESUME_GRACE_MS)),
+            // Disabled.
+            (Some(NOW + HOUR), false, 0, None),
+            // Unknown or past reset.
+            (None, true, 0, None),
+            (Some(NOW), true, 0, None),
+            (Some(NOW - 1), true, 0, None),
+            // Beyond the max wait.
+            (Some(NOW + 26 * HOUR + 1), true, 0, None),
+            (Some(NOW + 7 * 24 * HOUR), true, 0, None),
+            // Attempts exhausted.
+            (Some(NOW + HOUR), true, MAX_AUTO_ATTEMPTS, None),
+            (Some(NOW + HOUR), true, 99, None),
+        ] {
+            assert_eq!(
+                plan_auto_resume(NOW, reset, enabled, attempts),
+                expected,
+                "reset={reset:?} enabled={enabled} attempts={attempts}"
+            );
+        }
     }
 
     #[test]
-    fn plan_refuses_when_disabled() {
-        assert_eq!(plan_auto_resume(NOW, Some(NOW + HOUR), false, 0), None);
-    }
-
-    #[test]
-    fn plan_refuses_unknown_or_past_reset() {
-        assert_eq!(plan_auto_resume(NOW, None, true, 0), None);
-        assert_eq!(plan_auto_resume(NOW, Some(NOW), true, 0), None);
-        assert_eq!(plan_auto_resume(NOW, Some(NOW - 1), true, 0), None);
-    }
-
-    #[test]
-    fn plan_refuses_reset_beyond_max_wait() {
-        assert!(plan_auto_resume(NOW, Some(NOW + 26 * HOUR), true, 0).is_some());
-        assert_eq!(plan_auto_resume(NOW, Some(NOW + 26 * HOUR + 1), true, 0), None);
-        assert_eq!(plan_auto_resume(NOW, Some(NOW + 7 * 24 * HOUR), true, 0), None);
-    }
-
-    #[test]
-    fn plan_refuses_once_attempts_are_exhausted() {
-        assert_eq!(
-            plan_auto_resume(NOW, Some(NOW + HOUR), true, MAX_AUTO_ATTEMPTS),
-            None
-        );
-        assert_eq!(plan_auto_resume(NOW, Some(NOW + HOUR), true, 99), None);
-    }
-
-    #[test]
-    fn resume_text_quotes_the_interrupted_request() {
+    fn resume_text_quotes_the_interrupted_request_or_just_continues() {
         let text = build_usage_resume_text(Some("Refactor the parser"));
         assert!(text.starts_with(USAGE_RESUME_NOTE_PREFIX));
         assert!(text.ends_with("The interrupted request was:]\n\nRefactor the parser"));
+        // Without a prior message there is nothing to quote.
+        assert_eq!(build_usage_resume_text(None), "Continue.");
+        assert_eq!(build_usage_resume_text(Some("   ")), "Continue.");
     }
 
     #[test]
@@ -720,12 +711,6 @@ mod tests {
 
         let exact = "a".repeat(MAX_QUOTED_REQUEST_CHARS);
         assert!(build_usage_resume_text(Some(&exact)).ends_with(&exact));
-    }
-
-    #[test]
-    fn resume_text_without_a_prior_message_just_continues() {
-        assert_eq!(build_usage_resume_text(None), "Continue.");
-        assert_eq!(build_usage_resume_text(Some("   ")), "Continue.");
     }
 
     #[test]

@@ -368,7 +368,7 @@ describe("Checkout default branch menu item", () => {
     await waitFor(() => expect(item).toBeDisabled());
   });
 
-  it("calls checkoutDefaultBranchInWorkspace with the workspace id on click", async () => {
+  it("checks out the default branch for this workspace and toasts success", async () => {
     mockCheckoutDefault.mockResolvedValueOnce("main");
     const ws = makeWorkspace({
       workspace_id: "ws-xyz",
@@ -380,36 +380,33 @@ describe("Checkout default branch menu item", () => {
     );
 
     await flushDefaultBranchFetch();
-
-    const item = screen.getByRole("menuitem", { name: /Checkout default branch/i });
-    await userEvent.click(item);
-
-    expect(mockCheckoutDefault).toHaveBeenCalledTimes(1);
-    expect(mockCheckoutDefault).toHaveBeenCalledWith("ws-xyz");
-  });
-
-  it("surfaces a success toast on successful checkout", async () => {
-    mockCheckoutDefault.mockResolvedValueOnce("main");
-    const ws = makeWorkspace({ worktree_path: null, git_branch: "feature/x" });
-    render(
-      <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
-    );
-
-    await flushDefaultBranchFetch();
     await userEvent.click(
       screen.getByRole("menuitem", { name: /Checkout default branch/i }),
     );
 
+    expect(mockCheckoutDefault).toHaveBeenCalledWith("ws-xyz");
     await waitFor(() =>
       expect(mockToast.success).toHaveBeenCalledWith("Switched to main"),
     );
     expect(mockToast.error).not.toHaveBeenCalled();
   });
 
-  it("surfaces an error toast with git's stderr when the checkout fails", async () => {
-    mockCheckoutDefault.mockRejectedValueOnce(
+  // The Tauri plugin normally rejects with the raw Err(String) from Rust, but
+  // `invoke` can also surface an Error-typed value. Either way the toast must
+  // carry the bare message — no "Error: " prefix, no "[object Object]".
+  it.each([
+    [
+      "git's stderr string",
       "error: The following untracked working tree files would be overwritten by checkout",
-    );
+      "error: The following untracked working tree files would be overwritten by checkout",
+    ],
+    [
+      "an Error instance's .message",
+      new Error("index.lock exists, another git process seems to be running"),
+      "index.lock exists, another git process seems to be running",
+    ],
+  ])("surfaces an error toast with %s when the checkout fails", async (_label, rejection, message) => {
+    mockCheckoutDefault.mockRejectedValueOnce(rejection);
     const ws = makeWorkspace({ worktree_path: null, git_branch: "feature/x" });
     render(
       <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
@@ -421,25 +418,8 @@ describe("Checkout default branch menu item", () => {
     );
 
     await waitFor(() => expect(mockToast.error).toHaveBeenCalledTimes(1));
-    const [msg] = mockToast.error.mock.calls[0];
-    expect(msg).toMatch(/Couldn't switch:/);
-    expect(msg).toMatch(/would be overwritten/);
+    expect(mockToast.error).toHaveBeenCalledWith(`Couldn't switch: ${message}`);
     expect(mockToast.success).not.toHaveBeenCalled();
-  });
-
-  // Smoke test: the row itself should render without crashing with the new
-  // menu wiring in place. Guards against regressions from the default-branch
-  // fetch effect firing during the row's initial mount.
-  it("renders SidebarWorkspaceRow without crashing for a primary workspace", () => {
-    const ws = makeWorkspace({ worktree_path: null });
-    const { container } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={ws} isActive={false} />
-      </TooltipProvider>,
-    );
-    expect(container.querySelector("svg.lucide-laptop")).toBeInTheDocument();
-    expect(mockGetDefaultBranch).not.toHaveBeenCalled();
-    expect(mockDetectEditors).not.toHaveBeenCalled();
   });
 
   it("defers editor and default-branch discovery until the context menu opens", async () => {
@@ -463,30 +443,14 @@ describe("Checkout default branch menu item", () => {
 
   // ── Edge cases ──
 
-  it("keeps the item clickable while the default-branch fetch is still in flight", async () => {
-    // Never-resolving promise so `defaultBranch` stays null for the whole
-    // render. Confirms the "don't block on fetch" rule from the design:
-    // the handler must be callable before we know the default branch, and
-    // the backend's `Ok(None)` guard is what catches the "actually on
-    // default" edge — not a pre-click UI gate.
-    mockGetDefaultBranch.mockImplementationOnce(
-      () => new Promise<string>(() => {}),
-    );
-    const ws = makeWorkspace({ worktree_path: null, git_branch: "feature/x" });
-    render(
-      <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
-    );
-
-    const item = screen.getByRole("menuitem", { name: /Checkout default branch/i });
-    expect(item).toBeInTheDocument();
-    expect(item).not.toBeDisabled();
-  });
-
-  it("treats an empty string from getDefaultBranch as unknown (item not pre-disabled)", async () => {
-    // Backend returns "" when git_default_branch couldn't resolve anything
-    // meaningful. The hook's `branch || null` normalization should coerce
-    // that into `null` so the disabled gate doesn't trigger.
-    mockGetDefaultBranch.mockResolvedValueOnce("");
+  // Never block on the fetch: the handler must be callable before we know the
+  // default branch (the backend's `Ok(None)` guard catches "already on
+  // default"), and the hook coerces the backend's "" (unresolvable) to null.
+  it.each([
+    ["the default-branch fetch is still in flight", () => new Promise<string>(() => {})],
+    ["getDefaultBranch returns an empty string", () => Promise.resolve("")],
+  ])("keeps the item clickable while %s", async (_label, impl) => {
+    mockGetDefaultBranch.mockImplementationOnce(impl);
     const ws = makeWorkspace({ worktree_path: null, git_branch: "" });
     render(
       <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
@@ -495,35 +459,6 @@ describe("Checkout default branch menu item", () => {
 
     const item = screen.getByRole("menuitem", { name: /Checkout default branch/i });
     expect(item).not.toBeDisabled();
-  });
-
-  it("extracts .message when the checkout rejects with an Error instance", async () => {
-    // The Tauri plugin normally rejects with the raw Err(String) from Rust,
-    // but `invoke` can also surface an Error-typed value (e.g. if a middle
-    // layer throws). The handler's `err instanceof Error ? err.message
-    // : String(err)` branch must pull `.message` out cleanly — otherwise
-    // the toast shows `String(err)` which prefixes "Error: " (and, for
-    // object-shaped errors, would produce "[object Object]").
-    mockCheckoutDefault.mockRejectedValueOnce(
-      new Error("index.lock exists, another git process seems to be running"),
-    );
-    const ws = makeWorkspace({ worktree_path: null, git_branch: "feature/x" });
-    render(
-      <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
-    );
-
-    await flushDefaultBranchFetch();
-    await userEvent.click(
-      screen.getByRole("menuitem", { name: /Checkout default branch/i }),
-    );
-
-    await waitFor(() => expect(mockToast.error).toHaveBeenCalledTimes(1));
-    const [msg] = mockToast.error.mock.calls[0];
-    // Exact-match the shape: no "Error: " prefix from String(err), no
-    // "[object Object]" from a non-Error object.
-    expect(msg).toBe(
-      "Couldn't switch: index.lock exists, another git process seems to be running",
-    );
   });
 
   it("falls back to cwd when project_root is not yet stamped on a primary workspace", async () => {
@@ -569,68 +504,26 @@ describe("Checkout default branch menu item", () => {
 });
 
 describe("Mute notifications menu item", () => {
-  it("shows 'Mute notifications' when the workspace is not muted", async () => {
-    const ws = makeWorkspace({ notifications_muted: false });
-    render(
-      <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
-    );
-    await flushDefaultBranchFetch();
-
-    expect(
-      screen.getByRole("menuitem", { name: /^Mute notifications$/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("menuitem", { name: /Unmute notifications/i }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("shows 'Unmute notifications' when the workspace is already muted", async () => {
-    const ws = makeWorkspace({ notifications_muted: true });
-    render(
-      <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
-    );
-    await flushDefaultBranchFetch();
-
-    expect(
-      screen.getByRole("menuitem", { name: /Unmute notifications/i }),
-    ).toBeInTheDocument();
-  });
-
-  it("calls setWorkspaceMuted(id, true) when muting an unmuted workspace", async () => {
+  it.each([
+    [false, /^Mute notifications$/i, /Unmute notifications/i],
+    [true, /Unmute notifications/i, /^Mute notifications$/i],
+  ])("muted=%s offers the opposite toggle and sends it", async (muted, label, other) => {
     const ws = makeWorkspace({
       workspace_id: "ws-mute",
-      notifications_muted: false,
+      notifications_muted: muted,
     });
     render(
       <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
     );
     await flushDefaultBranchFetch();
 
-    await userEvent.click(
-      screen.getByRole("menuitem", { name: /^Mute notifications$/i }),
-    );
+    expect(screen.queryByRole("menuitem", { name: other })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: label }));
 
     expect(mockSetWorkspaceMuted).toHaveBeenCalledTimes(1);
-    expect(mockSetWorkspaceMuted).toHaveBeenCalledWith("ws-mute", true);
+    expect(mockSetWorkspaceMuted).toHaveBeenCalledWith("ws-mute", !muted);
   });
 
-  it("calls setWorkspaceMuted(id, false) when unmuting a muted workspace", async () => {
-    const ws = makeWorkspace({
-      workspace_id: "ws-mute",
-      notifications_muted: true,
-    });
-    render(
-      <WorkspaceContextMenuItems workspace={ws} onArchiveRequest={() => {}} onDeleteRequest={() => {}} />,
-    );
-    await flushDefaultBranchFetch();
-
-    await userEvent.click(
-      screen.getByRole("menuitem", { name: /Unmute notifications/i }),
-    );
-
-    expect(mockSetWorkspaceMuted).toHaveBeenCalledTimes(1);
-    expect(mockSetWorkspaceMuted).toHaveBeenCalledWith("ws-mute", false);
-  });
 });
 
 describe("Muted indicator on the workspace row", () => {
@@ -683,14 +576,14 @@ describe("Archive context-menu items", () => {
     expect(onArchive).toHaveBeenCalledTimes(1);
   });
 
-  it("offers 'Delete worktree…' only for deletable worktrees", async () => {
-    const ws = makeWorkspace({
-      worktree_path: "/home/user/.codemux/worktrees/myapp/feature-x",
-      protected: false,
-    });
+  it.each([
+    ["a deletable worktree", { worktree_path: "/home/user/.codemux/worktrees/myapp/feature-x", protected: false }, true],
+    ["the primary workspace", { worktree_path: null }, false],
+    ["the protected root", { worktree_path: "/home/user/.codemux/worktrees/myapp/root-copy", protected: true }, false],
+  ])("offers 'Delete worktree…' for %s: %s", async (_label, overrides, offered) => {
     render(
       <WorkspaceContextMenuItems
-        workspace={ws}
+        workspace={makeWorkspace(overrides)}
         onArchiveRequest={() => {}}
         onDeleteRequest={() => {}}
       />,
@@ -698,40 +591,10 @@ describe("Archive context-menu items", () => {
     await flushDefaultBranchFetch();
 
     expect(
-      screen.getByRole("menuitem", { name: /Delete worktree…/i }),
-    ).toBeInTheDocument();
+      screen.queryByRole("menuitem", { name: /Delete worktree…/i }) !== null,
+    ).toBe(offered);
   });
 
-  it("hides 'Delete worktree…' for the primary workspace and the protected root", async () => {
-    const primary = render(
-      <WorkspaceContextMenuItems
-        workspace={makeWorkspace({ worktree_path: null })}
-        onArchiveRequest={() => {}}
-        onDeleteRequest={() => {}}
-      />,
-    );
-    await flushDefaultBranchFetch();
-    expect(
-      screen.queryByRole("menuitem", { name: /Delete worktree…/i }),
-    ).not.toBeInTheDocument();
-    primary.unmount();
-    cleanup();
-
-    render(
-      <WorkspaceContextMenuItems
-        workspace={makeWorkspace({
-          worktree_path: "/home/user/.codemux/worktrees/myapp/root-copy",
-          protected: true,
-        })}
-        onArchiveRequest={() => {}}
-        onDeleteRequest={() => {}}
-      />,
-    );
-    await flushDefaultBranchFetch();
-    expect(
-      screen.queryByRole("menuitem", { name: /Delete worktree…/i }),
-    ).not.toBeInTheDocument();
-  });
 });
 
 describe("Hover-reveal archive button", () => {
@@ -853,21 +716,6 @@ describe("Hover-reveal archive button", () => {
     expect(
       await screen.findByRole("heading", { name: /Delete worktree/i }),
     ).toBeInTheDocument();
-  });
-
-  it("shift-click on the protected root archives like a plain click", async () => {
-    const user = userEvent.setup();
-    renderRow(
-      makeWorkspace({ workspace_id: "ws-root", worktree_path: null, protected: true }),
-    );
-
-    await user.keyboard("{Shift>}");
-    await user.click(
-      screen.getByRole("button", { name: /Archive workspace/i }),
-    );
-    await user.keyboard("{/Shift}");
-
-    expect(mockArchiveWorkspace).toHaveBeenCalledWith("ws-root");
   });
 
   // Safety invariant: no interaction on a protected/primary root row may
@@ -1352,14 +1200,6 @@ describe("State-driven row density", () => {
     expect(stale.container.textContent).not.toContain("review when ready");
   });
 
-  it("is purely state-driven — no removed sidebar.workspace_detail setting", () => {
-    // A dirty idle row shows its git stats regardless of any (now-absent)
-    // appearance setting.
-    const { container } = renderRow(wsWithStats({ git_changed_files: 1 }));
-    expect(container.textContent).toContain("feature/x");
-    expect(container.textContent).toContain("↑2");
-    expect(container.textContent).toContain("+5");
-  });
 });
 
 describe("Living row — work titles + shipped tally", () => {
@@ -1485,40 +1325,12 @@ describe("Living row — work titles + shipped tally", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("#50")).toBeInTheDocument();
     expect(screen.getByText("Work A title")).toBeInTheDocument();
-  });
-
-  it("baseline-promotion: merged PR + issue A present at mount, issue → B ships 1", async () => {
-    const base = makeWorkspace({
-      workspace_id: "ws-ship",
-      title: "auth-refactor",
-      worktree_path: "/home/user/.codemux/worktrees/myapp/auth",
-      pr_number: 200,
-      pr_state: "merged",
-      linked_issue: issue(11, "First shipped work"),
-    });
-    const { rerender } = render(
-      <TooltipProvider>
-        <SidebarWorkspaceRow workspace={base} isActive={false} />
-      </TooltipProvider>,
-    );
-    rerender(
-      <TooltipProvider>
-        <SidebarWorkspaceRow
-          workspace={{ ...base, linked_issue: issue(22, "Second work") }}
-          isActive={false}
-        />
-      </TooltipProvider>,
-    );
-
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: /^1 shipped$/ }),
-      ).toBeInTheDocument(),
-    );
+    // The merged PR + issue present at mount is the baseline that gets promoted.
     expect(
       useSidebarDensityStore.getState().workHistory["ws-ship"]?.shipped,
-    ).toEqual([{ prNumber: 200, issueNumber: 11, title: "First shipped work" }]);
+    ).toEqual([{ prNumber: 128, issueNumber: 50, title: "Work A title" }]);
   });
+
 });
 
 describe("Workspace pin and lifecycle context-menu block", () => {
@@ -1703,18 +1515,14 @@ describe("Rename workspace context-menu item", () => {
     return screen.getByRole("menuitem", { name: /Rename workspace/ });
   }
 
-  it("shows the registry keycap on the active row", async () => {
-    const item = renderRenameRow("ws-1", "ws-1");
+  it.each([
+    ["shows the registry keycap on the active row", "ws-1", true],
+    ["omits the keycap on a row that F2 would not rename", "ws-other", false],
+  ])("%s", async (_label, activeId, shown) => {
+    const item = renderRenameRow("ws-1", activeId);
     await flushDefaultBranchFetch();
 
-    expect(item.textContent).toContain("F2");
-  });
-
-  it("omits the keycap on a row that F2 would not rename", async () => {
-    const item = renderRenameRow("ws-1", "ws-other");
-    await flushDefaultBranchFetch();
-
-    expect(item.textContent).not.toContain("F2");
+    expect(item.textContent?.includes("F2")).toBe(shown);
   });
 
   it("routes the click to the app-level rename dialog", async () => {

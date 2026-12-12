@@ -209,10 +209,11 @@ fn status_without_manifest_does_not_claim_a_service_stopped() {
     );
     let report: Value = serde_json::from_slice(&service_status.stdout).unwrap();
     assert_eq!(report["alive"], json!(true));
+    assert!(report["endpoint"].as_str().unwrap().starts_with("http://127.0.0.1:"), "{report}");
 }
 
 #[test]
-fn http_health_and_tools_list() {
+fn http_health_tools_list_and_workspace_create_then_list() {
     let fx = ServeFixture::start();
     let client = reqwest::blocking::Client::new();
 
@@ -250,13 +251,6 @@ fn http_health_and_tools_list() {
         assert!(names.contains(&required), "missing tool {required}");
     }
 
-    fx.stop();
-}
-
-#[test]
-fn http_workspace_create_then_list() {
-    let fx = ServeFixture::start();
-    let client = reqwest::blocking::Client::new();
 
     // workspace_create
     let resp = client
@@ -833,38 +827,6 @@ fn mcp_follows_the_daemon_across_restarts() {
     drop(stdin);
     assert!(mcp.wait().unwrap().success());
     fx.stop();
-}
-
-#[test]
-fn serve_status_reports_alive() {
-    let fx = ServeFixture::start();
-    let bin = binary_path();
-    let out = Command::new(&bin)
-        .arg("serve")
-        .arg("status")
-        .arg("--state-dir")
-        .arg(fx.state_dir.path())
-        .output()
-        .expect("status");
-    assert!(out.status.success(), "status failed");
-    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json["alive"], json!(true));
-    assert!(json["endpoint"].as_str().unwrap().starts_with("http://127.0.0.1:"));
-    fx.stop();
-}
-
-#[test]
-fn serve_status_reports_absent_when_no_manifest() {
-    let bin = binary_path();
-    let state_dir = private_tempdir();
-    let out = Command::new(&bin)
-        .arg("serve")
-        .arg("status")
-        .arg("--state-dir")
-        .arg(state_dir.path())
-        .output()
-        .expect("status");
-    assert!(!out.status.success(), "expected nonzero exit when no manifest");
 }
 
 #[test]

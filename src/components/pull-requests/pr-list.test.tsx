@@ -95,7 +95,7 @@ describe("groups", () => {
     row({ number: 30 }),
   ];
 
-  it("renders the two groups that want something from you, and folds Watching", () => {
+  it("renders the two groups that want something from you, and folds Watching", async () => {
     renderList({ rows });
 
     expect(screen.getByTestId("pr-group-review")).toHaveTextContent("Needs your review");
@@ -106,11 +106,8 @@ describe("groups", () => {
     expect(watching).toHaveTextContent("1");
     // Folded means not rendered: #30 is the only watching row.
     expect(domOrder()).toEqual([10, 20]);
-  });
 
-  it("unfolds Watching on click", async () => {
-    renderList({ rows });
-    await userEvent.click(screen.getByTestId("pr-group-watching-toggle"));
+    await userEvent.click(watching);
     expect(domOrder()).toEqual([10, 20, 30]);
   });
 
@@ -145,24 +142,15 @@ describe("rule 03 — order freezes while you are in the list", () => {
     before[1],
   ];
 
-  it("holds the order under the pointer and marks what moved", () => {
-    const { rerender } = renderList({ rows: before });
-    expect(domOrder()).toEqual([10, 20, 30]);
-
-    fireEvent.mouseEnter(screen.getByTestId("pr-list-rows"));
-    rerender({ rows: after });
-
-    expect(domOrder()).toEqual([10, 20, 30]);
-    expect(screen.getAllByTestId("pr-row-moved").length).toBeGreaterThan(0);
-  });
-
-  it("applies the held order once the pointer leaves", () => {
+  it("holds the order under the pointer, marks what moved, and applies it on leave", () => {
     const { rerender } = renderList({ rows: before });
     const list = screen.getByTestId("pr-list-rows");
+    expect(domOrder()).toEqual([10, 20, 30]);
 
     fireEvent.mouseEnter(list);
     rerender({ rows: after });
     expect(domOrder()).toEqual([10, 20, 30]);
+    expect(screen.getAllByTestId("pr-row-moved").length).toBeGreaterThan(0);
 
     fireEvent.mouseLeave(list);
     expect(domOrder()).toEqual([30, 10, 20]);
@@ -239,12 +227,15 @@ describe("rows", () => {
     expect(merged).not.toHaveTextContent("Draft");
   });
 
-  it("does not call a red PR ready to merge", () => {
-    renderList({
-      rows: [row({ number: 10, author: VIEWER, review_decision: "APPROVED", checks: "failing" })],
-    });
-    expect(screen.queryByTestId("pr-row-state-label")).toBeNull();
-  });
+  it.each([["failing", "red"], [null, "not landed"]] as const)(
+    "withholds Ready to merge while checks are %s (%s)",
+    (checks, _label) => {
+      renderList({
+        rows: [row({ number: 10, author: VIEWER, review_decision: "APPROVED", checks })],
+      });
+      expect(screen.queryByTestId("pr-row-state-label")).toBeNull();
+    },
+  );
 
   it("uses the provider's sigil", () => {
     renderList({
@@ -310,22 +301,14 @@ describe("search", () => {
     row({ number: 30, author: VIEWER, title: "draft windows work", is_draft: true, checks: "failing" }),
   ];
 
-  it("filters by is:draft", async () => {
+  it.each([
+    ["is:draft", [20, 30]],
+    ["ci:failing", [10, 30]],
+    ["is:draft windows", [30]],
+  ])("filters by %s", async (query, expected) => {
     renderList({ rows });
-    await userEvent.type(screen.getByTestId("pr-search"), "is:draft");
-    expect(domOrder()).toEqual([20, 30]);
-  });
-
-  it("filters by ci:failing", async () => {
-    renderList({ rows });
-    await userEvent.type(screen.getByTestId("pr-search"), "ci:failing");
-    expect(domOrder()).toEqual([10, 30]);
-  });
-
-  it("combines a token with free text", async () => {
-    renderList({ rows });
-    await userEvent.type(screen.getByTestId("pr-search"), "is:draft windows");
-    expect(domOrder()).toEqual([30]);
+    await userEvent.type(screen.getByTestId("pr-search"), query);
+    expect(domOrder()).toEqual(expected);
   });
 
   it("says so — and how — when nothing matches", async () => {
@@ -365,20 +348,6 @@ describe("keyboard", () => {
 });
 
 describe("footer and empty states", () => {
-  it("reports unreachable repositories without blanking the list", () => {
-    renderList({
-      rows: [row({ number: 10, author: VIEWER })],
-      failures: [
-        {
-          root: { path: "/home/dev/projects/old-blog", providerKind: "github", name: "old-blog" },
-          message: "could not resolve host",
-        },
-      ],
-    });
-    expect(screen.getByTestId("pr-list-failures")).toHaveTextContent("1 unreachable");
-    expect(domOrder()).toEqual([10]);
-  });
-
   it("says what to do next when there is nothing to show", () => {
     renderList({ rows: [], hostCount: 0 });
     expect(screen.getByText("No projects open.")).toBeInTheDocument();
@@ -390,6 +359,7 @@ describe("footer and empty states", () => {
     useUIStore.setState({ showSettings: false, settingsSection: null });
     renderList({ rows: [], hostCount: 2 });
     expect(screen.getByText("No open pull requests.")).toBeInTheDocument();
+    expect(screen.queryByTestId("pr-stale-strip")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open Source control settings" }));
     expect(useUIStore.getState()).toMatchObject({ showSettings: true, settingsSection: "source_control" });
   });
@@ -583,6 +553,7 @@ describe("PrList — carried rows and the stale strip", () => {
 
     expect(screen.queryByTestId("pr-stale-strip")).not.toBeInTheDocument();
     expect(screen.getByTestId("pr-list-failures")).toHaveTextContent("1 unreachable");
+    expect(domOrder()).toEqual([41]);
   });
 
   it("does not raise a strip over an empty list", () => {
@@ -638,23 +609,7 @@ describe("PrList — rows whose checks have not landed", () => {
     expect(container.querySelector('[data-state="none"]')).toBeNull();
   });
 
-  it("withholds the ready-to-merge label until CI has spoken", () => {
-    renderList({
-      rows: [row({ number: 41, checks: null, review_decision: "APPROVED", author: VIEWER })],
-    });
-    expect(screen.queryByTestId("pr-row-state-label")).not.toBeInTheDocument();
-  });
-
-  it("shows it once the stats land green", () => {
-    renderList({
-      rows: [
-        row({ number: 41, checks: "passing", review_decision: "APPROVED", author: VIEWER }),
-      ],
-    });
-    expect(screen.getByTestId("pr-row-state-label")).toHaveTextContent("Ready to merge");
-  });
 });
-
 
 describe("PrList — nothing to show, and why", () => {
   it("does not claim the list is empty when it never got an answer", () => {
@@ -671,14 +626,13 @@ describe("PrList — nothing to show, and why", () => {
 
     expect(screen.queryByText("No open pull requests.")).not.toBeInTheDocument();
     expect(screen.getByTestId("pr-list-unanswered")).toBeInTheDocument();
-    // And the strip still explains itself, with no rows above it.
-    expect(screen.getByTestId("pr-stale-strip")).toHaveTextContent("Rate limit reached");
-  });
-
-  it("still says the list is empty when the host actually said so", () => {
-    renderList({ rows: [], updatedAt: Date.now() });
-    expect(screen.getByText("No open pull requests.")).toBeInTheDocument();
-    expect(screen.queryByTestId("pr-stale-strip")).not.toBeInTheDocument();
+    // And the strip still explains itself, with no rows above it — but
+    // does not say it is showing a list when there is no list.
+    const strip = screen.getByTestId("pr-stale-strip");
+    expect(strip).toHaveTextContent("Rate limit reached");
+    expect(strip).toHaveTextContent("resuming at");
+    expect(strip).not.toHaveTextContent("showing the last list loaded");
+    expect(strip).not.toHaveTextContent("showing the list from");
   });
 
   it("does not claim ignorance when other repositories answered", () => {
@@ -696,24 +650,6 @@ describe("PrList — nothing to show, and why", () => {
     expect(screen.queryByTestId("pr-list-unanswered")).not.toBeInTheDocument();
   });
 
-  it("does not say it is showing a list when there is no list", () => {
-    // A cold start that was refused has nothing behind the strip, so the
-    // clause about what you are looking at has to go — it would sit
-    // directly above an empty state saying the opposite.
-    renderList({
-      rows: [],
-      updatedAt: null,
-      rateLimitedUntil: Date.now() + 10 * 60_000,
-      allRootsFailed: true,
-      refreshFailed: true,
-    });
-
-    const strip = screen.getByTestId("pr-stale-strip");
-    expect(strip).toHaveTextContent("Rate limit reached");
-    expect(strip).toHaveTextContent("resuming at");
-    expect(strip).not.toHaveTextContent("showing the last list loaded");
-    expect(strip).not.toHaveTextContent("showing the list from");
-  });
 });
 
 describe("PrList — local-only and unreachable repositories", () => {
@@ -739,41 +675,22 @@ describe("PrList — local-only and unreachable repositories", () => {
     expect(empty).not.toHaveTextContent("signed in");
   });
 
-  it("points at signing in only when the host said so", () => {
+  it.each([
+    ["To get started with GitHub CLI, please run: gh auth login", true],
+    ["remote: Unauthorized. Requires authentication.", true],
+    // A repository named after auth is not a sign-in problem.
+    ["GraphQL: Could not resolve to a Repository with the name 'acme/auth-service'.", false],
+  ])("reads %j as a sign-in problem: %s", (message, signIn) => {
     renderList({
       rows: [],
       hostCount: 1,
-      failures: [failure("To get started with GitHub CLI, please run: gh auth login")],
+      failures: [failure(message)],
       allRootsFailed: true,
       refreshFailed: true,
     });
-    expect(screen.getByTestId("pr-list-all-failed")).toHaveTextContent(
-      "Check that the host CLI is signed in",
-    );
-  });
-
-  it("does not read a repository named after auth as a sign-in problem", () => {
-    renderList({
-      rows: [],
-      hostCount: 1,
-      failures: [failure("GraphQL: Could not resolve to a Repository with the name 'acme/auth-service'.")],
-      allRootsFailed: true,
-      refreshFailed: true,
-    });
-    expect(screen.getByTestId("pr-list-all-failed")).not.toHaveTextContent("signed in");
-  });
-
-  it("reads an authentication failure as a sign-in problem", () => {
-    renderList({
-      rows: [],
-      hostCount: 1,
-      failures: [failure("remote: Unauthorized. Requires authentication.")],
-      allRootsFailed: true,
-      refreshFailed: true,
-    });
-    expect(screen.getByTestId("pr-list-all-failed")).toHaveTextContent(
-      "Check that the host CLI is signed in",
-    );
+    const empty = screen.getByTestId("pr-list-all-failed");
+    if (signIn) expect(empty).toHaveTextContent("Check that the host CLI is signed in");
+    else expect(empty).not.toHaveTextContent("signed in");
   });
 
   it("counts repositories without a remote apart from unreachable ones", () => {

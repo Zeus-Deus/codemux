@@ -90,23 +90,14 @@ function emitFrame() {
   });
 }
 
-function setPresetBrowser(browserId: string, url = "https://example.com") {
+function setAppState(sessions: Pick<AppStateSnapshot, "browser_sessions" | "agent_browser_sessions">) {
   useAppStore.setState({
     appState: {
       schema_version: 1,
       active_workspace_id: "ws-1",
       workspaces: [],
       terminal_sessions: [],
-      browser_sessions: [{
-        browser_id: browserId,
-        title: "Example",
-        current_url: url,
-        history: [],
-        history_index: -1,
-        is_loading: false,
-        last_error: null,
-      }],
-      agent_browser_sessions: [],
+      ...sessions,
       notifications: [],
       detected_ports: [],
       pane_statuses: {},
@@ -119,6 +110,34 @@ function setPresetBrowser(browserId: string, url = "https://example.com") {
       config: {} as AppStateSnapshot["config"],
     },
   });
+}
+
+function setPresetBrowser(browserId: string, url = "https://example.com") {
+  setAppState({
+    browser_sessions: [{
+      browser_id: browserId,
+      title: "Example",
+      current_url: url,
+      history: [],
+      history_index: -1,
+      is_loading: false,
+      last_error: null,
+    }],
+    agent_browser_sessions: [],
+  });
+}
+
+/** Like vi.waitFor, but advances fake time in 50ms steps instead of waiting it out. */
+async function until(check: () => void, maxMs = 10_000) {
+  for (let elapsed = 0; ; elapsed += 50) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (elapsed >= maxMs) throw error;
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  }
 }
 
 beforeEach(() => {
@@ -153,8 +172,10 @@ afterEach(() => {
 });
 
 describe("BrowserPane start failures", () => {
+  // Fake timers make the pane's 1.5s/2s approval and preset polls instant.
+  beforeEach(() => { vi.useFakeTimers(); });
+
   it("shows a confirmation raised by an agent while the pane is connected", async () => {
-    vi.useFakeTimers();
     mocks.startBrowserStream.mockResolvedValue("ws://127.0.0.1:9223");
     renderPane();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
@@ -190,7 +211,7 @@ describe("BrowserPane start failures", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
     });
-    await vi.waitFor(() => expect(FakeWebSocket.urls).toHaveLength(1));
+    await until(() => expect(FakeWebSocket.urls).toHaveLength(1));
     expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith("browser-1", "c_123", true);
     expect(mocks.browserStreamBridgeEndpoints).toHaveBeenCalledTimes(1);
   });
@@ -215,13 +236,13 @@ describe("BrowserPane start failures", () => {
     renderPane();
     await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(screen.getByText("Approve plugin action")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve plugin action")).toBeInTheDocument());
     expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith("browser-1", "c_first", true);
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(1);
     expect(mocks.browserStreamBridgeEndpoints).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2));
+    await until(() => expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2));
     expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith("browser-1", "c_second", true);
   });
 
@@ -250,24 +271,24 @@ describe("BrowserPane start failures", () => {
       return null;
     });
     const pane = renderPane();
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     expect(FakeWebSocket.opened).toBe(1);
     act(emitFrame);
-    await vi.waitFor(() => expect(submitted).toBe(1));
-    await vi.waitFor(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
+    await until(() => expect(submitted).toBe(1));
+    await until(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2));
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     act(emitFrame);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(350); });
     expect(submitted).toBe(1);
     expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith("browser-1", "host_first", true);
 
     pane.unmount();
     renderPane();
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(3));
+    await until(() => expect(FakeWebSocket.opened).toBe(3));
     act(emitFrame);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(350); });
     expect(submitted).toBe(1);
     expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledWith("browser-1", "https://example.com", false);
   });
@@ -279,17 +300,17 @@ describe("BrowserPane start failures", () => {
     mocks.ensureBrowserPresetNavigation.mockResolvedValueOnce("failed").mockResolvedValue("completed");
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Preset navigation could not be confirmed. Check the page before retrying.")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Preset navigation could not be confirmed. Check the page before retrying.")).toBeInTheDocument());
     act(emitFrame);
     expect(screen.getByText("Preset navigation could not be confirmed. Check the page before retrying.")).toBeInTheDocument();
     expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2));
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
     expect(mocks.ensureBrowserPresetNavigation).toHaveBeenLastCalledWith(browserId, "https://example.com", true);
   });
 
@@ -303,16 +324,16 @@ describe("BrowserPane start failures", () => {
     mocks.browserPresetNavigationStatus.mockImplementation(async () => presetStatus);
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Browser approval is waiting on the host device.")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Browser approval is waiting on the host device.")).toBeInTheDocument());
     expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
     expect(mocks.browserStreamBridgeEndpoints).not.toHaveBeenCalled();
 
     presetStatus = "completed";
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2), { timeout: 3500 });
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
     expect(mocks.ensureBrowserPresetNavigation).toHaveBeenLastCalledWith(browserId, "https://example.com", false);
     expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
   });
@@ -344,19 +365,19 @@ describe("BrowserPane start failures", () => {
     const onStatusChange = vi.fn();
 
     const pane = render(<BrowserPane browserId={firstId} focused={false} visible onStatusChange={onStatusChange} />);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     const firstSocket = FakeWebSocket.lastSocket;
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Approve first browser")).toBeInTheDocument());
-    await vi.waitFor(() => expect(mocks.browserPresetNavigationStatus).toHaveBeenCalledWith(firstId));
+    await until(() => expect(screen.getByText("Approve first browser")).toBeInTheDocument());
+    await until(() => expect(mocks.browserPresetNavigationStatus).toHaveBeenCalledWith(firstId));
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith(firstId, "first_prompt", true));
+    await until(() => expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith(firstId, "first_prompt", true));
 
     act(() => {
       setPresetBrowser(secondId, "https://second.example");
       pane.rerender(<BrowserPane browserId={secondId} focused={false} visible onStatusChange={onStatusChange} />);
     });
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2));
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     expect(screen.queryByText("Approve first browser")).not.toBeInTheDocument();
     onStatusChange.mockClear();
     act(() => firstSocket?.onmessage?.({
@@ -366,7 +387,7 @@ describe("BrowserPane start failures", () => {
     expect(mocks.ensureBrowserPresetNavigation).not.toHaveBeenCalledWith(secondId, "https://second.example", false);
 
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledWith(secondId, "https://second.example", false));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledWith(secondId, "https://second.example", false));
     const firstReadsBefore = mocks.agentBrowserPendingConfirmation.mock.calls
       .filter(([sessionId]) => sessionId === firstId).length;
     await act(async () => { releaseFirstStatus?.("pending"); });
@@ -395,13 +416,13 @@ describe("BrowserPane start failures", () => {
     mocks.agentBrowserRespondConfirmation.mockResolvedValue(followUp);
 
     renderPane();
-    await vi.waitFor(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
     const initialReads = mocks.agentBrowserPendingConfirmation.mock.calls.length;
     holdPoll = true;
-    await vi.waitFor(() => expect(mocks.agentBrowserPendingConfirmation.mock.calls.length).toBeGreaterThan(initialReads), { timeout: 3500 });
+    await until(() => expect(mocks.agentBrowserPendingConfirmation.mock.calls.length).toBeGreaterThan(initialReads));
 
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(screen.getByText("Approve plugin")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve plugin")).toBeInTheDocument());
     await act(async () => { releaseOldPoll?.(firstPrompt); });
     expect(screen.getByText("Approve plugin")).toBeInTheDocument();
     expect(screen.queryByText("Approve navigation")).not.toBeInTheDocument();
@@ -436,11 +457,11 @@ describe("BrowserPane start failures", () => {
     });
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(screen.getByText("Approve plugin")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve plugin")).toBeInTheDocument());
     await act(async () => { releaseOldRead?.(firstPrompt); });
     expect(screen.getByText("Approve plugin")).toBeInTheDocument();
     expect(screen.queryByText("Approve navigation")).not.toBeInTheDocument();
@@ -471,10 +492,10 @@ describe("BrowserPane start failures", () => {
     });
 
     renderPane();
-    await vi.waitFor(() => expect(startupReadStarted).toBe(true));
-    await vi.waitFor(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument(), { timeout: 3500 });
+    await until(() => expect(startupReadStarted).toBe(true));
+    await until(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(screen.getByText("Approve plugin")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve plugin")).toBeInTheDocument());
     await act(async () => { releaseOldRead?.(firstPrompt); });
     expect(screen.getByText("Approve plugin")).toBeInTheDocument();
     expect(screen.queryByText("Approve navigation")).not.toBeInTheDocument();
@@ -496,15 +517,15 @@ describe("BrowserPane start failures", () => {
     mocks.browserPresetNavigationStatus.mockImplementation(async () => presetStatus);
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
     currentPrompt = null;
-    await vi.waitFor(() => expect(screen.getByText("Waiting for browser approval to finish.")).toBeInTheDocument(), { timeout: 3500 });
+    await until(() => expect(screen.getByText("Waiting for browser approval to finish.")).toBeInTheDocument());
     presetStatus = "completed";
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2), { timeout: 3500 });
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
     expect(mocks.ensureBrowserPresetNavigation).toHaveBeenLastCalledWith(browserId, "https://example.com", false);
   });
 
@@ -518,14 +539,13 @@ describe("BrowserPane start failures", () => {
     mocks.browserPresetNavigationStatus.mockResolvedValue("completed");
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2), { timeout: 3000 });
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
     expect(screen.queryByText("Browser approval is waiting on the host device")).not.toBeInTheDocument();
   });
 
   it("reconnects when an approval settles before its first status read", async () => {
-    vi.useFakeTimers();
     const browserId = "browser-startup-no-preset";
     mocks.isRemoteClient.mockReturnValue(true);
     mocks.startBrowserStream
@@ -544,7 +564,6 @@ describe("BrowserPane start failures", () => {
   });
 
   it("keeps checking approval after a failed first status read", async () => {
-    vi.useFakeTimers();
     const browserId = "browser-startup-status-error";
     mocks.isRemoteClient.mockReturnValue(true);
     mocks.startBrowserStream
@@ -576,19 +595,18 @@ describe("BrowserPane start failures", () => {
     mocks.ensureBrowserPresetNavigation.mockResolvedValue("failed");
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1), { timeout: 3000 });
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Preset navigation could not be confirmed. Check the page before retrying.")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Preset navigation could not be confirmed. Check the page before retrying.")).toBeInTheDocument());
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2);
     expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
   });
 
-  it.each(["completed", "failed"] as const)(
+  it.each(["completed", "failed", null] as const)(
     "waits out an unrelated approval despite a cached %s preset result",
     async (cachedPreset) => {
-      vi.useFakeTimers();
       const browserId = `browser-other-approval-${cachedPreset}`;
-      setPresetBrowser(browserId);
+      if (cachedPreset) setPresetBrowser(browserId);
       mocks.isRemoteClient.mockReturnValue(true);
       let approvalPending = true;
       mocks.startBrowserStream.mockImplementation(async () => {
@@ -597,7 +615,7 @@ describe("BrowserPane start failures", () => {
       });
       mocks.browserPresetNavigationStatus.mockImplementation(async () =>
         approvalPending ? "approval_pending" : cachedPreset);
-      mocks.ensureBrowserPresetNavigation.mockResolvedValue(cachedPreset);
+      mocks.ensureBrowserPresetNavigation.mockResolvedValue(cachedPreset ?? "completed");
 
       renderPane(browserId);
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
@@ -612,6 +630,9 @@ describe("BrowserPane start failures", () => {
       expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(10); });
       expect(FakeWebSocket.opened).toBe(1);
+      // The reconnect itself must not go looking for a confirmation prompt.
+      expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
+      if (!cachedPreset) return;
       act(emitFrame);
       await act(async () => { await vi.advanceTimersByTimeAsync(350); });
       expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledWith(browserId, "https://example.com", false);
@@ -620,30 +641,6 @@ describe("BrowserPane start failures", () => {
       }
     },
   );
-
-  it("reconnects after an unrelated approval with no prior preset", async () => {
-    vi.useFakeTimers();
-    const browserId = "browser-other-approval-no-preset";
-    mocks.isRemoteClient.mockReturnValue(true);
-    let approvalPending = true;
-    mocks.startBrowserStream.mockImplementation(async () => {
-      if (approvalPending) throw new Error(`Browser confirmation is pending for session ${browserId}`);
-      return "ws://127.0.0.1:9223";
-    });
-    mocks.browserPresetNavigationStatus.mockImplementation(async () =>
-      approvalPending ? "approval_pending" : null);
-
-    renderPane(browserId);
-    await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
-    expect(mocks.startBrowserStream).toHaveBeenCalledTimes(1);
-    expect(FakeWebSocket.urls).toHaveLength(0);
-    approvalPending = false;
-    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
-    expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2);
-    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-    expect(FakeWebSocket.opened).toBe(1);
-    expect(mocks.agentBrowserPendingConfirmation).not.toHaveBeenCalled();
-  });
 
   it("keeps observing a preset after another pane consumes its approval", async () => {
     const browserId = "browser-shared-decision";
@@ -666,14 +663,14 @@ describe("BrowserPane start failures", () => {
     });
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith(browserId, "shared_prompt", true));
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2));
+    await until(() => expect(mocks.agentBrowserRespondConfirmation).toHaveBeenCalledWith(browserId, "shared_prompt", true));
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
     expect(screen.queryByText("Approve navigation")).not.toBeInTheDocument();
   });
 
@@ -691,16 +688,16 @@ describe("BrowserPane start failures", () => {
       .mockResolvedValue("failed");
 
     const firstPane = renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(1));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(1));
     firstPane.unmount();
     renderPane(browserId);
-    await vi.waitFor(() => expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2));
+    await until(() => expect(mocks.startBrowserStream).toHaveBeenCalledTimes(2));
     await act(async () => { resolveFirst?.("failed"); });
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2));
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     act(emitFrame);
-    await vi.waitFor(() => expect(screen.getByText("Preset navigation could not be confirmed. Check the page before retrying.")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Preset navigation could not be confirmed. Check the page before retrying.")).toBeInTheDocument());
     expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2);
   });
 
@@ -710,13 +707,13 @@ describe("BrowserPane start failures", () => {
     mocks.startBrowserStream.mockResolvedValue("ws://127.0.0.1:9223");
 
     renderPane(browserId);
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(1));
+    await until(() => expect(FakeWebSocket.opened).toBe(1));
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(1));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(1));
     act(() => FakeWebSocket.lastSocket?.onclose?.());
-    await vi.waitFor(() => expect(FakeWebSocket.opened).toBe(2), { timeout: 2500 });
+    await until(() => expect(FakeWebSocket.opened).toBe(2));
     act(emitFrame);
-    await vi.waitFor(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
+    await until(() => expect(mocks.ensureBrowserPresetNavigation).toHaveBeenCalledTimes(2));
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(1);
   });
 
@@ -738,11 +735,11 @@ describe("BrowserPane start failures", () => {
     });
 
     renderPane();
-    await vi.waitFor(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve navigation")).toBeInTheDocument());
     const initialStatusReads = mocks.browserPresetNavigationStatus.mock.calls.length;
     const initialPromptReads = mocks.agentBrowserPendingConfirmation.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(screen.getByText(/navigation failed/)).toBeInTheDocument());
+    await until(() => expect(screen.getByText(/navigation failed/)).toBeInTheDocument());
     expect(screen.queryByText("Approve navigation")).not.toBeInTheDocument();
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(1);
     expect(mocks.browserPresetNavigationStatus).toHaveBeenCalledTimes(initialStatusReads);
@@ -767,10 +764,10 @@ describe("BrowserPane start failures", () => {
     });
 
     renderPane();
-    await vi.waitFor(() => expect(screen.getByText("Approve current action")).toBeInTheDocument());
+    await until(() => expect(screen.getByText("Approve current action")).toBeInTheDocument());
     const initialStatusReads = mocks.browserPresetNavigationStatus.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Approve browser action" }));
-    await vi.waitFor(() => expect(screen.getByText(new RegExp(approvalError))).toBeInTheDocument());
+    await until(() => expect(screen.getByText(new RegExp(approvalError))).toBeInTheDocument());
     expect(screen.queryByText("Approve current action")).not.toBeInTheDocument();
     expect(mocks.startBrowserStream).toHaveBeenCalledTimes(1);
     expect(mocks.browserPresetNavigationStatus).toHaveBeenCalledTimes(initialStatusReads);
@@ -794,7 +791,6 @@ describe("BrowserPane start failures", () => {
   });
 
   it("expires an unanswered confirmation without silently retrying", async () => {
-    vi.useFakeTimers();
     mocks.startBrowserStream.mockRejectedValue("Browser confirmation is pending for session browser-1");
     const details = {
       id: "c_expire",
@@ -812,7 +808,6 @@ describe("BrowserPane start failures", () => {
   });
 
   it("updates a prompt's public expiry and keeps Deny available after approval expires", async () => {
-    vi.useFakeTimers();
     mocks.startBrowserStream.mockRejectedValue("Browser confirmation is pending for session browser-1");
     let expiresAt = Date.now() + 60_000;
     mocks.agentBrowserPendingConfirmation.mockImplementation(async () => ({
@@ -841,7 +836,6 @@ describe("BrowserPane start failures", () => {
   });
 
   it("keeps an in-flight prompt visible past its deadline and shows the next approval", async () => {
-    vi.useFakeTimers();
     mocks.startBrowserStream.mockRejectedValue("Browser confirmation is pending for session browser-1");
     let backendPending = {
       id: "host_first",
@@ -868,35 +862,19 @@ describe("BrowserPane start failures", () => {
   });
 
   it("connects through the fresh bridge when the session snapshot has an old URL", async () => {
-    useAppStore.setState({
-      appState: {
-        schema_version: 1,
-        active_workspace_id: "ws-1",
-        workspaces: [],
-        terminal_sessions: [],
-        browser_sessions: [],
-        agent_browser_sessions: [{
-          session_id: "abs-1",
-          workspace_id: "ws-1",
-          cli_session_name: "browser-1",
-          stream_url: "ws://localhost:9223",
-          current_url: null,
-          is_active: true,
-          pane_id: null,
-          browser_id: "browser-1",
-          user_dismissed: false,
-        }],
-        notifications: [],
-        detected_ports: [],
-        pane_statuses: {},
-        persistence: {
-          schema_version: 1,
-          stores_layout_metadata: true,
-          stores_terminal_metadata: true,
-          stores_live_process_state: false,
-        },
-        config: {} as AppStateSnapshot["config"],
-      },
+    setAppState({
+      browser_sessions: [],
+      agent_browser_sessions: [{
+        session_id: "abs-1",
+        workspace_id: "ws-1",
+        cli_session_name: "browser-1",
+        stream_url: "ws://localhost:9223",
+        current_url: null,
+        is_active: true,
+        pane_id: null,
+        browser_id: "browser-1",
+        user_dismissed: false,
+      }],
     });
     mocks.startBrowserStream.mockResolvedValue("ws://127.0.0.1:9224");
     mocks.browserStreamBridgeEndpoints.mockResolvedValue({
@@ -905,9 +883,8 @@ describe("BrowserPane start failures", () => {
     });
 
     renderPane();
-    await act(async () => {
-      await vi.waitFor(() => expect(FakeWebSocket.urls).toHaveLength(1));
-    });
+    await until(() => expect(FakeWebSocket.urls).toHaveLength(1));
+    expect(mocks.browserStreamBridgeEndpoints).toHaveBeenCalledWith("browser-1");
     expect(FakeWebSocket.urls).toEqual(["ws://127.0.0.1:9777/private/browser/9224/ws"]);
   });
 
@@ -922,7 +899,6 @@ describe("BrowserPane start failures", () => {
   });
 
   it("retries a failed start a few times, then waits for Retry now", async () => {
-    vi.useFakeTimers();
     mocks.startBrowserStream.mockRejectedValue("daemon exited");
     renderPane();
     await act(async () => {});
@@ -981,12 +957,6 @@ describe("BrowserPane keyboard", () => {
   }
 
   const keyUps = () => FakeWebSocket.sent.filter((m) => m.eventType === "keyUp");
-
-  it("connects through the authenticated desktop bridge", async () => {
-    await renderLive();
-    expect(mocks.browserStreamBridgeEndpoints).toHaveBeenCalledWith("browser-1");
-    expect(FakeWebSocket.lastUrl).toBe("ws://127.0.0.1:9777/private/browser/9999/ws");
-  });
 
   it("gets a fresh bridge capability after a daemon restart on the same port", async () => {
     vi.useFakeTimers();

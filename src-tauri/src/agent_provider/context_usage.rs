@@ -199,15 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn used_is_clamped_to_the_reported_window() {
-        let mut t = ContextUsageTracker::default();
-        t.observe_max_tokens(Some(200_000));
-        let snap = t.snapshot(250_000, None, None).unwrap();
-        assert_eq!(snap.used_tokens, 200_000);
-        assert_eq!(snap.max_tokens, Some(200_000));
-    }
-
-    #[test]
     fn window_is_sticky_and_never_clobbered_by_zero_or_none() {
         let mut t = ContextUsageTracker::default();
         t.observe_max_tokens(Some(200_000));
@@ -254,6 +245,7 @@ mod tests {
         t.add_processed(250_000);
         let snap = t.snapshot(250_000, None, None).unwrap();
         assert_eq!(snap.used_tokens, 200_000);
+        assert_eq!(snap.max_tokens, Some(200_000));
         assert_eq!(snap.total_processed_tokens, Some(250_000));
     }
 

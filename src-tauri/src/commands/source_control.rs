@@ -385,14 +385,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsupported_rows_are_inert_but_well_formed() {
-        let row = ProviderDiagnostic::unsupported(ProviderKind::Bitbucket);
-        assert_eq!(row.kind, "bitbucket");
-        assert!(!row.supported);
-        assert!(!row.cli_installed);
-        assert!(!row.authenticated);
-        assert!(row.account.is_none());
-        assert!(row.detail.is_some());
+    fn a_wedged_probe_degrades_to_nothing_usable_rather_than_an_error() {
+        // The timeout / join-error fallback must fail closed.
+        let status = ProviderAuthStatus::unavailable();
+        assert_eq!(status.kind, "unknown");
+        assert!(!status.supported);
+        assert!(!status.installed);
+        assert!(!status.authenticated);
     }
 
     #[test]
@@ -420,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn version_is_reduced_to_one_clean_line() {
+    fn version_is_reduced_to_one_clean_capped_line() {
         assert_eq!(
             sanitize_version("gh version 2.40.1 (2024-01-01)\nhttps://example.test\n").as_deref(),
             Some("gh version 2.40.1 (2024-01-01)")
@@ -432,10 +431,7 @@ mod tests {
         );
         assert_eq!(sanitize_version(""), None);
         assert_eq!(sanitize_version("   \n  \n"), None);
-    }
-
-    #[test]
-    fn version_strips_control_characters_and_caps_length() {
+        // Control characters are stripped and the length is capped.
         assert_eq!(
             sanitize_version("gh \x1b[31mversion\x1b[0m 2.0").as_deref(),
             Some("gh [31mversion[0m 2.0")
@@ -515,14 +511,5 @@ mod tests {
         }
 
         git_provider::invalidate_detection_cache(Some(repo));
-    }
-
-    #[test]
-    fn a_wedged_probe_degrades_to_nothing_usable_rather_than_an_error() {
-        let status = ProviderAuthStatus::unavailable();
-        assert_eq!(status.kind, "unknown");
-        assert!(!status.supported);
-        assert!(!status.installed);
-        assert!(!status.authenticated);
     }
 }

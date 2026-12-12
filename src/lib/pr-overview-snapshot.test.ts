@@ -56,17 +56,20 @@ describe("prSnapshotKey", () => {
 });
 
 describe("write → read", () => {
-  it("round-trips rows and viewers", () => {
-    writePrOverviewSnapshot([ROOT], [row({ number: 1 }), row({ number: 2 })], viewers, 1000);
+  it("round-trips rows and viewers, marking what it reads back as carried", () => {
+    writePrOverviewSnapshot(
+      [ROOT],
+      [row({ number: 1 }), row({ number: 2, checks: null })],
+      viewers,
+      1000,
+    );
     const read = readPrOverviewSnapshot([ROOT]);
     expect(read?.savedAt).toBe(1000);
     expect(read?.rows.map((r) => r.number)).toEqual([1, 2]);
     expect(read?.viewerByRoot).toEqual({ [ROOT]: "mock-dev" });
-  });
-
-  it("marks everything it reads back as carried", () => {
-    writePrOverviewSnapshot([ROOT], [row({ number: 1 })], viewers, 1000);
-    expect(readPrOverviewSnapshot([ROOT])?.rows[0].carried).toBe(true);
+    expect(read?.rows[0].carried).toBe(true);
+    // A null checks value stays null rather than inventing a colour.
+    expect(read?.rows[1].checks).toBeNull();
   });
 
   it("never stores the carried flag, so an age can't be laundered", () => {
@@ -75,11 +78,6 @@ describe("write → read", () => {
     writePrOverviewSnapshot([ROOT], [row({ number: 1, carried: true })], viewers, 1000);
     const raw = localStorage.getItem(prSnapshotKey([ROOT]))!;
     expect(JSON.parse(raw).rows[0]).not.toHaveProperty("carried");
-  });
-
-  it("preserves a null checks value rather than inventing a colour", () => {
-    writePrOverviewSnapshot([ROOT], [row({ number: 1, checks: null })], viewers, 1000);
-    expect(readPrOverviewSnapshot([ROOT])?.rows[0].checks).toBeNull();
   });
 
   it("caps at 99 rows", () => {
@@ -111,60 +109,29 @@ describe("validation", () => {
     viewerByRoot: { [ROOT]: "mock-dev" },
   });
 
-  it("rejects an older schema version rather than guessing at it", () => {
-    put({ ...valid(), version: PR_SNAPSHOT_VERSION - 1 });
-    expect(readPrOverviewSnapshot([ROOT])).toBeNull();
-  });
-
-  it("rejects a newer schema version too", () => {
-    put({ ...valid(), version: PR_SNAPSHOT_VERSION + 1 });
+  type Snapshot = Record<string, unknown> & { rows: Record<string, unknown>[] };
+  // Reject rather than guess: a half-read snapshot would paint wrong rows.
+  it.each<[string, (bad: Snapshot) => void]>([
+    ["an older schema version", (bad) => { bad.version = PR_SNAPSHOT_VERSION - 1; }],
+    ["a newer schema version", (bad) => { bad.version = PR_SNAPSHOT_VERSION + 1; }],
+    ["a row missing its identity", (bad) => { delete bad.rows[0].projectRoot; }],
+    ["a row whose field drifted type", (bad) => { bad.rows[0].is_draft = "yes"; }],
+    ["a drifted review_requested_from", (bad) => { bad.rows[0].review_requested_from = [1, 2]; }],
+    ["one malformed row among many", (bad) => {
+      bad.rows = [row({ number: 1 }), { number: 2 }, row({ number: 3 })] as unknown as Snapshot["rows"];
+    }],
+    ["a bad viewer map", (bad) => { bad.viewerByRoot = { [ROOT]: 42 }; }],
+    // The age label depends on savedAt.
+    ["a missing savedAt", (bad) => { bad.savedAt = null; }],
+  ])("rejects %s", (_name, corrupt) => {
+    const bad = valid() as unknown as Snapshot;
+    corrupt(bad);
+    put(bad);
     expect(readPrOverviewSnapshot([ROOT])).toBeNull();
   });
 
   it("rejects text that isn't JSON", () => {
     localStorage.setItem(prSnapshotKey([ROOT]), "{not json");
-    expect(readPrOverviewSnapshot([ROOT])).toBeNull();
-  });
-
-  it("rejects a row missing its identity", () => {
-    const bad = valid();
-    delete (bad.rows[0] as Partial<PrRow>).projectRoot;
-    put(bad);
-    expect(readPrOverviewSnapshot([ROOT])).toBeNull();
-  });
-
-  it("rejects a row whose field drifted type", () => {
-    const bad = valid();
-    (bad.rows[0] as unknown as Record<string, unknown>).is_draft = "yes";
-    put(bad);
-    expect(readPrOverviewSnapshot([ROOT])).toBeNull();
-  });
-
-  it("rejects a drifted review_requested_from rather than half-reading it", () => {
-    const bad = valid();
-    (bad.rows[0] as unknown as Record<string, unknown>).review_requested_from = [1, 2];
-    put(bad);
-    expect(readPrOverviewSnapshot([ROOT])).toBeNull();
-  });
-
-  it("rejects the whole snapshot when one row of many is malformed", () => {
-    const bad = valid();
-    bad.rows = [row({ number: 1 }), { number: 2 } as PrRow, row({ number: 3 })];
-    put(bad);
-    expect(readPrOverviewSnapshot([ROOT])).toBeNull();
-  });
-
-  it("rejects a bad viewer map", () => {
-    const bad = valid();
-    (bad as unknown as Record<string, unknown>).viewerByRoot = { [ROOT]: 42 };
-    put(bad);
-    expect(readPrOverviewSnapshot([ROOT])).toBeNull();
-  });
-
-  it("rejects a missing savedAt, which the age label depends on", () => {
-    const bad = valid();
-    (bad as unknown as Record<string, unknown>).savedAt = null;
-    put(bad);
     expect(readPrOverviewSnapshot([ROOT])).toBeNull();
   });
 

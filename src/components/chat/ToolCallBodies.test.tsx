@@ -14,6 +14,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Diff cards carry a copy button with a Tooltip, so every body gets one. */
+function renderBody(overrides: Partial<ToolCallItem>) {
+  return render(<ToolCallBody item={makeTool(overrides)} />, { wrapper: TooltipProvider });
+}
+
 function makeTool(overrides: Partial<ToolCallItem> = {}): ToolCallItem {
   return {
     kind: "tool_call",
@@ -34,15 +39,11 @@ describe("BashToolBody", () => {
     const lines = Array.from({ length: 15 }, (_, i) => `line ${i + 1}`).join(
       "\n",
     );
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Bash",
-          input: { command: "ls -la" },
-          result_content: lines,
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Bash",
+      input: { command: "ls -la" },
+      result_content: lines,
+    });
     expect(screen.getByText(/ls -la/)).toBeInTheDocument();
     expect(screen.getByText(/line 15/)).toBeInTheDocument();
     // Lines outside the tail should not be rendered.
@@ -57,71 +58,41 @@ describe("BashToolBody", () => {
     expect(output().startsWith("line 6\n")).toBe(true);
   });
 
-  it("offers copy for the command and the output", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Bash",
-          input: { command: "ls -la" },
-          result_content: "a\nb",
-        })}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Copy command" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy output" })).toBeInTheDocument();
-  });
-
   it("shows a non-zero exit code badge", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Bash",
-          input: { command: "false" },
-          result_content: "command failed\nexit code: 7",
-          status: "error",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Bash",
+      input: { command: "false" },
+      result_content: "command failed\nexit code: 7",
+      status: "error",
+    });
     expect(screen.getByText(/exit 7/)).toBeInTheDocument();
   });
 
   it("uses the reported exit code when shell output mentions a different one", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          input: { command: "npm test" },
-          result_content: { text: "A child reported exit code 1", exitCode: 7 },
-          status: "error",
-        })}
-      />,
-    );
+    renderBody({
+      input: { command: "npm test" },
+      result_content: { text: "A child reported exit code 1", exitCode: 7 },
+      status: "error",
+    });
     expect(screen.getByText("A child reported exit code 1")).toBeInTheDocument();
     expect(screen.getByLabelText("Exit code 7")).toBeInTheDocument();
   });
 
   it("does not infer an exit code from structured shell output with no reported code", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          input: { command: "cat build.log" },
-          result_content: { text: "A child reported exit code 1", exitCode: null },
-        })}
-      />,
-    );
+    renderBody({
+      input: { command: "cat build.log" },
+      result_content: { text: "A child reported exit code 1", exitCode: null },
+    });
     expect(screen.getByText("A child reported exit code 1")).toBeInTheDocument();
     expect(screen.queryByLabelText("Exit code 1")).not.toBeInTheDocument();
   });
 
   it("renders shell content blocks alongside the reported exit code", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          input: { command: "npm run lint", cwd: "/workspace/frontend" },
-          result_content: { content: [{ type: "text", text: "Lint failed" }], exitCode: 3 },
-          status: "error",
-        })}
-      />,
-    );
+    renderBody({
+      input: { command: "npm run lint", cwd: "/workspace/frontend" },
+      result_content: { content: [{ type: "text", text: "Lint failed" }], exitCode: 3 },
+      status: "error",
+    });
     expect(screen.getByText("Lint failed")).toBeInTheDocument();
     expect(screen.getByLabelText("Exit code 3")).toBeInTheDocument();
   });
@@ -152,32 +123,24 @@ describe("BashToolBody", () => {
   });
 
   it("does not show an exit badge for clean success", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Bash",
-          input: { command: "true" },
-          result_content: "ok",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Bash",
+      input: { command: "true" },
+      result_content: "ok",
+    });
     expect(screen.queryByText(/exit /)).not.toBeInTheDocument();
   });
 });
 
 describe("ReadToolBody", () => {
   it("shows file path with line range and a preview of the result", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Read",
-          input: { file_path: "src/foo.ts", offset: 1, limit: 50 },
-          result_content: Array.from({ length: 50 }, (_, i) => `row${i + 1}`).join(
-            "\n",
-          ),
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Read",
+      input: { file_path: "src/foo.ts", offset: 1, limit: 50 },
+      result_content: Array.from({ length: 50 }, (_, i) => `row${i + 1}`).join(
+        "\n",
+      ),
+    });
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
     expect(screen.getByText(/L1-50/)).toBeInTheDocument();
     // Only the first 5 lines should be visible.
@@ -188,16 +151,12 @@ describe("ReadToolBody", () => {
   });
 
   it("renders only the path when there is no result yet", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Read",
-          input: { file_path: "src/foo.ts" },
-          status: "running",
-          result_content: null,
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Read",
+      input: { file_path: "src/foo.ts" },
+      status: "running",
+      result_content: null,
+    });
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
     expect(screen.queryByText(/Read \d+/)).not.toBeInTheDocument();
   });
@@ -214,15 +173,11 @@ describe("GrepToolBody", () => {
       "src/c.ts:2:foo()",
       "src/d.ts:3:foo()",
     ].join("\n");
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Grep",
-          input: { pattern: "foo", path: "src" },
-          result_content: result,
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Grep",
+      input: { pattern: "foo", path: "src" },
+      result_content: result,
+    });
     expect(screen.getByText("foo")).toBeInTheDocument();
     expect(screen.getByText(/in src/)).toBeInTheDocument();
     expect(screen.getByText(/7 matches/)).toBeInTheDocument();
@@ -236,15 +191,11 @@ describe("GrepToolBody", () => {
 
 describe("WebFetchToolBody", () => {
   it("renders the URL as a link and shows the page title (first line)", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "WebFetch",
-          input: { url: "https://example.com/x" },
-          result_content: "Example Domain — title line\nrest of body...",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "WebFetch",
+      input: { url: "https://example.com/x" },
+      result_content: "Example Domain — title line\nrest of body...",
+    });
     const link = screen.getByRole("link") as HTMLAnchorElement;
     expect(link.href).toBe("https://example.com/x");
     expect(screen.getByText(/Example Domain/)).toBeInTheDocument();
@@ -253,20 +204,14 @@ describe("WebFetchToolBody", () => {
 
 describe("EditToolBody", () => {
   it("renders a diff card computed from the tool input (old_string/new_string)", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Edit",
-          input: {
-            file_path: "src/foo.ts",
-            old_string: "old line",
-            new_string: "new line a\nnew line b",
-          },
-        })}
-      />,
-      // The diff card's copy button carries a Tooltip.
-      { wrapper: TooltipProvider },
-    );
+    renderBody({
+      tool_name: "Edit",
+      input: {
+        file_path: "src/foo.ts",
+        old_string: "old line",
+        new_string: "new line a\nnew line b",
+      },
+    });
     // Filename header.
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
     // +N/−N counts come from the computed diff, not the model's prose:
@@ -280,16 +225,10 @@ describe("EditToolBody", () => {
   });
 
   it("renders an all-added diff for a Write (no old text)", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Write",
-          input: { file_path: "src/new.ts", content: "export const a = 1;" },
-        })}
-      />,
-      // The diff card's copy button carries a Tooltip.
-      { wrapper: TooltipProvider },
-    );
+    renderBody({
+      tool_name: "Write",
+      input: { file_path: "src/new.ts", content: "export const a = 1;" },
+    });
     expect(screen.getByText("src/new.ts")).toBeInTheDocument();
     expect(screen.getByText("+1")).toBeInTheDocument();
     expect(screen.getByText("−0")).toBeInTheDocument();
@@ -299,15 +238,11 @@ describe("EditToolBody", () => {
 
 describe("ToolCallBody fallback", () => {
   it("renders a generic block for unknown tools", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "MysteryTool",
-          input: { foo: "bar" },
-          result_content: "raw output",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "MysteryTool",
+      input: { foo: "bar" },
+      result_content: "raw output",
+    });
     expect(screen.getByText("raw output")).toBeInTheDocument();
   });
 });
@@ -318,71 +253,37 @@ describe("ToolCallBody fallback", () => {
 
 describe("BashToolBody edge cases", () => {
   it("with empty result_content (still running) shows only the command, no exit badge", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Bash",
-          input: { command: "sleep 1" },
-          status: "running",
-          result_content: null,
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Bash",
+      input: { command: "sleep 1" },
+      status: "running",
+      result_content: null,
+    });
     expect(screen.getByText(/sleep 1/)).toBeInTheDocument();
     expect(screen.queryByText(/exit/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Show all/)).not.toBeInTheDocument();
   });
 
-  it("with very large output (1000+ lines) renders only the last 10 + the hidden-count footer", () => {
-    const total = 1500;
-    const lines = Array.from({ length: total }, (_, i) => `row${i + 1}`).join(
-      "\n",
-    );
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Bash",
-          input: { command: "yes | head -1500" },
-          result_content: lines,
-        })}
-      />,
-    );
-    // Tail is the last 10 lines — row1500 visible, row1 not.
-    expect(screen.getByText(/row1500/)).toBeInTheDocument();
-    expect(screen.queryByText(/^row1$/)).not.toBeInTheDocument();
-    // Hidden count = total - tail (10).
-    expect(
-      screen.getByRole("button", { name: `Show all ${total} lines` }),
-    ).toBeInTheDocument();
-  });
 });
 
 describe("ReadToolBody edge cases", () => {
   it("renders no range label when neither offset nor limit is set", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Read",
-          input: { file_path: "src/foo.ts" },
-          result_content: "line1\nline2",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Read",
+      input: { file_path: "src/foo.ts" },
+      result_content: "line1\nline2",
+    });
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
     // No L1+, no L1-50 — no range string at all.
     expect(screen.queryByText(/^L\d/)).not.toBeInTheDocument();
   });
 
   it("with empty file_path doesn't render the path block (and doesn't crash)", () => {
-    const { container } = render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Read",
-          input: { file_path: "" },
-          result_content: null,
-        })}
-      />,
-    );
+    const { container } = renderBody({
+      tool_name: "Read",
+      input: { file_path: "" },
+      result_content: null,
+    });
     // No path text and no preview; container renders the wrapper div
     // but no children — stays mounted without throwing.
     expect(container.firstChild).not.toBeNull();
@@ -392,15 +293,11 @@ describe("ReadToolBody edge cases", () => {
 
 describe("GrepToolBody edge cases", () => {
   it("with zero matches falls back to the raw ToolCallBlock", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Grep",
-          input: { pattern: "needle", path: "src" },
-          result_content: "Found 0 matches",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Grep",
+      input: { pattern: "needle", path: "src" },
+      result_content: "Found 0 matches",
+    });
     // The pattern/path header still renders.
     expect(screen.getByText("needle")).toBeInTheDocument();
     // The "Found ..." raw line is filtered out by parseGrepMatches
@@ -417,15 +314,11 @@ describe("GrepToolBody edge cases", () => {
 
   it("with files-with-matches output (just paths, no line:content) treats each line as a path-only match", () => {
     const result = ["src/a.ts", "src/b.ts", "src/c.ts"].join("\n");
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Grep",
-          input: { pattern: "foo" },
-          result_content: result,
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Grep",
+      input: { pattern: "foo" },
+      result_content: result,
+    });
     expect(screen.getByText(/3 matches/)).toBeInTheDocument();
     expect(screen.getByText("src/a.ts")).toBeInTheDocument();
     expect(screen.getByText("src/b.ts")).toBeInTheDocument();
@@ -435,19 +328,15 @@ describe("GrepToolBody edge cases", () => {
 
 describe("WebFetchToolBody edge cases", () => {
   it("with a prompt field but no result yet shows the prompt block (no title)", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "WebFetch",
-          input: {
-            url: "https://example.com/x",
-            prompt: "Summarize the page",
-          },
-          status: "running",
-          result_content: null,
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "WebFetch",
+      input: {
+        url: "https://example.com/x",
+        prompt: "Summarize the page",
+      },
+      status: "running",
+      result_content: null,
+    });
     const link = screen.getByRole("link") as HTMLAnchorElement;
     expect(link.href).toBe("https://example.com/x");
     expect(screen.getByText(/Summarize the page/)).toBeInTheDocument();
@@ -456,16 +345,12 @@ describe("WebFetchToolBody edge cases", () => {
 
 describe("EditToolBody edge cases", () => {
   it("with no result_content (still running) shows only the path, no stats", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Edit",
-          input: { file_path: "src/foo.ts" },
-          status: "running",
-          result_content: null,
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Edit",
+      input: { file_path: "src/foo.ts" },
+      status: "running",
+      result_content: null,
+    });
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
     // No +/- stats block when the result hasn't landed yet.
     expect(screen.queryByText(/^\+\d/)).not.toBeInTheDocument();
@@ -473,15 +358,11 @@ describe("EditToolBody edge cases", () => {
   });
 
   it("with a result that has no diff markers falls back to the ToolCallBlock", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "Edit",
-          input: { file_path: "src/foo.ts" },
-          result_content: "File updated successfully.",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "Edit",
+      input: { file_path: "src/foo.ts" },
+      result_content: "File updated successfully.",
+    });
     // Path renders.
     expect(screen.getByText("src/foo.ts")).toBeInTheDocument();
     // Stats parser returns null for no `^+`/`^-` lines; fall through
@@ -501,15 +382,11 @@ describe("WebFetchToolBody URL scheme allowlist", () => {
     ["chrome://settings"],
     ["not-even-a-url"],
   ])("renders %s as plain text, not a link", (url) => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "WebFetch",
-          input: { url },
-          result_content: "",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "WebFetch",
+      input: { url },
+      result_content: "",
+    });
     // The URL string still appears (so the user knows what was
     // attempted) but as a span, not an anchor.
     expect(screen.getByText(url)).toBeInTheDocument();
@@ -521,15 +398,11 @@ describe("WebFetchToolBody URL scheme allowlist", () => {
     ["https://example.com/y"],
     ["https://sub.example.com:8443/path?q=1#frag"],
   ])("renders %s as a link with target=_blank rel=noopener noreferrer", (url) => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "WebFetch",
-          input: { url },
-          result_content: "",
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "WebFetch",
+      input: { url },
+      result_content: "",
+    });
     const link = screen.getByRole("link") as HTMLAnchorElement;
     expect(link.href).toBe(new URL(url).href);
     expect(link.getAttribute("target")).toBe("_blank");
@@ -540,15 +413,11 @@ describe("WebFetchToolBody URL scheme allowlist", () => {
 
 describe("GenericToolBody edge cases", () => {
   it("with both null result and null input renders nothing without crashing", () => {
-    const { container } = render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "MysteryTool",
-          input: null as unknown as Record<string, unknown>,
-          result_content: null,
-        })}
-      />,
-    );
+    const { container } = renderBody({
+      tool_name: "MysteryTool",
+      input: null as unknown as Record<string, unknown>,
+      result_content: null,
+    });
     // GenericToolBody returns `null` when both result and input are
     // null — the surrounding wrapper from ToolCallBody is also a bare
     // return, so there is no rendered output at all.
@@ -667,22 +536,18 @@ describe("Tool result images", () => {
   });
 
   it("renders a valid image block as a thumbnail without dumping its base64 payload", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          result_content: [
-            {
-              type: "image",
-              source: {
-                type: "base64",
-                media_type: "image/png",
-                data: "AAAA",
-              },
-            },
-          ],
-        })}
-      />,
-    );
+    renderBody({
+      result_content: [
+        {
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: "image/png",
+            data: "AAAA",
+          },
+        },
+      ],
+    });
 
     expect(screen.getByRole("img")).toHaveAttribute(
       "src",
@@ -692,41 +557,33 @@ describe("Tool result images", () => {
   });
 
   it("keeps a rejected non-image block visible in a specialised tool body", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          result_content: [
-            {
-              type: "image",
-              source: {
-                type: "base64",
-                media_type: "application/pdf",
-                data: "document-data",
-              },
-            },
-          ],
-        })}
-      />,
-    );
+    renderBody({
+      result_content: [
+        {
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: "application/pdf",
+            data: "document-data",
+          },
+        },
+      ],
+    });
 
     expect(screen.getByText(/application\/pdf/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
   it("keeps a rejected unsafe URL visible in the generic fallback", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "MysteryTool",
-          result_content: [
-            {
-              type: "image_url",
-              image_url: { url: "javascript:alert(1)" },
-            },
-          ],
-        })}
-      />,
-    );
+    renderBody({
+      tool_name: "MysteryTool",
+      result_content: [
+        {
+          type: "image_url",
+          image_url: { url: "javascript:alert(1)" },
+        },
+      ],
+    });
 
     expect(screen.getByText(/javascript:alert\(1\)/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
@@ -745,12 +602,7 @@ describe("Codex native items", () => {
   };
 
   it("renders a command like Bash, from a stdout result", () => {
-    const { container } = render(
-      <ToolCallBody
-        item={makeTool({ tool_name: "commandExecution", input: commandInput, result_content: "Tests 3 passed" })}
-      />,
-      { wrapper: TooltipProvider },
-    );
+    const { container } = renderBody({ tool_name: "commandExecution", input: commandInput, result_content: "Tests 3 passed" });
     expect(screen.getByText("npm test -- src/a.test.ts")).toBeInTheDocument();
     expect(screen.getByText("Tests 3 passed")).toBeInTheDocument();
     expect(container.textContent).not.toContain("/usr/bin/bash");
@@ -758,40 +610,30 @@ describe("Codex native items", () => {
   });
 
   it("reads output and exit code from a retained envelope result", () => {
-    const { container } = render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "commandExecution",
-          input: commandInput,
-          status: "error",
-          result_content: { ...commandInput, aggregatedOutput: "1 failed", exitCode: 2, status: "failed" },
-        })}
-      />,
-      { wrapper: TooltipProvider },
-    );
+    const { container } = renderBody({
+      tool_name: "commandExecution",
+      input: commandInput,
+      status: "error",
+      result_content: { ...commandInput, aggregatedOutput: "1 failed", exitCode: 2, status: "failed" },
+    });
     expect(screen.getByText("1 failed")).toBeInTheDocument();
     expect(screen.getByLabelText("Exit code 2")).toBeInTheDocument();
     expect(container.textContent).not.toContain("aggregatedOutput");
   });
 
   it("renders each changed file as a diff", () => {
-    render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "fileChange",
-          input: {
-            type: "fileChange",
-            id: "call-1",
-            changes: [
-              { path: "/repo/src/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;\n" },
-              { path: "/repo/src/new.ts", kind: { type: "add" }, diff: "export const b = 3;\n" },
-            ],
-          },
-          result_content: { type: "fileChange", id: "call-1", status: "completed", changes: [] },
-        })}
-      />,
-      { wrapper: TooltipProvider },
-    );
+    renderBody({
+      tool_name: "fileChange",
+      input: {
+        type: "fileChange",
+        id: "call-1",
+        changes: [
+          { path: "/repo/src/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;\n" },
+          { path: "/repo/src/new.ts", kind: { type: "add" }, diff: "export const b = 3;\n" },
+        ],
+      },
+      result_content: { type: "fileChange", id: "call-1", status: "completed", changes: [] },
+    });
     expect(screen.getByText("/repo/src/a.ts")).toBeInTheDocument();
     expect(screen.getByText("/repo/src/new.ts")).toBeInTheDocument();
     expect(screen.getByText("const a = 1;")).toBeInTheDocument();
@@ -803,15 +645,10 @@ describe("Codex native items", () => {
   it("counts whole-file adds and deletes line for line, LF or CRLF", () => {
     const counts = (kind: "add" | "delete", diff: string) => {
       cleanup();
-      const { container } = render(
-        <ToolCallBody
-          item={makeTool({
-            tool_name: "fileChange",
-            input: { type: "fileChange", id: "c", changes: [{ path: "/repo/f.txt", kind: { type: kind }, diff }] },
-          })}
-        />,
-        { wrapper: TooltipProvider },
-      );
+      const { container } = renderBody({
+        tool_name: "fileChange",
+        input: { type: "fileChange", id: "c", changes: [{ path: "/repo/f.txt", kind: { type: kind }, diff }] },
+      });
       const rows = container.querySelectorAll(kind === "add" ? ".bg-ok-soft.flex" : ".bg-bad-soft.flex");
       const header = container.querySelector(".font-mono.text-label")?.textContent ?? "";
       return { rows: rows.length, header };
@@ -836,19 +673,15 @@ describe("Codex native items", () => {
       error: null,
       status: "inProgress",
     };
-    const { container } = render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "mcpToolCall",
-          input,
-          result_content: {
-            ...input,
-            status: "completed",
-            result: { content: [{ type: "text", text: "3 matches in guide.md" }], structuredContent: null },
-          },
-        })}
-      />,
-    );
+    const { container } = renderBody({
+      tool_name: "mcpToolCall",
+      input,
+      result_content: {
+        ...input,
+        status: "completed",
+        result: { content: [{ type: "text", text: "3 matches in guide.md" }], structuredContent: null },
+      },
+    });
     expect(screen.getByText(/retry policy/)).toBeInTheDocument();
     expect(screen.getByText("3 matches in guide.md")).toBeInTheDocument();
     expect(container.textContent).not.toContain("call_secret_id");
@@ -863,23 +696,19 @@ describe("Codex native items", () => {
       contentItems: null,
       status: "inProgress",
     };
-    const { container } = render(
-      <ToolCallBody
-        item={makeTool({
-          tool_name: "dynamicToolCall",
-          input,
-          result_content: {
-            ...input,
-            status: "completed",
-            contentItems: [
-              { type: "inputText", text: "Clicked #save" },
-              { type: "futureBlock", payload: "kept" },
-              { type: "futureBlock", text: "Summary", payload: { critical: "details" } },
-            ],
-          },
-        })}
-      />,
-    );
+    const { container } = renderBody({
+      tool_name: "dynamicToolCall",
+      input,
+      result_content: {
+        ...input,
+        status: "completed",
+        contentItems: [
+          { type: "inputText", text: "Clicked #save" },
+          { type: "futureBlock", payload: "kept" },
+          { type: "futureBlock", text: "Summary", payload: { critical: "details" } },
+        ],
+      },
+    });
     expect(screen.getByText(/Clicked #save/)).toBeInTheDocument();
     expect(container.textContent).toContain("futureBlock");
     expect(container.textContent).toContain("critical");

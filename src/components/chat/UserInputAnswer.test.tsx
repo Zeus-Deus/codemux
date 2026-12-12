@@ -34,12 +34,11 @@ describe("UserInputAnswer", () => {
     expect(screen.getByText("Skipped")).toBeInTheDocument();
   });
 
-  it("does not call an interrupted question skipped or answered", () => {
-    render(
-      <UserInputAnswer
-        item={resolved({ decision: "deny", message: "Tool request was aborted." })}
-      />,
-    );
+  it.each<ApprovalDecision>([
+    { decision: "deny", message: "Tool request was aborted." },
+    { decision: "cancel" },
+  ])("does not call an interrupted or cancelled question skipped or answered: %j", (decision) => {
+    render(<UserInputAnswer item={resolved(decision)} />);
     expect(screen.getByText("Not answered")).toBeInTheDocument();
   });
 

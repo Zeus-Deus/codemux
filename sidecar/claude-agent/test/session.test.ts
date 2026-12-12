@@ -100,6 +100,17 @@ function mkSuccessResult(): SDKMessage {
 
 let fake: FakeQuery;
 
+/** Swap in a factory that keeps every query a session builds, oldest first. */
+function recordFakes(): FakeQuery[] {
+  const fakes: FakeQuery[] = [];
+  setQueryFactoryForTests((args) => {
+    const f = new FakeQuery(args);
+    fakes.push(f);
+    return f;
+  });
+  return fakes;
+}
+
 beforeEach(() => {
   setQueryFactoryForTests((args) => {
     fake = new FakeQuery(args);
@@ -427,17 +438,6 @@ test("fast mode is scoped to the current session and wins over raw settings", ()
   });
 });
 
-test("sendTurn enqueues a user message that the fake query receives", async () => {
-  const { emit } = recordingEmitter();
-  const session = new ClaudeSession(minimalInput(), emit);
-  await session.sendTurn({ text: "hello" });
-  // Allow the fake's background consumer to drain.
-  await new Promise((r) => setTimeout(r, 10));
-  expect(fake.capturedPrompts.length).toBe(1);
-  expect(fake.capturedPrompts[0]?.type).toBe("user");
-  await session.close();
-});
-
 describe("read-only Ask turns", () => {
   const signal = new AbortController().signal;
   const toolOptions = { signal, toolUseID: "ask-test", requestId: "ask-request" };
@@ -607,7 +607,9 @@ test("sendTurn text-only path keeps content as a plain string", async () => {
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   await session.sendTurn({ text: "hello" });
+  // Allow the fake's background consumer to drain.
   await new Promise((r) => setTimeout(r, 10));
+  expect(fake.capturedPrompts.length).toBe(1);
   const enqueued = fake.capturedPrompts[0];
   expect(enqueued?.type).toBe("user");
   // Bun's structural typing on the SDK's discriminated content union
@@ -658,23 +660,6 @@ test("sendTurn with images builds a multi-block content array (image first, text
 test("sdk-session-id notification fires once, with the SDK message's session_id", async () => {
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
-  const mkAssistant = (sid: string): SDKMessage =>
-    ({
-      type: "assistant",
-      message: {
-        id: "m1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-opus",
-        stop_reason: null,
-        stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 1 },
-      },
-      parent_tool_use_id: null,
-      uuid: "u-1" as `${string}-${string}-${string}-${string}-${string}`,
-      session_id: sid,
-    }) as unknown as SDKMessage;
   fake.emit(mkAssistant("sdk-session-abc"));
   fake.emit(mkAssistant("sdk-session-abc"));
   fake.emit(mkAssistant("different-id-should-be-ignored"));
@@ -690,57 +675,12 @@ test("sdk-session-id notification fires once, with the SDK message's session_id"
 test("fake query emitting assistant message produces sdk-message opaquely", async () => {
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
-  const msg: SDKMessage = {
-    type: "assistant",
-    message: {
-      id: "m1",
-      type: "message",
-      role: "assistant",
-      content: [],
-      model: "claude-opus",
-      stop_reason: null,
-      stop_sequence: null,
-      usage: { input_tokens: 1, output_tokens: 1 },
-    },
-    parent_tool_use_id: null,
-    uuid: "u-1" as `${string}-${string}-${string}-${string}-${string}`,
-    session_id: "s-1",
-  } as unknown as SDKMessage;
+  const msg = mkAssistant("s-1");
   fake.emit(msg);
   await new Promise((r) => setTimeout(r, 10));
   const captured = events.find((e) => e.method === "sdk-message");
   expect(captured).toBeDefined();
   expect((captured?.params as { message: unknown })?.message).toEqual(msg);
-  await session.close();
-});
-
-test("fake query emitting system.init produces sdk-message with subtype=init", async () => {
-  const { emit, events } = recordingEmitter();
-  const session = new ClaudeSession(minimalInput(), emit);
-  const msg = {
-    type: "system",
-    subtype: "init",
-    agents: [],
-    apiKeySource: "user",
-    claude_code_version: "2.1.114",
-    cwd: "/tmp",
-    tools: [],
-    mcp_servers: [],
-    model: "claude-opus",
-    permissionMode: "default",
-    slash_commands: [],
-    output_style: "default",
-    skills: [],
-    plugins: [],
-    uuid: "u-init",
-    session_id: "s-init",
-  } as unknown as SDKMessage;
-  fake.emit(msg);
-  await new Promise((r) => setTimeout(r, 10));
-  const captured = events.find((e) => e.method === "sdk-message");
-  expect(captured).toBeDefined();
-  const payload = captured?.params as { message: { subtype?: string } };
-  expect(payload.message.subtype).toBe("init");
   await session.close();
 });
 
@@ -794,7 +734,8 @@ test("30 different SDKMessage subtype variants are each forwarded", async () => 
   for (const v of variants) fake.emit(v);
   await new Promise((r) => setTimeout(r, 20));
   const sdkMessages = events.filter((e) => e.method === "sdk-message");
-  expect(sdkMessages.length).toBe(variants.length);
+  // Forwarded verbatim, so e.g. system.init keeps its subtype.
+  expect(sdkMessages.map((e) => (e.params as { message: unknown }).message)).toEqual(variants);
   await session.close();
 });
 
@@ -806,25 +747,13 @@ test("interrupt calls query.interrupt and does not hang", async () => {
   await session.close();
 });
 
-test("setModel calls query.setModel with the given model string", async () => {
+test("setModel and setPermissionMode reach the live query", async () => {
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   await session.setModel("claude-opus-4-7");
-  expect(fake.setModelCalls).toEqual(["claude-opus-4-7"]);
-  await session.close();
-});
-
-test("setModel with undefined calls query.setModel with no arg", async () => {
-  const { emit } = recordingEmitter();
-  const session = new ClaudeSession(minimalInput(), emit);
+  // No model means the query's default, sent as no argument.
   await session.setModel(undefined);
-  expect(fake.setModelCalls).toEqual([undefined]);
-  await session.close();
-});
-
-test("setPermissionMode calls query.setPermissionMode with valid mode", async () => {
-  const { emit } = recordingEmitter();
-  const session = new ClaudeSession(minimalInput(), emit);
+  expect(fake.setModelCalls).toEqual(["claude-opus-4-7", undefined]);
   await session.setPermissionMode("plan");
   expect(fake.setPermissionModeCalls).toEqual(["plan"]);
   await session.close();
@@ -868,9 +797,7 @@ test("session-error notification fires when query throws non-abort", async () =>
 test("session-ended with reason=interrupted when query throws AbortError-like", async () => {
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
-  const abortErr = new Error("request was aborted");
-  abortErr.name = "AbortError";
-  fake.errorStream(abortErr);
+  fake.errorStream(abortLikeError());
   await new Promise((r) => setTimeout(r, 20));
   const ended = events.find(
     (e) =>
@@ -895,12 +822,7 @@ test("interrupt on an abort-like exit emits turn-interrupted, not session-ended"
 });
 
 test("sendTurn after an interrupt rebuilds a resumed query that consumes the turn", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   // Observe an sdk session id on the original query.
@@ -925,12 +847,7 @@ test("sendTurn after an interrupt rebuilds a resumed query that consumes the tur
 });
 
 test("rebuilt query re-emits sdk-session-id when its first message carries a new id", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   fakes[0]?.emit(mkAssistant("sdk-sess-1"));
@@ -950,12 +867,7 @@ test("rebuilt query re-emits sdk-session-id when its first message carries a new
 });
 
 test("setModel/setPermissionMode while the query is dead don't throw and are reflected on rebuild", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   const first = fakes[0] as FakeQuery;
@@ -989,12 +901,7 @@ test("interrupt with a soft (non-exiting) iterator resolves without turn-interru
 });
 
 test("closing one session does not affect another session", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit: e1 } = recordingEmitter();
   const { emit: e2 } = recordingEmitter();
   const s1 = new ClaudeSession(minimalInput({ threadId: "ta" }), e1);
@@ -1092,19 +999,9 @@ test("effort option is passed through opaquely even for future values", () => {
   void session;
 });
 
-test("ultracode normalizes to xhigh effort plus the ultracode setting", () => {
+test("ultracode normalizes to xhigh effort plus the ultracode setting, composing with fast mode and caller settings", () => {
   // The CLI rejects `ultracode` as an `--effort` value; it is xhigh
   // effort plus the session-scoped `ultracode` setting.
-  const { emit } = recordingEmitter();
-  new ClaudeSession(minimalInput({ effort: "ultracode" }), emit);
-  expect((fake.capturedOptions as { effort?: string })?.effort).toBe("xhigh");
-  expect(fake.capturedOptions?.settings).toEqual({
-    permissions: {},
-    ultracode: true,
-  });
-});
-
-test("ultracode composes with fast mode and caller-supplied settings", () => {
   const { emit } = recordingEmitter();
   new ClaudeSession(
     minimalInput({
@@ -1135,10 +1032,6 @@ test("allowDangerouslySkipPermissions only set when permissionMode=bypass", () =
   );
   expect(fake.capturedOptions?.allowDangerouslySkipPermissions).toBe(true);
 
-  setQueryFactoryForTests((args) => {
-    fake = new FakeQuery(args);
-    return fake;
-  });
   const { emit: e2 } = recordingEmitter();
   new ClaudeSession(
     minimalInput({ permissionMode: "default" }),
@@ -1179,12 +1072,7 @@ test("local import resume surfaces a stale session without starting fresh", asyn
 });
 
 test("stale-resume error result fires resume-fallback and replays the turn on a fresh query", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
     minimalInput({ resume: "stale-xyz" }),
@@ -1231,12 +1119,7 @@ test("eager stale-resume error before any turn recovers without a replay", async
   // can arrive right after session start, before any user turn exists.
   // Recovery must still fire (rebuild fresh, clear resume state) — with
   // nothing to replay — so the user's first send lands on the fresh query.
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
     minimalInput({ resume: "stale-xyz" }),
@@ -1280,12 +1163,7 @@ test("eager stale-resume error before any turn recovers without a replay", async
 });
 
 test("messages from the rebuilt query forward normally and re-emit sdk-session-id", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
     minimalInput({ resume: "stale-xyz" }),
@@ -1316,12 +1194,7 @@ test("messages from the rebuilt query forward normally and re-emit sdk-session-i
 });
 
 test("a second stale-resume error after recovery is forwarded (retry cap)", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
     minimalInput({ resume: "stale-xyz" }),
@@ -1349,12 +1222,7 @@ test("a second stale-resume error after recovery is forwarded (retry cap)", asyn
 });
 
 test("an unrelated error_during_execution result is forwarded untouched", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
     minimalInput({ resume: "stale-xyz" }),
@@ -1384,12 +1252,7 @@ test("an unrelated error_during_execution result is forwarded untouched", async 
 });
 
 test("stale-resume error thrown from the iterator recovers without session-error", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(
     minimalInput({ resume: "stale-xyz" }),
@@ -1512,12 +1375,7 @@ test("compactIdle pushes /compact onto the live query's prompt", async () => {
 });
 
 test("compactIdle refuses a query an interrupt killed instead of rebuilding it", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
   (fakes[0] as FakeQuery).interruptError = abortLikeError();
@@ -1537,12 +1395,7 @@ test("compactIdle refuses a closed session", async () => {
 });
 
 test("a stale-resume self-heal never replays an idle compaction", async () => {
-  const fakes: FakeQuery[] = [];
-  setQueryFactoryForTests((args) => {
-    const f = new FakeQuery(args);
-    fakes.push(f);
-    return f;
-  });
+  const fakes = recordFakes();
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput({ resume: "stale-xyz" }), emit);
   await session.sendTurn({ text: "hello there" });

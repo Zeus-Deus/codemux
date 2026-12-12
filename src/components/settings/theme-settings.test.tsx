@@ -40,15 +40,20 @@ describe("Appearance theme row", () => {
     });
   });
 
-  it("names the applied theme instead of listing every option", () => {
+  it("names the applied theme, and whether it is light or dark, instead of listing every option", () => {
     mocks.settings.appearance.theme = "ember";
     render(<ThemeSettings />);
-
     expect(screen.getByText("Ember")).toBeInTheDocument();
+    expect(screen.getByText("dark")).toBeInTheDocument();
     expect(screen.queryByText("Graphite")).not.toBeInTheDocument();
     expect(screen.queryByText("Abyss")).not.toBeInTheDocument();
-  });
 
+    cleanup();
+    mocks.settings.appearance.theme = "graphite-light";
+    render(<ThemeSettings />);
+    expect(screen.getByText("Graphite Light")).toBeInTheDocument();
+    expect(screen.getByText("light")).toBeInTheDocument();
+  });
 
   it("names the live desktop and opens an independent copy for customization", () => {
     const theme = omarchyToTheme({ name: "Tokyo Night", scheme: "dark", colors: fallbackTheme });
@@ -62,29 +67,13 @@ describe("Appearance theme row", () => {
     expect(mocks.settings.appearance.custom_themes).toEqual([]);
   });
 
-  it("says whether the applied theme is light or dark", () => {
-    mocks.settings.appearance.theme = "graphite-light";
-    render(<ThemeSettings />);
-    expect(screen.getByText("Graphite Light")).toBeInTheDocument();
-    expect(screen.getByText("light")).toBeInTheDocument();
-
-    cleanup();
-    mocks.settings.appearance.theme = "ember";
-    render(<ThemeSettings />);
-    expect(screen.getByText("dark")).toBeInTheDocument();
-  });
-
-  it("shows the palette shortcut as bound, not a hardcoded Mac glyph", () => {
+  it("hands Change, labelled with the bound shortcut, to the palette seeded with the theme query", () => {
     render(<ThemeSettings />);
     const change = screen.getByRole("button", { name: /Change/ });
     // jsdom is not a Mac, so the registry binding reads verbatim.
     expect(change).toHaveTextContent("Ctrl+K");
     expect(change).not.toHaveTextContent("⌘");
-  });
-
-  it("hands Change to the palette, seeded with the theme query", () => {
-    render(<ThemeSettings />);
-    fireEvent.click(screen.getByRole("button", { name: /Change/ }));
+    fireEvent.click(change);
 
     const ui = useUIStore.getState();
     expect(ui.showCommandPalette).toBe(true);

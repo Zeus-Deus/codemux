@@ -1498,21 +1498,24 @@ mod tests {
     /// An install predating the version constant carries rows priced by
     /// the old table (`gpt-5.6-sol` at a quarter of its real rate) and
     /// keyed by the old `import_key`, so a version mismatch rebuilds the
-    /// materialized cache from provider history.
+    /// materialized cache from provider history. A downgrade is as stale
+    /// as an upgrade: rows written by a newer importer are just as
+    /// unreadable to this one.
     #[test]
-    fn a_stale_importer_version_purges_and_rebuilds() {
-        let db = seeded_db();
-        assert_eq!(db.usage_rows_since(0).unwrap().len(), 1);
-
-        assert!(
-            purge_if_importer_changed(&db).unwrap(),
-            "version 1 is stale"
-        );
-        assert!(db.usage_rows_since(0).unwrap().is_empty());
-        assert!(
-            db.usage_import_state("/logs/a.jsonl").unwrap().is_none(),
-            "file state goes too, or the rebuild scan skips everything"
-        );
+    fn a_stale_or_newer_importer_version_purges_and_rebuilds() {
+        for recorded in [None, Some(IMPORT_VERSION + 5)] {
+            let db = seeded_db();
+            if let Some(version) = recorded {
+                db.set_setting(IMPORT_VERSION_KEY, &version.to_string()).unwrap();
+            }
+            assert_eq!(db.usage_rows_since(0).unwrap().len(), 1);
+            assert!(purge_if_importer_changed(&db).unwrap(), "{recorded:?} is stale");
+            assert!(db.usage_rows_since(0).unwrap().is_empty());
+            assert!(
+                db.usage_import_state("/logs/a.jsonl").unwrap().is_none(),
+                "file state goes too, or the rebuild scan skips everything"
+            );
+        }
     }
 
     #[test]
@@ -1575,17 +1578,6 @@ mod tests {
         assert!(!purge_if_importer_changed(&db).unwrap());
         assert_eq!(db.usage_rows_since(0).unwrap().len(), 1, "rows survive");
         assert!(db.usage_import_state("/logs/a.jsonl").unwrap().is_some());
-    }
-
-    /// A downgrade is as stale as an upgrade: rows written by a newer
-    /// importer are just as unreadable to this one.
-    #[test]
-    fn a_newer_recorded_version_also_triggers_a_rebuild() {
-        let db = seeded_db();
-        db.set_setting(IMPORT_VERSION_KEY, &(IMPORT_VERSION + 5).to_string())
-            .unwrap();
-        assert!(purge_if_importer_changed(&db).unwrap());
-        assert!(db.usage_rows_since(0).unwrap().is_empty());
     }
 
     #[test]

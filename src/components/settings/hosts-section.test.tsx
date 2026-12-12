@@ -150,30 +150,6 @@ afterEach(() => {
   useAddDeviceDialogStore.setState(initialDialogState, true);
 });
 
-describe("HostsSection — status dots", () => {
-  it("shows the poller's live status without pressing Test", async () => {
-    backendHosts = [
-      makeHost({ id: 1, name: "homelab" }),
-      makeHost({ id: 2, name: "pandora", ssh_target: "deus@pandora" }),
-    ];
-    mocked.hostsStatusList.mockResolvedValue([
-      makeStatus({ host_id: 1 }),
-      makeStatus({
-        host_id: 2,
-        reachable: false,
-        last_seen_at: null,
-        last_error: "unreachable: connection timed out",
-      }),
-    ]);
-
-    render(<HostsSection />);
-
-    await waitFor(() => expect(screen.getByText("Connected")).toBeInTheDocument());
-    expect(screen.getByText("Offline")).toBeInTheDocument();
-    expect(mocked.hostsTestConnection).not.toHaveBeenCalled();
-  });
-});
-
 describe("HostsSection — Test vs live status", () => {
   it("shows a Test result until the poller reports again", async () => {
     const row = (reachable: boolean) =>
@@ -236,15 +212,13 @@ describe("HostsSection — list", () => {
     expect(screen.getByText("Needs setup")).toBeInTheDocument();
     expect(screen.getByText("Offline")).toBeInTheDocument();
     expect(screen.getByText("Checking…")).toBeInTheDocument();
+    // Live status comes from the poller, without pressing Test.
+    expect(mocked.hostsTestConnection).not.toHaveBeenCalled();
   });
 
-  it("shows the empty state when no devices are configured", async () => {
+  it("shows the empty state, and opens Add device from the shared dialog store", async () => {
     render(<HostsSection />);
     expect(await screen.findByText(/No devices yet/)).toBeInTheDocument();
-  });
-
-  it("opens from the shared dialog store", async () => {
-    render(<HostsSection />);
     act(() => useAddDeviceDialogStore.getState().setOpen(true));
     expect(await screen.findByRole("dialog", { name: "Add device" })).toBeInTheDocument();
   });
@@ -499,10 +473,18 @@ describe("HostsSection — row actions", () => {
     expect(await screen.findByText("zeus-desktop")).toBeInTheDocument();
   });
 
-  it("probes first and installs over a missing helper, without a prior test", async () => {
+  it.each([
+    ["a missing helper", NEEDS_INSTALL, "Linux x86_64"],
+    ["an out-of-date helper", {
+      ok: true,
+      message: "codemux-remote v0.1.0 on the device, v0.2.0 bundled",
+      needs_install: true,
+      uname: "Linux aarch64",
+    }, "Linux aarch64"],
+  ])("probes first and installs over %s, without a prior test", async (_label, probe, uname) => {
     backendHosts = [makeHost()];
     mocked.hostsTestConnection
-      .mockResolvedValueOnce(NEEDS_INSTALL)
+      .mockResolvedValueOnce(probe)
       .mockResolvedValueOnce(READY);
     mocked.hostsBootstrapInstall.mockResolvedValue({ ok: true, message: "installed" });
     const user = userEvent.setup();
@@ -515,36 +497,11 @@ describe("HostsSection — row actions", () => {
       "zeus is ready",
       { description: "installed" },
     ));
-    expect(mocked.hostsBootstrapInstall).toHaveBeenCalledWith(1, "Linux x86_64");
-    // A missing helper follows the fresh install path.
+    expect(mocked.hostsBootstrapInstall).toHaveBeenCalledWith(1, uname);
+    // A helper that needs installing follows the fresh install path.
     expect(mocked.hostsReinstallRemote).not.toHaveBeenCalled();
     expect(mocked.hostsTestConnection).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Connected")).toBeInTheDocument();
-  });
-
-  it("upgrades an out-of-date helper in place", async () => {
-    backendHosts = [makeHost()];
-    mocked.hostsTestConnection
-      .mockResolvedValueOnce({
-        ok: true,
-        message: "codemux-remote v0.1.0 on the device, v0.2.0 bundled",
-        needs_install: true,
-        uname: "Linux aarch64",
-      })
-      .mockResolvedValueOnce(READY);
-    mocked.hostsBootstrapInstall.mockResolvedValue({ ok: true, message: "installed" });
-    const user = userEvent.setup();
-    render(<HostsSection />);
-
-    await openMenu(user);
-    await user.click(await screen.findByRole("menuitem", { name: "Set up again" }));
-
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
-      "zeus is ready",
-      { description: "installed" },
-    ));
-    expect(mocked.hostsBootstrapInstall).toHaveBeenCalledWith(1, "Linux aarch64");
-    expect(mocked.hostsReinstallRemote).not.toHaveBeenCalled();
   });
 
   it("falls back to a reinstall when the probe has no uname to go on", async () => {

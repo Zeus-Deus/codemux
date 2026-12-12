@@ -287,70 +287,42 @@ it.each(["delete", "thread", "provider", "cwd", "conversion"])("promptly evicts 
 });
 
 describe("WorkspaceMain chrome rows", () => {
-  it("renders legacy TabBar + PresetBar when the Agent Chat Beta is OFF", () => {
-    state.enableAgentChat = false;
-    const { getByTestId } = render(<WorkspaceMain />);
-    expect(getByTestId("tab-bar")).toBeInTheDocument();
-    expect(getByTestId("preset-bar")).toBeInTheDocument();
-    expect(getByTestId("pane-container")).toBeInTheDocument();
-  });
+  it.each([false, true])(
+    "renders the legacy TabBar + PresetBar only while the Agent Chat Beta is off (Beta on: %s)",
+    (beta) => {
+      state.enableAgentChat = beta;
+      const { queryByTestId, getByTestId } = render(<WorkspaceMain />);
+      expect(queryByTestId("tab-bar") !== null).toBe(!beta);
+      expect(queryByTestId("preset-bar") !== null).toBe(!beta);
+      // Pane content renders either way — only the stacked chrome rows drop.
+      expect(getByTestId("pane-container")).toBeInTheDocument();
+    },
+  );
 
-  it("drops TabBar + PresetBar when the Agent Chat Beta is ON (GUI chrome)", () => {
+  it("reserves top clearance for a non-chat GUI surface; a sole-root chat reclaims the edge", () => {
     state.enableAgentChat = true;
-    const { queryByTestId, getByTestId } = render(<WorkspaceMain />);
-    expect(queryByTestId("tab-bar")).toBeNull();
-    expect(queryByTestId("preset-bar")).toBeNull();
-    // Pane content still renders — only the stacked chrome rows drop.
-    expect(getByTestId("pane-container")).toBeInTheDocument();
-  });
-
-  it("reserves only local top clearance for a non-chat GUI surface", () => {
-    state.enableAgentChat = true;
-    const { getByTestId } = render(<WorkspaceMain />);
+    const { getByTestId, rerender } = render(<WorkspaceMain />);
     expect(getByTestId("workspace-content-surface")).toHaveClass("pt-10");
-  });
 
-  it("lets a sole-root chat reclaim the top edge beneath the floating islands", () => {
-    state.enableAgentChat = true;
-    state.workspace = makeWorkspace({
-      surfaces: [
-        {
-          surface_id: "surface-1",
-          title: "Agent Chat",
-          active_pane_id: "pane-chat",
-          root: {
-            kind: "agent_chat",
-            pane_id: "pane-chat",
-            title: "Agent Chat",
-            thread_id: "thread-1",
-            provider: "claude",
-            cwd: "/p",
-          },
-        },
-      ],
-    });
-
-    const { getByTestId } = render(<WorkspaceMain />);
+    state.workspace = makeWorkspace({ surfaces: [SOLE_CHAT_SURFACE] });
+    rerender(<WorkspaceMain />);
     expect(getByTestId("workspace-content-surface")).not.toHaveClass("pt-10");
   });
 
-  it("gives a pinned details card its own lane beside a sole chat", () => {
+  it("gives a pinned details card its own lane beside a sole chat, never a terminal", () => {
     state.enableAgentChat = true;
-    state.workspace = makeWorkspace({ surfaces: [SOLE_CHAT_SURFACE] });
     const { getByTestId, rerender } = render(<WorkspaceMain />);
     const surface = getByTestId("workspace-content-surface");
-    expect(surface.style.paddingRight).toBe("");
     state.detailsCardPinned = true;
+    rerender(<WorkspaceMain />);
+    // A terminal surface stays edge to edge under the card.
+    expect(surface.style.paddingRight).toBe("");
+
+    state.workspace = makeWorkspace({ surfaces: [SOLE_CHAT_SURFACE] });
     rerender(<WorkspaceMain />);
     expect(surface.style.paddingRight).toBe("18.125rem");
   });
 
-  it("leaves a terminal surface edge to edge under a pinned card", () => {
-    state.enableAgentChat = true;
-    state.detailsCardPinned = true;
-    const { getByTestId } = render(<WorkspaceMain />);
-    expect(getByTestId("workspace-content-surface").style.paddingRight).toBe("");
-  });
 });
 
 const SOLE_CHAT_SURFACE: WorkspaceSnapshot["surfaces"][number] = {
@@ -376,90 +348,62 @@ describe("WorkspaceMain draft branch chrome", () => {
     expect(view.queryByTestId("preset-bar")).not.toBeInTheDocument();
   });
 
-  it("renders the legacy PresetBar above the draft surface when the Beta is OFF", async () => {
-    state.enableLazy = true;
-    state.activeDraftId = "draft-1";
-    state.enableAgentChat = false;
-    const { getByTestId, findByTestId } = render(<WorkspaceMain />);
-    expect(getByTestId("preset-bar")).toBeInTheDocument();
-    expect(await findByTestId("draft-surface")).toBeInTheDocument();
-  });
+  // Regression coverage (Beta on): the draft branch used to render PresetBar
+  // unconditionally, so pressing "+" in GUI mode flashed the legacy preset
+  // strip until the workspace materialised.
+  it.each([false, true])(
+    "renders the legacy PresetBar above the draft surface only while the Beta is off (Beta on: %s)",
+    async (beta) => {
+      state.enableLazy = true;
+      state.activeDraftId = "draft-1";
+      state.enableAgentChat = beta;
+      const { queryByTestId, findByTestId } = render(<WorkspaceMain />);
+      expect(await findByTestId("draft-surface")).toBeInTheDocument();
+      expect(queryByTestId("preset-bar") !== null).toBe(!beta);
+    },
+  );
 
-  it("drops the legacy PresetBar for a draft when the Beta is ON (the GUI draft titlebar owns preset launch)", () => {
-    // Regression coverage: the draft branch used to render PresetBar
-    // unconditionally, so pressing "+" in GUI mode flashed the legacy
-    // preset strip until the workspace materialised.
-    state.enableLazy = true;
-    state.activeDraftId = "draft-1";
-    state.enableAgentChat = true;
-    const { queryByTestId, getByTestId } = render(<WorkspaceMain />);
-    expect(queryByTestId("preset-bar")).toBeNull();
-    expect(getByTestId("draft-surface")).toBeInTheDocument();
-  });
 });
 
 describe("WorkspaceMain right-panel stale-tab guard", () => {
-  it("coerces a persisted 'orchestration' tab to 'files' when no workflow run exists", async () => {
-    state.rightPanelTabs = { "ws-1": "orchestration" };
-    state.workflowRun = null;
+  const RUN: WorkflowRunItem = {
+    kind: "workflow_run",
+    id: "wf-item-1",
+    seq: 0,
+    workflowId: "wf-1",
+    status: "running",
+    name: null,
+    description: null,
+    script: null,
+    plannedPhases: [],
+    phases: [],
+    resultText: null,
+    totalTokens: null,
+    agentCount: null,
+    startedAt: 0,
+    durationMs: null,
+    approvalRequestId: null,
+  };
+  const TASKS: TasksSnapshot = {
+    explanation: null,
+    tasks: [
+      { task_id: "one", title: "First task", status: "pending", detail: null, blocked_by: [] },
+    ],
+  };
+
+  it.each([
+    ["coerces 'orchestration' to 'files' when no workflow run exists", "orchestration", {}, "files"],
+    ["keeps 'orchestration' active when a workflow run exists", "orchestration", { workflowRun: RUN }, "orchestration"],
+    ["leaves a non-orchestration persisted tab untouched", "changes", {}, "changes"],
+    ["coerces 'tasks' to 'files' when the focused pane has no tasks", "tasks", {}, "files"],
+    ["keeps 'tasks' active while the focused chat has a task snapshot", "tasks", { tasks: TASKS }, "tasks"],
+  ])("%s", async (_label, persisted, overrides, expected) => {
+    state.rightPanelTabs = { "ws-1": persisted };
+    Object.assign(state, overrides);
     const { findByTestId } = render(<WorkspaceMain />);
-    expect((await findByTestId("right-panel")).dataset.activeTab).toBe("files");
+    expect((await findByTestId("right-panel")).dataset.activeTab).toBe(expected);
   });
 
-  it("keeps 'orchestration' active when a workflow run exists", () => {
-    state.rightPanelTabs = { "ws-1": "orchestration" };
-    state.workflowRun = {
-      kind: "workflow_run",
-      id: "wf-item-1",
-      seq: 0,
-      workflowId: "wf-1",
-      status: "running",
-      name: null,
-      description: null,
-      script: null,
-      plannedPhases: [],
-      phases: [],
-      resultText: null,
-      totalTokens: null,
-      agentCount: null,
-      startedAt: 0,
-      durationMs: null,
-      approvalRequestId: null,
-    };
-    const { getByTestId } = render(<WorkspaceMain />);
-    expect(getByTestId("right-panel").dataset.activeTab).toBe("orchestration");
-  });
-
-  it("leaves a non-orchestration persisted tab untouched", () => {
-    state.rightPanelTabs = { "ws-1": "changes" };
-    state.workflowRun = null;
-    const { getByTestId } = render(<WorkspaceMain />);
-    expect(getByTestId("right-panel").dataset.activeTab).toBe("changes");
-  });
-
-  it("coerces a persisted 'tasks' tab to 'files' when the focused pane has no tasks", () => {
-    state.rightPanelTabs = { "ws-1": "tasks" };
-    const { getByTestId } = render(<WorkspaceMain />);
-    expect(getByTestId("right-panel").dataset.activeTab).toBe("files");
-  });
-
-  it("keeps 'tasks' active while the focused chat has a task snapshot", () => {
-    state.rightPanelTabs = { "ws-1": "tasks" };
-    state.tasks = {
-      explanation: null,
-      tasks: [
-        {
-          task_id: "one",
-          title: "First task",
-          status: "pending",
-          detail: null,
-          blocked_by: [],
-        },
-      ],
-    };
-    const { getByTestId } = render(<WorkspaceMain />);
-    expect(getByTestId("right-panel").dataset.activeTab).toBe("tasks");
-  });
 });
 
 // Full expand ("⤢" in the titlebar's fixed cluster) hands the panel the whole
@@ -675,19 +619,15 @@ describe("WorkspaceMain right panel resizer keyboard and reset", () => {
     expect(dbSetUiState).toHaveBeenLastCalledWith(RIGHT_PANEL_WIDTH_UI_KEY, "");
   });
 
-  it("keeps the default after a reset was saved", async () => {
-    vi.mocked(dbGetUiState).mockResolvedValueOnce("");
+  it.each([
+    ["keeps the default after a reset was saved", "", []],
+    ["restores a saved width through the drag setter", "480", [480]],
+  ])("%s", async (_label, saved, widths) => {
+    vi.mocked(dbGetUiState).mockResolvedValueOnce(saved);
     render(<WorkspaceMain />);
     await act(async () => {});
     expect(state.panelResets).toBe(0);
-    expect(state.panelWidths).toEqual([]);
+    expect(state.panelWidths).toEqual(widths);
   });
 
-  it("restores a saved width through the drag setter", async () => {
-    vi.mocked(dbGetUiState).mockResolvedValueOnce("480");
-    render(<WorkspaceMain />);
-    await act(async () => {});
-    expect(state.panelResets).toBe(0);
-    expect(state.panelWidths).toEqual([480]);
-  });
 });

@@ -2,11 +2,7 @@ import { describe, it, expect } from "vitest";
 
 import type { ReasoningItem, ToolCallItem } from "@/lib/agent-chat/types";
 
-import type { ActivityStep } from "./transcript-slots";
 import {
-  deriveActivityDurationMs,
-  deriveActivitySummary,
-  deriveWorkingCounter,
   editCounts,
   formatActivityDuration,
   stepDurationMs,
@@ -44,78 +40,10 @@ function think(overrides: Partial<ReasoningItem> = {}): ReasoningItem {
   };
 }
 
-describe("deriveActivitySummary", () => {
-  it("read-heavy → Explored the codebase", () => {
-    expect(
-      deriveActivitySummary([tool("Read"), tool("Grep"), think()]),
-    ).toBe("Explored the codebase");
-  });
-  it("edit-only → Edited files", () => {
-    expect(deriveActivitySummary([tool("Edit"), tool("Write")])).toBe("Edited files");
-  });
-  it("command-only → Ran commands", () => {
-    expect(deriveActivitySummary([tool("Bash"), tool("Bash")])).toBe("Ran commands");
-  });
-  it("reads + edits → Explored and edited files", () => {
-    expect(deriveActivitySummary([tool("Read"), tool("Edit")])).toBe(
-      "Explored and edited files",
-    );
-  });
-  it("all other-family tools (Task / MCP) hit the fallback with the correct count", () => {
-    // `other`-family tools used to be dropped from the fallback tally, so a
-    // run of only Task / MCP tools claimed "Worked through 0 steps" while
-    // the header meta said "3 steps". They now count.
-    expect(
-      deriveActivitySummary([
-        tool("Task"),
-        tool("mcp__codemux__browser_click"),
-        tool("Task"),
-      ]),
-    ).toBe("Worked through 3 steps");
-  });
-  it("counts other-family tools alongside a reasoning step (reasoning excluded from the tool tally)", () => {
-    // A lone Task with a thought falls to the fallback; the tool tally is 1.
-    expect(deriveActivitySummary([tool("Task"), think()])).toBe(
-      "Worked through 1 step",
-    );
-  });
-});
-
-describe("deriveWorkingCounter", () => {
-  it("counts done / running / failed steps", () => {
-    expect(
-      deriveWorkingCounter([
-        tool("Read"),
-        tool("Bash", { status: "running" }),
-        tool("Grep", { status: "error" }),
-        think({ streaming: true }),
-      ]),
-    ).toBe("1 done · 2 running · 1 failed");
-  });
-});
-
-describe("deriveActivityDurationMs / formatActivityDuration", () => {
-  it("spans earliest start to latest completion", () => {
-    const ms = deriveActivityDurationMs([
-      tool("Read", { started_at: 1_000, completed_at: 5_000 }),
-      tool("Bash", { started_at: 6_000, completed_at: 73_000 }),
-    ]);
-    expect(ms).toBe(72_000);
+describe("formatActivityDuration", () => {
+  it("formats seconds and minutes", () => {
     expect(formatActivityDuration(72_000)).toBe("1m 12s");
     expect(formatActivityDuration(8_000)).toBe("8s");
-  });
-
-  it("omits a sub-second span (hydrated transcripts collapse to one instant)", () => {
-    expect(
-      deriveActivityDurationMs([
-        tool("Read", { started_at: 1_000, completed_at: 1_000 }),
-        tool("Read", { started_at: 1_000, completed_at: 1_000 }),
-      ]),
-    ).toBeNull();
-  });
-
-  it("returns null when nothing is timestamped", () => {
-    expect(deriveActivityDurationMs([tool("Read"), tool("Read")])).toBeNull();
   });
 });
 
@@ -197,13 +125,6 @@ describe("traceStepTitle / traceStepDescription", () => {
   });
 });
 
-describe("ActivityStep type import is exercised", () => {
-  it("compiles against the ActivityStep union", () => {
-    const steps: ActivityStep[] = [tool("Read"), think()];
-    expect(steps).toHaveLength(2);
-  });
-});
-
 describe("Codex native items", () => {
   const command = tool("commandExecution", {
     input: { type: "commandExecution", id: "exec-1", command: "/usr/bin/bash -lc 'cargo check'" },
@@ -244,10 +165,5 @@ describe("Codex native items", () => {
     expect(title.verb).toBe("Called codemux_mcp__codemux__browser_navigate");
     expect(title.target).toBe("http://localhost:1420");
     expect(toStepView(dynamic).summary).not.toContain("exec-dyn");
-  });
-
-  it("summarises native runs by family", () => {
-    expect(deriveActivitySummary([command])).toBe("Ran commands");
-    expect(deriveActivitySummary([fileChange])).toBe("Edited files");
   });
 });

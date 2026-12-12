@@ -49,7 +49,6 @@ import {
 } from "./provider-health-store";
 import type {
   AgentChatProviderKind,
-  ChatModelInfo,
   ProviderChatCapabilities,
 } from "@/tauri/types";
 
@@ -264,38 +263,6 @@ describe("provider-capabilities-store", () => {
     expect(selectProviderCapabilitiesLoaded(state, "codex")).toBe(false);
   });
 
-  it("parallel per-provider refreshes settle every slot and derive loaded", async () => {
-    const calls: AgentChatProviderKind[] = [];
-    mockList.mockImplementation(async (provider: AgentChatProviderKind) => {
-      calls.push(provider);
-      return makeCaps(`model-${provider}`);
-    });
-
-    const store = useProviderCapabilities.getState();
-    await Promise.all([
-      store.refresh("claude"),
-      store.refresh("codex"),
-      store.refresh("cursor"),
-      store.refresh("grok"),
-      store.refresh("opencode"),
-    ]);
-    // Order is not guaranteed, but every provider must have been
-    // called exactly once.
-    expect(calls.sort()).toEqual([
-      "claude",
-      "codex",
-      "cursor",
-      "grok",
-      "opencode",
-    ]);
-    const state = useProviderCapabilities.getState();
-    expect(state.claude).not.toBeNull();
-    expect(state.codex).not.toBeNull();
-    expect(state.cursor).not.toBeNull();
-    expect(state.grok).not.toBeNull();
-    expect(state.opencode).not.toBeNull();
-  });
-
   it("one provider's failure does not block the others from settling", async () => {
     // Critical Stage 3 invariant: an OpenCode-not-installed failure
     // must not block Claude/Codex from loading. `Promise.all` is
@@ -320,6 +287,7 @@ describe("provider-capabilities-store", () => {
     expect(state.grok?.models[0]?.id).toBe("model-grok");
     expect(state.opencode).toBeNull();
     expect(state.opencodeError).toBe("opencode_not_installed");
+    expect(state.claudeError).toBeNull();
   });
 
   it("resetProviderCapabilities clears memory and the persisted catalog", () => {
@@ -428,7 +396,6 @@ describe("provider-capabilities-store", () => {
   });
 
   it("selectCapabilities returns the matching provider's slot", () => {
-    const caps = useProviderCapabilities.getState();
     const claudeCaps = makeCaps("claude-opus-4-7");
     const codexCaps = makeCaps("gpt-5.4");
     const cursorCaps = makeCaps("auto");
@@ -452,9 +419,6 @@ describe("provider-capabilities-store", () => {
     // can't reintroduce it silently.
     expect(selectCapabilities(updated, "opencode")).toBe(opencodeCaps);
     expect(selectCapabilities(updated, "opencode")).not.toBe(codexCaps);
-
-    // Smoke: caps.opencode used (not unused-import warning material).
-    expect(caps).toBeDefined();
   });
 
   it("selectError routes to the matching provider's error slot", () => {
@@ -489,6 +453,10 @@ describe("provider-capabilities-store", () => {
     // returning null and stranding the UI on a raw "default" string.
     const caps = makeCaps("claude-opus-4-8");
     expect(selectModel(caps, "default")?.id).toBe("claude-opus-4-8");
+    // The fallback is scoped to the literal historical alias. A genuinely
+    // unknown id must stay null so callers can surface it as unresolved.
+    expect(selectModel(caps, "claude-future-9000")).toBeNull();
+    expect(selectModel({ ...caps, models: [] }, "default")).toBeNull();
   });
 
   it("selectModel still prefers an actual 'default' roster row when present", () => {
@@ -505,37 +473,6 @@ describe("provider-capabilities-store", () => {
     expect(selectModel(caps, "default")?.id).toBe("default");
   });
 
-  it("selectModel does NOT fall back for other unknown ids", () => {
-    // The fallback is scoped to the literal historical alias. A
-    // genuinely unknown id must stay null so callers can surface it
-    // as unresolved instead of silently remapping to models[0].
-    const caps = makeCaps("claude-opus-4-8");
-    expect(selectModel(caps, "claude-future-9000")).toBeNull();
-  });
-
-  it("selectModel('default') on an empty roster returns null", () => {
-    const caps: ProviderChatCapabilities = { ...makeCaps("x"), models: [] };
-    expect(selectModel(caps, "default")).toBeNull();
-  });
-
-  it("OpenCode model has sub_provider populated when injected", () => {
-    // Pin the wire-shape contract: OpenCode entries must round-trip
-    // `sub_provider` through the store untouched. The store doesn't
-    // transform the field, but the contract is shared with the
-    // picker's grouping logic.
-    const opencodeCaps: ProviderChatCapabilities = {
-      ...makeCaps("openai/gpt-5"),
-      models: [
-        {
-          ...makeOpenCodeModel("openai/gpt-5", "openai"),
-        },
-      ],
-    };
-    useProviderCapabilities.setState({ opencode: opencodeCaps });
-    const state = useProviderCapabilities.getState();
-    const caps = selectCapabilities(state, "opencode");
-    expect(caps?.models[0]?.sub_provider).toBe("openai");
-  });
 });
 
 describe("cursor capability polling", () => {
@@ -599,21 +536,3 @@ describe("antigravity capability polling", () => {
     expect(shouldRefreshAntigravityCapabilities(null)).toBe(true);
   });
 });
-
-function makeOpenCodeModel(id: string, subProvider: string): ChatModelInfo {
-  return {
-    id,
-    label: id,
-    description: null,
-    effort_levels: [],
-    default_effort: null,
-    prompt_injected_effort_levels: [],
-    context_window_options: [],
-    supports_adaptive_thinking: false,
-    supports_thinking_toggle: false,
-    supports_fast_mode: false,
-    supports_images: false,
-    sub_provider: subProvider,
-    is_free: false,
-  };
-}

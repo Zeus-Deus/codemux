@@ -37,16 +37,22 @@ function makeFakeSession(): {
   return { session, recordedDecisions };
 }
 
+/** Answer `req-1` on a fake `thr-1` session; returns what it was handed. */
+async function respond(decision: unknown) {
+  const { session, recordedDecisions } = makeFakeSession();
+  _peekSessionsForTests().set("thr-1", session);
+  await buildMethods(emit)["respond-to-request"]!({ threadId: "thr-1", requestId: "req-1", decision });
+  expect(recordedDecisions).toHaveLength(1);
+  expect(recordedDecisions[0]!.requestId).toBe("req-1");
+  return recordedDecisions[0]!.decision;
+}
+
 afterEach(() => {
   _resetSessionsForTests();
 });
 
 describe("respond-to-request handler — updatedPermissions forwarding", () => {
   test("copies updatedPermissions verbatim onto the ApprovalDecision", async () => {
-    const { session, recordedDecisions } = makeFakeSession();
-    _peekSessionsForTests().set("thr-1", session);
-
-    const handler = buildMethods(emit)["respond-to-request"]!;
     const ruleArray = [
       {
         type: "addRules",
@@ -56,41 +62,24 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
       },
     ];
 
-    await handler({
-      threadId: "thr-1",
-      requestId: "req-1",
-      decision: {
-        behavior: "allow",
-        updatedInput: { command: "ls" },
-        updatedPermissions: ruleArray,
-      },
+    const decision = await respond({
+      behavior: "allow",
+      updatedInput: { command: "ls" },
+      updatedPermissions: ruleArray,
     });
 
-    expect(recordedDecisions).toHaveLength(1);
-    const recorded = recordedDecisions[0]!;
-    expect(recorded.requestId).toBe("req-1");
-    expect(recorded.decision.behavior).toBe("allow");
-    if (recorded.decision.behavior === "allow") {
+    expect(decision.behavior).toBe("allow");
+    if (decision.behavior === "allow") {
       // Locks the contract that the handler does NOT mutate the
       // array (e.g. shallow-copy then drop fields). Reference-eq
       // would also be acceptable, but deep-eq is sufficient.
-      expect(recorded.decision.updatedPermissions).toEqual(ruleArray);
-      expect(recorded.decision.updatedInput).toEqual({ command: "ls" });
+      expect(decision.updatedPermissions).toEqual(ruleArray);
+      expect(decision.updatedInput).toEqual({ command: "ls" });
     }
   });
 
   test("omits updatedPermissions when the param is absent (one-shot allow)", async () => {
-    const { session, recordedDecisions } = makeFakeSession();
-    _peekSessionsForTests().set("thr-1", session);
-
-    const handler = buildMethods(emit)["respond-to-request"]!;
-    await handler({
-      threadId: "thr-1",
-      requestId: "req-1",
-      decision: { behavior: "allow", updatedInput: { command: "ls" } },
-    });
-
-    const recorded = recordedDecisions[0]!.decision;
+    const recorded = await respond({ behavior: "allow", updatedInput: { command: "ls" } });
     if (recorded.behavior === "allow") {
       // Locks the `if (decisionRaw["updatedPermissions"] !== undefined)`
       // branch — the handler must NOT inject `undefined` either,
@@ -104,21 +93,11 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
   });
 
   test("preserves an empty updatedPermissions array (legacy AllowForSession)", async () => {
-    const { session, recordedDecisions } = makeFakeSession();
-    _peekSessionsForTests().set("thr-1", session);
-
-    const handler = buildMethods(emit)["respond-to-request"]!;
-    await handler({
-      threadId: "thr-1",
-      requestId: "req-1",
-      decision: {
-        behavior: "allow",
-        updatedInput: undefined,
-        updatedPermissions: [],
-      },
+    const recorded = await respond({
+      behavior: "allow",
+      updatedInput: undefined,
+      updatedPermissions: [],
     });
-
-    const recorded = recordedDecisions[0]!.decision;
     if (recorded.behavior === "allow") {
       // The empty-array form is meaningful — it scopes a session-only
       // rule. Must not get coerced to `undefined`.
@@ -155,21 +134,11 @@ describe("respond-to-request handler — updatedPermissions forwarding", () => {
   });
 
   test("deny decision passes message + interrupt through (regression guard against the allow branch leaking)", async () => {
-    const { session, recordedDecisions } = makeFakeSession();
-    _peekSessionsForTests().set("thr-1", session);
-
-    const handler = buildMethods(emit)["respond-to-request"]!;
-    await handler({
-      threadId: "thr-1",
-      requestId: "req-1",
-      decision: {
-        behavior: "deny",
-        message: "no thanks",
-        interrupt: true,
-      },
+    const recorded = await respond({
+      behavior: "deny",
+      message: "no thanks",
+      interrupt: true,
     });
-
-    const recorded = recordedDecisions[0]!.decision;
     expect(recorded.behavior).toBe("deny");
     if (recorded.behavior === "deny") {
       expect(recorded.message).toBe("no thanks");

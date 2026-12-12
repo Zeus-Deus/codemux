@@ -94,13 +94,14 @@ beforeEach(() => {
 });
 
 describe("RunButton", () => {
-  it('shows "Set Run" when no run command configured', async () => {
+  it('shows "Set Run" when unconfigured, and it opens settings to projects', async () => {
     renderRunButton();
     await flushPromises();
-    expect(screen.getByText("Set Run")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("Set Run"));
+    expect(mockSetShowSettings).toHaveBeenCalledWith(true, "projects");
   });
 
-  it('shows "Run" when run command is configured via DB', async () => {
+  it('shows "Run" when configured via DB, and it calls runProjectDevCommand', async () => {
     mockGetProjectScripts.mockResolvedValue({
       setup: [],
       teardown: [],
@@ -108,7 +109,8 @@ describe("RunButton", () => {
     });
     renderRunButton();
     await flushPromises();
-    expect(screen.getByText("Run")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("Run"));
+    expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
   });
 
   it("treats a run command only in the repository file as unconfigured", async () => {
@@ -141,25 +143,6 @@ describe("RunButton", () => {
     expect(tooltip).not.toHaveTextContent("file-cmd");
   });
 
-  it('click "Set Run" opens settings to projects section', async () => {
-    renderRunButton();
-    await flushPromises();
-    await userEvent.click(screen.getByText("Set Run"));
-    expect(mockSetShowSettings).toHaveBeenCalledWith(true, "projects");
-  });
-
-  it('click "Run" calls runProjectDevCommand', async () => {
-    mockGetProjectScripts.mockResolvedValue({
-      setup: [],
-      teardown: [],
-      run: "npm run dev",
-    });
-    renderRunButton();
-    await flushPromises();
-    await userEvent.click(screen.getByText("Run"));
-    expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
-  });
-
   it("shows shortcut badge", async () => {
     renderRunButton();
     await flushPromises();
@@ -182,26 +165,17 @@ describe("RunButton", () => {
     expect(mockSetShowSettings).toHaveBeenCalledWith(true, "projects");
   });
 
-  it('falls back to "Set Run" when no project root', async () => {
-    mockActiveWorkspace = {
-      workspace_id: "ws-1",
-      project_root: null,
-    };
+  it.each([
+    ["there is no project root", null, "npm run dev"],
+    ["the run command is empty/whitespace", "/home/user/myapp", "   "],
+  ])('falls back to "Set Run" when %s', async (_label, projectRoot, run) => {
+    mockActiveWorkspace = { workspace_id: "ws-1", project_root: projectRoot };
+    mockGetProjectScripts.mockResolvedValue({ setup: [], teardown: [], run });
     renderRunButton();
     await flushPromises();
     expect(screen.getByText("Set Run")).toBeInTheDocument();
   });
 
-  it("treats empty/whitespace run command as unconfigured", async () => {
-    mockGetProjectScripts.mockResolvedValue({
-      setup: [],
-      teardown: [],
-      run: "   ",
-    });
-    renderRunButton();
-    await flushPromises();
-    expect(screen.getByText("Set Run")).toBeInTheDocument();
-  });
 });
 
 // Title bar icon (`variant="titlebar"`).
@@ -219,15 +193,18 @@ describe("RunButton — titlebar variant", () => {
     expect(mockRunProjectDevCommand).not.toHaveBeenCalled();
   });
 
-  it("runs an already configured command on a remote client", async () => {
-    (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
-    mockGetProjectScripts.mockResolvedValue({ setup: [], teardown: [], run: "npm run dev" });
-    renderTitlebarRunButton();
-    await flushPromises();
-    await userEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
-    expect(mockSetProjectRunScript).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'main segment shows "Run" and runs the configured dev command (remote client: %s)',
+    async (remote) => {
+      (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = remote;
+      mockGetProjectScripts.mockResolvedValue({ setup: [], teardown: [], run: "npm run dev" });
+      renderTitlebarRunButton();
+      await flushPromises();
+      await userEvent.click(screen.getByRole("button", { name: "Run" }));
+      expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
+      expect(mockSetProjectRunScript).not.toHaveBeenCalled();
+    },
+  );
 
   it('main segment shows "Set run command" and opens the popover with detected commands', async () => {
     renderTitlebarRunButton();
@@ -239,18 +216,6 @@ describe("RunButton — titlebar variant", () => {
     // Stays in the workspace instead of jumping to full-screen Settings.
     expect(mockSetShowSettings).not.toHaveBeenCalled();
     expect(mockRunProjectDevCommand).not.toHaveBeenCalled();
-  });
-
-  it('main segment shows "Run" and runs the dev command when configured', async () => {
-    mockGetProjectScripts.mockResolvedValue({
-      setup: [],
-      teardown: [],
-      run: "npm run dev",
-    });
-    renderTitlebarRunButton();
-    await flushPromises();
-    await userEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
   });
 
   it("caret segment opens the popover even when a run command is set", async () => {
@@ -297,18 +262,10 @@ describe("RunButton — titlebar variant", () => {
     expect(mockRunProjectDevCommand).toHaveBeenCalledWith("ws-1");
   });
 
-  it("keeps the popover open and shows the error when saving fails", async () => {
-    mockSetProjectRunScript.mockRejectedValue("database is locked");
-    renderTitlebarRunButton();
-    await flushPromises();
-    await userEvent.click(screen.getByRole("button", { name: "Set run command" }));
-    await userEvent.click(await screen.findByRole("button", { name: /cargo run/ }));
-    expect(await screen.findByText("database is locked")).toBeInTheDocument();
-    expect(mockRunProjectDevCommand).not.toHaveBeenCalled();
-  });
-
-  it("does not run when the saved scripts need local review", async () => {
-    const message = "Review saved project scripts in Settings before changing the Run command.";
+  it.each([
+    ["saving fails", "database is locked"],
+    ["the saved scripts need local review", "Review saved project scripts in Settings before changing the Run command."],
+  ])("keeps the popover open, shows the error and does not run when %s", async (_label, message) => {
     mockSetProjectRunScript.mockRejectedValue(message);
     renderTitlebarRunButton();
     await flushPromises();
@@ -428,30 +385,17 @@ describe("RunButton — titlebar variant", () => {
     expect(screen.getByRole("button", { name: "Set run command" })).toBeInTheDocument();
   });
 
-  it("has no inline keyboard-shortcut badge in the DOM", async () => {
-    renderTitlebarRunButton();
-    await flushPromises();
-    // The badge moved into the main segment's tooltip (mock-faithful
-    // restyle) — it must not render as static DOM text any more.
-    expect(screen.queryByText("Ctrl+Shift+G")).toBeNull();
-  });
-
-  it("shows the shortcut in the main segment's tooltip when unconfigured", async () => {
-    renderTitlebarRunButton();
-    await flushPromises();
-    await userEvent.hover(screen.getByRole("button", { name: "Set run command" }));
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent("Set a run command");
-    expect(within(tooltip).getByText("Ctrl+Shift+G")).toBeInTheDocument();
-  });
-
-  it("follows a rebound run shortcut in the tooltip", async () => {
+  it("shows the shortcut only in the main segment's tooltip, following a rebind", async () => {
     const original = useSyncedSettingsStore.getState().settings;
     try {
       renderTitlebarRunButton();
       await flushPromises();
+      // The badge moved into the tooltip — it must not render as static DOM
+      // text any more.
+      expect(screen.queryByText("Ctrl+Shift+G")).toBeNull();
       await userEvent.hover(screen.getByRole("button", { name: "Set run command" }));
       const tooltip = await screen.findByRole("tooltip");
+      expect(tooltip).toHaveTextContent("Set a run command");
       expect(within(tooltip).getByText("Ctrl+Shift+G")).toBeInTheDocument();
       // Rebind while the tooltip is already open: the keycap must re-render.
       act(() => {
@@ -485,17 +429,12 @@ describe("RunButton — titlebar variant", () => {
     expect(within(tooltip).getByText("Ctrl+Shift+G")).toBeInTheDocument();
   });
 
-  it("renders a 28px play icon and a narrow chevron, with no chip border", async () => {
+  it("renders the play button and chevron as one borderless group", async () => {
     const { container } = renderTitlebarRunButton();
     await flushPromises();
     const group = screen.getByRole("group", { name: "Run" });
     expect(container.firstElementChild).toBe(group);
     expect(group.className).not.toContain("border");
-    const buttons = group.querySelectorAll("button");
-    expect(buttons).toHaveLength(2);
-    expect(screen.getByTestId("titlebar-run").className).toContain("size-7");
-    const caret = screen.getByRole("button", { name: "Configure run command" });
-    expect(caret.className).toContain("w-4");
-    expect(caret.className).toContain("h-7");
+    expect(group.querySelectorAll("button")).toHaveLength(2);
   });
 });

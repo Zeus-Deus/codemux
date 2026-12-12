@@ -150,24 +150,6 @@ describe("RenameWorkspaceDialog", () => {
     expect(screen.getByText(`23/${WORKSPACE_NAME_MAX_LENGTH}`)).toBeInTheDocument();
   });
 
-  it("shows inline empty and duplicate-name errors without calling the backend", async () => {
-    const user = userEvent.setup();
-    openDialog();
-    const input = screen.getByRole("textbox", { name: "Workspace name" });
-
-    await user.clear(input);
-    expect(screen.getByText("Name can’t be empty")).toBeInTheDocument();
-    await user.keyboard("{Enter}");
-    expect(mocks.renameWorkspace).not.toHaveBeenCalled();
-
-    await user.type(input, "review-open-prs");
-    expect(
-      screen.getByText("Another workspace already uses this name"),
-    ).toBeInTheDocument();
-    await user.keyboard("{Enter}");
-    expect(mocks.renameWorkspace).not.toHaveBeenCalled();
-  });
-
   it("trims, submits, closes, and confirms the new label", async () => {
     const user = userEvent.setup();
     openDialog();
@@ -204,7 +186,7 @@ describe("RenameWorkspaceDialog", () => {
     expect(mocks.renameWorkspace).not.toHaveBeenCalled();
   });
 
-  it("flags a duplicate only within the same project, ignoring case", async () => {
+  it("shows inline empty and duplicate-name errors without calling the backend; duplicates are per project, ignoring case", async () => {
     const user = userEvent.setup();
     openDialog([
       makeWorkspace("ws-1", "add-gpt5-benchmark-runs"),
@@ -213,12 +195,18 @@ describe("RenameWorkspaceDialog", () => {
     ]);
     const input = screen.getByRole("textbox", { name: "Workspace name" });
 
-    // Same project, different casing — still the same label.
     await user.clear(input);
+    expect(screen.getByText("Name can’t be empty")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(mocks.renameWorkspace).not.toHaveBeenCalled();
+
+    // Same project, different casing — still the same label.
     await user.type(input, "review-open-prs");
     expect(
       screen.getByText("Another workspace already uses this name"),
     ).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(mocks.renameWorkspace).not.toHaveBeenCalled();
 
     // Same name under a different project is fine.
     await user.clear(input);

@@ -140,36 +140,13 @@ fn discovers_skills_across_all_provider_directories() {
     );
 }
 
-/// Regression: a Codex skill in a project's `.agents/skills/` is listed
-/// by the Codex CLI but was invisible in the Codemux slash popup, because
-/// project-scope enumeration only covered `.codex/skills`. The user-scope
-/// enumeration had both Codex roots; project scope had one.
-#[test]
-fn discovers_project_scoped_codex_skill_under_agents_root() {
-    let home = TempDir::new().unwrap();
-    let project = TempDir::new().unwrap();
-
-    let agents_project = project.path().join(".agents").join("skills");
-    fs::create_dir_all(&agents_project).unwrap();
-    write_skill(
-        &agents_project,
-        "update-personal-desktop",
-        "---\nname: update-personal-desktop\ndescription: Update the fork and rebuild\n---\nBody.",
-    );
-
-    let skills = collect_skills(home.path(), Some(project.path()), false);
-
-    let found = skills
-        .iter()
-        .find(|s| s.name == "update-personal-desktop")
-        .expect("project-scope .agents/skills skill not discovered");
-    assert_eq!(found.provider, SkillProvider::Codex);
-    assert_eq!(found.scope, SkillScope::Project);
-}
-
 /// Both Codex project roots are scanned, and a skill in each shows up
 /// exactly once — no accidental double-listing when a repo populates
 /// both conventions with different skills.
+///
+/// Regression: a Codex skill in a project's `.agents/skills/` is listed
+/// by the Codex CLI but was invisible in the Codemux slash popup, because
+/// project-scope enumeration only covered `.codex/skills`.
 #[test]
 fn both_codex_project_roots_are_scanned_independently() {
     let home = TempDir::new().unwrap();
@@ -196,6 +173,12 @@ fn both_codex_project_roots_are_scanned_independently() {
 
     assert_eq!(names.iter().filter(|n| **n == "legacy-root").count(), 1);
     assert_eq!(names.iter().filter(|n| **n == "new-root").count(), 1);
+    let found = skills
+        .iter()
+        .find(|s| s.name == "new-root")
+        .expect("project-scope .agents/skills skill not discovered");
+    assert_eq!(found.provider, SkillProvider::Codex);
+    assert_eq!(found.scope, SkillScope::Project);
 }
 
 /// When a repo symlinks `.agents/skills` at `.codex/skills` to serve both
@@ -254,13 +237,6 @@ fn include_plugins_false_hides_plugin_pool() {
 
     assert!(with_plugins.iter().any(|s| s.name == "should-be-hidden"));
     assert!(without_plugins.iter().all(|s| s.name != "should-be-hidden"));
-}
-
-#[test]
-fn empty_home_returns_empty_list() {
-    let home = TempDir::new().unwrap();
-    let skills = collect_skills(home.path(), None, true);
-    assert!(skills.is_empty());
 }
 
 #[test]

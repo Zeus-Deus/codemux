@@ -71,8 +71,10 @@ afterEach(() => {
 });
 
 describe("the embedded diff pane", () => {
-  it("names the file and where it sits in the set", async () => {
+  it("takes focus, then names the file and where it sits in the set", async () => {
     renderPane();
+    // It opens in place of the row that had focus.
+    expect(screen.getByTestId("diff-pane")).toHaveFocus();
     await screen.findByText("const in_src_a_ts = 1;");
     const header = screen.getByTestId("diff-file-header");
     expect(header).toHaveTextContent("src/a.ts");
@@ -88,6 +90,10 @@ describe("the embedded diff pane", () => {
     await waitFor(() => expect(screen.getByTestId("diff-file-position")).toHaveTextContent("1/2"));
     const pane = screen.getByTestId("diff-pane");
 
+    // Caps Lock j is the next change, not the next file.
+    fireEvent.keyDown(pane, { key: "J", shiftKey: false });
+    expect(useDiffStore.getState().tabs[TAB].filePath).toBe("src/a.ts");
+
     fireEvent.keyDown(pane, { key: "J", shiftKey: true });
     await screen.findByText("const in_src_lib_b_ts = 1;");
     expect(useDiffStore.getState().tabs[TAB].filePath).toBe("src/lib/b.ts");
@@ -98,11 +104,6 @@ describe("the embedded diff pane", () => {
 
     fireEvent.keyDown(pane, { key: "Escape" });
     expect(onBack).toHaveBeenCalledTimes(1);
-  });
-
-  it("takes focus when it opens in place of the row that had it", async () => {
-    renderPane();
-    expect(screen.getByTestId("diff-pane")).toHaveFocus();
   });
 
   it("wraps long lines when asked", async () => {
@@ -123,19 +124,13 @@ describe("the embedded diff pane", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("reads the diff once on open, not again when the first status lands", async () => {
+  it("reads once on open, then re-reads the open file when an edit moves its status row, keeping the view up", async () => {
     vi.useFakeTimers();
     renderPane();
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText("const in_src_a_ts = 1;")).toBeInTheDocument();
+    // Not again when the first status lands.
     expect(mockGetGitDiff).toHaveBeenCalledTimes(1);
-  });
-
-  it("re-reads the open file when an edit moves its status row, keeping the view up", async () => {
-    vi.useFakeTimers();
-    renderPane();
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getByText("const in_src_a_ts = 1;")).toBeInTheDocument();
 
     mockGetGitStatus.mockResolvedValue([status("src/a.ts", 3, 1), status("src/lib/b.ts", 1)]);
     mockGetGitDiff.mockImplementation((_cwd: string, path: string) =>
@@ -178,15 +173,6 @@ describe("the embedded diff pane", () => {
     fireEvent.keyDown(screen.getByTestId("diff-pane"), { key: "J", shiftKey: true });
     expect(screen.queryByRole("alert")).toBeNull();
     await screen.findByText("const in_src_lib_b_ts = 1;");
-  });
-
-  it("reads Caps Lock j as the next change, not the next file", async () => {
-    renderPane();
-    await screen.findByText("const in_src_a_ts = 1;");
-    await waitFor(() => expect(screen.getByTestId("diff-file-position")).toHaveTextContent("1/2"));
-
-    fireEvent.keyDown(screen.getByTestId("diff-pane"), { key: "J", shiftKey: false });
-    expect(useDiffStore.getState().tabs[TAB].filePath).toBe("src/a.ts");
   });
 
   it("does not call switching to the staged side of the same file an update", async () => {
@@ -251,23 +237,16 @@ describe("the embedded diff pane", () => {
     expect(screen.getByText("const slow_read = 1;")).toBeInTheDocument();
   });
 
-  it("goes back on Escape before a file is picked", () => {
+  it("goes back on Escape before a file is picked, and starts Shift+J at the first file and Shift+K at the last", async () => {
     useDiffStore.setState({ tabs: {} });
     useDiffStore.getState().initTab(TAB);
     const onBack = vi.fn();
     renderPane({ onBack });
-    const pane = screen.getByTestId("diff-pane");
+    let pane = screen.getByTestId("diff-pane");
     expect(pane).toHaveTextContent("Select a file to view changes");
     expect(pane).toHaveFocus();
     fireEvent.keyDown(pane, { key: "Escape" });
     expect(onBack).toHaveBeenCalledTimes(1);
-  });
-
-  it("starts Shift+J at the first file and Shift+K at the last when none is picked", async () => {
-    useDiffStore.setState({ tabs: {} });
-    useDiffStore.getState().initTab(TAB);
-    renderPane();
-    let pane = screen.getByTestId("diff-pane");
     await waitFor(() => expect(pane).toHaveTextContent("2 files with changes"));
     fireEvent.keyDown(pane, { key: "J", shiftKey: true });
     expect(useDiffStore.getState().tabs[TAB].filePath).toBe("src/a.ts");

@@ -48,38 +48,17 @@ describe("deriveAuthSecret — cross-implementation golden pins", () => {
     ["p", "a@b.co", "XqzDeX5p6BZ8Ws8ykB67QRUFEppODc7fsl/ddjEMruU"],
   ];
 
+  // Each pin also proves determinism, email normalization (the Mixed@Case pin
+  // is the peer's value for the normalized address) and that the output is the
+  // 32-byte HKDF value rather than the raw password, so those properties need
+  // no extra derivations — each Argon2id run costs seconds.
   for (const [password, email, expected] of CASES) {
     it(`matches the pinned AuthSecret for (${JSON.stringify(password).slice(0, 24)}, ${email})`, async () => {
       const got = await deriveAuthSecret(password, email);
       expect(got).toBe(expected);
+      expect(atob(got).length).toBe(32);
     });
   }
-});
-
-describe("deriveAuthSecret — protocol properties", () => {
-  it("is deterministic for the same input", async () => {
-    const a = await deriveAuthSecret("hunter2", "user@example.com");
-    const b = await deriveAuthSecret("hunter2", "user@example.com");
-    expect(a).toBe(b);
-  });
-
-  // Input sensitivity (password/email → distinct output) is already proven by
-  // the six distinct golden pins above; the Rust suite covers it exhaustively.
-  // Here we keep only the properties the golden pins don't demonstrate.
-
-  it("is case- and whitespace-insensitive in the email", async () => {
-    const a = await deriveAuthSecret("hunter2", "  Alice@Example.COM ");
-    const b = await deriveAuthSecret("hunter2", "alice@example.com");
-    expect(a).toBe(b);
-  });
-
-  it("decodes to 32 bytes and never leaks the raw password", async () => {
-    const password = "super-distinctive-plaintext-password-12345";
-    const secret = await deriveAuthSecret(password, "leak@example.com");
-    expect(secret).not.toContain(password);
-    const decoded = atob(secret);
-    expect(decoded.length).toBe(32);
-  });
 });
 
 describe("normalizeEmail", () => {

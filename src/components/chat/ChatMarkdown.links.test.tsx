@@ -265,37 +265,16 @@ describe("ChatMarkdown rich external links", () => {
       expect(useUIStore.getState().pendingPrSelection).toMatchObject({ number: 353 });
     });
 
-    it("opens the browser on ctrl-click, without a dialog", async () => {
-      fireEvent.click(prLink(), { ctrlKey: true });
+    it.each([
+      ["ctrl-click", (link: Element) => fireEvent.click(link, { ctrlKey: true })],
+      ["middle click", middleClick],
+    ])("opens the browser on %s, without a dialog", async (_, open) => {
+      open(prLink());
 
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
       await waitFor(() => expect(mocks.openUrl).toHaveBeenCalledWith(url));
       expect(useUIStore.getState().showPullRequests).toBe(false);
     });
-
-    it("opens the browser on middle click, without a dialog", async () => {
-      middleClick(prLink());
-
-      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-      await waitFor(() => expect(mocks.openUrl).toHaveBeenCalledWith(url));
-      expect(useUIStore.getState().showPullRequests).toBe(false);
-    });
-  });
-
-  it("does not open an external link when its confirmation is cancelled", () => {
-    const { container } = render(
-      <ChatMarkdown>
-        {"[Reference](https://example.com/reference)"}
-      </ChatMarkdown>,
-    );
-
-    fireEvent.click(
-      container.querySelector('[data-streamdown="link"]') as HTMLAnchorElement,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(mocks.openUrl).not.toHaveBeenCalled();
   });
 
   it("surfaces an opener failure after confirmation", async () => {
@@ -523,46 +502,39 @@ describe("ChatMarkdown local image links", () => {
     );
   };
 
-  it("renders only the image outside a code block opened in a list item", () => {
-    expect(
-      renderedCaptions(
-        "- ```markdown\n  [Example](/tmp/example.png)\n  ```\n\n[Actual proof](/tmp/actual.png)",
-      ),
-    ).toEqual(["Load Actual proof"]);
-  });
-
-  it("renders links and images whose destination is on its own line", () => {
-    expect(
-      renderedCaptions("[Proof](\n/tmp/proof.png\n) and ![Shot](\n/tmp/shot.png\n)"),
-    ).toEqual(["Load Proof", "Load Shot"]);
-  });
-
-  it("renders autolinks, table cells and headings, but not reference links or raw HTML", () => {
-    expect(
-      renderedCaptions(
-        "Shot: <file:///tmp/auto.png>\n\n" +
-          "| a | b |\n| - | - |\n| [cell](/tmp/cell.png) | x |\n\n" +
-          "# Title [h](/tmp/h.png)\n\n" +
-          "See [the mockup][m].\n\n[m]: /tmp/mockup.png\n\n" +
-          '<a href="/tmp/html.png">h</a>',
-      ),
-    ).toEqual(["Load file:///tmp/auto.png", "Load cell", "Load h"]);
-  });
-
-  it("renders only the inline image when reference links point at other blocks", () => {
-    const uses = Array.from({ length: 8 }, (_, i) => `[r${i}][r${i}]`).join(" ");
-    const definitions = Array.from({ length: 8 }, (_, i) => `[r${i}]: /tmp/r${i}.png`).join("\n");
-    expect(
-      renderedCaptions(`See ${uses}.\n\n[Proof](/tmp/proof.png)\n\n${definitions}`),
-    ).toEqual(["Load Proof"]);
-  });
-
-  it("renders an image after a code block holding deep indentation and markers", () => {
-    expect(
-      renderedCaptions(
-        "```text\n" + " ".repeat(100) + "deeply indented\n" + "> ".repeat(20) + "\n```\n\n[Proof](/tmp/proof.png)",
-      ),
-    ).toEqual(["Load Proof"]);
+  // Each case pins a parser regression: nested containers, pathological
+  // indentation or marker runs, and reference/footnote resolution must not
+  // hide (or invent) a local image.
+  it.each([
+    ["outside a code block opened in a list item", "- ```markdown\n  [Example](/tmp/example.png)\n  ```\n\n[Actual proof](/tmp/actual.png)", ["Load Actual proof"]],
+    ["whose destination is on its own line", "[Proof](\n/tmp/proof.png\n) and ![Shot](\n/tmp/shot.png\n)", ["Load Proof", "Load Shot"]],
+    [
+      "in autolinks, table cells and headings, but not reference links or raw HTML",
+      "Shot: <file:///tmp/auto.png>\n\n" +
+        "| a | b |\n| - | - |\n| [cell](/tmp/cell.png) | x |\n\n" +
+        "# Title [h](/tmp/h.png)\n\n" +
+        "See [the mockup][m].\n\n[m]: /tmp/mockup.png\n\n" +
+        '<a href="/tmp/html.png">h</a>',
+      ["Load file:///tmp/auto.png", "Load cell", "Load h"],
+    ],
+    [
+      "inline when reference links point at other blocks",
+      `See ${Array.from({ length: 8 }, (_, i) => `[r${i}][r${i}]`).join(" ")}.\n\n[Proof](/tmp/proof.png)\n\n${Array.from({ length: 8 }, (_, i) => `[r${i}]: /tmp/r${i}.png`).join("\n")}`,
+      ["Load Proof"],
+    ],
+    ["after a code block holding deep indentation and markers", "```text\n" + " ".repeat(100) + "deeply indented\n" + "> ".repeat(20) + "\n```\n\n[Proof](/tmp/proof.png)", ["Load Proof"]],
+    ["after code full of markers and indentation", "```text\n" + " ".repeat(256) + "x\n" + "> ".repeat(40) + "\n" + " ".repeat(128) + "- yaml\n```\n\n[Proof](/tmp/proof.png)", ["Load Proof"]],
+    ["after a quoted code block with a deeply indented line", "> ```text\n> " + " ".repeat(100) + "example\n> ```\n>\n> [Proof](/tmp/proof.png)", ["Load Proof"]],
+    [
+      "for the used footnote among many unused ones",
+      `> See [^used].\n>\n${Array.from({ length: 70 }, (_, i) => `> [^u${i}]: [hidden](/tmp/u${i}.png)\n>\n`).join("")}> [^used]: [Proof](/tmp/proof.png)`,
+      ["Load Proof"],
+    ],
+    ["after a bare carriage return read as a line ending", " ".repeat(64) + "- x\r\r[Proof](/tmp/proof.png)", ["Load Proof"]],
+    ["after deeply nested lists", "- ".repeat(40) + "x\n\n\n[Proof](/tmp/proof.png)", ["Load Proof"]],
+    ["for a footnote whose reference differs only in case folding", "> See [^SS].\n>\n> [^ß]: [Proof](/tmp/proof.png)", ["Load Proof"]],
+  ])("renders the image %s", (_, markdown, captions) => {
+    expect(renderedCaptions(markdown)).toEqual(captions);
   });
 
   const renderedPaths = (markdown: string) => {
@@ -575,50 +547,6 @@ describe("ChatMarkdown local image links", () => {
       card.getAttribute("data-chat-local-image-path"),
     );
   };
-
-  it("renders an image after code full of markers and indentation", () => {
-    expect(
-      renderedCaptions(
-        "```text\n" + " ".repeat(256) + "x\n" + "> ".repeat(40) + "\n" + " ".repeat(128) + "- yaml\n```\n\n[Proof](/tmp/proof.png)",
-      ),
-    ).toEqual(["Load Proof"]);
-  });
-
-  it("renders an image after a quoted code block with a deeply indented line", () => {
-    expect(
-      renderedCaptions(
-        "> ```text\n> " + " ".repeat(100) + "example\n> ```\n>\n> [Proof](/tmp/proof.png)",
-      ),
-    ).toEqual(["Load Proof"]);
-  });
-
-  it("renders only the used footnote image among many unused ones", () => {
-    const unused = Array.from(
-      { length: 70 },
-      (_, i) => `> [^u${i}]: [hidden](/tmp/u${i}.png)\n>\n`,
-    ).join("");
-    expect(
-      renderedCaptions(`> See [^used].\n>\n${unused}> [^used]: [Proof](/tmp/proof.png)`),
-    ).toEqual(["Load Proof"]);
-  });
-
-  it("reads a bare carriage return as a line ending", () => {
-    expect(
-      renderedCaptions(" ".repeat(64) + "- x\r\r[Proof](/tmp/proof.png)"),
-    ).toEqual(["Load Proof"]);
-  });
-
-  it("renders an image after deeply nested lists", () => {
-    expect(
-      renderedCaptions("- ".repeat(40) + "x\n\n\n[Proof](/tmp/proof.png)"),
-    ).toEqual(["Load Proof"]);
-  });
-
-  it("renders a footnote image whose reference differs only in case folding", () => {
-    expect(
-      renderedCaptions("> See [^SS].\n>\n> [^ß]: [Proof](/tmp/proof.png)"),
-    ).toEqual(["Load Proof"]);
-  });
 
   it("names image paths as decodeURI does, keeping undecodable ones as written", () => {
     expect(

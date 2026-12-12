@@ -49,63 +49,26 @@ describe("parseSkillTokens", () => {
     });
   });
 
-  it("matches a token after whitespace", () => {
-    const matches = parseSkillTokens("hi test /omarchy", REGISTRY);
-    expect(matches).toHaveLength(1);
-    expect(matches[0].token).toBe("/omarchy");
-    expect(matches[0].start).toBe(8);
+  it.each<[string, string, string[]]>([
+    ["a token after whitespace", "hi test /omarchy", ["omarchy"]],
+    ["trailing punctuation as a boundary", "Run /omarchy.", ["omarchy"]],
+    ["hyphenated skill names", "/codemux-release", ["codemux-release"]],
+    ["multiple tokens in order", "first /omarchy then /codemux-release end", ["omarchy", "codemux-release"]],
+    // No dedupe at the parse layer.
+    ["the same token twice", "/omarchy and /omarchy again", ["omarchy", "omarchy"]],
+    ["a token on its own line", "line one\n/omarchy\nline three", ["omarchy"]],
+    ["no slash inside a word", "text/omarchy a/b/omarchy", []],
+    // Silent miss, not error.
+    ["no unregistered name", "/unknown", []],
+    // Case-sensitive, to avoid surprising substitutions.
+    ["no case-variant name", "/Omarchy", []],
+    ["nothing in empty text", "", []],
+  ])("matches %s", (_name, text, names) => {
+    expect(parseSkillTokens(text, REGISTRY).map((m) => m.name)).toEqual(names);
   });
 
-  it("does not match a slash inside a word", () => {
-    expect(parseSkillTokens("text/omarchy", REGISTRY)).toEqual([]);
-    expect(parseSkillTokens("a/b/omarchy", REGISTRY)).toEqual([]);
-  });
-
-  it("treats trailing punctuation as a boundary, not part of the name", () => {
-    const matches = parseSkillTokens("Run /omarchy.", REGISTRY);
-    expect(matches).toHaveLength(1);
-    expect(matches[0].token).toBe("/omarchy");
-  });
-
-  it("supports hyphenated skill names", () => {
-    const matches = parseSkillTokens("/codemux-release", REGISTRY);
-    expect(matches).toHaveLength(1);
-    expect(matches[0].name).toBe("codemux-release");
-  });
-
-  it("does not match an unregistered name (silent miss, not error)", () => {
-    expect(parseSkillTokens("/unknown", REGISTRY)).toEqual([]);
-  });
-
-  it("matches multiple tokens in order", () => {
-    const matches = parseSkillTokens(
-      "first /omarchy then /codemux-release end",
-      REGISTRY,
-    );
-    expect(matches.map((m) => m.name)).toEqual(["omarchy", "codemux-release"]);
-  });
-
-  it("matches the same token twice when mentioned twice (no dedupe at parse layer)", () => {
-    const matches = parseSkillTokens("/omarchy and /omarchy again", REGISTRY);
-    expect(matches).toHaveLength(2);
-  });
-
-  it("does not match across newlines incorrectly", () => {
-    const matches = parseSkillTokens(
-      "line one\n/omarchy\nline three",
-      REGISTRY,
-    );
-    expect(matches).toHaveLength(1);
-    expect(matches[0].name).toBe("omarchy");
-  });
-
-  it("returns empty for empty text or empty registry", () => {
-    expect(parseSkillTokens("", REGISTRY)).toEqual([]);
+  it("matches nothing against an empty registry", () => {
     expect(parseSkillTokens("/omarchy", [])).toEqual([]);
-  });
-
-  it("is case-sensitive (avoids surprising substitutions)", () => {
-    expect(parseSkillTokens("/Omarchy", REGISTRY)).toEqual([]);
   });
 
   it("is stateless across calls (regex.lastIndex is reset)", () => {
@@ -224,49 +187,18 @@ describe("popup / send-time agreement", () => {
 });
 
 describe("segmentForHighlight", () => {
-  it("returns a single plain segment when no tokens match", () => {
-    expect(segmentForHighlight("plain text", REGISTRY)).toEqual([
-      { kind: "plain", text: "plain text" },
-    ]);
-  });
-
-  it("returns an empty array for empty text", () => {
-    expect(segmentForHighlight("", REGISTRY)).toEqual([]);
-  });
-
-  it("interleaves plain and skill segments preserving original characters", () => {
-    expect(segmentForHighlight("hi /omarchy bye", REGISTRY)).toEqual([
-      { kind: "plain", text: "hi " },
-      { kind: "skill", text: "/omarchy", name: "omarchy" },
-      { kind: "plain", text: " bye" },
-    ]);
-  });
-
-  it("emits a leading skill segment when text starts with a token", () => {
-    expect(segmentForHighlight("/omarchy", REGISTRY)).toEqual([
-      { kind: "skill", text: "/omarchy", name: "omarchy" },
-    ]);
-  });
-
-  it("emits a trailing skill segment when text ends with a token", () => {
-    expect(segmentForHighlight("text /omarchy", REGISTRY)).toEqual([
-      { kind: "plain", text: "text " },
-      { kind: "skill", text: "/omarchy", name: "omarchy" },
-    ]);
-  });
-
-  it("preserves whitespace runs and newlines verbatim", () => {
-    expect(segmentForHighlight("  /omarchy\n\nmore", REGISTRY)).toEqual([
-      { kind: "plain", text: "  " },
-      { kind: "skill", text: "/omarchy", name: "omarchy" },
-      { kind: "plain", text: "\n\nmore" },
-    ]);
-  });
-
-  it("emits a plain segment for unmatched slash tokens", () => {
-    expect(segmentForHighlight("/notreal", REGISTRY)).toEqual([
-      { kind: "plain", text: "/notreal" },
-    ]);
+  const skill = { kind: "skill", text: "/omarchy", name: "omarchy" } as const;
+  it.each<[string, ReturnType<typeof segmentForHighlight>]>([
+    ["", []],
+    ["plain text", [{ kind: "plain", text: "plain text" }]],
+    ["/notreal", [{ kind: "plain", text: "/notreal" }]],
+    ["/omarchy", [skill]],
+    ["text /omarchy", [{ kind: "plain", text: "text " }, skill]],
+    ["hi /omarchy bye", [{ kind: "plain", text: "hi " }, skill, { kind: "plain", text: " bye" }]],
+    // Whitespace runs and newlines survive verbatim.
+    ["  /omarchy\n\nmore", [{ kind: "plain", text: "  " }, skill, { kind: "plain", text: "\n\nmore" }]],
+  ])("segments %j", (text, expected) => {
+    expect(segmentForHighlight(text, REGISTRY)).toEqual(expected);
   });
 });
 

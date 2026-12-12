@@ -8,11 +8,15 @@ import {
   resolveAuthMethods,
   type ServerInfo,
 } from "./account-pair";
+import { deriveAuthSecret } from "./auth-derivation";
 import { clearSession, loadSession } from "./session";
 
-// `pairAccount` runs the real (slow) Argon2id derivation; under parallel CPU
-// contention a single derivation can exceed the 5s default. Widen the timeout.
-vi.setConfig({ testTimeout: 30_000 });
+// The real Argon2id derivation costs seconds under suite contention and is
+// pinned byte-for-byte in auth-derivation.test.ts; here we only need to prove
+// pairAccount sends its output (and not the password) on the wire.
+vi.mock("./auth-derivation", () => ({
+  deriveAuthSecret: vi.fn(async () => "derived-auth-secret"),
+}));
 
 afterEach(() => {
   clearSession();
@@ -135,15 +139,14 @@ describe("pairAccount", () => {
     });
 
     // The wire body carried the derived AuthSecret, never the raw password.
+    expect(deriveAuthSecret).toHaveBeenCalledWith("hunter2", "user@example.com");
     const init = (fetchImpl as unknown as { mock: { calls: unknown[][] } }).mock
       .calls[0][1] as RequestInit;
-    const body = JSON.parse(init.body as string) as {
-      auth_secret: string;
-      email: string;
-    };
+    const rawBody = init.body as string;
+    expect(rawBody).not.toContain("hunter2");
+    const body = JSON.parse(rawBody) as { auth_secret: string; email: string };
     expect(body.email).toBe("user@example.com");
-    expect(body.auth_secret).not.toContain("hunter2");
-    expect(body.auth_secret.length).toBeGreaterThan(0);
+    expect(body.auth_secret).toBe("derived-auth-secret");
   });
 
   it("reports pending approval (approved=false) and still stores the session", async () => {

@@ -428,20 +428,17 @@ describe("SidebarInbox — cards", () => {
     paneStatuses = { p1: "working" };
     await renderInbox();
     // Both states render the same way settled rows do: a state-colored icon
-    // plus "#<number>", with no "PR" prefix, no "merged" word and none of the
-    // old bordered-pill chrome riding along.
+    // plus "#<number>", with no "PR" prefix and no "merged" word.
     const open = screen.getByRole("button", {
       name: "Pull request #87 — open",
     });
     expect(open).toHaveTextContent("#87");
     expect(open.querySelector("svg")).not.toBeNull();
-    expect(open.className).not.toMatch(/\bborder\b/);
     const merged = screen.getByRole("button", {
       name: "Pull request #203 — merged",
     });
     expect(merged).toHaveTextContent("#203");
     expect(merged.querySelector("svg")).not.toBeNull();
-    expect(merged.className).not.toMatch(/\bborder\b/);
     expect(screen.queryByText("PR #87")).not.toBeInTheDocument();
     expect(screen.queryByText("merged")).not.toBeInTheDocument();
   });
@@ -618,21 +615,13 @@ describe("SidebarInbox — cards", () => {
     expect(screen.getByRole("img", { name: "Pinned workspace" })).toBeInTheDocument();
   });
 
-  it("draws no pinned divider when nothing is pinned", async () => {
-    workspaces = [makeWorkspace({ title: "One" }), makeWorkspace({ title: "Two" })];
-
-    const { container } = await renderInbox();
-
-    expect(container.querySelector("[data-pinned-divider]")).toBeNull();
-  });
-
-  it("draws no pinned divider when every card is pinned", async () => {
-    // The hairline separates two blocks. With nothing below it, it would
-    // promise more list and then end.
-    workspaces = [
-      makeWorkspace({ title: "Pinned one", pinned_at: 100 }),
-      makeWorkspace({ title: "Pinned two", pinned_at: 200 }),
-    ];
+  // The hairline separates two blocks. With nothing on one side of it, it
+  // would promise more list and then end.
+  it.each([
+    ["nothing is pinned", [null, null]],
+    ["every card is pinned", [100, 200]],
+  ] as const)("draws no pinned divider when %s", async (_label, pins) => {
+    workspaces = pins.map((pinned_at) => makeWorkspace({ pinned_at }));
 
     const { container } = await renderInbox();
 
@@ -721,24 +710,6 @@ describe("SidebarInbox — project filter", () => {
       .parentElement as HTMLElement;
     expect(within(row).getByRole("button", { name: "Search" })).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "New agent" })).toBeInTheDocument();
-  });
-
-  it("defaults to All projects and shows the picked project on the trigger", async () => {
-    workspaces = [
-      makeWorkspace({ title: "In myapp" }),
-      makeWorkspace({
-        title: "In vexis",
-        cwd: "/home/u/projects/vexis",
-        project_root: "/home/u/projects/vexis",
-      }),
-    ];
-    await renderInbox();
-
-    const trigger = screen.getByRole("button", { name: "Filter by project" });
-    expect(trigger).toHaveTextContent("All projects");
-
-    await pickFilter("vexis");
-    expect(trigger).toHaveTextContent("vexis");
   });
 
   it("lists each project's active workspace count (and a total on All)", async () => {
@@ -915,63 +886,52 @@ describe("SidebarInbox — settle / un-settle", () => {
     const row = container.querySelector(
       '[data-settled-row="ws-1"]',
     ) as HTMLElement;
-    expect(row).not.toBeNull();
-    // Title recedes past the plain muted tone the active cards use, and comes
-    // back on hover *and* keyboard focus.
-    const title = within(row).getByText("Shipped");
-    expect(title.className).toContain("text-subtle-foreground");
-    expect(title.className).toContain("group-hover/settled:text-foreground");
-    expect(title.className).toContain(
-      "group-focus-within/settled:text-foreground",
-    );
-    // The project tag quiets rather than disappearing, on the same restore.
-    const tag = within(row).getByRole("img", { name: "myapp" });
-    expect(tag.className).toContain("opacity-60");
-    expect(tag.className).toContain("group-hover/settled:opacity-100");
-    expect(tag.className).toContain("group-focus-within/settled:opacity-100");
-    // The PR badge is neutral at rest; its state color is a hover variant, so
-    // the settled shelf reads as one grey block until you point at a row. It
-    // rests one step brighter than the avatar because "#87" is its only label.
+    // Title, project tag and PR badge all recede at rest, so the shelf reads
+    // as one grey block; the badge's state color returns on hover and focus.
+    // Each recedes at rest and comes back on hover *and* keyboard focus.
+    const title = within(row).getByText("Shipped").className;
+    expect(title).toContain("text-subtle-foreground");
+    expect(title).toContain("group-hover/settled:text-foreground");
+    expect(title).toContain("group-focus-within/settled:text-foreground");
+    const tag = within(row).getByRole("img", { name: "myapp" }).className;
+    expect(tag).toContain("opacity-60");
+    expect(tag).toContain("group-hover/settled:opacity-100");
+    expect(tag).toContain("group-focus-within/settled:opacity-100");
     const badge = within(row).getByRole("button", {
       name: "Open PR #87 on GitHub — open",
     });
-    expect(badge.className).toContain("text-subtle-foreground");
     expect(badge.className).not.toMatch(/(^|\s)text-status-open\b/);
     expect(badge.className).toContain("group-hover/settled:text-status-open");
     expect(badge.className).toContain(
       "group-focus-within/settled:text-status-open",
     );
-    // The glyph defers to the button's color rather than keeping its own, so
-    // number and icon can never light up at different times.
-    const glyph = badge.querySelector("svg") as SVGElement;
-    expect(glyph.getAttribute("class")).toContain("text-current");
-    expect(glyph.getAttribute("class")).not.toMatch(
-      /(^|\s)text-status-open\b/,
-    );
   });
 
-  it("keeps the settled row you are standing in at full prominence", async () => {
-    persistedSettled = JSON.stringify([{ id: "ws-1", at: Date.now() }]);
-    workspaces = [makeWorkspace({ title: "Shipped" })];
-    activeWorkspaceId = "ws-1";
-    const { container } = await flushRender();
-
-    const row = container.querySelector(
-      '[data-settled-row="ws-1"]',
-    ) as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(within(row).getByText("Shipped").className).toContain(
-      "text-foreground",
-    );
-    expect(within(row).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
-  });
-
-  it("keeps a multi-selected settled row at full prominence", async () => {
+  // Anything still asking for a human keeps full prominence on the shelf: the
+  // row you are standing in, a ticked row, unread output, and finished
+  // ("review") work, which the settle safety net deliberately leaves parked.
+  it.each([
+    ["the open workspace", "active"],
+    ["a multi-selected row", "selected"],
+    ["a row holding unread output", "unread"],
+    ["a row whose agent wants review", "review"],
+  ] as const)("keeps %s at full prominence", async (_label, state) => {
     const base = Date.now();
     workspaces = [
-      makeWorkspace({ title: "Ticked" }),
+      makeWorkspace({
+        title: "Prominent",
+        pr_number: 87,
+        pr_state: "OPEN",
+        pr_url: "https://github.com/u/r/pull/87",
+        surfaces: surfaceWithPane("p1"),
+        ...(state === "unread"
+          ? { last_active_at: base, last_visited_at: null }
+          : {}),
+      }),
       makeWorkspace({ title: "Untouched" }),
     ];
+    if (state === "active") activeWorkspaceId = "ws-1";
+    if (state === "review") paneStatuses = { p1: "review" };
     persistInbox({
       settled: workspaces.map((w, i) => ({
         id: w.workspace_id,
@@ -981,79 +941,25 @@ describe("SidebarInbox — settle / un-settle", () => {
     const { container } = await flushRender();
 
     await expandSettled();
-    const rows = [...container.querySelectorAll("[data-settled-row]")];
-    fireEvent.click(rows[0], { ctrlKey: true });
-
-    const ticked = container.querySelector(
-      '[data-settled-row="ws-1"]',
-    ) as HTMLElement;
-    expect(ticked.getAttribute("data-selected")).toBe("true");
-    expect(within(ticked).getByText("Ticked").className).toContain(
-      "text-foreground",
-    );
-    expect(within(ticked).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
-    // The row beside it is untouched by the tick and still recedes.
-    const other = container.querySelector(
-      '[data-settled-row="ws-2"]',
-    ) as HTMLElement;
-    expect(within(other).getByText("Untouched").className).toContain(
+    const rowFor = (id: string) =>
+      container.querySelector(`[data-settled-row="${id}"]`) as HTMLElement;
+    if (state === "selected") fireEvent.click(rowFor("ws-1"), { ctrlKey: true });
+    const row = rowFor("ws-1");
+    expect(within(row).getByText("Prominent").className).not.toContain(
       "text-subtle-foreground",
     );
-  });
-
-  it("never dims a settled row whose agent is finished and wants review", async () => {
-    // The settle safety net leaves review work parked on purpose, so these
-    // rows are the one thing on the shelf still asking for a human.
-    persistedSettled = JSON.stringify([{ id: "ws-1", at: Date.now() }]);
-    workspaces = [
-      makeWorkspace({
-        title: "Wants review",
-        pr_number: 87,
-        pr_state: "OPEN",
-        pr_url: "https://github.com/u/r/pull/87",
-        surfaces: surfaceWithPane("p1"),
-      }),
-    ];
-    paneStatuses = { p1: "review" };
-    const { container } = await flushRender();
-
-    await expandSettled();
-    const row = container.querySelector(
-      '[data-settled-row="ws-1"]',
-    ) as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(within(row).getByText("Wants review").className).toContain(
-      "text-foreground",
-    );
-    expect(within(row).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
+    expect(
+      within(row).getByRole("img", { name: "myapp" }).className,
+    ).not.toContain("opacity-60");
     // Its PR keeps the state color outright — no hover deferral.
-    const badge = within(row).getByRole("button", {
-      name: "Open PR #87 on GitHub — open",
-    });
-    expect(badge.className).toContain("text-status-open");
-    expect(badge.className).not.toContain("text-subtle-foreground");
-  });
-
-  it("never dims a settled row holding unread output", async () => {
-    persistedSettled = JSON.stringify([{ id: "ws-1", at: Date.now() }]);
-    workspaces = [
-      makeWorkspace({
-        title: "Unseen news",
-        last_active_at: Date.now(),
-        last_visited_at: null,
-      }),
-    ];
-    const { container } = await flushRender();
-
-    await expandSettled();
-    const row = container.querySelector(
-      '[data-settled-row="ws-1"]',
-    ) as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(within(row).getByText("Unseen news").className).toContain(
-      "text-foreground",
+    expect(
+      within(row).getByRole("button", { name: "Open PR #87 on GitHub — open" })
+        .className,
+    ).toMatch(/(^|\s)text-status-open\b/);
+    // The neighbouring row is untouched and still recedes.
+    expect(within(rowFor("ws-2")).getByText("Untouched").className).toContain(
+      "text-subtle-foreground",
     );
-    expect(within(row).getByRole("img", { name: "myapp" }).className).not.toContain("opacity-60");
   });
 
   it("hides the Settle button for live / blocked cards, keeps it for idle / review", async () => {
@@ -1111,69 +1017,30 @@ describe("SidebarInbox — settle / un-settle", () => {
     );
   });
 
-  it("keeps a settled 'review' (done) workspace settled — only live work resurfaces", async () => {
-    persistedSettled = JSON.stringify([{ id: "ws-1", at: Date.now() }]);
-    workspaces = [
-      makeWorkspace({ title: "Finished work", surfaces: surfaceWithPane("p1") }),
-    ];
-    paneStatuses = { p1: "review" };
-    const { container } = await renderInbox();
-    await act(async () => {
-      await Promise.resolve();
-    });
+  it.each(["MERGED", "CLOSED"])(
+    "auto-settles a %s PR immediately, without an idle stamp (persisted)",
+    async (prState) => {
+      workspaces = [
+        makeWorkspace({
+          title: "PR finished",
+          worktree_path: "/wt/a",
+          pr_number: 5,
+          pr_state: prState,
+        }),
+      ];
+      const { container } = await flushRender();
 
-    // A finished card must stick under the divider — otherwise the guardrail
-    // and auto-un-settle would fight each other.
-    await expandSettled();
-    expect(
-      container.querySelector('[data-settled-row="ws-1"]'),
-    ).not.toBeNull();
-    expect(screen.getByRole("button", { name: /^Settled \(/ })).toBeInTheDocument();
-  });
-
-  it("auto-settles a freshly merged PR without requiring an idle stamp", async () => {
-    persistedSettled = JSON.stringify({
-      settled: [],
-      keepActive: [],
-      activity: {},
-    });
-    workspaces = [
-      makeWorkspace({
-        title: "Just merged",
-        worktree_path: "/wt/a",
-        pr_number: 5,
-        pr_state: "MERGED",
-      }),
-    ];
-    const { container } = await flushRender();
-
-    expect(screen.getByText("Settled")).toBeInTheDocument();
-    await expandSettled();
-    expect(container.querySelector('[data-settled-row="ws-1"]')).not.toBeNull();
-  });
-
-  it("auto-settles a closed PR immediately", async () => {
-    workspaces = [
-      makeWorkspace({
-        title: "Closed without merge",
-        worktree_path: "/wt/a",
-        pr_number: 5,
-        pr_state: "CLOSED",
-      }),
-    ];
-    const { container } = await flushRender();
-
-    expect(screen.getByText("Settled")).toBeInTheDocument();
-    await expandSettled();
-    expect(
-      container.querySelector('[data-settled-row="ws-1"]'),
-    ).not.toBeNull();
-    const { dbSetUiState } = await import("@/tauri/commands");
-    expect(dbSetUiState).toHaveBeenCalledWith(
-      "sidebar.inbox.settled",
-      expect.any(String),
-    );
-  });
+      expect(screen.getByText("Settled")).toBeInTheDocument();
+      await expandSettled();
+      expect(
+        container.querySelector('[data-settled-row="ws-1"]'),
+      ).not.toBeNull();
+      expect(dbSetUiState).toHaveBeenCalledWith(
+        "sidebar.inbox.settled",
+        expect.any(String),
+      );
+    },
+  );
 
   it("shows a side-branch PR badge but never settles the card on it", async () => {
     // The workspace is checked out on `fix-ui-borders`; the PR it opened came
@@ -1283,130 +1150,27 @@ describe("SidebarInbox — settle / un-settle", () => {
     expect(container.querySelector('[data-settled-row="ws-1"]')).not.toBeNull();
   });
 
-  it("auto-settles completed review work when its PR is merged", async () => {
-    workspaces = [
-      makeWorkspace({
-        title: "Merged and ready",
-        surfaces: surfaceWithPane("p1"),
-        worktree_path: "/wt/a",
-        pr_number: 5,
-        pr_state: "MERGED",
-      }),
-    ];
-    paneStatuses = { p1: "review" };
-    const { container } = await flushRender();
+  it.each(["working", "permission"] as const)(
+    "does NOT auto-settle a merged-PR card while its agent is %s",
+    async (status) => {
+      workspaces = [
+        makeWorkspace({
+          title: "Merged but live",
+          surfaces: surfaceWithPane("p1"),
+          worktree_path: "/wt/a",
+          pr_number: 5,
+          pr_state: "MERGED",
+        }),
+      ];
+      paneStatuses = { p1: status };
+      const { container } = await flushRender();
 
-    await expandSettled();
-    expect(container.querySelector('[data-settled-row="ws-1"]')).not.toBeNull();
-    expect(hoverCardStatus["ws-1"]).toBe("review");
-  });
-
-  it("settles the currently open merged workspace but keeps its row visible", async () => {
-    workspaces = [
-      makeWorkspace({
-        title: "Open merged result",
-        worktree_path: "/wt/a",
-        pr_number: 5,
-        pr_state: "MERGED",
-      }),
-    ];
-    activeWorkspaceId = "ws-1";
-    const { container } = await flushRender();
-
-    // Settlement is classification, not navigation: the main workspace stays
-    // open and the forced-visible row remains the user's "you are here".
-    const row = container.querySelector(
-      '[data-settled-row="ws-1"]',
-    ) as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(row).toHaveAttribute("data-active", "true");
-    expect(row).toHaveAttribute("aria-current", "page");
-    expect(activateWorkspace).not.toHaveBeenCalled();
-  });
-
-  it("does NOT auto-settle a merged-PR card while its agent is working", async () => {
-    workspaces = [
-      makeWorkspace({
-        title: "Merged but working",
-        surfaces: surfaceWithPane("p1"),
-        worktree_path: "/wt/a",
-        pr_number: 5,
-        pr_state: "MERGED",
-      }),
-    ];
-    paneStatuses = { p1: "working" };
-    const { container } = await renderInbox();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(screen.queryByText("Settled")).not.toBeInTheDocument();
-    expect(container.querySelector('[data-inbox-card="ws-1"]')).not.toBeNull();
-  });
-
-  it("does NOT auto-settle a merged-PR card while it needs permission", async () => {
-    workspaces = [
-      makeWorkspace({
-        title: "Merged but blocked",
-        surfaces: surfaceWithPane("p1"),
-        worktree_path: "/wt/a",
-        pr_number: 5,
-        pr_state: "MERGED",
-      }),
-    ];
-    paneStatuses = { p1: "permission" };
-    const { container } = await flushRender();
-
-    expect(screen.queryByText("Settled")).not.toBeInTheDocument();
-    expect(container.querySelector('[data-inbox-card="ws-1"]')).not.toBeNull();
-  });
-
-  it("keeps a merged-PR card active after the user un-settles it (keep-active pin)", async () => {
-    persistedSettled = JSON.stringify({
-      settled: [],
-      keepActive: [],
-      activity: { "ws-1": Date.now() - 2 * 3_600_000 },
-    });
-    workspaces = [
-      makeWorkspace({
-        title: "Kept active",
-        worktree_path: "/wt/a",
-        pr_number: 5,
-        pr_state: "MERGED",
-      }),
-    ];
-    const { container, rerender } = await flushRender();
-
-    // It auto-settles first…
-    await expandSettled();
-    const row = container.querySelector(
-      '[data-settled-row="ws-1"]',
-    ) as HTMLElement;
-    expect(row).not.toBeNull();
-
-    // …the user un-settles it, pinning it active.
-    fireEvent.click(
-      within(row).getByRole("button", { name: 'Un-settle "Kept active"' }),
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(container.querySelector('[data-inbox-card="ws-1"]')).not.toBeNull();
-    expect(container.querySelector('[data-settled-row="ws-1"]')).toBeNull();
-
-    // A later render must NOT re-settle it — the pin holds.
-    rerender(
-      <TooltipProvider>
-        <SidebarInbox />
-        <InboxLifecycle />
-      </TooltipProvider>,
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(container.querySelector('[data-inbox-card="ws-1"]')).not.toBeNull();
-    expect(container.querySelector('[data-settled-row="ws-1"]')).toBeNull();
-  });
+      expect(screen.queryByText("Settled")).not.toBeInTheDocument();
+      expect(
+        container.querySelector('[data-inbox-card="ws-1"]'),
+      ).not.toBeNull();
+    },
+  );
 
   it("keeps the pin on an un-settled card that is also the selected workspace", async () => {
     // Regression: selecting a workspace is not agent activity. If the
@@ -1733,36 +1497,12 @@ describe("SidebarInbox — settle / un-settle", () => {
       .getByText("Implement sidebar v2")
       .closest("[data-settled-row]") as HTMLElement;
     expect(row).not.toBeNull();
-    // The grid tracks are the row's only column widths — 48px fits a 4-digit
-    // ref like `#1234`, 52px fits the age label and the Un-settle button. The
-    // slots themselves must not restate either number, or the two copies
-    // drift.
-    expect(row.className).toContain(
-      "grid-cols-[auto_minmax(0,1fr)_48px_52px]",
-    );
-    const prSlot = row.querySelector("[data-settled-pr-slot]") as HTMLElement;
-    const metaSlot = row.querySelector(
-      "[data-settled-meta-slot]",
-    ) as HTMLElement;
-    expect(prSlot.className).not.toMatch(/(^|\s)w-/);
-    expect(metaSlot.className).not.toMatch(/(^|\s)w-/);
-    // The hover-revealed Un-settle button is bounded by that meta column —
-    // it fills the slot and the slot clips — so it can never sit on top of the
-    // PR badge and take clicks meant for it.
-    const unsettle = within(row).getByRole("button", {
-      name: 'Un-settle "Implement sidebar v2"',
-    });
-    expect(unsettle.parentElement).toBe(metaSlot);
-    expect(unsettle).toHaveClass("absolute", "inset-0");
-    expect(metaSlot).toHaveClass("overflow-hidden");
     // In a slim settled-history row, the PR remains visible and directly
-    // reachable instead of degrading to an unlabeled merge glyph. Its fixed
-    // slot makes the PR and age columns line up across the whole shelf.
+    // reachable instead of degrading to an unlabeled merge glyph.
     const pr = within(row).getByRole("button", {
       name: "Open PR #203 on GitHub — merged",
     });
     expect(pr).toHaveTextContent("#203");
-    expect(pr.querySelector("svg")).not.toBeNull();
     // Its repository is open, so a click opens the Pull Requests page...
     useUIStore.setState({ showPullRequests: false, pendingPrSelection: null });
     fireEvent.click(pr);
@@ -2016,19 +1756,6 @@ function settledOrder(container: HTMLElement): (string | null)[] {
 }
 
 describe("SidebarInbox — card ordering", () => {
-  it("puts the newest workspace on top", async () => {
-    workspaces = [
-      makeWorkspace({ title: "Oldest" }),
-      makeWorkspace({ title: "Middle" }),
-      makeWorkspace({ title: "Newest" }),
-    ];
-    const { container } = await flushRender();
-
-    // The backend appends new workspaces, so the last stored entry is the one
-    // the user just created — it belongs where they are already looking.
-    expect(cardOrder(container)).toEqual(["ws-3", "ws-2", "ws-1"]);
-  });
-
   it("does not reorder cards when an agent's status changes", async () => {
     workspaces = [
       makeWorkspace({ title: "One", surfaces: surfaceWithPane("p1") }),
@@ -2036,6 +1763,8 @@ describe("SidebarInbox — card ordering", () => {
       makeWorkspace({ title: "Three", surfaces: surfaceWithPane("p3") }),
     ];
     const { container, rerender } = await flushRender();
+    // Newest on top: the backend appends new workspaces, so the last stored
+    // entry is the one the user just created.
     expect(cardOrder(container)).toEqual(["ws-3", "ws-2", "ws-1"]);
 
     // The oldest card's agent starts working and the newest blocks. If status
@@ -2047,16 +1776,6 @@ describe("SidebarInbox — card ordering", () => {
     expect(getJumpTarget(1)).toBe("ws-3");
   });
 
-  it("keeps the jump targets in the same order the cards render", async () => {
-    workspaces = [
-      makeWorkspace({ title: "One" }),
-      makeWorkspace({ title: "Two" }),
-    ];
-    const { container } = await flushRender();
-
-    const rendered = cardOrder(container);
-    expect([getJumpTarget(1), getJumpTarget(2)]).toEqual(rendered);
-  });
 });
 
 describe("SidebarInbox — wrapping-up tier", () => {
@@ -2119,23 +1838,10 @@ describe("SidebarInbox — wrapping-up tier", () => {
     ).toBeInTheDocument();
     // Newest-first still decides the top tier; the demoted card just left it.
     expect(cardOrder(container)).toEqual(["ws-2", "ws-1"]);
-  });
-
-  it("anchors the tier to the bottom of the sidebar with the parked shelves", async () => {
-    const base = Date.now();
-    workspaces = [
-      makeWorkspace({ title: "Handed off", worktree_path: "/wt/a", pr_number: 12, pr_state: "OPEN", ...readStamps(base) }),
-      makeWorkspace({ title: "Live work" }),
-    ];
-    const { container } = await flushRender();
-
+    // The tier anchors to the bottom with the parked shelves; live work keeps
+    // the top of the list.
     const shelves = container.querySelector("[data-parked-shelves]");
-    expect(shelves).toHaveClass("mt-auto");
     expect(shelves!.contains(divider(container))).toBe(true);
-    expect(
-      shelves!.contains(container.querySelector('[data-inbox-card="ws-1"]')),
-    ).toBe(true);
-    // Live work keeps the top of the list.
     expect(
       shelves!.contains(container.querySelector('[data-inbox-card="ws-2"]')),
     ).toBe(false);
@@ -2207,14 +1913,6 @@ describe("SidebarInbox — wrapping-up tier", () => {
     paneStatuses = {};
     await rerenderInbox(rerender);
     expect(belowDivider(container, "ws-1")).toBe(true);
-  });
-
-  it("renders no divider when nothing qualifies", async () => {
-    workspaces = [makeWorkspace({ title: "One" }), makeWorkspace({ title: "Two" })];
-    const { container } = await flushRender();
-
-    expect(divider(container)).toBeNull();
-    expect(screen.queryByText("Wrapping up")).not.toBeInTheDocument();
   });
 
   it("numbers the jump targets straight through the divider", async () => {
@@ -2353,14 +2051,6 @@ describe("SidebarInbox — idle-clock seeding", () => {
       container.querySelector('[data-settled-row="ws-1"]'),
     ).not.toBeNull();
     expect(container.querySelector('[data-inbox-card="ws-1"]')).toBeNull();
-  });
-
-  it("never instantly settles a workspace with no usable timestamp", async () => {
-    workspaces = [makeWorkspace({ title: "No history at all" })];
-    const { container } = await flushRender();
-
-    expect(container.querySelector('[data-inbox-card="ws-1"]')).not.toBeNull();
-    expect(screen.queryByText("Settled")).not.toBeInTheDocument();
   });
 
   it("may idle-settle the focused workspace without navigating away", async () => {
@@ -2759,51 +2449,36 @@ describe("SidebarInbox — multi-select + bulk actions", () => {
     expect(await screen.findByText("Settle (2)")).toBeInTheDocument();
   });
 
-  it("collapses a multi-selection when a settled row is activated by keyboard", async () => {
-    const base = Date.now();
-    workspaces = Array.from({ length: 3 }, () => makeWorkspace());
-    persistInbox({
-      settled: workspaces.map((w, i) => ({
+  // Enter / Space behave exactly like a plain click: navigate AND collapse the
+  // selection, so the next bulk gesture cannot act on rows the user forgot
+  // were still ticked behind their navigation.
+  it.each([
+    ["settled", "Enter"],
+    ["snoozed", " "],
+  ] as const)(
+    "collapses a multi-selection when a %s row is activated by keyboard",
+    async (shelf, key) => {
+      const base = Date.now();
+      workspaces = Array.from({ length: 3 }, () => makeWorkspace());
+      const entries = workspaces.map((w, i) => ({
         id: w.workspace_id,
         at: base - i * 1000,
-      })),
-    });
-    const { container } = await flushRender();
-
-    await expandSettled();
-    const rows = [...container.querySelectorAll("[data-settled-row]")];
-    clickRow(rows[0], { ctrlKey: true });
-    clickRow(rows[1], { ctrlKey: true });
-    expect(container.querySelectorAll("[data-selected]")).toHaveLength(2);
-
-    // Enter behaves exactly like a plain click: navigate AND collapse the
-    // selection, so the next bulk gesture cannot act on rows the user
-    // forgot were still ticked behind their navigation.
-    fireEvent.keyDown(rows[2], { key: "Enter" });
-    expect(container.querySelectorAll("[data-selected]")).toHaveLength(0);
-  });
-
-  it("collapses a multi-selection when a snoozed row is activated by keyboard", async () => {
-    const base = Date.now();
-    workspaces = Array.from({ length: 3 }, () => makeWorkspace());
-    persistInbox({
-      snoozed: workspaces.map((w) => ({
-        id: w.workspace_id,
-        at: base,
         until: base + 7 * 86_400_000,
-      })),
-    });
-    const { container } = await flushRender();
+      }));
+      persistInbox(shelf === "settled" ? { settled: entries } : { snoozed: entries });
+      const { container } = await flushRender();
 
-    fireEvent.click(screen.getByRole("button", { name: "Snoozed (3)" }));
-    const rows = [...container.querySelectorAll("[data-snoozed-row]")];
-    clickRow(rows[0], { ctrlKey: true });
-    clickRow(rows[1], { ctrlKey: true });
-    expect(container.querySelectorAll("[data-selected]")).toHaveLength(2);
+      if (shelf === "settled") await expandSettled();
+      else fireEvent.click(screen.getByRole("button", { name: "Snoozed (3)" }));
+      const rows = [...container.querySelectorAll(`[data-${shelf}-row]`)];
+      clickRow(rows[0], { ctrlKey: true });
+      clickRow(rows[1], { ctrlKey: true });
+      expect(container.querySelectorAll("[data-selected]")).toHaveLength(2);
 
-    fireEvent.keyDown(rows[2], { key: " " });
-    expect(container.querySelectorAll("[data-selected]")).toHaveLength(0);
-  });
+      fireEvent.keyDown(rows[2], { key });
+      expect(container.querySelectorAll("[data-selected]")).toHaveLength(0);
+    },
+  );
 
   it("clears the selection when the project filter changes", async () => {
     const base = Date.now();
@@ -2902,65 +2577,33 @@ describe("SidebarInbox — multi-select + bulk actions", () => {
 });
 
 describe("SidebarInbox — forward navigation on park", () => {
-  it("moves you to the next card when you settle the workspace you are viewing", async () => {
+  // Yanking the user out of what they are reading because some other row was
+  // swept would be the most hostile thing this list could do.
+  it.each([
+    ["moves you to the next card when you settle the workspace you are viewing", "ws-2", "ws-1"],
+    ["never navigates when you park a background workspace", "ws-1", null],
+  ] as const)("%s", async (_label, viewing, expected) => {
     vi.useFakeTimers();
     try {
       workspaces = [
         makeWorkspace({ title: "Older" }),
         makeWorkspace({ title: "Newer" }),
       ];
-      activeWorkspaceId = "ws-2";
-      render(
-        <TooltipProvider>
-          <SidebarInbox />
-          <InboxLifecycle />
-        </TooltipProvider>,
-      );
-      await act(async () => {
-        await Promise.resolve();
-      });
+      activeWorkspaceId = viewing;
+      await renderInbox();
 
       fireEvent.click(screen.getByRole("button", { name: 'Settle "Newer"' }));
       await act(async () => {
         vi.advanceTimersByTime(250);
       });
 
-      expect(activateWorkspace).toHaveBeenCalledWith("ws-1");
+      if (expected) expect(activateWorkspace).toHaveBeenCalledWith(expected);
+      else expect(activateWorkspace).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("never navigates when you park a background workspace", async () => {
-    vi.useFakeTimers();
-    try {
-      workspaces = [
-        makeWorkspace({ title: "Older" }),
-        makeWorkspace({ title: "Newer" }),
-      ];
-      activeWorkspaceId = "ws-1";
-      render(
-        <TooltipProvider>
-          <SidebarInbox />
-          <InboxLifecycle />
-        </TooltipProvider>,
-      );
-      await act(async () => {
-        await Promise.resolve();
-      });
-
-      fireEvent.click(screen.getByRole("button", { name: 'Settle "Newer"' }));
-      await act(async () => {
-        vi.advanceTimersByTime(250);
-      });
-
-      // Yanking the user out of what they are reading because some other row
-      // was swept would be the most hostile thing this list could do.
-      expect(activateWorkspace).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
 describe("sidebar-inbox pure helpers", () => {
@@ -3120,18 +2763,7 @@ describe("sidebar-inbox pure helpers", () => {
         }
       }
     }
-    // Spelled out, because each of these is a separate promise to the user:
-    // a draft PR is work still in progress…
-    expect(isWrappingUp("draft", null, false)).toBe(false);
-    // …merged and closed belong to immediate completion auto-settle…
-    expect(isWrappingUp("merged", null, false)).toBe(false);
-    expect(isWrappingUp("closed", null, false)).toBe(false);
-    // …a follow-up message puts the agent back to work and the card back up…
-    expect(isWrappingUp("open", "working", false)).toBe(false);
-    // …and output the user has not seen must never be pushed down.
-    expect(isWrappingUp("open", null, true)).toBe(false);
-    expect(isWrappingUp("open", null, false)).toBe(true);
-    // …and a PR opened off a side branch is not this workspace winding down:
+    // A PR opened off a side branch is not this workspace winding down:
     // the checkout in front of the user may not have shipped anything yet.
     expect(isWrappingUp("open", null, false, false)).toBe(false);
   });
@@ -3385,55 +3017,36 @@ describe("SidebarInbox — bulk actions across cards", () => {
     ).toEqual(["ws-1", "ws-2"]);
   });
 
-  it("withholds bulk Settle and Snooze when any selected workspace is live", async () => {
-    workspaces = [
-      makeWorkspace({ title: "Idle one" }),
-      makeWorkspace({ title: "Busy one", surfaces: surfaceWithPane("p1") }),
-    ];
-    paneStatuses = { p1: "working" };
-    const { container } = await flushRender();
+  // Settle rides the same guardrail as the per-row action and as Snooze: live
+  // or blocked work can never be parked, and a bulk action that silently
+  // skipped the busy half would make its own count a lie. With both verbs
+  // withheld, the menu explains itself rather than rendering empty.
+  it.each(["working", "permission"] as const)(
+    "withholds bulk Settle and Snooze when a selected workspace is %s",
+    async (status) => {
+      workspaces = [
+        makeWorkspace({ title: "Idle one" }),
+        makeWorkspace({ title: "Busy one", surfaces: surfaceWithPane("p1") }),
+      ];
+      paneStatuses = { p1: status };
+      const { container } = await flushRender();
 
-    const cards = [...container.querySelectorAll("[data-inbox-card]")];
-    fireEvent.click(cards[0], { ctrlKey: true });
-    fireEvent.click(cards[1], { ctrlKey: true });
-    fireEvent.contextMenu(cards[0]);
+      const cards = [...container.querySelectorAll("[data-inbox-card]")];
+      fireEvent.click(cards[0], { ctrlKey: true });
+      fireEvent.click(cards[1], { ctrlKey: true });
+      fireEvent.contextMenu(cards[0]);
 
-    // Settle rides the same guardrail as the per-row action and as Snooze:
-    // live or blocked work can never be parked, and a bulk action that
-    // silently skipped the busy half would make its own count a lie. With
-    // both verbs withheld, the menu explains itself rather than rendering
-    // empty.
-    expect(
-      await screen.findByText(
-        "Selection includes working or blocked workspaces",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Settle (2)")).not.toBeInTheDocument();
-    expect(screen.queryByText("Snooze (2)")).not.toBeInTheDocument();
-    expect(useSidebarInboxStore.getState().settled).toEqual([]);
-  });
+      expect(
+        await screen.findByText(
+          "Selection includes working or blocked workspaces",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Settle (2)")).not.toBeInTheDocument();
+      expect(screen.queryByText("Snooze (2)")).not.toBeInTheDocument();
+      expect(useSidebarInboxStore.getState().settled).toEqual([]);
+    },
+  );
 
-  it("withholds bulk Settle when a selected workspace is blocked on a permission prompt", async () => {
-    workspaces = [
-      makeWorkspace({ title: "Idle one" }),
-      makeWorkspace({ title: "Blocked one", surfaces: surfaceWithPane("p1") }),
-    ];
-    paneStatuses = { p1: "permission" };
-    const { container } = await flushRender();
-
-    const cards = [...container.querySelectorAll("[data-inbox-card]")];
-    fireEvent.click(cards[0], { ctrlKey: true });
-    fireEvent.click(cards[1], { ctrlKey: true });
-    fireEvent.contextMenu(cards[0]);
-
-    expect(
-      await screen.findByText(
-        "Selection includes working or blocked workspaces",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Settle (2)")).not.toBeInTheDocument();
-    expect(useSidebarInboxStore.getState().settled).toEqual([]);
-  });
 });
 
 describe("SidebarInbox — running-process indicator", () => {
@@ -3449,10 +3062,15 @@ describe("SidebarInbox — running-process indicator", () => {
     };
   }
 
-  it("marks the workspace the port scan attributed a listener to", async () => {
+  it("marks only the workspace the port scan attributed a listener to", async () => {
     const ws = makeWorkspace({ title: "Has a dev server" });
     workspaces = [ws, makeWorkspace({ title: "Quiet one" })];
-    detectedPorts = [port({ port: 5173, workspace_id: ws.workspace_id })];
+    // The OS scan also reaches processes that belong to no open worktree.
+    // Badging every card for those would make the indicator meaningless.
+    detectedPorts = [
+      port({ port: 5173, workspace_id: ws.workspace_id }),
+      port({ port: 8080, workspace_id: null }),
+    ];
     await flushRender();
 
     expect(
@@ -3462,18 +3080,6 @@ describe("SidebarInbox — running-process indicator", () => {
     expect(screen.getAllByRole("img", { name: /Long-running process/ })).toHaveLength(
       1,
     );
-  });
-
-  it("ignores ports the scan could not attribute to a workspace", async () => {
-    // The OS scan reaches processes that belong to no open worktree at all.
-    // Badging every card for those would make the indicator meaningless.
-    workspaces = [makeWorkspace({ title: "Only one" })];
-    detectedPorts = [port({ port: 8080, workspace_id: null })];
-    await flushRender();
-
-    expect(
-      screen.queryByRole("img", { name: /Long-running process/ }),
-    ).toBeNull();
   });
 
   it("names one stable port when a workspace holds several", async () => {

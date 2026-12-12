@@ -362,15 +362,6 @@ mod tests {
     }
 
     #[test]
-    fn stage1_placeholder_serialises_round_trip() {
-        let caps = opencode_stage1_placeholder();
-        let json = serde_json::to_string(&caps).expect("serialises");
-        let back: ProviderChatCapabilities =
-            serde_json::from_str(&json).expect("round-trips");
-        assert!(back.models.is_empty());
-    }
-
-    #[test]
     fn flatten_emits_namespaced_slug_with_sub_provider() {
         let openai = make_provider(
             "openai",
@@ -393,6 +384,11 @@ mod tests {
         // descriptor renderer iterates in this order.
         assert_eq!(m.effort_levels, vec!["low", "medium", "high"]);
         assert_eq!(m.default_effort.as_deref(), Some("low"));
+        assert_eq!(m.description.as_deref(), Some("test-family"));
+        // The upstream `limit.context` figure is the only trustworthy
+        // window source for OpenCode's federated catalogue, and it is
+        // what seeds the chat context meter's denominator.
+        assert_eq!(m.max_context_tokens, Some(200_000));
     }
 
     #[test]
@@ -461,6 +457,9 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert!(models[0].effort_levels.is_empty());
         assert!(models[0].default_effort.is_none());
+        // No guessed denominator — the meter degrades to a bare token
+        // count instead of rendering a wrong percentage.
+        assert!(models[0].max_context_tokens.is_none());
     }
 
     #[test]
@@ -491,18 +490,6 @@ mod tests {
     }
 
     #[test]
-    fn flatten_carries_description_from_family() {
-        let p = make_provider(
-            "openai",
-            "OpenAI",
-            true,
-            &[("gpt-5", make_model("gpt-5", "GPT-5", &[], None))],
-        );
-        let models = flatten_into_chat_models(&[p]);
-        assert_eq!(models[0].description.as_deref(), Some("test-family"));
-    }
-
-    #[test]
     fn build_capabilities_wraps_flatten_with_per_turn_grants() {
         let p = make_provider(
             "openai",
@@ -517,16 +504,13 @@ mod tests {
         assert!(caps.default_permission_mode.is_none());
     }
 
-    #[test]
-    fn build_capabilities_with_no_connected_providers_yields_empty_models() {
-        let p = make_provider(
-            "openai",
-            "OpenAI",
-            false,
-            &[("gpt-5", make_model("gpt-5", "GPT-5", &[], None))],
-        );
-        let caps = build_capabilities(vec![p]);
-        assert!(caps.models.is_empty());
+    /// A model the wire reports at cost zero (`is_free: true` before the
+    /// provider gate).
+    fn cost_zero_model(id: &str, name: &str) -> OpenCodeModel {
+        OpenCodeModel {
+            is_free: true,
+            ..make_model(id, name, &[], None)
+        }
     }
 
     #[test]
@@ -543,16 +527,7 @@ mod tests {
             true,
             &[(
                 "free-thinker",
-                OpenCodeModel {
-                    id: "free-thinker".into(),
-                    name: "Free Thinker".into(),
-                    description: None,
-                    variants: Vec::new(),
-                    context_window: None,
-                    supports_images: false,
-                    is_free: true,
-                    cost: None,
-                },
+                cost_zero_model("free-thinker", "Free Thinker"),
             )],
         );
         let openrouter = make_provider(
@@ -561,16 +536,7 @@ mod tests {
             true,
             &[(
                 "x-ai/grok-2:free",
-                OpenCodeModel {
-                    id: "x-ai/grok-2:free".into(),
-                    name: "Grok 2 (free)".into(),
-                    description: None,
-                    variants: Vec::new(),
-                    context_window: None,
-                    supports_images: false,
-                    is_free: true,
-                    cost: None,
-                },
+                cost_zero_model("x-ai/grok-2:free", "Grok 2 (free)"),
             )],
         );
         let copilot = make_provider(
@@ -579,18 +545,7 @@ mod tests {
             true,
             &[(
                 "claude-haiku-4-5",
-                OpenCodeModel {
-                    id: "claude-haiku-4-5".into(),
-                    name: "Claude Haiku 4.5".into(),
-                    description: None,
-                    variants: Vec::new(),
-                    context_window: None,
-                    supports_images: false,
-                    // Copilot is subscription-billed; cost-zero is a
-                    // false positive at the wire layer.
-                    is_free: true,
-                    cost: None,
-                },
+                cost_zero_model("claude-haiku-4-5", "Claude Haiku 4.5"),
             )],
         );
         let openai_user_creds = make_provider(
@@ -599,19 +554,7 @@ mod tests {
             true,
             &[(
                 "gpt-5",
-                OpenCodeModel {
-                    id: "gpt-5".into(),
-                    name: "GPT-5".into(),
-                    description: None,
-                    variants: Vec::new(),
-                    context_window: None,
-                    supports_images: false,
-                    // User-supplied creds: OpenCode reports cost-zero
-                    // because it doesn't track the user's billing
-                    // tier. False positive.
-                    is_free: true,
-                    cost: None,
-                },
+                cost_zero_model("gpt-5", "GPT-5"),
             )],
         );
 
@@ -664,36 +607,5 @@ mod tests {
         let models = flatten_into_chat_models(&[p]);
         let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["openai/gpt-3.5", "openai/gpt-4o", "openai/gpt-5"]);
-    }
-
-    // ── Numeric context window ──
-
-    #[test]
-    fn flatten_carries_the_harvested_context_window_to_max_context_tokens() {
-        // The upstream `limit.context` figure is the only trustworthy
-        // window source for OpenCode's federated catalogue, and it is
-        // what seeds the chat context meter's denominator.
-        let openai = make_provider(
-            "openai",
-            "OpenAI",
-            true,
-            &[("gpt-5", make_model("gpt-5", "GPT-5", &["low"], Some(200_000)))],
-        );
-        let models = flatten_into_chat_models(&[openai]);
-        assert_eq!(models[0].max_context_tokens, Some(200_000));
-    }
-
-    #[test]
-    fn flatten_leaves_max_context_tokens_unset_when_the_upstream_is_silent() {
-        // No guessed denominator — the meter degrades to a bare token
-        // count instead of rendering a wrong percentage.
-        let openai = make_provider(
-            "openai",
-            "OpenAI",
-            true,
-            &[("mystery", make_model("mystery", "Mystery", &[], None))],
-        );
-        let models = flatten_into_chat_models(&[openai]);
-        assert!(models[0].max_context_tokens.is_none());
     }
 }

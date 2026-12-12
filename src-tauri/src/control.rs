@@ -4427,13 +4427,6 @@ mod tests {
         }
     }
 
-    // ─── port_list filter (socket command behaviour) ────────────────────
-    //
-    // The `port_list` socket command runs this filter directly on
-    // `AppStateSnapshot::detected_ports`. The MCP tool of the same name
-    // forwards the optional `workspace_id` argument unchanged, so anything
-    // we promise here is also the MCP-tool contract.
-
     /// `codemux reload-ui` only ever reloads the desktop webview. Headless
     /// `codemux serve` has none and must say so instead of doing anything.
     #[tokio::test]
@@ -4454,101 +4447,68 @@ mod tests {
         assert_eq!(response.error.as_deref(), Some("The Codemux window is not open"));
     }
 
+    // ─── port_list filter (socket command behaviour) ────────────────────
+    //
+    // The `port_list` socket command runs this filter directly on
+    // `AppStateSnapshot::detected_ports`. The MCP tool of the same name
+    // forwards the optional `workspace_id` argument unchanged, so anything
+    // we promise here is also the MCP-tool contract.
     #[test]
-    fn port_list_filter_no_filter_returns_all() {
-        let ports = vec![
-            port(3000, Some("ws-a"), Some("next")),
-            port(8080, None, None),
-            port(4173, Some("ws-b"), Some("vite")),
-        ];
-        let filtered = filter_ports_by_workspace(&ports, None);
-        assert_eq!(filtered.len(), 3);
-    }
-
-    #[test]
-    fn port_list_filter_by_workspace_id() {
+    fn port_list_filter_scopes_by_workspace() {
         let ports = vec![
             port(3000, Some("ws-a"), Some("next")),
             port(8080, None, None),
             port(4173, Some("ws-b"), Some("vite")),
             port(5173, Some("ws-a"), Some("vite")),
         ];
-        let filtered = filter_ports_by_workspace(&ports, Some("ws-a"));
-        let ports_only: Vec<u16> = filtered.iter().map(|p| p.port).collect();
-        assert_eq!(ports_only, vec![3000, 5173]);
-    }
-
-    #[test]
-    fn port_list_filter_excludes_unscoped_ports() {
         // A port with no `workspace_id` must NOT match any workspace filter
-        // — including an empty-string filter — otherwise vexis-agent's
-        // brain sees "ports owned by no workspace" leak into a workspace
-        // query. The bug would be silent on the wire (just extra ports)
-        // but very confusing for the agent.
-        let ports = vec![port(8080, None, None), port(3000, Some("ws-a"), None)];
-        let filtered = filter_ports_by_workspace(&ports, Some(""));
-        assert!(filtered.is_empty());
-    }
-
-    #[test]
-    fn port_list_filter_unknown_workspace_returns_empty() {
-        let ports = vec![
-            port(3000, Some("ws-a"), None),
-            port(4173, Some("ws-b"), None),
-        ];
-        let filtered = filter_ports_by_workspace(&ports, Some("ws-nonexistent"));
-        assert!(filtered.is_empty());
+        // — including an empty-string filter — otherwise unscoped ports leak
+        // into a workspace query.
+        for (filter, expected) in [
+            (None, vec![3000, 8080, 4173, 5173]),
+            (Some("ws-a"), vec![3000, 5173]),
+            (Some(""), vec![]),
+            (Some("ws-nonexistent"), vec![]),
+        ] {
+            let filtered: Vec<u16> = filter_ports_by_workspace(&ports, filter)
+                .iter()
+                .map(|p| p.port)
+                .collect();
+            assert_eq!(filtered, expected, "filter {filter:?}");
+        }
     }
 
     // ─── should_create_browser_pane (GUI-mode background browsing gate) ─
 
     #[test]
-    fn should_create_pane_when_detached_and_not_dismissed_and_not_gui_mode() {
-        // The flag-off path always creates.
-        assert!(should_create_browser_pane(false, false, false));
-    }
-
-    #[test]
-    fn should_not_create_pane_when_already_attached() {
-        assert!(!should_create_browser_pane(true, false, false));
-    }
-
-    #[test]
-    fn should_not_create_pane_when_user_dismissed() {
-        assert!(!should_create_browser_pane(false, true, false));
-    }
-
-    #[test]
-    fn should_not_create_pane_in_gui_background_mode_even_if_otherwise_eligible() {
-        // The core GUI-mode gate: an otherwise-eligible detached,
-        // non-dismissed session must NOT get a pane when GUI background
-        // mode applies (Agent Chat beta on).
-        assert!(!should_create_browser_pane(false, false, true));
-    }
-
-    #[test]
-    fn gui_background_mode_does_not_override_already_attached_or_dismissed() {
-        assert!(!should_create_browser_pane(true, false, true));
-        assert!(!should_create_browser_pane(false, true, true));
-    }
-
-    #[test]
-    fn legacy_fallback_always_creates_pane_regardless_of_gui_flag() {
+    fn browser_pane_creation_gates() {
+        // (attached, dismissed, gui_background_mode) -> create. Only a
+        // detached, non-dismissed session outside GUI background mode
+        // (Agent Chat beta) gets a pane.
+        for (attached, dismissed, gui, expected) in [
+            (false, false, false, true),
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (true, false, true, false),
+            (false, true, true, false),
+        ] {
+            assert_eq!(
+                should_create_browser_pane(attached, dismissed, gui),
+                expected,
+                "attached={attached} dismissed={dismissed} gui={gui}"
+            );
+        }
         // The no-workspace-context fallback has no AgentBrowserSession to
         // surface a background browser through (no chip / indicator /
         // peek), so GUI background mode must NOT suppress the pane there —
         // a visible pane is the only safe behavior. Regression guard
-        // against re-adding the gate on this path.
-        assert!(should_create_legacy_browser_pane(true, false));
-        assert!(should_create_legacy_browser_pane(true, true));
-    }
-
-    #[test]
-    fn legacy_fallback_skips_creation_when_a_browser_session_already_exists() {
-        // Pre-existing behavior, unchanged in both modes: the legacy path
-        // only bootstraps a pane when no browser session exists yet.
-        assert!(!should_create_legacy_browser_pane(false, false));
-        assert!(!should_create_legacy_browser_pane(false, true));
+        // against re-adding the gate on this path. It still only
+        // bootstraps a pane when no browser session exists yet.
+        for gui in [false, true] {
+            assert!(should_create_legacy_browser_pane(true, gui), "gui={gui}");
+            assert!(!should_create_legacy_browser_pane(false, gui), "gui={gui}");
+        }
     }
 
     // ─── resolve_workspace_id_by_cwd (browser routing fallback) ─────────
@@ -4614,81 +4574,62 @@ mod tests {
     // ─── resolve_browser_workspace_id (id validation + cwd fallback) ────
 
     #[test]
-    fn browser_workspace_known_id_wins_over_cwd() {
+    fn browser_workspace_validates_id_then_falls_back_to_cwd() {
+        // A known id wins over the cwd. A stale `_meta` / env id (workspace
+        // closed, app restarted) must not mint a phantom `ws-<id>` session;
+        // the cwd hint takes over, else the legacy global session ("").
         let workspaces = vec![ws("ws-a", "/home/user/proj-a", None), ws("ws-b", "/home/user/proj-b", None)];
-        assert_eq!(
-            resolve_browser_workspace_id(&workspaces, "ws-b", "/home/user/proj-a"),
-            ("ws-b".to_string(), false)
-        );
+        for (id, cwd, expected, via_cwd) in [
+            ("ws-b", "/home/user/proj-a", "ws-b", false),
+            ("ws-zombie", "/home/user/proj-a/src", "ws-a", true),
+            ("ws-zombie", "", "", false),
+            ("ws-zombie", "/elsewhere", "", false),
+            ("", "/home/user/proj-a", "ws-a", true),
+            ("", "", "", false),
+        ] {
+            assert_eq!(
+                resolve_browser_workspace_id(&workspaces, id, cwd),
+                (expected.to_string(), via_cwd),
+                "id {id:?} cwd {cwd:?}"
+            );
+        }
     }
 
     #[test]
-    fn browser_workspace_unknown_id_falls_back_to_cwd() {
-        // A stale `_meta` / env id (workspace closed, app restarted) must
-        // not mint a phantom `ws-<id>` session; the cwd hint takes over.
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a", None)];
-        assert_eq!(
-            resolve_browser_workspace_id(&workspaces, "ws-zombie", "/home/user/proj-a/src"),
-            ("ws-a".to_string(), true)
-        );
-    }
-
-    #[test]
-    fn browser_workspace_unknown_id_without_cwd_is_legacy_global() {
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a", None)];
-        assert_eq!(
-            resolve_browser_workspace_id(&workspaces, "ws-zombie", ""),
-            (String::new(), false)
-        );
-        assert_eq!(
-            resolve_browser_workspace_id(&workspaces, "ws-zombie", "/elsewhere"),
-            (String::new(), false)
-        );
-    }
-
-    #[test]
-    fn browser_workspace_empty_id_uses_cwd_then_legacy() {
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a", None)];
-        assert_eq!(
-            resolve_browser_workspace_id(&workspaces, "", "/home/user/proj-a"),
-            ("ws-a".to_string(), true)
-        );
-        assert_eq!(
-            resolve_browser_workspace_id(&workspaces, "", ""),
-            (String::new(), false)
-        );
-    }
-
-    #[test]
-    fn resolve_cwd_exact_match() {
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a", None), ws("ws-b", "/home/user/proj-b", None)];
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, "/home/user/proj-b"),
-            Some("ws-b".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_cwd_subdirectory_match() {
-        // A Bash subprocess spawned deep inside the workspace tree still
-        // resolves to the workspace root.
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a", None)];
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, "/home/user/proj-a/src/nested/dir"),
-            Some("ws-a".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_cwd_component_safe_no_sibling_prefix_match() {
-        // "/a/b" must NOT match cwd "/a/bc" — the prefix has to land on a
-        // path-component boundary.
-        let workspaces = vec![ws("ws-a", "/a/b", None)];
-        assert_eq!(resolve_workspace_id_by_cwd(&workspaces, "/a/bc"), None);
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, "/a/b/src"),
-            Some("ws-a".to_string())
-        );
+    fn resolve_cwd_matches_on_component_boundaries() {
+        // Matching is lexical: exact roots and any subdirectory resolve (a
+        // Bash subprocess deep in the tree still finds its workspace), but
+        // the prefix must land on a path-component boundary, trailing
+        // slashes are ignored, `worktree_path` is a second candidate root,
+        // and Windows backslash paths from `current_dir()` work too.
+        let workspaces = vec![
+            ws("ws-a", "/home/user/proj-a", None),
+            ws("ws-b", "/home/user/proj-b/", None),
+            ws("ws-c", "/a/b", None),
+            ws("ws-wt", "/home/user/repo", Some("/home/user/.codemux/worktrees/repo/feat")),
+            ws("ws-win", r"C:\Users\dev\proj", None),
+        ];
+        for (cwd, expected) in [
+            ("/home/user/proj-a", Some("ws-a")),
+            ("/home/user/proj-a/src/nested/dir", Some("ws-a")),
+            ("/home/user/proj-b/", Some("ws-b")),
+            ("/home/user/proj-b/src/", Some("ws-b")),
+            ("/a/b/src", Some("ws-c")),
+            ("/a/bc", None),
+            ("/home/user/.codemux/worktrees/repo/feat/pkg", Some("ws-wt")),
+            (r"C:\Users\dev\proj\src", Some("ws-win")),
+            (r"C:\Users\dev\projx", None),
+            ("/somewhere/else", None),
+            ("", None),
+            // A cwd of only slashes normalizes to empty and must not match.
+            ("/", None),
+        ] {
+            assert_eq!(
+                resolve_workspace_id_by_cwd(&workspaces, cwd).as_deref(),
+                expected,
+                "cwd {cwd:?}"
+            );
+        }
     }
 
     #[test]
@@ -4708,60 +4649,6 @@ mod tests {
             resolve_workspace_id_by_cwd(&[inner, outer], cwd),
             Some("ws-inner".to_string())
         );
-    }
-
-    #[test]
-    fn resolve_cwd_matches_worktree_path() {
-        // The `worktree_path` is a second candidate root — a worktree
-        // whose live `cwd` differs from its checkout path still resolves.
-        let workspaces = vec![ws("ws-a", "/home/user/repo", Some("/home/user/.codemux/worktrees/repo/feat"))];
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, "/home/user/.codemux/worktrees/repo/feat/pkg"),
-            Some("ws-a".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_cwd_trailing_slashes_ignored() {
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a/", None)];
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, "/home/user/proj-a/"),
-            Some("ws-a".to_string())
-        );
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, "/home/user/proj-a/src/"),
-            Some("ws-a".to_string())
-        );
-    }
-
-    #[test]
-    fn resolve_cwd_windows_backslash_subdirectory_match() {
-        // Windows callers send backslash paths from `std::env::current_dir()`;
-        // a subdir must still resolve (exact matches already work verbatim).
-        let workspaces = vec![ws("ws-a", r"C:\Users\dev\proj", None)];
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, r"C:\Users\dev\proj\src"),
-            Some("ws-a".to_string())
-        );
-        // Component boundary still enforced.
-        assert_eq!(
-            resolve_workspace_id_by_cwd(&workspaces, r"C:\Users\dev\projx"),
-            None
-        );
-    }
-
-    #[test]
-    fn resolve_cwd_no_match_returns_none() {
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a", None)];
-        assert_eq!(resolve_workspace_id_by_cwd(&workspaces, "/somewhere/else"), None);
-    }
-
-    #[test]
-    fn resolve_cwd_empty_returns_none() {
-        let workspaces = vec![ws("ws-a", "/home/user/proj-a", None)];
-        assert_eq!(resolve_workspace_id_by_cwd(&workspaces, ""), None);
-        // A cwd of only slashes normalizes to empty and must not match.
-        assert_eq!(resolve_workspace_id_by_cwd(&workspaces, "/"), None);
     }
 
     /// Tiny echo handler used by the round-trip tests: reads one line at a
@@ -4818,77 +4705,29 @@ mod tests {
     // tests because parallel cargo test runs would race.
 
     #[test]
-    fn test_named_pipe_path_format() {
-        // Typical Windows username — already pipe-name-safe.
-        let path = build_pipe_path("alice");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-alice"));
-    }
-
-    #[test]
-    fn test_named_pipe_path_sanitization_spaces() {
-        // Windows lets users have spaces in their account names
-        // (e.g. "John Smith"). Spaces are invalid in pipe names —
-        // must be replaced with underscores.
-        let path = build_pipe_path("John Smith");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-John_Smith"));
-    }
-
-    #[test]
-    fn test_named_pipe_path_sanitization_special_chars() {
-        // Punctuation and separators that appear in real AD/domain
-        // usernames (e.g. `DOMAIN\user`, `user@host`, `user.name`).
-        // Every non-[A-Za-z0-9_-] char gets replaced with underscore.
-        let path = build_pipe_path(r"DOMAIN\john.smith");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-DOMAIN_john_smith"));
-
-        let path = build_pipe_path("user@host");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-user_host"));
-    }
-
-    #[test]
-    fn test_named_pipe_path_sanitization_empty_or_whitespace() {
-        // Empty USERNAME (unlikely but possible if env is stripped)
-        // must fall back to "default" so the pipe still has a valid
-        // non-empty user segment.
-        let path = build_pipe_path("");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-default"));
-
-        let path = build_pipe_path("   ");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-default"));
-
-        let path = build_pipe_path("\t\n");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-default"));
-    }
-
-    #[test]
-    fn test_named_pipe_path_preserves_underscores_and_dashes() {
-        // These are the two punctuation characters explicitly allowed
-        // by the sanitization rule — they should pass through unchanged.
-        let path = build_pipe_path("test-user_42");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-test-user_42"));
-    }
-
-    #[test]
-    fn test_named_pipe_path_sanitization_unicode() {
-        // Windows allows Unicode usernames (CJK, accented Latin, etc.).
-        // `char::is_alphanumeric` accepts Unicode letters, so these
-        // characters pass through. If a future change needs to restrict
-        // to ASCII, this test will fail and flag the break.
-        let path = build_pipe_path("用户");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-用户"));
-
-        let path = build_pipe_path("müller");
-        let display = path.to_string_lossy().into_owned();
-        assert_eq!(display, format!(r"\\.\pipe\{SOCKET_BASENAME}-müller"));
+    fn named_pipe_path_sanitizes_the_user_segment() {
+        // Every non-alphanumeric char other than `_`/`-` becomes `_` (spaces,
+        // `DOMAIN\user`, `user@host`); Unicode letters pass through
+        // (`char::is_alphanumeric`); an empty or whitespace-only USERNAME
+        // falls back to "default" so the segment is never empty.
+        for (user, expected) in [
+            ("alice", "alice"),
+            ("John Smith", "John_Smith"),
+            (r"DOMAIN\john.smith", "DOMAIN_john_smith"),
+            ("user@host", "user_host"),
+            ("test-user_42", "test-user_42"),
+            ("用户", "用户"),
+            ("müller", "müller"),
+            ("", "default"),
+            ("   ", "default"),
+            ("\t\n", "default"),
+        ] {
+            assert_eq!(
+                build_pipe_path(user).to_string_lossy(),
+                format!(r"\\.\pipe\{SOCKET_BASENAME}-{expected}"),
+                "user {user:?}"
+            );
+        }
     }
 
     #[test]

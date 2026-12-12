@@ -21,9 +21,17 @@ it("reads the sanitized connector status through the exact native command", asyn
   expect(invoke).toHaveBeenCalledWith("agent_connector_status");
 });
 
-it("writes connector configuration with explicit enabled and nullable public origin", async () => {
-  await commands.agentConnectorSetConfig({ enabled: true, publicOrigin: null });
-  expect(invoke).toHaveBeenCalledWith("agent_connector_set_config", { enabled: true, publicOrigin: null });
+it.each<[string, () => Promise<unknown>, unknown[]]>([
+  ["explicit enabled and nullable public origin", () => commands.agentConnectorSetConfig({ enabled: true, publicOrigin: null }), ["agent_connector_set_config", { enabled: true, publicOrigin: null }]],
+  ["revoke all", () => commands.agentConnectorRevokeAll(), ["agent_connector_revoke_all"]],
+  ["approve read_only", () => commands.agentConnectorApprove("request-exact", "read_only"), ["agent_connector_approve", { requestId: "request-exact", access: "read_only" }]],
+  ["approve supervised", () => commands.agentConnectorApprove("request-exact", "supervised"), ["agent_connector_approve", { requestId: "request-exact", access: "supervised" }]],
+  ["approve full_access", () => commands.agentConnectorApprove("request-exact", "full_access"), ["agent_connector_approve", { requestId: "request-exact", access: "full_access" }]],
+  ["deny", () => commands.agentConnectorDeny("request-exact"), ["agent_connector_deny", { requestId: "request-exact" }]],
+  ["revoke one client", () => commands.agentConnectorRevoke("client-exact"), ["agent_connector_revoke", { clientId: "client-exact" }]],
+])("sends the exact native command for %s", async (_name, call, expected) => {
+  await call();
+  expect(invoke).toHaveBeenCalledWith(...expected);
 });
 
 it("sends port only when given", async () => {
@@ -40,21 +48,6 @@ it("issues a token with the exact label and access", async () => {
   expect(invoke).toHaveBeenCalledWith("agent_connector_issue", { label: "hermes-bot", access: "supervised" });
   await commands.agentConnectorIssue({ label: "ci-bot", access: "read_only", expiresInHours: 48 });
   expect(invoke).toHaveBeenLastCalledWith("agent_connector_issue", { label: "ci-bot", access: "read_only", expiresInHours: 48 });
-});
-
-it("revokes every grant through the exact native command", async () => {
-  await commands.agentConnectorRevokeAll();
-  expect(invoke).toHaveBeenCalledWith("agent_connector_revoke_all");
-});
-
-it.each(["read_only", "supervised", "full_access"] as const)("approves the exact request with %s access", async (access) => {
-  await commands.agentConnectorApprove("request-exact", access);
-  expect(invoke).toHaveBeenCalledWith("agent_connector_approve", { requestId: "request-exact", access });
-});
-
-it("denies the exact pending request", async () => {
-  await commands.agentConnectorDeny("request-exact");
-  expect(invoke).toHaveBeenCalledWith("agent_connector_deny", { requestId: "request-exact" });
 });
 
 it("uses connector change events only as a sanitized reload signal", async () => {
@@ -83,7 +76,3 @@ it.each(["status", "config", "approve", "deny", "revoke", "issue", "revokeAll"])
   expect(invoke).not.toHaveBeenCalled();
 });
 
-it("revokes the exact granted client", async () => {
-  await commands.agentConnectorRevoke("client-exact");
-  expect(invoke).toHaveBeenCalledWith("agent_connector_revoke", { clientId: "client-exact" });
-});

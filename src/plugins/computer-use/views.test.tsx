@@ -43,16 +43,6 @@ async function activeController() {
 }
 
 describe("computer-use status controls", () => {
-  it("shows the resolved executable in the advanced diagnostics", async () => {
-    const { controller, peek, release } = await activeController();
-    render(<ComputerSettings controller={controller} peek={peek} showWorkspace={() => true} initialCommand="" onCommand={() => {}} onOptIn={() => {}} />);
-    await userEvent.setup().click(screen.getByText(/^Advanced/));
-    expect(screen.getByLabelText("Resolved cua-driver executable")).toBeVisible();
-    expect(screen.getByLabelText("Resolved cua-driver executable")).toHaveTextContent("/demo/cua-driver");
-    release();
-    await controller.dispose();
-  });
-
   it.each(["settings", "title bar"])("returns to the workspace before opening Live view from %s", async (surface) => {
     const { controller, release } = await activeController();
     const order: string[] = [];
@@ -258,13 +248,14 @@ describe("computer-use driver setup page", () => {
     await controller.dispose();
   });
 
-  it("keeps an all-clear report collapsed under Advanced on a ready driver", async () => {
+  it("keeps an all-clear report and the resolved executable collapsed under Advanced on a ready driver", async () => {
     const controller = new ComputerUseController(setupServices({ which: async (command) => command === "cua-driver" ? "/usr/bin/cua-driver" : null }));
     renderSettings(controller);
     expect(await screen.findByText("Driver ready")).toBeVisible();
     expect(screen.getByText("All diagnostics passed")).not.toBeVisible();
     await userEvent.setup().click(screen.getByText(/^Advanced/));
     expect(screen.getByText("All diagnostics passed")).toBeVisible();
+    expect(screen.getByLabelText("Resolved cua-driver executable")).toHaveTextContent("/usr/bin/cua-driver");
     await controller.dispose();
   });
 

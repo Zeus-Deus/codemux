@@ -34,14 +34,9 @@ async function renderedTheme(): Promise<string | null> {
 describe("Toaster", () => {
   // Sonner's stylesheet picks description and close-button greys from this
   // attribute; a dark toaster on a light theme paints near-white text on white.
-  it("follows a light theme", async () => {
-    scheme.current = "light";
-    expect(await renderedTheme()).toBe("light");
-  });
-
-  it("follows a dark theme", async () => {
-    scheme.current = "dark";
-    expect(await renderedTheme()).toBe("dark");
+  it.each(["light", "dark"] as const)("follows a %s theme", async (theme) => {
+    scheme.current = theme;
+    expect(await renderedTheme()).toBe(theme);
   });
 
   // Sonner pauses its dismiss timer while the document is hidden; the class

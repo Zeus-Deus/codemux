@@ -59,9 +59,7 @@ describe("parsePrUrl", () => {
       slug: "example/codemux",
       number: 285,
     });
-  });
-
-  it("tolerates a sub-page and a fragment", () => {
+    // A sub-page and a fragment are tolerated.
     expect(parsePrUrl("https://github.com/example/codemux/pull/285/files#r12")?.number).toBe(
       285,
     );
@@ -81,13 +79,10 @@ describe("parsePrUrl", () => {
     });
   });
 
-  it("ignores a host nobody has declared", () => {
+  it("ignores undeclared hosts and URLs that aren't pull requests", () => {
     expect(
       parsePrUrl("https://git.unknown.example/acme/vexis/-/merge_requests/88"),
     ).toBeNull();
-  });
-
-  it("ignores URLs on a known host that aren't pull requests", () => {
     expect(parsePrUrl("https://github.com/example/codemux/issues/285")).toBeNull();
     expect(parsePrUrl("https://github.com/example/codemux")).toBeNull();
     expect(parsePrUrl("not a url")).toBeNull();
@@ -111,11 +106,8 @@ describe("repository matching", () => {
     expect(resolvePrLink(parsed, [otherHostRow])).toBeNull();
   });
 
-  it("checks the host when falling back to another pull request in the repository", () => {
+  it("checks the host when falling back to the repository or a workspace URL", () => {
     expect(resolvePrRoot({ ...parsed, number: 353 }, [otherHostRow])).toBeNull();
-  });
-
-  it("checks the host when falling back to a workspace URL", () => {
     expect(resolvePrRoot(parsed, [], [{
       url: otherHostRow.url,
       projectRoot: otherHostRow.projectRoot,
@@ -190,19 +182,6 @@ describe("openExternalUrl", () => {
     expect(useUIStore.getState().showPullRequests).toBe(false);
   });
 
-  it("shift-click keeps the browser", async () => {
-    publishPrLinkIndex([row()]);
-
-    const outcome = await openExternalUrl(
-      "https://github.com/example/codemux/pull/285",
-      { event: { shiftKey: true } },
-    );
-
-    expect(outcome).toBe("browser");
-    expect(openUrl).toHaveBeenCalledWith("https://github.com/example/codemux/pull/285");
-    expect(useUIStore.getState().showPullRequests).toBe(false);
-  });
-
   it("routes by repository when the last poll hasn't seen that pull request", async () => {
     // #353 was opened after the watcher's last poll; #285 proves the repo is open.
     publishPrLinkIndex([row()]);
@@ -239,6 +218,7 @@ describe("openExternalUrl", () => {
   });
 
   it.each([
+    ["shift-click", { shiftKey: true }],
     ["ctrl-click", { ctrlKey: true }],
     ["cmd-click", { metaKey: true }],
     ["middle click", { button: 1 }],

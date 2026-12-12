@@ -829,94 +829,39 @@ mod tests {
         // `~/.claude/projects/<encoded>/` where the encoding is just
         // `/` → `-`. The double-dash for `/.codemux` is incidental
         // (leading `/` of `.codemux` becomes `-`, adjacent to the
-        // preceding `-`).
-        assert_eq!(
-            claude_project_dir_name(std::path::Path::new(
-                "/home/zeus/.codemux/worktrees/codemux-step1-test/final-smoke"
-            )),
-            "-home-zeus--codemux-worktrees-codemux-step1-test-final-smoke"
-        );
+        // preceding `-`). Relative paths shouldn't really be passed
+        // here, but must not panic.
+        for (path, expected) in [
+            (
+                "/home/zeus/.codemux/worktrees/codemux-step1-test/final-smoke",
+                "-home-zeus--codemux-worktrees-codemux-step1-test-final-smoke",
+            ),
+            ("/home/user", "-home-user"),
+            ("foo/bar", "foo-bar"),
+        ] {
+            assert_eq!(claude_project_dir_name(std::path::Path::new(path)), expected);
+        }
     }
 
     #[test]
-    fn claude_project_dir_name_handles_simple_path() {
-        assert_eq!(
-            claude_project_dir_name(std::path::Path::new("/home/user")),
-            "-home-user"
-        );
-    }
-
-    #[test]
-    fn claude_project_dir_name_handles_no_leading_slash() {
-        // Relative paths shouldn't really be passed here, but make
-        // sure we don't panic if they are.
-        assert_eq!(
-            claude_project_dir_name(std::path::Path::new("foo/bar")),
-            "foo-bar"
-        );
-    }
-
-    #[test]
-    fn push_rsync_argv_has_trailing_slash_on_source() {
+    fn push_rsync_argv_mirrors_contents_over_a_verified_host_key() {
+        let local = PathBuf::from("/tmp/foo");
+        let opts = PushOptions::new("u@h", &local, "~/.codemux/worktrees/proj/branch");
+        let argv = build_push_rsync_argv(&opts).unwrap();
         // Trailing slash on source means "copy contents". Without it
         // we'd nest the worktree dir one level deep on the remote,
         // which would break path-aware agents.
-        let local = PathBuf::from("/tmp/foo");
-        let opts = PushOptions {
-            ssh_target: "u@h",
-            local_worktree: &local,
-            remote_path: "~/.codemux/worktrees/proj/branch",
-            step_timeout: Duration::from_secs(60),
-        };
-        let argv = build_push_rsync_argv(&opts).unwrap();
         let src = argv.iter().find(|a| a.starts_with("/tmp/foo")).unwrap();
         assert!(src.ends_with('/'), "source must have trailing slash, got {src}");
-    }
-
-    #[test]
-    fn push_rsync_argv_requires_a_verified_host_key() {
-        let local = PathBuf::from("/tmp/foo");
-        let opts = PushOptions {
-            ssh_target: "u@h",
-            local_worktree: &local,
-            remote_path: "~/.codemux/worktrees/proj/branch",
-            step_timeout: Duration::from_secs(60),
-        };
-        let argv = build_push_rsync_argv(&opts).unwrap();
         let e_idx = argv.iter().position(|a| a == "-e").expect("has -e");
         let spec = &argv[e_idx + 1];
         assert!(spec.contains("BatchMode=yes"), "spec={spec}");
         assert!(spec.contains("StrictHostKeyChecking=yes"), "spec={spec}");
         assert!(spec.contains("ControlPath=none"), "spec={spec}");
         assert!(spec.contains("ConnectTimeout"), "spec={spec}");
-    }
-
-    #[test]
-    fn push_rsync_argv_uses_delete_for_mirror_semantics() {
-        let local = PathBuf::from("/tmp/foo");
-        let opts = PushOptions {
-            ssh_target: "u@h",
-            local_worktree: &local,
-            remote_path: "~/.codemux/worktrees/proj/branch",
-            step_timeout: Duration::from_secs(60),
-        };
-        let argv = build_push_rsync_argv(&opts).unwrap();
         // --delete is load-bearing: without it, files removed locally
-        // would persist on the remote forever. Catch a regression
-        // here loudly.
+        // would persist on the remote forever.
         assert!(argv.iter().any(|a| a == "--delete"));
-    }
-
-    #[test]
-    fn push_rsync_argv_excludes_node_modules_and_target() {
-        let local = PathBuf::from("/tmp/foo");
-        let opts = PushOptions {
-            ssh_target: "u@h",
-            local_worktree: &local,
-            remote_path: "~/.codemux/worktrees/proj/branch",
-            step_timeout: Duration::from_secs(60),
-        };
-        let argv = build_push_rsync_argv(&opts).unwrap();
         assert!(argv.iter().any(|a| a == "--exclude=node_modules/"));
         assert!(argv.iter().any(|a| a == "--exclude=target/"));
     }
@@ -1179,47 +1124,37 @@ mod tests {
             p,
             PathBuf::from("~/.codemux/worktrees/my-proj/feature-login-bug")
         );
-    }
-
-    #[test]
-    fn conventional_remote_path_handles_empty_inputs() {
         let p = conventional_remote_path("", "");
         assert_eq!(p, PathBuf::from("~/.codemux/worktrees/workspace/main"));
     }
 
     #[test]
-    fn shell_escape_handles_embedded_quotes() {
-        assert_eq!(shell_escape("simple"), "'simple'");
-        assert_eq!(shell_escape("with space"), "'with space'");
-        assert_eq!(shell_escape("/path/with'quote"), r"'/path/with'\''quote'");
-    }
-
-    #[test]
-    fn shell_escape_preserves_tilde_for_remote_home_expansion() {
-        // Regression guard: a naive quote like `'~/foo'` tells the
-        // shell to use a LITERAL `~` directory instead of the
-        // user's home. Real-world failure: push to a remote where
-        // the username doesn't match the local one would silently
-        // create `cwd/~/.codemux/...` and rsync would fail with a
-        // confusing "No such file or directory" because the
-        // expected `$HOME/.codemux/...` parent never existed.
-        assert_eq!(shell_escape("~/.codemux/worktrees/proj/branch"),
-                   "~/'.codemux/worktrees/proj/branch'");
-    }
-
-    #[test]
-    fn shell_escape_preserves_tilde_user_form() {
-        // `~user/...` is the rarer "into another user's home"
-        // form. Same hazard, same fix.
-        assert_eq!(shell_escape("~alice/code/x"), "~alice/'code/x'");
-    }
-
-    #[test]
-    fn shell_escape_bare_tilde_unchanged() {
-        // `~` alone is just the home dir reference; nothing to
-        // quote.
-        assert_eq!(shell_escape("~"), "~");
-        assert_eq!(shell_escape("~alice"), "~alice");
+    fn shell_escape_quotes_everything_but_a_valid_tilde_prefix() {
+        // Regression guard: a naive quote like `'~/foo'` tells the shell
+        // to use a LITERAL `~` directory instead of the user's home, so a
+        // push to a remote whose username differs from the local one
+        // silently created `cwd/~/.codemux/...`. `~` and `~user` stay
+        // bare; the body after them is still quoted (inner quotes
+        // escaped). The `~user` part used to be emitted unquoted whatever
+        // it held, so a prefix that is not a user name is quoted whole.
+        for (raw, expected) in [
+            ("simple", "'simple'"),
+            ("with space", "'with space'"),
+            ("/path/with'quote", r"'/path/with'\''quote'"),
+            ("~/.codemux/worktrees/proj/branch", "~/'.codemux/worktrees/proj/branch'"),
+            ("~alice/code/x", "~alice/'code/x'"),
+            ("~", "~"),
+            ("~alice", "~alice"),
+            ("~/path/with'quote/file", r"~/'path/with'\''quote/file'"),
+            ("~$(id)/x", "'~$(id)/x'"),
+            ("~`id`", "'~`id`'"),
+            ("~a;id;/x", "'~a;id;/x'"),
+            ("~-/x", "'~-/x'"),
+            ("~al ice/x", "'~al ice/x'"),
+            ("~bob.smith_2/x", "~bob.smith_2/'x'"),
+        ] {
+            assert_eq!(shell_escape(raw), expected, "{raw:?}");
+        }
     }
 
     #[test]
@@ -1255,17 +1190,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shell_escape_quotes_tilde_prefix_that_is_not_a_user_name() {
-        // The `~user` part used to be emitted unquoted whatever it held.
-        assert_eq!(shell_escape("~$(id)/x"), "'~$(id)/x'");
-        assert_eq!(shell_escape("~`id`"), "'~`id`'");
-        assert_eq!(shell_escape("~a;id;/x"), "'~a;id;/x'");
-        assert_eq!(shell_escape("~-/x"), "'~-/x'");
-        assert_eq!(shell_escape("~al ice/x"), "'~al ice/x'");
-        assert_eq!(shell_escape("~bob.smith_2/x"), "~bob.smith_2/'x'");
-    }
-
     #[cfg(unix)]
     #[test]
     fn shell_escape_output_never_runs_commands_in_sh() {
@@ -1297,35 +1221,16 @@ mod tests {
     }
 
     #[test]
-    fn shell_escape_tilde_with_embedded_quote_in_body() {
-        // The tilde-preserving variant must still escape inner
-        // quotes in the post-tilde body.
-        assert_eq!(
-            shell_escape("~/path/with'quote/file"),
-            r"~/'path/with'\''quote/file'"
-        );
-    }
-
-    #[test]
-    fn trim_rsync_output_returns_short_input_verbatim() {
+    fn trim_rsync_output_keeps_short_input_and_only_the_tail_of_long_input() {
         let input = "sending\nincremental\ndone";
         assert_eq!(trim_rsync_output(input), input);
-    }
 
-    #[test]
-    fn trim_rsync_output_keeps_only_tail_for_long_input() {
-        let mut lines = Vec::new();
-        for i in 0..50 {
-            lines.push(format!("file-{i}"));
-        }
-        let input = lines.join("\n");
+        let input = (0..50).map(|i| format!("file-{i}")).collect::<Vec<_>>().join("\n");
         let trimmed = trim_rsync_output(&input);
         assert!(
             trimmed.split('\n').count() <= 6,
-            "trimmed should have at most 6 lines, got {} lines: {trimmed}",
-            trimmed.split('\n').count()
+            "trimmed should have at most 6 lines, got: {trimmed}"
         );
-        // The tail should preserve the last meaningful lines.
         assert!(trimmed.contains("file-49"));
     }
 }

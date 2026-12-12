@@ -45,18 +45,32 @@ afterEach(() => {
   cleanup();
 });
 
-describe("LaunchModelPicker — pill label", () => {
-  it("shows 'Default' when no model is selected", () => {
+describe("LaunchModelPicker — pill and selection", () => {
+  it("with no model: shows 'Default', checks only the Default row, and has no search box for a short list", async () => {
     const { trigger } = renderPicker();
     expect(trigger.textContent).toContain("Default");
+    await userEvent.click(trigger);
+    const checked = document.querySelectorAll(
+      '[data-slot="command-item"][data-checked="true"]',
+    );
+    expect(checked).toHaveLength(1);
+    expect(checked[0].textContent).toContain("Default");
+    expect(document.querySelector('[cmdk-input=""]')).not.toBeInTheDocument();
   });
 
-  it("shows the model label (and no reasoning/context suffix — those live in the sibling pill)", () => {
+  it("with a model: shows its label alone and checks only its row", async () => {
     const { trigger } = renderPicker({ selectedModel: "sonnet" });
     expect(trigger.textContent).toContain("Claude Sonnet");
-    // The model pill carries the model only; reasoning/context are a
-    // separate pill now.
+    // Reasoning/context live in the sibling LaunchReasoningPicker pill.
     expect(trigger.textContent).not.toContain("·");
+    await userEvent.click(trigger);
+    expect(screen.queryByText("Reasoning")).not.toBeInTheDocument();
+    expect(screen.queryByText("Context window")).not.toBeInTheDocument();
+    const checked = document.querySelectorAll(
+      '[data-slot="command-item"][data-checked="true"]',
+    );
+    expect(checked).toHaveLength(1);
+    expect(checked[0].textContent).toContain("Claude Sonnet");
   });
 });
 
@@ -81,53 +95,10 @@ describe("LaunchModelPicker — interaction", () => {
     expect(onModelChange).toHaveBeenCalledWith(null);
   });
 
-  it("no longer renders reasoning or context sections (moved to LaunchReasoningPicker)", async () => {
-    const { trigger } = renderPicker({ selectedModel: "sonnet" });
-    await userEvent.click(trigger);
-    expect(screen.queryByText("Reasoning")).not.toBeInTheDocument();
-    expect(screen.queryByText("Context window")).not.toBeInTheDocument();
-  });
-});
-
-describe("LaunchModelPicker — selection marker", () => {
-  it("marks exactly the selected row with data-checked and no others", async () => {
-    const { trigger } = renderPicker({ selectedModel: "sonnet" });
-    await userEvent.click(trigger);
-    const checked = document.querySelectorAll(
-      '[data-slot="command-item"][data-checked="true"]',
-    );
-    expect(checked).toHaveLength(1);
-    expect(checked[0].textContent).toContain("Claude Sonnet");
-  });
-
-  it("checks the 'Default' row when no model is selected", async () => {
-    const { trigger } = renderPicker();
-    await userEvent.click(trigger);
-    const checked = document.querySelectorAll(
-      '[data-slot="command-item"][data-checked="true"]',
-    );
-    expect(checked).toHaveLength(1);
-    expect(checked[0].textContent).toContain("Default");
-  });
 });
 
 describe("LaunchModelPicker — adaptive search", () => {
-  it("hides the search box for a short list", async () => {
-    const { trigger } = renderPicker();
-    await userEvent.click(trigger);
-    expect(document.querySelector('[cmdk-input=""]')).not.toBeInTheDocument();
-  });
-
-  it("shows the search box once the list is long", async () => {
-    const { trigger } = renderPicker({
-      providerKind: "opencode",
-      models: manyModels(24),
-    });
-    await userEvent.click(trigger);
-    expect(document.querySelector('[cmdk-input=""]')).toBeInTheDocument();
-  });
-
-  it("focuses the search box on open so typing filters without a click", async () => {
+  it("shows and focuses the search box for a long list so typing filters without a click", async () => {
     const { trigger } = renderPicker({
       providerKind: "opencode",
       models: manyModels(24),

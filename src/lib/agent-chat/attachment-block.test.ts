@@ -98,18 +98,16 @@ function makeInfo(
 }
 
 describe("buildAttachmentBlock", () => {
-  it("returns null when the list is empty", () => {
-    expect(buildAttachmentBlock([])).toBeNull();
-  });
-
-  it("returns null when no attachments have resolved content", () => {
-    const att = makeFileAttachment({ resolvedContent: undefined });
-    expect(buildAttachmentBlock([att])).toBeNull();
-  });
-
-  it("skips attachments whose resolvedContent is the empty string", () => {
-    const att = makeFileAttachment({ resolvedContent: "" });
-    expect(buildAttachmentBlock([att])).toBeNull();
+  it.each<[string, Attachment[]]>([
+    ["the list is empty", []],
+    ["no attachment has resolved content", [makeFileAttachment({ resolvedContent: undefined })]],
+    ["the resolved content is the empty string", [makeFileAttachment({ resolvedContent: "" })]],
+    [
+      "the only attachment is an image, even with content",
+      [{ id: "img", kind: "image", ref: "image:1", metadata: { label: "screenshot.png" }, resolvedContent: "should be ignored" }],
+    ],
+  ])("returns null when %s", (_name, attachments) => {
+    expect(buildAttachmentBlock(attachments)).toBeNull();
   });
 
   it("wraps a single resolved file in the sentinel-fenced block", () => {
@@ -143,17 +141,6 @@ describe("buildAttachmentBlock", () => {
     const bIdx = block!.indexOf("## File: b.ts");
     expect(aIdx).toBeGreaterThanOrEqual(0);
     expect(bIdx).toBeGreaterThan(aIdx);
-  });
-
-  it("excludes images even when they have content somehow", () => {
-    const img: Attachment = {
-      id: "img",
-      kind: "image",
-      ref: "image:1",
-      metadata: { label: "screenshot.png" },
-      resolvedContent: "should be ignored",
-    };
-    expect(buildAttachmentBlock([img])).toBeNull();
   });
 
   it("omits the Lines header when lineCount is undefined", () => {
@@ -615,7 +602,7 @@ describe("buildImageRefs (staged-image references)", () => {
     };
   }
 
-  it("returns empty array when no attachments are images", () => {
+  it("maps staged images to { path, media_type } in order, skipping everything else", () => {
     const file: Attachment = {
       id: "f",
       kind: "file",
@@ -623,16 +610,6 @@ describe("buildImageRefs (staged-image references)", () => {
       metadata: { label: "x.ts" },
       resolvedContent: "alpha",
     };
-    expect(buildImageRefs([file])).toEqual([]);
-  });
-
-  it("maps a staged image to its { path, media_type } reference", () => {
-    expect(buildImageRefs([makeStagedImage()])).toEqual([
-      { path: "/staging/img-1.png", media_type: "image/png" },
-    ]);
-  });
-
-  it("preserves order across multiple staged images", () => {
     const a = makeStagedImage({
       id: "a",
       stagedImage: { path: "/staging/a.png", mediaType: "image/png" },
@@ -642,41 +619,22 @@ describe("buildImageRefs (staged-image references)", () => {
       resolvedImage: { mime: "image/jpeg", bytes: new Uint8Array([2]) },
       stagedImage: { path: "/staging/b.jpg", mediaType: "image/jpeg" },
     });
-    expect(buildImageRefs([a, b])).toEqual([
-      { path: "/staging/a.png", media_type: "image/png" },
-      { path: "/staging/b.jpg", media_type: "image/jpeg" },
-    ]);
-  });
-
-  it("skips a resolved image whose staging hasn't landed / failed", () => {
     // No `stagedImage` → excluded from the refs. Send-gating is the
     // caller's job (see unstagedImageAttachments) so a dropped image is
     // never silently sent.
     const unstaged = makeStagedImage({ id: "u", stagedImage: undefined });
-    expect(buildImageRefs([unstaged])).toEqual([]);
-  });
-
-  it("skips images that are still loading (no resolvedImage)", () => {
+    // Still loading: no resolvedImage yet.
     const loading: Attachment = {
       id: "loading",
       kind: "image",
       ref: "image:loading",
       metadata: { label: "pasting…", isLoading: true },
     };
-    expect(buildImageRefs([loading])).toEqual([]);
-  });
-
-  it("ignores non-image attachments entirely", () => {
-    const file: Attachment = {
-      id: "f",
-      kind: "file",
-      ref: "x.ts",
-      metadata: { label: "x.ts" },
-      resolvedContent: "alpha",
-    };
-    const out = buildImageRefs([file, makeStagedImage()]);
-    expect(out).toHaveLength(1);
-    expect(out[0]?.media_type).toBe("image/png");
+    expect(buildImageRefs([file])).toEqual([]);
+    expect(buildImageRefs([file, a, unstaged, loading, b])).toEqual([
+      { path: "/staging/a.png", media_type: "image/png" },
+      { path: "/staging/b.jpg", media_type: "image/jpeg" },
+    ]);
   });
 
   it("imageAttachmentIds returns ids of resolved image chips only", () => {

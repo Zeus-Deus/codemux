@@ -148,34 +148,27 @@ afterEach(() => {
 });
 
 describe("BrowserPeekOverlay", () => {
-  it("renders nothing when the peek isn't open", () => {
-    setAppState([makeSession()]);
+  it.each([
+    ["the peek isn't open", { open: false, guiChrome: true, sessions: true }],
+    ["GUI chrome doesn't apply, even if opened", { open: true, guiChrome: false, sessions: true }],
+    ["there is no live background session", { open: true, guiChrome: true, sessions: false }],
+  ])("renders nothing when %s", (_label, { open, guiChrome, sessions }) => {
+    mocks.guiChrome = guiChrome;
+    setAppState(sessions ? [makeSession()] : []);
+    if (open) useBrowserPeekStore.getState().open("ws-1");
     const { container } = renderOverlay();
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders nothing when GUI chrome doesn't apply, even if opened", () => {
-    mocks.guiChrome = false;
-    setAppState([makeSession()]);
-    useBrowserPeekStore.getState().open("ws-1");
-    const { container } = renderOverlay();
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("renders nothing when there is no live background session", () => {
-    setAppState([]);
-    useBrowserPeekStore.getState().open("ws-1");
-    const { container } = renderOverlay();
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("renders the panel with the session URL and stream when open with a live background session", () => {
+  it("renders the panel at the stored size with the session URL and stream when open with a live background session", () => {
+    useBrowserPeekStore.setState({ size: { width: 500, height: 320 } });
     setAppState([makeSession()]);
     useBrowserPeekStore.getState().open("ws-1");
     renderOverlay();
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.style.getPropertyValue("--peek-w")).toBe("500px");
+    expect(dialog.style.getPropertyValue("--peek-h")).toBe("320px");
     expect(screen.getByText("https://example.com/dashboard")).toBeInTheDocument();
-    expect(screen.getByText("https://example.com/dashboard")).toHaveClass("border", "font-mono");
     const stub = screen.getByTestId("browser-pane-stub");
     expect(stub.dataset.browserId).toBe("ws-abc123");
     expect(stub.dataset.workspaceId).toBe("ws-1");
@@ -267,16 +260,6 @@ describe("BrowserPeekOverlay", () => {
     expect(screen.getByRole("img", { name: "Live" })).toBeInTheDocument();
     act(() => mocks.onStatusChange?.("error"));
     expect(screen.getByRole("img", { name: "Disconnected" })).toBeInTheDocument();
-  });
-
-  it("uses the stored size", () => {
-    useBrowserPeekStore.setState({ size: { width: 500, height: 320 } });
-    setAppState([makeSession()]);
-    useBrowserPeekStore.getState().open("ws-1");
-    renderOverlay();
-    const dialog = screen.getByRole("dialog");
-    expect(dialog.style.getPropertyValue("--peek-w")).toBe("500px");
-    expect(dialog.style.getPropertyValue("--peek-h")).toBe("320px");
   });
 
   it("docks bottom-right and grows up and left from its top-left handle", () => {

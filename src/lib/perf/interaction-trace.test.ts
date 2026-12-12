@@ -174,16 +174,10 @@ describe("interaction trace — lifecycle", () => {
 
     expect(getTraces()).toHaveLength(1);
     expect(getTraces()[0].abandoned).toBe(true);
-    // The abandon timeout must have been cleared, not left to fire twice.
-    vi.advanceTimersByTime(20_000);
-    expect(getTraces()).toHaveLength(1);
-  });
-
-  it("ignores marks for an id that already completed", () => {
-    const id = beginInteraction("workspace-switch", { target: "ws-1" });
-    mark(id, "click");
-    abandonInteraction(id);
+    // Late marks for the closed id are ignored, and the abandon timeout must
+    // have been cleared, not left to fire twice.
     expect(() => mark(id, "pane-mounted")).not.toThrow();
+    vi.advanceTimersByTime(20_000);
     expect(getTraces()).toHaveLength(1);
   });
 
@@ -289,6 +283,9 @@ describe("interaction trace — open-trace targeting", () => {
 
   it("does nothing when no trace is open", () => {
     expect(() => markOpenInteraction("snapshot-received")).not.toThrow();
+    const started = startSubMeasure();
+    vi.advanceTimersByTime(30);
+    expect(() => endSubMeasure("terminal-teardown", started)).not.toThrow();
     expect(getTraces()).toHaveLength(0);
   });
 });
@@ -304,13 +301,6 @@ describe("interaction trace — sub-measures", () => {
     vi.advanceTimersByTime(TWO_FRAMES_MS + POST_PAINT_GRACE_MS);
 
     expect(getTraces()[0].subMeasures).toEqual([{ name: "terminal-teardown", ms: 30 }]);
-  });
-
-  it("drops a sub-measure taken with no interaction open", () => {
-    const started = startSubMeasure();
-    vi.advanceTimersByTime(30);
-    expect(() => endSubMeasure("terminal-teardown", started)).not.toThrow();
-    expect(getTraces()).toHaveLength(0);
   });
 });
 
@@ -330,6 +320,7 @@ describe("interaction trace — disabled gate", () => {
     vi.advanceTimersByTime(20_000);
 
     expect(getTraces()).toHaveLength(0);
+    expect(exportDiagnostics().enabled).toBe(false);
   });
 
   it("drops in-flight traces when tracing is turned off mid-interaction", () => {
@@ -342,16 +333,6 @@ describe("interaction trace — disabled gate", () => {
 });
 
 describe("interaction trace — ring buffer", () => {
-  it("keeps only the most recent 100 completed traces", () => {
-    for (let i = 0; i < 130; i += 1) {
-      runSwitch(`ws-${i}`, { invoke: 1, delivery: 1, commit: 1, mount: 1 });
-    }
-    const traces = getTraces();
-    expect(traces).toHaveLength(100);
-    // The oldest 30 were evicted, so ids start at 31 (1-based counter).
-    expect(traces[traces.length - 1].id - traces[0].id).toBe(99);
-  });
-
   it("hands out a copy, so callers cannot mutate the buffer", () => {
     runSwitch("ws-1");
     const traces = getTraces();
@@ -460,7 +441,11 @@ describe("interaction trace — aggregation", () => {
       runSwitch(`ws-${index}`, { mount: index % 7 });
     }
 
-    expect(getTraces()).toHaveLength(100);
+    // The buffer keeps only the most recent 100 traces, in order...
+    const traces = getTraces();
+    expect(traces).toHaveLength(100);
+    expect(traces[99].id - traces[0].id).toBe(99);
+    // ...while the summary keeps evidence for every switch.
     expect(summarizeTraces()[0]).toMatchObject({ count: 500, incomplete: 0 });
     expect(exportDiagnostics().traceCount).toBe(500);
   });
@@ -533,12 +518,6 @@ describe("interaction trace — diagnostics export", () => {
     expect(diagnostics.traces[0].spans.mount).toBe(82);
     expect(serialized).not.toContain("ws-super-secret-client-name");
     expect(serialized).not.toContain("secret");
-  });
-
-  it("reports the gate state", () => {
-    expect(exportDiagnostics().enabled).toBe(true);
-    configureInteractionTrace({ enabled: false, console: false });
-    expect(exportDiagnostics().enabled).toBe(false);
   });
 });
 

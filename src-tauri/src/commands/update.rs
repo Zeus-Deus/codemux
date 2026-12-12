@@ -97,18 +97,10 @@ mod tests {
     }
 
     #[test]
-    fn appimage_wins_over_pacman() {
+    fn appimage_wins_over_pacman_then_ownership_decides() {
         let fmt = classify_package_format(false, true, || panic!("probed pacman"));
         assert_eq!(fmt, "appimage");
-    }
-
-    #[test]
-    fn pacman_owned_install_reports_pacman() {
         assert_eq!(classify_package_format(false, false, || true), "pacman");
-    }
-
-    #[test]
-    fn unowned_install_reports_other() {
         assert_eq!(classify_package_format(false, false, || false), "other");
     }
 

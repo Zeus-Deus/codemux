@@ -112,120 +112,63 @@ beforeEach(() => {
 });
 
 describe("useProjectActions — onboarding trigger gate", () => {
-  describe("openProject", () => {
-    it("fires onboarding when workspaces empty AND hasSeenOnboarding false", async () => {
+  const actions = {
+    openProject: async (actions: ReturnType<typeof useProjectActions>) => {
       mockPickFolderDialog.mockResolvedValue("/home/user/fresh-project");
-      useAppStore.setState({ appState: makeAppState([]) });
+      await actions.openProject();
+      return "/home/user/fresh-project";
+    },
+    cloneProject: async (actions: ReturnType<typeof useProjectActions>) => {
+      mockGitCloneRepo.mockResolvedValue("/home/user/cloned");
+      await actions.cloneProject("git@host:u/r.git", "/home/user");
+      return "/home/user/cloned";
+    },
+  };
 
-      const { result } = renderHook(() => useProjectActions());
-      await act(async () => {
-        await result.current.openProject();
-      });
+  // The wizard fires only for truly first-time users: no workspaces, never
+  // dismissed (`hasSeenOnboarding` — the re-trap fix), and not on the Agent
+  // Chat path (both flags on), where useEnsureDraftWhenEmpty spawns a chat
+  // pane instead.
+  const cases = [
+    { name: "workspaces empty AND not seen", workspaces: 0, seen: false, agentChat: false, lazy: false, fires: true },
+    { name: "hasSeenOnboarding is true", workspaces: 0, seen: true, agentChat: false, lazy: false, fires: false },
+    { name: "workspaces already exist", workspaces: 1, seen: false, agentChat: false, lazy: false, fires: false },
+    { name: "both agent-chat flags are on", workspaces: 0, seen: false, agentChat: true, lazy: true, fires: false },
+    { name: "only enableAgentChat is on", workspaces: 0, seen: false, agentChat: true, lazy: false, fires: true },
+    { name: "only enableLazyWorkspaceCreation is on", workspaces: 0, seen: false, agentChat: false, lazy: true, fires: true },
+  ];
 
-      expect(useUIStore.getState().onboardingProjectDir).toBe(
-        "/home/user/fresh-project",
-      );
+  it.each((["openProject", "cloneProject"] as const).flatMap((action) =>
+    cases.map((c) => ({ action, ...c })),
+  ))("$action: fires=$fires when $name", async ({ action, workspaces, seen, agentChat, lazy, fires }) => {
+    useAppStore.setState({
+      appState: makeAppState(workspaces ? [makeWs("ws-existing")] : []),
+    });
+    useUIStore.setState({ hasSeenOnboarding: seen });
+    useFeatureFlags.setState({ enableAgentChat: agentChat, enableLazyWorkspaceCreation: lazy });
+
+    const { result } = renderHook(() => useProjectActions());
+    let folder = "";
+    await act(async () => {
+      folder = await actions[action](result.current);
     });
 
-    it("does NOT fire onboarding when hasSeenOnboarding true (the re-trap fix)", async () => {
-      mockPickFolderDialog.mockResolvedValue("/home/user/second-project");
-      useAppStore.setState({ appState: makeAppState([]) });
-      useUIStore.setState({ hasSeenOnboarding: true });
-
-      const { result } = renderHook(() => useProjectActions());
-      await act(async () => {
-        await result.current.openProject();
-      });
-
-      expect(useUIStore.getState().onboardingProjectDir).toBeNull();
-      // Temp workspace still created — the fix only suppresses the wizard.
-      expect(mockCreateEmptyWorkspace).toHaveBeenCalledWith(
-        "/home/user/second-project",
-      );
-      expect(mockActivateWorkspace).toHaveBeenCalledWith("ws-new");
-    });
-
-    it("does NOT fire onboarding when workspaces already exist", async () => {
-      mockPickFolderDialog.mockResolvedValue("/home/user/another");
-      useAppStore.setState({ appState: makeAppState([makeWs("ws-existing")]) });
-
-      const { result } = renderHook(() => useProjectActions());
-      await act(async () => {
-        await result.current.openProject();
-      });
-
-      expect(useUIStore.getState().onboardingProjectDir).toBeNull();
-    });
-
-    it("does NOT fire onboarding when both gates fail (workspaces exist AND seen)", async () => {
-      mockPickFolderDialog.mockResolvedValue("/home/user/p");
-      useAppStore.setState({ appState: makeAppState([makeWs("ws-existing")]) });
-      useUIStore.setState({ hasSeenOnboarding: true });
-
-      const { result } = renderHook(() => useProjectActions());
-      await act(async () => {
-        await result.current.openProject();
-      });
-
-      expect(useUIStore.getState().onboardingProjectDir).toBeNull();
-    });
-
-    it("early-returns without effects when folder picker is cancelled", async () => {
-      mockPickFolderDialog.mockResolvedValue(null);
-      useAppStore.setState({ appState: makeAppState([]) });
-
-      const { result } = renderHook(() => useProjectActions());
-      const res = await act(async () => result.current.openProject());
-
-      expect(res).toEqual({ success: false });
-      expect(mockCreateEmptyWorkspace).not.toHaveBeenCalled();
-      expect(useUIStore.getState().onboardingProjectDir).toBeNull();
-    });
+    expect(useUIStore.getState().onboardingProjectDir).toBe(fires ? folder : null);
+    // The workspace is created either way — the gate only suppresses the wizard.
+    expect(mockCreateEmptyWorkspace).toHaveBeenCalledWith(folder);
+    expect(mockActivateWorkspace).toHaveBeenCalledWith("ws-new");
   });
 
-  describe("cloneProject", () => {
-    it("fires onboarding when workspaces empty AND hasSeenOnboarding false", async () => {
-      mockGitCloneRepo.mockResolvedValue("/home/user/cloned");
-      useAppStore.setState({ appState: makeAppState([]) });
+  it("early-returns without effects when folder picker is cancelled", async () => {
+    mockPickFolderDialog.mockResolvedValue(null);
+    useAppStore.setState({ appState: makeAppState([]) });
 
-      const { result } = renderHook(() => useProjectActions());
-      await act(async () => {
-        await result.current.cloneProject("git@host:u/r.git", "/home/user");
-      });
+    const { result } = renderHook(() => useProjectActions());
+    const res = await act(async () => result.current.openProject());
 
-      expect(useUIStore.getState().onboardingProjectDir).toBe(
-        "/home/user/cloned",
-      );
-    });
-
-    it("does NOT fire onboarding when hasSeenOnboarding true (the re-trap fix)", async () => {
-      mockGitCloneRepo.mockResolvedValue("/home/user/cloned-again");
-      useAppStore.setState({ appState: makeAppState([]) });
-      useUIStore.setState({ hasSeenOnboarding: true });
-
-      const { result } = renderHook(() => useProjectActions());
-      await act(async () => {
-        await result.current.cloneProject("git@host:u/r.git", "/home/user");
-      });
-
-      expect(useUIStore.getState().onboardingProjectDir).toBeNull();
-      // Temp workspace still created — the fix only suppresses the wizard.
-      expect(mockCreateEmptyWorkspace).toHaveBeenCalledWith(
-        "/home/user/cloned-again",
-      );
-    });
-
-    it("does NOT fire onboarding when workspaces already exist", async () => {
-      mockGitCloneRepo.mockResolvedValue("/home/user/cloned-x");
-      useAppStore.setState({ appState: makeAppState([makeWs("ws-existing")]) });
-
-      const { result } = renderHook(() => useProjectActions());
-      await act(async () => {
-        await result.current.cloneProject("git@host:u/r.git", "/home/user");
-      });
-
-      expect(useUIStore.getState().onboardingProjectDir).toBeNull();
-    });
+    expect(res).toEqual({ success: false });
+    expect(mockCreateEmptyWorkspace).not.toHaveBeenCalled();
+    expect(useUIStore.getState().onboardingProjectDir).toBeNull();
   });
 
   describe("integration — the full re-trap scenario", () => {

@@ -121,7 +121,7 @@ describe("UsageTokenTypes", () => {
     return render(<UsageTokenTypes rows={rows} emphasis="cost" />, { wrapper: TooltipProvider });
   }
 
-  it("shows plain labels, technical names and both totals", () => {
+  it("shows plain labels, technical names, both totals and shares on one scale, read out as one sentence per row", () => {
     renderRows();
     for (const label of ["New input", "Reused context", "Saved to cache", "Output", "Not split by type"]) {
       expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
@@ -132,10 +132,7 @@ describe("UsageTokenTypes", () => {
     // 2M + 7.99M + 0.96M + 1.55M tokens; $20 + $5.19 + $12 + $57.23 + $5.58.
     expect(screen.getByText("12.5M")).toBeInTheDocument();
     expect(screen.getByText("$100.00")).toBeInTheDocument();
-  });
 
-  it("puts each kind's share of tokens and share of cost on the same scale", () => {
-    renderRows();
     // 7.99M of 12.5M tokens, $5.19 of $100.
     expect(screen.getByText("7.99M · 64%")).toBeInTheDocument();
     expect(screen.getByText("$5.19 · 5.2%")).toBeInTheDocument();
@@ -144,10 +141,7 @@ describe("UsageTokenTypes", () => {
     expect(screen.getByText("$57.23 · 57%")).toBeInTheDocument();
     // Unsplit cost has no tokens to count.
     expect(screen.getByText("—")).toBeInTheDocument();
-  });
 
-  it("reads each row out as one sentence", () => {
-    renderRows();
     expect(
       screen.getByText("Reused context: 7.99M tokens, 64% of tokens; $5.19, 5.2% of cost."),
     ).toHaveClass("sr-only");
@@ -187,7 +181,7 @@ describe("UsageTokenTypes", () => {
 });
 
 describe("TermHint", () => {
-  it("opens its hint on focus", async () => {
+  it("opens its hint on keyboard focus", async () => {
     render(<TermHint hint="Explained.">Jargon</TermHint>, { wrapper: TooltipProvider });
     await userEvent.tab();
     expect(screen.getByRole("button", { name: "Jargon" })).toHaveFocus();

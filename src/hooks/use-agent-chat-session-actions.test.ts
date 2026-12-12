@@ -180,63 +180,29 @@ describe("useAgentChatSessionActions — handleNewChat", () => {
     expect(input.extra).toEqual({hermes_profile:profile});
     expect(useHermes.getState().preferred).toEqual({});
   });
-  it("starts the session in bypassPermissions, never null", async () => {
+  // The slice's permissionMode and sessionLaunchMode MUST agree — a mismatch
+  // is read as a user mode change and triggers a spurious silent restart.
+  // OpenCode keeps its provider-native launch mode (null on the wire).
+  it.each([
+    { provider: "claude", wire: "bypassPermissions", slice: "bypassPermissions" },
+    { provider: "codex", wire: "danger-full-access", slice: "danger-full-access" },
+    { provider: "opencode", wire: null, slice: null },
+  ] as const)("starts a $provider New Chat with launch mode $wire, seeded into the slice", async ({ provider, wire, slice: launch }) => {
     const { result } = renderHook(() =>
-      useAgentChatSessionActions(makePane()),
+      useAgentChatSessionActions(makePane({ provider })),
     );
     await result.current.handleNewChat();
 
     expect(vi.mocked(agentChatStartSession)).toHaveBeenCalledTimes(1);
-    const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
-    expect((input as { permission_mode: string | null }).permission_mode).toBe(
-      "bypassPermissions",
-    );
-  });
-
-  it("starts a Codex New Chat in Codex Full access", async () => {
-    const { result } = renderHook(() =>
-      useAgentChatSessionActions(makePane({ provider: "codex" })),
-    );
-    await result.current.handleNewChat();
-
-    const [, provider, input] = vi.mocked(agentChatStartSession).mock.calls[0];
-    expect(provider).toBe("codex");
-    expect((input as { permission_mode: string | null }).permission_mode).toBe(
-      "danger-full-access",
-    );
+    const [, startedProvider, input] = vi.mocked(agentChatStartSession).mock.calls[0];
+    expect(startedProvider).toBe(provider);
+    expect((input as { permission_mode: string | null }).permission_mode).toBe(wire);
     const slice = newestSlice();
-    expect(slice!.permissionMode).toBe("danger-full-access");
-    expect(slice!.sessionLaunchMode).toBe("danger-full-access");
+    expect(slice!.permissionMode).toBe(launch ?? DEFAULT_THREAD_PERMISSION_MODE);
+    expect(slice!.sessionLaunchMode).toBe(launch);
+    if (provider === "claude") expect(slice!.model).toBe(CLAUDE_DEFAULT_MODEL);
   });
 
-  it("seeds the slice with matching permissionMode and sessionLaunchMode", async () => {
-    const { result } = renderHook(() =>
-      useAgentChatSessionActions(makePane()),
-    );
-    await result.current.handleNewChat();
-
-    const slice = newestSlice();
-    expect(slice).toBeDefined();
-    expect(slice!.permissionMode).toBe("bypassPermissions");
-    expect(slice!.sessionLaunchMode).toBe("bypassPermissions");
-    // The two MUST agree — a mismatch is read as a user mode change and
-    // triggers a spurious silent restart.
-    expect(slice!.permissionMode).toBe(slice!.sessionLaunchMode);
-    expect(slice!.model).toBe(CLAUDE_DEFAULT_MODEL);
-  });
-
-  it("keeps OpenCode's provider-native launch mode null", async () => {
-    const { result } = renderHook(() =>
-      useAgentChatSessionActions(makePane({ provider: "opencode" })),
-    );
-    await result.current.handleNewChat();
-
-    const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
-    expect((input as { permission_mode: string | null }).permission_mode).toBeNull();
-    const slice = newestSlice();
-    expect(slice!.permissionMode).toBe(DEFAULT_THREAD_PERMISSION_MODE);
-    expect(slice!.sessionLaunchMode).toBeNull();
-  });
 });
 
 describe("useAgentChatSessionActions — handleSelect (resume)", () => {
@@ -308,58 +274,26 @@ describe("useAgentChatSessionActions — handleSelect (resume)", () => {
     expect(slice!.sessionLaunchMode).toBe("acceptEdits");
   });
 
-  it("heals a NULL record.permission_mode to bypassPermissions", async () => {
-    const record = makeRecord({ permission_mode: null, model: null });
+  it.each([
+    { provider: "claude", healed: "bypassPermissions" },
+    { provider: "codex", healed: "danger-full-access" },
+  ] as const)("heals a NULL $provider record.permission_mode to $healed", async ({ provider, healed }) => {
+    const record = makeRecord({ provider, permission_mode: null, model: null });
     const { result } = renderHook(() =>
-      useAgentChatSessionActions(makePane()),
+      useAgentChatSessionActions(makePane({ provider })),
     );
     await result.current.handleSelect(record);
 
     const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
-    expect((input as { permission_mode: string | null }).permission_mode).toBe(
-      "bypassPermissions",
-    );
+    expect((input as { permission_mode: string | null }).permission_mode).toBe(healed);
     // Model stayed null on the wire (backend heals it), but the store
     // seeds the resolved provider default so the picker renders.
     expect((input as { model: string | null }).model).toBeNull();
 
     const slice = newestSlice();
-    expect(slice!.permissionMode).toBe("bypassPermissions");
-    expect(slice!.sessionLaunchMode).toBe("bypassPermissions");
-    expect(slice!.permissionMode).toBe(slice!.sessionLaunchMode);
-    expect(slice!.model).toBe(CLAUDE_DEFAULT_MODEL);
-  });
-
-  it("heals a NULL Codex record to Codex Full access", async () => {
-    const record = makeRecord({
-      provider: "codex",
-      permission_mode: null,
-      model: null,
-    });
-    const { result } = renderHook(() =>
-      useAgentChatSessionActions(makePane({ provider: "codex" })),
-    );
-    await result.current.handleSelect(record);
-
-    const [, provider, input] = vi.mocked(agentChatStartSession).mock.calls[0];
-    expect(provider).toBe("codex");
-    expect((input as { permission_mode: string | null }).permission_mode).toBe(
-      "danger-full-access",
-    );
-    const slice = newestSlice();
-    expect(slice!.permissionMode).toBe("danger-full-access");
-    expect(slice!.sessionLaunchMode).toBe("danger-full-access");
-  });
-
-  it("resumes with the record's sdk_session_id as the cursor", async () => {
-    const { result } = renderHook(() =>
-      useAgentChatSessionActions(makePane()),
-    );
-    await result.current.handleSelect(makeRecord({ sdk_session_id: "sdk-42" }));
-    const [, , input] = vi.mocked(agentChatStartSession).mock.calls[0];
-    expect((input as { resume_cursor: unknown }).resume_cursor).toEqual({
-      resume: "sdk-42",
-    });
+    expect(slice!.permissionMode).toBe(healed);
+    expect(slice!.sessionLaunchMode).toBe(healed);
+    if (provider === "claude") expect(slice!.model).toBe(CLAUDE_DEFAULT_MODEL);
   });
 
   it("passes a saved Codex catalog key when reopening history", async () => {

@@ -160,8 +160,8 @@ describe("SubagentsPane — live list", () => {
     expect(screen.queryByText("1 / 3")).toBeNull();
   });
 
-  it("numbers repeated titles inside a wave", () => {
-    render(
+  it("numbers repeated titles and omits an unreported model", () => {
+    const { container } = render(
       <SubagentsPane
         threadId="thread-1"
         messages={messages([subagent({ id: "a" }), subagent({ id: "b" })])}
@@ -173,15 +173,7 @@ describe("SubagentsPane — live list", () => {
     expect(
       screen.getByRole("button", { name: "Open Explore 2 thread" }),
     ).toBeInTheDocument();
-  });
-
-  it("omits the model capsule when the provider has not reported one", () => {
-    const { container } = render(
-      <SubagentsPane
-        threadId="thread-1"
-        messages={messages([subagent({ model: undefined })])}
-      />,
-    );
+    // No capsule when the provider has not reported a model.
     expect(container.querySelector("[data-subagent-model]")).toBeNull();
   });
 
@@ -530,7 +522,8 @@ describe("SubagentsPane — delegated tasks", () => {
     activity: "Working in its workspace",
   });
 
-  it("marks a delegated row with its provider and model · effort", () => {
+  it("marks a delegated row with its provider and model · effort, and opens the child's own chat", () => {
+    openDelegatedChat.mockClear();
     const { container } = render(
       <SubagentsPane threadId="thread-1" messages={messages([delegated])} />,
     );
@@ -540,11 +533,8 @@ describe("SubagentsPane — delegated tasks", () => {
       "data-subagent-model",
       "gpt-6.1-codex · high",
     );
-  });
 
-  it("opens the child's own chat instead of the read-only drill-in", () => {
-    openDelegatedChat.mockClear();
-    render(<SubagentsPane threadId="thread-1" messages={messages([delegated])} />);
+    // The child's own chat, not the read-only drill-in.
     fireEvent.click(screen.getByRole("button", { name: "Open Add slugify helper thread" }));
     expect(openDelegatedChat).toHaveBeenCalledWith("child-1");
     expect(useUIStore.getState().subagentEnterRequest).toBeNull();

@@ -164,13 +164,19 @@ describe("WorkspaceStatusCluster", () => {
     expect(screen.queryByTestId("pr-watch-chip-mount")).toBeNull();
   });
 
-  it("renders nothing when there is no active workspace", () => {
-    const { container } = render(<WorkspaceStatusCluster />);
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("renders nothing when the workspace has no git branch (and no background browser)", () => {
-    mocks.workspace = makeWorkspace({ git_branch: null });
+  it.each([
+    ["there is no active workspace", null, "/home/dev"],
+    ["the workspace has no git branch (and no background browser)", { git_branch: null }, "/home/dev"],
+    [
+      "a non-git workspace is home-rooted",
+      { git_branch: null, is_git: false, cwd: "/home/dev", project_root: "/home/dev", worktree_path: null },
+      "/home/dev",
+    ],
+    // Git initialization waits for the home directory.
+    ["the home directory is unknown for a non-git folder", { git_branch: null, is_git: false }, null],
+  ] as const)("renders nothing when %s", (_, workspace, homeDir) => {
+    mocks.workspace = workspace ? makeWorkspace(workspace) : null;
+    mocks.homeDir = homeDir;
     const { container } = render(<WorkspaceStatusCluster />);
     expect(container).toBeEmptyDOMElement();
   });
@@ -181,25 +187,6 @@ describe("WorkspaceStatusCluster", () => {
     expect(
       screen.getByRole("button", { name: /Initialize a git repository/ }),
     ).toBeInTheDocument();
-  });
-
-  it("does not offer Git initialization for a home-rooted workspace", () => {
-    mocks.workspace = makeWorkspace({
-      git_branch: null,
-      is_git: false,
-      cwd: "/home/dev",
-      project_root: "/home/dev",
-      worktree_path: null,
-    });
-    const { container } = render(<WorkspaceStatusCluster />);
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("waits for the home directory before offering Git initialization", () => {
-    mocks.homeDir = null;
-    mocks.workspace = makeWorkspace({ git_branch: null, is_git: false });
-    const { container } = render(<WorkspaceStatusCluster />);
-    expect(container).toBeEmptyDOMElement();
   });
 
   it("shows the behind chip with a warning tone when behind > 0", () => {
@@ -225,16 +212,11 @@ describe("WorkspaceStatusCluster", () => {
     );
   });
 
-  it("has no details dot when there is nothing to fold away", () => {
+  it("has no behind chip or details dot when there is nothing to fold away", () => {
     mocks.workspace = makeWorkspace({ git_behind: 0, git_ahead: 0 });
     render(<WorkspaceStatusCluster />);
-    expect(screen.queryByTestId("workspace-details-git-dot")).toBeNull();
-  });
-
-  it("hides the behind chip when behind is 0", () => {
-    mocks.workspace = makeWorkspace({ git_behind: 0 });
-    render(<WorkspaceStatusCluster />);
     expect(screen.queryByTitle(/commits? behind/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("workspace-details-git-dot")).toBeNull();
   });
 
   it("shows the PR chip tone-tinted and opens the PR on click", async () => {
@@ -255,14 +237,6 @@ describe("WorkspaceStatusCluster", () => {
     expect(mocks.openUrl).toHaveBeenCalledWith(
       "https://github.com/org/repo/pull/172",
     );
-  });
-
-  it("always renders the workspace-details button", () => {
-    mocks.workspace = makeWorkspace();
-    render(<WorkspaceStatusCluster />);
-    expect(
-      screen.getByRole("button", { name: "Workspace details" }),
-    ).toBeInTheDocument();
   });
 
   it("opens the popover with branch, behind, ahead, uncommitted, PR, and location rows", async () => {
@@ -422,28 +396,13 @@ describe("WorkspaceStatusCluster", () => {
     expect(useBrowserPeekStore.getState().isOpen("ws-1")).toBe(true);
   });
 
-  it("hides the indicator when there is no agent browser session", () => {
+  it.each([
+    ["there is no agent browser session", []],
+    ["the session is attached to a pane", [makeBackgroundSession({ pane_id: "pane-1", browser_id: "browser-1" })]],
+    ["the session is inactive", [makeBackgroundSession({ is_active: false })]],
+  ])("hides the indicator when %s", (_, sessions) => {
     mocks.workspace = makeWorkspace();
-    render(<WorkspaceStatusCluster />);
-    expect(
-      screen.queryByRole("button", { name: /Browser running in background/ }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("hides the indicator once the session is attached to a pane (no longer background)", () => {
-    mocks.workspace = makeWorkspace();
-    mocks.agentBrowserSessions = [
-      makeBackgroundSession({ pane_id: "pane-1", browser_id: "browser-1" }),
-    ];
-    render(<WorkspaceStatusCluster />);
-    expect(
-      screen.queryByRole("button", { name: /Browser running in background/ }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("hides the indicator for an inactive session", () => {
-    mocks.workspace = makeWorkspace();
-    mocks.agentBrowserSessions = [makeBackgroundSession({ is_active: false })];
+    mocks.agentBrowserSessions = sessions;
     render(<WorkspaceStatusCluster />);
     expect(
       screen.queryByRole("button", { name: /Browser running in background/ }),
@@ -529,12 +488,6 @@ describe("WorkspaceStatusCluster", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders no issue chip when the workspace has no linked issue", () => {
-    mocks.workspace = makeWorkspace({ linked_issue: null });
-    render(<WorkspaceStatusCluster />);
-    expect(screen.queryByText(/^Issue #/)).not.toBeInTheDocument();
-  });
-
   it("shows the Issue row in the details popover when a linked issue is present", async () => {
     mocks.workspace = makeWorkspace({ linked_issue: LINKED_ISSUE });
     const user = userEvent.setup();
@@ -544,10 +497,11 @@ describe("WorkspaceStatusCluster", () => {
     expect(screen.getByText("#146 · Open")).toBeInTheDocument();
   });
 
-  it("omits the Issue row from the details popover without a linked issue", async () => {
+  it("shows no issue chip or Issue row without a linked issue", async () => {
     mocks.workspace = makeWorkspace({ linked_issue: null });
     const user = userEvent.setup();
     render(<WorkspaceStatusCluster />);
+    expect(screen.queryByText(/^Issue #/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Workspace details" }));
     expect(screen.queryByText("Issue")).not.toBeInTheDocument();
   });
@@ -556,19 +510,6 @@ describe("WorkspaceStatusCluster", () => {
 // ── Provider-aware chip ──
 
 describe("provider-aware change-request chip", () => {
-  it("keeps GitHub's `#` sigil and wording", () => {
-    mocks.workspace = makeWorkspace({
-      pr_number: 172,
-      pr_state: "OPEN",
-      pr_url: "https://github.com/acme/app/pull/172",
-    });
-    render(<WorkspaceStatusCluster />);
-    const chip = screen.getByRole("button", {
-      name: /Open PR #172 on GitHub — Open/,
-    });
-    expect(chip).toHaveTextContent("#172");
-  });
-
   it("uses GitLab's `!` sigil, MR noun, and product name", () => {
     mocks.workspace = makeWorkspace({
       pr_number: 12,
@@ -584,7 +525,7 @@ describe("provider-aware change-request chip", () => {
     expect(chip).toHaveAttribute("title", expect.stringContaining("Merge request !12"));
   });
 
-  it("falls back to GitHub wording when provider_kind is absent", () => {
+  it("keeps GitHub's `#` sigil and wording when provider_kind is absent", () => {
     // Back-compat: snapshots predating detection carry no kind and must
     // render exactly what they always did.
     mocks.workspace = makeWorkspace({
@@ -595,7 +536,7 @@ describe("provider-aware change-request chip", () => {
     });
     render(<WorkspaceStatusCluster />);
     expect(
-      screen.getByRole("button", { name: /Open PR #5 on GitHub/ }),
-    ).toBeInTheDocument();
+      screen.getByRole("button", { name: /Open PR #5 on GitHub — Open/ }),
+    ).toHaveTextContent("#5");
   });
 });

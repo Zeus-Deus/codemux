@@ -168,7 +168,10 @@ describe("SweepDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("says nothing was skipped when every worktree went", async () => {
+  it.each([
+    ["ok", "Nothing was skipped"],
+    ["broken", "Nothing was skipped · 1 failed"],
+  ] as const)("summarises a single %s removal", async (result, summary) => {
     render(
       <SweepDialog
         open
@@ -178,10 +181,16 @@ describe("SweepDialog", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Sweep" }));
-    await answerNextInDialog("ok");
+    await answerNextInDialog(result);
 
     expect(await screen.findByText("Sweep complete")).toBeInTheDocument();
-    expect(screen.getByText("Nothing was skipped")).toBeInTheDocument();
+    expect(screen.getByText(summary)).toBeInTheDocument();
+    // Failures keep the warning toast, which needs their error bodies.
+    if (result === "broken") {
+      expect(h.toastWarning).toHaveBeenCalledWith("Nothing removed · 1 failed", {
+        description: `feat/a: ${REJECTION.broken}`,
+      });
+    }
   });
 
   it("stops after the in-flight removal and shows the partial receipt", async () => {
@@ -204,24 +213,5 @@ describe("SweepDialog", () => {
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(h.close).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
-  });
-
-  it("keeps the warning toast for failures, which need their error bodies", async () => {
-    render(
-      <SweepDialog
-        open
-        onOpenChange={vi.fn()}
-        candidates={makeCandidates(["a"])}
-        knownBytes={100}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Sweep" }));
-    await answerNextInDialog("broken");
-
-    expect(await screen.findByText("Sweep complete")).toBeInTheDocument();
-    expect(screen.getByText("Nothing was skipped · 1 failed")).toBeInTheDocument();
-    expect(h.toastWarning).toHaveBeenCalledWith("Nothing removed · 1 failed", {
-      description: `feat/a: ${REJECTION.broken}`,
-    });
   });
 });

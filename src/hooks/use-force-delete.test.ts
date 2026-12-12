@@ -67,31 +67,20 @@ describe("useForceDelete", () => {
     expect(result.current.forceMessage).toBeNull();
   });
 
-  it("escalates on a /use force/i rejection: forceMessage set, no onError", async () => {
-    const run = vi.fn().mockRejectedValueOnce(DIRTY_MESSAGE);
-    const onDone = vi.fn();
-    const onError = vi.fn();
-    const { result } = renderHook(() =>
-      useForceDelete({ run, onDone, onError }),
-    );
-
-    await act(() => result.current.confirm());
-
-    expect(result.current.forceMessage).toBe(DIRTY_MESSAGE);
-    expect(onDone).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
-  });
-
   it("reissues with force=true from the escalated state and hits the success path", async () => {
     const run = vi
       .fn()
       .mockRejectedValueOnce(DIRTY_MESSAGE)
       .mockResolvedValueOnce(undefined);
     const onDone = vi.fn();
-    const { result } = renderHook(() => useForceDelete({ run, onDone }));
+    const onError = vi.fn();
+    const { result } = renderHook(() => useForceDelete({ run, onDone, onError }));
 
+    // A /use force/i rejection escalates instead of erroring.
     await act(() => result.current.confirm());
     expect(result.current.forceMessage).toBe(DIRTY_MESSAGE);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
 
     await act(() => result.current.confirm());
 

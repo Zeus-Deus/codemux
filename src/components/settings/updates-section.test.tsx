@@ -133,61 +133,29 @@ describe("UpdatesSection", () => {
     expect(useUpdateAll.getState().items["host:2/helper"]?.phase).toBe("updated");
   });
 
-  it("shows a restart requirement after refreshing a device with an older running daemon", async () => {
-    installedVersion = "0.24.0";
-    runningVersion = "0.23.0";
+  it.each([
+    ["a restart requirement for an older running daemon",
+      { helper_version: "0.24.0", running_version: "0.23.0", serve_alive: true, providers: [], error: null },
+      "v0.24.0 installed · v0.23.0 running · Restart required", "Restart required"],
+    ["a known restart warning ahead of an unavailable device status",
+      { helper_version: "0.24.0", running_version: "0.23.0", serve_alive: true, providers: null, error: "Could not check agents" },
+      "v0.24.0 installed · v0.23.0 running · Restart required", "Restart required"],
+    ["unavailable status when the running service version is unknown",
+      { helper_version: "0.24.0", running_version: null, serve_alive: null, providers: [], error: null },
+      "v0.24.0 installed · running version unavailable", "Status unavailable"],
+    ["the running version when another helper update is available",
+      { helper_version: "0.24.0", running_version: "0.23.0", serve_alive: true, providers: [], error: null, app_version: "0.25.0" },
+      "v0.24.0 → v0.25.0 · v0.23.0 running · Restart required", null],
+  ])("shows %s", async (_label, device, text, disabledButton) => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "provider_updates_local") return [];
-      if (cmd === "provider_updates_device") {
-        return { host_id: 2, helper_version: installedVersion, running_version: runningVersion, serve_alive: true, app_version: "0.24.0", providers: [], error: null };
-      }
+      if (cmd === "provider_updates_device") return { host_id: 2, app_version: "0.24.0", ...device };
       throw new Error(`unexpected ${cmd}`);
     });
 
     render(<UpdatesSection />);
-    expect(await screen.findByText("v0.24.0 installed · v0.23.0 running · Restart required")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Restart required" })).toBeDisabled();
-  });
-
-  it("keeps a known restart warning ahead of an unavailable device status", async () => {
-    invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "provider_updates_local") return [];
-      if (cmd === "provider_updates_device") {
-        return { host_id: 2, helper_version: "0.24.0", running_version: "0.23.0", serve_alive: true, app_version: "0.24.0", providers: null, error: "Could not check agents" };
-      }
-      throw new Error(`unexpected ${cmd}`);
-    });
-
-    render(<UpdatesSection />);
-    expect(await screen.findByText("v0.24.0 installed · v0.23.0 running · Restart required")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Restart required" })).toBeDisabled();
-  });
-
-  it("shows unavailable status when the agent inventory succeeds but the running service version is unknown", async () => {
-    invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "provider_updates_local") return [];
-      if (cmd === "provider_updates_device") {
-        return { host_id: 2, helper_version: "0.24.0", running_version: null, serve_alive: null, app_version: "0.24.0", providers: [], error: null };
-      }
-      throw new Error(`unexpected ${cmd}`);
-    });
-
-    render(<UpdatesSection />);
-    expect(await screen.findByText("v0.24.0 installed · running version unavailable")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Status unavailable" })).toBeDisabled();
-  });
-
-  it("shows the running version when another helper update is available", async () => {
-    invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "provider_updates_local") return [];
-      if (cmd === "provider_updates_device") {
-        return { host_id: 2, helper_version: "0.24.0", running_version: "0.23.0", serve_alive: true, app_version: "0.25.0", providers: [], error: null };
-      }
-      throw new Error(`unexpected ${cmd}`);
-    });
-
-    render(<UpdatesSection />);
-    expect(await screen.findByText("v0.24.0 → v0.25.0 · v0.23.0 running · Restart required")).toBeInTheDocument();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    if (disabledButton) expect(screen.getByRole("button", { name: disabledButton })).toBeDisabled();
   });
 
   it("refreshes daemon status after updating one device's helper", async () => {

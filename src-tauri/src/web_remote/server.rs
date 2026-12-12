@@ -1664,67 +1664,44 @@ mod tests {
     }
 
     #[test]
-    fn gate_errors_map_to_expected_http_status() {
+    fn gate_and_account_pair_errors_map_to_expected_http_status() {
         // The asset + proxy routes rely on these exact codes: 401 when no/bad
         // credentials, 403 for cross-origin or pending-approval.
-        assert_eq!(
-            gate_error_response(GateError::MissingCreds).status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            gate_error_response(GateError::InvalidSession).status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            gate_error_response(GateError::Origin).status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            gate_error_response(GateError::Pending).status(),
-            StatusCode::FORBIDDEN
-        );
-    }
-
-    #[test]
-    fn account_pair_errors_map_to_expected_http_status() {
+        for (error, status) in [
+            (GateError::MissingCreds, StatusCode::UNAUTHORIZED),
+            (GateError::InvalidSession, StatusCode::UNAUTHORIZED),
+            (GateError::Origin, StatusCode::FORBIDDEN),
+            (GateError::Pending, StatusCode::FORBIDDEN),
+        ] {
+            let label = format!("{error:?}");
+            assert_eq!(gate_error_response(error).status(), status, "{label}");
+        }
         // The browser account-login screen keys its copy off these exact
         // status/code pairs. Disabled/signed-out/mismatch are 403; a bad
         // credential is 401, a changed desktop session is 409, and an
         // internal failure is 500.
         use super::super::account::AccountPairError as E;
-        assert_eq!(
-            account_pair_error_response(E::Disabled).status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            account_pair_error_response(E::DesktopSignedOut).status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            account_pair_error_response(E::Mismatch).status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            account_pair_error_response(E::AuthFailed).status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            account_pair_error_response(E::SessionChanged).status(),
-            StatusCode::CONFLICT
-        );
-        assert_eq!(
-            account_pair_error_response(E::Internal("x".into())).status(),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
+        for (error, status) in [
+            (E::Disabled, StatusCode::FORBIDDEN),
+            (E::DesktopSignedOut, StatusCode::FORBIDDEN),
+            (E::Mismatch, StatusCode::FORBIDDEN),
+            (E::AuthFailed, StatusCode::UNAUTHORIZED),
+            (E::SessionChanged, StatusCode::CONFLICT),
+            (E::Internal("x".into()), StatusCode::INTERNAL_SERVER_ERROR),
+        ] {
+            assert_eq!(account_pair_error_response(error).status(), status);
+        }
     }
 
     #[test]
-    fn authorize_rejects_when_no_credentials() {
+    fn authorize_rejects_missing_and_unknown_credentials() {
         let db = crate::database::init_test_database();
         insert_session(&db, true);
         // No Authorization / Cookie header → 401 missing_credentials.
-        let err = authorize_headers(&db, &HeaderMap::new()).unwrap_err();
-        assert_eq!(err, GateError::MissingCreds);
+        assert_eq!(authorize_headers(&db, &HeaderMap::new()).unwrap_err(), GateError::MissingCreds);
+        let mut h = HeaderMap::new();
+        h.insert(header::AUTHORIZATION, "Bearer deadbeef".parse().unwrap());
+        assert_eq!(authorize_headers(&db, &h).unwrap_err(), GateError::InvalidSession);
     }
 
     #[test]
@@ -1746,15 +1723,6 @@ mod tests {
         );
         let s = authorize_headers(&db, &cookie).expect("cookie authenticates");
         assert_eq!(s.id, "gate-sess");
-    }
-
-    #[test]
-    fn authorize_rejects_unknown_token() {
-        let db = crate::database::init_test_database();
-        insert_session(&db, true);
-        let mut h = HeaderMap::new();
-        h.insert(header::AUTHORIZATION, "Bearer deadbeef".parse().unwrap());
-        assert_eq!(authorize_headers(&db, &h).unwrap_err(), GateError::InvalidSession);
     }
 
     #[test]

@@ -19,16 +19,10 @@ function renderTrigger() {
 }
 
 describe("TooltipTrigger focus", () => {
-  it("opens when focus arrives by Tab", () => {
+  // Tab, or arrow-key roving.
+  it.each(["Tab", "ArrowDown"])("opens when focus arrives by %s", (key) => {
     const trigger = renderTrigger();
-    fireEvent.keyDown(document, { key: "Tab" });
-    act(() => trigger.focus());
-    expect(screen.queryByRole("tooltip")).not.toBeNull();
-  });
-
-  it("opens when focus arrives by arrow-key roving", () => {
-    const trigger = renderTrigger();
-    fireEvent.keyDown(document, { key: "ArrowDown" });
+    fireEvent.keyDown(document, { key });
     act(() => trigger.focus());
     expect(screen.queryByRole("tooltip")).not.toBeNull();
   });

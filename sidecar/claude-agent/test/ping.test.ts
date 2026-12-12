@@ -101,23 +101,11 @@ function spawnSidecar(): SpawnedSidecar {
   return { proc, writeLine, readLines, readNextJson, readStderr, close };
 }
 
-/** Send one request, read one response, then close. */
-async function oneshot(request: unknown): Promise<unknown> {
-  const s = spawnSidecar();
-  await s.writeLine(request);
-  const resp = await s.readNextJson();
-  await s.close();
-  return resp;
-}
-
 describe("ping", () => {
-  test("ping with empty params returns pong=true", async () => {
-    const resp = (await oneshot({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "ping",
-      params: {},
-    })) as {
+  test("ping returns pong=true with the server time and echoes object params", async () => {
+    const s = spawnSidecar();
+    await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
+    const resp = (await s.readNextJson()) as {
       jsonrpc: string;
       id: number;
       result: { pong: boolean; echo: unknown; server_time: string };
@@ -130,48 +118,16 @@ describe("ping", () => {
     expect(resp.result.server_time).toMatch(
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/,
     );
-  });
 
-  test("ping with object params echoes them back", async () => {
-    const resp = (await oneshot({
-      jsonrpc: "2.0",
-      id: "abc",
-      method: "ping",
-      params: { foo: "bar", n: 7 },
-    })) as { id: string; result: { echo: Record<string, unknown> } };
-    expect(resp.id).toBe("abc");
-    expect(resp.result.echo).toEqual({ foo: "bar", n: 7 });
+    await s.writeLine({ jsonrpc: "2.0", id: "abc", method: "ping", params: { foo: "bar", n: 7 } });
+    const echoed = (await s.readNextJson()) as { id: string; result: { echo: Record<string, unknown> } };
+    await s.close();
+    expect(echoed.id).toBe("abc");
+    expect(echoed.result.echo).toEqual({ foo: "bar", n: 7 });
   });
 });
 
 describe("protocol errors", () => {
-  test("unknown method returns -32601", async () => {
-    const resp = (await oneshot({
-      jsonrpc: "2.0",
-      id: 42,
-      method: "not_a_real_method",
-      params: {},
-    })) as { id: number; error: { code: number; message: string } };
-    expect(resp.id).toBe(42);
-    expect(resp.error.code).toBe(-32601);
-    expect(resp.error.message).toContain("not_a_real_method");
-  });
-
-  test("malformed JSON returns -32700 with offending line in data", async () => {
-    const s = spawnSidecar();
-    (s.proc.stdin as unknown as { write: (c: string) => number }).write(
-      "this is not json\n",
-    );
-    const resp = (await s.readNextJson()) as {
-      id: null;
-      error: { code: number; message: string; data: { line: string } };
-    };
-    await s.close();
-    expect(resp.id).toBeNull();
-    expect(resp.error.code).toBe(-32700);
-    expect(resp.error.data.line).toContain("this is not json");
-  });
-
   test("notification (no id) does not produce a response", async () => {
     const s = spawnSidecar();
     // Send a notification — no `id` field — then follow up with a real
@@ -215,41 +171,13 @@ describe("lifecycle", () => {
     expect(got.size).toBe(N);
   });
 
-  test("stdin EOF causes clean exit with code 0", async () => {
+  test("stdin EOF causes clean exit with code 0, logging only JSON lines to stderr", async () => {
     const s = spawnSidecar();
     await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
     await s.readNextJson();
     // Close stdin; sidecar should exit cleanly.
     (s.proc.stdin as unknown as { end: () => void }).end();
-    const code = await s.proc.exited;
-    expect(code).toBe(0);
-  });
-
-  // Windows has no real POSIX signals — Bun's `proc.kill("SIGTERM")` ends
-  // up calling TerminateProcess(), which is unceremonious by design and
-  // exits with 143 (128+15). There's no graceful-shutdown path to assert
-  // against on that platform, so we only run this on POSIX.
-  test.skipIf(process.platform === "win32")(
-    "SIGTERM causes clean exit with code 0",
-    async () => {
-      const s = spawnSidecar();
-      // Give main() a beat to install signal handlers.
-      await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
-      await s.readNextJson();
-      s.proc.kill("SIGTERM");
-      const code = await s.proc.exited;
-      expect(code).toBe(0);
-    },
-  );
-});
-
-describe("stdio discipline", () => {
-  test("stderr logs are valid JSON lines", async () => {
-    const s = spawnSidecar();
-    await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
-    await s.readNextJson();
-    (s.proc.stdin as unknown as { end: () => void }).end();
-    await s.proc.exited;
+    expect(await s.proc.exited).toBe(0);
     const stderr = await s.readStderr();
     const lines = stderr.split("\n").filter((l) => l.trim() !== "");
     // Every stderr line must be parseable JSON and carry the expected
@@ -271,7 +199,26 @@ describe("stdio discipline", () => {
     expect(lines.length).toBeGreaterThanOrEqual(2);
   });
 
-  test("stdout contains ONLY valid JSON-RPC — no log bleed", async () => {
+  // Windows has no real POSIX signals — Bun's `proc.kill("SIGTERM")` ends
+  // up calling TerminateProcess(), which is unceremonious by design and
+  // exits with 143 (128+15). There's no graceful-shutdown path to assert
+  // against on that platform, so we only run this on POSIX.
+  test.skipIf(process.platform === "win32")(
+    "SIGTERM causes clean exit with code 0",
+    async () => {
+      const s = spawnSidecar();
+      // Give main() a beat to install signal handlers.
+      await s.writeLine({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
+      await s.readNextJson();
+      s.proc.kill("SIGTERM");
+      const code = await s.proc.exited;
+      expect(code).toBe(0);
+    },
+  );
+});
+
+describe("stdio discipline", () => {
+  test("stdout carries only valid JSON-RPC, including -32601 and -32700 errors — no log bleed", async () => {
     const s = spawnSidecar();
     // Hit multiple code paths: happy request, notification, bad
     // method, malformed json. None should produce a non-JSON stdout
@@ -284,18 +231,23 @@ describe("stdio discipline", () => {
     );
     await s.writeLine({ jsonrpc: "2.0", id: 3, method: "ping", params: {} });
 
-    const seen: unknown[] = [];
+    type Envelope = { jsonrpc: string; id: unknown; error?: { code: number; message: string; data?: { line: string } } };
+    const seen: Envelope[] = [];
     for (let i = 0; i < 4; i++) {
-      seen.push(await s.readNextJson());
+      seen.push((await s.readNextJson()) as Envelope);
     }
     (s.proc.stdin as unknown as { end: () => void }).end();
     await s.proc.exited;
 
     // Every captured line must have jsonrpc: "2.0".
-    for (const item of seen) {
-      const env = item as { jsonrpc: string };
-      expect(env.jsonrpc).toBe("2.0");
-    }
+    for (const env of seen) expect(env.jsonrpc).toBe("2.0");
+    // Responses may arrive in any order; find each by id.
+    const unknown = seen.find((env) => env.id === 2)!;
+    expect(unknown.error?.code).toBe(-32601);
+    expect(unknown.error?.message).toContain("no_such");
+    const malformed = seen.find((env) => env.id === null)!;
+    expect(malformed.error?.code).toBe(-32700);
+    expect(malformed.error?.data?.line).toContain("not-json");
   });
 
   test("partial-line writes across chunk boundaries reassemble correctly", async () => {

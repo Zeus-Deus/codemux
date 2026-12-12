@@ -28,21 +28,10 @@ describe("VideoViewer", () => {
     expect(video).toHaveAttribute("preload", "metadata");
   });
 
-  it("reveals the player once the webview can play it", () => {
-    const { container } = render(<VideoViewer filePath="/abs/demo.webm" />);
-    const video = container.querySelector("video")!;
-    expect(video).toHaveClass("opacity-0");
-
-    act(() => video.dispatchEvent(new Event("canplay")));
-
-    expect(video).toHaveClass("opacity-100");
-    expect(screen.queryByTestId("video-loading")).toBeNull();
-  });
-
   // A webview honouring preload="metadata" can settle at HAVE_METADATA without
   // ever firing `canplay`, which used to strand the spinner over live controls.
-  it.each(["loadedmetadata", "loadeddata"])(
-    "reveals the player once %s arrives without canplay",
+  it.each(["canplay", "loadedmetadata", "loadeddata"])(
+    "reveals the player once %s arrives",
     (eventName) => {
       const { container } = render(<VideoViewer filePath="/abs/demo.webm" />);
       const video = container.querySelector("video")!;
@@ -56,34 +45,18 @@ describe("VideoViewer", () => {
     },
   );
 
-  it("shows a useful codec fallback when playback fails", () => {
+  it("shows a terminal codec fallback on the theme background when playback fails", () => {
     const { container } = render(<VideoViewer filePath="/abs/demo.mp4" />);
     const video = container.querySelector("video")!;
 
     act(() => video.dispatchEvent(new Event("error")));
+    // A late readiness event does not bring the player back.
+    act(() => video.dispatchEvent(new Event("loadedmetadata")));
 
     expect(screen.getByText("Can’t play this video")).toBeInTheDocument();
     expect(screen.getByText(/codec.*system webview/i)).toBeInTheDocument();
     expect(container.querySelector("video")).toBeNull();
-  });
-
-  it("keeps the error state terminal when a late readiness event lands", () => {
-    const { container } = render(<VideoViewer filePath="/abs/demo.mp4" />);
-    const video = container.querySelector("video")!;
-
-    act(() => video.dispatchEvent(new Event("error")));
-    act(() => video.dispatchEvent(new Event("loadedmetadata")));
-
-    expect(screen.getByText("Can’t play this video")).toBeInTheDocument();
-    expect(container.querySelector("video")).toBeNull();
-  });
-
-  it("paints the error fallback on the theme background, not a hardcoded black", () => {
-    const { container } = render(<VideoViewer filePath="/abs/demo.mp4" />);
-    const video = container.querySelector("video")!;
-
-    act(() => video.dispatchEvent(new Event("error")));
-
+    // Painted on the theme background, not the cinema black.
     const fallback = container.firstElementChild!;
     expect(fallback).toHaveClass("bg-[var(--background)]");
     expect(fallback.className).not.toContain("#050505");

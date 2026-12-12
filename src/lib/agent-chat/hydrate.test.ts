@@ -38,21 +38,6 @@ describe("replayPayloads", () => {
     expect(state.nextSeq).toBe(0);
   });
 
-  it("appends user messages from the synthetic envelope", () => {
-    const state = replayPayloads([user("hello"), user("world")]);
-    expect(state.messages).toHaveLength(2);
-    expect(state.messages[0]).toMatchObject({
-      kind: "user_message",
-      text: "hello",
-      seq: 0,
-    });
-    expect(state.messages[1]).toMatchObject({
-      kind: "user_message",
-      text: "world",
-      seq: 1,
-    });
-  });
-
   it("preserves a legacy lifetime total on the same provider's first tagged update", () => {
     const legacy: ProviderRuntimeEvent = {
       type: "context_usage_updated",
@@ -102,7 +87,7 @@ describe("replayPayloads", () => {
     });
   });
 
-  it("maps a user_message envelope's images onto the item", () => {
+  it("maps a user_message envelope's images onto the item, dropping malformed entries", () => {
     const state = replayPayloads([
       JSON.stringify({
         type: "user_message",
@@ -111,30 +96,6 @@ describe("replayPayloads", () => {
         images: [
           { path: "/tmp/codemux/a.png", media_type: "image/png" },
           { path: "/tmp/codemux/b.jpg" },
-        ],
-      }),
-    ]);
-    expect(state.messages).toHaveLength(1);
-    const item = state.messages[0];
-    expect(item.kind).toBe("user_message");
-    if (item.kind === "user_message") {
-      // `path` → `src`; `media_type` → `mediaType` (undefined when the
-      // backend omitted it).
-      expect(item.images).toEqual([
-        { src: "/tmp/codemux/a.png", mediaType: "image/png" },
-        { src: "/tmp/codemux/b.jpg", mediaType: undefined },
-      ]);
-    }
-  });
-
-  it("drops malformed image entries and keeps text-only when images is absent", () => {
-    const state = replayPayloads([
-      JSON.stringify({
-        type: "user_message",
-        thread_id: "t",
-        text: "mixed",
-        images: [
-          { path: "/ok.png", media_type: "image/png" },
           { media_type: "image/png" }, // no path → dropped
           "not-an-object", // → dropped
           null, // → dropped
@@ -143,31 +104,17 @@ describe("replayPayloads", () => {
       user("plain"),
     ]);
     const [withImages, plain] = state.messages;
-    if (withImages.kind === "user_message") {
-      expect(withImages.images).toEqual([
-        { src: "/ok.png", mediaType: "image/png" },
-      ]);
-    }
+    // `path` → `src`; `media_type` → `mediaType` (undefined when the
+    // backend omitted it).
+    expect(withImages).toMatchObject({
+      kind: "user_message",
+      images: [
+        { src: "/tmp/codemux/a.png", mediaType: "image/png" },
+        { src: "/tmp/codemux/b.jpg", mediaType: undefined },
+      ],
+    });
     // A turn with no `images` field never gains one.
     expect("images" in plain).toBe(false);
-  });
-
-  it("rebuilds an assistant message from a completed item", () => {
-    const state = replayPayloads([
-      user("hi"),
-      event({
-        type: "item_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        item: { kind: "assistant_text", text: "hello back" },
-      }),
-    ]);
-    expect(state.messages).toHaveLength(2);
-    expect(state.messages[1]).toMatchObject({
-      kind: "assistant_message",
-      text: "hello back",
-      streaming: false,
-    });
   });
 
   it("stamps searchable prose with its durable persisted event id", () => {
@@ -236,43 +183,6 @@ describe("replayPayloads", () => {
     expect(state.messages[state.messages.length - 1]).toMatchObject({
       kind: "turn_ended",
       completed_at: 6_500,
-    });
-  });
-
-  it("rebuilds a tool call + result pairing across separate events", () => {
-    const state = replayPayloads([
-      user("read x"),
-      event({
-        type: "item_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        item: {
-          kind: "tool_use",
-          tool_name: "Read",
-          input: { path: "/x" },
-          tool_use_id: "tu-1",
-        },
-      }),
-      event({
-        type: "item_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        item: {
-          kind: "tool_result",
-          tool_use_id: "tu-1",
-          content: "file contents",
-          is_error: false,
-        },
-      }),
-    ]);
-    const toolCall = state.messages.find((m) => m.kind === "tool_call");
-    expect(toolCall).toBeDefined();
-    expect(toolCall).toMatchObject({
-      kind: "tool_call",
-      tool_name: "Read",
-      tool_use_id: "tu-1",
-      status: "done",
-      result_content: "file contents",
     });
   });
 
@@ -680,12 +590,6 @@ describe("replayPayloads", () => {
       },
     );
 
-    it("expires when the provider is unknown (matches the backend default)", () => {
-      const state = replayPayloads(openRequest());
-      expect(soleRequest(state)?.resolution.state).toBe("failed");
-      expect(state.pendingRequestIds).toEqual([]);
-    });
-
     it("preserves a pending_approval OpenCode workflow with no live turn", () => {
       const state = replayPayloads(
         [
@@ -720,66 +624,22 @@ describe("replayPayloads", () => {
     });
   });
 
-  it("skips malformed JSON without affecting the rest of the replay", () => {
+  it("skips malformed rows without affecting the rest of the replay", () => {
     const state = replayPayloads([
       user("first"),
       "not-valid-json",
       "{not even close}",
+      JSON.stringify({ thread_id: "t", text: "no type" }),
+      JSON.stringify({ type: "user_message", thread_id: "t" }), // no text
+      "null",
+      "42",
+      '"a string"',
       user("second"),
     ]);
-    expect(state.messages.map((m) => m.kind)).toEqual([
-      "user_message",
-      "user_message",
+    expect(state.messages).toMatchObject([
+      { kind: "user_message", text: "first" },
+      { kind: "user_message", text: "second" },
     ]);
-    if (state.messages[0].kind === "user_message") {
-      expect(state.messages[0].text).toBe("first");
-    }
-    if (state.messages[1].kind === "user_message") {
-      expect(state.messages[1].text).toBe("second");
-    }
-  });
-
-  it("skips envelopes without a `type` field", () => {
-    const state = replayPayloads([
-      JSON.stringify({ thread_id: "t", text: "no type" }),
-      user("real"),
-    ]);
-    expect(state.messages).toHaveLength(1);
-  });
-
-  it("skips a user_message envelope missing its text field", () => {
-    const state = replayPayloads([
-      JSON.stringify({ type: "user_message", thread_id: "t" }),
-      user("real"),
-    ]);
-    expect(state.messages).toHaveLength(1);
-  });
-
-  it("skips JSON null and primitives", () => {
-    const state = replayPayloads(["null", "42", '"a string"', user("ok")]);
-    expect(state.messages).toHaveLength(1);
-  });
-
-  it("preserves seq monotonicity across mixed envelope types", () => {
-    // Order is the property that lets the rendered transcript match
-    // the original conversation. Verify that `nextSeq` advances past
-    // every appended item.
-    const state = replayPayloads([
-      user("a"),
-      event({
-        type: "item_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        item: { kind: "assistant_text", text: "b" },
-      }),
-      user("c"),
-    ]);
-    const seqs = state.messages.map((m) => m.seq);
-    // Strictly increasing.
-    for (let i = 1; i < seqs.length; i++) {
-      expect(seqs[i]).toBeGreaterThan(seqs[i - 1]);
-    }
-    expect(state.nextSeq).toBeGreaterThan(seqs[seqs.length - 1]);
   });
 
   it("handles a long replay without losing rows or reordering", () => {
@@ -822,48 +682,10 @@ describe("replayPayloads", () => {
         expect(asstItem.text).toBe(`a-${i}`);
       }
     }
-  });
-
-  it("rebuilds a sealed reasoning block from thinking deltas + completion", () => {
-    const state = replayPayloads([
-      user("why?"),
-      event({
-        type: "content_delta",
-        thread_id: "t",
-        turn_id: "turn-1",
-        delta: { kind: "thinking", text: "Because " },
-      }),
-      event({
-        type: "content_delta",
-        thread_id: "t",
-        turn_id: "turn-1",
-        delta: { kind: "thinking", text: "of the cache." },
-      }),
-      event({
-        type: "item_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        item: { kind: "assistant_thinking", text: "Because of the cache." },
-      }),
-      event({
-        type: "item_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        item: { kind: "assistant_text", text: "It's the cache." },
-      }),
-    ]);
-    const reasoning = state.messages.find((m) => m.kind === "reasoning");
-    expect(reasoning).toBeDefined();
-    if (reasoning?.kind === "reasoning") {
-      expect(reasoning.text).toBe("Because of the cache.");
-      expect(reasoning.streaming).toBe(false);
-    }
-    // Reasoning precedes the assistant prose in the rebuilt transcript.
-    expect(state.messages.map((m) => m.kind)).toEqual([
-      "user_message",
-      "reasoning",
-      "assistant_message",
-    ]);
+    // Seq is strictly increasing and nextSeq advances past every row.
+    const seqs = state.messages.map((m) => m.seq);
+    seqs.forEach((seq, i) => i > 0 && expect(seq).toBeGreaterThan(seqs[i - 1]));
+    expect(state.nextSeq).toBeGreaterThan(seqs[seqs.length - 1]);
   });
 
   it("seals a reasoning block left streaming by a transcript truncated mid-thinking", () => {
@@ -886,32 +708,6 @@ describe("replayPayloads", () => {
       expect(reasoning.streaming).toBe(false);
     }
     expect(state.streaming).toBe(false);
-  });
-
-  it("emits a turn_ended marker for an error-status turn_completed", () => {
-    // Errors are surfaced inline so the resumed transcript matches
-    // what the user saw originally — silently dropping them would
-    // lose context for the next turn.
-    const state = replayPayloads([
-      event({
-        type: "item_completed",
-        thread_id: "t",
-        turn_id: "turn-err",
-        item: { kind: "assistant_text", text: "oops" },
-      }),
-      event({
-        type: "turn_completed",
-        thread_id: "t",
-        turn_id: "turn-err",
-        status: { kind: "error", subtype: "rate_limit", message: "429" },
-        usage: null,
-      }),
-    ]);
-    const ended = state.messages.find((m) => m.kind === "turn_ended");
-    expect(ended).toBeDefined();
-    if (ended?.kind === "turn_ended") {
-      expect(ended.status.kind).toBe("error");
-    }
   });
 
   // ── Run-state reconciliation (issue #153) ──
@@ -1103,26 +899,14 @@ describe("lastTurnUnsettled (issue #154)", () => {
   const unsettled = (payloads: string[], previous = false): boolean =>
     lastTurnUnsettled(parseReplayPayloads(payloads), previous);
 
-  it("is false for an empty thread", () => {
-    expect(unsettled([])).toBe(false);
-  });
-
-  it("is true when the last user turn has no later turn_completed", () => {
-    expect(unsettled([completed("turn-0"), user("still running…")])).toBe(true);
-  });
-
-  it("is false when the last user turn settled", () => {
-    expect(unsettled([user("hi"), completed("turn-1")])).toBe(false);
-  });
-
-  it("is true for a settled turn followed by a fresh unsettled one", () => {
-    expect(
-      unsettled([user("one"), completed("turn-1"), user("two — never finished")]),
-    ).toBe(true);
-  });
-
-  it("ignores malformed rows", () => {
-    expect(unsettled(["not json", user("hi")])).toBe(true);
+  it.each([
+    { name: "an empty thread", rows: [], expected: false },
+    { name: "a last user turn with no later turn_completed", rows: [completed("turn-0"), user("still running…")], expected: true },
+    { name: "a settled last user turn", rows: [user("hi"), completed("turn-1")], expected: false },
+    { name: "a settled turn followed by a fresh unsettled one", rows: [user("one"), completed("turn-1"), user("two")], expected: true },
+    { name: "malformed rows (ignored)", rows: ["not json", user("hi")], expected: true },
+  ])("is $expected for $name", ({ rows, expected }) => {
+    expect(unsettled(rows)).toBe(expected);
   });
 
   describe("cursor tail (a prefix already in memory)", () => {
@@ -1148,40 +932,8 @@ describe("lastTurnUnsettled (issue #154)", () => {
 });
 
 describe("replayPayloads interrupted/stalled (issue #154)", () => {
-  it("carries interrupted from an unsettled tail and stalled stays null", () => {
-    const state = replayPayloads([
-      user("first"),
-      event({
-        type: "turn_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        status: { kind: "success" },
-        usage: null,
-      }),
-      user("second — interrupted"),
-    ]);
-    expect(state.interrupted).toBe(true);
-    expect(state.stalled).toBeNull();
-  });
-
-  it("marks interrupted when replay observed a child_exited terminal turn", () => {
-    const state = replayPayloads([
-      user("go"),
-      event({
-        type: "turn_completed",
-        thread_id: "t",
-        turn_id: "turn-1",
-        status: {
-          kind: "error",
-          subtype: "child_exited",
-          message: "sidecar exited unexpectedly",
-        },
-        usage: null,
-      }),
-    ]);
-    expect(state.interrupted).toBe(true);
-  });
-
+  // The unsettled-tail and child_exited cases are pinned (with and without
+  // runLive) in the runLive suite below.
   it("is not interrupted for a cleanly settled thread", () => {
     const state = replayPayloads([
       user("go"),

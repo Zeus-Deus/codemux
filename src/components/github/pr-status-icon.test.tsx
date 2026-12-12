@@ -31,39 +31,17 @@ describe("PrStatusIcon", () => {
     expect(cls).not.toMatch(/(^|\s)text-status-open\b/);
   });
 
-  it("defers each state's color to the settled row's hover/focus variants", () => {
-    // Same palette as the resting maps, only later — the settled shelf greys
-    // out at rest and repaints under the pointer.
-    expect(prStatusSettledHoverClass("MERGED")).toContain(
-      "group-hover/settled:text-accent-violet",
-    );
-    expect(prStatusSettledHoverClass("open")).toContain(
-      "group-focus-within/settled:text-status-open",
-    );
-    expect(prStatusSettledHoverClass("closed")).toContain(
-      "group-hover/settled:text-bad",
-    );
-    expect(prStatusSettledHoverClass("draft")).toContain(
-      "group-hover/settled:text-muted-foreground",
-    );
-    expect(prStatusSettledHoverClass("weird")).toBeNull();
-    expect(prStatusSettledHoverClass(null)).toBeNull();
-  });
-
-  it("defers each state's color to a receded card's hover/focus variants", () => {
-    expect(prStatusRecededCardHoverClass("MERGED")).toContain(
-      "group-hover/card:text-accent-violet",
-    );
-    expect(prStatusRecededCardHoverClass("open")).toContain(
-      "group-focus-within/card:text-status-open",
-    );
-    expect(prStatusRecededCardHoverClass("closed")).toContain(
-      "group-hover/card:text-bad",
-    );
-    expect(prStatusRecededCardHoverClass("draft")).toContain(
-      "group-hover/card:text-muted-foreground",
-    );
-    expect(prStatusRecededCardHoverClass("weird")).toBeNull();
-    expect(prStatusRecededCardHoverClass(null)).toBeNull();
+  // Same palette as the resting maps, only later — the settled shelf and a
+  // receded card grey out at rest and repaint under the pointer.
+  it.each([
+    ["the settled row", prStatusSettledHoverClass, "settled"],
+    ["a receded card", prStatusRecededCardHoverClass, "card"],
+  ] as const)("defers each state's color to %s's hover/focus variants", (_name, hoverClass, group) => {
+    expect(hoverClass("MERGED")).toContain(`group-hover/${group}:text-accent-violet`);
+    expect(hoverClass("open")).toContain(`group-focus-within/${group}:text-status-open`);
+    expect(hoverClass("closed")).toContain(`group-hover/${group}:text-bad`);
+    expect(hoverClass("draft")).toContain(`group-hover/${group}:text-muted-foreground`);
+    expect(hoverClass("weird")).toBeNull();
+    expect(hoverClass(null)).toBeNull();
   });
 });

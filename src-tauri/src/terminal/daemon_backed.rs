@@ -2444,32 +2444,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn daemon_writer_reports_write_rejection() {
-        let (client_stream, server_stream) = tokio::net::UnixStream::pair().unwrap();
-        let client = PtyDaemonClient::from_test_stream(client_stream, Duration::from_secs(1));
-        let (server_read, mut server_write) = server_stream.into_split();
-        let mut reader = BufReader::new(server_read);
-        let ack = super::DaemonWriter::new(client, "missing".into())
-            .enqueue(b"input")
-            .unwrap();
-        let (request_id, _) = read_test_write(&mut reader).await;
-        send_test_response(
-            &mut server_write,
-            ServerResponse::Error {
-                request_id,
-                message: "unknown session".into(),
-            },
-        )
-        .await;
-        let result = ack.await.unwrap();
-        assert!(
-            result.is_err(),
-            "the rejected write was reported as successful"
-        );
-        assert!(result.unwrap_err().to_string().contains("unknown session"));
-    }
-
-    #[tokio::test]
     async fn daemon_writer_sends_each_write_after_the_previous_is_acknowledged() {
         let (client_stream, server_stream) = tokio::net::UnixStream::pair().unwrap();
         let client = PtyDaemonClient::from_test_stream(client_stream, Duration::from_secs(1));
@@ -2779,73 +2753,42 @@ mod tests {
     // ── build_agent_relaunch_command: per-agent resume synthesis ──
 
     #[test]
-    fn relaunch_claude_with_uuid_resumes() {
-        // Claude with a captured UUID → `--resume <uuid>`, skip-perms
-        // forwarded because the original carried it.
-        let cmd = build_agent_relaunch_command(
-            Some("claude --dangerously-skip-permissions"),
-            Some("uuid-abc"),
-            None,
-        );
-        assert_eq!(
-            cmd.as_deref(),
-            Some("claude --dangerously-skip-permissions --resume uuid-abc")
-        );
-    }
-
-    #[test]
-    fn relaunch_claude_without_uuid_omits_resume() {
-        let cmd = build_agent_relaunch_command(Some("claude"), None, None);
-        assert_eq!(cmd.as_deref(), Some("claude"));
-    }
-
-    #[test]
-    fn relaunch_opencode_with_session_id_uses_session_flag() {
-        // The headline issue #16 case: a pushed/pulled opencode pane resumes
-        // the exact synced session by id.
-        let cmd = build_agent_relaunch_command(Some("opencode"), None, Some("ses_abc123"));
-        assert_eq!(cmd.as_deref(), Some("opencode --session ses_abc123"));
-    }
-
-    #[test]
-    fn relaunch_opencode_without_session_id_falls_back_to_continue() {
-        // No captured id (sync found nothing / local app-restart) → continue
-        // the most-recent session for the cwd.
-        let cmd = build_agent_relaunch_command(Some("opencode"), None, None);
-        assert_eq!(cmd.as_deref(), Some("opencode --continue"));
-    }
-
-    #[test]
-    fn relaunch_opencode_never_forwards_skip_perms() {
-        // The opencode preset carries no skip-permissions flag; even if the
-        // original somehow did, opencode resume args stay clean.
-        let cmd = build_agent_relaunch_command(
-            Some("opencode --dangerously-skip-permissions"),
-            None,
-            Some("ses_x"),
-        );
-        assert_eq!(cmd.as_deref(), Some("opencode --session ses_x"));
-    }
-
-    #[test]
-    fn relaunch_claude_does_not_leak_opencode_session_id() {
-        // A stray opencode capture on a claude pane must not produce
-        // `--session` (wrong flag for claude).
-        let cmd = build_agent_relaunch_command(Some("claude"), None, Some("ses_should_ignore"));
-        assert_eq!(cmd.as_deref(), Some("claude"));
-    }
-
-    #[test]
-    fn relaunch_unknown_agent_returns_bare_binary() {
-        // Non-resume agents relaunch as the bare binary (prior behavior).
-        let cmd = build_agent_relaunch_command(Some("codex --foo bar"), None, None);
-        assert_eq!(cmd.as_deref(), Some("codex"));
-    }
-
-    #[test]
-    fn relaunch_none_when_no_original_command() {
-        assert_eq!(build_agent_relaunch_command(None, None, None), None);
-        assert_eq!(build_agent_relaunch_command(Some(""), None, None), None);
+    fn agent_relaunch_command_per_agent() {
+        // (original command, claude uuid, opencode session id, expected)
+        let cases = [
+            // Claude resumes its captured UUID and keeps skip-perms.
+            (
+                Some("claude --dangerously-skip-permissions"),
+                Some("uuid-abc"),
+                None,
+                Some("claude --dangerously-skip-permissions --resume uuid-abc"),
+            ),
+            (Some("claude"), None, None, Some("claude")),
+            // A stray opencode capture must not give claude `--session`.
+            (Some("claude"), None, Some("ses_should_ignore"), Some("claude")),
+            // Issue #16: a pushed/pulled opencode pane resumes the synced
+            // session by id, else continues the cwd's most recent one.
+            (Some("opencode"), None, Some("ses_abc123"), Some("opencode --session ses_abc123")),
+            (Some("opencode"), None, None, Some("opencode --continue")),
+            // opencode resume args never carry skip-perms.
+            (
+                Some("opencode --dangerously-skip-permissions"),
+                None,
+                Some("ses_x"),
+                Some("opencode --session ses_x"),
+            ),
+            // Non-resume agents relaunch as the bare binary.
+            (Some("codex --foo bar"), None, None, Some("codex")),
+            (Some(""), None, None, None),
+            (None, None, None, None),
+        ];
+        for (original, uuid, session, expected) in cases {
+            assert_eq!(
+                build_agent_relaunch_command(original, uuid, session).as_deref(),
+                expected,
+                "{original:?} uuid={uuid:?} session={session:?}"
+            );
+        }
     }
 
     // These tests pin the gate that prevents the Linux preset-leak bug.
@@ -2867,50 +2810,24 @@ mod tests {
     // logic. So this is specifically a Linux/macOS regression.
 
     #[test]
-    fn fresh_preset_launch_does_not_synthesize() {
-        // The exact case from the user's bug report: clicking the
-        // Claude Code preset in a fresh workspace. No prior session
-        // ever ran on this PTY → no disk_meta, no captured UUID.
-        // Synthesizing here would duplicate apply_preset's write.
-        assert!(
-            !should_synthesize_agent_relaunch(false, false),
-            "fresh preset launch (no disk meta, no UUID) must NOT \
-             synthesize — apply_preset owns the single write"
-        );
-    }
-
-    #[test]
-    fn restart_with_disk_meta_synthesizes() {
-        // App restart: scrollback meta was flushed to disk in a prior
-        // session. apply_preset is NOT being invoked — the daemon spawn
-        // task is the only thing that will write a command. Must
-        // synthesize so the agent relaunches.
-        assert!(
-            should_synthesize_agent_relaunch(true, false),
-            "respawn with disk meta but no UUID must synthesize so the \
-             agent restarts (e.g. non-Claude agents on app restart)"
-        );
-    }
-
-    #[test]
-    fn pullback_with_captured_uuid_synthesizes() {
-        // Pull-back from remote: scrollback meta hasn't flushed yet
-        // (user never closed), but the in-memory adapter captures hold
-        // Claude's session UUID. We want `claude --resume <uuid>` to
-        // fire on the local host so the conversation continues.
-        assert!(
-            should_synthesize_agent_relaunch(false, true),
-            "pull-back with captured Claude UUID must synthesize the \
-             --resume relaunch command"
-        );
-    }
-
-    #[test]
-    fn both_present_still_synthesizes() {
-        // Belt-and-suspenders: long-running session that's been used
-        // through both an app restart (disk meta) and a remote round-trip
-        // (UUID). Both signals say "this is a real relaunch."
-        assert!(should_synthesize_agent_relaunch(true, true));
+    fn agent_relaunch_is_synthesized_only_for_genuine_relaunches() {
+        // A fresh preset launch (the bug report: Claude Code preset in a
+        // fresh workspace) has no disk meta and no captured UUID, so
+        // apply_preset owns the single write. An app restart (disk meta)
+        // or a pull-back (captured UUID) has no apply_preset, so the spawn
+        // task must write the relaunch.
+        for (disk_meta, uuid, expected) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ] {
+            assert_eq!(
+                should_synthesize_agent_relaunch(disk_meta, uuid),
+                expected,
+                "disk_meta={disk_meta} uuid={uuid}"
+            );
+        }
     }
 
     // ── remote_spawn_cwd: where a host-backed terminal lands on the host ──

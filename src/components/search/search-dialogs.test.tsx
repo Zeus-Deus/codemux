@@ -78,6 +78,8 @@ describe("content search", () => {
 
     type("needle");
     await screen.findByText("needle");
+    // Paths show relative to the workspace.
+    expect(screen.getByText("src/a.ts")).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 
     await waitFor(() => expect(openEditorTab).toHaveBeenCalledWith("ws-1", workspace.tabs, "/repo/src/a.ts"));
@@ -88,14 +90,6 @@ describe("content search", () => {
         endColumn: 13,
       }),
     );
-  });
-
-  it("shows file paths relative to the workspace", async () => {
-    commands.searchInFiles.mockResolvedValue([hit()]);
-    useUIStore.setState({ showContentSearch: true });
-    render(<ContentSearchDialog />);
-    type("needle");
-    expect(await screen.findByText("src/a.ts")).toBeInTheDocument();
   });
 
   it("says why a search failed instead of claiming no results", async () => {

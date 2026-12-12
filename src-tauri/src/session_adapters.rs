@@ -462,34 +462,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_parses() {
+    fn default_config_resumes_claude_and_opencode_by_session_id() {
         let config = default_config();
-        assert!(config.adapters.contains_key("claude-code"));
         let claude = &config.adapters["claude-code"];
         assert_eq!(claude.detect_pattern, "claude");
         assert!(claude.capture.is_empty());
-        assert_eq!(
-            claude.resume_args.as_deref(),
-            Some("--resume {claude_session_id}")
-        );
+        assert_eq!(claude.resume_args.as_deref(), Some("--resume {claude_session_id}"));
         assert_eq!(claude.fallback_resume_args.as_deref(), Some("--continue"));
-    }
 
-    #[test]
-    fn default_config_includes_opencode_adapter() {
         // Issue #16: OpenCode panes resume by session id (synced from the
         // SQLite DB at push/pull), with `--continue` as the local-restart
         // fallback when no id was captured.
-        let config = default_config();
-        let oc = config
-            .adapters
-            .get("opencode")
-            .expect("opencode adapter present");
+        let oc = config.adapters.get("opencode").expect("opencode adapter present");
         assert_eq!(oc.detect_pattern, "opencode");
-        assert_eq!(
-            oc.resume_args.as_deref(),
-            Some("--session {opencode_session_id}")
-        );
+        assert_eq!(oc.resume_args.as_deref(), Some("--session {opencode_session_id}"));
         assert_eq!(oc.fallback_resume_args.as_deref(), Some("--continue"));
     }
 
@@ -523,13 +509,13 @@ mod tests {
             config: Arc::new(Mutex::new(default_config())),
         };
 
-        // Should match
+        assert!(state.start_scanner("sess-2", "vim foo.rs").is_none());
         let matched = state.start_scanner("sess-1", "claude --dangerously-skip-permissions");
         assert_eq!(matched, Some("claude-code".into()));
-
-        // Should not match
-        let not_matched = state.start_scanner("sess-2", "vim foo.rs");
-        assert!(not_matched.is_none());
+        // Claude captures nothing, so its scanner completes immediately.
+        let (adapter_id, captures) = state.get_captures("sess-1").unwrap();
+        assert_eq!(adapter_id, "claude-code");
+        assert!(captures.is_empty());
     }
 
     #[test]
@@ -565,23 +551,6 @@ mod tests {
         let (adapter_id, captures) = state.get_captures("sess-1").unwrap();
         assert_eq!(adapter_id, "my-agent");
         assert_eq!(captures.get("run_id").unwrap(), "ABC-12345");
-    }
-
-    #[test]
-    fn claude_adapter_matches_without_captures() {
-        // Claude Code adapter uses --continue with no output capture.
-        let state = AdapterState {
-            scanners: Arc::new(Mutex::new(HashMap::new())),
-            config: Arc::new(Mutex::new(default_config())),
-        };
-
-        let matched = state.start_scanner("sess-1", "claude --dangerously-skip-permissions");
-        assert_eq!(matched, Some("claude-code".into()));
-
-        // No captures expected — scanner completes immediately (0 patterns)
-        let (adapter_id, captures) = state.get_captures("sess-1").unwrap();
-        assert_eq!(adapter_id, "claude-code");
-        assert!(captures.is_empty());
     }
 
     #[test]

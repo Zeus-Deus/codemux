@@ -231,36 +231,22 @@ afterEach(() => {
 });
 
 describe("pane tree re-render economics (#127)", () => {
-  it("mounts the active workspace's split pane tree", async () => {
-    const { findByTestId } = mount(makeSnapshot());
-    // Both terminal leaves of ws-A's split root are present.
-    expect(await findByTestId("term-sa1")).toBeInTheDocument();
-    expect(await findByTestId("term-sa2")).toBeInTheDocument();
-  });
-
-  it("no-op tick (deep-equal fresh-ref snapshot) causes ZERO re-renders", () => {
-    const snap = makeSnapshot();
-    const { baseProfiler, baseHarness } = mount(snap);
-
+  // Structural sharing returns the prev ref for anything unchanged → the
+  // selector yields an identical workspace ref → the harness never re-runs and
+  // the profiled pane tree never commits.
+  it.each([
     // Fresh refs everywhere, simulating IPC JSON deserialization.
-    const clone = structuredClone(snap);
-    expect(clone).not.toBe(snap);
-    act(() => setAppState(clone));
-
-    // Structural sharing returns the prev top-level ref → the selector
-    // yields an identical workspace ref → the harness never re-runs and the
-    // profiled pane tree never commits.
-    expect(profilerCommits - baseProfiler).toBe(0);
-    expect(harnessRenders - baseHarness).toBe(0);
-  });
-
-  it("a change to a DIFFERENT workspace causes ZERO active-tree re-renders", () => {
+    ["a no-op tick (deep-equal fresh-ref snapshot)", (_clone: AppStateSnapshot) => {}],
+    // Bump inactive workspace B only. A's subtree keeps its identity.
+    ["a change to a DIFFERENT workspace", (clone: AppStateSnapshot) => {
+      clone.workspaces[1].git_ahead = 5;
+    }],
+  ])("%s causes ZERO active-tree re-renders", (_name, mutate) => {
     const snap = makeSnapshot();
     const { baseProfiler, baseHarness } = mount(snap);
 
-    // Bump inactive workspace B only. A's subtree keeps its identity.
     const clone = structuredClone(snap);
-    clone.workspaces[1].git_ahead = 5;
+    mutate(clone);
     act(() => setAppState(clone));
 
     expect(profilerCommits - baseProfiler).toBe(0);

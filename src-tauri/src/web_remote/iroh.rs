@@ -4357,42 +4357,28 @@ mod tests {
     }
 
     #[test]
-    fn handshake_admits_valid_approved_session() {
+    fn handshake_admits_only_a_live_approved_session() {
         let db = init_test_database();
         let token = insert_session(&db, true);
         let session = authorize_handshake(&db, &hello(&token)).expect("valid token admitted");
         assert_eq!(session.id, "iroh-sess");
         assert!(session.approved);
-    }
-
-    #[test]
-    fn handshake_rejects_unknown_token() {
-        let db = init_test_database();
-        insert_session(&db, true);
         assert_eq!(
             authorize_handshake(&db, &hello("not-a-real-token")).unwrap_err(),
             HandshakeReject::Unauthorized
         );
-    }
+        db.web_remote_revoke_session("iroh-sess").unwrap();
+        assert_eq!(
+            authorize_handshake(&db, &hello(&token)).unwrap_err(),
+            HandshakeReject::Unauthorized,
+            "revoked session"
+        );
 
-    #[test]
-    fn handshake_rejects_pending_session() {
         let db = init_test_database();
         let token = insert_session(&db, false); // not yet approved
         assert_eq!(
             authorize_handshake(&db, &hello(&token)).unwrap_err(),
             HandshakeReject::Pending
-        );
-    }
-
-    #[test]
-    fn handshake_rejects_revoked_session() {
-        let db = init_test_database();
-        let token = insert_session(&db, true);
-        db.web_remote_revoke_session("iroh-sess").unwrap();
-        assert_eq!(
-            authorize_handshake(&db, &hello(&token)).unwrap_err(),
-            HandshakeReject::Unauthorized
         );
     }
 

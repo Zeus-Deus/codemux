@@ -2,15 +2,20 @@ import { describe, it, expect } from "vitest";
 import { resolveKeybinds } from "./use-resolved-keybinds";
 
 describe("resolveKeybinds", () => {
-  it("uses defaults when no overrides", () => {
+  it("uses conflict-free, non-custom defaults with a reverse map when no overrides", () => {
     const result = resolveKeybinds({});
     expect(result.getKeysForAction("commandPalette")).toBe("Ctrl+K");
     expect(result.getKeysForAction("splitPaneRight")).toBe("Ctrl+Shift+D");
+    expect(result.keybindMap.get("commandPalette")?.isCustom).toBe(false);
+    expect(result.conflicts).toHaveLength(0);
+    expect(result.getActionForKeys("Ctrl+K")).toBe("commandPalette");
+    expect(result.getActionForKeys("Ctrl+Alt+Shift+Z")).toBeNull();
   });
 
-  it("override replaces default", () => {
+  it("an override replaces the default and is marked custom", () => {
     const result = resolveKeybinds({ commandPalette: "Ctrl+J" });
     expect(result.getKeysForAction("commandPalette")).toBe("Ctrl+J");
+    expect(result.keybindMap.get("commandPalette")?.isCustom).toBe(true);
   });
 
   it("empty string override unbinds action", () => {
@@ -35,27 +40,6 @@ describe("resolveKeybinds", () => {
     expect(conflict!.ids).toContain("fileSearch");
   });
 
-  it("no conflicts with default bindings", () => {
-    const result = resolveKeybinds({});
-    expect(result.conflicts).toHaveLength(0);
-  });
-
-  it("reverse map finds action for combo", () => {
-    const result = resolveKeybinds({});
-    expect(result.getActionForKeys("Ctrl+K")).toBe("commandPalette");
-  });
-
-  it("reverse map returns null for unbound combo", () => {
-    const result = resolveKeybinds({});
-    expect(result.getActionForKeys("Ctrl+Alt+Shift+Z")).toBeNull();
-  });
-
-  it("isCustom flag is set for overrides", () => {
-    const result = resolveKeybinds({ commandPalette: "Ctrl+J" });
-    const entry = result.keybindMap.get("commandPalette");
-    expect(entry?.isCustom).toBe(true);
-  });
-
   it("isCustom flag is false when override matches default", () => {
     const result = resolveKeybinds({ commandPalette: "Ctrl+K" });
     const entry = result.keybindMap.get("commandPalette");
@@ -68,12 +52,6 @@ describe("resolveKeybinds", () => {
     expect(entry.activeKeys).toBe("Ctrl+Alt+R");
     expect(entry.isCustom).toBe(false);
     expect(r.getActionForKeys("Ctrl+K")).toBe("commandPalette");
-  });
-
-  it("isCustom flag is false with no overrides", () => {
-    const result = resolveKeybinds({});
-    const entry = result.keybindMap.get("commandPalette");
-    expect(entry?.isCustom).toBe(false);
   });
 
   describe("conflict override → reset flow", () => {
@@ -104,14 +82,5 @@ describe("resolveKeybinds", () => {
       expect(entry.isCustom).toBe(false);
     });
 
-    it("Reset All clears everything including conflict-unbound entries", () => {
-      const result = resolveKeybinds({});
-      const cp = result.keybindMap.get("commandPalette")!;
-      const fs = result.keybindMap.get("fileSearch")!;
-      expect(cp.activeKeys).toBe("Ctrl+K");
-      expect(cp.isCustom).toBe(false);
-      expect(fs.activeKeys).toBe("Ctrl+Shift+P");
-      expect(fs.isCustom).toBe(false);
-    });
   });
 });

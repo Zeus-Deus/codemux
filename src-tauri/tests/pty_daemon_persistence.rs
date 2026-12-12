@@ -58,50 +58,6 @@ async fn boot_daemon(tmp: &TempDir) -> (PathBuf, std::sync::Arc<PtyDaemonClient>
     (socket_path, client)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn hello_handshake_round_trips() {
-    let tmp = TempDir::new().unwrap();
-    let (_socket, client) = boot_daemon(&tmp).await;
-
-    let (pid, version, proto) = client.hello().await.expect("hello");
-    assert!(pid > 0, "daemon must report its pid");
-    assert!(!version.is_empty(), "daemon must report a version");
-    assert_eq!(proto, codemux_lib::pty_daemon::PROTOCOL_VERSION);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn spawn_then_list_returns_the_session() {
-    let tmp = TempDir::new().unwrap();
-    let (_socket, client) = boot_daemon(&tmp).await;
-
-    // A `sleep` keeps the PTY alive long enough for the list call.
-    let session_id = "spawn-list-test".to_string();
-    let pid = client
-        .spawn(
-            session_id.clone(),
-            "ws-1".to_string(),
-            vec!["sleep".to_string(), "30".to_string()],
-            std::env::temp_dir().to_string_lossy().to_string(),
-            vec![],
-            24,
-            80,
-        )
-        .await
-        .expect("spawn");
-    assert!(pid > 0);
-
-    let list = client.list().await.expect("list");
-    let entry = list
-        .iter()
-        .find(|s| s.session_id == session_id)
-        .expect("session should appear in list");
-    assert_eq!(entry.pid, pid);
-    assert_eq!(entry.workspace_id, "ws-1");
-
-    // Cleanup.
-    client.close(session_id).await.expect("close");
-}
-
 /// The headline test: the spawned child must survive the client
 /// disconnecting. This is the whole point of the daemon — without it,
 /// the agent dies when Codemux closes.
@@ -168,80 +124,22 @@ async fn child_survives_client_disconnect() {
     let _ = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
 }
 
-/// Headline test for the waiter thread: when a daemon-owned child exits,
-/// the real exit code lands on attached clients via the `Exited` event
-/// (NOT the `-1` sentinel that the old MVP would have reported).
+/// One daemon answers the basic protocol: hello, spawn + list, resize, and
+/// clear "unknown session" errors (rather than panics) for a stale resize or
+/// write after the agent exited.
 #[tokio::test(flavor = "multi_thread")]
-async fn exit_code_is_reported_on_normal_exit() {
+async fn hello_spawn_list_resize_and_unknown_session_errors() {
     let tmp = TempDir::new().unwrap();
     let (_socket, client) = boot_daemon(&tmp).await;
 
-    let session_id = "exit-code-zero".to_string();
-    // `true` exits immediately with code 0.
-    let _pid = client
-        .spawn(
-            session_id.clone(),
-            "ws-1".to_string(),
-            vec!["/usr/bin/true".to_string()],
-            std::env::temp_dir().to_string_lossy().to_string(),
-            vec![],
-            24,
-            80,
-        )
-        .await
-        .expect("spawn true");
+    let (pid, version, proto) = client.hello().await.expect("hello");
+    assert!(pid > 0, "daemon must report its pid");
+    assert!(!version.is_empty(), "daemon must report a version");
+    assert_eq!(proto, codemux_lib::pty_daemon::PROTOCOL_VERSION);
 
-    // Give the waiter thread time to reap.
-    sleep(Duration::from_millis(500)).await;
-
-    // The session should be gone from the daemon's list after exit.
-    let list = client.list().await.expect("list");
-    assert!(
-        !list.iter().any(|s| s.session_id == session_id),
-        "session should be removed after waiter reaps the child"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn exit_code_propagates_nonzero() {
-    let tmp = TempDir::new().unwrap();
-    let (_socket, client) = boot_daemon(&tmp).await;
-
-    let session_id = "exit-code-nonzero".to_string();
-    // `false` exits immediately with code 1.
-    let _pid = client
-        .spawn(
-            session_id.clone(),
-            "ws-1".to_string(),
-            vec!["/usr/bin/false".to_string()],
-            std::env::temp_dir().to_string_lossy().to_string(),
-            vec![],
-            24,
-            80,
-        )
-        .await
-        .expect("spawn false");
-
-    sleep(Duration::from_millis(500)).await;
-
-    let list = client.list().await.expect("list");
-    assert!(
-        !list.iter().any(|s| s.session_id == session_id),
-        "exited session should be evicted regardless of code"
-    );
-}
-
-/// Resize must round-trip through the protocol without error. We can't
-/// observe the new size from outside (TIOCGWINSZ would need a TTY fd),
-/// but a successful response means the daemon called `master.resize()`
-/// without panicking.
-#[tokio::test(flavor = "multi_thread")]
-async fn resize_round_trips() {
-    let tmp = TempDir::new().unwrap();
-    let (_socket, client) = boot_daemon(&tmp).await;
-
-    let session_id = "resize-test".to_string();
-    client
+    // A `sleep` keeps the PTY alive long enough for the list call.
+    let session_id = "spawn-list-test".to_string();
+    let pid = client
         .spawn(
             session_id.clone(),
             "ws-1".to_string(),
@@ -253,43 +151,71 @@ async fn resize_round_trips() {
         )
         .await
         .expect("spawn");
+    assert!(pid > 0);
+    let list = client.list().await.expect("list");
+    let entry = list
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .expect("session should appear in list");
+    assert_eq!(entry.pid, pid);
+    assert_eq!(entry.workspace_id, "ws-1");
 
+    // We can't observe the new size from outside (TIOCGWINSZ needs a TTY
+    // fd), but success means the daemon resized without panicking.
     client
         .resize(session_id.clone(), 50, 200)
         .await
         .expect("resize should succeed");
-
-    // Resize on an unknown session should surface a clear error rather
-    // than panic — that's the user-facing guarantee that a stale resize
-    // (after the agent exited) doesn't crash anything.
-    let err = client
+    let resize_err = client
         .resize("nonexistent".to_string(), 24, 80)
         .await
         .expect_err("resize on unknown session must error");
-    assert!(
-        format!("{err}").contains("unknown session"),
-        "unexpected error shape: {err}"
-    );
+    let write_err = client
+        .write("never-existed".to_string(), b"hello")
+        .await
+        .expect_err("write to unknown session must error");
+    for err in [resize_err, write_err] {
+        assert!(
+            format!("{err}").contains("unknown session"),
+            "unexpected error shape: {err}"
+        );
+    }
 
     client.close(session_id).await.expect("close");
 }
 
-/// Write to an unknown session must error, not panic. Belt-and-suspenders
-/// against a race where the client thinks a session is alive but the
-/// daemon has already reaped it.
+/// Headline test for the waiter thread: a daemon-owned child that exits,
+/// with any code, is reaped and evicted from the session list.
 #[tokio::test(flavor = "multi_thread")]
-async fn write_to_unknown_session_errors_cleanly() {
+async fn exited_children_are_reaped_and_evicted_regardless_of_code() {
     let tmp = TempDir::new().unwrap();
     let (_socket, client) = boot_daemon(&tmp).await;
 
-    let err = client
-        .write("never-existed".to_string(), b"hello")
-        .await
-        .expect_err("write to unknown session must error");
-    assert!(
-        format!("{err}").contains("unknown session"),
-        "unexpected error shape: {err}"
-    );
+    for (session_id, program) in [("exit-code-zero", "/usr/bin/true"), ("exit-code-nonzero", "/usr/bin/false")] {
+        client
+            .spawn(
+                session_id.to_string(),
+                "ws-1".to_string(),
+                vec![program.to_string()],
+                std::env::temp_dir().to_string_lossy().to_string(),
+                vec![],
+                24,
+                80,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("spawn {program}: {e}"));
+    }
+
+    // Give the waiter thread time to reap.
+    sleep(Duration::from_millis(500)).await;
+
+    let list = client.list().await.expect("list");
+    for session_id in ["exit-code-zero", "exit-code-nonzero"] {
+        assert!(
+            !list.iter().any(|s| s.session_id == session_id),
+            "{session_id} should be removed after the waiter reaps the child"
+        );
+    }
 }
 
 /// On reconnect, the daemon's `list` must still report the previously-

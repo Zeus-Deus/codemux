@@ -245,40 +245,19 @@ mod tests {
     // ── User-scope detection ───────────────────────────────────
 
     #[test]
-    fn codemux_user_path_is_syncable() {
+    fn user_paths_are_syncable_per_provider() {
         let home = fake_home();
-        let p = home.join(".codemux/skills/my-skill/SKILL.md");
-        let info = detect_skill_path(&p, &home).unwrap();
-        assert_eq!(info.provider, "codemux");
-        assert_eq!(info.scope, "user");
-        assert!(info.is_syncable);
-    }
-
-    #[test]
-    fn claude_user_path_is_syncable() {
-        let home = fake_home();
-        let p = home.join(".claude/skills/foo/SKILL.md");
-        let info = detect_skill_path(&p, &home).unwrap();
-        assert_eq!(info.provider, "claude");
-        assert!(info.is_syncable);
-    }
-
-    #[test]
-    fn codex_user_path_is_syncable() {
-        let home = fake_home();
-        let p = home.join(".codex/skills/bar/SKILL.md");
-        let info = detect_skill_path(&p, &home).unwrap();
-        assert_eq!(info.provider, "codex");
-        assert!(info.is_syncable);
-    }
-
-    #[test]
-    fn codex_agents_root_user_path_is_syncable() {
-        let home = fake_home();
-        let p = home.join(".agents/skills/bar/SKILL.md");
-        let info = detect_skill_path(&p, &home).unwrap();
-        assert_eq!(info.provider, "codex");
-        assert!(info.is_syncable);
+        for (rel, provider) in [
+            (".codemux/skills/my-skill/SKILL.md", "codemux"),
+            (".claude/skills/foo/SKILL.md", "claude"),
+            (".codex/skills/bar/SKILL.md", "codex"),
+            (".agents/skills/bar/SKILL.md", "codex"),
+            (".opencode/skills/baz/SKILL.md", "opencode"),
+        ] {
+            let info = detect_skill_path(&home.join(rel), &home).unwrap_or_else(|| panic!("{rel}"));
+            assert_eq!((info.provider.as_str(), info.scope.as_str()), (provider, "user"), "{rel}");
+            assert!(info.is_syncable, "{rel}");
+        }
     }
 
     /// The push pipeline walks `skills::paths::enumerate_scan_paths` and
@@ -341,87 +320,34 @@ mod tests {
         }
     }
 
-    #[test]
-    fn opencode_user_path_is_syncable() {
-        let home = fake_home();
-        let p = home.join(".opencode/skills/baz/SKILL.md");
-        let info = detect_skill_path(&p, &home).unwrap();
-        assert_eq!(info.provider, "opencode");
-        assert!(info.is_syncable);
-    }
-
     // ── Project-scope detection (recognized but not syncable in v1) ──
 
     #[test]
-    fn project_codemux_path_recognized_but_not_syncable() {
+    fn project_paths_are_recognized_but_not_syncable() {
         let home = fake_home();
         let project = PathBuf::from("/repo/myproj");
-        let p = project.join(".codemux/skills/proj-skill/SKILL.md");
-        let info = detect_with_project_root(&p, &home, Some(&project)).unwrap();
-        assert_eq!(info.provider, "codemux");
-        assert_eq!(info.scope, "project");
-        assert!(!info.is_syncable, "project skills are not syncable in v1");
+        for (rel, provider) in [(".codemux/skills/proj-skill/SKILL.md", "codemux"), (".claude/skills/x/SKILL.md", "claude")] {
+            let info = detect_with_project_root(&project.join(rel), &home, Some(&project)).unwrap();
+            assert_eq!((info.provider.as_str(), info.scope.as_str()), (provider, "project"), "{rel}");
+            assert!(!info.is_syncable, "project skills are not syncable in v1");
+        }
     }
 
     #[test]
-    fn project_claude_path_recognized_but_not_syncable() {
+    fn unknown_or_malformed_skill_paths_return_none() {
         let home = fake_home();
-        let project = PathBuf::from("/repo/myproj");
-        let p = project.join(".claude/skills/x/SKILL.md");
-        let info = detect_with_project_root(&p, &home, Some(&project)).unwrap();
-        assert_eq!(info.provider, "claude");
-        assert_eq!(info.scope, "project");
-        assert!(!info.is_syncable);
-    }
-
-    // ── Unknown / unsyncable paths ─────────────────────────────
-
-    #[test]
-    fn plugin_skill_path_returns_none() {
-        let home = fake_home();
-        let p = PathBuf::from("/usr/share/somecli-plugin/skills/p/SKILL.md");
-        assert!(detect_skill_path(&p, &home).is_none());
-    }
-
-    #[test]
-    fn arbitrary_path_returns_none() {
-        let home = fake_home();
-        let p = PathBuf::from("/tmp/random/file.txt");
-        assert!(detect_skill_path(&p, &home).is_none());
-    }
-
-    #[test]
-    fn home_root_returns_none() {
-        let home = fake_home();
-        assert!(detect_skill_path(&home, &home).is_none());
-    }
-
-    // ── Layout edge cases ──────────────────────────────────────
-
-    #[test]
-    fn deeply_nested_under_skills_dir_returns_none() {
-        let home = fake_home();
-        // `<name>/sub/SKILL.md` is two levels deep — not the standard
-        // single-directory skill layout, so reject. Stage 7's parser
-        // also expects this layout.
-        let p = home.join(".codemux/skills/foo/sub/SKILL.md");
-        assert!(detect_skill_path(&p, &home).is_none());
-    }
-
-    #[test]
-    fn non_skill_md_filename_returns_none() {
-        let home = fake_home();
-        let p = home.join(".codemux/skills/foo/README.md");
-        assert!(detect_skill_path(&p, &home).is_none());
-    }
-
-    #[test]
-    fn skill_md_directly_in_skills_dir_returns_none() {
-        // ~/.codemux/skills/SKILL.md (no name dir) — malformed
-        // skill, not syncable.
-        let home = fake_home();
-        let p = home.join(".codemux/skills/SKILL.md");
-        assert!(detect_skill_path(&p, &home).is_none());
+        for path in [
+            PathBuf::from("/usr/share/somecli-plugin/skills/p/SKILL.md"),
+            PathBuf::from("/tmp/random/file.txt"),
+            home.clone(),
+            // Two levels deep is not the single-directory skill layout.
+            home.join(".codemux/skills/foo/sub/SKILL.md"),
+            home.join(".codemux/skills/foo/README.md"),
+            // No name directory: a malformed skill.
+            home.join(".codemux/skills/SKILL.md"),
+        ] {
+            assert!(detect_skill_path(&path, &home).is_none(), "{}", path.display());
+        }
     }
 
     // ── Destination path ───────────────────────────────────────

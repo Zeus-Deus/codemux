@@ -168,6 +168,11 @@ describe("ProjectOnboarding — task and agent", () => {
       expect.objectContaining({ action: expect.objectContaining({ label: "Copy prompt" }) }),
     );
     expect(onComplete).toHaveBeenCalledTimes(1);
+    // The temporary workspace closes only after the real one exists.
+    expect(mockCloseWorkspace).toHaveBeenCalledWith("ws-temp-1", false);
+    expect(mockCreate.mock.invocationCallOrder[0]).toBeLessThan(
+      mockCloseWorkspace.mock.invocationCallOrder[0],
+    );
   });
 
   it("keeps the task and warns if the new worktree's preset write fails", async () => {
@@ -256,20 +261,6 @@ describe("ProjectOnboarding — task and agent", () => {
     expect(screen.getByRole("button", { name: "Agent: Codex" })).toBeInTheDocument();
     await goToSetupStep();
     expect(screen.getByRole("button", { name: "Create & start Codex" })).toBeInTheDocument();
-  });
-
-  it("closes the temporary workspace only after the real one exists", async () => {
-    renderOnboarding();
-    await flushMountEffects();
-    await goToSetupStep();
-
-    fireEvent.click(screen.getByRole("button", { name: /create & start/i }));
-    await flushMountEffects();
-
-    expect(mockCloseWorkspace).toHaveBeenCalledWith("ws-temp-1", false);
-    expect(mockCreate.mock.invocationCallOrder[0]).toBeLessThan(
-      mockCloseWorkspace.mock.invocationCallOrder[0],
-    );
   });
 
   it("saves the task without claiming an agent opened when a workspace is adopted", async () => {
@@ -475,42 +466,18 @@ describe("ProjectOnboarding — stepper", () => {
 });
 
 describe("ProjectOnboarding — skip affordance", () => {
-  it("renders a skip button with accessible label", async () => {
-    renderOnboarding();
-    await flushMountEffects();
-
-    const skipBtn = screen.getByRole("button", { name: /skip onboarding/i });
-    expect(skipBtn).toBeInTheDocument();
-  });
-
-  it("clicking skip invokes onCancel", async () => {
-    const { onCancel } = renderOnboarding();
+  it("skip invokes onCancel only, leaving the temp workspace open", async () => {
+    // Leaving the temp workspace intact lands the user in the real
+    // workspace shell, not <EmptyState />. Closing it would defeat the
+    // purpose of the skip affordance.
+    const { onCancel, onComplete } = renderOnboarding();
     await flushMountEffects();
 
     fireEvent.click(screen.getByRole("button", { name: /skip onboarding/i }));
 
     expect(onCancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("clicking skip does NOT close the temp workspace", async () => {
-    // This is the deliberate spec: leaving the temp workspace intact lands
-    // the user in the real workspace shell, not <EmptyState />. Closing it
-    // would defeat the purpose of the skip affordance.
-    renderOnboarding();
-    await flushMountEffects();
-
-    fireEvent.click(screen.getByRole("button", { name: /skip onboarding/i }));
-
-    expect(mockCloseWorkspace).not.toHaveBeenCalled();
-  });
-
-  it("clicking skip does not invoke onComplete", async () => {
-    const { onComplete } = renderOnboarding();
-    await flushMountEffects();
-
-    fireEvent.click(screen.getByRole("button", { name: /skip onboarding/i }));
-
     expect(onComplete).not.toHaveBeenCalled();
+    expect(mockCloseWorkspace).not.toHaveBeenCalled();
   });
 
   it("unmount does not crash if a debounce timer is outstanding", async () => {

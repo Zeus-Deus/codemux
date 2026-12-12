@@ -120,12 +120,16 @@ describe("SkillsSection", () => {
 
   afterEach(() => cleanup());
 
-  it("calls loadSkills with force=true on mount", async () => {
+  it("force-loads skills, starts the file watcher, and shows the empty state on mount", async () => {
     listSkillsMock.mockResolvedValue([]);
     render(<SkillsSection projectRoot="/proj" />);
     await waitFor(() => {
       expect(listSkillsMock).toHaveBeenCalledWith("/proj", true, true);
     });
+    await waitFor(() => {
+      expect(startSkillsWatcher).toHaveBeenCalledWith("/proj", true);
+    });
+    expect(await screen.findByTestId("skills-empty")).toBeInTheDocument();
   });
 
   it("shows the loading state during the initial fetch", () => {
@@ -138,14 +142,6 @@ describe("SkillsSection", () => {
     render(<SkillsSection projectRoot={null} />);
     expect(screen.getByTestId("skills-loading")).toBeInTheDocument();
     resolveSkills([]);
-  });
-
-  it("shows the empty state when no skills are returned", async () => {
-    listSkillsMock.mockResolvedValue([]);
-    render(<SkillsSection projectRoot={null} />);
-    await waitFor(() => {
-      expect(screen.getByTestId("skills-empty")).toBeInTheDocument();
-    });
   });
 
   it("shows the error state when the fetch rejects", async () => {
@@ -208,24 +204,17 @@ describe("SkillsSection", () => {
     expect(screen.queryByText("beta")).not.toBeInTheDocument();
   });
 
-  it("Refresh button forces a re-fetch even when within TTL", async () => {
+  it("Refresh forces a re-fetch within TTL, and the plugin toggle re-fetches with the new flag", async () => {
     listSkillsMock.mockResolvedValue([]);
     render(<SkillsSection projectRoot={null} />);
     await waitFor(() => {
       expect(listSkillsMock).toHaveBeenCalledTimes(1);
     });
+    expect(listSkillsMock).toHaveBeenCalledWith(null, true, true);
 
     fireEvent.click(screen.getByRole("button", { name: /refresh skills/i }));
     await waitFor(() => {
       expect(listSkillsMock).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  it("toggling 'Include plugin-bundled skills' invalidates cache and re-fetches with the new flag", async () => {
-    listSkillsMock.mockResolvedValue([]);
-    render(<SkillsSection projectRoot={null} />);
-    await waitFor(() => {
-      expect(listSkillsMock).toHaveBeenCalledWith(null, true, true);
     });
 
     fireEvent.click(screen.getByTestId("include-plugins-switch"));
@@ -249,91 +238,27 @@ describe("SkillsSection", () => {
     });
   });
 
-  it("clicking Open file calls detectEditors then openInEditor with the file path", async () => {
+  it.each([
+    ["the first detected editor with no default IDE", null, ["code"], "code"],
+    // Cursor wins even though VS Code is detected first.
+    ["the configured default IDE", "cursor", ["code", "cursor"], "cursor"],
+    ["the first detected editor when the default is no longer installed", "uninstalled-editor", ["code"], "code"],
+  ])("Open file uses %s", async (_label, preferred, detected, expected) => {
+    if (preferred) setPreferredEditor(preferred);
     listSkillsMock.mockResolvedValue([
-      makeSkill({
-        id: "demo",
-        name: "demo-skill",
-        filePath: "/home/user/.claude/skills/demo/SKILL.md",
-      }),
+      makeSkill({ id: "demo", name: "demo-skill", filePath: "/skills/demo/SKILL.md" }),
     ]);
-    detectEditorsMock.mockResolvedValue([
-      { id: "code", name: "VS Code", binary: "code" },
-    ]);
+    detectEditorsMock.mockResolvedValue(
+      detected.map((id) => ({ id, name: id, binary: id })),
+    );
     openInEditorMock.mockResolvedValue(undefined);
 
     render(<SkillsSection projectRoot={null} />);
-    await waitFor(() => {
-      expect(screen.getByText("demo-skill")).toBeInTheDocument();
-    });
-
     fireEvent.click(
-      screen.getByRole("button", { name: /open demo-skill in editor/i }),
+      await screen.findByRole("button", { name: /open demo-skill in editor/i }),
     );
     await waitFor(() => {
-      expect(openInEditorMock).toHaveBeenCalledWith(
-        "code",
-        "/home/user/.claude/skills/demo/SKILL.md",
-      );
-    });
-  });
-
-  it("Open file honors the user's configured default IDE when set", async () => {
-    setPreferredEditor("cursor");
-    listSkillsMock.mockResolvedValue([
-      makeSkill({
-        id: "demo",
-        name: "demo-skill",
-        filePath: "/skills/demo/SKILL.md",
-      }),
-    ]);
-    detectEditorsMock.mockResolvedValue([
-      { id: "code", name: "VS Code", binary: "code" },
-      { id: "cursor", name: "Cursor", binary: "cursor" },
-    ]);
-    openInEditorMock.mockResolvedValue(undefined);
-
-    render(<SkillsSection projectRoot={null} />);
-    await waitFor(() => {
-      expect(screen.getByText("demo-skill")).toBeInTheDocument();
-    });
-
-    fireEvent.click(
-      screen.getByRole("button", { name: /open demo-skill in editor/i }),
-    );
-    await waitFor(() => {
-      // User picked Cursor in their settings — even though VS Code is
-      // the first detected, the preference wins.
-      expect(openInEditorMock).toHaveBeenCalledWith(
-        "cursor",
-        "/skills/demo/SKILL.md",
-      );
-    });
-  });
-
-  it("falls back to the first detected editor when the configured default is no longer installed", async () => {
-    setPreferredEditor("uninstalled-editor");
-    listSkillsMock.mockResolvedValue([
-      makeSkill({ id: "demo", name: "demo-skill" }),
-    ]);
-    detectEditorsMock.mockResolvedValue([
-      { id: "code", name: "VS Code", binary: "code" },
-    ]);
-    openInEditorMock.mockResolvedValue(undefined);
-
-    render(<SkillsSection projectRoot={null} />);
-    await waitFor(() => {
-      expect(screen.getByText("demo-skill")).toBeInTheDocument();
-    });
-
-    fireEvent.click(
-      screen.getByRole("button", { name: /open demo-skill in editor/i }),
-    );
-    await waitFor(() => {
-      expect(openInEditorMock).toHaveBeenCalledWith(
-        "code",
-        "/skills/demo/SKILL.md",
-      );
+      expect(openInEditorMock).toHaveBeenCalledWith(expected, "/skills/demo/SKILL.md");
     });
   });
 
@@ -456,14 +381,6 @@ describe("SkillsSection", () => {
     // Row stays rendered, just visually disabled.
     expect(screen.getByText("demo-skill")).toBeInTheDocument();
     expect(screen.getByTestId("skill-row-disabled-badge")).toBeInTheDocument();
-  });
-
-  it("starts the file watcher on mount", async () => {
-    listSkillsMock.mockResolvedValue([]);
-    render(<SkillsSection projectRoot="/proj" />);
-    await waitFor(() => {
-      expect(startSkillsWatcher).toHaveBeenCalledWith("/proj", true);
-    });
   });
 
   it("re-loads skills when a 'skills-changed' event fires", async () => {

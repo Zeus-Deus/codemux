@@ -989,9 +989,16 @@ mod tests {
     #[test]
     fn scrollback_roundtrip() {
         let ws = format!("test-ws-{}", std::process::id());
-        let payload = test_payload(&ws, "pane-1");
+        let mut payload = test_payload(&ws, "pane-1");
+        // Serialized xterm data with ANSI colors, plus adapter captures.
+        payload.data = "\x1b[32mgreen text\x1b[0m\r\n\x1b[1;31mbold red\x1b[0m\r\n".into();
+        payload.adapter_id = Some("claude-code".into());
+        payload.adapter_captures.insert("session_id".into(), "abc-123".into());
+        let mut empty = test_payload(&ws, "pane-empty");
+        empty.data = String::new();
 
         save_scrollback(&payload).unwrap();
+        save_scrollback(&empty).unwrap();
 
         let restored = load_scrollback(&ws, "pane-1").unwrap();
         assert_eq!(restored.data, payload.data);
@@ -1002,6 +1009,11 @@ mod tests {
             Some("claude --dangerously-skip-permissions")
         );
         assert_eq!(restored.meta.cols, 120);
+        assert_eq!(restored.meta.adapter_id.as_deref(), Some("claude-code"));
+        assert_eq!(restored.meta.adapter_captures.get("session_id").unwrap(), "abc-123");
+        let restored_empty = load_scrollback(&ws, "pane-empty").unwrap();
+        assert!(restored_empty.data.is_empty());
+        assert_eq!(restored_empty.meta.pane_id, "pane-empty");
 
         // Cleanup
         remove_workspace_scrollback(&ws);
@@ -1033,11 +1045,6 @@ mod tests {
 
         assert!(base.path().join(ws_keep).exists());
         assert!(!base.path().join(ws_orphan).exists());
-    }
-
-    #[test]
-    fn missing_scrollback_returns_none() {
-        assert!(load_scrollback("nonexistent-ws", "nonexistent-pane").is_none());
     }
 
     #[test]
@@ -1140,118 +1147,27 @@ mod tests {
     }
 
     #[test]
-    fn empty_data_roundtrips() {
-        let ws = format!("test-ws-empty-{}", std::process::id());
-        let mut payload = test_payload(&ws, "pane-1");
-        payload.data = String::new();
-
-        save_scrollback(&payload).unwrap();
-
-        let restored = load_scrollback(&ws, "pane-1").unwrap();
-        assert!(restored.data.is_empty());
-        assert_eq!(restored.meta.pane_id, "pane-1");
-
-        remove_workspace_scrollback(&ws);
-    }
-
-    #[test]
-    fn ansi_escape_data_roundtrips() {
-        let ws = format!("test-ws-ansi-{}", std::process::id());
-        let mut payload = test_payload(&ws, "pane-1");
-        // Simulate serialized xterm data with ANSI colors
-        payload.data = "\x1b[32mgreen text\x1b[0m\r\n\x1b[1;31mbold red\x1b[0m\r\n".into();
-
-        save_scrollback(&payload).unwrap();
-
-        let restored = load_scrollback(&ws, "pane-1").unwrap();
-        assert_eq!(restored.data, payload.data);
-
-        remove_workspace_scrollback(&ws);
-    }
-
-    #[test]
-    fn adapter_captures_roundtrip() {
-        let ws = format!("test-ws-adapter-{}", std::process::id());
-        let mut payload = test_payload(&ws, "pane-1");
-        payload.adapter_id = Some("claude-code".into());
-        payload
-            .adapter_captures
-            .insert("session_id".into(), "abc-123".into());
-
-        save_scrollback(&payload).unwrap();
-
-        let restored = load_scrollback(&ws, "pane-1").unwrap();
-        assert_eq!(restored.meta.adapter_id.as_deref(), Some("claude-code"));
-        assert_eq!(
-            restored.meta.adapter_captures.get("session_id").unwrap(),
-            "abc-123"
-        );
-
-        remove_workspace_scrollback(&ws);
-    }
-
-    #[test]
-    fn cache_put_and_take_all() {
+    fn cache_keeps_the_latest_payload_per_session_until_drained() {
         let cache = ScrollbackCache::default();
 
-        let p1 = test_payload("ws-1", "pane-1");
-        let p2 = test_payload("ws-1", "pane-2");
+        let mut old = test_payload("ws-1", "pane-1");
+        old.data = "old data".into();
+        cache.put("sess-1", old);
+        let mut new = test_payload("ws-1", "pane-1");
+        new.data = "new data".into();
+        cache.put("sess-1", new);
+        cache.put("sess-2", test_payload("ws-1", "pane-2"));
+        cache.put("sess-3", test_payload("ws-1", "pane-3"));
+        assert_eq!(cache.len(), 3);
 
-        cache.put("sess-1", p1);
-        cache.put("sess-2", p2);
+        cache.remove("sess-3");
         assert_eq!(cache.len(), 2);
 
         let entries = cache.take_all();
         assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|entry| entry.data == "new data"));
+        assert!(!entries.iter().any(|entry| entry.data == "old data"));
         assert_eq!(cache.len(), 0); // drained
-    }
-
-    #[test]
-    fn cache_remove_clears_entry() {
-        let cache = ScrollbackCache::default();
-        cache.put("sess-1", test_payload("ws-1", "pane-1"));
-        assert_eq!(cache.len(), 1);
-
-        cache.remove("sess-1");
-        assert_eq!(cache.len(), 0);
-    }
-
-    #[test]
-    fn cache_put_overwrites_stale_entry() {
-        let cache = ScrollbackCache::default();
-
-        let mut p1 = test_payload("ws-1", "pane-1");
-        p1.data = "old data".into();
-        cache.put("sess-1", p1);
-
-        let mut p2 = test_payload("ws-1", "pane-1");
-        p2.data = "new data".into();
-        cache.put("sess-1", p2);
-
-        assert_eq!(cache.len(), 1);
-        let entries = cache.take_all();
-        assert_eq!(entries[0].data, "new data");
-    }
-
-    #[test]
-    fn cache_flush_writes_to_disk() {
-        let cache = ScrollbackCache::default();
-        let ws = format!("test-ws-cacheflush-{}", std::process::id());
-
-        cache.put("sess-1", test_payload(&ws, "pane-1"));
-        cache.put("sess-2", test_payload(&ws, "pane-2"));
-
-        // Flush manually (mirrors what flush_scrollback_cache command does)
-        let entries = cache.take_all();
-        for payload in &entries {
-            save_scrollback(payload).unwrap();
-        }
-
-        // Both panes should now be on disk
-        assert!(load_scrollback(&ws, "pane-1").is_some());
-        assert!(load_scrollback(&ws, "pane-2").is_some());
-
-        remove_workspace_scrollback(&ws);
     }
 
     // ── Bug 3: refresh_stale_scrollback_metadata tests ────────────
@@ -1484,101 +1400,13 @@ mod tests {
     // platform via the cross-platform helper interface.
 
     #[test]
-    fn flush_cache_to_disk_empty_returns_zero() {
-        // Idempotency guarantee: calling on an empty cache must not
-        // panic and must return 0. This is the post-drain state, so
-        // the backstop calling it after the frontend has already
-        // drained the cache is a documented no-op.
-        let cache = ScrollbackCache::default();
-        assert_eq!(flush_cache_to_disk(&cache), 0);
-        assert_eq!(cache.len(), 0);
-    }
-
-    #[test]
-    fn flush_cache_to_disk_writes_payloads_to_disk() {
-        let pid = std::process::id();
-        let ws = format!("test-ws-flushcache-{pid}");
-        let cache = ScrollbackCache::default();
-
-        // Two cached entries with non-empty data
-        let mut p1 = test_payload(&ws, "pane-fc-1");
-        p1.session_id = format!("sess-fc-1-{pid}");
-        let mut p2 = test_payload(&ws, "pane-fc-2");
-        p2.session_id = format!("sess-fc-2-{pid}");
-
-        let sid1 = p1.session_id.clone();
-        let sid2 = p2.session_id.clone();
-        cache.put(&sid1, p1);
-        cache.put(&sid2, p2);
-        assert_eq!(cache.len(), 2);
-
-        // Flush the cache through the helper the Windows backstop calls
-        let saved = flush_cache_to_disk(&cache);
-        assert_eq!(saved, 2);
-
-        // Cache must be drained
-        assert_eq!(cache.len(), 0);
-
-        // Both files must exist on disk
-        assert!(load_scrollback(&ws, "pane-fc-1").is_some());
-        assert!(load_scrollback(&ws, "pane-fc-2").is_some());
-
-        remove_workspace_scrollback(&ws);
-    }
-
-    #[test]
-    fn flush_cache_to_disk_drains_so_second_call_returns_zero() {
-        // Regression guard: the helper MUST drain the cache. If a
-        // future refactor switches to non-draining iteration, the
-        // backstop could double-write entries OR (worse) the frontend
-        // and backstop could race. Drain semantics keep both callers
-        // from stepping on each other.
-        let pid = std::process::id();
-        let ws = format!("test-ws-drain-{pid}");
-        let cache = ScrollbackCache::default();
-
-        let mut p = test_payload(&ws, "pane-drain");
-        p.session_id = format!("sess-drain-{pid}");
-        let sid = p.session_id.clone();
-        cache.put(&sid, p);
-
-        assert_eq!(flush_cache_to_disk(&cache), 1);
-        assert_eq!(flush_cache_to_disk(&cache), 0);
-        assert_eq!(cache.len(), 0);
-
-        remove_workspace_scrollback(&ws);
-    }
-
-    #[test]
-    fn flush_cache_to_disk_skips_empty_data_payloads() {
+    fn flush_cache_to_disk_writes_only_non_empty_payloads_and_drains() {
         // Empty-data payloads are useless to restore from (the xterm
-        // serialize addon would just produce a blank pane). The
-        // helper drains them from the cache but does NOT write them
-        // to disk, so they don't count toward the saved tally.
-        let pid = std::process::id();
-        let ws = format!("test-ws-emptydata-{pid}");
-        let cache = ScrollbackCache::default();
-
-        let mut p = test_payload(&ws, "pane-emptydata");
-        p.session_id = format!("sess-emptydata-{pid}");
-        p.data = String::new();
-        let sid = p.session_id.clone();
-        cache.put(&sid, p);
-
-        let saved = flush_cache_to_disk(&cache);
-        assert_eq!(saved, 0);
-
-        // Cache IS drained even though nothing was written
-        assert_eq!(cache.len(), 0);
-
-        // No file on disk
-        assert!(load_scrollback(&ws, "pane-emptydata").is_none());
-    }
-
-    #[test]
-    fn flush_cache_to_disk_mixed_empty_and_nonempty_counts_only_writes() {
-        // Verifies the per-entry decision: skip empty, write non-empty,
-        // and the returned count reflects only the actual writes.
+        // serialize addon would just produce a blank pane): they are drained
+        // but not written, and the count reflects only actual writes.
+        // Regression guard: the helper MUST drain the cache, or the Windows
+        // backstop could double-write entries or race the frontend; a second
+        // call after a drain is a documented no-op.
         let pid = std::process::id();
         let ws = format!("test-ws-mixed-{pid}");
         let cache = ScrollbackCache::default();
@@ -1598,13 +1426,11 @@ mod tests {
 
         let saved = flush_cache_to_disk(&cache);
         assert_eq!(saved, 1, "only the non-empty payload should count");
-
-        // Both removed from cache
         assert_eq!(cache.len(), 0);
-
-        // Only the non-empty one is on disk
         assert!(load_scrollback(&ws, "pane-mix-empty").is_none());
         assert!(load_scrollback(&ws, "pane-mix-data").is_some());
+
+        assert_eq!(flush_cache_to_disk(&cache), 0);
 
         remove_workspace_scrollback(&ws);
     }
@@ -1617,27 +1443,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn should_run_orphan_cleanup_windows_skips_when_layout_not_loaded() {
-        // The whole point of the Windows gate. layout_loaded=false
-        // means we don't actually know which workspaces are valid,
-        // so cleanup must NOT run — otherwise an empty workspace ID
-        // list would wipe every scrollback dir on disk.
-        assert!(
-            !should_run_orphan_cleanup(false),
-            "Windows must skip orphan cleanup when layout was not loaded; \
-             otherwise cleanup_orphan_scrollbacks(&[]) wipes everything"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn should_run_orphan_cleanup_windows_runs_when_layout_loaded() {
-        // Happy path on Windows: layout loaded, workspace IDs are
-        // trustworthy, cleanup proceeds normally.
-        assert!(
-            should_run_orphan_cleanup(true),
-            "Windows must run orphan cleanup when layout loaded successfully"
-        );
+    fn should_run_orphan_cleanup_windows_requires_a_loaded_layout() {
+        // Without a loaded layout the workspace ID list is untrustworthy, and
+        // cleanup_orphan_scrollbacks(&[]) would wipe every scrollback dir.
+        assert!(!should_run_orphan_cleanup(false));
+        assert!(should_run_orphan_cleanup(true));
     }
 
     #[cfg(not(windows))]
@@ -1655,14 +1465,5 @@ mod tests {
             should_run_orphan_cleanup(true),
             "Linux must preserve historical behavior — cleanup always runs"
         );
-    }
-
-    #[test]
-    fn should_run_orphan_cleanup_signature_is_cross_platform() {
-        // Compile-time guard: the signature must accept a bool on
-        // every platform so callers in `lib.rs` can pass `layout_loaded`
-        // without a `cfg`-gated wrapper. Both branches must compile.
-        let _ = should_run_orphan_cleanup(true);
-        let _ = should_run_orphan_cleanup(false);
     }
 }

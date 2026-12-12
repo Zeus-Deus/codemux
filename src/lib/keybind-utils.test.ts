@@ -27,97 +27,53 @@ function fakeEvent(overrides: Partial<KeyboardEvent>): KeyboardEvent {
 }
 
 describe("normalizeKeyCombo", () => {
-  it("normalizes Ctrl+letter to uppercase", () => {
-    expect(normalizeKeyCombo(fakeEvent({ ctrlKey: true, key: "k" }))).toBe("Ctrl+K");
-  });
-
-  it("normalizes Ctrl+Shift+letter", () => {
-    expect(normalizeKeyCombo(fakeEvent({ ctrlKey: true, shiftKey: true, key: "D" }))).toBe("Ctrl+Shift+D");
-  });
-
-  it("normalizes Ctrl+digit", () => {
-    expect(normalizeKeyCombo(fakeEvent({ ctrlKey: true, key: "1" }))).toBe("Ctrl+1");
-  });
-
-  it("normalizes Escape with no modifiers", () => {
-    expect(normalizeKeyCombo(fakeEvent({ key: "Escape" }))).toBe("Escape");
-  });
-
-  it("normalizes Ctrl+bracket keys", () => {
-    expect(normalizeKeyCombo(fakeEvent({ ctrlKey: true, key: "]" }))).toBe("Ctrl+]");
-    expect(normalizeKeyCombo(fakeEvent({ ctrlKey: true, key: "[" }))).toBe("Ctrl+[");
-  });
-
-  it("normalizes Ctrl+Backspace", () => {
-    expect(normalizeKeyCombo(fakeEvent({ ctrlKey: true, key: "Backspace" }))).toBe("Ctrl+Backspace");
-  });
-
-  it("normalizes Alt+Ctrl+Shift in alphabetical modifier order", () => {
-    expect(
-      normalizeKeyCombo(fakeEvent({ altKey: true, ctrlKey: true, shiftKey: true, key: "X" })),
-    ).toBe("Alt+Ctrl+Shift+X");
-  });
-
-  it("returns empty string for modifier-only presses", () => {
-    expect(normalizeKeyCombo(fakeEvent({ key: "Control", ctrlKey: true }))).toBe("");
-    expect(normalizeKeyCombo(fakeEvent({ key: "Shift", shiftKey: true }))).toBe("");
-    expect(normalizeKeyCombo(fakeEvent({ key: "Alt", altKey: true }))).toBe("");
-  });
-
-  it("normalizes space key", () => {
-    expect(normalizeKeyCombo(fakeEvent({ ctrlKey: true, key: " " }))).toBe("Ctrl+Space");
+  it.each([
+    [{ ctrlKey: true, key: "k" }, "Ctrl+K"],
+    [{ ctrlKey: true, shiftKey: true, key: "D" }, "Ctrl+Shift+D"],
+    [{ ctrlKey: true, key: "1" }, "Ctrl+1"],
+    [{ key: "Escape" }, "Escape"],
+    [{ ctrlKey: true, key: "]" }, "Ctrl+]"],
+    [{ ctrlKey: true, key: "[" }, "Ctrl+["],
+    [{ ctrlKey: true, key: "Backspace" }, "Ctrl+Backspace"],
+    // Modifiers in alphabetical order.
+    [{ altKey: true, ctrlKey: true, shiftKey: true, key: "X" }, "Alt+Ctrl+Shift+X"],
+    [{ ctrlKey: true, key: " " }, "Ctrl+Space"],
+    // Modifier-only presses produce no combo.
+    [{ key: "Control", ctrlKey: true }, ""],
+    [{ key: "Shift", shiftKey: true }, ""],
+    [{ key: "Alt", altKey: true }, ""],
+  ] as [Partial<KeyboardEvent>, string][])("%j → %j", (event, expected) => {
+    expect(normalizeKeyCombo(fakeEvent(event))).toBe(expected);
   });
 });
 
 describe("parseKeyCombo", () => {
-  it("parses simple Ctrl+key", () => {
-    expect(parseKeyCombo("Ctrl+K")).toEqual({ alt: false, ctrl: true, shift: false, key: "K" });
-  });
-
-  it("parses Ctrl+Shift+key", () => {
-    expect(parseKeyCombo("Ctrl+Shift+D")).toEqual({ alt: false, ctrl: true, shift: true, key: "D" });
-  });
-
-  it("parses standalone Escape", () => {
-    expect(parseKeyCombo("Escape")).toEqual({ alt: false, ctrl: false, shift: false, key: "Escape" });
-  });
-
-  it("parses Alt+Ctrl+Shift+key", () => {
-    expect(parseKeyCombo("Alt+Ctrl+Shift+X")).toEqual({ alt: true, ctrl: true, shift: true, key: "X" });
-  });
-
-  it("parses the '+' key itself without dropping it", () => {
+  it.each([
+    ["Ctrl+K", { alt: false, ctrl: true, shift: false, key: "K" }],
+    ["Ctrl+Shift+D", { alt: false, ctrl: true, shift: true, key: "D" }],
+    ["Escape", { alt: false, ctrl: false, shift: false, key: "Escape" }],
+    ["Alt+Ctrl+Shift+X", { alt: true, ctrl: true, shift: true, key: "X" }],
     // "+" is both the modifier delimiter and a valid key — splitting on "+"
     // dropped the key entirely.
-    expect(parseKeyCombo("+")).toEqual({ alt: false, ctrl: false, shift: false, key: "+" });
-    expect(parseKeyCombo("Ctrl++")).toEqual({ alt: false, ctrl: true, shift: false, key: "+" });
-    expect(parseKeyCombo("Ctrl+Shift++")).toEqual({ alt: false, ctrl: true, shift: true, key: "+" });
+    ["+", { alt: false, ctrl: false, shift: false, key: "+" }],
+    ["Ctrl++", { alt: false, ctrl: true, shift: false, key: "+" }],
+    ["Ctrl+Shift++", { alt: false, ctrl: true, shift: true, key: "+" }],
+  ])("parses %j", (combo, expected) => {
+    expect(parseKeyCombo(combo)).toEqual(expected);
   });
 });
 
 describe("matchesKeyCombo", () => {
-  it("matches Ctrl+K", () => {
-    expect(matchesKeyCombo(fakeEvent({ ctrlKey: true, key: "k" }), "Ctrl+K")).toBe(true);
-  });
-
-  it("rejects wrong modifier", () => {
-    expect(matchesKeyCombo(fakeEvent({ ctrlKey: true, shiftKey: true, key: "k" }), "Ctrl+K")).toBe(false);
-  });
-
-  it("rejects wrong key", () => {
-    expect(matchesKeyCombo(fakeEvent({ ctrlKey: true, key: "j" }), "Ctrl+K")).toBe(false);
-  });
-
-  it("matches Escape", () => {
-    expect(matchesKeyCombo(fakeEvent({ key: "Escape" }), "Escape")).toBe(true);
-  });
-
-  it("matches Ctrl+Backspace", () => {
-    expect(matchesKeyCombo(fakeEvent({ ctrlKey: true, key: "Backspace" }), "Ctrl+Backspace")).toBe(true);
-  });
-
-  it("returns false for empty combo", () => {
-    expect(matchesKeyCombo(fakeEvent({ key: "a" }), "")).toBe(false);
+  it.each([
+    [{ ctrlKey: true, key: "k" }, "Ctrl+K", true],
+    [{ ctrlKey: true, shiftKey: true, key: "k" }, "Ctrl+K", false],
+    [{ ctrlKey: true, key: "j" }, "Ctrl+K", false],
+    [{ key: "Escape" }, "Escape", true],
+    [{ ctrlKey: true, key: "Backspace" }, "Ctrl+Backspace", true],
+    [{ key: "a" }, "", false],
+    [{ key: "+" }, "+", true],
+  ] as [Partial<KeyboardEvent>, string, boolean][])("%j against %j → %s", (event, combo, expected) => {
+    expect(matchesKeyCombo(fakeEvent(event), combo)).toBe(expected);
   });
 
   it("round-trips a '+' key binding (e.g. zoom in)", () => {
@@ -125,24 +81,14 @@ describe("matchesKeyCombo", () => {
     // The producer encodes Ctrl + "+" as "Ctrl++"; the matcher must accept it.
     expect(normalizeKeyCombo(ev)).toBe("Ctrl++");
     expect(matchesKeyCombo(ev, "Ctrl++")).toBe(true);
-    expect(matchesKeyCombo(fakeEvent({ key: "+" }), "+")).toBe(true);
   });
 });
 
 describe("isModifierOnly", () => {
-  it("returns true for Control", () => {
-    expect(isModifierOnly(fakeEvent({ key: "Control" }))).toBe(true);
-  });
-
-  it("returns true for Shift", () => {
-    expect(isModifierOnly(fakeEvent({ key: "Shift" }))).toBe(true);
-  });
-
-  it("returns false for regular key", () => {
-    expect(isModifierOnly(fakeEvent({ key: "a" }))).toBe(false);
-  });
-
-  it("returns false for Escape", () => {
-    expect(isModifierOnly(fakeEvent({ key: "Escape" }))).toBe(false);
-  });
+  it.each([["Control", true], ["Shift", true], ["a", false], ["Escape", false]])(
+    "%s → %s",
+    (key, expected) => {
+      expect(isModifierOnly(fakeEvent({ key }))).toBe(expected);
+    },
+  );
 });

@@ -74,16 +74,11 @@ describe("ResourceMonitor detail level", () => {
     cleanup();
   });
 
-  it("asks for a summary while the popover is closed", async () => {
+  it("asks for a summary while the popover is closed, and detail once it opens", async () => {
     renderMonitor();
     await waitFor(() => expect(getResourceMetricsMock).toHaveBeenCalled());
     expect(getResourceMetricsMock).toHaveBeenCalledWith(false);
     expect(getResourceMetricsMock).not.toHaveBeenCalledWith(true);
-  });
-
-  it("asks for detail as soon as the popover opens", async () => {
-    renderMonitor();
-    await waitFor(() => expect(getResourceMetricsMock).toHaveBeenCalled());
 
     fireEvent.click(screen.getByRole("button", { name: "Resource monitor" }));
     await waitFor(() =>

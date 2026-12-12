@@ -322,33 +322,25 @@ describe("AppShell rendering gates", () => {
     expect(view.getByTestId("add-project-sheet")).toBe(sheet);
   });
 
-  it("renders EmptyState when there are no workspaces and no active draft", () => {
-    hasWorkspacesFlag = false;
-    enableLazyFlag = false;
-    activeDraftId = null;
+  it.each([
+    ["EmptyState with no workspaces and no active draft", { workspaces: false, lazy: false, chat: false, draft: null }, "empty-state"],
+    ["EmptyState when lazy is OFF even if an active draft somehow exists", { workspaces: false, lazy: false, chat: false, draft: "d-1" }, "empty-state"],
+    ["WorkspaceMain when lazy is ON and an active draft exists with zero workspaces", { workspaces: false, lazy: true, chat: false, draft: "d-1" }, "workspace-main"],
+    ["EmptyState when lazy creation is on but agent chat is off", { workspaces: false, lazy: true, chat: false, draft: null }, "empty-state"],
+    ["WorkspaceMain when workspaces exist regardless of the lazy flag", { workspaces: true, lazy: false, chat: false, draft: null }, "workspace-main"],
+  ])("renders %s", (_label, c, shown) => {
+    hasWorkspacesFlag = c.workspaces;
+    enableLazyFlag = c.lazy;
+    enableAgentChatFlag = c.chat;
+    activeDraftId = c.draft;
     const { getByTestId, queryByTestId } = render(<AppShell />);
-    expect(getByTestId("empty-state")).toBeInTheDocument();
-    expect(queryByTestId("workspace-main")).toBeNull();
-  });
-
-  it("renders EmptyState when lazy is OFF even if an active draft somehow exists", () => {
-    hasWorkspacesFlag = false;
-    enableLazyFlag = false;
-    activeDraftId = "d-1";
-    const { getByTestId, queryByTestId } = render(<AppShell />);
-    expect(getByTestId("empty-state")).toBeInTheDocument();
-    expect(queryByTestId("workspace-main")).toBeNull();
-  });
-
-  it("bypasses EmptyState when lazy is ON AND an active draft exists with zero workspaces", () => {
-    hasWorkspacesFlag = false;
-    enableLazyFlag = true;
-    activeDraftId = "d-1";
-    const { getByTestId, queryByTestId } = render(<AppShell />);
-    expect(getByTestId("workspace-main")).toBeInTheDocument();
-    expect(queryByTestId("empty-state")).toBeNull();
-    expect(getByTestId("app-sidebar")).toBeInTheDocument();
-    expect(getByTestId("title-bar")).toBeInTheDocument();
+    expect(getByTestId(shown)).toBeInTheDocument();
+    const other = shown === "empty-state" ? "workspace-main" : "empty-state";
+    expect(queryByTestId(other)).toBeNull();
+    if (shown === "workspace-main") {
+      expect(getByTestId("app-sidebar")).toBeInTheDocument();
+      expect(getByTestId("title-bar")).toBeInTheDocument();
+    }
   });
 
   it("shows the boot splash, not EmptyState, while the lazy Home draft is pending", () => {
@@ -387,34 +379,13 @@ describe("AppShell rendering gates", () => {
     expect(shell()).not.toHaveClass("motion-safe:animate-in");
   });
 
-  it("keeps the boot splash up until feature flags have loaded", () => {
-    hasWorkspacesFlag = false;
-    flagsLoadedFlag = false;
+  it.each([
+    ["feature flags have loaded", () => (flagsLoadedFlag = false)],
+    ["app state and settings load", () => (appStateReady = false)],
+  ])("keeps the boot splash up, not EmptyState, until %s", (_label, arrange) => {
+    arrange();
     const { getByRole, queryByTestId } = render(<AppShell />);
     expect(getByRole("status", { name: "Loading Codemux" })).toBeInTheDocument();
-    expect(queryByTestId("empty-state")).toBeNull();
-  });
-
-  it("shows EmptyState when lazy creation is on but agent chat is off", () => {
-    hasWorkspacesFlag = false;
-    enableLazyFlag = true;
-    enableAgentChatFlag = false;
-    const { getByTestId } = render(<AppShell />);
-    expect(getByTestId("empty-state")).toBeInTheDocument();
-  });
-
-  it("uses the boot splash while app state and settings load", () => {
-    appStateReady = false;
-    const { getByRole } = render(<AppShell />);
-    expect(getByRole("status", { name: "Loading Codemux" })).toBeInTheDocument();
-  });
-
-  it("renders WorkspaceMain when workspaces exist regardless of the lazy flag", () => {
-    hasWorkspacesFlag = true;
-    enableLazyFlag = false;
-    activeDraftId = null;
-    const { getByTestId, queryByTestId } = render(<AppShell />);
-    expect(getByTestId("workspace-main")).toBeInTheDocument();
     expect(queryByTestId("empty-state")).toBeNull();
   });
 

@@ -97,37 +97,20 @@ describe("useFeatureFlags", () => {
     expect(s.loaded).toBe(true);
   });
 
-  it("setAgentChatEnabled(true) calls set_agent_chat_enabled and flips both flags", async () => {
-    setOptedOut();
-    invokeMock.mockResolvedValueOnce(undefined);
-
-    await useFeatureFlags.getState().setAgentChatEnabled(true);
-
-    expect(invokeMock).toHaveBeenCalledWith("set_agent_chat_enabled", {
-      enabled: true,
-    });
-    const s = useFeatureFlags.getState();
-    expect(s.enableAgentChat).toBe(true);
-    expect(s.enableLazyWorkspaceCreation).toBe(true);
-  });
-
-  it("setAgentChatEnabled(false) flips both flags off in lockstep", async () => {
-    // Start with the toggle on.
+  it.each([true, false])("setAgentChatEnabled(%s) persists and flips both flags in lockstep", async (enabled) => {
     useFeatureFlags.setState({
-      enableAgentChat: true,
-      enableLazyWorkspaceCreation: true,
+      enableAgentChat: !enabled,
+      enableLazyWorkspaceCreation: !enabled,
       loaded: true,
     });
     invokeMock.mockResolvedValueOnce(undefined);
 
-    await useFeatureFlags.getState().setAgentChatEnabled(false);
+    await useFeatureFlags.getState().setAgentChatEnabled(enabled);
 
-    expect(invokeMock).toHaveBeenCalledWith("set_agent_chat_enabled", {
-      enabled: false,
-    });
+    expect(invokeMock).toHaveBeenCalledWith("set_agent_chat_enabled", { enabled });
     const s = useFeatureFlags.getState();
-    expect(s.enableAgentChat).toBe(false);
-    expect(s.enableLazyWorkspaceCreation).toBe(false);
+    expect(s.enableAgentChat).toBe(enabled);
+    expect(s.enableLazyWorkspaceCreation).toBe(enabled);
   });
 
   it("setAgentChatEnabled propagates the backend error and does not mutate state", async () => {

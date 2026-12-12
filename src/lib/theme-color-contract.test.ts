@@ -26,38 +26,30 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
+// Read the tree once for all three source scans.
+const root = resolve(process.cwd());
+const sources = sourceFiles(resolve(root, "src")).map((file) => ({
+  file,
+  contents: readFileSync(file, "utf8"),
+}));
+
+function hitsFor(pattern: RegExp): string[] {
+  return sources.flatMap(({ file, contents }) =>
+    [...contents.matchAll(pattern)].map((match) => `${relative(root, file)}:${match[0]}`),
+  );
+}
+
 describe("theme color contract", () => {
   it("contains no raw Tailwind palette utilities in production components", () => {
-    const root = resolve(process.cwd());
-    const hits = sourceFiles(resolve(root, "src")).flatMap((file) => {
-      const contents = readFileSync(file, "utf8");
-      return [...contents.matchAll(RAW_PALETTE_UTILITY)].map((match) =>
-        `${relative(root, file)}:${match[0]}`,
-      );
-    });
-    expect(hits).toEqual([]);
+    expect(hitsFor(RAW_PALETTE_UTILITY)).toEqual([]);
   });
 
   it("never fades text ink below the subtle floor", () => {
-    const root = resolve(process.cwd());
-    const hits = sourceFiles(resolve(root, "src")).flatMap((file) => {
-      const contents = readFileSync(file, "utf8");
-      return [...contents.matchAll(FADED_TEXT_INK)].map((match) =>
-        `${relative(root, file)}:${match[0]}`,
-      );
-    });
-    expect(hits).toEqual([]);
+    expect(hitsFor(FADED_TEXT_INK)).toEqual([]);
   });
 
   it("never fades a text span with opacity", () => {
-    const root = resolve(process.cwd());
-    const hits = sourceFiles(resolve(root, "src")).flatMap((file) => {
-      const contents = readFileSync(file, "utf8");
-      return [...contents.matchAll(FADED_TEXT_SPAN)].map((match) =>
-        `${relative(root, file)}:${match[0]}`,
-      );
-    });
-    expect(hits).toEqual([]);
+    expect(hitsFor(FADED_TEXT_SPAN)).toEqual([]);
   });
 
   it.each(BUILT_IN_THEMES.map((theme) => [theme.id, theme] as const))(

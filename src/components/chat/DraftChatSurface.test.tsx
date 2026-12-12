@@ -505,17 +505,20 @@ describe("DraftChatSurface", () => {
       expect(getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
     });
 
-    it("marks the pane ready on mount so a workspace-switch trace can settle", () => {
-      // The draft surface has no transcript to hydrate: it is ready as soon
-      // as it mounts. Without this mark a switch that lands on the draft view
-      // would close its trace only via the post-paint grace timer.
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
+    // The draft surface has no transcript to hydrate: it is ready as soon as
+    // it mounts. Without this mark a switch that lands on the draft view
+    // would close its trace only via the post-paint grace timer. A home
+    // draft has no workspace identity yet, so its mark is untargeted.
+    it.each([
+      ["home", undefined],
+      ["existing_workspace", "ws-1"],
+    ] as const)("marks the pane ready on mount, scoped for %s drafts", (kind, target) => {
+      const store = useChatDraftStore.getState();
+      const draft = kind === "home" ? store.getOrCreateHomeDraft() : store.getOrCreateProjectDraft("/repo");
+      if (target) store.updateDraftTarget(draft.draftId, { kind: "existing_workspace", workspaceId: target });
+      store.setActiveDraft(draft.draftId);
       renderSurface();
-      // Home draft: no workspace identity yet, so the mark is untargeted.
-      expect(markPaneReady).toHaveBeenCalledWith("agent-chat", {
-        target: undefined,
-      });
+      expect(markPaneReady).toHaveBeenCalledWith("agent-chat", { target });
     });
 
     it("fetches the catalog for a draft still waiting on its first model", () => {
@@ -533,29 +536,7 @@ describe("DraftChatSurface", () => {
       expect(refreshCapabilitiesForIntent).toHaveBeenCalledWith("opencode");
     });
 
-    it("scopes the pane-ready mark to the targeted workspace for existing_workspace drafts", () => {
-      const store = useChatDraftStore.getState();
-      const draft = store.getOrCreateProjectDraft("/repo");
-      store.updateDraftTarget(draft.draftId, {
-        kind: "existing_workspace",
-        workspaceId: "ws-1",
-      });
-      store.setActiveDraft(draft.draftId);
-      renderSurface();
-      expect(markPaneReady).toHaveBeenCalledWith("agent-chat", {
-        target: "ws-1",
-      });
-    });
-
-    it("renders the home-landing wrapper + composer when a draft is active", () => {
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { container, getByRole } = renderSurface();
-      expect(getByRole("heading", { name: "What should we work on?" })).toBeInTheDocument();
-      expect(container.querySelector("textarea")).not.toBeNull();
-    });
-
-    it("renders a pane-header band above the chat-home so the draft is not missing chrome", () => {
+    it("renders a pane-header band above the home landing + composer so the draft is not missing chrome", () => {
       // Regression guard for the "Image 53" bug: a freshly opened
       // project landed on the draft chat-home with no pane header
       // at all, while Images 54/55 showed an "Agent Chat" band.
@@ -563,15 +544,21 @@ describe("DraftChatSurface", () => {
       // border) so the two views match.
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { getByTestId } = renderSurface();
+      const { container, getByTestId, getByRole } = renderSurface();
+      const headline = getByRole("heading", { name: "What should we work on?" });
+      expect(container.querySelector("textarea")).not.toBeNull();
       const header = getByTestId("draft-surface-header");
-      expect(header).toBeInTheDocument();
       expect(header.textContent).toContain("Agent Chat");
       // The band is the shared primitive's in-flow variant — same height
       // and same rule as the materialized pane's header, which is the
       // whole point of borrowing the silhouette.
       expect(header).toHaveAttribute("data-slot", "panel-header");
       expect(header).toHaveAttribute("data-variant", "inline");
+      // Visual hierarchy: if these flipped, the header would render under
+      // the centered headline.
+      expect(header.compareDocumentPosition(headline)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
     });
 
     it("suppresses the header band in GUI chrome (Agent Chat Beta ON) — the titlebar draft pill covers it", async () => {
@@ -587,33 +574,6 @@ describe("DraftChatSurface", () => {
       } finally {
         useFeatureFlags.setState({ enableAgentChat: false });
       }
-    });
-
-    it("the header band sits ABOVE the home landing in DOM order", () => {
-      // Visual hierarchy: the header is the first child of the
-      // surface root; the chat-home wrapper comes after. If these
-      // are flipped the header would render under the centered
-      // headline.
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { container } = renderSurface();
-      const root = container.firstElementChild as HTMLElement;
-      const header = root.querySelector('[data-testid="draft-surface-header"]');
-      const headline = root.querySelector("h1");
-      expect(header).not.toBeNull();
-      expect(headline).not.toBeNull();
-      expect(header!.compareDocumentPosition(headline!)).toBe(
-        Node.DOCUMENT_POSITION_FOLLOWING,
-      );
-    });
-
-    it("seeds the composer textarea with the draft's inputDraft", () => {
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().updateDraftInput(draft.draftId, "typed so far");
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { container } = renderSurface();
-      const ta = container.querySelector("textarea") as HTMLTextAreaElement;
-      expect(ta.value).toBe("typed so far");
     });
 
     // Step 8 Stage 2.1 — regression for the bug where DraftChatSurface
@@ -686,23 +646,6 @@ describe("DraftChatSurface", () => {
       });
     });
 
-    it("the inline mirror chip vanishes when the file token is removed from the draft text", () => {
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      useAgentChatStore.getState().addStagedAttachment(draft.threadId, {
-        id: "att-regression-2",
-        kind: "file",
-        ref: "/repo/src/lib/utils.ts",
-        metadata: { label: "utils.ts" },
-      });
-      // Empty draft means no `@utils.ts` token → no inline chip even
-      // though the slice still has the attachment.
-      const { queryByTestId } = renderSurface();
-      expect(
-        queryByTestId("composer-attachment-token-utils.ts"),
-      ).toBeNull();
-    });
-
     it("surfaces the draft's lastSendError in the composer banner", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().markSendFailed(draft.draftId, "boom");
@@ -726,38 +669,7 @@ describe("DraftChatSurface", () => {
       // submit into the existing workspace — seeding to `project`
       // would make send spawn a fresh worktree, doubling the
       // workspace.
-      const appStateStub = {
-        schema_version: 1,
-        active_workspace_id: "ws-whatsapp",
-        workspaces: [
-          {
-            workspace_id: "ws-whatsapp",
-            title: "whatsapp-intake-bot",
-            workspace_type: "standard",
-            cwd: "/projects/whatsapp-intake-bot",
-            git_branch: "main",
-            git_ahead: 0,
-            git_behind: 0,
-            git_additions: 0,
-            git_deletions: 0,
-            git_changed_files: 0,
-            notification_count: 0,
-            notifications_muted: false,
-            latest_agent_state: null,
-            worktree_path: null,
-            project_root: "/projects/whatsapp-intake-bot",
-            pr_number: null,
-            pr_state: null,
-            pr_url: null,
-            linked_issue: null,
-            tabs: [],
-            active_tab_id: "",
-            active_surface_id: "",
-            surfaces: [],
-          },
-        ],
-      } as unknown as Parameters<typeof useAppStore.setState>[0];
-      useAppStore.setState({ appState: appStateStub as never });
+      seedActiveProjectWorkspace();
 
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
@@ -767,14 +679,14 @@ describe("DraftChatSurface", () => {
       // on the first effect pass. The ThreadScopeRow stub now reports
       // the resolved project path instead of no project.
       const stub = await findByTestId("thread-scope-row-stub");
-      expect(stub.dataset.projectPath).toBe("/projects/whatsapp-intake-bot");
+      expect(stub.dataset.projectPath).toBe("/projects/active");
       // Store is persistently flipped to existing_workspace so the
       // send path reuses the active workspace rather than creating a
       // new one.
       const after = useChatDraftStore.getState().draftsById[draft.draftId];
       expect(after?.target).toEqual({
         kind: "existing_workspace",
-        workspaceId: "ws-whatsapp",
+        workspaceId: "ws-active",
       });
     });
 
@@ -782,38 +694,7 @@ describe("DraftChatSurface", () => {
       // Active workspace's project_root IS the home directory — this
       // is the "bare Home landing" case, not a real project context.
       // getHomeDir is mocked to "/home/user" at the top of the file.
-      const appStateStub = {
-        schema_version: 1,
-        active_workspace_id: "ws-home",
-        workspaces: [
-          {
-            workspace_id: "ws-home",
-            title: "home",
-            workspace_type: "standard",
-            cwd: "/home/user",
-            git_branch: "",
-            git_ahead: 0,
-            git_behind: 0,
-            git_additions: 0,
-            git_deletions: 0,
-            git_changed_files: 0,
-            notification_count: 0,
-            notifications_muted: false,
-            latest_agent_state: null,
-            worktree_path: null,
-            project_root: "/home/user",
-            pr_number: null,
-            pr_state: null,
-            pr_url: null,
-            linked_issue: null,
-            tabs: [],
-            active_tab_id: "",
-            active_surface_id: "",
-            surfaces: [],
-          },
-        ],
-      } as unknown as Parameters<typeof useAppStore.setState>[0];
-      useAppStore.setState({ appState: appStateStub as never });
+      seedActiveProjectWorkspace({ cwd: "/home/user", project_root: "/home/user", git_branch: "" });
 
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
@@ -839,65 +720,16 @@ describe("DraftChatSurface", () => {
       expect(stub.dataset.baseBranch).toBe("");
     });
 
-    it("renders the ThreadScopeRow stub scoped to the project path for existing_workspace drafts", () => {
-      // Seed app-state so the surface can resolve the workspace's project_root.
-      const appStateStub = {
-        schema_version: 1,
-        active_workspace_id: "ws-foo-feat",
-        workspaces: [
-          {
-            workspace_id: "ws-foo-feat",
-            title: "feat",
-            workspace_type: "standard",
-            cwd: "/projects/foo-feat",
-            git_branch: "feat/x",
-            git_ahead: 0,
-            git_behind: 0,
-            git_additions: 0,
-            git_deletions: 0,
-            git_changed_files: 0,
-            notification_count: 0,
-            notifications_muted: false,
-            latest_agent_state: null,
-            worktree_path: null,
-            project_root: "/projects/foo",
-            pr_number: null,
-            pr_state: null,
-            pr_url: null,
-            linked_issue: null,
-            tabs: [],
-            active_tab_id: "",
-            active_surface_id: "",
-            surfaces: [],
-          },
-        ],
-      } as unknown as Parameters<typeof useAppStore.setState>[0];
-      useAppStore.setState({
-        appState: appStateStub as never,
-      });
-      const draft = useChatDraftStore
-        .getState()
-        .getOrCreateProjectDraft("/projects/foo");
-      useChatDraftStore
-        .getState()
-        .updateDraftTarget(draft.draftId, {
-          kind: "existing_workspace",
-          workspaceId: "ws-foo-feat",
-        });
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { getByTestId } = renderSurface();
-      const stub = getByTestId("thread-scope-row-stub");
-      // Scoped to the workspace's project_root, NOT its cwd.
-      expect(stub.dataset.projectPath).toBe("/projects/foo");
-    });
   });
 
   describe("composer round-trip", () => {
-    it("typing in the textarea updates the draft's inputDraft", () => {
+    it("seeds the textarea from the draft's inputDraft and writes typing back", () => {
       const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
+      useChatDraftStore.getState().updateDraftInput(draft.draftId, "typed so far");
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       const { container } = renderSurface();
       const ta = container.querySelector("textarea") as HTMLTextAreaElement;
+      expect(ta.value).toBe("typed so far");
       fireEvent.change(ta, { target: { value: "hello there" } });
       const next = useChatDraftStore.getState().draftsById[draft.draftId];
       expect(next.inputDraft).toBe("hello there");
@@ -1134,7 +966,7 @@ describe("DraftChatSurface", () => {
       expect(useAgentChatStore.getState().threads[draft.threadId].stagedAttachments).toHaveLength(1);
     });
 
-    it("calls materializeAndSend with the draft + trimmed text + project path cwd", async () => {
+    it("calls materializeAndSend with the draft + text + project path cwd, defaulting to a new worktree", async () => {
       vi.mocked(materializeAndSend).mockResolvedValueOnce({
         success: true,
         workspaceId: "ws-project",
@@ -1153,6 +985,9 @@ describe("DraftChatSurface", () => {
       expect(passedDraft.draftId).toBe(draft.draftId);
       expect(text).toBe("hello");
       expect(cwd).toBe("/projects/foo");
+      // (draft, text, cwd, actions, skillBodies, attachmentBlock,
+      //  imagePayloads, imageDisplaySources, worktreeProjectPath)
+      expect(vi.mocked(materializeAndSend).mock.calls[0][8]).toBe("/projects/foo");
     });
 
     it("refreshes an in-flight session handoff before the first provider turn", async () => {
@@ -1377,7 +1212,12 @@ describe("DraftChatSurface", () => {
       expect(cwd).toBe("/home/user");
     });
 
-    it("the mid-materialise composer keeps the shared column rails (no extra inset)", async () => {
+    it("docks the sent composer the way the live pane rests it, keeping focus and the shared column rails", async () => {
+      // The pane mounts the composer as its one box with no scope row
+      // under it, inside a 2px frame (pane container padding + pane
+      // border). The pending view matches all of it, so the hand-off to the
+      // pane moves the composer 0px.
+      //
       // Regression guard: the pending view used to wrap the composer in
       // its own `max-w-[760px] px-7` box, so the composer's own rails
       // resolved INSIDE it — the card shrank to 672px for the seconds
@@ -1387,28 +1227,33 @@ describe("DraftChatSurface", () => {
       vi.mocked(materializeAndSend).mockImplementation(
         () => new Promise(() => {}),
       );
-      const draft = useChatDraftStore
-        .getState()
-        .getOrCreateProjectDraft("/projects/foo");
-      useChatDraftStore.getState().updateDraftInput(draft.draftId, "hello");
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { container, getByRole } = renderSurface();
-      const ta = container.querySelector("textarea") as HTMLTextAreaElement;
-      fireEvent.keyDown(ta, { key: "Enter" });
-      // The pending view is up (status line) and the composer is still
-      // mounted below it.
-      await vi.waitFor(() => {
-        expect(getByRole("status", { name: "Starting the agent" })).toBeTruthy();
-      });
+      seedProjectDraft();
+      const { container, getByRole, queryByTestId, getByTestId } = renderSurface();
+      expect(getByTestId("thread-scope-row-stub")).toBeTruthy();
+      const centeredTextarea = container.querySelector("textarea") as HTMLTextAreaElement;
+      centeredTextarea.focus();
+      fireEvent.keyDown(centeredTextarea, { key: "Enter" });
 
-      const card = container.querySelector(
-        '[data-testid="composer-wrapper"]',
-      ) as HTMLElement;
+      const status = await vi.waitFor(() =>
+        getByRole("status", { name: "Starting the agent" }),
+      );
+      expect(queryByTestId("thread-scope-row-stub")).toBeNull();
+      expect(getByTestId("composer-wrapper")).toContainElement(
+        getByTestId("composer-controls-row"),
+      );
+      expect(queryByTestId("composer-chin")).toBeNull();
+      const frame = status.closest(".flex.h-full.w-full.flex-col") as HTMLElement;
+      expect(frame.className).toContain("p-0.5");
+
+      const dockedTextarea = container.querySelector("textarea") as HTMLTextAreaElement;
+      expect(dockedTextarea).not.toBe(centeredTextarea);
+      expect(document.activeElement).toBe(dockedTextarea);
+
+      const card = getByTestId("composer-wrapper");
       const inner = card.parentElement as HTMLElement;
       const outer = inner.parentElement as HTMLElement;
       expect(inner.className).toContain("max-w-[47.5rem]");
       expect(outer.className).toContain("px-4");
-
       // Nothing between the composer's own rails and the surface root
       // may constrain width or add a horizontal gutter — except the inset
       // that mirrors the live pane's frame, which the pane has too.
@@ -1424,56 +1269,6 @@ describe("DraftChatSurface", () => {
           `ancestor <${node.tagName.toLowerCase()} class="${node.className}"> narrows the composer column`,
         ).toEqual([]);
       }
-    });
-
-    it("docks the sent composer the way the live pane rests it", async () => {
-      // The pane mounts the composer as its one box with no scope row
-      // under it, inside a 2px frame (pane container padding + pane
-      // border). The pending view matches all of it, so the hand-off to the
-      // pane moves the composer 0px.
-      vi.mocked(materializeAndSend).mockImplementation(
-        () => new Promise(() => {}),
-      );
-      seedProjectDraft();
-      const { container, getByRole, queryByTestId, getByTestId } = renderSurface();
-      expect(getByTestId("thread-scope-row-stub")).toBeTruthy();
-      const ta = container.querySelector("textarea") as HTMLTextAreaElement;
-      ta.focus();
-      fireEvent.keyDown(ta, { key: "Enter" });
-
-      const status = await vi.waitFor(() =>
-        getByRole("status", { name: "Starting the agent" }),
-      );
-      expect(queryByTestId("thread-scope-row-stub")).toBeNull();
-      expect(getByTestId("composer-wrapper")).toContainElement(
-        getByTestId("composer-controls-row"),
-      );
-      expect(queryByTestId("composer-chin")).toBeNull();
-      const frame = status.closest(".flex.h-full.w-full.flex-col") as HTMLElement;
-      expect(frame.className).toContain("p-0.5");
-    });
-
-    it("keeps the textarea focused when the first send docks the composer", async () => {
-      vi.mocked(materializeAndSend).mockImplementation(
-        () => new Promise(() => {}),
-      );
-      seedProjectDraft();
-      const { container, getByRole } = renderSurface();
-      const centeredTextarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-      centeredTextarea.focus();
-
-      fireEvent.keyDown(centeredTextarea, { key: "Enter" });
-
-      await vi.waitFor(() => {
-        expect(getByRole("status", { name: "Starting the agent" })).toBeTruthy();
-      });
-      const dockedTextarea = container.querySelector(
-        "textarea",
-      ) as HTMLTextAreaElement;
-      expect(dockedTextarea).not.toBe(centeredTextarea);
-      expect(document.activeElement).toBe(dockedTextarea);
     });
   });
 
@@ -1509,71 +1304,9 @@ describe("DraftChatSurface", () => {
       );
       expect(useChatDraftStore.getState().draftsById[draft.draftId]?.mode).toBe("ask");
     });
-
-    it("provider change resets model/effort/contextWindow/permissionMode", () => {
-      const draft = useChatDraftStore.getState().getOrCreateHomeDraft();
-      useChatDraftStore.getState().updateDraftConfig(draft.draftId, {
-        model: "claude-opus-4-7",
-        effort: "high",
-        contextWindow: "1m",
-        permissionMode: "plan",
-      });
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      renderSurface();
-
-      // Mirror the atomic provider+model patch dispatched by the composer.
-      useChatDraftStore.getState().updateDraftConfig(draft.draftId, {
-        provider: "codex",
-        model: null,
-        permissionMode: null,
-        effort: null,
-        contextWindow: null,
-      });
-      const next = useChatDraftStore.getState().draftsById[draft.draftId];
-      expect(next.provider).toBe("codex");
-      expect(next.model).toBeNull();
-      expect(next.effort).toBeNull();
-      expect(next.contextWindow).toBeNull();
-    });
   });
 
   describe("Stage D — ThreadScopeRow dispatch (Thread Scope redesign)", () => {
-    function seedAppStateWithFooFeat() {
-      useAppStore.setState({
-        appState: {
-          schema_version: 1,
-          active_workspace_id: "ws-foo-feat",
-          workspaces: [
-            {
-              workspace_id: "ws-foo-feat",
-              title: "feat",
-              workspace_type: "standard",
-              cwd: "/projects/foo-feat-x",
-              git_branch: "feat/x",
-              git_ahead: 0,
-              git_behind: 0,
-              git_additions: 0,
-              git_deletions: 0,
-              git_changed_files: 0,
-              notification_count: 0,
-              notifications_muted: false,
-              latest_agent_state: null,
-              worktree_path: null,
-              project_root: "/projects/foo",
-              pr_number: null,
-              pr_state: null,
-              pr_url: null,
-              linked_issue: null,
-              tabs: [],
-              active_tab_id: "",
-              active_surface_id: "",
-              surfaces: [],
-            },
-          ],
-        } as never,
-      });
-    }
-
     it("project draft → the headline picker's onChangeTarget with existing_workspace updates the draft target", () => {
       const draft = useChatDraftStore
         .getState()
@@ -1594,7 +1327,7 @@ describe("DraftChatSurface", () => {
       });
     });
 
-    it("onChangeCheckoutMode('current') overrides the default worktree mode", () => {
+    it("checkout mode, worktree name and base branch picks persist onto the draft", () => {
       const draft = useChatDraftStore
         .getState()
         .getOrCreateProjectDraft("/projects/foo");
@@ -1602,19 +1335,10 @@ describe("DraftChatSurface", () => {
       renderSurface();
       expect(lastThreadScopeRowProps.current!.checkoutMode).toBe("worktree");
       lastThreadScopeRowProps.current!.onChangeCheckoutMode("current");
-      const next = useChatDraftStore.getState().draftsById[draft.draftId];
-      expect(next.checkoutMode).toBe("current");
-    });
-
-    it("onChangeWorktreeName / onChangeBaseBranch persist onto the draft", () => {
-      const draft = useChatDraftStore
-        .getState()
-        .getOrCreateProjectDraft("/projects/foo");
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      renderSurface();
       lastThreadScopeRowProps.current!.onChangeWorktreeName("my-feature");
       lastThreadScopeRowProps.current!.onChangeBaseBranch("develop");
       const next = useChatDraftStore.getState().draftsById[draft.draftId];
+      expect(next.checkoutMode).toBe("current");
       expect(next.worktreeName).toBe("my-feature");
       expect(next.baseBranch).toBe("develop");
     });
@@ -1622,7 +1346,7 @@ describe("DraftChatSurface", () => {
     it("existing_workspace draft → ThreadScopeRow scope uses the targeted workspace's project_root, NOT its cwd", () => {
       // Seed a workspace whose cwd differs from its project_root, so a
       // bug that uses cwd by mistake would fail this assertion.
-      seedAppStateWithFooFeat();
+      seedActiveProjectWorkspace({ cwd: "/projects/foo-feat-x", project_root: "/projects/foo" });
       const draft = useChatDraftStore
         .getState()
         .getOrCreateProjectDraft("/projects/foo");
@@ -1630,7 +1354,7 @@ describe("DraftChatSurface", () => {
         .getState()
         .updateDraftTarget(draft.draftId, {
           kind: "existing_workspace",
-          workspaceId: "ws-foo-feat",
+          workspaceId: "ws-active",
         });
       useChatDraftStore.getState().setActiveDraft(draft.draftId);
       renderSurface();
@@ -1992,18 +1716,7 @@ describe("DraftChatSurface", () => {
       );
     });
 
-    it("keeps the device while the device list failed to load", () => {
-      useHostsStore.setState({ hosts: [], loaded: true, error: "db down" });
-      const draft = useChatDraftStore
-        .getState()
-        .getOrCreateProjectDraft("/projects/foo");
-      useChatDraftStore.getState().updateDraftConfig(draft.draftId, { hostId: 9 });
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      renderSurface();
-      expect(useChatDraftStore.getState().draftsById[draft.draftId].hostId).toBe(9);
-    });
-
-    it("keeps the device while a retry after a failed load is in flight", async () => {
+    it("keeps the device while the device list failed to load, and while a retry is in flight", async () => {
       useHostsStore.setState({ hosts: [], loaded: true, error: "db down" });
       const draft = useChatDraftStore
         .getState()
@@ -2015,6 +1728,7 @@ describe("DraftChatSurface", () => {
         () => new Promise((resolve) => (finishRetry = resolve)),
       );
       renderSurface();
+      expect(useChatDraftStore.getState().draftsById[draft.draftId].hostId).toBe(9);
 
       // The retry clears the error but still holds the failed load's
       // empty list.
@@ -2038,30 +1752,6 @@ describe("DraftChatSurface", () => {
   });
 
   describe("Thread Scope redesign — deferred worktree creation on submit", () => {
-    it("a new project chat defaults to creating a worktree on submit", async () => {
-      vi.mocked(materializeAndSend).mockResolvedValueOnce({
-        success: true,
-        workspaceId: "ws-worktree",
-        paneId: "pane-new",
-        threadId: "tid-w",
-      });
-      const draft = useChatDraftStore
-        .getState()
-        .getOrCreateProjectDraft("/projects/foo");
-      useChatDraftStore.getState().updateDraftInput(draft.draftId, "hello");
-      useChatDraftStore.getState().setActiveDraft(draft.draftId);
-      const { container } = renderSurface();
-      const ta = container.querySelector("textarea") as HTMLTextAreaElement;
-      fireEvent.keyDown(ta, { key: "Enter" });
-      await vi.waitFor(() => {
-        expect(materializeAndSend).toHaveBeenCalled();
-      });
-      const call = vi.mocked(materializeAndSend).mock.calls[0];
-      // (draft, text, cwd, actions, skillBodies, attachmentBlock,
-      //  imagePayloads, imageDisplaySources, worktreeProjectPath)
-      expect(call[8]).toBe("/projects/foo");
-    });
-
     it("explicitly selecting the current checkout skips worktree creation on submit", async () => {
       vi.mocked(materializeAndSend).mockResolvedValueOnce({
         success: true,

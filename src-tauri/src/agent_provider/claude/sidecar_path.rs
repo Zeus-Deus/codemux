@@ -170,21 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn target_triple_matches_cfg() {
-        let t = target_triple();
-        assert!(!t.is_empty());
-        // Not a hard assertion on specific value — just a sanity
-        // check that the mapping returned something reasonable for
-        // this build.
-        assert!(
-            t.contains("linux")
-                || t.contains("darwin")
-                || t.contains("windows")
-                || t == "unknown"
-        );
-    }
-
-    #[test]
     fn candidate_paths_contain_manifest_dev_location() {
         let cps = candidate_paths();
         assert!(cps

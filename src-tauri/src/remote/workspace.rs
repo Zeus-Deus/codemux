@@ -1036,62 +1036,49 @@ mod tests {
             Err(WorkspaceError::NotFound(_)) => {}
             other => panic!("expected NotFound, got {other:?}"),
         }
-    }
+        match store.close("does-not-exist") {
+            Err(WorkspaceError::NotFound(_)) => {}
+            other => panic!("expected NotFound, got {other:?}"),
+        }
 
-    #[test]
-    fn create_defaults_name_from_path_basename() {
-        let dir = private_tempdir();
-        let store = open_store(&dir);
+        // The name defaults to the path's basename; a blank path is invalid.
         let ws = store.create(None, "/tmp/my-cool-repo".into(), None, None).unwrap();
         assert_eq!(ws.name, "my-cool-repo");
+        let err = store.create(None, "  ".into(), None, None).unwrap_err();
+        assert!(matches!(err, WorkspaceError::Invalid(_)));
     }
 
     #[test]
-    fn create_derives_project_root_from_git_root_when_omitted() {
+    fn create_always_records_a_project_root() {
+        let dir = private_tempdir();
+        let store = open_store(&dir);
+
         // A root/main project an agent builds (e.g. `git init`) and then
         // registers via `workspace_create` WITHOUT passing project_root
         // must still carry a project identity. The daemon derives it
         // from the path's git root so the cross-device registry never
         // gets an anonymous row (the blank-project-name bug).
-        let dir = private_tempdir();
-        let store = open_store(&dir);
-
         let repo = dir.path().join("passpage");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let repo_str = repo.display().to_string();
-
         let ws = store
             .create(None, repo_str.clone(), Some("main".into()), None)
             .unwrap();
-
         assert_eq!(
             ws.project_root.as_deref(),
             Some(repo_str.as_str()),
             "project_root must be derived from the path's git root"
         );
-    }
 
-    #[test]
-    fn create_falls_back_to_path_when_no_git_root() {
         // A registered path that isn't (yet) a git repo still gets a
         // non-null project_root: the path itself. Never blank.
-        let dir = private_tempdir();
-        let store = open_store(&dir);
-        let missing = dir.path().join("not-a-repo");
-        let missing_str = missing.display().to_string();
-
+        let missing_str = dir.path().join("not-a-repo").display().to_string();
         let ws = store.create(None, missing_str.clone(), None, None).unwrap();
-
         assert_eq!(ws.project_root.as_deref(), Some(missing_str.as_str()));
-    }
 
-    #[test]
-    fn create_preserves_explicit_project_root_for_worktrees() {
         // The worktree case: when the caller DOES pass project_root
         // (pointing at the parent repo), it wins — we must not overwrite
         // it with the worktree's own directory.
-        let dir = private_tempdir();
-        let store = open_store(&dir);
         let ws = store
             .create(
                 Some("ui-polish".into()),
@@ -1108,14 +1095,6 @@ mod tests {
     }
 
     #[test]
-    fn create_rejects_empty_path() {
-        let dir = private_tempdir();
-        let store = open_store(&dir);
-        let err = store.create(None, "  ".into(), None, None).unwrap_err();
-        assert!(matches!(err, WorkspaceError::Invalid(_)));
-    }
-
-    #[test]
     fn update_changes_name_and_touches_timestamp() {
         let dir = private_tempdir();
         let store = open_store(&dir);
@@ -1128,16 +1107,6 @@ mod tests {
         assert_eq!(updated.name, "renamed");
         assert_eq!(updated.notes.as_deref(), Some("hello"));
         assert_ne!(updated.updated_at, old_updated);
-    }
-
-    #[test]
-    fn close_missing_returns_not_found() {
-        let dir = private_tempdir();
-        let store = open_store(&dir);
-        match store.close("does-not-exist") {
-            Err(WorkspaceError::NotFound(_)) => {}
-            other => panic!("expected NotFound, got {other:?}"),
-        }
     }
 
     #[test]

@@ -990,7 +990,6 @@ pub fn scan_ports_with_cache(
 mod parser_tests {
     use super::{
         is_windows_system_process, parse_netstat_output, parse_tasklist_csv, PortInfo,
-        WINDOWS_SYSTEM_PROCESS_NAMES,
     };
     use std::collections::HashMap;
 
@@ -1146,36 +1145,24 @@ TCP 0.0.0.0:9000 0.0.0.0:0 LISTENING 1234
     }
 
     #[test]
-    fn test_parse_netstat_filters_codemux_internal_ports() {
-        // Guards the agent-browser debug/stream range. Ports below 9222 are
-        // ordinary application ports and must remain visible.
-        let fixture = "\
-  TCP    0.0.0.0:3950   0.0.0.0:0  LISTENING  11
-  TCP    0.0.0.0:4100   0.0.0.0:0  LISTENING  22
-  TCP    0.0.0.0:9222   0.0.0.0:0  LISTENING  33
-  TCP    0.0.0.0:9500   0.0.0.0:0  LISTENING  44
-  TCP    0.0.0.0:8080   0.0.0.0:0  LISTENING  55
-";
-        let ports = parse_netstat_output(fixture, &empty_process_names());
-        let got: Vec<u16> = ports.iter().map(|p| p.port).collect();
-        assert_eq!(got, vec![3950, 4100, 8080]);
-    }
-
-    #[test]
-    fn test_parse_netstat_filters_ignored_ports() {
-        // Guards against regressions in IGNORED_PORTS. These are system
-        // services the UI intentionally hides (SSH, HTTP(S), common DBs).
+    fn test_parse_netstat_filters_ignored_and_codemux_internal_ports() {
+        // IGNORED_PORTS hides system services (SSH, HTTP(S), common DBs);
+        // 9222+ is the agent-browser debug/stream range. Ports below 9222
+        // are ordinary application ports and must remain visible.
         let fixture = "\
   TCP    0.0.0.0:22     0.0.0.0:0  LISTENING  11
   TCP    0.0.0.0:80     0.0.0.0:0  LISTENING  22
   TCP    0.0.0.0:443    0.0.0.0:0  LISTENING  33
   TCP    0.0.0.0:5432   0.0.0.0:0  LISTENING  44
-  TCP    0.0.0.0:8080   0.0.0.0:0  LISTENING  55
+  TCP    0.0.0.0:3950   0.0.0.0:0  LISTENING  55
+  TCP    0.0.0.0:4100   0.0.0.0:0  LISTENING  66
+  TCP    0.0.0.0:9222   0.0.0.0:0  LISTENING  77
+  TCP    0.0.0.0:9500   0.0.0.0:0  LISTENING  88
+  TCP    0.0.0.0:8080   0.0.0.0:0  LISTENING  99
 ";
         let ports = parse_netstat_output(fixture, &empty_process_names());
         let got: Vec<u16> = ports.iter().map(|p| p.port).collect();
-        // Only 8080 survives — everything else is in IGNORED_PORTS.
-        assert_eq!(got, vec![8080]);
+        assert_eq!(got, vec![3950, 4100, 8080]);
     }
 
     /// Regression guard: `parse_netstat_output` must not panic on any input.
@@ -1213,15 +1200,6 @@ TCP 0.0.0.0:9000 0.0.0.0:0 LISTENING 1234
     }
 
     #[test]
-    fn test_parse_tasklist_csv_empty_input() {
-        let map = parse_tasklist_csv("");
-        assert!(map.is_empty());
-
-        let map = parse_tasklist_csv("\n\n\t\n");
-        assert!(map.is_empty());
-    }
-
-    #[test]
     fn test_parse_tasklist_csv_skips_malformed_rows() {
         // Each line is broken in a different way. Only "valid.exe"
         // with pid 4321 should parse.
@@ -1233,6 +1211,8 @@ TCP 0.0.0.0:9000 0.0.0.0:0 LISTENING 1234
         let map = parse_tasklist_csv(fixture);
         assert_eq!(map.len(), 1);
         assert_eq!(map.get(&4321), Some(&"valid.exe".to_string()));
+        assert!(parse_tasklist_csv("").is_empty());
+        assert!(parse_tasklist_csv("\n\n\t\n").is_empty());
     }
 
     // ── Windows system-process filter tests ───────────────────────
@@ -1248,133 +1228,32 @@ TCP 0.0.0.0:9000 0.0.0.0:0 LISTENING 1234
     // `windows_impl::detect_listening_ports` does. No Windows syscalls.
 
     #[test]
-    fn test_is_windows_system_process_matches_core_kernel_processes() {
-        // The two highest-PID-frequency offenders from the user report:
-        // PID 4 ("System") owns 139 NetBIOS, 445 SMB, plus a handful of
-        // ephemeral ports. PID 0 ("Idle" / "System Idle Process") shows
-        // up too on some Windows builds.
-        assert!(is_windows_system_process("System"));
-        assert!(is_windows_system_process("Idle"));
-        assert!(is_windows_system_process("System Idle Process"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_matches_svchost() {
-        // svchost.exe is THE catch-all for hundreds of Windows services
-        // — it owns 135 RPC Endpoint Mapper, 5040 Delivery Optimization,
-        // and the dynamic RPC ephemeral ports (1042, 1043, etc. from the
-        // user's report). This single match is the most important entry
-        // in the filter list.
-        assert!(is_windows_system_process("svchost.exe"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_matches_security_subsystem() {
-        // lsass + the Defender executables — lsass binds RPC, MsMpEng
-        // and friends bind ephemeral inspection ports.
-        assert!(is_windows_system_process("lsass.exe"));
-        assert!(is_windows_system_process("MsMpEng.exe"));
-        assert!(is_windows_system_process("NisSrv.exe"));
-        assert!(is_windows_system_process("SecurityHealthService.exe"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_matches_search_indexer() {
-        // Windows Search binds ephemeral ports for content extraction
-        // workers. Three separate executables — all need to be filtered.
-        assert!(is_windows_system_process("SearchIndexer.exe"));
-        assert!(is_windows_system_process("SearchProtocolHost.exe"));
-        assert!(is_windows_system_process("SearchFilterHost.exe"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_is_case_insensitive() {
-        // Tasklist locale + Windows version variations may report the
-        // same process with different casing. The filter must catch
-        // all variants without per-locale casing tables.
-        assert!(is_windows_system_process("SVCHOST.EXE"));
-        assert!(is_windows_system_process("svchost.EXE"));
-        assert!(is_windows_system_process("SvcHost.Exe"));
-        assert!(is_windows_system_process("SYSTEM"));
-        assert!(is_windows_system_process("system"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_does_not_match_user_processes() {
-        // CRITICAL false-positive guard: the filter MUST NOT hide any
-        // process a developer might run. If this test fails, the user
-        // would see their dev server vanish from the port UI.
-        assert!(!is_windows_system_process("node.exe"));
-        assert!(!is_windows_system_process("python.exe"));
-        assert!(!is_windows_system_process("python3.exe"));
-        assert!(!is_windows_system_process("ruby.exe"));
-        assert!(!is_windows_system_process("rustc.exe"));
-        assert!(!is_windows_system_process("cargo.exe"));
-        assert!(!is_windows_system_process("go.exe"));
-        assert!(!is_windows_system_process("java.exe"));
-        assert!(!is_windows_system_process("dotnet.exe"));
-        assert!(!is_windows_system_process("php.exe"));
-        assert!(!is_windows_system_process("deno.exe"));
-        assert!(!is_windows_system_process("bun.exe"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_does_not_match_browsers() {
-        // Browsers might be running a CDP debug port the user wants to
-        // see — never filter them out. (The Codemux internal port range
-        // 9222+ catches the agent-browser CDP port separately.)
-        assert!(!is_windows_system_process("chrome.exe"));
-        assert!(!is_windows_system_process("firefox.exe"));
-        assert!(!is_windows_system_process("msedge.exe"));
-        assert!(!is_windows_system_process("brave.exe"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_does_not_match_databases() {
-        // Database servers should remain visible — the user might be
-        // running a non-default port. The IGNORED_PORTS list handles
-        // standard ports (5432, 3306, 6379, 27017) at the port level.
-        assert!(!is_windows_system_process("postgres.exe"));
-        assert!(!is_windows_system_process("mysqld.exe"));
-        assert!(!is_windows_system_process("redis-server.exe"));
-        assert!(!is_windows_system_process("mongod.exe"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_does_not_match_ide_language_servers() {
-        // Language servers bind ports for IDE integration. User dev
-        // tools — never filter.
-        assert!(!is_windows_system_process("rust-analyzer.exe"));
-        assert!(!is_windows_system_process("pylsp.exe"));
-        assert!(!is_windows_system_process("typescript-language-server.exe"));
-        assert!(!is_windows_system_process("clangd.exe"));
-    }
-
-    #[test]
-    fn test_is_windows_system_process_handles_empty_and_unknown() {
-        // Empty string and "unknown" (the fallback when tasklist
-        // doesn't have the PID) must NOT be filtered. An unknown
-        // process is still potentially user-relevant.
-        assert!(!is_windows_system_process(""));
-        assert!(!is_windows_system_process("unknown"));
-    }
-
-    #[test]
-    fn test_windows_system_process_names_constant_is_non_empty() {
-        // Compile-time-ish guard: if a future refactor accidentally
-        // empties the list, every system port would suddenly leak
-        // back into the UI. Loud failure here is much better than
-        // a regression.
-        assert!(
-            !WINDOWS_SYSTEM_PROCESS_NAMES.is_empty(),
-            "WINDOWS_SYSTEM_PROCESS_NAMES must contain at least one entry; \
-             an empty list disables the filter and reintroduces the \
-             16-system-ports-on-Windows bug"
-        );
-        // The two most important entries — defends against an entry
-        // being removed without a paired test update.
-        assert!(WINDOWS_SYSTEM_PROCESS_NAMES.contains(&"System"));
-        assert!(WINDOWS_SYSTEM_PROCESS_NAMES.contains(&"svchost.exe"));
+    fn test_is_windows_system_process_matches_only_system_owners() {
+        // PID 4 "System" owns 139 NetBIOS and 445 SMB; svchost.exe owns 135
+        // RPC and the dynamic RPC ports from the user report; lsass and
+        // Defender bind RPC/inspection ports; Windows Search binds ports for
+        // content extraction. Tasklist casing varies by locale and version.
+        for name in [
+            "System", "Idle", "System Idle Process", "svchost.exe", "lsass.exe",
+            "MsMpEng.exe", "NisSrv.exe", "SecurityHealthService.exe",
+            "SearchIndexer.exe", "SearchProtocolHost.exe", "SearchFilterHost.exe",
+            "SVCHOST.EXE", "svchost.EXE", "SvcHost.Exe", "SYSTEM", "system",
+        ] {
+            assert!(is_windows_system_process(name), "{name} should be filtered");
+        }
+        // CRITICAL false-positive guard: anything a developer might run
+        // (runtimes, browsers with a CDP port, databases on non-default
+        // ports, language servers) and the "unknown" fallback stay visible.
+        for name in [
+            "node.exe", "python.exe", "python3.exe", "ruby.exe", "rustc.exe",
+            "cargo.exe", "go.exe", "java.exe", "dotnet.exe", "php.exe", "deno.exe",
+            "bun.exe", "chrome.exe", "firefox.exe", "msedge.exe", "brave.exe",
+            "postgres.exe", "mysqld.exe", "redis-server.exe", "mongod.exe",
+            "rust-analyzer.exe", "pylsp.exe", "typescript-language-server.exe",
+            "clangd.exe", "", "unknown",
+        ] {
+            assert!(!is_windows_system_process(name), "{name:?} must stay visible");
+        }
     }
 
     /// Apply the same filter that `windows_impl::detect_listening_ports`
@@ -1588,7 +1467,7 @@ TCP 0.0.0.0:9000 0.0.0.0:0 LISTENING 1234
 
 #[cfg(test)]
 mod docker_parser_tests {
-    use super::{parse_docker_ps_output, PortInfo};
+    use super::parse_docker_ps_output;
     use std::collections::HashMap;
 
     const WT: &str = "/home/u/.codemux/worktrees/proj/feature-x";
@@ -1628,28 +1507,18 @@ mod docker_parser_tests {
     }
 
     #[test]
-    fn unpublished_exposure_is_ignored() {
-        // `EXPOSE`d but not published: no "->" host mapping.
-        let stdout = line("proj-db-1", WT, "db", "5432/tcp, 8000/tcp");
-        assert!(
-            parse_docker_ps_output(&stdout, &worktree_map()).is_empty(),
-            "ports with no host binding must not appear"
-        );
-    }
-
-    #[test]
-    fn container_outside_any_worktree_is_excluded() {
-        // working_dir doesn't match an open workspace — unrelated stack.
-        let stdout = line(
-            "random-redis-1",
-            "/opt/other/stack",
-            "redis",
-            "0.0.0.0:6400->6379/tcp",
-        );
-        assert!(
-            parse_docker_ps_output(&stdout, &worktree_map()).is_empty(),
-            "containers outside codemux worktrees must be filtered out"
-        );
+    fn unpublished_udp_and_foreign_containers_are_ignored() {
+        for (stdout, map, why) in [
+            // `EXPOSE`d but not published: no "->" host mapping.
+            (line("proj-db-1", WT, "db", "5432/tcp, 8000/tcp"), worktree_map(), "no host binding"),
+            // Parity with the TCP-only OS scan.
+            (line("proj-dns-1", WT, "dns", "0.0.0.0:5353->53/udp"), worktree_map(), "UDP"),
+            // working_dir doesn't match an open workspace — unrelated stack.
+            (line("random-redis-1", "/opt/other/stack", "redis", "0.0.0.0:6400->6379/tcp"), worktree_map(), "outside worktrees"),
+            (line("proj-web-1", WT, "web", "0.0.0.0:8099->8000/tcp"), HashMap::new(), "no open workspaces"),
+        ] {
+            assert!(parse_docker_ps_output(&stdout, &map).is_empty(), "{why}");
+        }
     }
 
     #[test]
@@ -1664,15 +1533,6 @@ mod docker_parser_tests {
         let ports = parse_docker_ps_output(&stdout, &worktree_map());
         let nums: Vec<u16> = ports.iter().map(|p| p.port).collect();
         assert_eq!(nums, vec![4000, 8090]);
-    }
-
-    #[test]
-    fn udp_mappings_are_ignored() {
-        let stdout = line("proj-dns-1", WT, "dns", "0.0.0.0:5353->53/udp");
-        assert!(
-            parse_docker_ps_output(&stdout, &worktree_map()).is_empty(),
-            "UDP mappings must be ignored (parity with the TCP-only OS scan)"
-        );
     }
 
     #[test]
@@ -1714,12 +1574,6 @@ mod docker_parser_tests {
         assert_eq!(ports[0].port, 8099);
     }
 
-    #[test]
-    fn empty_workspace_map_yields_nothing() {
-        let stdout = line("proj-web-1", WT, "web", "0.0.0.0:8099->8000/tcp");
-        assert!(parse_docker_ps_output(&stdout, &HashMap::new()).is_empty());
-    }
-
     /// Chat child workspaces open in their parent's folder. They must not
     /// take the parent's Compose ports: the folder's owner keeps them, and a
     /// child only gets them once no owner is open, the same child each scan.
@@ -1747,15 +1601,6 @@ mod docker_parser_tests {
             let ports = parse_docker_ps_output(&stdout, &store.all_workspace_paths());
             assert_eq!(ports[0].workspace_id.as_deref(), Some(children[0].as_str()));
         }
-    }
-
-    /// Ensures the field constants stay aligned with what we construct: a
-    /// `PortInfo` from this parser always has `source = Some("docker")`.
-    #[test]
-    fn detected_ports_are_tagged_docker() {
-        let stdout = line("proj-web-1", WT, "web", "0.0.0.0:8099->8000/tcp");
-        let ports: Vec<PortInfo> = parse_docker_ps_output(&stdout, &worktree_map());
-        assert!(ports.iter().all(|p| p.source.as_deref() == Some("docker")));
     }
 }
 

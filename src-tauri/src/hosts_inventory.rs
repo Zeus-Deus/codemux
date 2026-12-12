@@ -1147,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_inventory_json_reads_host_facts_when_present() {
+    fn parse_inventory_json_reads_optional_host_facts() {
         let stdout = r#"{"host_id":"pandora","workspaces":[],"disk_bytes":42,"remote_control_serving":true}"#;
         let facts = parse_inventory_json(stdout).unwrap().facts();
         assert_eq!(facts.disk_bytes, Some(42));
@@ -1158,10 +1158,8 @@ mod tests {
         let facts = parse_inventory_json(stdout).unwrap().facts();
         assert_eq!(facts.disk_bytes, None);
         assert_eq!(facts.remote_control_serving, Some(false));
-    }
 
-    #[test]
-    fn parse_inventory_json_tolerates_daemons_without_host_facts() {
+        // Older daemons send no host facts at all.
         let facts = parse_inventory_json(r#"{"host_id":"old","workspaces":[]}"#)
             .unwrap()
             .facts();

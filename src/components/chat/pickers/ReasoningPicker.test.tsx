@@ -121,13 +121,11 @@ function renderPicker(overrides: Partial<Props> = {}) {
 }
 
 describe("ReasoningPicker — render", () => {
-  it("hides when model is null (capabilities unavailable)", () => {
-    const { container } = renderPicker({ model: null });
-    expect(container.querySelector("button")).toBeNull();
-  });
-
-  it("hides when the model has no configurable runtime options (Haiku)", () => {
-    const { container } = renderPicker({ model: HAIKU });
+  it.each([
+    ["model is null (capabilities unavailable)", null],
+    ["the model has no configurable runtime options (Haiku)", HAIKU],
+  ])("hides when %s", (_name, model) => {
+    const { container } = renderPicker({ model });
     expect(container.querySelector("button")).toBeNull();
   });
 
@@ -137,8 +135,8 @@ describe("ReasoningPicker — render", () => {
     expect(trigger).toHaveTextContent("Standard");
   });
 
-  it("shows a compact bolt in the closed trigger when fast mode is enabled", () => {
-    const { trigger } = renderPicker({
+  it("shows a compact bolt in the closed trigger only while fast mode is enabled", () => {
+    const { trigger, unmount } = renderPicker({
       model: FAST_CAPABLE,
       effortValue: "high",
       serviceTier: "fast",
@@ -150,83 +148,25 @@ describe("ReasoningPicker — render", () => {
       "aria-label",
       "Reasoning: High; service tier: Fast",
     );
-  });
-
-  it("hides the fast indicator while the standard tier is selected", () => {
-    renderPicker({
-      model: FAST_CAPABLE,
-      effortValue: "high",
-      serviceTier: "default",
-    });
+    unmount();
+    renderPicker({ model: FAST_CAPABLE, effortValue: "high", serviceTier: "default" });
     expect(screen.queryByTestId("fast-mode-indicator")).not.toBeInTheDocument();
   });
 
-  it("renders pill with 'Effort · Context' format when both axes populated", () => {
-    const { trigger } = renderPicker({
-      effortValue: "xhigh",
-      contextWindowValue: "1m",
-    });
-    expect(trigger).not.toBeNull();
-    expect(trigger!.textContent).toContain("Extra High");
-    expect(trigger!.textContent).toContain("1M");
-    expect(trigger!.textContent).toContain("·");
-  });
-
-  it("renders pill with just the effort label when the model has no context axis", () => {
-    const { trigger } = renderPicker({
-      model: OPUS_4_5,
-      effortValue: "high",
-    });
-    expect(trigger).not.toBeNull();
-    expect(trigger!.textContent).toContain("High");
-    expect(trigger!.textContent).not.toContain("·");
-  });
-
-  it("renders pill with just the context label when the model has no effort axis", () => {
-    const { trigger } = renderPicker({
-      model: CONTEXT_ONLY,
-      contextWindowValue: "200k",
-    });
-    expect(trigger).not.toBeNull();
-    expect(trigger!.textContent).toContain("200k");
-    expect(trigger!.textContent).not.toContain("·");
-  });
-
-  it("when effortValue is null, pill shows the model's default effort label", () => {
-    // Option C fallback: slice null → picker resolves to default.
-    // OPUS_4_7's default effort is `xhigh` → "Extra High".
-    const { trigger } = renderPicker({
-      effortValue: null,
-      contextWindowValue: "1m",
-    });
-    expect(trigger!.textContent).toContain("Extra High");
-  });
-
-  it("when contextWindowValue is null, pill shows the default context label", () => {
-    // OPUS_4_7's is_default context is `1m` → "1M".
-    const { trigger } = renderPicker({
-      effortValue: "xhigh",
-      contextWindowValue: null,
-    });
-    expect(trigger!.textContent).toContain("1M");
-  });
-
-  it("honors caller-provided non-default values", () => {
-    const { trigger } = renderPicker({
-      effortValue: "medium",
-      contextWindowValue: "200k",
-    });
-    expect(trigger!.textContent).toContain("Medium");
-    expect(trigger!.textContent).toContain("200k");
-  });
-
-  it("falls back to default when the slice value isn't a supported option", () => {
-    const { trigger } = renderPicker({
-      effortValue: "not-a-real-level",
-      contextWindowValue: "2g",
-    });
-    expect(trigger!.textContent).toContain("Extra High");
-    expect(trigger!.textContent).toContain("1M");
+  // Option C fallback: a null or unsupported slice value resolves to the
+  // model's default (OPUS_4_7: `xhigh` → "Extra High", `1m` → "1M").
+  it.each([
+    ["'Effort · Context' when both axes are populated", OPUS_4_7, "xhigh", "1m", ["Extra High", "1M", "·"], []],
+    ["just the effort label when the model has no context axis", OPUS_4_5, "high", null, ["High"], ["·"]],
+    ["just the context label when the model has no effort axis", CONTEXT_ONLY, null, "200k", ["200k"], ["·"]],
+    ["the default effort when effortValue is null", OPUS_4_7, null, "1m", ["Extra High"], []],
+    ["the default context when contextWindowValue is null", OPUS_4_7, "xhigh", null, ["1M"], []],
+    ["caller-provided non-default values", OPUS_4_7, "medium", "200k", ["Medium", "200k"], []],
+    ["defaults when the slice values aren't supported options", OPUS_4_7, "not-a-real-level", "2g", ["Extra High", "1M"], []],
+  ] as const)("pill shows %s", (_name, model, effortValue, contextWindowValue, contains, excludes) => {
+    const { trigger } = renderPicker({ model, effortValue, contextWindowValue });
+    for (const text of contains) expect(trigger!.textContent).toContain(text);
+    for (const text of excludes) expect(trigger!.textContent).not.toContain(text);
   });
 
   it("disabled prop applies to the trigger", () => {
@@ -236,13 +176,18 @@ describe("ReasoningPicker — render", () => {
 });
 
 describe("ReasoningPicker — dropdown structure", () => {
-  it("renders Effort + Context Window sections with a separator between them", async () => {
+  it.each([
+    ["both sections for a model with both axes", OPUS_4_7, ["Effort", "Context window"], []],
+    ["no Context Window section when the model has ≤1 option (Opus 4.5)", OPUS_4_5, ["Effort"], ["Context window"]],
+    ["no Effort section when the model has no effort levels", CONTEXT_ONLY, ["Context window"], ["Effort"]],
+  ] as const)("renders %s", async (_name, model, shown, hidden) => {
     const user = userEvent.setup();
-    const { trigger } = renderPicker();
+    const { trigger } = renderPicker({ model });
     await user.click(trigger!);
-    // Section headings from cmdk's CommandGroup `heading` prop.
-    expect(await screen.findByText("Effort")).toBeInTheDocument();
-    expect(await screen.findByText("Context window")).toBeInTheDocument();
+    // The chooser is named by what it sets.
+    expect(await screen.findByRole("dialog", { name: "Reasoning options" })).toBeInTheDocument();
+    for (const heading of shown) expect(screen.getByText(heading)).toBeInTheDocument();
+    for (const heading of hidden) expect(screen.queryByText(heading)).toBeNull();
   });
 
   it("starts the keyboard highlight on the current effort, not the first row", async () => {
@@ -254,28 +199,6 @@ describe("ReasoningPicker — dropdown structure", () => {
     expect(highlighted).not.toHaveTextContent("Extra High");
   });
 
-  it("hides Context Window section when model has ≤1 option (Opus 4.5)", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker({
-      model: OPUS_4_5,
-      effortValue: "high",
-    });
-    await user.click(trigger!);
-    expect(await screen.findByText("Effort")).toBeInTheDocument();
-    expect(screen.queryByText("Context window")).toBeNull();
-  });
-
-  it("hides Effort section when model has no effort levels", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker({
-      model: CONTEXT_ONLY,
-      contextWindowValue: "1m",
-    });
-    await user.click(trigger!);
-    expect(await screen.findByText("Context window")).toBeInTheDocument();
-    expect(screen.queryByText("Effort")).toBeNull();
-  });
-
   it("adds Service tier only for fast-capable models", async () => {
     const user = userEvent.setup();
     const { trigger } = renderPicker({ model: FAST_CAPABLE });
@@ -285,7 +208,7 @@ describe("ReasoningPicker — dropdown structure", () => {
     expect(screen.getByText("Fast")).toBeInTheDocument();
   });
 
-  it("lists every native + prompt-injected effort level", async () => {
+  it("lists every native + prompt-injected effort level and context option, marking each default", async () => {
     const user = userEvent.setup();
     const { trigger } = renderPicker();
     await user.click(trigger!);
@@ -299,74 +222,35 @@ describe("ReasoningPicker — dropdown structure", () => {
       "Extra High",
       "Max",
       "Ultrathink",
+      ...OPUS_4_7.context_window_options.map((opt) => opt.label),
     ]) {
       expect(options.some((t) => t.includes(label))).toBe(true);
     }
-  });
-
-  it("lists every context-window option from the model", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker();
-    await user.click(trigger!);
-    const options = (await screen.findAllByRole("option")).map(
-      (el) => el.textContent ?? "",
-    );
-    for (const opt of OPUS_4_7.context_window_options) {
-      expect(options.some((t) => t.includes(opt.label))).toBe(true);
-    }
-  });
-
-  it("marks the default effort with '(default)'", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker();
-    await user.click(trigger!);
-    const defaults = await screen.findAllByText(/\(default\)/);
     // One marker for Extra High (effort default), one for 1M (context default).
-    const effortDefault = defaults.find((el) =>
-      el.parentElement?.textContent?.includes("Extra High"),
-    );
-    expect(effortDefault).toBeDefined();
-  });
-
-  it("marks the default context window with '(default)'", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker();
-    await user.click(trigger!);
-    const defaults = await screen.findAllByText(/\(default\)/);
-    const contextDefault = defaults.find((el) =>
-      el.parentElement?.textContent?.includes("1M"),
-    );
-    expect(contextDefault).toBeDefined();
+    const defaults = screen.getAllByText(/\(default\)/).map((el) => el.parentElement?.textContent ?? "");
+    expect(defaults.some((t) => t.includes("Extra High"))).toBe(true);
+    expect(defaults.some((t) => t.includes("1M"))).toBe(true);
   });
 });
 
 describe("ReasoningPicker — interaction", () => {
-  it("names its chooser by what it sets", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker();
-    await user.click(trigger!);
-    expect(await screen.findByRole("dialog", { name: "Reasoning options" })).toBeInTheDocument();
-  });
-
-  it("clicking an effort row fires onEffortChange with the level id", async () => {
+  it.each([
+    ["Medium", "medium"],
+    ["Ultrathink", "ultrathink"],
+  ])("clicking the %s effort row fires onEffortChange with its id", async (label, id) => {
     const user = userEvent.setup();
     const { trigger, onEffortChange } = renderPicker();
     await user.click(trigger!);
-    await user.click(await screen.findByText("Medium"));
-    expect(onEffortChange).toHaveBeenCalledWith("medium");
+    await user.click(await screen.findByText(label));
+    expect(onEffortChange).toHaveBeenCalledWith(id);
   });
 
-  it("clicking Ultrathink fires onEffortChange with 'ultrathink'", async () => {
-    const user = userEvent.setup();
-    const { trigger, onEffortChange } = renderPicker();
-    await user.click(trigger!);
-    await user.click(await screen.findByText("Ultrathink"));
-    expect(onEffortChange).toHaveBeenCalledWith("ultrathink");
-  });
-
-  it("clicking a context-window row fires onContextWindowChange with the value", async () => {
+  // Ultrathink is an effort-axis concept, so the context-window rows stay
+  // clickable even when the body contains the token.
+  it.each([false, true])("clicking a context-window row fires onContextWindowChange (ultrathink in body=%s)", async (ultrathinkInBodyText) => {
     const user = userEvent.setup();
     const { trigger, onContextWindowChange } = renderPicker({
+      ultrathinkInBodyText,
       contextWindowValue: "1m",
     });
     await user.click(trigger!);
@@ -377,71 +261,34 @@ describe("ReasoningPicker — interaction", () => {
     expect(onContextWindowChange).toHaveBeenCalledWith("200k");
   });
 
-  it("ultrathinkInBodyText shows the warning banner", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker({ ultrathinkInBodyText: true });
-    await user.click(trigger!);
-    expect(
-      await screen.findByText(/Your prompt contains "ultrathink"/i),
-    ).toBeInTheDocument();
-  });
-
-  it("ultrathinkInBodyText blocks effort selection — onEffortChange not called", async () => {
+  it("ultrathinkInBodyText shows the warning banner and blocks effort selection", async () => {
     const user = userEvent.setup();
     const { trigger, onEffortChange } = renderPicker({
       ultrathinkInBodyText: true,
     });
     await user.click(trigger!);
-    await user.click(await screen.findByText("Low"));
+    expect(
+      await screen.findByText(/Your prompt contains "ultrathink"/i),
+    ).toBeInTheDocument();
+    await user.click(screen.getByText("Low"));
     expect(onEffortChange).not.toHaveBeenCalled();
   });
 
-  it("ultrathinkInBodyText does NOT block context-window selection", async () => {
-    // Ultrathink is an effort-axis concept. The context-window rows
-    // should remain clickable even when the body contains the token.
-    const user = userEvent.setup();
-    const { trigger, onContextWindowChange } = renderPicker({
-      ultrathinkInBodyText: true,
-      contextWindowValue: "1m",
-    });
-    await user.click(trigger!);
-    const opts = await screen.findAllByRole("option");
-    const target = opts.find((el) => (el.textContent ?? "").includes("200k"));
-    expect(target).toBeDefined();
-    await user.click(target!);
-    expect(onContextWindowChange).toHaveBeenCalledWith("200k");
-  });
-
-  it("selecting Fast fires the existing fast-mode callback", async () => {
+  it.each([
+    ["Fast", "default", "fast"],
+    ["Standard", "fast", "default"],
+  ])("selecting %s fires the existing fast-mode callback", async (label, serviceTier, expected) => {
     const user = userEvent.setup();
     const { trigger, onServiceTierChange } = renderPicker({
       model: FAST_CAPABLE,
-      serviceTier: "default",
+      serviceTier,
     });
     await user.click(trigger!);
     const options = await screen.findAllByRole("option");
-    const fast = options.find((option) =>
-      (option.textContent ?? "").startsWith("Fast"),
-    );
-    expect(fast).toBeDefined();
-    await user.click(fast!);
-    expect(onServiceTierChange).toHaveBeenCalledWith("fast");
-  });
-
-  it("selecting Standard fires the existing fast-mode callback", async () => {
-    const user = userEvent.setup();
-    const { trigger, onServiceTierChange } = renderPicker({
-      model: FAST_CAPABLE,
-      serviceTier: "fast",
-    });
-    await user.click(trigger!);
-    const options = await screen.findAllByRole("option");
-    const standard = options.find((option) =>
-      (option.textContent ?? "").startsWith("Standard"),
-    );
-    expect(standard).toBeDefined();
-    await user.click(standard!);
-    expect(onServiceTierChange).toHaveBeenCalledWith("default");
+    const row = options.find((option) => (option.textContent ?? "").startsWith(label));
+    expect(row).toBeDefined();
+    await user.click(row!);
+    expect(onServiceTierChange).toHaveBeenCalledWith(expected);
   });
 });
 
@@ -461,7 +308,7 @@ describe("ReasoningPicker — effort descriptions", () => {
     },
   };
 
-  it("prefers the provider-reported description over the built-in map", async () => {
+  it("prefers the provider-reported description, falling back per level to the built-in map", async () => {
     const user = userEvent.setup();
     const { trigger } = renderPicker({ model: CODEX_MODEL });
     await user.click(trigger!);
@@ -470,18 +317,10 @@ describe("ReasoningPicker — effort descriptions", () => {
     ).toBeInTheDocument();
     // The built-in text for `high` must not also render.
     expect(screen.queryByText("Thorough reasoning")).toBeNull();
-  });
-
-  it("falls back to the built-in description when the model reports none", async () => {
-    const user = userEvent.setup();
-    const { trigger } = renderPicker({ model: CODEX_MODEL });
-    await user.click(trigger!);
-    // `ultra` has no provider blurb in this payload, so the picker's
-    // own fallback line has to fill the row's second line.
+    // `ultra` has no provider blurb in this payload, so the picker's own
+    // fallback line has to fill the row's second line.
     expect(
-      await screen.findByText(
-        "Deepest reasoning with automatic task delegation",
-      ),
+      screen.getByText("Deepest reasoning with automatic task delegation"),
     ).toBeInTheDocument();
   });
 
@@ -505,20 +344,16 @@ describe("advertised service tiers", () => {
     ],
   };
 
-  it("offers Ultrafast and sends its native ID", async () => {
+  // The catalog's own IDs win over the legacy fast-mode boolean.
+  it.each([
+    ["Ultrafast", "ultrafast"],
+    ["Fast", "priority"],
+  ])("offers %s and sends its native ID", async (label, id) => {
     const user = userEvent.setup();
     const { trigger, onServiceTierChange } = renderPicker({ model });
     await user.click(trigger!);
-    await user.click(screen.getByText("Ultrafast"));
-    expect(onServiceTierChange).toHaveBeenCalledWith("ultrafast");
-  });
-
-  it("uses the catalog Fast ID instead of the legacy boolean", async () => {
-    const user = userEvent.setup();
-    const { trigger, onServiceTierChange } = renderPicker({ model });
-    await user.click(trigger!);
-    await user.click(screen.getByText("Fast"));
-    expect(onServiceTierChange).toHaveBeenCalledWith("priority");
+    await user.click(screen.getByText(label));
+    expect(onServiceTierChange).toHaveBeenCalledWith(id);
   });
 
   it("reflects Ultrafast in the accessible name", () => {

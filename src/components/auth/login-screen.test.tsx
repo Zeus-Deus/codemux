@@ -159,21 +159,14 @@ describe("LoginScreen", () => {
     ).toBeEnabled();
   });
 
-  it("toggles password visibility", () => {
+  it("toggles password visibility, and states the password rule and requires a name on sign-up only", () => {
     render(<LoginScreen />);
     openEmailForm();
     expect(passwordInput().type).toBe("password");
-
     fireEvent.click(screen.getByRole("button", { name: "Show password" }));
     expect(passwordInput().type).toBe("text");
-
     fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
     expect(passwordInput().type).toBe("password");
-  });
-
-  it("states the password rule and requires a name on sign-up only", () => {
-    render(<LoginScreen />);
-    openEmailForm();
     expect(passwordInput()).not.toHaveAttribute("minlength");
 
     fireEvent.click(screen.getByRole("button", { name: /sign up/i }));

@@ -110,31 +110,7 @@ fn spawn_config(bin: PathBuf) -> SpawnConfig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawn_sidecar_and_ping() {
-    let Some(bin) = require_sidecar() else {
-        return;
-    };
-    let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");
-    let response = child
-        .request("ping", json!({}))
-        .await
-        .expect("ping request");
-    let obj = response.as_object().expect("object response");
-    assert_eq!(obj.get("pong"), Some(&Value::Bool(true)));
-    let st = obj
-        .get("server_time")
-        .and_then(|v| v.as_str())
-        .expect("server_time string");
-    // Loose ISO-8601 check — the sidecar emits Date.toISOString().
-    assert!(
-        st.contains('T') && st.ends_with('Z'),
-        "server_time not ISO-8601: {st}"
-    );
-    let _ = child.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ping_echoes_params() {
+async fn ping_echo_unknown_method_and_clean_shutdown() {
     let Some(bin) = require_sidecar() else {
         return;
     };
@@ -143,25 +119,23 @@ async fn ping_echoes_params() {
         .request("ping", json!({"foo": "bar", "nested": {"n": 1}}))
         .await
         .expect("ping request");
-    let echo = response
-        .get("echo")
-        .expect("echo field")
-        .as_object()
-        .expect("echo object");
+    assert_eq!(response.get("pong"), Some(&Value::Bool(true)));
+    let st = response
+        .get("server_time")
+        .and_then(|v| v.as_str())
+        .expect("server_time string");
+    // Loose ISO-8601 check — the sidecar emits Date.toISOString().
+    assert!(
+        st.contains('T') && st.ends_with('Z'),
+        "server_time not ISO-8601: {st}"
+    );
+    let echo = response.get("echo").expect("echo field");
     assert_eq!(echo.get("foo"), Some(&Value::String("bar".into())));
     assert_eq!(
         echo.get("nested").and_then(|v| v.get("n")),
         Some(&Value::Number(1.into()))
     );
-    let _ = child.shutdown().await;
-}
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unknown_method_returns_method_not_found() {
-    let Some(bin) = require_sidecar() else {
-        return;
-    };
-    let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");
     let err = child
         .request("definitely_not_a_method", json!({}))
         .await
@@ -177,23 +151,10 @@ async fn unknown_method_returns_method_not_found() {
         }
         other => panic!("expected RpcError(-32601), got {other:?}"),
     }
-    let _ = child.shutdown().await;
-}
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sidecar_exits_cleanly_on_shutdown() {
-    let Some(bin) = require_sidecar() else {
-        return;
-    };
-    let child = JsonRpcChild::spawn(spawn_config(bin)).await.expect("spawn");
-    // Sanity ping so the sidecar has actually come up.
-    let _ = child.request("ping", json!({})).await.expect("ping");
     assert!(child.is_alive(), "child alive before shutdown");
-
     child.shutdown().await.expect("shutdown ok");
-    // After shutdown the internal `alive` flag should have flipped
-    // false; the sidecar's main() logs "stdin closed, exiting" and
-    // exits 0.
+    // The sidecar's main() logs "stdin closed, exiting" and exits 0.
     assert!(!child.is_alive(), "child still marked alive after shutdown");
 }
 

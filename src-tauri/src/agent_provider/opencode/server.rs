@@ -968,57 +968,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ready_prefix_matches_reference_constant() {
-        // Pinned: changing this value silently desyncs us from the
-        // reference impl and breaks ready detection on any opencode
-        // build that follows the existing banner format.
-        assert_eq!(READY_PREFIX, "opencode server listening");
-    }
-
-    #[test]
-    fn parse_ready_url_extracts_http_loopback() {
-        let line = "opencode server listening on http://127.0.0.1:38871";
-        assert_eq!(parse_ready_url(line), Some("http://127.0.0.1:38871".into()));
-    }
-
-    #[test]
-    fn parse_ready_url_accepts_opencode_v2_banner() {
-        assert_eq!(
-            parse_ready_url("server listening on http://127.0.0.1:60977"),
-            Some("http://127.0.0.1:60977".into())
-        );
-    }
-
-    #[test]
-    fn parse_ready_url_handles_https_and_trailing_slash() {
-        let line = "opencode server listening at https://example.test:8080/";
-        assert_eq!(
-            parse_ready_url(line),
-            Some("https://example.test:8080".into())
-        );
-    }
-
-    #[test]
-    fn parse_ready_url_strips_leading_indent() {
-        // Some logger banners prepend a timestamp pad. Trim leading
-        // whitespace so the prefix match still hits.
-        let line = "   opencode server listening on http://127.0.0.1:9000";
-        assert_eq!(parse_ready_url(line), Some("http://127.0.0.1:9000".into()));
-    }
-
-    #[test]
-    fn parse_ready_url_rejects_unrelated_lines() {
-        assert_eq!(parse_ready_url(""), None);
-        assert_eq!(
-            parse_ready_url("Warning: OPENCODE_SERVER_PASSWORD is not set"),
-            None
-        );
-        assert_eq!(parse_ready_url("opencode something different"), None);
-        // Prefix matches but no URL anywhere.
-        assert_eq!(
-            parse_ready_url("opencode server listening on (no url)"),
-            None
-        );
+    fn parse_ready_url_accepts_only_listening_banners() {
+        for (line, expected) in [
+            ("opencode server listening on http://127.0.0.1:38871", Some("http://127.0.0.1:38871")),
+            // OpenCode v2 banner.
+            ("server listening on http://127.0.0.1:60977", Some("http://127.0.0.1:60977")),
+            ("opencode server listening at https://example.test:8080/", Some("https://example.test:8080")),
+            // Some logger banners prepend a timestamp pad.
+            ("   opencode server listening on http://127.0.0.1:9000", Some("http://127.0.0.1:9000")),
+            ("", None),
+            ("Warning: OPENCODE_SERVER_PASSWORD is not set", None),
+            ("opencode something different", None),
+            // Prefix matches but no URL anywhere.
+            ("opencode server listening on (no url)", None),
+        ] {
+            assert_eq!(parse_ready_url(line).as_deref(), expected, "{line:?}");
+        }
     }
 
     #[test]

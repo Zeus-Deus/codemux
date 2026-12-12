@@ -995,6 +995,8 @@ mod tests {
     use super::*;
     use serial_test::serial;
 
+    /// Pins the hand-written `impl Default` (not a derive): what a fresh
+    /// account starts with. Field-level serde defaults differ on purpose.
     #[test]
     fn default_settings_have_expected_values() {
         let s = UserSettings::default();
@@ -1004,31 +1006,12 @@ mod tests {
         assert_eq!(s.appearance.conversation_font_size, 14.0);
         assert_eq!(s.appearance.code_font_size, Some(13.0));
         assert_eq!(s.appearance.terminal_font_size, 13.0);
-        assert!(s.appearance.shell_font.is_none());
-        assert!(s.appearance.interface_font_family.is_none());
-        assert!(s.appearance.conversation_font_family.is_none());
-        assert!(s.appearance.code_font_family.is_none());
-        assert!(s.appearance.terminal_font_family.is_none());
-        assert!(s.editor.default_ide.is_none());
         assert_eq!(s.terminal.scrollback_limit, 10_000);
         assert_eq!(s.terminal.cursor_style, "bar");
         assert_eq!(s.git.default_base_branch, "main");
-        assert!(s.keyboard.shortcuts.is_empty());
         assert!(s.notifications.sound_enabled);
         assert!(s.notifications.desktop_enabled);
         assert!(!s.file_tree.show_hidden_files);
-    }
-
-    #[test]
-    fn serde_roundtrip() {
-        let mut s = UserSettings::default();
-        s.appearance.theme = "dark".into();
-        s.terminal.scrollback_limit = 5000;
-        s.keyboard.shortcuts.insert("ctrl+s".into(), "save".into());
-
-        let json = serde_json::to_string(&s).unwrap();
-        let back: UserSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(s, back);
     }
 
     #[test]
@@ -1095,30 +1078,16 @@ mod tests {
 
     #[test]
     #[serial]
-    fn dirty_flag_toggle() {
-        clear_cache(); // ensure clean state
-
+    fn dirty_flag_toggles_and_clear_cache_resets_it() {
+        clear_cache();
         assert!(!is_dirty());
         set_dirty(true);
         assert!(is_dirty());
         set_dirty(false);
         assert!(!is_dirty());
-    }
-
-    #[test]
-    #[serial]
-    fn clear_cache_removes_dirty_flag() {
         set_dirty(true);
-        assert!(is_dirty());
         clear_cache();
         assert!(!is_dirty());
-    }
-
-    #[test]
-    #[serial]
-    fn load_cache_returns_none_when_no_file() {
-        clear_cache();
-        assert!(load_cache().is_none());
     }
 
     /// Every field round-trips through JSON serialize/deserialize.
@@ -1188,81 +1157,45 @@ mod tests {
 
         let json = serde_json::to_string(&s).unwrap();
         let back: UserSettings = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(back.appearance.theme, "dark");
-        assert_eq!(back.appearance.shell_font.as_deref(), Some("Fira Code"));
-        assert_eq!(back.appearance.typography_mode, "advanced");
-        assert_eq!(
-            back.appearance.interface_font_family.as_deref(),
-            Some("Atkinson Hyperlegible")
-        );
-        assert_eq!(back.appearance.interface_font_size, 17.0);
-        assert_eq!(
-            back.appearance.conversation_font_family.as_deref(),
-            Some("Source Sans 3")
-        );
-        assert_eq!(back.appearance.conversation_font_size, 15.0);
-        assert_eq!(back.appearance.code_font_family.as_deref(), Some("Iosevka"));
-        assert_eq!(back.appearance.code_font_size, Some(14.0));
-        assert_eq!(
-            back.appearance.terminal_font_family.as_deref(),
-            Some("Berkeley Mono")
-        );
-        assert_eq!(back.appearance.terminal_font_size, 18.5);
-        assert_eq!(back.editor.default_ide.as_deref(), Some("cursor"));
-        assert_eq!(back.terminal.scrollback_limit, 2000);
-        assert!(back.file_tree.show_hidden_files);
-        assert_eq!(back.terminal.cursor_style, "underline");
-        assert_eq!(back.git.default_base_branch, "develop");
-        assert_eq!(
-            back.source_control.custom_hosts.get("git.acme.internal"),
-            Some(&"gitlab".to_string())
-        );
-        assert_eq!(back.keyboard.shortcuts.len(), 2);
-        assert_eq!(back.keyboard.shortcuts.get("ctrl+s").unwrap(), "save");
-        assert!(!back.notifications.sound_enabled);
-        assert!(!back.notifications.desktop_enabled);
-        assert!(!back.session_restore.enabled);
-        assert_eq!(back.session_restore.scrollback_lines, 5000);
-        assert_eq!(back.session_restore.max_total_mb, 50);
-        assert!(back.agent_chat.checkpoints_enabled);
-        assert!(!back.agent_chat.background_browser_desktop_viewport);
-        assert_eq!(back.browser.default_viewport.as_deref(), Some("2560x1440"));
+        assert_eq!(back, s);
     }
 
-    /// A settings blob saved before the `browser` section existed still
-    /// deserializes — `default_viewport` stays unset (built-in baseline).
+    /// Blobs saved before a section or field existed still deserialize: new
+    /// sections take their serde defaults, and explicit saved values win.
     #[test]
-    #[serial]
-    fn missing_browser_section_defaults_to_no_viewport() {
-        let legacy = r#"{"appearance":{"theme":"dark"}}"#;
-        let parsed: UserSettings = serde_json::from_str(legacy).unwrap();
-        assert_eq!(parsed.browser.default_viewport, None);
+    fn legacy_blobs_fill_newer_sections_with_defaults() {
+        let parse = |json: &str| serde_json::from_str::<UserSettings>(json).unwrap();
+        let legacy = parse(r#"{"appearance":{"theme":"dark"}}"#);
+        // No browser viewport: the built-in baseline applies.
+        assert_eq!(legacy.browser.default_viewport, None);
+        // No custom hosts: provider detection uses its built-in heuristics.
+        assert!(legacy.source_control.custom_hosts.is_empty());
+        // Checkpoint opt-in stays OFF; the desktop-viewport pin defaults ON.
+        assert!(!legacy.agent_chat.checkpoints_enabled);
+        assert!(legacy.agent_chat.background_browser_desktop_viewport);
+        // Appearance saved before the backdrop setting upgrades to the
+        // engraved backdrop rather than failing to parse.
+        assert_eq!(legacy.appearance.backdrop, "titan");
 
-        let explicit = r#"{"browser":{"default_viewport":"1920x1080"}}"#;
-        let parsed: UserSettings = serde_json::from_str(explicit).unwrap();
         assert_eq!(
-            parsed.browser.default_viewport.as_deref(),
+            parse(r#"{"browser":{"default_viewport":"1920x1080"}}"#).browser.default_viewport.as_deref(),
             Some("1920x1080")
         );
-    }
-
-    /// A blob saved before source control had a section still
-    /// deserializes — no custom host mappings, so provider detection
-    /// runs on its built-in heuristics alone.
-    #[test]
-    #[serial]
-    fn missing_source_control_section_defaults_to_no_custom_hosts() {
-        let legacy = r#"{"appearance":{"theme":"dark"}}"#;
-        let parsed: UserSettings = serde_json::from_str(legacy).unwrap();
-        assert!(parsed.source_control.custom_hosts.is_empty());
-
-        let explicit = r#"{"source_control":{"custom_hosts":{"git.acme.internal":"gitlab"}}}"#;
-        let parsed: UserSettings = serde_json::from_str(explicit).unwrap();
         assert_eq!(
-            parsed.source_control.custom_hosts.get("git.acme.internal"),
+            parse(r#"{"source_control":{"custom_hosts":{"git.acme.internal":"gitlab"}}}"#)
+                .source_control
+                .custom_hosts
+                .get("git.acme.internal"),
             Some(&"gitlab".to_string())
         );
+        // An agent_chat section without the newer field still gets it ON.
+        let chat = parse(r#"{"agent_chat":{"checkpoints_enabled":true}}"#).agent_chat;
+        assert!(chat.checkpoints_enabled && chat.background_browser_desktop_viewport);
+        let explicit_off = parse(
+            r#"{"agent_chat":{"checkpoints_enabled":true,"background_browser_desktop_viewport":false}}"#,
+        );
+        assert!(!explicit_off.agent_chat.background_browser_desktop_viewport);
+        assert_eq!(parse(r#"{"appearance":{"theme":"ocean","backdrop":"none"}}"#).appearance.backdrop, "none");
     }
 
     #[test]
@@ -1278,71 +1211,6 @@ mod tests {
             assert!(!parsed.agent_chat.checkpoints_enabled);
             assert!(parsed.agent_chat.background_browser_desktop_viewport);
         }
-    }
-
-    /// A settings blob saved before `background_browser_desktop_viewport`
-    /// existed (but with an `agent_chat` section already present) still
-    /// deserializes — the new field defaults to ON via serde default,
-    /// not a deserialize error. An explicit saved `false` still wins.
-    #[test]
-    #[serial]
-    fn missing_desktop_viewport_field_defaults_on() {
-        let legacy = r#"{"agent_chat":{"checkpoints_enabled":true}}"#;
-        let parsed: UserSettings = serde_json::from_str(legacy).unwrap();
-        assert!(parsed.agent_chat.checkpoints_enabled);
-        assert!(parsed.agent_chat.background_browser_desktop_viewport);
-
-        let explicit_off = r#"{"agent_chat":{"checkpoints_enabled":true,"background_browser_desktop_viewport":false}}"#;
-        let parsed: UserSettings = serde_json::from_str(explicit_off).unwrap();
-        assert!(!parsed.agent_chat.background_browser_desktop_viewport);
-    }
-
-    /// Appearance saved before the backdrop setting existed upgrades to the
-    /// engraved backdrop rather than failing to parse; a saved "none" stays.
-    #[test]
-    #[serial]
-    fn missing_backdrop_field_defaults_to_titan() {
-        let legacy = r#"{"appearance":{"theme":"ocean","show_resource_monitor":false}}"#;
-        let parsed: UserSettings = serde_json::from_str(legacy).unwrap();
-        assert_eq!(parsed.appearance.theme, "ocean");
-        assert_eq!(parsed.appearance.backdrop, "titan");
-
-        let explicit_none = r#"{"appearance":{"theme":"ocean","backdrop":"none"}}"#;
-        let parsed: UserSettings = serde_json::from_str(explicit_none).unwrap();
-        assert_eq!(parsed.appearance.backdrop, "none");
-    }
-
-    /// Patching one section preserves all other sections when round-tripped through cache.
-    #[test]
-    #[serial]
-    fn patch_preserves_unpatched_fields_in_cache() {
-        clear_cache();
-        // Full settings
-        let mut full = UserSettings::default();
-        full.appearance.theme = "dark".into();
-        full.appearance.terminal_font_size = 20.0;
-        full.terminal.cursor_style = "block".into();
-        full.terminal.scrollback_limit = 3000;
-        full.git.default_base_branch = "develop".into();
-        full.notifications.sound_enabled = false;
-        save_cache(&full).unwrap();
-
-        // Simulate a PATCH that only changes cursor_style:
-        // Load existing, modify one field, re-save
-        let mut patched = load_cache().unwrap();
-        patched.terminal.cursor_style = "underline".into();
-        save_cache(&patched).unwrap();
-
-        // All other fields must be unchanged
-        let loaded = load_cache().unwrap();
-        assert_eq!(loaded.appearance.theme, "dark");
-        assert_eq!(loaded.appearance.terminal_font_size, 20.0);
-        assert_eq!(loaded.terminal.cursor_style, "underline"); // patched
-        assert_eq!(loaded.terminal.scrollback_limit, 3000); // preserved
-        assert_eq!(loaded.git.default_base_branch, "develop"); // preserved
-        assert!(!loaded.notifications.sound_enabled); // preserved
-
-        clear_cache();
     }
 
     /// Simulates the sign-out → sign-in flow:

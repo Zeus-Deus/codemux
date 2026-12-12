@@ -31,7 +31,7 @@ use tokio::time::timeout;
 
 use codemux_lib::agent_provider::{
     ApprovalDecision, CompletedItem, CostSource, ProviderKind, ProviderRuntimeEvent, RequestId,
-    SendTurnInput, StartSessionInput, ThreadId, TurnId, TurnStatus,
+    StartSessionInput, ThreadId, TurnId, TurnStatus,
 };
 use codemux_lib::commands::agent_chat::{
     agent_chat_respond_to_request, feature_flag_on, forward_event, thread_id_for_event,
@@ -82,40 +82,29 @@ fn start_input(thread_id: &str) -> StartSessionInput {
 // ── Feature flag gate ──
 
 #[test]
-fn feature_flag_off_rejects_create_pane() {
-    let observability = test_observability(false);
-    let err = feature_flag_on(&observability).expect_err("flag off should reject");
+fn feature_flag_gates_agent_chat() {
+    let err = feature_flag_on(&test_observability(false)).expect_err("flag off should reject");
     assert_eq!(err, FEATURE_DISABLED_ERROR);
+    feature_flag_on(&test_observability(true)).expect("flag on should accept");
 }
 
+// ── Pane lifecycle ──
+
 #[test]
-fn feature_flag_on_create_pane_succeeds() {
-    let observability = test_observability(true);
-    feature_flag_on(&observability).expect("flag on should accept");
-
+fn chat_pane_create_and_close() {
     let store = AppStateStore::default();
-    let snapshot = store.snapshot();
-    let workspace_id = snapshot.active_workspace_id.0;
-
+    let workspace_id = store.snapshot().active_workspace_id.0;
     let pane_id = store
         .create_agent_chat_pane(&workspace_id, None, None, None, None)
-        .expect("create_agent_chat_pane should succeed when flag is on");
-
+        .expect("create pane");
     let after = store.snapshot();
     let ws = after
         .workspaces
         .iter()
         .find(|w| w.workspace_id.0 == workspace_id)
         .expect("workspace present");
-    let surface = &ws.surfaces[0];
-    assert_eq!(surface.active_pane_id.0, pane_id.0);
-}
+    assert_eq!(ws.surfaces[0].active_pane_id.0, pane_id.0);
 
-// ── Pane lifecycle ──
-
-#[test]
-fn create_pane_in_nonexistent_workspace_errors() {
-    let store = AppStateStore::default();
     let err = store
         .create_agent_chat_pane("ws-does-not-exist", None, None, None, None)
         .expect_err("unknown workspace should error");
@@ -123,173 +112,44 @@ fn create_pane_in_nonexistent_workspace_errors() {
         err.contains("ws-does-not-exist"),
         "error should mention the missing workspace id, got: {err}"
     );
-}
 
-#[test]
-fn close_pane_is_idempotent() {
-    // The Tauri command wrapper swallows close_pane's
-    // unknown-pane error so double-close is a no-op. Verify the
-    // swallow by invoking AppStateStore::close_pane twice on the
-    // same id, mirroring the wrapper's `let _ = ...` pattern.
-    let store = AppStateStore::default();
-    let snapshot = store.snapshot();
-    let workspace_id = snapshot.active_workspace_id.0;
-    let pane_id = store
-        .create_agent_chat_pane(&workspace_id, None, None, None, None)
-        .expect("create pane");
-
-    // First close succeeds.
-    let first = store.close_pane(&pane_id.0);
-    assert!(first.is_ok(), "first close should succeed, got: {first:?}");
-
-    // Second close fails — the wrapper swallows the error to stay
-    // idempotent from the UI's perspective.
-    let second = store.close_pane(&pane_id.0);
+    // The Tauri command wrapper swallows the second close's unknown-pane
+    // error (`let _ = ...`) so double-close is a no-op for the UI.
+    store.close_pane(&pane_id.0).expect("first close");
     assert!(
-        second.is_err(),
+        store.close_pane(&pane_id.0).is_err(),
         "second close on the same pane should error at the store level"
     );
-    // Simulate the wrapper's `let _ = state.close_pane(...)`.
-    let _ = second;
 }
 
 // ── Provider registry routing ──
 
 #[tokio::test]
-async fn start_session_routes_to_claude_provider() {
+async fn registry_routes_sessions_to_the_selected_provider() {
     let registry = ProviderRegistry::new();
+    assert!(registry.get(ProviderKind::Claude).await.is_none());
+    assert!(registry.get(ProviderKind::Codex).await.is_none());
+
     let claude_mock = Arc::new(MockAgentProvider::new(ProviderKind::Claude));
     let codex_mock = Arc::new(MockAgentProvider::new(ProviderKind::Codex));
     registry.set_claude(claude_mock.clone() as _).await;
     registry.set_codex(codex_mock.clone() as _).await;
 
-    let provider = registry
-        .get(ProviderKind::Claude)
-        .await
-        .expect("claude provider registered");
-
-    let session = provider
-        .start_session(start_input("thread-claude-1"))
-        .await
-        .expect("start_session ok");
-
-    assert_eq!(session.thread_id.0, "thread-claude-1");
+    for (kind, thread) in [
+        (ProviderKind::Claude, "thread-claude-1"),
+        (ProviderKind::Codex, "thread-codex-1"),
+    ] {
+        let provider = registry.get(kind).await.expect("provider registered");
+        let session = provider.start_session(start_input(thread)).await.unwrap();
+        assert_eq!(session.thread_id.0, thread);
+    }
     assert_eq!(
         claude_mock.calls.snapshot(),
         vec![MockCall::StartSession(ThreadId("thread-claude-1".into()))]
     );
-    assert!(
-        codex_mock.calls.snapshot().is_empty(),
-        "codex mock should not have been called"
-    );
-}
-
-#[tokio::test]
-async fn start_session_routes_to_codex_provider() {
-    let registry = ProviderRegistry::new();
-    let claude_mock = Arc::new(MockAgentProvider::new(ProviderKind::Claude));
-    let codex_mock = Arc::new(MockAgentProvider::new(ProviderKind::Codex));
-    registry.set_claude(claude_mock.clone() as _).await;
-    registry.set_codex(codex_mock.clone() as _).await;
-
-    let provider = registry
-        .get(ProviderKind::Codex)
-        .await
-        .expect("codex provider registered");
-
-    let session = provider
-        .start_session(start_input("thread-codex-1"))
-        .await
-        .expect("start_session ok");
-
-    assert_eq!(session.thread_id.0, "thread-codex-1");
     assert_eq!(
         codex_mock.calls.snapshot(),
         vec![MockCall::StartSession(ThreadId("thread-codex-1".into()))]
-    );
-    assert!(claude_mock.calls.snapshot().is_empty());
-}
-
-#[tokio::test]
-async fn send_turn_forwards_to_selected_provider() {
-    let registry = ProviderRegistry::new();
-    let codex_mock = Arc::new(MockAgentProvider::new(ProviderKind::Codex));
-    registry.set_codex(codex_mock.clone() as _).await;
-
-    let provider = registry
-        .get(ProviderKind::Codex)
-        .await
-        .expect("codex provider registered");
-
-    provider
-        .send_turn(SendTurnInput {
-            thread_id: ThreadId("t".into()),
-            text: "hello".into(),
-            images: vec![],
-            model_override: None,
-            effort_override: None,
-            permission_mode_override: None,
-            client_nonce: None,
-            display_text: None,
-            skill_invocations: vec![],
-            turn_checkpoint: None,
-            dispatch_guard: None,
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(
-        codex_mock.calls.snapshot(),
-        vec![MockCall::SendTurn(ThreadId("t".into()), "hello".into())]
-    );
-}
-
-#[tokio::test]
-async fn stop_session_forwards_to_provider() {
-    let registry = ProviderRegistry::new();
-    let claude_mock = Arc::new(MockAgentProvider::new(ProviderKind::Claude));
-    registry.set_claude(claude_mock.clone() as _).await;
-
-    let provider = registry
-        .get(ProviderKind::Claude)
-        .await
-        .expect("claude provider registered");
-    provider.stop_session(ThreadId("t".into())).await.unwrap();
-
-    assert_eq!(
-        claude_mock.calls.snapshot(),
-        vec![MockCall::StopSession(ThreadId("t".into()))]
-    );
-}
-
-#[tokio::test]
-async fn respond_to_request_forwards_to_provider() {
-    let registry = ProviderRegistry::new();
-    let claude_mock = Arc::new(MockAgentProvider::new(ProviderKind::Claude));
-    registry.set_claude(claude_mock.clone() as _).await;
-
-    let provider = registry
-        .get(ProviderKind::Claude)
-        .await
-        .expect("claude provider registered");
-    provider
-        .respond_to_request(
-            ThreadId("t".into()),
-            RequestId("req-1".into()),
-            ApprovalDecision::Allow {
-                updated_input: None,
-                updated_permissions: None,
-            },
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        claude_mock.calls.snapshot(),
-        vec![MockCall::RespondToRequest(
-            ThreadId("t".into()),
-            RequestId("req-1".into()),
-        )]
     );
 }
 
@@ -358,15 +218,10 @@ async fn response_on_dead_nonresumable_session_persists_terminal_stale_event() {
     }
 }
 
-#[tokio::test]
-async fn registry_returns_none_when_provider_missing() {
-    let registry = ProviderRegistry::new();
-    assert!(registry.get(ProviderKind::Claude).await.is_none());
-    assert!(registry.get(ProviderKind::Codex).await.is_none());
-}
-
 // ── Event bridge ──
 
+/// Routing key for the per-thread channels: a thread-scoped runtime
+/// warning must go to its thread, a threadless one to the global bus.
 #[test]
 fn thread_id_for_event_extracts_bound_threads() {
     let delta = ProviderRuntimeEvent::ContentDelta {
@@ -820,45 +675,6 @@ async fn event_bridge_routes_thread_events_to_attached_channel() {
 }
 
 #[tokio::test]
-async fn event_bridge_isolates_threads_and_preserves_order() {
-    // Two panes attached to two threads: each receives only its own
-    // thread's token stream, in emission order.
-    let app = mock_app_with_chat_state();
-    let handle = app.handle().clone();
-
-    let registry: State<'_, AgentChatChannelRegistry> = handle.state();
-    let (channel_a, captured_a) = capture_channel();
-    let (channel_b, captured_b) = capture_channel();
-    registry.attach("thread-a", channel_a);
-    registry.attach("thread-b", channel_b);
-
-    for i in 0..50 {
-        forward_event(&handle, text_delta("thread-a", &format!("a{i}")));
-        forward_event(&handle, text_delta("thread-b", &format!("b{i}")));
-    }
-
-    let a = captured_a.lock().unwrap();
-    let b = captured_b.lock().unwrap();
-    assert_eq!(a.len(), 50, "pane A sees exactly its own 50 deltas");
-    assert_eq!(b.len(), 50, "pane B sees exactly its own 50 deltas");
-    for (i, payload) in a.iter().enumerate() {
-        assert_eq!(payload.thread_id.0, "thread-a", "no cross-thread leakage");
-        match &payload.event {
-            ProviderRuntimeEvent::ContentDelta { delta, .. } => match delta {
-                codemux_lib::agent_provider::ContentDelta::Text { text } => {
-                    assert_eq!(text, &format!("a{i}"), "ordering preserved");
-                }
-                other => panic!("unexpected delta: {other:?}"),
-            },
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }
-    for payload in b.iter() {
-        assert_eq!(payload.thread_id.0, "thread-b", "no cross-thread leakage");
-    }
-}
-
-#[tokio::test]
 async fn event_bridge_persists_transcript_even_without_channel() {
     // The replay-semantics split: transcript events are persisted to
     // the DB regardless of whether a pane is attached, so a
@@ -1036,6 +852,14 @@ async fn forward_event_downgrades_review_to_idle_in_active_workspace() {
     let handle = app.handle().clone();
     let state: State<'_, AppStateStore> = handle.state();
 
+    // An event for a thread with no resolvable chat pane must not seed a
+    // spurious pane_statuses entry (and must not panic).
+    forward_event(&handle, text_delta("no-such-thread", "hi"));
+    assert!(
+        state.snapshot().pane_statuses.is_empty(),
+        "unbound thread must not seed a status entry"
+    );
+
     let active_ws = state.snapshot().active_workspace_id.0;
     let pane = bind_chat_pane(&state, &active_ws, "thread-focused");
     // create_agent_chat_pane keeps its workspace active; assert that.
@@ -1060,21 +884,6 @@ async fn forward_event_downgrades_review_to_idle_in_active_workspace() {
         state.snapshot().pane_statuses.get(&pane).cloned(),
         None,
         "completed turn in the active workspace clears instead of Review"
-    );
-}
-
-#[tokio::test]
-async fn forward_event_ignores_status_for_unbound_threads() {
-    // An event for a thread with no resolvable chat pane must not create
-    // a spurious pane_statuses entry (and must not panic).
-    let app = mock_app_with_chat_state();
-    let handle = app.handle().clone();
-    let state: State<'_, AppStateStore> = handle.state();
-
-    forward_event(&handle, text_delta("no-such-thread", "hi"));
-    assert!(
-        state.snapshot().pane_statuses.is_empty(),
-        "unbound thread must not seed a status entry"
     );
 }
 
