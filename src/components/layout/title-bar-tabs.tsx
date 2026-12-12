@@ -52,6 +52,7 @@ import {
   useTabRename,
 } from "./tab-strip-actions";
 import { reportFailure } from "@/lib/toast";
+import { leafPaneIds } from "@/lib/pane-navigation";
 
 type AgentChatPaneNode = Extract<PaneNodeSnapshot, { kind: "agent_chat" }>;
 
@@ -65,11 +66,6 @@ const tabKindIcon: Record<TabKind, React.ReactNode> = {
   diff: <GitCompare className="size-3" />,
   editor: <FileCode className="size-3" />,
 };
-
-function collectPaneIds(node: PaneNodeSnapshot): string[] {
-  if (node.kind === "split") return node.children.flatMap(collectPaneIds);
-  return [node.pane_id];
-}
 
 function chatTabIcon(pane: AgentChatPaneNode | null): React.ReactNode {
   if (pane?.provider) return <ProviderLogo provider={pane.provider} className="size-3.5" />;
@@ -241,7 +237,7 @@ export function TitleBarTabs({ workspace }: TitleBarTabsProps) {
       (s) => s.surface_id === tab.surface_id,
     );
     if (!surface) continue;
-    const ids = collectPaneIds(surface.root);
+    const ids = leafPaneIds(surface.root);
     const statuses: (PaneStatus | undefined)[] = ids.map(
       (id) => paneStatuses[id],
     );

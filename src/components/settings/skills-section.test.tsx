@@ -18,7 +18,6 @@ vi.mock("@/tauri/commands", async (importActual) => {
     detectEditors: vi.fn(),
     openInEditor: vi.fn(),
     startSkillsWatcher: vi.fn().mockResolvedValue(0),
-    stopSkillsWatcher: vi.fn().mockResolvedValue(undefined),
   };
 });
 

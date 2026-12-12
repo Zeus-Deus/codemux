@@ -19,7 +19,7 @@ import {
   reorderTabs,
 } from "@/tauri/commands";
 import { RIGHT_PANEL_EMPTY, useUIStore } from "@/stores/ui-store";
-import type { WorkspaceSnapshot, TabKind, ActivePaneStatus, PaneStatus, PaneNodeSnapshot } from "@/tauri/types";
+import type { WorkspaceSnapshot, TabKind, ActivePaneStatus, PaneStatus } from "@/tauri/types";
 import { useAppStore } from "@/stores/app-store";
 import { getHighestPriorityStatus } from "@/lib/pane-status";
 import { cn } from "@/lib/utils";
@@ -31,6 +31,7 @@ import {
   TabTitleInput,
   middleClickCloseProps,
 } from "./tab-strip-actions";
+import { leafPaneIds } from "@/lib/pane-navigation";
 
 interface Props {
   workspace: WorkspaceSnapshot;
@@ -47,11 +48,6 @@ const tabIcon: Record<TabKind, React.ReactNode> = {
 // Stable empty ref so the pane_statuses selector doesn't return a fresh
 // object every render (which would loop useSyncExternalStore).
 const EMPTY_PANE_STATUSES: Record<string, PaneStatus> = {};
-
-function collectPaneIds(node: PaneNodeSnapshot): string[] {
-  if (node.kind === "split") return node.children.flatMap(collectPaneIds);
-  return [node.pane_id];
-}
 
 function TabBarImpl({ workspace, hideActions = false }: Props) {
   const setRightPanelTab = useUIStore((s) => s.setRightPanelTab);
@@ -84,7 +80,7 @@ function TabBarImpl({ workspace, hideActions = false }: Props) {
     if (!tab.surface_id) continue;
     const surface = workspace.surfaces.find((s) => s.surface_id === tab.surface_id);
     if (!surface) continue;
-    const ids = collectPaneIds(surface.root);
+    const ids = leafPaneIds(surface.root);
     const statuses: (PaneStatus | undefined)[] = ids.map((id) => paneStatuses[id]);
     const highest = getHighestPriorityStatus(statuses);
     if (highest) tabStatusMap.set(tab.tab_id, highest);

@@ -20,6 +20,17 @@ export function containsPane(node: PaneNodeSnapshot, paneId: string): boolean {
   return node.kind === "split" && node.children.some((c) => containsPane(c, paneId));
 }
 
+/** The node whose id is `paneId` — `node` itself or any node beneath it. */
+export function findPane(node: PaneNodeSnapshot, paneId: string): PaneNodeSnapshot | null {
+  if (node.pane_id === paneId) return node;
+  if (node.kind !== "split") return null;
+  for (const child of node.children) {
+    const match = findPane(child, paneId);
+    if (match) return match;
+  }
+  return null;
+}
+
 /** Panes are separated by a 1px grid gap plus borders, so an edge shared by two
  *  neighbours can read a few pixels apart. */
 const EDGE_SLACK_PX = 4;

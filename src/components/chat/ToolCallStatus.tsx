@@ -3,6 +3,8 @@ import { workspaceLaunchBranch, workspaceLaunchFailed, workspaceLaunchInput } fr
 import { hermesLearningLabel } from "@/lib/agent-chat/hermes-learning";
 import { nativeToolCall, toolPresentation } from "@/lib/agent-chat/native-tool-call";
 import type { ToolCallItem } from "@/lib/agent-chat/types";
+import { isRecord } from "@/lib/is-record";
+import { numberField } from "@/lib/agent-chat/tool-fields";
 
 /**
  * One-line tool summary for the single tool line: the verb in prose, a
@@ -146,16 +148,7 @@ function truncate(s: string, max: number): string {
   return `${s.slice(0, max - 1)}…`;
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 function stringField(obj: Record<string, unknown>, key: string): string | null {
   const v = obj[key];
   return typeof v === "string" ? v : null;
-}
-
-function numberField(obj: Record<string, unknown>, key: string): number | null {
-  const v = obj[key];
-  return typeof v === "number" ? v : null;
 }

@@ -1,29 +1,21 @@
 //! SSH-tunneled PtyDaemonClient.
 //!
-//! `spawn_ssh_tunnel` opens an `ssh -L <local>:<remote>` and starts
+//! The tunnel is an `ssh -L <local>:<remote>` that starts
 //! `codemux-remote pty-daemon` on the remote in the same SSH
-//! invocation. The returned `TunnelHandle` exposes the local Unix
-//! socket path the existing `PtyDaemonClient::connect(&path)` dials
-//! exactly as it does for the in-app daemon. The client never has
-//! to know it's actually talking over SSH.
+//! invocation. The local Unix socket it exposes is dialed by the
+//! existing `PtyDaemonClient::connect(&path)` exactly as it does for
+//! the in-app daemon, so the client never has to know it's talking
+//! over SSH.
 //!
-//! Lifecycle:
-//!
-//! - The SSH process is the source of truth. While it lives, the
-//!   tunnel works; when it dies, the local socket file goes stale.
-//! - `TunnelHandle::shutdown()` kills the SSH process and removes
-//!   the local socket file. Dropping the handle without shutdown is
-//!   a leak (intentional in some flows — e.g. detaching a tunnel
-//!   you want to outlive this process — but the supervisor should
-//!   prefer explicit shutdown).
-//! - Reconnect on transient SSH failure is the caller's job for now.
-//!   We don't auto-retry from inside the handle because the right
-//!   policy depends on intent (a push-then-detach vs. an
-//!   interactive session want different reconnect cadences).
+//! This module builds the SSH argv and remote command, prepares the
+//! private local socket, waits for readiness and verifies the remote
+//! daemon. The SSH process is the source of truth: while it lives the
+//! tunnel works, and when it dies the local socket file goes stale.
+//! [`super::tunnel_supervisor`] owns that process and reconnects it.
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -32,7 +24,7 @@ use tokio::time::{sleep, timeout};
 
 use super::exec::{sh_quote, validate_ssh_target};
 use super::tunnel_paths::{
-    forward_socket_path, is_private_directory, probe_remote_socket, verified_ssh_args, LocalSocket,
+    is_private_directory, probe_remote_socket, verified_ssh_args, LocalSocket,
     DIRECTORY_CHECKS,
 };
 use crate::pty_daemon::{PtyDaemonClient, PROTOCOL_VERSION};
@@ -69,34 +61,6 @@ fn local_socket_ready(path: &Path) -> bool {
             && metadata.uid() == unsafe { libc::geteuid() }
             && metadata.mode() & 0o777 == 0o600
     })
-}
-
-/// Live tunnel — the SSH process plus the local socket path the
-/// `PtyDaemonClient` should connect to.
-pub struct TunnelHandle {
-    ssh_process: Child,
-    local_socket: PathBuf,
-}
-
-impl TunnelHandle {
-    /// Local socket path the `PtyDaemonClient` should dial.
-    pub fn local_socket(&self) -> &Path {
-        &self.local_socket
-    }
-
-    /// PID of the underlying `ssh` process. Useful for telemetry +
-    /// crash reports.
-    pub fn ssh_pid(&self) -> Option<u32> {
-        self.ssh_process.id()
-    }
-
-    /// Kill the SSH process and clean up the local socket. Idempotent.
-    pub async fn shutdown(mut self) {
-        let _ = self.ssh_process.kill().await;
-        if has_private_socket_parent(&self.local_socket) {
-            let _ = fs::remove_file(&self.local_socket);
-        }
-    }
 }
 
 pub struct TunnelOptions<'a> {
@@ -535,47 +499,6 @@ pub(super) async fn wait_for_socket(
         }
         result = ready => result.map_err(|_| format!("tunnel was not ready within {deadline:?}"))?,
     }
-}
-
-/// Open the tunnel and wait for the SSH process, local forward and daemon to
-/// be ready. On failure the child is stopped before returning.
-pub async fn spawn_ssh_tunnel(
-    opts: TunnelOptions<'_>,
-    spawn_timeout: Duration,
-) -> Result<TunnelHandle, String> {
-    validate_ssh_target(opts.ssh_target)?;
-    if !forward_socket_path(opts.local_socket) || !forward_socket_path(Path::new(opts.remote_socket)) {
-        return Err("SSH tunnel socket paths must be short absolute paths".into());
-    }
-    prepare_local_socket(opts.local_socket)?;
-    let argv = build_tunnel_argv(&opts);
-    let mut cmd = supervised_ssh_command(Path::new("ssh"), &argv).await?;
-    cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn ssh: {e}"))?;
-
-    if let Err(reason) = wait_for_socket(opts.local_socket, &mut child, spawn_timeout).await {
-        let _ = child.kill().await;
-        let mut diagnostic = Vec::new();
-        if let Some(stderr) = child.stderr.take() {
-            let _ = timeout(Duration::from_millis(250), stderr.take(16 * 1024).read_to_end(&mut diagnostic))
-                .await;
-        }
-        let stderr = String::from_utf8_lossy(&diagnostic);
-        return if stderr.trim().is_empty() {
-            Err(reason)
-        } else {
-            Err(format!("{reason}: {}", stderr.trim()))
-        };
-    }
-    Ok(TunnelHandle {
-        ssh_process: child,
-        local_socket: opts.local_socket.to_path_buf(),
-    })
 }
 
 #[cfg(test)]

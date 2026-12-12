@@ -35,7 +35,7 @@ import {
   pluginAttention,
   pluginCurrentRevisionNote,
   pluginDisplayVersion,
-  pluginFailure,
+  pluginFailureText,
   pluginInactiveReason,
   pluginNeedsProjects,
   pluginRecordIssueMessage,
@@ -83,8 +83,6 @@ const PLACEMENT_LABELS: Record<string, string> = {
   "message-selection": "Reply menu",
 };
 
-const failureText = (error: unknown) => pluginFailure(error).message;
-
 /**
  * Repair with agent: the host copies the exact running files into a repair
  * folder; this opens an ordinary chat draft there holding the redacted
@@ -120,7 +118,7 @@ function usePluginLifecycle(installation: PluginInstallation, recoverySupported:
     try {
       await run();
     } catch (cause) {
-      toast.error(title, { description: failureText(cause) });
+      toast.error(title, { description: pluginFailureText(cause) });
     } finally {
       setBusy(false);
     }

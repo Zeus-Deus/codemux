@@ -22,10 +22,7 @@ use crate::mcp::registry::{HostCaller, HostTools};
 use crate::mcp::runtime::{prefix_tool_name, McpTool};
 use crate::state::AppStateStore;
 
-use super::agent_chat::{
-    fallback_permission_mode, forward_event,
-    resolve_start_permission_mode, send_turn_with_context, thread_id_for_event, TurnOrigin,
-};
+use super::agent_chat::{forward_event, send_turn_with_context, thread_id_for_event, TurnOrigin};
 use super::usage_resume::{self, now_ms, queued_turn};
 
 /// Settings key for the off switch. Absent or anything but `"false"` means
@@ -594,29 +591,6 @@ pub(crate) fn parse_provider(id: &str) -> Option<ProviderKind> {
         .into_iter()
         .chain([ProviderKind::Hermes, ProviderKind::Acp])
         .find(|kind| provider_id(*kind) == id.trim().to_ascii_lowercase())
-}
-
-/// Whether a parent may delegate: only Claude and Codex chats, and only in
-/// Full access. `mode` is Claude's LIVE mode (the Plan/Ask pills switch it)
-/// or the mode a Codex session started with.
-pub(crate) fn parent_is_full(provider: ProviderKind, mode: Option<&str>) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        && resolve_start_permission_mode(provider, mode.map(str::to_string)).as_deref()
-            == fallback_permission_mode(provider)
-}
-
-/// The picker's name for a permission mode, for the refusal sentence.
-fn mode_label(mode: Option<&str>) -> String {
-    match mode {
-        Some("plan") => "Plan mode".into(),
-        // Also where a Claude chat lands after a plan is accepted.
-        Some("default") => "Supervised".into(),
-        Some("acceptEdits") => "Auto-accept edits".into(),
-        Some("read-only") => "Read only".into(),
-        Some("workspace-write") => "Workspace write".into(),
-        Some(other) => other.into(),
-        None => "an unknown mode".into(),
-    }
 }
 
 /// Installed provider families; native policy checks qualify each invocation.
@@ -2336,45 +2310,6 @@ mod tests {
         worker.unwrap().join().unwrap().unwrap();
         assert!(available, "admission held delegation state while waiting for cancellation's authority");
         assert_eq!(state.lock().parents[thread].started_this_round, 1);
-    }
-
-    #[test]
-    fn parent_must_be_in_full_access_by_its_live_mode() {
-        assert!(parent_is_full(
-            ProviderKind::Claude,
-            Some("bypassPermissions")
-        ));
-        assert!(
-            parent_is_full(ProviderKind::Claude, None),
-            "NULL is the provider default"
-        );
-        assert!(parent_is_full(
-            ProviderKind::Claude,
-            Some("danger-full-access")
-        ));
-        assert!(parent_is_full(
-            ProviderKind::Codex,
-            Some("danger-full-access")
-        ));
-        assert!(parent_is_full(
-            ProviderKind::Codex,
-            Some("bypassPermissions")
-        ));
-        // The Plan/Ask pills switch Claude's live mode to plan.
-        assert!(!parent_is_full(ProviderKind::Claude, Some("plan")));
-        // Accepting a plan leaves Claude in default (Supervised).
-        assert!(!parent_is_full(ProviderKind::Claude, Some("default")));
-        assert!(!parent_is_full(ProviderKind::Claude, Some("acceptEdits")));
-        assert!(!parent_is_full(
-            ProviderKind::Codex,
-            Some("workspace-write")
-        ));
-        assert!(!parent_is_full(ProviderKind::Codex, Some("plan")));
-        // Only Claude and Codex orchestrate.
-        assert!(!parent_is_full(ProviderKind::Cursor, Some("agent")));
-        assert!(!parent_is_full(ProviderKind::OpenCode, None));
-        assert_eq!(mode_label(Some("plan")), "Plan mode");
-        assert_eq!(mode_label(Some("default")), "Supervised");
     }
 
     #[test]

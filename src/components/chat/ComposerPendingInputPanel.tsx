@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { PermissionRequestItem } from "@/lib/agent-chat/types";
 import { useEaseInOnce } from "@/hooks/use-ease-in-once";
 import { QuestionForm, type Question, type QuestionAnswer } from "./QuestionForm";
+import { isRecord } from "@/lib/is-record";
 
 export interface AskUserQuestionOutput {
   questions: unknown;
@@ -96,8 +97,4 @@ export function extractQuestions(payload: unknown): Question[] {
     out.push({ header, question, multiSelect, allowOther, options });
   }
   return out;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }

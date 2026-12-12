@@ -44,6 +44,8 @@ import { ToolCallBlock } from "./ToolCallBlock";
 import { ToolCallBody } from "./ToolCallBodies";
 import { ToolCallStatus } from "./ToolCallStatus";
 import { toolIcon } from "./tool-visuals";
+import { isRecord } from "@/lib/is-record";
+import { safeStringify } from "@/lib/agent-chat/tool-fields";
 
 interface Props {
   item: ToolCallItem;
@@ -687,10 +689,6 @@ function hasRenderableInput(input: unknown): boolean {
   return true;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function antigravityApprovalInput(storedInput: unknown, requestInput: unknown): unknown {
   if (!hasRenderableInput(requestInput) || (typeof requestInput === "string" && !requestInput.trim())) {
     return storedInput;
@@ -721,12 +719,4 @@ function antigravityApprovalInput(storedInput: unknown, requestInput: unknown): 
 
 function nonemptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
-}
-
-function safeStringify(v: unknown): string {
-  try {
-    return JSON.stringify(v, null, 2);
-  } catch {
-    return String(v);
-  }
 }

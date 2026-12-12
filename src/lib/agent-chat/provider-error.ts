@@ -10,6 +10,7 @@
  */
 
 import type { AgentChatProviderKind } from "@/tauri/types";
+import { describeError } from "@/lib/describe-error";
 
 const PROVIDER_LABEL: Record<AgentChatProviderKind, string> = {
   claude: "Claude",
@@ -56,14 +57,6 @@ function str(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-function errorText(raw: unknown): string {
-  return typeof raw === "string"
-    ? raw
-    : raw instanceof Error
-      ? raw.message
-      : String(raw);
-}
-
 /**
  * Recognise the backend's `pane_already_bound` rejection.
  *
@@ -80,7 +73,7 @@ function errorText(raw: unknown): string {
 export function parsePaneAlreadyBound(raw: unknown): PaneAlreadyBound | null {
   let wire: WireProviderError;
   try {
-    const parsed: unknown = JSON.parse(errorText(raw));
+    const parsed: unknown = JSON.parse(describeError(raw));
     if (!parsed || typeof parsed !== "object") return null;
     wire = parsed as WireProviderError;
   } catch {
@@ -110,7 +103,7 @@ const PANE_NOT_FOUND_PREFIX = "pane_not_found:";
 /** Whether Grok rejected a live model switch because the selected model uses
  * a different agent family and therefore needs a fresh ACP session. */
 export function grokModelChangeRequiresRestart(raw: unknown): boolean {
-  const text = errorText(raw);
+  const text = describeError(raw);
   if (text.includes(GROK_MODEL_RESTART_PREFIX)) return true;
   try {
     const parsed: unknown = JSON.parse(text);
@@ -132,7 +125,7 @@ export function grokModelChangeRequiresRestart(raw: unknown): boolean {
  * string) so no information is lost.
  */
 export function formatProviderError(raw: unknown): string {
-  const text = errorText(raw);
+  const text = describeError(raw);
   // `pane_not_found: <id>` is a bare string, not a wire error: the pane
   // claim ran against a pane that had been closed. Nothing in the raw form
   // means anything to the user, so translate it before the JSON parse.

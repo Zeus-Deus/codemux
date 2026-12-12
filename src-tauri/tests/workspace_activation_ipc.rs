@@ -1,17 +1,12 @@
-//! Activation side effects are the same for every surface that switches
-//! workspaces.
+//! Activating a workspace persists it, and touching one does not select it.
 //!
-//! `cycle_workspace` (Ctrl+Tab) used to diverge from `activate_workspace`: it
-//! spawned PTYs synchronously on the IPC thread, skipped the git refresh, and
-//! never wrote `active_workspace` to the DB — so a workspace reached by
-//! cycling was forgotten at restart. Both commands now route through one
-//! shared `run_activation_side_effects`, and this test pins the observable
-//! half of that: the persisted active workspace.
+//! Activation routes through `run_activation_side_effects`; this test pins
+//! the observable half of that: the persisted active workspace.
 //!
 //! Driven through the real invoke path on `tauri::test::MockRuntime`, which
-//! also proves `cycle_workspace`'s newly injected `DatabaseStore` state
-//! resolves at dispatch time (a `State<'_, T>` mismatch is a runtime error the
-//! compiler cannot catch).
+//! also proves the commands' injected `DatabaseStore` state resolves at
+//! dispatch time (a `State<'_, T>` mismatch is a runtime error the compiler
+//! cannot catch).
 //!
 //! CRITICAL ISOLATION: a real Codemux instance may be running on this machine.
 //! `isolate_env` repoints every state-dir resolver at a throwaway tempdir
@@ -113,7 +108,7 @@ fn invoke(
 }
 
 #[test]
-fn activate_and_cycle_both_persist_the_active_workspace() {
+fn activate_persists_the_active_workspace() {
     let tmp = tempfile::tempdir().expect("tempdir");
     isolate_env(tmp.path());
 
@@ -168,29 +163,6 @@ fn activate_and_cycle_both_persist_the_active_workspace() {
     )
     .is_err());
     assert_eq!(state.active_workspace_id(), first);
-
-    let cycled = invoke(
-        &webview,
-        invoke_key,
-        "cycle_workspace",
-        json!({ "step": 1 }),
-    )
-    .expect("cycle_workspace should dispatch Ok");
-    let cycled = cycled
-        .as_str()
-        .expect("cycle_workspace returns a workspace id");
-
-    assert_eq!(
-        state.snapshot().active_workspace_id.0,
-        cycled,
-        "the cycled-to workspace must be the active one in memory"
-    );
-    await_persisted_active_workspace(
-        &db,
-        cycled,
-        "cycle_workspace must persist the active workspace so Ctrl+Tab \
-         switches survive a restart",
-    );
-    // Sanity: the two workspaces are distinct, so the cycle genuinely moved.
+    // Sanity: the touched workspace is distinct from the active one.
     assert_ne!(first, second);
 }

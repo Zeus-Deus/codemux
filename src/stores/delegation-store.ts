@@ -3,6 +3,7 @@ import { delegationList, onDelegationChanged, type LocalTask } from '@/lib/deleg
 import type { ApprovalDecision } from '@/tauri/events';
 import type { RemoteApproval } from '@/lib/delegation';
 import type { UnlistenFn } from '@tauri-apps/api/event';
+import { describeError } from '@/lib/describe-error';
 
 export interface DelegationTasksState {
   tasks: readonly LocalTask[];
@@ -30,7 +31,6 @@ interface Entry {
 const entries = new Map<string, Entry>();
 const owners = new Map<string, Entry>();
 const keyFor = (paneId: string, threadId: string) => JSON.stringify([paneId, threadId]);
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 function frozenTask(task: LocalTask): LocalTask {
   const clone = structuredClone(task);
   const freeze = (value: unknown) => {
@@ -77,7 +77,7 @@ async function subscribeNative(entry: Entry): Promise<void> {
     entry.unlisten = unlisten;
     publish(entry, { subscriptionHealth: 'connected', subscriptionError: null });
   }).catch(error => {
-    if (isCurrent(entry, generation)) publish(entry, { subscriptionHealth: 'failed', subscriptionError: errorText(error) });
+    if (isCurrent(entry, generation)) publish(entry, { subscriptionHealth: 'failed', subscriptionError: describeError(error) });
   }).finally(() => { entry.subscription = undefined; });
   return entry.subscription;
 }
@@ -98,7 +98,7 @@ function refreshEntry(entry: Entry): Promise<void> {
         entry.revision++;
         publish(entry, { tasks: Object.freeze([...unique.values()]), error: null });
       } catch (error) {
-        if (isCurrent(entry, generation)) publish(entry, { error: errorText(error) });
+        if (isCurrent(entry, generation)) publish(entry, { error: describeError(error) });
       }
     } while (isCurrent(entry, generation) && entry.dirty);
   })().finally(() => {

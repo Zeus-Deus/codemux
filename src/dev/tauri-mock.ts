@@ -171,7 +171,6 @@ import type {
   ProviderHealthReport,
   ResourceMetricsSnapshot,
   RevisionedDelta,
-  ShellAppearance,
   ThemeColors,
   UserSettings,
   WebRemoteBindScope,
@@ -4309,10 +4308,6 @@ const THEME: ThemeColors = {
   color15: "#f9fafb",
 };
 
-const SHELL_APPEARANCE: ShellAppearance = {
-  font_family: "'JetBrains Mono Variable', monospace",
-};
-
 // Opt-in desktop palette for Appearance previews (?omarchy=dark). Keep the
 // fixture distinct from the mock terminal's amber default.
 const OMARCHY_THEME: ThemeColors = {
@@ -5030,7 +5025,6 @@ const handlers: Record<string, Handler> = {
     return { cwd: a.cwd ?? "/demo", hooks: mockHooks.map((hook) => ({ ...hook })), warnings: [], errors: [] };
   },
   // ── Auth / sync ──
-  check_auth: () => MOCK_USER,
   bootstrap_session: () => ({
     authenticated: !chatGptOnboardingFixture,
     user: chatGptOnboardingFixture ? null : MOCK_USER,
@@ -5045,7 +5039,6 @@ const handlers: Record<string, Handler> = {
     authMethod: "github",
     status: "verified",
   }),
-  get_auth_token: () => "mock-token",
   get_sync_status: () => ({ syncAvailable: true, authMethod: "github" }),
   sign_out: () => undefined,
   // Login screen (reachable after Sign out). The browser never calls back,
@@ -5253,7 +5246,6 @@ const handlers: Record<string, Handler> = {
       : null,
   db_set_ui_state: () => undefined,
   db_set_setting: () => undefined,
-  db_get_setting: () => null,
   db_delete_setting: () => undefined,
   // A few folders "opened before", so the zero-project landings (try
   // `?fixture=session-import`) and the project picker have recents to show.
@@ -5426,7 +5418,6 @@ const handlers: Record<string, Handler> = {
       surfaces: { dark_background: "#13141c", selection: "#292e42", muted: "#414868" },
     }
     : null,
-  get_shell_appearance: () => SHELL_APPEARANCE,
   // Repaints the native window behind the webview on the desktop. A browser
   // has no such window, so this is a no-op here — present only to keep the
   // "no handler" warning off the console on every theme change.
@@ -6526,7 +6517,6 @@ const handlers: Record<string, Handler> = {
   agent_chat_set_service_tier: () => undefined,
   agent_chat_set_permission_mode: () => undefined,
   agent_chat_stop_session: (a) => customAcpMock.handlers.agent_chat_stop_session(a),
-  agent_chat_rename_session: () => undefined,
   agent_chat_delete_session: () => undefined,
   agent_chat_list_turn_checkpoints: (a) => {
     if (a.threadId !== MOCK_CHAT_THREAD_ID) return [];
@@ -6731,8 +6721,6 @@ const handlers: Record<string, Handler> = {
   },
 
   // ── GitHub / PRs (pre-seeded; never hit a real API) ──
-  check_gh_available: () => true,
-  check_gh_status: () => ({ status: "Authenticated", username: "mock-dev" }),
   // Host-scoped readiness for one checkout. Answers from the seeded
   // workspace's `provider_kind` so a GitLab workspace exercises the
   // GitLab copy path rather than falling through to GitHub's.
@@ -6852,7 +6840,6 @@ const handlers: Record<string, Handler> = {
     },
   ],
   refresh_workspace_pr: (a) => findWorkspace(a.workspaceId)?.pr_number ?? null,
-  refresh_workspace_issue: () => null,
   // Issue detail popover (sidebar row + Agent Chat Context Row): expand
   // the workspace's seeded `linked_issue` into a full GitHubIssue so
   // the popover renders real content instead of an empty shell.
@@ -7747,8 +7734,6 @@ const handlers: Record<string, Handler> = {
     emitEvent("mcp-status-changed", row);
     return row;
   },
-  list_mcp_tools: () =>
-    MOCK_MCP_RUNTIMES.flatMap((r) => mockMcpToolsForServer(r.id)),
   list_mcp_tools_for_server: (args: Args) =>
     mockMcpToolsForServer(String(args.id)),
 

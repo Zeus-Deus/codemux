@@ -12,7 +12,6 @@
 import type {
   AgentChatProviderKind,
   ChatModelInfo,
-  EffortGranularity,
   ProviderChatCapabilities,
 } from "@/tauri/types";
 
@@ -283,6 +282,3 @@ export function planCapabilityCompatReset(input: {
     resetPermissionMode: capabilities.default_permission_mode ?? null,
   };
 }
-
-// Re-export types used by callers from the same module surface.
-export type { EffortGranularity };

@@ -9,7 +9,6 @@ import type {
   AppStateSnapshot,
   PaneNodeSnapshot,
   WorkspaceSnapshot,
-  SurfaceSnapshot,
 } from "@/tauri/types";
 import { basename, tailSegments, segmentCount } from "@/lib/path";
 import { shareStructural } from "@/lib/structural-share";
@@ -731,7 +730,7 @@ export const useAppStore = create<AppStore>((set) => ({
 //    that is deep-equal — so a no-op backend tick returns the *same*
 //    top-level ref (zero selector fan-out), and a change to one workspace
 //    leaves all other workspaces', surfaces', and pane subtrees' refs
-//    untouched. This is what makes `useActiveWorkspace` / `useActiveSurface`
+//    untouched. This is what makes `useActiveWorkspace` and similar selectors
 //    stable across no-op ticks, and it is what makes the `React.memo`
 //    boundaries on the pane tree (added in the same change) actually pay off
 //    — an unchanged pane subtree keeps its identity, so memo short-circuits.
@@ -997,14 +996,6 @@ export function findWorkspaceIdForPane(
 ): string | null {
   if (!state.appState) return null;
   return getCachedPaneWorkspaceIndex(state.appState).get(paneId) ?? null;
-}
-
-export function useActiveSurface(): SurfaceSnapshot | null {
-  return useAppStore((s) => {
-    const ws = selectActiveWorkspace(s);
-    if (!ws) return null;
-    return ws.surfaces.find((sf) => sf.surface_id === ws.active_surface_id) ?? null;
-  });
 }
 
 // Project grouping — groups unsorted workspaces by their project root directory

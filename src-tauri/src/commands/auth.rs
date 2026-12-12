@@ -822,15 +822,6 @@ fn resend_verification_error(status: reqwest::StatusCode) -> &'static str {
 }
 
 #[tauri::command]
-pub async fn check_auth<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    db: State<'_, DatabaseStore>,
-    auth_state: State<'_, AuthState>,
-) -> Result<Option<AuthUser>, String> {
-    Ok(refresh_session(app, db, auth_state).await?.user)
-}
-
-#[tauri::command]
 pub fn sign_out<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     db: State<'_, DatabaseStore>,
@@ -848,26 +839,6 @@ pub fn sign_out<R: tauri::Runtime>(
         emit_signed_out(&app);
         Ok(())
     })
-}
-
-#[tauri::command]
-pub fn get_auth_token(
-    db: State<'_, DatabaseStore>,
-    auth_state: State<'_, AuthState>,
-) -> Result<Option<String>, String> {
-    loop {
-        let (session_generation, record) = auth_state.session_snapshot(|| load_auth_record(&db));
-        let Some(record) = record else {
-            return Ok(None);
-        };
-        if !is_token_expired(&record.stored.expires_at) {
-            return Ok(Some(record.stored.token));
-        }
-        if auth_state.clear_session_if_current(&db, session_generation, &record, || ())? {
-            return Ok(None);
-        }
-        // A separate sign-in or sign-out replaced the expired record.
-    }
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -897,7 +868,7 @@ pub fn get_sync_status(
 
 // ── Internal types for API deserialization ────────────────────────
 //
-// `check_auth` still hand-rolls its `/desktop/verify` HTTP call
+// `refresh_session` still hand-rolls its `/desktop/verify` HTTP call
 // here (no password involved, so it doesn't need the typed
 // AuthSecret boundary). The signin/signup response types live in
 // `auth/api.rs` alongside the typed helpers that return them.

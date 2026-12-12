@@ -1,5 +1,6 @@
 import type { ThemeColors } from "@/tauri/types";
 import { syncWindowBackground } from "@/lib/window-background";
+import { isRecord } from "@/lib/is-record";
 import { syncBrowserChrome } from "@/lib/browser-chrome";
 
 export const THEME_FILE_VERSION = 1 as const;
@@ -935,10 +936,6 @@ export function createGeneratedTheme(
 export function themeIdFromLabel(label: string): string {
   const base = label.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
   return `custom-${base || "theme"}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function validRadius(value: unknown): string | undefined {

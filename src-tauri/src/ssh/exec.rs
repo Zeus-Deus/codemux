@@ -19,9 +19,6 @@ use super::tunnel_paths::verified_ssh_args;
 use crate::json_rpc_child::SpawnConfig;
 pub use crate::ssh_policy::sh_quote;
 
-/// Where Codemux installs its helper binaries on a host.
-pub const REMOTE_BIN_DIR: &str = "~/.local/bin";
-
 /// PATH entries prepended for commands run on a host. Non-interactive SSH
 /// shells usually miss the per-user install locations agent CLIs use
 /// (`claude`'s native installer, npm/bun/cargo globals, Homebrew).

@@ -151,8 +151,3 @@ export function isPluginPane(id: string): id is `plugin:${string}:${string}` {
 export function isCorePane(id: RightPanelTab): id is RightPanelCorePane {
   return BY_ID.has(id as RightPanelCorePane);
 }
-
-/** Last path segment — the doc tab's label and breadcrumb leaf. */
-export function baseName(filePath: string): string {
-  return filePath.split(/[/\\]/).filter(Boolean).pop() ?? filePath;
-}

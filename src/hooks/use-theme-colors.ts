@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { getCurrentTheme, getShellAppearance } from "@/tauri/commands";
+import { getCurrentTheme } from "@/tauri/commands";
 import { onThemeChanged } from "@/tauri/events";
-import type { ThemeColors, ShellAppearance } from "@/tauri/types";
+import type { ThemeColors } from "@/tauri/types";
 import {
   getActiveTheme,
   subscribeActiveTheme,
@@ -39,10 +39,8 @@ export const fallbackTheme: ThemeColors = {
 };
 
 let systemTheme = fallbackTheme;
-let shellAppearance: ShellAppearance = { font_family: "monospace" };
 let started = false;
 const systemListeners = new Set<() => void>();
-const shellListeners = new Set<() => void>();
 
 function notify(listeners: Set<() => void>) {
   for (const listener of listeners) listener();
@@ -54,10 +52,6 @@ function startSystemThemeStore() {
   if (typeof getCurrentTheme === "function") getCurrentTheme().then((theme) => {
     systemTheme = theme;
     notify(systemListeners);
-  }).catch(() => {});
-  if (typeof getShellAppearance === "function") getShellAppearance().then((appearance) => {
-    shellAppearance = appearance;
-    notify(shellListeners);
   }).catch(() => {});
   if (typeof onThemeChanged === "function") onThemeChanged((theme) => {
     systemTheme = theme;
@@ -73,12 +67,6 @@ export function subscribeSystemTheme(listener: () => void): () => void {
 
 export function getSystemThemeSnapshot(): ThemeColors {
   return systemTheme;
-}
-
-function subscribeShellAppearance(listener: () => void): () => void {
-  shellListeners.add(listener);
-  startSystemThemeStore();
-  return () => shellListeners.delete(listener);
 }
 
 let cachedActiveTheme: ThemeDefinition | null = null;
@@ -109,12 +97,6 @@ export function subscribeSyntaxTheme(listener: () => void): () => void {
     offActive();
     offSettings();
   };
-}
-
-export function useThemeColors() {
-  const theme = useSyncExternalStore(subscribeSystemTheme, getSystemThemeSnapshot, getSystemThemeSnapshot);
-  const appearance = useSyncExternalStore(subscribeShellAppearance, () => shellAppearance, () => shellAppearance);
-  return { theme, shellAppearance: appearance };
 }
 
 /** ANSI/syntax palette selected by Settings → Terminal: the active app theme

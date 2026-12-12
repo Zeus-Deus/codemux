@@ -136,70 +136,6 @@ pub fn undock_browser_from_right_panel<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn browser_open_url<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    browser_id: String,
-    url: String,
-) -> Result<(), String> {
-    browser_open_url_impl(app, &state, browser_id, url)
-}
-
-#[tauri::command]
-pub fn browser_history_back<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    browser_id: String,
-) -> Result<(), String> {
-    state.browser_history_step(&browser_id, -1)?;
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn browser_history_forward<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    browser_id: String,
-) -> Result<(), String> {
-    state.browser_history_step(&browser_id, 1)?;
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn browser_reload<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    browser_id: String,
-) -> Result<(), String> {
-    state.reload_browser(&browser_id)?;
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn browser_set_loading_state<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppStateStore>,
-    browser_id: String,
-    is_loading: bool,
-    error: Option<String>,
-) -> Result<(), String> {
-    state.set_browser_loading_state(&browser_id, is_loading, error)?;
-    crate::state::emit_app_state(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn agent_browser_spawn(
-    manager: State<'_, AgentBrowserManager>,
-    browser_id: String,
-) -> Result<(), String> {
-    manager.spawn(&browser_id).await
-}
-
-#[tauri::command]
 pub async fn agent_browser_run(
     manager: State<'_, AgentBrowserManager>,
     browser_id: String,
@@ -225,14 +161,6 @@ pub async fn agent_browser_respond_confirmation(
     approve: bool,
 ) -> Result<Option<BrowserPendingConfirmation>, String> {
     manager.respond_confirmation(&browser_id, &id, approve).await
-}
-
-#[tauri::command]
-pub async fn agent_browser_close(
-    manager: State<'_, AgentBrowserManager>,
-    browser_id: String,
-) -> Result<(), String> {
-    manager.close(&browser_id).await
 }
 
 #[tauri::command]
@@ -269,14 +197,6 @@ pub async fn browser_stream_bridge_endpoints<R: tauri::Runtime>(
     browser_id: String,
 ) -> Result<BrowserStreamBridgeEndpoints, String> {
     bridge.endpoints(app, &manager, browser_id).await
-}
-
-#[tauri::command]
-pub async fn agent_browser_screenshot(
-    manager: State<'_, AgentBrowserManager>,
-    browser_id: String,
-) -> Result<String, String> {
-    manager.get_screenshot(&browser_id).await
 }
 
 // ── Browser Data Management ──

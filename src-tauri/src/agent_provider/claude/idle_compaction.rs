@@ -53,8 +53,6 @@ pub enum Refusal {
     Closed,
     /// No live session for the thread.
     NoSession,
-    /// The thread is not a Claude chat.
-    NotClaude,
     /// A Claude chat that cannot be compacted from here (device chats,
     /// managed workflow attempts).
     Unsupported,
@@ -74,7 +72,6 @@ impl Refusal {
             Refusal::NotReady => "not_ready",
             Refusal::Closed => "closed",
             Refusal::NoSession => "no_session",
-            Refusal::NotClaude => "not_claude",
             Refusal::Unsupported => "unsupported",
             Refusal::CompactionOff => "compaction_off",
             Refusal::IdleCompactionOff => "idle_compaction_off",

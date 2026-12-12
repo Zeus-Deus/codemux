@@ -269,8 +269,3 @@ function PluginStartPageLauncher() {
 }
 
 let launchState: "waiting" | "settled" = "waiting";
-
-/** Test-only reset. */
-export function resetPluginStartPageForTests(): void {
-  launchState = "waiting";
-}

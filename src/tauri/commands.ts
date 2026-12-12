@@ -21,8 +21,6 @@ import type {
   ChatForkCreated,
   ChatForkOrigin,
   ModelSelection,
-  OpenCodeAvailability,
-  OpenCodeProviderEntry,
   ProviderChatCapabilities,
   ProviderHealthReport,
 } from "./types";
@@ -33,7 +31,6 @@ import type {
   PresetLaunchConfig,
   AppStateSnapshot,
   AuthResponse,
-  AuthUser,
   SessionBootstrap,
   SessionRefresh,
   BaseBranchDiff,
@@ -46,23 +43,16 @@ import type {
   FileMatch,
   FolderAttachmentInfo,
   FolderMatch,
-  GhStatus,
   GitHubIssue,
   GitBranchInfo,
-  GitDiffStat,
   GitFileStatus,
-  GitLogEntry,
-  CommitFileEntry,
   CommitSummary,
   PrDescriptionDraft,
-  HandoffPacket,
   LaunchMode,
   ProviderDiagnostic,
   ProviderAuthStatus,
   ResourceMetricsSnapshot,
   PresetStoreSnapshot,
-  ProjectMemorySnapshot,
-  ProjectMemoryUpdate,
   PullRequestInfo,
   IncomingPrItem,
   PrOverviewStats,
@@ -74,11 +64,7 @@ import type {
   PrTimelineEvent,
   PrDraftComment,
   MergeState,
-  MergeIntoBaseResult,
-  ConflictCheckResult,
-  ResolverBranchInfo,
   SearchResult,
-  ShellAppearance,
   TabKind,
   TerminalStatusPayload,
   ThemeColors,
@@ -210,9 +196,6 @@ export const forgotPassword = (email: string) =>
 export const resendVerificationEmail = (email: string) =>
   invoke<void>("resend_verification_email", { email });
 
-export const checkAuth = () =>
-  invoke<AuthUser | null>("check_auth");
-
 /** Local-only auth/settings bootstrap; never waits on the network. */
 export const bootstrapSession = () =>
   invoke<SessionBootstrap>("bootstrap_session");
@@ -223,9 +206,6 @@ export const refreshSession = () =>
 
 export const signOut = () =>
   invoke<void>("sign_out");
-
-export const getAuthToken = () =>
-  invoke<string | null>("get_auth_token");
 
 // ── Skills Sync (Step 10) ──
 //
@@ -338,9 +318,6 @@ export const getAppState = () =>
 
 // ── Workspace ──
 
-export const createTerminalSession = () =>
-  invoke<string>("create_terminal_session");
-
 export const activateTerminalSession = async (sessionId: string) => {
   await invoke("activate_terminal_session", { sessionId });
   if (isRemoteClient()) {
@@ -349,9 +326,6 @@ export const activateTerminalSession = async (sessionId: string) => {
     if (workspaceId) await activateWorkspace(workspaceId);
   }
 };
-
-export const closeTerminalSession = (sessionId: string) =>
-  invoke<string>("close_terminal_session", { sessionId });
 
 export const restartTerminalSession = (sessionId: string, expectedRestartToken: string) =>
   invoke<boolean | null | void>("restart_terminal_session", { sessionId, expectedRestartToken });
@@ -473,12 +447,6 @@ export const listLaunchGeminiModels = () =>
  *  reload as Ctrl+Alt+R. The backend, terminals, and agents keep running. */
 export const reloadInterface = () => invoke<void>("reload_interface");
 
-export const updateWorkspaceCwd = (workspaceId: string, cwd: string) =>
-  invoke("update_workspace_cwd", { workspaceId, cwd });
-
-export const createWorkspaceWithPreset = (cwd: string, presetId: string) =>
-  invoke<string>("create_workspace_with_preset", { cwd, presetId });
-
 /** Navigate this client. Desktop activation owns the shared selection; remote
  * clients commit their local selection after hydration succeeds. */
 
@@ -520,9 +488,6 @@ export const closeWorkspace = (workspaceId: string, forceDelete: boolean) => {
   return invoke<string>("close_workspace", { workspaceId, forceDelete });
 };
 
-export const cycleWorkspace = (step: number) =>
-  invoke<string>("cycle_workspace", { step });
-
 export const splitPane = (paneId: string, direction: "horizontal" | "vertical") =>
   invoke<string>("split_pane", { paneId, direction });
 
@@ -555,12 +520,6 @@ export const swapPanes = (sourcePaneId: string, targetPaneId: string) =>
 
 export const resizeSplit = (paneId: string, childSizes: number[]) =>
   invoke("resize_split", { paneId, childSizes });
-
-export const resizeActivePane = (delta: number) =>
-  invoke("resize_active_pane", { delta });
-
-export const notifyAttention = (message: string, sessionId: string, paneId: string) =>
-  invoke<string>("notify_attention", { message, sessionId, paneId });
 
 export const createBrowserPane = (paneId: string, url?: string) =>
   invoke<string>("create_browser_pane", { paneId, url: url ?? null });
@@ -812,9 +771,6 @@ export const detectPackageManager = (projectPath: string) =>
 export const detectRunCandidates = (projectPath: string) =>
   invoke<RunCandidate[]>("detect_run_candidates", { projectPath });
 
-export const reorderWorkspaces = (workspaceIds: string[]) =>
-  invoke("reorder_workspaces", { workspaceIds });
-
 // Switch a primary workspace's repo to its default branch. Returns the
 // branch name on success. Rejects with git's stderr when the checkout is
 // refused (dirty conflicts, rebase in progress, etc.) so the caller can
@@ -825,12 +781,6 @@ export const checkoutDefaultBranchInWorkspace = (workspaceId: string) =>
   invoke<string>("checkout_default_branch_in_workspace", { workspaceId });
 
 // ── GitHub ──
-
-export const checkGhStatus = () =>
-  invoke<GhStatus>("check_gh_status");
-
-export const checkGhAvailable = () =>
-  invoke<boolean>("check_gh_available");
 
 export const checkGithubRepo = (path: string) =>
   invoke<boolean>("check_github_repo", { path });
@@ -1070,12 +1020,6 @@ export const getGithubIssue = (workspaceId: string, issueNumber: number) =>
 export const linkWorkspaceIssue = (workspaceId: string, issueNumber: number) =>
   invoke("link_workspace_issue", { workspaceId, issueNumber });
 
-export const unlinkWorkspaceIssue = (workspaceId: string) =>
-  invoke("unlink_workspace_issue", { workspaceId });
-
-export const refreshWorkspaceIssue = (workspaceId: string) =>
-  invoke("refresh_workspace_issue", { workspaceId });
-
 export const refreshWorkspacePr = (workspaceId: string) =>
   invoke("refresh_workspace_pr", { workspaceId });
 
@@ -1083,9 +1027,6 @@ export const suggestIssueBranchName = (issueNumber: number, issueTitle: string) 
   invoke<string>("suggest_issue_branch_name", { issueNumber, issueTitle });
 
 // ── Database ──
-
-export const dbGetSetting = (key: string) =>
-  invoke<string | null>("db_get_setting", { key });
 
 export const dbSetSetting = (key: string, value: string) =>
   invoke("db_set_setting", { key, value });
@@ -1113,13 +1054,8 @@ export const dbGetRecentProjects = (limit?: number) =>
 export const checkIsGitRepo = (path: string) =>
   invoke<boolean>("check_is_git_repo", { path });
 
-export const initGitRepo = (path: string) =>
-  invoke<string>("init_git_repo", { path });
-
-/** No-stage/no-commit variant behind the "Initialize Git" affordance —
- *  runs a bare `git init` only, never staging or committing the user's
- *  existing files (contrast `initGitRepo`, which also adds + makes an
- *  initial commit for the new-empty-project flow). */
+/** Bare `git init` behind the "Initialize Git" affordance — never stages
+ *  or commits the user's existing files. */
 export const initGitRepoNoCommit = (path: string) =>
   invoke<string>("init_git_repo_no_commit", { path });
 
@@ -1150,9 +1086,6 @@ export const getGitStatus = (path: string) =>
 
 export const getGitDiff = (path: string, file: string, staged: boolean) =>
   invoke<FileDiff>("get_git_diff", { path, file, staged });
-
-export const getGitDiffStat = (path: string) =>
-  invoke<GitDiffStat>("get_git_diff_stat", { path });
 
 export const getBaseBranchDiff = (path: string, baseBranch: string) =>
   invoke<BaseBranchDiff>("get_base_branch_diff", { path, baseBranch });
@@ -1202,17 +1135,11 @@ export const gitUndoLastCommit = (path: string) =>
 export const gitDiscardFile = (path: string, file: string) =>
   invoke("git_discard_file", { path, file });
 
-export const gitLogEntries = (path: string, count: number) =>
-  invoke<GitLogEntry[]>("git_log_entries", { path, count });
-
 /** Commits this branch has that `base` does not, newest first, with
  *  bodies — what the create-pull-request form drafts its title and
  *  description from. Capped by `limit`. */
 export const gitCommitsAhead = (path: string, base: string, limit: number) =>
   invoke<CommitSummary[]>("git_commits_ahead", { path, base, limit });
-
-export const getCommitFiles = (path: string, hash: string) =>
-  invoke<CommitFileEntry[]>("get_commit_files", { path, hash });
 
 export const listBranches = (path: string, remote: boolean) =>
   invoke<string[]>("list_branches", { path, remote });
@@ -1225,59 +1152,14 @@ export const listWorktrees = (path: string) =>
 
 // ── Merge Conflicts ──
 
-export const mergeBranch = (path: string, sourceBranch: string) =>
-  invoke<string>("merge_branch", { path, sourceBranch });
-
-export const mergeIntoBase = (path: string, baseBranch: string, deleteSourceBranch: boolean) =>
-  invoke<MergeIntoBaseResult>("merge_into_base", { path, baseBranch, deleteSourceBranch });
-
-/** Returns the recovery directory under the same convention as MergeIntoBaseResult.recovery_dir. */
-export const completeMergeIntoBase = (
-  path: string, baseBranch: string, tempBranch: string, sourceBranch: string, deleteSourceBranch: boolean,
-) => invoke<string | null>("complete_merge_into_base", { path, baseBranch, tempBranch, sourceBranch, deleteSourceBranch });
-
-export const abortMergeIntoBase = (path: string, sourceBranch: string, tempBranch: string) =>
-  invoke("abort_merge_into_base", { path, sourceBranch, tempBranch });
-
 export const getMergeState = (path: string) =>
   invoke<MergeState>("get_merge_state", { path });
-
-export const checkMergeConflicts = (path: string, targetBranch: string) =>
-  invoke<ConflictCheckResult>("check_merge_conflicts", { path, targetBranch });
-
-export const resolveConflictOurs = (path: string, file: string) =>
-  invoke("resolve_conflict_ours", { path, file });
-
-export const resolveConflictTheirs = (path: string, file: string) =>
-  invoke("resolve_conflict_theirs", { path, file });
-
-export const markConflictResolved = (path: string, file: string) =>
-  invoke("mark_conflict_resolved", { path, file });
 
 export const abortMerge = (path: string) =>
   invoke("abort_merge", { path });
 
 export const continueMerge = (path: string, message: string) =>
   invoke("continue_merge", { path, message });
-
-// ── Resolver Branches ──
-
-export const createResolverBranch = (path: string, targetBranch: string) =>
-  invoke<ResolverBranchInfo>("create_resolver_branch", { path, targetBranch });
-
-export const applyResolution = (path: string, tempBranch: string, originalBranch: string, message: string) =>
-  invoke("apply_resolution", { path, tempBranch, originalBranch, message });
-
-export const abortResolution = (path: string, tempBranch: string, originalBranch: string) =>
-  invoke("abort_resolution", { path, tempBranch, originalBranch });
-
-export const getResolutionDiff = (path: string) =>
-  invoke<string>("get_resolution_diff", { path });
-
-export const resolveConflictsWithAgent = (
-  path: string, cli: string, model: string | null, strategy: string, files: string[]
-) =>
-  invoke<string>("resolve_conflicts_with_agent", { path, cli, model, strategy, files });
 
 // ── AI ──
 
@@ -1316,41 +1198,7 @@ export const setAiCommitMessageCli = (cli: string | null) =>
 export const setAiCommitMessageModel = (model: string | null) =>
   invoke("set_ai_commit_message_model", { model });
 
-export const setAiResolverEnabled = (enabled: boolean) =>
-  invoke("set_ai_resolver_enabled", { enabled });
-
-export const setAiResolverCli = (cli: string | null) =>
-  invoke("set_ai_resolver_cli", { cli });
-
-export const setAiResolverModel = (model: string | null) =>
-  invoke("set_ai_resolver_model", { model });
-
-export const setAiResolverStrategy = (strategy: string) =>
-  invoke("set_ai_resolver_strategy", { strategy });
-
 // ── Browser ──
-
-export const browserOpenUrl = (browserId: string, url: string) =>
-  invoke("browser_open_url", { browserId, url });
-
-export const browserHistoryBack = (browserId: string) =>
-  invoke("browser_history_back", { browserId });
-
-export const browserHistoryForward = (browserId: string) =>
-  invoke("browser_history_forward", { browserId });
-
-export const browserReload = (browserId: string) =>
-  invoke("browser_reload", { browserId });
-
-export const browserSetLoadingState = (
-  browserId: string,
-  isLoading: boolean,
-  error: string | null,
-) =>
-  invoke("browser_set_loading_state", { browserId, isLoading, error });
-
-export const agentBrowserSpawn = (browserId: string) =>
-  invoke("agent_browser_spawn", { browserId });
 
 export const agentBrowserRun = (browserId: string, action: string, params: unknown) =>
   invoke("agent_browser_run", { browserId, action, params });
@@ -1366,12 +1214,6 @@ export const agentBrowserPendingConfirmation = (browserId: string) =>
 
 export const agentBrowserRespondConfirmation = (browserId: string, id: string, approve: boolean) =>
   invoke<BrowserPendingConfirmation | null>("agent_browser_respond_confirmation", { browserId, id, approve });
-
-export const agentBrowserClose = (browserId: string) =>
-  invoke("agent_browser_close", { browserId });
-
-export const agentBrowserScreenshot = (browserId: string) =>
-  invoke<string>("agent_browser_screenshot", { browserId });
 
 export const startBrowserStream = (browserId: string) =>
   invoke<string>("start_browser_stream", { browserId });
@@ -1406,37 +1248,10 @@ export const clearAllBrowserData = () =>
 
 // ── Memory ──
 
-export const getProjectMemorySnapshot = () =>
-  invoke<ProjectMemorySnapshot>("get_project_memory_snapshot");
-
-export const updateProjectMemorySnapshot = (update: ProjectMemoryUpdate) =>
-  invoke<ProjectMemorySnapshot>("update_project_memory_snapshot", { update });
-
-export const addProjectMemoryEntry = (
-  kind: string,
-  content: string,
-  tags: string[],
-  toolName: string | null,
-  sessionLabel: string | null,
-) =>
-  invoke<ProjectMemorySnapshot>("add_project_memory_entry", {
-    kind,
-    content,
-    tags,
-    toolName,
-    sessionLabel,
-  });
-
-export const generateProjectHandoff = () =>
-  invoke<HandoffPacket>("generate_project_handoff");
-
 // ── Theme ──
 
 export const getCurrentTheme = () =>
   invoke<ThemeColors>("get_current_theme");
-
-export const getShellAppearance = () =>
-  invoke<ShellAppearance>("get_shell_appearance");
 
 // ── Presets ──
 
@@ -1646,9 +1461,6 @@ export const flushScrollbackCache = () =>
 
 // ── Debug ──
 
-export const debugLog = (message: string) =>
-  invoke("debug_log", { message }).catch(() => {});
-
 // ── Search / Files ──
 
 export const searchInFiles = (
@@ -1662,9 +1474,6 @@ export const searchInFiles = (
 
 export const searchFileNames = (path: string, query: string, maxResults: number) =>
   invoke<string[]>("search_file_names", { path, query, maxResults });
-
-export const revealInFileManager = (path: string) =>
-  invoke<void>("reveal_in_file_manager", { path });
 
 export const listDirectory = (path: string, showHidden?: boolean) =>
   invoke<FileEntry[]>("list_directory", { path, showHidden });
@@ -1687,22 +1496,6 @@ export const fileSignature = (path: string) =>
 
 export const grepCountPattern = (cwd: string, pattern: string) =>
   invoke<number>("grep_count_pattern", { cwd, pattern });
-
-/// Persist a caller-supplied clipboard image payload to a temp file
-/// and return the absolute path on disk.
-///
-/// Used by call sites that already have encoded image bytes in hand.
-/// For the paste flow itself, prefer `pasteClipboardImageToFile`
-/// which reads the OS clipboard server-side and avoids shipping the
-/// bytes through JS twice.
-export const saveClipboardImageBytes = (
-  bytes: Uint8Array,
-  mime: string,
-): Promise<string> =>
-  invoke<string>("save_clipboard_image_bytes", {
-    bytes: Array.from(bytes),
-    mime,
-  });
 
 /// Read the OS clipboard as an image, encode it as PNG, write it to
 /// the codemux temp directory, and return the absolute path.
@@ -2373,9 +2166,6 @@ export const agentChatOpenSearchResult = async (threadId: string, sequence = beg
   return opened;
 };
 
-export const agentChatRenameSession = (threadId: string, title: string) =>
-  invoke<void>("agent_chat_rename_session", { threadId, title });
-
 export const agentChatDeleteSession = (threadId: string) =>
   invoke<void>("agent_chat_delete_session", { threadId });
 
@@ -2567,65 +2357,6 @@ export const detachAgentChatOutput = (
   threadId: string,
   generation: number,
 ) => invoke<void>("detach_agent_chat_output", { threadId, generation });
-
-// ── OpenCode (Step 12 Stage 1) ──
-//
-// Wrappers for the discovery + ping commands that land alongside the
-// `ProviderKind::OpenCode` enum variant. Stage 1 has no UI consumers
-// yet — the picker rebuild lives in Stage 4 — but the typed surface
-// is locked here so future callers don't depend on stringly-typed
-// `invoke()`s spread across the codebase. Stage 2 adds a sibling
-// `opencodeListModels` wrapper here without changing this section's
-// shape.
-
-/** Probe whether OpenCode is usable on this machine.
- *
- *  Pass `serverUrl` only when there is an actual URL worth probing —
- *  app boot should pass `null`/omit so the discovery layer skips the
- *  HTTP round-trip. The settings panel (later stage) will pass a
- *  candidate URL so the user can validate "is this endpoint
- *  reachable" before saving the change. */
-export const opencodeCheckAvailability = (
-  serverUrl: string | null = null,
-) =>
-  invoke<OpenCodeAvailability>("opencode_check_availability", {
-    serverUrl,
-  });
-
-/** Round-trip a `GET /` against `baseUrl` and report success.
- *
- *  Resolves on any HTTP response (including 401/403 — the goal is
- *  reachability, not auth). Rejects with a stable string code:
- *  `"connect_failed"`, `"request_timed_out"`, `"http_status_<code>"`,
- *  or `"request_error: ..."` for everything else. `serverPassword`
- *  is forwarded as the HTTP Basic password (username is always
- *  `"opencode"` — see `opencodeRuntime.ts:499` in the reference
- *  clone). Pass `null` for the no-password local-loopback case. */
-export const opencodePing = (
-  baseUrl: string,
-  serverPassword: string | null = null,
-) =>
-  invoke<void>("opencode_ping", { baseUrl, serverPassword });
-
-/** Step 12 Stage 2 — fetch the running OpenCode server's full
- *  provider catalogue. The Rust side spawns `opencode serve`
- *  lazily on the first call; the resulting child stays alive
- *  for the rest of the Codemux session.
- *
- *  Resolves to a flat list of providers; each entry's `models`
- *  map is the per-provider `Record<modelId, OpenCodeModel>`
- *  view. On a fully-populated dev box this returns ~116
- *  providers / ~4,354 models — Stage 4's picker is responsible
- *  for filtering down to the connected subset.
- *
- *  Rejects with the same stable string vocabulary as
- *  `opencodePing`, plus `"opencode_not_installed"` when the
- *  binary can't be located, `"spawn_failed: …"` /
- *  `"ready_banner_missing"` / `"ready_timeout_after_…"` when
- *  the server fails to come up, and `"parse_error: …"` when
- *  the response payload doesn't decode. */
-export const opencodeListModels = () =>
-  invoke<OpenCodeProviderEntry[]>("opencode_list_models");
 
 // ── Tool permissions ──
 
@@ -3076,9 +2807,6 @@ export const startSkillsWatcher = (
 ) =>
   invoke<number>("start_skills_watcher", { projectRoot, includePlugins });
 
-export const stopSkillsWatcher = () =>
-  invoke<void>("stop_skills_watcher");
-
 /** Tauri event name emitted whenever a watched skill file changes. */
 export const SKILLS_CHANGED_EVENT = "skills-changed";
 
@@ -3134,15 +2862,6 @@ export const MCP_CODEMUX_SELF_ID = "codemux-self";
  *  is a single `McpServerRuntime`. The Settings panel listens to update
  *  the relevant row without polling. */
 export const MCP_STATUS_CHANGED_EVENT = "mcp-status-changed";
-
-export type McpServerStatusKind =
-  | "discovered"
-  | "needsApproval"
-  | "starting"
-  | "stopping"
-  | "running"
-  | "errored"
-  | "stopped";
 
 /** Discriminated by `kind` so TS exhaustiveness checks catch missing
  *  arms in the UI. Mirrors the Rust `McpServerStatus` enum. */
@@ -3205,8 +2924,6 @@ export const restartMcpServerCmd = (id: string) =>
  *  `needsApproval` row showed) on this computer, then start it. */
 export const approveMcpServer = (id: string, fingerprint: string) =>
   invoke<McpServerRuntime>("approve_mcp_server", { id, fingerprint });
-
-export const listMcpTools = () => invoke<McpTool[]>("list_mcp_tools");
 
 /** Tools registered by a single server. Drives the Settings
  *  tool-list modal. */
@@ -3499,8 +3216,6 @@ export const automationsSetWebhookSignature = (
 /** Encrypt and store a secret. Only its id and label come back. */
 export const secretsStore = (label: string, value: string) =>
   invoke<SecretMeta>("secrets_store", { label, value });
-
-export const secretsList = () => invoke<SecretMeta[]>("secrets_list");
 
 /** Fails while an automation still uses the secret. */
 export const secretsDelete = (id: string) =>
@@ -4177,10 +3892,6 @@ export const providerAccountSwitchThread = (threadId: string, accountId: string)
   invoke<AccountSwitchOutcome>("provider_account_switch_thread", { threadId, accountId });
 
 // ── Phone-app push ──
-
-/** Paired sessions running the Codemux phone app with relay push on. */
-export const webRemotePushDevices = () =>
-  invoke<import("./types").MobilePushDevice[]>("web_remote_push_devices");
 
 // ── Editable follow-up queue ──
 // Queued turns can be edited and moved in place. The queue is saved, so it

@@ -2177,10 +2177,6 @@ async fn run_git(args: &[&str], workspace_id: &str) -> Result<Value, String> {
 // Main MCP server loop (stdio transport)
 // ---------------------------------------------------------------------------
 
-pub async fn run_mcp_server() -> Result<(), String> {
-    run_mcp_server_with(McpServerOptions::default()).await
-}
-
 /// Serve `codemux mcp` on stdin and stdout until stdin closes.
 pub async fn run_mcp_server_with(options: McpServerOptions) -> Result<(), String> {
     // Log to stderr so it doesn't interfere with the JSON-RPC protocol on stdout.

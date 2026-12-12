@@ -16,7 +16,6 @@ pub mod git;
 pub mod github;
 pub mod hosts;
 pub mod mcp;
-pub mod opencode;
 pub mod package_detect;
 pub mod permissions;
 pub mod presets;
@@ -62,7 +61,6 @@ pub use git::*;
 pub use github::*;
 pub use hosts::*;
 pub use mcp::*;
-pub use opencode::*;
 pub use package_detect::*;
 pub use permissions::*;
 pub use usage::*;
@@ -80,151 +78,11 @@ pub use update::*;
 pub use workspace::*;
 pub use workspaces_sync::*;
 
-use crate::indexing::{
-    rebuild_index,
-    search_index,
-    IndexSearchResult,
-    ProjectIndexSnapshot,
-    ProjectIndexStatus,
-    ProjectIndexStore,
-};
-use crate::memory::{
-    add_memory_entry,
-    generate_handoff_packet,
-    get_project_memory,
-    update_project_memory,
-    HandoffPacket,
-    MemoryEntryKind,
-    MemorySource,
-    ProjectMemorySnapshot,
-    ProjectMemoryUpdate,
-};
 use crate::observability::{
     FeatureFlags,
-    LogLevel,
-    ObservabilitySnapshot,
     ObservabilityStore,
 };
 use tauri::{Runtime, State};
-
-#[tauri::command]
-pub fn get_project_memory_snapshot(
-    project_root: Option<String>,
-) -> Result<ProjectMemorySnapshot, String> {
-    get_project_memory(project_root)
-}
-
-#[tauri::command]
-pub fn update_project_memory_snapshot(
-    project_root: Option<String>,
-    update: ProjectMemoryUpdate,
-) -> Result<ProjectMemorySnapshot, String> {
-    update_project_memory(project_root, update)
-}
-
-#[tauri::command]
-pub fn add_project_memory_entry(
-    project_root: Option<String>,
-    kind: MemoryEntryKind,
-    source: MemorySource,
-    content: String,
-    tags: Vec<String>,
-    tool_name: Option<String>,
-    session_label: Option<String>,
-) -> Result<ProjectMemorySnapshot, String> {
-    add_memory_entry(
-        project_root,
-        kind,
-        source,
-        content,
-        tags,
-        tool_name,
-        session_label,
-    )
-}
-
-#[tauri::command]
-pub fn generate_project_handoff(project_root: Option<String>) -> Result<HandoffPacket, String> {
-    generate_handoff_packet(project_root)
-}
-
-#[tauri::command]
-pub fn rebuild_project_index(
-    store: State<'_, ProjectIndexStore>,
-    app_state: State<'_, crate::state::AppStateStore>,
-    project_root: Option<String>,
-) -> Result<std::sync::Arc<ProjectIndexSnapshot>, String> {
-    let root = project_root.or_else(|| app_state.active_workspace_cwd().map(|(_, cwd)| cwd));
-    rebuild_index(&store, root)
-}
-
-#[tauri::command]
-pub fn get_project_index_status(
-    store: State<'_, ProjectIndexStore>,
-) -> Result<ProjectIndexStatus, String> {
-    Ok(store.status())
-}
-
-#[tauri::command]
-pub fn search_project_index(
-    store: State<'_, ProjectIndexStore>,
-    query: String,
-    limit: Option<usize>,
-) -> Result<Vec<IndexSearchResult>, String> {
-    Ok(search_index(&store, &query, limit))
-}
-
-#[tauri::command]
-pub fn get_observability_snapshot(
-    store: State<'_, ObservabilityStore>,
-) -> Result<ObservabilitySnapshot, String> {
-    Ok(store.snapshot())
-}
-
-#[tauri::command]
-pub fn debug_log(message: String) {
-    eprintln!("{message}");
-}
-
-#[tauri::command]
-pub fn clear_adapter_captures<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    app_state: State<'_, crate::state::AppStateStore>,
-    session_id: String,
-) -> Result<(), String> {
-    // The captures drive the frontend's resume affordance, so clearing them
-    // without an emit leaves it offering a session that is gone.
-    if app_state.clear_terminal_adapter_captures(&session_id) {
-        crate::state::schedule_emit_app_state(&app);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn add_structured_log(
-    store: State<'_, ObservabilityStore>,
-    source: String,
-    level: String,
-    message: String,
-    metadata: Vec<(String, String)>,
-) -> Result<(), String> {
-    let level = match level.as_str() {
-        "warning" => LogLevel::Warning,
-        "error" => LogLevel::Error,
-        _ => LogLevel::Info,
-    };
-    store.log(&source, level, message, metadata);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn update_feature_flags(
-    store: State<'_, ObservabilityStore>,
-    flags: FeatureFlags,
-) -> Result<(), String> {
-    store.set_feature_flags(flags);
-    Ok(())
-}
 
 /// Read the current feature-flag snapshot.
 ///
@@ -277,10 +135,9 @@ pub fn quit_app<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
 /// The two flags exist as separate fields for wire-compat with
 /// dogfooding observability.json files; every production read-site
 /// pairs them with `&&`, so there's no real toggle matrix to expose.
-/// `update_feature_flags` is the lower-level setter (writes whatever
-/// `FeatureFlags` you hand it); use this command from the Settings
-/// → Interface UI to keep the two paired without forcing the
-/// frontend to read-modify-write the whole struct.
+/// Use this command from the Settings → Interface UI to keep the two
+/// paired without forcing the frontend to read-modify-write the whole
+/// `FeatureFlags` struct.
 ///
 /// Other flags (`unstable_*`) are left untouched.
 #[tauri::command]
@@ -552,13 +409,6 @@ pub async fn pick_open_file_dialog<R: Runtime>(
 }
 
 // ---- Port management ----
-
-#[tauri::command]
-pub fn get_detected_ports(
-    state: State<'_, crate::state::AppStateStore>,
-) -> Vec<crate::state::PortInfoSnapshot> {
-    state.snapshot().detected_ports
-}
 
 #[tauri::command]
 pub fn kill_port(port: u16) -> Result<(), String> {

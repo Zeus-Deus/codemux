@@ -115,13 +115,6 @@ pub fn resolve_default_setting(raw: Option<&str>) -> Option<ViewportSpec> {
         .and_then(|s| parse_spec(s, None).ok())
 }
 
-/// Convenience over [`resolve_default_setting`]: same resolution, but
-/// falls back to the built-in [`RESET_SPEC`] baseline when the setting
-/// is unset or invalid — documenting the fallback contract in one place.
-pub fn resolve_default(raw: Option<&str>) -> ViewportSpec {
-    resolve_default_setting(raw).unwrap_or(RESET_SPEC)
-}
-
 /// Cache-reading wrapper around [`resolve_default_setting`]: reads the
 /// user's `browser.default_viewport` from the synced-settings cache and
 /// resolves it. `Some` means the user explicitly chose a default (e.g.
@@ -331,6 +324,12 @@ pub fn socket_action(spec: ViewportSpec) -> serde_json::Value {
 mod tests {
     use super::*;
 
+    /// The resolution `configured_default_viewport` callers fall back from:
+    /// an unset or invalid setting means the built-in [`RESET_SPEC`].
+    fn resolve_default_or_reset(raw: Option<&str>) -> ViewportSpec {
+        resolve_default_setting(raw).unwrap_or(RESET_SPEC)
+    }
+
     #[test]
     fn preset_names_are_unique() {
         let mut names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
@@ -342,20 +341,20 @@ mod tests {
 
     #[test]
     fn resolve_default_unset_falls_back_to_reset_spec() {
-        assert_eq!(resolve_default(None), RESET_SPEC);
-        assert_eq!(resolve_default(Some("")), RESET_SPEC);
-        assert_eq!(resolve_default(Some("   ")), RESET_SPEC);
+        assert_eq!(resolve_default_or_reset(None), RESET_SPEC);
+        assert_eq!(resolve_default_or_reset(Some("")), RESET_SPEC);
+        assert_eq!(resolve_default_or_reset(Some("   ")), RESET_SPEC);
     }
 
     #[test]
     fn resolve_default_parses_custom_dimensions() {
-        let spec = resolve_default(Some("2560x1440"));
+        let spec = resolve_default_or_reset(Some("2560x1440"));
         assert_eq!((spec.width, spec.height, spec.dpr), (2560, 1440, 1.0));
     }
 
     #[test]
     fn resolve_default_accepts_preset_names() {
-        let spec = resolve_default(Some("desktop-large"));
+        let spec = resolve_default_or_reset(Some("desktop-large"));
         assert_eq!((spec.width, spec.height), (1920, 1080));
     }
 
@@ -364,13 +363,13 @@ mod tests {
     /// self-referential as a default, so it's treated as unset too.
     #[test]
     fn resolve_default_invalid_or_reset_falls_back() {
-        assert_eq!(resolve_default(Some("not-a-preset")), RESET_SPEC);
-        assert_eq!(resolve_default(Some("0x0")), RESET_SPEC);
-        assert_eq!(resolve_default(Some("reset")), RESET_SPEC);
+        assert_eq!(resolve_default_or_reset(Some("not-a-preset")), RESET_SPEC);
+        assert_eq!(resolve_default_or_reset(Some("0x0")), RESET_SPEC);
+        assert_eq!(resolve_default_or_reset(Some("reset")), RESET_SPEC);
     }
 
-    /// Exercises the shared pure core directly — `resolve_default`,
-    /// `configured_default_viewport`, and `configured_default_spec` all
+    /// Exercises the shared pure core directly —
+    /// `configured_default_viewport` and `configured_default_spec` both
     /// delegate here, so this covers the logic that actually ships.
     #[test]
     fn resolve_default_setting_some_or_none() {

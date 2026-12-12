@@ -215,6 +215,13 @@ export function formatElapsed(ms: number): string {
   return `${m}m ${s.toString().padStart(2, "0")}s`;
 }
 
+/** A row's elapsed readout ("2m 41s"), empty when nothing is derivable so
+ *  no number is fabricated. */
+export function subagentElapsedLabel(view: SubagentView, now: number): string {
+  const ms = subagentElapsedMs(view, now);
+  return ms == null ? "" : formatElapsed(ms);
+}
+
 /** Mono meta line: "2m 41s · 28 tools". Omits a segment it can't derive. */
 export function subagentMetaLine(view: SubagentView, now: number): string {
   const parts: string[] = [];

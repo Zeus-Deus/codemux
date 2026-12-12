@@ -53,9 +53,6 @@ impl LiveWorkflowDriver {
             shutting_down: AtomicBool::new(false),
         }
     }
-    pub fn artifact_store(&self) -> Arc<ArtifactStore> {
-        Arc::clone(&self.artifacts)
-    }
 
     /// Called only after the host has checkpointed shutdown and revoked attempt
     /// authority. Aborting a startup future runs the provider's owned-child guard;

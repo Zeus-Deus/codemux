@@ -876,3 +876,8 @@ export function pluginFailure(error: unknown): PluginFailure {
   }
   return { reason: "operation_failed", message: "The plugin request failed." };
 }
+
+/** Just the readable message of `pluginFailure`, for toasts and inline errors. */
+export function pluginFailureText(error: unknown): string {
+  return pluginFailure(error).message;
+}

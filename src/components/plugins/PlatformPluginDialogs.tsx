@@ -29,7 +29,7 @@ import {
   pluginBacklogDecision,
   pluginCurrentRevisionNote,
   pluginDisplayVersion,
-  pluginFailure,
+  pluginFailureText,
   pluginHasUnsupportedRequirement,
   pluginNeedsProjects,
   pluginRecordIssueMessage,
@@ -84,7 +84,6 @@ function FactList({ rows }: { rows: ReadonlyArray<{ label: string; value: string
   );
 }
 
-const failureText = (error: unknown) => pluginFailure(error).message;
 const GIT_INSTALL_PAUSED = "Git URL installs are temporarily paused. Choose a local plugin folder.";
 
 // ── install ───────────────────────────────────────────────────────────
@@ -116,7 +115,7 @@ export function InstallPlatformPluginDialog({
     try {
       onInstalled(await platformInstall(parsed.source));
     } catch (cause) {
-      setError(failureText(cause));
+      setError(pluginFailureText(cause));
     } finally {
       setInstalling(false);
     }
@@ -198,7 +197,7 @@ export function usePluginEventBacklog(recoverySupported: boolean) {
     try {
       backlog = await platformBacklog(installation.installationId);
     } catch (cause) {
-      throw new Error(`Couldn't check what ${installation.manifest.name} missed: ${failureText(cause)}`);
+      throw new Error(`Couldn't check what ${installation.manifest.name} missed: ${pluginFailureText(cause)}`);
     }
     const decision = pluginBacklogDecision(backlog);
     if (decision.kind === "none") return { proceed: true };
@@ -347,7 +346,7 @@ export function ReviewPlatformPluginDialog({
       await platformDiscardPendingUpdate(installation.installationId);
       onClose();
     } catch (cause) {
-      setError(`Couldn't discard: ${failureText(cause)}`);
+      setError(`Couldn't discard: ${pluginFailureText(cause)}`);
     } finally {
       setSaving(false);
     }
@@ -376,13 +375,13 @@ export function ReviewPlatformPluginDialog({
             ...(backlogStep === "enable" ? eventBacklog : {}),
           });
         } catch (cause) {
-          setError(`Approved, but couldn't turn it on: ${failureText(cause)}`);
+          setError(`Approved, but couldn't turn it on: ${pluginFailureText(cause)}`);
           return;
         }
       }
       onClose();
     } catch (cause) {
-      setError(`Couldn't approve: ${failureText(cause)}`);
+      setError(`Couldn't approve: ${pluginFailureText(cause)}`);
     } finally {
       setSaving(false);
     }
@@ -608,7 +607,7 @@ export function RemovePlatformPluginDialog({
       discardPluginSettings(installation.installationId);
       onRemoved();
     } catch (cause) {
-      setError(failureText(cause));
+      setError(pluginFailureText(cause));
     } finally {
       setRemoving(false);
     }
