@@ -58,17 +58,13 @@ html[data-mobile]
   user-select: none;
 }
 html[data-mobile]
-  :is(
-      button,
-      [role="button"],
-      [role="tab"],
-      [role="menuitem"],
-      [role="option"]
-    ):not(
+  :is(button, [role="button"], [role="tab"]):not(
       [class*="after:"],
       [role="checkbox"],
       [role="switch"],
-      [role="radio"]
+      [role="radio"],
+      [role="menuitem"],
+      [role="option"]
     )::after {
   content: "";
   position: absolute;
@@ -80,20 +76,21 @@ html[data-mobile]
   min-height: 44px;
   translate: -50% -50%;
 }
+/* Menu and list rows stack with no gap, so an overhanging ::after would
+   steal taps from the neighbouring row. Draw them taller instead. */
+html[data-mobile] :is([role="menuitem"], [role="option"]) {
+  min-height: 40px;
+}
 /* The ::after needs a containing block. Leave already-positioned controls
    alone so absolute close buttons and sticky rows don't jump. */
 html[data-mobile]
-  :is(
-      button,
-      [role="button"],
-      [role="tab"],
-      [role="menuitem"],
-      [role="option"]
-    ):not(
+  :is(button, [role="button"], [role="tab"]):not(
       [class*="after:"],
       [role="checkbox"],
       [role="switch"],
       [role="radio"],
+      [role="menuitem"],
+      [role="option"],
       [class*="absolute"],
       [class*="fixed"],
       [class*="sticky"]
@@ -936,7 +933,8 @@ html[data-mobile] [data-device-sync-row] > :nth-child(4) {
     overscroll-behavior: contain;
     border-radius: 24px 24px 0 0;
     border-top: 1px solid var(--border);
-    padding: 20px 16px calc(16px + env(safe-area-inset-bottom));
+    padding: 20px 16px
+      var(--sheet-pb, calc(16px + env(safe-area-inset-bottom)));
     --tw-enter-scale: 1;
     --tw-exit-scale: 1;
     --tw-enter-opacity: 1;
@@ -944,12 +942,9 @@ html[data-mobile] [data-device-sync-row] > :nth-child(4) {
     --tw-enter-translate-y: 100%;
     --tw-exit-translate-y: 100%;
   }
-  html[data-keyboard="true"]
-    :is(
-      [data-slot="dialog-content"],
-      [data-slot="alert-dialog-content"]
-    ) {
-    padding-bottom: 16px;
+  /* The keyboard covers the home indicator, so drop the safe-area gap. */
+  html[data-keyboard="true"] {
+    --sheet-pb: 16px;
   }
   /* Full-width actions read as the sheet's buttons, not a toolbar. */
   html[data-mobile]
