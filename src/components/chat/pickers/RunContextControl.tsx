@@ -71,7 +71,7 @@ export function DeviceControl({ hostId, onChangeHostId, disabled }: DeviceProps)
       <Command
         loop
         data-run-location
-        label="Run on"
+        label="Choose device"
         defaultValue={device.selected ? `device-${device.selected.id}` : "this-device"}
         className="min-h-0 bg-transparent"
       >
@@ -242,7 +242,7 @@ export function WorkspaceControl({
     <Command
       loop
       data-run-location
-      label="Workspace"
+      label="Choose workspace"
       defaultValue={isWorktree ? WORKTREE_VALUE : "checkout-current"}
       className="bg-transparent"
       onKeyDown={handleMenuKeyDown}

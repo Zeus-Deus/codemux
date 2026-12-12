@@ -135,8 +135,7 @@ html[data-mobile] .chat-message-actions button:enabled:not(:active) {
   font-size: 12px;
 }
 
-/* Treat the italic last word as part of the question so it can balance
-   naturally. */
+/* Balance the question across lines on narrow screens. */
 html[data-mobile] [data-chat-landing] h1 {
   display: block;
   max-width: 100%;
@@ -364,13 +363,6 @@ html[data-mobile] .mobile-attachment-list .truncate {
 html[data-mobile] [data-chat-landing] > div {
   padding: 16px 0;
   gap: 16px;
-}
-html[data-mobile] [data-chat-landing] [data-testid="landing-subline"] {
-  height: auto;
-  min-height: 44px;
-}
-html[data-mobile] [data-chat-landing] [data-testid="landing-subline"] button {
-  min-height: 44px;
 }
 html[data-mobile] [data-chat-landing] [data-composer-column] {
   padding-inline: 16px;
