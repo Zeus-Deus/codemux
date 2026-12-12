@@ -445,6 +445,8 @@ pub struct JsonRpcChild {
     /// Only workflow-owned children get their own process group. Regular
     /// chat sessions retain their existing lifecycle.
     managed_group: Option<u32>,
+    /// The process id at spawn, when the OS reported one.
+    pid: Option<u32>,
     // Published only after actual child wait and all owned pipe joins.
     reaped_rx: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
 }
@@ -628,7 +630,8 @@ impl JsonRpcChild {
         }
 
         let child = cmd.spawn().map_err(RpcChildError::SpawnFailed)?;
-        if let Some(pid) = child.id() {
+        let pid = child.id();
+        if let Some(pid) = pid {
             crate::control_identity::register_agent_process(pid);
         }
         let managed_group = if managed || (immediate && cfg!(target_os = "macos")) { child.id() } else { None };
@@ -976,6 +979,7 @@ impl JsonRpcChild {
             shutdown_started,
             reaped_rx,
             managed_group,
+            pid,
             #[cfg(test)]
             callback_write_gate: Mutex::new(None),
             #[cfg(test)]
@@ -1233,6 +1237,11 @@ impl JsonRpcChild {
     pub(crate) async fn shutdown_owned(&self) -> Result<(), RpcChildError> {
         self.shutdown().await
     }
+    /// The child's process id at spawn, when the OS reported one.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     /// Whether the child process is still running (best-effort).
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
