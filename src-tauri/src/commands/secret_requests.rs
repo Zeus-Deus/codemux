@@ -37,11 +37,8 @@ pub const SECRET_REQUESTS_CHANGED_EVENT: &str = "secret-requests-changed";
 /// Session instructions for chats that list `request_secret`. Claude sees
 /// MCP tools by name only until it searches for one, so without this an
 /// agent asks the user to paste the secret into the chat.
-pub const REQUEST_SECRET_GUIDANCE: &str = "## Secrets in Codemux\n\n\
-When you need an API key, token, password or a sudo password from the user, call Codemux's `request_secret` tool \
-(listed with an MCP prefix) instead of asking them to paste it into the chat or into a file, and never ask for the value in a message. \
-The user types it into a private card, and you get back the path of an owner-only file that holds it. \
-Read the file inside the command that needs it and never print, echo or log its contents.";
+pub const REQUEST_SECRET_GUIDANCE: &str = "For user-supplied secrets (API keys, tokens, passwords including sudo), always call Codemux MCP `request_secret`. \
+Never ask for the value in chat or ask the user to put it in a file. Read the returned owner-only file inside the command that needs it. Never print, echo or log its contents.";
 
 const TOOL_DESCRIPTION: &str = "Ask the user for a secret (API key, token, password, sudo password) in a private Codemux card, and wait for it. You never see the value: it is saved to an owner-only file and you get the file's path. Read it inside the command that needs it, e.g. `TOKEN=\"$(cat <file>)\" some-cli login` or `sudo -S -p '' <command> < <file>`, and never print it. The file is deleted after 24 hours. Asked how to provide a secret, call this now instead of explaining.
 

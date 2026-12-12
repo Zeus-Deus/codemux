@@ -1607,12 +1607,40 @@ describe("MessageList new-turn scroll contract", () => {
   it("reserves no end space until a send names a row", () => {
     render(<MessageList messages={[userTurn]} {...noopHandlers} />);
     expect(lastListProps.current?.anchoredEndSpace).toBeUndefined();
+    expect(lastListProps.current?.initialScrollAtEnd).toBe(true);
     expect(scrollToIndexSpy).not.toHaveBeenCalled();
+  });
+
+  it("shows a first send at the origin without waiting for an end scroll", () => {
+    const view = render(
+      <MessageList messages={[sentTurn]} sendAnchor={anchor(1)} {...noopHandlers} />,
+    );
+    expect(lastListProps.current?.initialScrollAtEnd).toBe(false);
+    expect(lastListProps.current?.anchoredEndSpace?.anchorIndex).toBe(0);
+    view.rerender(
+      <MessageList messages={[sentTurn, answer]} sendAnchor={anchor(1)} {...noopHandlers} />,
+    );
+    expect(lastListProps.current?.initialScrollAtEnd).toBe(false);
+    expect(lastListProps.current?.anchoredEndSpace?.anchorIndex).toBe(0);
+  });
+
+  it("opens at the tail when a first turn is already positioned on remount", () => {
+    render(
+      <MessageList
+        messages={[sentTurn, answer]}
+        sendAnchor={anchor(1)}
+        positionedNonceRef={{ current: 1 }}
+        {...noopHandlers}
+      />,
+    );
+    expect(lastListProps.current?.initialScrollAtEnd).toBe(true);
+    expect(lastListProps.current?.anchoredEndSpace?.anchorIndex).toBe(0);
   });
 
   it("anchors the exact prompt the send named, not the last row", () => {
     render(anchored([userTurn, sentTurn, queuedAfter]));
     // Slot order is header-less: userTurn, sentTurn, queuedAfter.
+    expect(lastListProps.current?.initialScrollAtEnd).toBe(true);
     expect(lastListProps.current?.anchoredEndSpace).toMatchObject({
       anchorIndex: 1,
       anchorOffset: 16,

@@ -19,24 +19,20 @@ import { resizeKeyAction } from "@/lib/resize-keys";
 import { useFeatureFlags } from "@/stores/feature-flags";
 import { StatusIndicator } from "@/components/ui/status-indicator";
 import { TerminalBackgroundBrowserIndicator } from "@/components/browser/background-browser-indicator";
-import { LazyBoundary } from "@/components/ui/lazy-boundary";
+import { LazyBoundary, lazyPane } from "@/components/ui/lazy-boundary";
 import { containsPane } from "@/lib/pane-navigation";
 import { reportFailure } from "@/lib/toast";
 
-const TerminalPane = React.lazy(() =>
-  import("@/components/terminal/TerminalPane").then((module) => ({
-    default: module.TerminalPane,
-  })),
+const TerminalPane = lazyPane("terminal", () =>
+  import("@/components/terminal/TerminalPane").then((module) => module.TerminalPane),
 );
 const BrowserPane = React.lazy(() =>
   import("@/components/browser/BrowserPane").then((module) => ({
     default: module.BrowserPane,
   })),
 );
-const AgentChatPane = React.lazy(() =>
-  import("@/components/chat/AgentChatPane").then((module) => ({
-    default: module.AgentChatPane,
-  })),
+const AgentChatPane = lazyPane("agent chat", () =>
+  import("@/components/chat/AgentChatPane").then((module) => module.AgentChatPane),
 );
 const AgentChatPaneHeader = React.lazy(() =>
   import("@/components/chat/AgentChatPaneHeader").then((module) => ({
@@ -559,15 +555,13 @@ function PaneNodeImpl({
           />
         </header>
         <div className="flex-1 min-h-0 overflow-hidden">
-          <LazyBoundary label="terminal" className="h-full">
-            <TerminalPane
-              sessionId={node.session_id}
-              paneId={node.pane_id}
-              focused={isActive}
-              visible={visible}
-              title={node.title}
-            />
-          </LazyBoundary>
+          <TerminalPane
+            sessionId={node.session_id}
+            paneId={node.pane_id}
+            focused={isActive}
+            visible={visible}
+            title={node.title}
+          />
         </div>
       </div>
     );
@@ -625,9 +619,7 @@ function PaneNodeImpl({
             the same chat. Keying by pane_id forces a clean unmount/
             remount and matches CLI panes' per-session_id isolation.
           */}
-          <LazyBoundary label="agent chat" className="h-full">
-            <AgentChatPane key={node.pane_id} pane={node} />
-          </LazyBoundary>
+          <AgentChatPane key={node.pane_id} pane={node} active={visible && isActive} />
         </div>
       </div>
     );

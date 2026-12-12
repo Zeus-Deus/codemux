@@ -60,6 +60,19 @@ vi.mock("@/stores/hosts-store", () => ({
 // every prop the parent handed this card was reference-equal — which is the
 // property under test.
 const cardRenders: Record<string, number> = {};
+// A card can skip rendering while its parent still runs every drag hook.
+const sortableRenders = vi.hoisted(() => vi.fn<(id: string) => void>());
+vi.mock("@dnd-kit/sortable", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("@dnd-kit/sortable")>();
+  return {
+    ...mod,
+    useSortable(args: Parameters<typeof mod.useSortable>[0]) {
+      sortableRenders(String(args.id));
+      return mod.useSortable(args);
+    },
+  };
+});
+
 vi.mock("./sidebar-inbox-card", async (importOriginal) => {
   const mod = await importOriginal<typeof import("./sidebar-inbox-card")>();
   const Real = mod.SidebarInboxCard;
@@ -178,10 +191,14 @@ async function mountInbox() {
     .setAppState(makeAppState(IDS.map(makeWorkspace), 100));
   render(
     <TooltipProvider>
-      <SidebarInbox />
+      <div data-sidebar="content">
+        <SidebarInbox />
+      </div>
     </TooltipProvider>,
   );
   await flush();
+  for (const id of IDS) expect(sortableRenders).toHaveBeenCalledWith(id);
+  sortableRenders.mockClear();
   for (const id of IDS) delete cardRenders[id];
 }
 
@@ -206,6 +223,61 @@ afterEach(() => {
 type Delta = Parameters<ReturnType<typeof useAppStore.getState>["applyAppStateDelta"]>[1];
 
 describe("SidebarInbox — domain deltas touch only their own subscribers", () => {
+  it("updates elapsed time without rendering cards or running drag hooks", async () => {
+    vi.useFakeTimers({ now: 60_000 });
+    try {
+      useSidebarDensityStore.setState({ settledAt: { "ws-2": 1_000 } });
+      await mountInbox();
+      const time = document.querySelector('[data-inbox-card="ws-2"] [data-row-time]');
+      expect(time).toHaveTextContent("59s");
+      act(() => { vi.advanceTimersByTime(30_000); });
+      expect(time).toHaveTextContent("1m");
+      expect(cardRenders).toEqual({});
+      expect(sortableRenders).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("tracks the open row through reflows without searching the list on every scroll", async () => {
+    const observations = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class implements ResizeObserver {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observations.set(target, () => this.callback([], this));
+      }
+      unobserve(target: Element) { observations.delete(target); }
+      disconnect() {}
+    });
+    try {
+      await mountInbox();
+      const scroller = document.querySelector<HTMLElement>('[data-sidebar="content"]')!;
+      const inbox = scroller.firstElementChild!;
+      const row = inbox.querySelector<HTMLElement>('[data-inbox-card="ws-1"]')!;
+      const resize = observations.get(inbox)!;
+      const scroll = vi.fn();
+      row.scrollIntoView = scroll;
+      const bounds = vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 10, 100, 40));
+      vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 200));
+      resize();
+      const lookup = vi.spyOn(inbox, "querySelector");
+      scroller.dispatchEvent(new Event("scroll"));
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(lookup).not.toHaveBeenCalled();
+      bounds.mockReturnValue(new DOMRect(0, 180, 100, 40));
+      resize();
+      expect(scroll).toHaveBeenCalledOnce();
+      scroller.dispatchEvent(new Event("wheel"));
+      scroller.dispatchEvent(new Event("scroll"));
+      resize();
+      expect(scroll).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each<{ name: string; delta: Delta; touched: string | null }>([
     {
       name: "git metadata moved",
@@ -248,6 +320,8 @@ describe("SidebarInbox — domain deltas touch only their own subscribers", () =
     await flush();
 
     for (const id of IDS) {
+      if (id === touched) expect(sortableRenders).toHaveBeenCalledWith(id);
+      else expect(sortableRenders).not.toHaveBeenCalledWith(id);
       if (id === touched) expect(cardRenders[id]).toBeGreaterThan(0);
       else expect(cardRenders[id] ?? 0).toBe(0);
     }
@@ -266,5 +340,22 @@ describe("SidebarInbox — domain deltas touch only their own subscribers", () =
     await flush();
 
     for (const id of IDS) expect(cardRenders[id] ?? 0).toBe(0);
+  });
+
+  it("keeps existing drag handles idle when a new card arrives at the top", async () => {
+    await mountInbox();
+    await act(async () => {
+      useAppStore.getState().setAppState(
+        makeAppState([...IDS, "ws-4"].map(makeWorkspace), 101),
+      );
+    });
+    await flush();
+
+    const ids = Array.from(document.querySelectorAll("[data-inbox-sortable]"))
+      .map((row) => row.getAttribute("data-inbox-sortable"))
+      .filter((id) => id?.startsWith("ws-"));
+    expect(ids).toEqual(["ws-4", "ws-3", "ws-2", "ws-1"]);
+    expect(sortableRenders).toHaveBeenCalledWith("ws-4");
+    for (const id of IDS) expect(sortableRenders).not.toHaveBeenCalledWith(id);
   });
 });

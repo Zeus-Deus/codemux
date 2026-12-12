@@ -67,7 +67,16 @@ export const STATUS_VOCABULARY: Record<StatusKind, StatusDefinition> = {
     description: "Working",
     tone: "text-foreground",
     weight: "font-medium",
-    glyph: <path d="M8 2a6 6 0 1 1-6 6" />,
+    glyph: (
+      <circle
+        cx="8"
+        cy="8"
+        r="6"
+        pathLength="100"
+        strokeDasharray="75 25"
+        transform="rotate(-90 8 8)"
+      />
+    ),
   },
   monitoring: {
     word: "Monitoring",

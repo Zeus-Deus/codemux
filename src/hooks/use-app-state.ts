@@ -30,6 +30,16 @@ export function confirmsPendingActivation(
   );
 }
 
+// Desktop tabs are selected by the backend. The remote viewer keeps its
+// own selection, so a change on the host isn't a navigation event there.
+function changesVisibleTab(current: AppStateSnapshot | null, next: AppStateSnapshot): boolean {
+  const id = next.active_workspace_id;
+  if (!id || current?.active_workspace_id !== id || isRemoteClient()) return false;
+  const before = current.workspaces.find(w => w.workspace_id === id);
+  const after = next.workspaces.find(w => w.workspace_id === id);
+  return !!before && !!after && before.active_tab_id !== after.active_tab_id;
+}
+
 /** Cheap cardinality only. Full payload bytes are computed on demand by the
  * copy-diagnostics report; serializing here would add a full-snapshot
  * JSON.stringify to the exact state-event/commit hot path being measured. */
@@ -51,7 +61,7 @@ export function useAppStateInit(skip = false) {
   const resyncRequestId = useAppStore((s) => s.resyncRequestId);
   const gapWindowId = useAppStore((s) => s.gapWindowId);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingCommitRef = useRef<(() => void) | null>(null);
+  const pendingCommitRef = useRef<{ payload: AppStateSnapshot; commit: () => void } | null>(null);
 
   useEffect(() => () => {
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
@@ -70,9 +80,9 @@ export function useAppStateInit(skip = false) {
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
     }
-    const commit = pendingCommitRef.current;
+    const pending = pendingCommitRef.current;
     pendingCommitRef.current = null;
-    commit?.();
+    pending?.commit();
   }, []);
 
   // Deltas and heartbeats require a baseline. Keep trying after a transient
@@ -124,10 +134,9 @@ export function useAppStateInit(skip = false) {
   //
   // Reference stability is now restored *without* stringifying: `setAppState`
   // (src/stores/app-store.ts) runs `shareStructural(prev, next)`, a single
-  // O(n) structural-sharing walk that allocates NO strings and reuses prev
-  // references for every unchanged subtree. It runs at most once per this
-  // 16ms debounce window — distinct from the removed stringify dedup, which
-  // serialized the whole snapshot to a multi-KB string on every tick.
+  // O(n) structural-sharing walk that allocates no strings and reuses prev
+  // references for every unchanged subtree. Background snapshots share a
+  // 16 ms coalescing window.
   //
   // The two `markOpenInteraction` calls are the delivery/commit boundary of an
   // in-flight interaction trace.
@@ -135,15 +144,21 @@ export function useAppStateInit(skip = false) {
   // own `active_workspace_id` keeps an unrelated streaming emit from claiming
   // the stamp.
   //
-  // Phase 1 adds one exception to the debounce: the snapshot that confirms the
-  // workspace the user just selected is applied immediately. A trailing-edge
-  // debounce is not a throttle — under sustained churn (agent streaming emits
-  // at ~60 Hz) each new event clears and reschedules the timer, so the
-  // activation snapshot could be starved indefinitely while the optimistic
-  // selection waits to be reconciled. Every other snapshot keeps the coalescing
-  // window.
+  // Apply workspace confirmations and changes to the visible tab immediately.
+  // A stream of background updates can otherwise reset the timer indefinitely.
   const handleStateChanged = useCallback(
     (payload: AppStateSnapshot) => {
+      // The store can only reject snapshots older than a committed revision.
+      // A late tab selection must not supersede a newer one still in the timer.
+      const queued = pendingCommitRef.current?.payload;
+      if (
+        queued?.snapshot_revision &&
+        payload.snapshot_revision &&
+        queued.snapshot_instance === payload.snapshot_instance &&
+        queued.snapshot_revision > payload.snapshot_revision
+      ) {
+        return;
+      }
       const target = payload.active_workspace_id ?? undefined;
       markOpenInteraction("snapshot-received", {
         target,
@@ -165,16 +180,15 @@ export function useAppStateInit(skip = false) {
         clearTimeout(debounceRef.current);
         debounceRef.current = null;
       }
+      const { appState, pendingActiveWorkspaceId } = useAppStore.getState();
       if (
-        confirmsPendingActivation(
-          payload,
-          useAppStore.getState().pendingActiveWorkspaceId,
-        )
+        confirmsPendingActivation(payload, pendingActiveWorkspaceId) ||
+        (pendingActiveWorkspaceId === null && changesVisibleTab(appState, payload))
       ) {
         commit();
         return;
       }
-      pendingCommitRef.current = commit;
+      pendingCommitRef.current = { payload, commit };
       debounceRef.current = setTimeout(commit, 16);
     },
     [setAppState],

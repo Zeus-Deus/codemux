@@ -158,7 +158,7 @@ export function useEnsureDraftWhenEmpty() {
         if (!wasActivatedLocally(activeWs.workspace_id)) return;
         if (inFlightSpawnRef.current === activeWs.workspace_id) return;
         inFlightSpawnRef.current = activeWs.workspace_id;
-        launchAgentChatPane(activeWs.workspace_id, "claude", null).catch(
+        launchAgentChatPane(activeWs.workspace_id, null, null).catch(
           (err) => {
             console.error(
               "[ensure-draft] failed to auto-spawn agent_chat pane:",

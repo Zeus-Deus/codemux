@@ -289,12 +289,10 @@ pub(crate) async fn answer_question_guarded<R: Runtime>(
 pub const ASK_USER_ASYNC_TOOL: &str = "ask_user_async";
 pub const ASK_USER_ASYNC_REGISTRY_NAME: &str = "mcp__codemux__ask_user_async";
 
-pub const ASK_USER_ASYNC_GUIDANCE: &str = "## Asking the user without stopping in Codemux\n\n\
-When you need a decision or detail from the user but still have work that does not depend on it, call Codemux's \
-`ask_user_async` tool (listed with an MCP prefix) instead of `AskUserQuestion`. It shows the question as a card and returns \
-at once: keep working on everything the answer does not affect, and do not ask the same question in prose. \
-The answer arrives later as a user message that quotes your question. If nothing useful remains before the answer, \
-say so briefly and end your turn rather than waiting. Use `AskUserQuestion` only when you cannot take any further step without the answer.";
+pub const ASK_USER_ASYNC_GUIDANCE: &str = "If you need user input and can keep working, call Codemux MCP `ask_user_async`. \
+It shows a card and returns immediately. Continue independent work without repeating the question in prose. \
+The answer arrives as a user message quoting the question. If you run out of work, say so briefly and end your turn. \
+Use `AskUserQuestion` only when completely blocked.";
 
 const ASK_USER_ASYNC_DESCRIPTION: &str = "Ask the user one to four questions without stopping your work. The questions appear as a card in the Codemux chat and this call returns immediately; it does not return the answer. Continue with anything the answer does not affect. The user's answer arrives later as a new user message in the form \"Question: ...\\nAnswer: ...\", possibly while you are still working. Prefer this over AskUserQuestion whenever some work can continue. Options are suggestions; the user can always type their own answer.";
 

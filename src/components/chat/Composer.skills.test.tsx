@@ -445,19 +445,12 @@ describe("Composer · skills slash integration (Step 7 Stage 2)", () => {
       includePlugins: true,
     });
 
-    const { getByTestId } = renderComposer({
+    const { queryByTestId, getByRole } = renderComposer({
       mode: "default",
       draft: "hi test /notreal",
     });
-
-    const mirror = getByTestId("composer-highlight-mirror");
-    expect(
-      mirror.querySelectorAll("[data-testid^='composer-skill-token-']"),
-    ).toHaveLength(0);
-    expect(
-      mirror.querySelectorAll("[data-testid^='composer-command-token-']"),
-    ).toHaveLength(0);
-    expect(mirror).toHaveTextContent("hi test /notreal");
+    expect(queryByTestId("composer-highlight-mirror")).toBeNull();
+    expect(getByRole("textbox")).toHaveValue("hi test /notreal");
   });
 
   it("expanding a skill places the cursor right after the inserted token + trailing space", async () => {
