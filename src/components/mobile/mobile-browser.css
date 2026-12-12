@@ -1,0 +1,141 @@
+/* A background preview occupies a single sheet. The address, status,
+   expand action and dismiss target all share its draggable header. */
+html[data-mobile] .mobile-peek.mobile-bottom-sheet {
+  height: var(--mobile-height, 100dvh);
+}
+html[data-mobile] .mobile-peek [data-slot="sheet-header"] {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 42px 8px 6px;
+  margin-top: -12px;
+  min-height: 52px;
+}
+html[data-mobile] .mobile-peek [data-slot="sheet-title"] {
+  font-size: 15px;
+  font-weight: 500;
+}
+.mobile-peek [data-slot="sheet-header"] button {
+  min-width: 48px;
+  min-height: 44px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.mobile-peek [data-browser-stream] {
+  margin: 0;
+}
+
+/* The active browser can be a session or a workspace tool. */
+[data-mobile-sole-pane] [data-browser-pane-chrome],
+html[data-mobile] [data-browser-pane-chrome] button[aria-label^="Split "] {
+  display: none;
+}
+html[data-mobile] :is([data-browser-pane-chrome], [data-browser-toolbar]) {
+  height: 48px;
+  padding-inline: 4px;
+  cursor: default;
+}
+html[data-mobile] :is([data-browser-pane-chrome], [data-browser-pane]) button {
+  min-width: 44px;
+  min-height: 44px;
+}
+html[data-mobile] [data-browser-pane] button > svg {
+  width: 17px;
+  height: 17px;
+}
+html[data-mobile] [data-browser-toolbar] > input {
+  margin: 0 2px;
+  height: 38px;
+  border-radius: 12px;
+  font-family: inherit;
+  background-color: var(--muted);
+}
+html[data-mobile] [data-browser-toolbar]:has(> input:focus) > :not(input, [data-address-cancel]),
+html[data-mobile] [data-browser-toolbar]:has([data-browser-keyboard] input:focus) > :not([data-browser-keyboard]),
+[data-browser-toolbar]:not(:has(> input:focus)) [data-address-cancel],
+[data-browser-keyboard]:not(:has(input:focus)) span {
+  display: none;
+}
+[data-address-cancel] {
+  padding: 0 8px;
+  font-size: 15px;
+}
+[data-browser-keyboard] {
+  position: relative;
+}
+[data-browser-keyboard] input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+[data-browser-keyboard]:has(input:focus) {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 12px;
+  font-size: 15px;
+  color: var(--muted-foreground);
+}
+[data-browser-keyboard]:has(input:focus) button {
+  width: auto;
+  padding-inline: 12px;
+  gap: 6px;
+  font-size: 15px;
+  color: var(--foreground);
+}
+html[data-mobile] [data-browser-toolbar] + [role="alert"] {
+  max-height: min(96px, 30%);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 14px;
+}
+html[data-mobile] [data-browser-inspector] {
+  flex-wrap: wrap;
+  gap: 2px;
+  max-height: 50%;
+  overflow: auto;
+}
+html[data-mobile] [data-browser-inspector] > :first-child {
+  flex-basis: 210px;
+  overflow: auto;
+}
+html[data-mobile] [data-browser-inspector] > :last-child {
+  margin-inline-start: auto;
+}
+html[data-mobile] [data-browser-stream] > div {
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  justify-content: safe center;
+}
+html[data-mobile] [data-browser-stream] > div > * {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+html[data-mobile] [data-browser-stream] > div:not(.inset-0) {
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  flex-wrap: wrap;
+  border-radius: 12px;
+}
+html[data-mobile] [data-browser-stream] > div > div:has(button) {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+html[data-keyboard="true"] .mobile-content:has([data-browser-toolbar]:focus-within)
+  :is(.mobile-panel-header, [data-browser-inspector], [data-browser-pane-chrome]) {
+  display: none;
+}
+html[data-keyboard="true"] .mobile-header:has(+ .mobile-content [data-browser-toolbar]:focus-within) {
+  display: none;
+}
+html[data-short-viewport] .mobile-peek [data-slot="sheet-header"] {
+  margin-top: 0;
+  padding-bottom: 0;
+}

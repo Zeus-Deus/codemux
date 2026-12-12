@@ -1,3 +1,4 @@
+import { isRemoteClient } from "@/components/remote/is-remote-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -142,6 +143,7 @@ export function defaultDeviceName(sshTarget: string): string {
 }
 
 export function HostsSection() {
+  const remote = isRemoteClient();
   const hosts = useHosts();
   const loaded = useHostsStore((s) => s.loaded);
   const loadError = useHostsStore((s) => s.error);
@@ -246,7 +248,7 @@ export function HostsSection() {
 
   return (
     <div>
-      <SubsectionHeader title="This machine" />
+      <SubsectionHeader title={remote ? "Paired desktop" : "This machine"} />
       <div className="flex min-h-11 items-center gap-3 py-1">
         <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <div className="min-w-0">
@@ -254,7 +256,7 @@ export function HostsSection() {
             {localName ?? "This machine"}
           </p>
           <p className="text-label text-subtle-foreground">
-            This computer · always available
+            {remote ? "Connects this browser to your devices" : "This computer · always available"}
           </p>
         </div>
       </div>
@@ -262,7 +264,8 @@ export function HostsSection() {
       <SubsectionHeader
         className="mt-8"
         title="Devices"
-        action={
+        description={remote ? "Add, rename and set up devices in the desktop app." : undefined}
+        action={!remote && (
           <Button
             type="button"
             variant="ghost"
@@ -273,7 +276,7 @@ export function HostsSection() {
             <Plus />
             Add device
           </Button>
-        }
+        )}
       />
       <div>
         {!loaded ? (
@@ -285,7 +288,7 @@ export function HostsSection() {
           <p className="py-2 text-body-sm leading-relaxed text-subtle-foreground">
             {loadError
               ? `Couldn't load devices: ${loadError}`
-              : "No devices yet. Add a home server, a desktop, or a cloud VM — anything you can SSH into."}
+              : remote ? "No other devices configured." : "No devices yet. Add a home server, a desktop, or a cloud VM — anything you can SSH into."}
           </p>
         ) : (
           <ul>
@@ -305,7 +308,7 @@ export function HostsSection() {
         )}
       </div>
 
-      <AddDeviceDialog hosts={hosts} onTested={recordTest} />
+      {!remote && <AddDeviceDialog hosts={hosts} onTested={recordTest} />}
 
       <Dialog
         open={renaming !== null}
@@ -398,32 +401,34 @@ function DeviceRow({
           />
         </p>
       </div>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="text-muted-foreground"
-            aria-label={`More actions for ${host.name}`}
-          >
-            <MoreHorizontal />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-auto min-w-40">
-          <DropdownMenuItem disabled={busy !== null} onSelect={onTest}>
-            Test connection
-          </DropdownMenuItem>
-          <DropdownMenuItem disabled={busy !== null} onSelect={onSetUp}>
-            Set up again
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={onRename}>Rename…</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={onRemove}>
-            Remove…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {!isRemoteClient() && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="text-muted-foreground"
+              aria-label={`More actions for ${host.name}`}
+            >
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-auto min-w-40">
+            <DropdownMenuItem disabled={busy !== null} onSelect={onTest}>
+              Test connection
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={busy !== null} onSelect={onSetUp}>
+              Set up again
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={onRename}>Rename…</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onSelect={onRemove}>
+              Remove…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </li>
   );
 }

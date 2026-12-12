@@ -1,0 +1,353 @@
+/* Radix wraps the vertical viewport's content in display:table. Its
+   min-content width makes one wide control expand the entire Settings
+   page, including unrelated sections. Let each row wrap to the viewport. */
+html[data-mobile] [data-settings-main] > [data-slot="scroll-area"] > [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+  width: 100%;
+}
+html[data-mobile] [data-settings-section] {
+  overflow-wrap: anywhere;
+}
+html[data-mobile] :is([data-settings-main], [data-mobile-automations]) :is(
+  [data-slot="input"], [data-slot="select-trigger"], [data-slot="native-select"]
+) {
+  min-height: 44px;
+  max-width: 100%;
+}
+html[data-mobile] :is([data-settings-main], [data-standalone-page]) [data-slot="toggle-group"] {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+html[data-mobile] [data-settings-main] :is([role="radio"], [data-slot="toggle-group-item"]),
+html[data-mobile] :is([data-plugins-actions], [data-plugin-row], [data-skill-row],
+  [data-mcp-server], [data-usage-controls]) button:not([role="switch"]) {
+  min-height: 44px;
+  min-width: 44px;
+}
+html[data-mobile] :is([data-skill-row], [data-mcp-server]) .opacity-0 {
+  opacity: 1;
+}
+html[data-mobile] [data-usage-section] [role="radio"],
+html[data-mobile] [data-usage-legend] button {
+  min-height: 44px;
+}
+html[data-mobile] [data-usage-legend] button[aria-pressed="true"] {
+  background: var(--muted);
+}
+.mobile-usage-readout {
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  user-select: text;
+}
+.mobile-usage-readout button,
+html[data-mobile] [data-source-control-provider] button {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: var(--radius);
+}
+.mobile-usage-readout button:disabled {
+  opacity: 0.35;
+}
+.mobile-usage-readout > .grid {
+  column-gap: 8px;
+}
+.mobile-usage-readout .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-source-control-provider] {
+  gap: 6px;
+}
+html[data-mobile] [data-source-control-provider] button {
+  margin-right: -8px;
+}
+@media (max-width: 540px) {
+  html[data-mobile] [data-theme-settings] > div:nth-child(2) {
+    flex-basis: 65%;
+  }
+  html[data-mobile] [data-theme-settings] > button {
+    flex: 1;
+  }
+  html[data-mobile] [data-workflow-provider] {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 8px;
+  }
+  html[data-mobile] [data-workflow-provider] > :is(input, [role="combobox"]) {
+    grid-column: 2;
+  }
+  html[data-mobile] :is([data-mcp-server], [data-skill-row], [data-plugin-row]) {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-block: 10px;
+  }
+  html[data-mobile] :is([data-skill-row], [data-mcp-server]) > div:first-of-type {
+    flex-basis: calc(100% - 24px);
+  }
+  html[data-mobile] [data-plugin-row] > div:first-child {
+    flex-basis: 100%;
+  }
+  html[data-mobile] :is([data-skill-row], [data-plugin-row]) > div:last-child {
+    width: 100%;
+    min-height: 44px;
+    flex-wrap: wrap;
+  }
+  html[data-mobile] [data-skill-row] [data-testid="skill-source-tags"] {
+    flex-wrap: wrap;
+    margin-right: auto;
+  }
+  html[data-mobile] :is([data-mcp-server], [data-plugin-row], [data-skill-row]) [role="switch"] {
+    margin-left: auto;
+  }
+  html[data-mobile] [data-skill-row] :is(p, span).truncate {
+    white-space: normal;
+  }
+  html[data-mobile] [data-skill-row] p.truncate {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  html[data-mobile] [data-usage-controls] {
+    container: usage-controls / inline-size;
+    width: 100%;
+  }
+  html[data-mobile] [data-usage-controls] > [role="radiogroup"] {
+    order: -1;
+    flex-basis: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  @container usage-controls (width < 17rem) {
+    html[data-mobile] [data-usage-controls] > [role="radiogroup"] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  html[data-mobile] [data-usage-controls] > [role="radiogroup"] button {
+    justify-content: center;
+    padding-inline: 4px;
+  }
+  html[data-mobile] [data-usage-controls] [data-slot="dropdown-menu-trigger"] {
+    margin-right: auto;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  html[data-mobile] [data-usage-controls] [data-filter-label] {
+    display: inline;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  html[data-mobile] [data-usage-controls] [data-filter-count] {
+    display: none;
+  }
+  html[data-mobile] [data-usage-provider] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html[data-mobile] [data-usage-provider] > span:last-child {
+    justify-self: stretch;
+    justify-content: space-between;
+  }
+  html[data-mobile] [data-usage-provider] > span:last-child > span:first-child {
+    align-items: flex-start;
+  }
+  html[data-mobile] [class~="group/archive"] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding-block: 12px;
+  }
+  html[data-mobile] [class~="group/archive"] > div,
+  html[data-mobile] [class~="group/archive"] > div:first-child > div {
+    flex-wrap: wrap;
+  }
+  html[data-mobile] [class~="group/archive"] .truncate {
+    max-width: 100%;
+  }
+
+  /* Keep the same left/right comparison with the labels above the tracks. */
+  html[data-mobile] [data-token-breakdown] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  html[data-mobile] [data-token-breakdown] > div {
+    grid-column: 1 / -1;
+    row-gap: 5px;
+  }
+  html[data-mobile] [data-token-breakdown] > [aria-hidden] > div {
+    grid-column: span 1;
+  }
+  html[data-mobile] [data-token-breakdown] > [aria-hidden] > span {
+    display: none;
+  }
+  html[data-mobile] [data-token-type] > div:not([data-share-track]) {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+  html[data-mobile] [data-share-track] {
+    grid-row: 2;
+  }
+  html[data-mobile] [data-share-value] {
+    grid-row: 3;
+    white-space: normal;
+  }
+}
+
+html[data-mobile] [data-preset-row] button,
+html[data-mobile] [data-keybind-editor] button,
+html[data-mobile] [data-provider-row] > button:first-child,
+html[data-mobile] [data-settings-main] button[data-slot="button"]:not([role="switch"]) {
+  min-height: 44px;
+  min-width: 44px;
+}
+html[data-mobile] :is([data-preset-row], [data-keybind-row]) button.opacity-0 {
+  opacity: 1;
+}
+html[data-mobile] [data-preset-row] > button[title="Drag to reorder"] {
+  min-width: 36px;
+  touch-action: none;
+}
+html[data-mobile] [data-preset-row] button > div > div {
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+html[data-mobile] [data-keybind-row] {
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+html[data-mobile] [data-keybind-row] > :last-child {
+  max-width: 56%;
+  flex-wrap: wrap-reverse;
+  justify-content: flex-end;
+}
+html[data-mobile] [data-keybind-row] button {
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-provider-row] > button:first-child {
+  min-height: 60px;
+}
+html[data-mobile] [data-provider-row] .font-medium.text-body-sm {
+  font-size: 15px;
+}
+html[data-mobile] [data-provider-detail] .text-body-sm {
+  font-size: 14px;
+}
+html[data-mobile] [data-provider-detail] .text-label {
+  font-size: 13px;
+}
+html[data-mobile] [data-provider-detail] .text-caption {
+  font-size: 12px;
+}
+html[data-mobile] .mobile-picker-sheet:has([data-provider-detail]) {
+  height: auto;
+  min-height: min(250px, calc(var(--mobile-height, 100dvh) - var(--mobile-safe-top) - 12px));
+}
+.mobile-picker-sheet [data-provider-header] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  column-gap: 8px;
+  align-items: center;
+}
+.mobile-picker-sheet [data-provider-header] > div {
+  flex-direction: column;
+  gap: 0;
+}
+.mobile-picker-sheet [data-provider-header] > .flex-1 {
+  display: none;
+}
+.mobile-picker-sheet [data-provider-header] [role="switch"] {
+  grid-column: 4;
+  grid-row: 1;
+}
+.mobile-picker-sheet [data-provider-header] [data-provider-status] {
+  position: static;
+  grid-row: 2;
+  grid-column: 1 / -1;
+  clip: auto;
+  clip-path: none;
+  width: auto;
+  height: auto;
+  margin: 4px 0 0;
+  white-space: normal;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.mobile-picker-sheet [data-provider-detail] section:has(> div > h4) {
+  padding-top: 16px;
+}
+.mobile-picker-sheet [data-default-profile] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.mobile-picker-sheet [data-default-profile] button {
+  width: 100%;
+}
+.mobile-picker-sheet [data-provider-detail] {
+  padding-inline: 6px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  padding-bottom: 12px;
+}
+.mobile-picker-sheet [data-provider-detail] :is(button:not([role="switch"]), input) {
+  min-height: 44px;
+  min-width: 44px;
+}
+.mobile-picker-sheet [data-provider-detail] :is(.truncate, code) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] [data-provider-detail] :is(h3, h4) {
+  font-size: 15px;
+}
+html[data-mobile] .mobile-preset-editor {
+  height: min(760px, var(--mobile-height, 100dvh));
+}
+.mobile-preset-editor:focus {
+  outline: none;
+}
+.mobile-preset-editor [data-slot="sheet-header"] {
+  padding: 4px 6px 12px;
+}
+.mobile-preset-editor [data-slot="sheet-title"] {
+  min-width: 0;
+}
+.mobile-preset-editor > .overflow-y-auto {
+  min-height: 0;
+  overscroll-behavior: contain;
+  padding: 8px 6px;
+  scroll-padding: 12px;
+}
+.mobile-preset-editor [data-slot="sheet-footer"] {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 4px 0;
+  border-top: 1px solid var(--border);
+}
+.mobile-preset-editor :is(input, button:not([role="switch"])) {
+  min-height: 44px;
+  max-width: 100%;
+}
+.mobile-preset-editor button[aria-label="Remove command"] {
+  min-width: 44px;
+  opacity: 1;
+}
+.mobile-preset-editor [data-slot="select-trigger"] {
+  width: 100%;
+}
+.mobile-preset-editor [data-slot="sheet-footer"] button {
+  min-width: 88px;
+}
+html[data-keyboard="true"] .mobile-preset-editor :is(.mobile-sheet-handle, [data-slot="sheet-description"]) {
+  display: none;
+}
+html[data-keyboard="true"] .mobile-preset-editor [data-slot="sheet-header"] {
+  padding-block: 10px 2px;
+}
+html[data-short-viewport] .mobile-preset-editor [data-slot="sheet-header"] {
+  position: absolute;
+  clip-path: inset(50%);
+}

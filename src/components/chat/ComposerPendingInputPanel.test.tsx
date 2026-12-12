@@ -66,6 +66,41 @@ const TWO_QUESTIONS = {
 };
 
 describe("ComposerPendingInputPanel", () => {
+  it("keeps a phone's page and answers across dismissal and only sends on explicit submit", () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    try {
+      const onSubmit = vi.fn();
+      const onSkip = vi.fn();
+      const item = makeAskItem({ payload: TWO_QUESTIONS });
+      render(<ComposerPendingInputPanel item={item} onSubmit={onSubmit} onSkip={onSkip} />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Q1/ }));
+      fireEvent.click(screen.getByText("A1"));
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      const field = screen.getByTestId("aq-other-1");
+      field.focus();
+      fireEvent.change(field, { target: { value: "A custom answer" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      expect(field).not.toHaveFocus();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.keyDown(document.body, { key: "Enter" });
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(onSkip).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: /Q2/ }));
+      expect(screen.getByTestId("aq-other-1")).toHaveValue("A custom answer");
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(onSubmit).toHaveBeenCalledWith({
+        questions: TWO_QUESTIONS.questions,
+        answers: { "Q1?": "A1", "Q2?": "A custom answer" },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("eases in when a request first shows, not when the panel remounts", () => {
     const item = makeAskItem({ id: "req-ease-once", request_id: "req-ease-once" });
     const first = render(<ComposerPendingInputPanel item={item} onSubmit={vi.fn()} />);

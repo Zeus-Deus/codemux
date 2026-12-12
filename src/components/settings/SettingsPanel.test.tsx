@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from "vitest";
 import { act, render, screen, fireEvent, within, cleanup, waitFor } from "@testing-library/react";
-afterEach(cleanup);
+import { mockMobileLayout } from "@/components/mobile/test-layout";
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 // Polyfill ResizeObserver for jsdom (used by Radix Slider)
 beforeAll(() => {
@@ -511,6 +515,16 @@ describe("SettingsPanel — Appearance page", () => {
     ).not.toHaveAccessibleDescription(/Only on this device/);
   });
 
+  it("describes the phone list and makes phone-only display choices clear", () => {
+    mockMobileLayout();
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    render(<SettingsView />);
+    expect(screen.getByText("Workspace list")).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Show git stats" })).toHaveAccessibleDescription(/changed files/);
+    expect(screen.getByRole("switch", { name: "Resource monitor" })).toHaveAccessibleDescription(/desktop title bar/);
+    expect(screen.getByRole("switch", { name: "Reduce motion" })).toHaveAccessibleDescription(/Only on this device/);
+  });
+
   it("writes each control to its setting key", () => {
     render(<SettingsView />);
     fireEvent.click(screen.getAllByRole("switch", { name: "Show git stats" })[0]);
@@ -627,6 +641,29 @@ describe("Settings footer navigation", () => {
     // The mocked store still holds "main", so the field snaps back to it.
     expect(input).toHaveValue("main");
     expect(input).not.toHaveAttribute("aria-invalid");
+    view.unmount();
+  });
+
+  it("protects new phone preset drafts and omits unavailable desktop controls", async () => {
+    mockMobileLayout();
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    requestedSection = "presets";
+    const view = render(<SettingsView />);
+    await screen.findByRole("button", { name: "New preset" });
+    expect(screen.queryByText("Show preset bar")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New preset" }));
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    expect(name).not.toHaveFocus();
+    expect(name.closest('[data-side="bottom"]')).toBeTruthy();
+    fireEvent.change(name, { target: { value: "Review draft" } });
+    fireEvent.keyDown(name, { key: "Escape" });
+    const dialog = await screen.findByRole("alertdialog", { name: "Discard this preset?" });
+    fireEvent.click(within(dialog).getByText("Keep editing"));
+    expect(name).toHaveValue("Review draft");
+    expect(commands.updatePreset).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard preset" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     view.unmount();
   });
 

@@ -10,7 +10,7 @@ const SAVED_VISIBLE_MS = 2000;
 /** Where the last account-synced change ended up: saving, saved, kept on
  *  this machine until the server is reachable, or not saved at all.
  *  Silent until the first change, so opening Settings shows nothing. */
-export function SettingsSyncIndicator() {
+export function SettingsSyncIndicator({ compact = false }: { compact?: boolean }) {
   const isSyncing = useSyncedSettingsStore((s) => s.isSyncing);
   const syncIssue = useSyncedSettingsStore((s) => s.syncIssue);
   const [showSaved, setShowSaved] = useState(false);
@@ -39,7 +39,7 @@ export function SettingsSyncIndicator() {
     content = (
       <>
         <CloudOff className="size-3.5" aria-hidden />
-        Offline. Saved on this device, will sync
+        {compact ? <>Saved offline<span className="sr-only">. Will sync when connected.</span></> : "Offline. Saved on this device, will sync"}
       </>
     );
   } else if (syncIssue === "failed") {
@@ -61,7 +61,7 @@ export function SettingsSyncIndicator() {
 
   const quiet = !isSyncing && !syncIssue && !showSaved;
   return (
-    <span aria-live="polite" className="flex">
+    <span aria-live="polite" className="flex" data-sync-issue={syncIssue ?? undefined}>
       {/* "Saved" stays mounted while it fades; once faded it is hidden
           from assistive tech as well as from sight. */}
       <span

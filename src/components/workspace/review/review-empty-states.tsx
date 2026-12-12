@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "@/lib/toast";
+import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { Empty, EmptyActions, EmptyDescription, EmptyTitle } from "@/components/ui/empty";
 import {
@@ -173,16 +174,11 @@ export function SignedOutState({
   onRecheck?: () => void;
 }) {
   const command = provider.loginCommand;
-  const copyCommand = () => {
+  const copyCommand = async () => {
     if (!command) return;
-    navigator.clipboard
-      .writeText(command)
-      .then(() =>
-        toast.success(
-          `Copied — run \`${command}\` in a terminal. This panel updates once you're signed in.`,
-        ),
-      )
-      .catch(() => toast.error("Couldn't copy the command"));
+    if (await copyToClipboard(command)) {
+      toast.success(`Copied — run \`${command}\` in a terminal. This panel updates once you're signed in.`);
+    } else toast.error("Couldn't copy the command");
   };
   return (
     <EmptyState

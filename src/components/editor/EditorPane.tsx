@@ -1,10 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useImperativeHandle, type Ref } from "react";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, highlightSpecialChars } from "@codemirror/view";
 import { Annotation, EditorState, Compartment, Transaction } from "@codemirror/state";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, indentWithTab, indentMore, indentLess, undo, redo, undoDepth, redoDepth } from "@codemirror/commands";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { Check, FileCode } from "lucide-react";
+import { Check, FileCode, IndentDecrease, IndentIncrease, Redo2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { useEditorStore } from "@/stores/editor-store";
 import { fileSignature, readFile, writeFile } from "@/tauri/commands";
@@ -16,6 +16,7 @@ import {
   isVideoExtension,
 } from "@/lib/editor-languages";
 import { useSyntaxThemeColors } from "@/hooks/use-theme-colors";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { MarkdownRendered } from "./MarkdownRendered";
 import { ImageViewer } from "./ImageViewer";
 import { VideoViewer } from "./VideoViewer";
@@ -25,7 +26,13 @@ import { PanelHeader } from "@/components/ui/panel-header";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+export interface EditorPaneHandle {
+  /** Read the live buffer only when requested, without mirroring edits in the deck. */
+  readText: () => string | null;
+}
+
 interface Props {
+  ref?: Ref<EditorPaneHandle>;
   tabId: string;
   /** Owning workspace for switch-trace attribution. Omitted in the right-panel
    *  document deck, which is not itself the switched main pane. */
@@ -85,12 +92,14 @@ function replaceDocument(view: EditorView, next: string, addToHistory: boolean) 
 }
 
 export function EditorPane({
+  ref,
   tabId,
   workspaceId,
   embedded = false,
   viewMode: viewModeProp,
   wrap = true,
 }: Props) {
+  const mobile = useMobileLayout();
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeCompartment = useRef(new Compartment());
@@ -115,6 +124,12 @@ export function EditorPane({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [loadedFilePath, setLoadedFilePath] = useState<string | null>(null);
+  useImperativeHandle(ref, () => ({
+    readText: () => {
+      if (!filePath || loadedFilePath !== filePath || errorMsg) return null;
+      return isDirty ? viewRef.current?.state.doc.toString() ?? null : baselineContent;
+    },
+  }), [baselineContent, errorMsg, filePath, isDirty, loadedFilePath]);
   /** Disk content that changed underneath unsaved edits, awaiting the
    *  user's Reload / Keep mine choice. */
   const [diskConflict, setDiskConflictState] = useState<string | null>(null);
@@ -363,13 +378,21 @@ export function EditorPane({
       },
     ]);
 
+    // Restoring history against an empty document would remap every undo
+    // position. Mount the matching buffer first, without focusing the field.
+    const saved = useEditorStore.getState().getTab(tabId);
+    const resume = saved?.isDirty && saved.suspendedDraft !== undefined &&
+      (!saved.pendingSave || saved.pendingSave.draft === saved.suspendedDraft)
+      ? saved.suspendedView : undefined;
     const state = EditorState.create({
-      doc: "",
+      doc: resume ? saved?.suspendedDraft : "",
+      selection: resume?.selection,
       extensions: [
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
         history(),
+        resume ? historyField.init(() => resume.history) : [],
         drawSelection(),
         EditorState.allowMultipleSelections.of(true),
         indentOnInput(),
@@ -389,6 +412,7 @@ export function EditorPane({
     const view = new EditorView({
       state,
       parent: containerRef.current,
+      scrollTo: resume?.scroll,
       dispatchTransactions(transactions, editor) {
         // Close takes effect before React refreshes the read-only facets.
         // Undo and redo bypass ordinary CodeMirror transaction filters.
@@ -406,6 +430,19 @@ export function EditorPane({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
+
+  // The keyboard may cover the line that was just tapped. CodeMirror
+  // reveals edits on input, but resizing its scroller alone does not.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!mobile || !view || typeof ResizeObserver === "undefined") return;
+    const resize = new ResizeObserver(() => {
+      if (!view.hasFocus) return;
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) });
+    });
+    resize.observe(view.scrollDOM);
+    return () => resize.disconnect();
+  }, [mobile, tabId]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -432,6 +469,22 @@ export function EditorPane({
       effects: themeCompartment.current.reconfigure(buildEditorTheme(theme)),
     });
   }, [theme]);
+
+  // Capture only a loaded document, before its scroller is detached. An
+  // interrupted mount mustn't replace the last usable position with zero.
+  useLayoutEffect(() => {
+    if (!filePath || loadedFilePath !== filePath) return;
+    return () => {
+      const view = viewRef.current;
+      const editor = useEditorStore.getState();
+      if (!view || !editor.getTab(tabId)?.isDirty) return;
+      editor.suspendDraft(tabId, filePath, view.state.doc.toString(), mobile ? {
+        scroll: view.scrollSnapshot(),
+        selection: view.state.selection,
+        history: view.state.field(historyField),
+      } : undefined);
+    };
+  }, [tabId, filePath, loadedFilePath, mobile]);
 
   // Load file content when filePath changes
   useEffect(() => {
@@ -521,10 +574,6 @@ export function EditorPane({
       cancelled = true;
       isLoadingRef.current = false;
       diskEpochRef.current++;
-      const editor = useEditorStore.getState();
-      if (editor.getTab(tabId)?.isDirty) {
-        editor.suspendDraft(tabId, filePath, view.state.doc.toString());
-      }
     };
   }, [filePath, tabId, setBaselineContent, setDiskConflict, checkDisk]);
 
@@ -583,13 +632,14 @@ export function EditorPane({
       selection,
       effects: EditorView.scrollIntoView(selection.anchor, { y: "center" }),
     });
-    view.focus();
+    if (!mobile) view.focus();
     clearReveal(tabId, revealRequest.nonce);
   }, [
     clearReveal,
     filePath,
     isMd,
     loadedFilePath,
+    mobile,
     revealRequest,
     tabId,
     viewMode,
@@ -597,8 +647,8 @@ export function EditorPane({
 
   // Rendered mode only hides CodeMirror; its document stays current.
   useEffect(() => {
-    if (viewMode === "raw" && isMd) viewRef.current?.focus();
-  }, [viewMode, isMd, tabId]);
+    if (!mobile && viewMode === "raw" && isMd) viewRef.current?.focus();
+  }, [viewMode, isMd, tabId, mobile]);
 
   if (!filePath) {
     return (
@@ -628,6 +678,9 @@ export function EditorPane({
 
   // Content to render: if dirty use live editor content, otherwise baseline
   const renderedContent = isDirty ? content : baselineContent;
+  const showEditor = !isImage && !isVideo && (!isMd || viewMode === "raw");
+  const view = mobile && showEditor && loadedFilePath === filePath ? viewRef.current : null;
+  const showSaved = !!view && notice === "saved" && !isDirty;
 
   // Sits in the header; an embedded pane hides that header, so there the
   // chip floats over the top-right corner of the content instead.
@@ -649,8 +702,8 @@ export function EditorPane({
   );
 
   return (
-    <div className="relative flex h-full w-full flex-col">
-      {embedded && noticeChip}
+    <div data-mobile-editor={mobile && showEditor || undefined} className="relative flex h-full w-full flex-col">
+      {embedded && !showSaved && noticeChip}
       {/* Toolbar — suppressed in the deck, whose shared pane bar owns
           the path crumb and the source/wrap/copy controls. */}
       <PanelHeader className={cn(embedded && "hidden", "gap-1.5 px-3")}>
@@ -660,7 +713,7 @@ export function EditorPane({
         {isDirty && viewMode === "raw" && (
           <span className="size-1.5 rounded-full bg-muted-foreground shrink-0 ml-1" title="Unsaved changes" />
         )}
-        {!embedded && noticeChip}
+        {!embedded && !showSaved && noticeChip}
         <div className="flex-1" />
 
         {/* View mode toggle — markdown files only */}
@@ -689,7 +742,7 @@ export function EditorPane({
           </div>
         )}
 
-        {isDirty && viewMode === "raw" && (
+        {isDirty && !mobile && viewMode === "raw" && (
           <span className="font-mono text-caption text-subtle-foreground">
             Ctrl+S to save
           </span>
@@ -737,13 +790,39 @@ export function EditorPane({
       <div
         ref={containerRef}
         className="flex-1 min-h-0 overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto"
-        style={{
-          display:
-            isImage || isVideo || (isMd && viewMode === "rendered")
-              ? "none"
-              : undefined,
-        }}
+        style={{ display: showEditor ? undefined : "none" }}
       />
+      {view && (
+        <div
+          className="mobile-editor-actions"
+          role="group"
+          aria-label="Editing controls"
+          data-visible={isDirty || showSaved || redoDepth(view.state) > 0 || undefined}
+          onPointerDown={(event) => event.preventDefault()}
+        >
+          <button type="button" aria-label="Undo edit" disabled={isClosing || !undoDepth(view.state)} onClick={() => undo(view)}>
+            <Undo2 aria-hidden />
+          </button>
+          <button type="button" aria-label="Redo edit" disabled={isClosing || !redoDepth(view.state)} onClick={() => redo(view)}>
+            <Redo2 aria-hidden />
+          </button>
+          <button type="button" aria-label="Decrease indent" disabled={isClosing} onClick={() => indentLess(view)}>
+            <IndentDecrease aria-hidden />
+          </button>
+          <button type="button" aria-label="Increase indent" disabled={isClosing} onClick={() => indentMore(view)}>
+            <IndentIncrease aria-hidden />
+          </button>
+          <button
+            type="button"
+            className="mobile-primary"
+            aria-label="Save file"
+            disabled={!isDirty || !!tab?.pendingSave || isClosing || diskConflict != null}
+            onClick={() => void handleSave()}
+          >
+            {showSaved ? <span role="status">Saved</span> : tab?.pendingSave ? "Saving…" : "Save"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

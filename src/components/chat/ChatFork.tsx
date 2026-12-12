@@ -288,7 +288,9 @@ async function openOriginal(threadId: string): Promise<void> {
 /** This chat's fork origin, or `null` when it isn't a fork. Read again when
  *  a reopen from history merges into this chat (the pane is bound to its
  *  new thread before the lineage moves there) or merges its source away. */
-export function useChatForkOrigin(threadId: string | null): ChatForkOrigin | null {
+export function useChatForkOrigin(id: string | null): ChatForkOrigin | null {
+  // The paired transport doesn't expose fork lineage or its merge events.
+  const threadId = isRemoteClient() ? null : id;
   const [origin, setOrigin] = useState<{ threadId: string; origin: ChatForkOrigin | null } | null>(null);
   const [merges, setMerges] = useState(0);
   // `undefined` until this chat's first read lands: a merge meanwhile may

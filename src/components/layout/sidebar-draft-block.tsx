@@ -165,7 +165,7 @@ export function useVisibleSidebarDraftCount(
   return textDraftCount + attachmentOnlyDraftCount + (frozenActive.row ? 1 : 0);
 }
 
-interface SidebarDraftRowData {
+export interface SidebarDraftRowData {
   draftId: DraftId;
   createdAt: string;
   project: DraftProjectIdentity;
@@ -186,6 +186,7 @@ function toDraftRowData(
     preview:
       promptPreview.length > 0
         ? promptPreview
+        : draft.importedHistoryThreadId ? "Imported conversation"
         : `${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`,
     attachmentCount,
   };
@@ -467,15 +468,10 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   );
 });
 
-/** Compact parity for Codemux's collapsed sidebar. The amber pen overlay is
- *  the durable distinction from real workspace avatars; the tooltip carries
- *  the prompt preview that the expanded two-line row would show. */
-export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
-  catalog: SidebarDraftCatalog;
-}) {
+/** Both the phone list and the collapsed rail include the current draft.
+ * The expanded desktop inbox freezes that row while typing. */
+export function useUnsentDraftRows(catalog: SidebarDraftCatalog) {
   const draftsById = useChatDraftStore((state) => state.draftsById);
-  const activeDraftId = useChatDraftStore((state) => state.activeDraftId);
-  const setActiveDraft = useChatDraftStore((state) => state.setActiveDraft);
   const draftThreadIds = useMemo(
     () => Object.values(draftsById).map((draft) => draft.threadId),
     [draftsById],
@@ -490,17 +486,28 @@ export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
       return result;
     }),
   );
-  const rows = useMemo(() => {
+  return useMemo(() => {
     const result: SidebarDraftRowData[] = [];
     for (const draft of Object.values(draftsById)) {
       if (!isDraftLifecycleVisible(draft)) continue;
       const attachmentCount = attachmentCountByThreadId[draft.threadId] ?? 0;
       if (!chatDraftHasUserContent(draft, attachmentCount)) continue;
-      result.push(toDraftRowData(draft, attachmentCount, props.catalog));
+      result.push(toDraftRowData(draft, attachmentCount, catalog));
     }
     result.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     return result;
-  }, [attachmentCountByThreadId, draftsById, props.catalog]);
+  }, [attachmentCountByThreadId, draftsById, catalog]);
+}
+
+/** Compact parity for Codemux's collapsed sidebar. The amber pen overlay is
+ *  the durable distinction from real workspace avatars; the tooltip carries
+ *  the prompt preview that the expanded two-line row would show. */
+export const SidebarRailDrafts = memo(function SidebarRailDrafts(props: {
+  catalog: SidebarDraftCatalog;
+}) {
+  const activeDraftId = useChatDraftStore((state) => state.activeDraftId);
+  const setActiveDraft = useChatDraftStore((state) => state.setActiveDraft);
+  const rows = useUnsentDraftRows(props.catalog);
 
   if (rows.length === 0) return null;
 

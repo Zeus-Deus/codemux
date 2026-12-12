@@ -1,4 +1,5 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
+import { mockMobileLayout } from "@/components/mobile/test-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -76,6 +77,7 @@ vi.mock("@/components/browser/BrowserPane", () => ({
       data-testid="browser-pane-stub"
       data-browser-id={props.browserId as string}
       data-workspace-id={props.workspaceId as string}
+      data-hide-toolbar={String(props.hideToolbar)}
     />
   ),
 }));
@@ -273,6 +275,74 @@ afterEach(() => {
   mocks.titlebarOverlay = true;
   mocks.remote = false;
   mocks.createTab.mockClear();
+});
+
+describe("phone workspace tools", () => {
+  beforeEach(mockMobileLayout);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("uses the editable browser toolbar in place of a second navigation row", () => {
+    seedBrowserSession(makeBrowserSession({ right_panel_docked: true }));
+    openBrowserPane();
+    renderDeck({ activeTab: "browser" });
+    expect(screen.getByTestId("browser-pane-stub")).toHaveAttribute("data-hide-toolbar", "false");
+    expect(screen.queryByTestId("right-panel-pane-bar")).toBeNull();
+  });
+
+  it("lets a phone retry a failed browser connection in the same workspace", async () => {
+    mocks.dock.mockClear().mockRejectedValueOnce("Desktop offline");
+    seedBrowserSession(makeBrowserSession({ right_panel_docked: false }));
+    openBrowserPane();
+    renderDeck({ activeTab: "browser" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Desktop offline");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(mocks.dock).toHaveBeenCalledTimes(2);
+    expect(mocks.dock).toHaveBeenLastCalledWith("ws-1");
+    expect(screen.getByTestId("browser-pane-connecting")).toBeVisible();
+  });
+
+  it("uses a picker with both open and available tools", () => {
+    useUIStore.getState().setRightPanelTab("ws-1", "files");
+    renderDeck();
+    const picker = screen.getByRole("combobox", { name: "Open tool or file" });
+    expect(picker).toHaveValue("files");
+    expect(screen.queryByTestId("right-panel-tabs-header")).toBeNull();
+    fireEvent.change(picker, { target: { value: RIGHT_PANEL_EMPTY } });
+    expect(useUIStore.getState().getRightPanelTab("ws-1")).toBe(RIGHT_PANEL_EMPTY);
+    cleanup();
+    renderDeck({ activeTab: RIGHT_PANEL_EMPTY });
+    expect(screen.getByTestId("right-panel-picker-files")).toBeInTheDocument();
+    expect(screen.getByTestId("right-panel-picker-tasks")).toBeInTheDocument();
+    expect(screen.getByTestId("right-panel-picker-subagents")).toBeInTheDocument();
+  });
+
+  it("honors an explicit request for Tasks even before a task exists", () => {
+    useUIStore.getState().setRightPanelTab("ws-1", "tasks");
+    renderDeck({ activeTab: "tasks" });
+    expect(screen.getByText("No tasks in this thread yet.")).toBeVisible();
+    expect(screen.queryByTestId("file-tree-panel")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close this view" }));
+    expect(useUIStore.getState().getRightPanelTab("ws-1")).toBeNull();
+  });
+
+  it("opens a full diff, keeping Changes mounted so the commit editor survives Back", () => {
+    const workspace = makeWorkspace();
+    function ActiveTool() {
+      const tab = useUIStore((state) => state.rightPanelTabs[workspace.workspace_id]);
+      return tab && <RightPanel workspace={workspace} activeTab={tab} />;
+    }
+    useUIStore.getState().setRightPanelTab("ws-1", "changes");
+    render(<TooltipProvider><ActiveTool /></TooltipProvider>);
+    const changes = screen.getByTestId("changes-panel");
+    fireEvent.click(screen.getByRole("button", { name: "pick src/a.ts" }));
+    expect(useUIStore.getState().getRightPanelTab("ws-1")).toBe("diff");
+    expect(changes).not.toBeVisible();
+    expect(screen.getByTestId("diff-pane-stub")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close this view" }));
+    expect(useUIStore.getState().getRightPanelTab("ws-1")).toBe("changes");
+    expect(screen.getByTestId("changes-panel")).toBe(changes);
+    expect(changes).toBeVisible();
+  });
 });
 
 // The tab row used to reserve a blank `mt-10` strip for the floating

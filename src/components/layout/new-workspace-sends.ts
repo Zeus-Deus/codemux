@@ -10,16 +10,16 @@ import {
  *
  *  `promoting` and `materializedTo` are persisted so an interrupted send can
  *  be recovered, which means a draft can rehydrate still claiming to be mid-
- *  send long after the process doing the sending died. Hydration is
- *  synchronous (localStorage) and completes inside `create()`, before this
- *  subscriber attaches, so a rehydrated draft is never seen *transitioning*
- *  into `promoting` and never earns a "creating" card. */
+ *  send long after the process doing the sending died. A hosted client
+ *  hydrates after desktop selection, so only a live draft transitioning
+ *  from idle to promoting earns a "creating" card. */
 const startedAt = new Map<DraftId, number>();
 
 useChatDraftStore.subscribe((state, prev) => {
   for (const draft of Object.values(state.draftsById)) {
     if (!draft.promoting) continue;
-    if (prev.draftsById[draft.draftId]?.promoting) continue;
+    const previous = prev.draftsById[draft.draftId];
+    if (!previous || previous.promoting) continue;
     startedAt.set(draft.draftId, Date.now());
   }
   for (const id of startedAt.keys()) {

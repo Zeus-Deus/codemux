@@ -1,4 +1,5 @@
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { parentTool } from "@/components/mobile/mobile-back";
 import { Puzzle } from "lucide-react";
 import { isPluginPane } from "./right-panel/pane-registry";
 import { useContributions } from "@/contrib/react/use-contributions";
@@ -26,7 +27,7 @@ import { PLATFORM_CONTRIBUTION_SOURCE, platformPluginLabel } from "@/components/
  * Changes shows the picked file's diff inline under its list; "Open in a
  * tab" hands the same diff to a main-area tab.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignJustify,
   Check,
@@ -75,7 +76,8 @@ import { ReviewPanel } from "@/components/workspace/review-panel";
 import { useActiveChatTasks } from "@/hooks/use-active-chat-tasks";
 import { useTitlebarOverlay } from "@/hooks/use-gui-chrome";
 import { useResolvedKeybinds } from "@/hooks/use-resolved-keybinds";
-import { isMarkdownFile } from "@/components/editor/EditorPane";
+import { isMarkdownFile, type EditorPaneHandle } from "@/components/editor/EditorPane";
+import { copyToClipboard, COPY_FAILED_MESSAGE } from "@/lib/clipboard";
 import {
   closeSideChat,
   lastSideChatTurn,
@@ -208,6 +210,7 @@ function SubagentDetailPane({
   workspace: WorkspaceSnapshot;
 }) {
   const messages = useAgentChatStore((s) => selectThreadMessages(s, threadId));
+  const mobile = useMobileLayout();
   return (
     <ThreadSubagentView
       messages={messages}
@@ -216,7 +219,8 @@ function SubagentDetailPane({
       cwd={workspace.worktree_path ?? workspace.cwd}
       onOpenChild={(id, inMain = false) => openSubagent(workspace.workspace_id, threadId, id, inMain)}
       onOpenParent={(parentId, childId) => {
-        if (useUIStore.getState().rightPanelMaximized) useUIStore.setState({ rightPanelMaximized: false });
+        if (mobile) useUIStore.getState().collapseRightPanel(workspace.workspace_id);
+        else if (useUIStore.getState().rightPanelMaximized) useUIStore.setState({ rightPanelMaximized: false });
         useUIStore.getState().requestEnterSubagent(threadId, parentId, childId);
       }}
     />
@@ -466,13 +470,19 @@ export const RightPanel = memo(function RightPanel({
     }
   }, [isAvailable, openPanes, dismissed, addRightPanelPane, workspaceId]);
 
+  // The phone's tools sheet can explicitly open these lists before an
+  // agent has started work. Keep auto-opening tied to real data above.
+  const canShow = useCallback(
+    (id: RightPanelTab) => (mobile && (id === "tasks" || id === "subagents")) || isAvailable(id),
+    [mobile, isAvailable],
+  );
   const visiblePanes = useMemo(
-    () => openPanes.filter((id) => isAvailable(id)),
-    [openPanes, isAvailable],
+    () => openPanes.filter(canShow),
+    [openPanes, canShow],
   );
   const activePane: RightPanelTab | null = visiblePanes.includes(activeTab)
     ? activeTab
-    : (visiblePanes[0] ?? null);
+    : mobile ? null : (visiblePanes[0] ?? null);
 
   // ── Browser pane ──
   //
@@ -490,6 +500,8 @@ export const RightPanel = memo(function RightPanel({
   const browserDocked = browserSession?.right_panel_docked === true;
   const browserAttachedToPane = browserSession?.pane_id != null;
   const browserSessionName = browserSession?.cli_session_name ?? null;
+  const [dockError, setDockError] = useState<string | null>(null);
+  const [dockRetry, setDockRetry] = useState(0);
   // Tracks whether the deck has actually held the session, which is what
   // separates the two reasons `browserDocked` can be false while the tab is
   // open: we haven't docked yet, or a main-area pane took the session.
@@ -504,6 +516,7 @@ export const RightPanel = memo(function RightPanel({
   });
 
   useEffect(() => {
+    setDockError(null);
     if (heldBrowserRef.current.wsId !== workspaceId) {
       heldBrowserRef.current = { wsId: workspaceId, held: false };
     }
@@ -526,6 +539,7 @@ export const RightPanel = memo(function RightPanel({
     // First open (or a re-open after the agent detached it). Docking adopts
     // a main-area browser pane for this session if one exists, so this is
     // also the "there's already a browser, use that one" path.
+    let active = true;
     dockBrowserInRightPanel(workspaceId)
       .then(() => {
         // Docking is a round trip (it allocates a port), and the user can
@@ -546,11 +560,15 @@ export const RightPanel = memo(function RightPanel({
           console.error,
         );
       })
-      .catch(console.error);
+      .catch((error) => {
+        if (active) setDockError(String(error));
+      });
+    return () => { active = false; };
   }, [
     browserOpen,
     browserDocked,
     browserAttachedToPane,
+    dockRetry,
     closeRightPanelPane,
     workspaceId,
   ]);
@@ -620,11 +638,12 @@ export const RightPanel = memo(function RightPanel({
     const current = useDiffStore.getState().tabs[diffTabId];
     if (!current?.filePath) return;
     createTab(workspaceId, "diff")
-      .then((tabId) =>
-        diffInitTab(tabId, { file: current.filePath!, staged: current.staged }),
-      )
+      .then((tabId) => {
+        diffInitTab(tabId, { file: current.filePath!, staged: current.staged });
+        if (mobile) collapseRightPanel(workspaceId);
+      })
       .catch(console.error);
-  }, [diffTabId, diffInitTab, workspaceId]);
+  }, [diffTabId, diffInitTab, workspaceId, mobile, collapseRightPanel]);
 
   // Picking a file in Changes shows its diff inline under the list. The
   // standalone Diff pane reads the same diff tab, so both stay in step.
@@ -635,8 +654,9 @@ export const RightPanel = memo(function RightPanel({
       } else {
         diffInitTab(diffTabId, { file: filePath, staged });
       }
+      if (mobile) setRightPanelTab(workspaceId, "diff");
     },
-    [diffTabId, diffInitTab, diffSetFile],
+    [diffTabId, diffInitTab, diffSetFile, mobile, setRightPanelTab, workspaceId],
   );
 
   // Closing the pane you're looking at hands focus to its neighbour, and
@@ -701,6 +721,10 @@ export const RightPanel = memo(function RightPanel({
   const handleClose = useCallback(
     (id: RightPanelTab) => {
       if (!requestPaneClose(id) || id !== activePane) return;
+      if (mobile) {
+        setRightPanelTab(workspaceId, parentTool(id));
+        return;
+      }
       const index = visiblePanes.indexOf(id);
       const remaining = visiblePanes.filter((pane) => pane !== id);
       setRightPanelTab(
@@ -708,7 +732,7 @@ export const RightPanel = memo(function RightPanel({
         remaining[Math.min(index, remaining.length - 1)] ?? RIGHT_PANEL_EMPTY,
       );
     },
-    [requestPaneClose, setRightPanelTab, workspaceId, activePane, visiblePanes],
+    [requestPaneClose, setRightPanelTab, workspaceId, activePane, visiblePanes, mobile],
   );
 
   // The tab context menu's bulk closes. One focus decision for the batch:
@@ -739,8 +763,10 @@ export const RightPanel = memo(function RightPanel({
   );
 
   const handleOpenTerminal = useCallback(() => {
-    createTab(workspaceId, "terminal").catch(console.error);
-  }, [workspaceId]);
+    createTab(workspaceId, "terminal").then(() => {
+      if (mobile) collapseRightPanel(workspaceId);
+    }).catch(console.error);
+  }, [workspaceId, mobile, collapseRightPanel]);
 
   const handleOpenFile = useCallback(() => {
     setShowFileSearch(true, "right-panel");
@@ -780,24 +806,21 @@ export const RightPanel = memo(function RightPanel({
     collapseRightPanel(workspaceId);
   }, [collapseRightPanel, workspaceId]);
 
-  const handleCopyDoc = useCallback(() => {
-    if (!activeDocPath) return;
-    const content =
-      useEditorStore
-        .getState()
-        .getTab(docEditorTabId(workspaceId, activeDocPath))?.baselineContent ??
-      "";
-    void navigator.clipboard
-      ?.writeText(content)
-      .then(() => {
-        setCopiedDoc(true);
-        if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => setCopiedDoc(false), 1500);
-      })
-      .catch(() => {
-        /* best-effort */
-      });
-  }, [activeDocPath, workspaceId]);
+  const activeEditor = useRef<EditorPaneHandle>(null);
+  const handleCopyDoc = useCallback(async () => {
+    const text = activeEditor.current?.readText();
+    if (text == null) {
+      toast.error("Wait for the file to load before copying.");
+      return;
+    }
+    if (!(await copyToClipboard(text))) {
+      toast.error(COPY_FAILED_MESSAGE);
+      return;
+    }
+    setCopiedDoc(true);
+    if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopiedDoc(false), 1500);
+  }, []);
 
   const subagentPane = readSubagentPaneId(activePane);
   const subagentTabs = useMemo(() => visiblePanes.flatMap((id) => {
@@ -894,7 +917,7 @@ export const RightPanel = memo(function RightPanel({
       onOpen: handleOpenTerminal,
     },
     ...PANE_REGISTRY.filter(
-      (meta) => isAvailable(meta.id) && !visiblePanes.includes(meta.id),
+      (meta) => canShow(meta.id) && (mobile || !visiblePanes.includes(meta.id)),
     ).map((meta) => ({
       id: meta.id,
       label: meta.label,
@@ -903,7 +926,7 @@ export const RightPanel = memo(function RightPanel({
       onOpen: () => setRightPanelTab(workspaceId, meta.id),
     })),
     ...pluginPanes
-      .filter((panel) => !visiblePanes.includes(panel.pane))
+      .filter((panel) => mobile || !visiblePanes.includes(panel.pane))
       .map((panel) => ({
         id: panel.pane,
         label: panel.title,
@@ -1062,6 +1085,8 @@ export const RightPanel = memo(function RightPanel({
         );
         break;
       case "browser": {
+        // The mobile pane has room for a full-width editable address bar.
+        if (mobile) break;
         const browserUrl = browserSession?.current_url ?? null;
         // While the session docks, the body says "Starting browser…".
         barTitle = !browserDocked ? null : (
@@ -1099,11 +1124,11 @@ export const RightPanel = memo(function RightPanel({
           barTitle = (
             <>
               <span className={running > 0 ? "font-semibold text-foreground" : undefined}>
-                {running > 0 ? `${running} running` : "No agents running"}
+                {running > 0 || mobile ? `${running} running` : "No agents running"}
               </span>
               {finished > 0 && (
                 <span className="truncate text-subtle-foreground">
-                  {finished} finished this thread
+                  {finished} finished{!mobile && " this thread"}
                 </span>
               )}
             </>
@@ -1181,7 +1206,9 @@ export const RightPanel = memo(function RightPanel({
     </>
   );
 
+  const compactBar = mobile && (activePane === "files" || activePane === "diff");
   const showPaneBar =
+    !compactBar &&
     activePane != null &&
     activePane !== "changes" &&
     (barTitle != null || actions != null);
@@ -1189,33 +1216,103 @@ export const RightPanel = memo(function RightPanel({
   return (
     // No left border: the resize handle in `workspace-main.tsx` is the seam.
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      {mobile ? <div className="mobile-panel-header">
-        <select aria-label="Open tool or file" className="mobile-pane-picker" value={activePane ?? "empty"} onChange={e => setRightPanelTab(workspaceId, e.target.value as RightPanelTab)}>
-          <option value="empty">All tools</option>{tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
-        </select>
-        <button aria-label="Find a file" title="Find a file" onClick={handleOpenFile}><Search className="size-4" aria-hidden /></button>
-        {activePane && <button aria-label="Close this view" title="Close this view" onClick={() => handleClose(activePane)}><X className="size-4" aria-hidden /></button>}
-      </div> : <PaneTabStrip
-        inTitlebar={titlebarOverlay}
-        tabs={tabs}
-        activeTab={activePane}
-        onSelect={handleSelect}
-        onClose={handleClose}
-        onCloseMany={handleCloseMany}
-        onReorder={handleReorder}
-        surfaces={surfaces}
-        onOpenFile={handleOpenFile}
-        openFileKeys={getKeysForAction("fileSearch")}
-        onToggleExpand={handleToggleExpand}
-        expanded={expanded}
-        onCollapsePanel={handleCollapsePanel}
-      />}
+      {mobile ? (
+        <div className="mobile-panel-header">
+          <select
+            aria-label="Open tool or file"
+            className="mobile-pane-picker"
+            value={activePane ?? RIGHT_PANEL_EMPTY}
+            onChange={(event) => {
+              const selected = tabs.find((tab) => tab.id === event.target.value);
+              handleSelect(selected?.id ?? RIGHT_PANEL_EMPTY);
+            }}
+          >
+            <option value={RIGHT_PANEL_EMPTY}>All tools</option>
+            {tabs.map((tab) => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+          </select>
+          <div className="mobile-panel-actions">
+            {compactBar && actions}
+            {activePane === "changes" && changesActions}
+            <button aria-label="Find a file" title="Find a file" onClick={handleOpenFile}>
+              <Search className="size-4" aria-hidden />
+            </button>
+            {activePane && (
+              <button aria-label="Close this view" title="Close this view" onClick={() => handleClose(activePane)}>
+                <X className="size-4" aria-hidden />
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <PaneTabStrip
+          inTitlebar={titlebarOverlay}
+          tabs={tabs}
+          activeTab={activePane}
+          onSelect={handleSelect}
+          onClose={handleClose}
+          onCloseMany={handleCloseMany}
+          onReorder={handleReorder}
+          surfaces={surfaces}
+          onOpenFile={handleOpenFile}
+          openFileKeys={getKeysForAction("fileSearch")}
+          onToggleExpand={handleToggleExpand}
+          expanded={expanded}
+          onCollapsePanel={handleCollapsePanel}
+        />
+      )}
 
       {showPaneBar && <PaneBar title={barTitle} actions={actions} />}
 
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {activeDocPath ? (
+      <div data-mobile-panel={mobile || undefined} className="min-h-0 flex-1 overflow-hidden">
+        {/* On phones, a detail fills the panel. Keep its parent list's
+            scroll, expanded folders and commit draft. Suspending the file
+            tree would reload its root, but we can pause Changes polling. */}
+        {(activePane === "files" || (mobile && activeDocPath)) && (
+          <div className="h-full" hidden={activePane !== "files"}>
+            <FileTreePanel
+              workspace={workspace}
+              onOpenFile={openDocPane}
+              refreshKey={treeRefreshKey}
+              selectedPath={selectedDocPath}
+            />
+          </div>
+        )}
+        {(activePane === "changes" || (mobile && activePane === "diff")) && (
+          <Activity mode={activePane === "changes" ? "visible" : "hidden"}>
+            <ChangesPanel
+              workspace={workspace}
+              refreshKey={changesRefreshKey}
+              sectionFilter={changesFilter}
+              onOpenDiff={selectChangesFile}
+              returnFocusPath={changesFocusPath}
+              headerActions={mobile ? null : changesActions}
+              selectedFile={
+                diffTab?.filePath
+                  ? { path: diffTab.filePath, staged: diffTab.staged }
+                  : null
+              }
+              renderInlineDiff={mobile ? undefined : (onBack) => (
+                <DiffPane
+                  tabId={diffTabId}
+                  workspace={workspace}
+                  embedded
+                  wrap={diffWrap}
+                  onBack={onBack}
+                  hidePath
+                  headerActions={
+                    <>
+                      {promoteDiffButton}
+                      {diffViewMenu}
+                    </>
+                  }
+                />
+              )}
+            />
+          </Activity>
+        )}
+        {activePane === "files" || activePane === "changes" ? null : activeDocPath ? (
           <DocPane
+            ref={activeEditor}
             workspace={workspace}
             filePath={activeDocPath}
             raw={docView.raw}
@@ -1239,43 +1336,6 @@ export const RightPanel = memo(function RightPanel({
           })()
         ) : subagentPane ? (
           <SubagentDetailPane key={activePane} {...subagentPane} workspace={workspace} />
-        ) : activePane === "files" ? (
-          <FileTreePanel
-            workspace={workspace}
-            onOpenFile={openDocPane}
-            refreshKey={treeRefreshKey}
-            selectedPath={selectedDocPath}
-          />
-        ) : activePane === "changes" ? (
-          <ChangesPanel
-            workspace={workspace}
-            refreshKey={changesRefreshKey}
-            sectionFilter={changesFilter}
-            onOpenDiff={selectChangesFile}
-            returnFocusPath={changesFocusPath}
-            headerActions={changesActions}
-            selectedFile={
-              diffTab?.filePath
-                ? { path: diffTab.filePath, staged: diffTab.staged }
-                : null
-            }
-            renderInlineDiff={(onBack) => (
-              <DiffPane
-                tabId={diffTabId}
-                workspace={workspace}
-                embedded
-                wrap={diffWrap}
-                onBack={onBack}
-                hidePath
-                headerActions={
-                  <>
-                    {promoteDiffButton}
-                    {diffViewMenu}
-                  </>
-                }
-              />
-            )}
-          />
         ) : activePane === "diff" ? (
           <DiffPane
             tabId={diffTabId}
@@ -1293,6 +1353,9 @@ export const RightPanel = memo(function RightPanel({
           <RightPanelBrowserPane
             session={browserDocked ? browserSession : null}
             workspaceId={workspaceId}
+            mobile={mobile}
+            error={dockError}
+            onRetry={() => setDockRetry((count) => count + 1)}
           />
         ) : activePane === "workflows" ? (
           <WorkflowPanel key={workspaceId} workspaceId={workspaceId} />
@@ -1302,6 +1365,10 @@ export const RightPanel = memo(function RightPanel({
             updatedAt={tasksUpdatedAt}
             actions={<TasksPaneActions snapshot={tasksSnapshot} />}
           />
+        ) : activePane === "tasks" ? (
+          <p className="flex h-full items-center justify-center px-6 text-center text-body-sm text-muted-foreground">
+            No tasks in this thread yet.
+          </p>
         ) : activePane === "orchestration" && workflowRun ? (
           <OrchestrationPanel
             workspace={workspace}
