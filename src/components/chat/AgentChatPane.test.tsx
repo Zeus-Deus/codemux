@@ -916,9 +916,14 @@ function cachedPane(threadId = "thread-x", includeFresh = false) {
   </TranscriptCacheProvider></TooltipProvider>;
 }
 
-function interactWithCachedTranscript(container: HTMLElement) {
-  const target = container.querySelector('[data-transcript-cache-host] > div')!;
-  expect(target).not.toBeNull();
+// The composer can mount before the lazy transcript, especially on a cold
+// import. Wait for the interaction target independently of session metadata.
+async function interactWithCachedTranscript(container: HTMLElement) {
+  const target = await waitFor(() => {
+    const node = container.querySelector("[data-transcript-cache-host] > div");
+    if (!node) throw new Error("Cached transcript has not mounted");
+    return node;
+  }, { timeout: 4000 });
   fireEvent.pointerDown(target);
   fireEvent.keyDown(target, { key: "ArrowDown" });
   fireEvent.focus(target);
@@ -1012,14 +1017,16 @@ describe("AgentChatPane real cached provenance", () => {
       expect(markdown.textContent).toContain("Remote");
       expect(markdown.textContent).toContain("Local");
     };
-    await waitFor(() => expect(view.container.querySelector('[data-message-id="user"]')).not.toBeNull());
+    await waitFor(() => {
+      expect(view.container.querySelector('[data-message-id="user"]')).not.toBeNull();
+    }, { timeout: 4000 });
     assertPassive();
     expect(view.queryByTestId("composer")).toBeNull();
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(observeIntent).not.toHaveBeenCalled();
     await act(async () => metadata({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
     assertPassive();
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(observeIntent).not.toHaveBeenCalled();
     observeIntent.mockRestore();
     expect(agentChatStartSession).not.toHaveBeenCalled();
@@ -1028,22 +1035,22 @@ describe("AgentChatPane real cached provenance", () => {
   it("keeps the normal live cached transcript intent capture", async () => {
     const view = render(cachedPane());
     await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).toBe(true);
   });
   it("never launches an unbound pane from pending, failed or imported cache interactions", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(agentChatGetSession).mockImplementationOnce(() => new Promise((_resolve, r) => { reject = r; }));
     const view = render(cachedPane("thread-x", true));
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     await act(async () => reject(new Error("metadata offline")));
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     vi.mocked(agentChatGetSession).mockResolvedValueOnce({ imported_from: "claude:fixture" } as AgentChatSessionRecord);
     fireEvent.click(view.getByRole("button", { name: "Retry conversation check" }));
     await waitFor(() => expect(view.getByTestId("composer")).toBeInTheDocument());
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(useProviderRuntimeIntent.getState().providers.claude).not.toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
     expect(agentChatSendTurn).not.toHaveBeenCalled();
@@ -1059,7 +1066,7 @@ describe("AgentChatPane real cached provenance", () => {
     view.rerender(cachedPane("other-thread"));
     await act(async () => resolveCurrent({ imported_from: "claude:fixture" } as AgentChatSessionRecord));
     await act(async () => resolveOld(null));
-    interactWithCachedTranscript(view.container);
+    await interactWithCachedTranscript(view.container);
     expect(view.getByTestId("composer")).toBeInTheDocument();
     expect(useProviderRuntimeIntent.getState().providers.claude).toBe(true);
     expect(agentChatStartSession).not.toHaveBeenCalled();
