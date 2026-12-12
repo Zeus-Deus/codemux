@@ -1,9 +1,12 @@
 import {
   createContext,
+  memo,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -25,9 +28,10 @@ import {
   useSortable,
   type SortingStrategy,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { CSS, useEvent } from "@dnd-kit/utilities";
 import { GripVertical, Pin, PinOff } from "lucide-react";
 import { SidebarDragContext } from "./sidebar-drag-context";
+import { SidebarInboxCard } from "./sidebar-inbox-card";
 import {
   planInboxDrop,
   type InboxDrop,
@@ -43,6 +47,9 @@ const PINNED = "__inbox-pinned-boundary__";
 const ACTIVE = "__inbox-active-boundary__";
 const LEADING = "__inbox-creating-cards__";
 const DragDisabledContext = createContext(true);
+const pointerOptions = { activationConstraint: { distance: 6 } };
+const idleStrategy: SortingStrategy = () => null;
+const idleItems: string[] = [];
 
 class InboxPointerSensor extends PointerSensor {
   static activators = [
@@ -69,15 +76,12 @@ class InboxPointerSensor extends PointerSensor {
   ];
 }
 
-export function SortableInboxCard({
-  id,
-  title,
-  children,
-}: {
-  id: string;
-  title: string;
-  children: ReactNode;
-}) {
+// Memoize the drag hooks as well as the card. A fresh JSX child would
+// otherwise wake every sortable in the list on each workspace update.
+export const SortableInboxCard = memo(function SortableInboxCard(
+  props: ComponentProps<typeof SidebarInboxCard>,
+) {
+  const { workspace_id: id, title } = props.workspace;
   const disabled = useContext(DragDisabledContext);
   const {
     setNodeRef,
@@ -104,7 +108,7 @@ export function SortableInboxCard({
       }}
       onPointerDown={(event) => listeners?.onPointerDown?.(event)}
     >
-      {children}
+      <SidebarInboxCard {...props} />
       <button
         type="button"
         ref={setActivatorNodeRef}
@@ -118,7 +122,7 @@ export function SortableInboxCard({
       </button>
     </div>
   );
-}
+});
 
 function Boundary({
   id,
@@ -249,12 +253,16 @@ export function InboxDragList(props: Props) {
   const saving = useSidebarInboxStore((state) => state.pendingDrop);
   const systemReducedMotion = useReducedMotion();
   const settingReducedMotion = useSettingsStore(selectReduceMotion);
+  // dnd-kit broadcasts new sensors, strategies and item arrays to every
+  // sortable. Keep the idle contexts stable across selection/status changes.
+  const coordinateGetter: KeyboardCoordinateGetter = useEvent(keyboardCoordinates);
+  const keyboardOptions = useMemo(
+    () => ({ coordinateGetter, scrollBehavior: "auto" as const }),
+    [coordinateGetter],
+  );
   const sensors = useSensors(
-    useSensor(InboxPointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: keyboardCoordinates,
-      scrollBehavior: "auto",
-    }),
+    useSensor(InboxPointerSensor, pointerOptions),
+    useSensor(KeyboardSensor, keyboardOptions),
   );
   const items = [PINNED, ...props.pinned, ACTIVE, LEADING, ...props.active];
   const itemsKey = JSON.stringify(items);
@@ -602,7 +610,10 @@ export function InboxDragList(props: Props) {
     >
       <SidebarDragContext.Provider value={Boolean(drag)}>
         <DragDisabledContext.Provider value={!loaded || saving}>
-          <SortableContext items={items} strategy={strategy}>
+          {/* Rows always register their handles and targets. Only a drag
+              needs the sort order: use the same snapshot as its geometry,
+              so a move to Wrapping up doesn't wake every idle handle. */}
+          <SortableContext items={drag?.items ?? idleItems} strategy={drag ? strategy : idleStrategy}>
             <div
               ref={container}
               className={cn("relative", drag && "inbox-dragging")}

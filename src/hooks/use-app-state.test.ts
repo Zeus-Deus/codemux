@@ -506,6 +506,75 @@ describe("useAppStateInit — deltas, gaps and the revision heartbeat", () => {
     return snapshot;
   }
 
+  function tabsAt(revision: number, selected: string, background = "one") {
+    const snapshot = snapshotAt(revision);
+    snapshot.workspaces.forEach((workspace, index) => {
+      workspace.tabs = ["one", "two"].map(tab_id => ({
+        tab_id, kind: "terminal", title: tab_id, surface_id: tab_id, browser_id: null, icon: null,
+      }));
+      workspace.active_tab_id = index ? background : selected;
+      workspace.active_surface_id = workspace.active_tab_id;
+    });
+    return snapshot;
+  }
+
+  it("shows a new local tab immediately even while background snapshots keep arriving", async () => {
+    await mountListeners();
+    useAppStore.getState().setAppState(tabsAt(10, "one"));
+    act(() => {
+      deliverSnapshot!(tabsAt(11, "one", "two"));
+      vi.advanceTimersByTime(8);
+      deliverSnapshot!(tabsAt(12, "one", "two"));
+    });
+    expect(useAppStore.getState().lastSeenRevision).toBe(10);
+    act(() => deliverSnapshot!(tabsAt(13, "two", "two")));
+    expect(useAppStore.getState().lastSeenRevision).toBe(13);
+    expect(useAppStore.getState().appState?.workspaces[0]?.active_tab_id).toBe("two");
+    act(() => deliverSnapshot!(tabsAt(14, "one")));
+    expect(useAppStore.getState().lastSeenRevision).toBe(14);
+    act(() => { vi.advanceTimersByTime(30); });
+    expect(useAppStore.getState().appState?.workspaces[0]?.active_tab_id).toBe("one");
+  });
+
+  it("does not let a late tab change replace a newer snapshot waiting to commit", async () => {
+    await mountListeners();
+    useAppStore.getState().setAppState(tabsAt(10, "one"));
+    act(() => {
+      deliverSnapshot!(tabsAt(12, "one", "two"));
+      deliverSnapshot!(tabsAt(11, "two"));
+    });
+    expect(useAppStore.getState().lastSeenRevision).toBe(10);
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(useAppStore.getState().lastSeenRevision).toBe(12);
+    expect(useAppStore.getState().appState?.workspaces[0]?.active_tab_id).toBe("one");
+  });
+
+  it("keeps a remote viewer's tab selection independent of desktop tab changes", async () => {
+    await mountListeners();
+    useAppStore.getState().setAppState(tabsAt(10, "one"));
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    try {
+      act(() => deliverSnapshot!(tabsAt(11, "two")));
+      expect(useAppStore.getState().lastSeenRevision).toBe(10);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("accepts a tab change from a restarted backend ahead of a queued snapshot", async () => {
+    await mountListeners();
+    useAppStore.getState().setAppState({ ...tabsAt(10, "one"), snapshot_instance: "old" });
+    act(() => {
+      deliverSnapshot!({ ...tabsAt(11, "one"), snapshot_instance: "old" });
+      deliverSnapshot!({ ...tabsAt(1, "two"), snapshot_instance: "new" });
+      vi.advanceTimersByTime(16);
+    });
+    const state = useAppStore.getState();
+    expect(state.backendInstance).toBe("new");
+    expect(state.lastSeenRevision).toBe(1);
+    expect(state.appState?.workspaces[0]?.active_tab_id).toBe("two");
+  });
+
   it("applies a delta immediately, without the 16 ms window", async () => {
     await mountListeners();
     act(() => {

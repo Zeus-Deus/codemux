@@ -172,7 +172,9 @@ export function WorkspaceHoverCard({
     menuOpenRef.current = menuOpen;
     if (!menuOpen) {
       const point = lastPointer.current;
-      const rect = triggerRef.current?.getBoundingClientRect();
+      // This also runs when a row first mounts. Only dismissing a menu
+      // with a known pointer position needs a synchronous layout read.
+      const rect = point ? triggerRef.current?.getBoundingClientRect() : undefined;
       lastPointer.current = null;
       if (!point || (rect && !rectContains(rect, point))) {
         releaseOnPointerEnter.current = true;

@@ -763,6 +763,14 @@ describe("WorkspaceHoverCard — hover timing", () => {
     };
   }
 
+  it("does not measure a row to dismiss a keyboard menu with no pointer location", () => {
+    const { alpha, setMenuOpen } = renderMenuRow();
+    const measure = vi.spyOn(alpha, "getBoundingClientRect");
+    setMenuOpen(true);
+    setMenuOpen(false);
+    expect(measure).not.toHaveBeenCalled();
+  });
+
   // Regression: the modal menu took the pointer off the row, which cleared
   // the pointer-down suppression, and the row's focus then reopened the card
   // on top of the menu, where it ate the first click.
