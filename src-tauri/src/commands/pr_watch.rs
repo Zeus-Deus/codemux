@@ -123,13 +123,9 @@ pub const PR_WATCH_REGISTRY_NAME: &str = "mcp__codemux__pr_watch";
 /// Session instructions for chats that list `pr_watch`. Claude sees MCP tools
 /// by name only until it searches for one, so without this an agent babysits
 /// a pull request by polling `gh` in the shell.
-pub const PR_WATCH_GUIDANCE: &str = "## Watching pull requests in Codemux\n\n\
-When the user asks you to monitor, watch or babysit a pull request, or to wait for its CI, call Codemux's `pr_watch` tool \
-(listed with an MCP prefix) with action `start`, handle the checks and comments that already exist, then end your turn. \
-Do not poll `gh pr checks`, `gh run watch` or the GitHub API in a loop, and do not sleep waiting for CI: Codemux checks the \
-pull request about every two minutes and wakes this chat with a new message when a check fails, someone else comments or reviews, \
-the branch conflicts with its base, or every check passes on the latest commit and it merges cleanly. Use action `status` only when you need the last \
-result mid-turn. Call action `stop` when the user no longer wants the pull request watched.";
+pub const PR_WATCH_GUIDANCE: &str = "Asked to monitor a pull request or wait for CI, call Codemux MCP `pr_watch` with action `start`, \
+handle existing checks and comments, then end your turn. Codemux wakes you for failures, reviews, comments, conflicts or a passing mergeable head. \
+Use `status` only for a mid-turn result and `stop` to cancel. Never poll, and do not sleep waiting for CI.";
 
 const TOOL_DESCRIPTION: &str = "Have Codemux watch this chat's GitHub pull request and wake this chat with a new message when a check fails, someone else comments or reviews, the branch starts to conflict with its base, or every check passes and it merges cleanly (once per pushed commit). Use it instead of polling `gh` or sleeping: after `start`, handle what is already there and END YOUR TURN.
 
