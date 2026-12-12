@@ -7,6 +7,9 @@
 // the test loop fast.
 
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const projectRoot = resolve(import.meta.dir, "..");
@@ -126,6 +129,80 @@ describe("ping", () => {
     expect(echoed.result.echo).toEqual({ foo: "bar", n: 7 });
   });
 });
+
+test("one stalled CLI can be closed without blocking a sibling chat", async () => {
+  const s = spawnSidecar();
+  const write = (id: number, method: string, threadId: string, params = {}) =>
+    s.writeLine({ jsonrpc: "2.0", id, method, params: { threadId, ...params } });
+  const replies = new Map<number, unknown>();
+  const read = async (id: number) => {
+    while (!replies.has(id)) {
+      const message = await s.readNextJson();
+      if (message && typeof message === "object" && "id" in message && typeof message.id === "number") {
+        replies.set(message.id, message);
+      }
+    }
+    return replies.get(id);
+  };
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    deadline = setTimeout(() => s.proc.kill(), 4_000);
+    for (const [id, thread] of [[1, "slow"], [2, "other"]] as const) {
+      await write(id, "start-session", thread, {
+        cwd: projectRoot,
+        pathToClaudeCodeExecutable: join(import.meta.dir, "fixtures/settings-cli.mjs"),
+        paneId: thread,
+      });
+      expect(await read(id)).toMatchObject({ result: { routedSessions: true } });
+    }
+    await write(3, "set-model", "slow", { model: "never-ack" });
+    await write(4, "set-model", "other", { model: "opus" });
+    expect(await read(4)).toMatchObject({ result: {} });
+    expect(replies.has(3)).toBe(false);
+    await write(5, "stop-session", "slow");
+    expect(await read(5)).toMatchObject({ result: {} });
+    await write(6, "set-model", "other", { model: "sonnet" });
+    expect(await read(6)).toMatchObject({ result: {} });
+    await write(7, "stop-session", "other");
+    expect(await read(7)).toMatchObject({ result: {} });
+    expect(await read(3)).toHaveProperty("error");
+  } finally {
+    await s.close();
+    clearTimeout(deadline);
+  }
+}, 6_000);
+
+test.skipIf(
+  process.platform !== "linux" || !!process.env.DEBUG_CLAUDE_AGENT_SDK ||
+  spawnSync("/usr/bin/setpriv", ["--pdeathsig=TERM", "--", "/usr/bin/true"]).status !== 0,
+)(
+  "a shared helper crash stops an in-flight SDK child and leaves its background job alone",
+  async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "codemux-parent-"));
+    const fixture = join(import.meta.dir, "fixtures/held-cli.mjs");
+    const s = spawnSidecar();
+    const waitFor = async (file: string) => {
+      const path = join(cwd, file);
+      for (let i = 0; i < 150 && !existsSync(path); i++) await Bun.sleep(20);
+      return readFileSync(path, "utf8");
+    };
+    try {
+      await s.writeLine({
+        jsonrpc: "2.0", id: 1, method: "start-session",
+        params: { threadId: "held", paneId: "one", cwd, pathToClaudeCodeExecutable: fixture },
+      });
+      expect(await waitFor("ready")).toBe("ok");
+      s.proc.kill("SIGKILL");
+      await s.proc.exited;
+      expect(await waitFor("result")).toBe("stopped");
+      expect(await waitFor("job")).toBe("finished");
+    } finally {
+      await s.close();
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  },
+  8_000,
+);
 
 describe("protocol errors", () => {
   test("notification (no id) does not produce a response", async () => {

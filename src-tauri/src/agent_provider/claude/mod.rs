@@ -8,8 +8,8 @@
 //! Rust side never touches the Anthropic API, credential files, or
 //! the `claude` binary directly.
 //!
-//! One sidecar subprocess per session. Per-session memory and crash
-//! isolation; same trade-off the Codex adapter makes.
+//! Each session has a dedicated Claude CLI. Compatible local chats in
+//! the same workspace can share a bounded SDK helper.
 
 pub mod auth;
 pub mod capabilities;
@@ -20,9 +20,9 @@ pub(crate) mod session;
 pub mod sidecar_path;
 pub mod translate;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tokio::sync::{broadcast, RwLock};
@@ -71,9 +71,28 @@ pub struct ClaudeAgentProvider {
     sidecar_binary: PathBuf,
     claude_binary: PathBuf,
     sessions: Arc<RwLock<HashMap<ThreadId, Arc<ClaudeSession>>>>,
+    starting: Mutex<HashSet<ThreadId>>,
+    helpers: session::helper::Helpers,
     event_tx: broadcast::Sender<ProviderRuntimeEvent>,
     mcp_registry: Option<crate::mcp::registry::McpRegistry>,
     host_mcp_server: Option<protocol::HostMcpServer>,
+}
+
+// Reserve the thread before it can mint a second native authority, without
+// holding the session map locked across an SDK or SSH startup.
+struct Starting<'a> {
+    slots: &'a Mutex<HashSet<ThreadId>>,
+    thread: ThreadId,
+    unpublished: Option<Arc<ClaudeSession>>,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.unpublished.take() {
+            session.cancel_registration();
+        }
+        self.slots.lock().unwrap().remove(&self.thread);
+    }
 }
 
 impl ClaudeAgentProvider {
@@ -98,6 +117,8 @@ impl ClaudeAgentProvider {
             sidecar_binary,
             claude_binary,
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            starting: Mutex::default(),
+            helpers: Default::default(),
             event_tx,
             mcp_registry: config.mcp_registry,
             host_mcp_server: config.host_mcp_server,
@@ -106,6 +127,7 @@ impl ClaudeAgentProvider {
 
     fn spawn_config(&self) -> ClaudeSpawnConfig {
         ClaudeSpawnConfig {
+            helpers: self.helpers.clone(),
             sidecar_binary: self.sidecar_binary.clone(),
             claude_binary: self.claude_binary.clone(),
             mcp_registry: self.mcp_registry.clone(),
@@ -211,7 +233,20 @@ impl AgentProvider for ClaudeAgentProvider {
         input: StartSessionInput,
     ) -> Result<ProviderSession, ProviderError> {
         let thread_id = input.thread_id.clone();
-        // Evict a corpse before rebuilding: if the child-exit watchdog marked
+        if !self.starting.lock().unwrap().insert(thread_id.clone()) {
+            return Err(ProviderError::ValidationError {
+                message: format!(
+                    "claude session already starting for thread {:?}",
+                    thread_id.0
+                ),
+            });
+        }
+        let mut start = Starting {
+            slots: &self.starting,
+            thread: thread_id.clone(),
+            unpublished: None,
+        };
+        // Evict a corpse before rebuilding: if the notification task marked
         // the existing session dead, remove it under the write lock (so the
         // check→remove is atomic against a concurrent rebuild) and shut it down
         // cleanly below. A still-live session for this thread is a genuine
@@ -243,14 +278,14 @@ impl AgentProvider for ClaudeAgentProvider {
             self.event_tx.clone(),
         )
         .await?;
-        let mut startup_guard = session.managed_startup_guard();
+        start.unpublished = Some(session.clone());
         let session_id = session.provider_session_id.clone();
         let sdk_session_id = session.state.lock().await.sdk_session_id.clone();
         {
             let mut sessions = self.sessions.write().await;
-            sessions.insert(thread_id.clone(), Arc::clone(&session));
+            sessions.insert(thread_id.clone(), session);
+            start.unpublished = None;
         }
-        if let Some(guard) = startup_guard.as_mut() { guard.disarm(); }
         Ok(ProviderSession {
             thread_id,
             provider: ProviderKind::Claude,
@@ -477,7 +512,7 @@ impl AgentProvider for ClaudeAgentProvider {
     }
 
     async fn has_session(&self, thread_id: &ThreadId) -> bool {
-        // A session whose sidecar died unintentionally (child-exit watchdog
+        // A session whose sidecar died unintentionally (notification task
         // set `dead`) is treated as absent, so `ensure_live_session` rebuilds
         // a fresh one (with the resume cursor) on the next send instead of
         // routing to a dead child. Mirrors the OpenCode provider.

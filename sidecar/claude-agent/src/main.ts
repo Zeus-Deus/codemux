@@ -19,12 +19,14 @@ import {
   RPC_METHOD_NOT_FOUND,
   RPC_PARSE_ERROR,
   type JsonRpcId,
+  type JsonRpcIncoming,
   type JsonRpcOutgoing,
 } from "./rpc.ts";
 import { LineSplitter } from "./line-reader.ts";
 import { logger } from "./logger.ts";
 import {
   buildMethods,
+  hasSession,
   InvalidParamsError,
   type MethodHandler,
 } from "./methods/index.ts";
@@ -115,7 +117,12 @@ const emitter: EventEmitter = {
 
 const methods: Record<string, MethodHandler> = buildMethods(emitter);
 
-async function handleLine(raw: string): Promise<void> {
+// Keep control operations ordered within a chat. An interrupt or model
+// change waiting on one CLI must not block other chats, or the MCP response
+// that the same CLI needs to complete that operation.
+const pending = new Map<string | undefined, Promise<void>>();
+
+function handleLine(raw: string): void {
   let parsed;
   try {
     parsed = parseLine(raw);
@@ -134,7 +141,23 @@ async function handleLine(raw: string): Promise<void> {
   }
 
   const msg = parsed.msg;
+  const params = msg.params;
+  const threadId = params && typeof params === "object" && "threadId" in params &&
+    typeof params.threadId === "string" ? params.threadId : undefined;
+  const previous = pending.get(threadId) ?? Promise.resolve();
+  // Closing an established query cancels its pending controls. Waiting for
+  // those first could strand a CLI while the helper serves sibling chats.
+  // Keep the barrier for any later start and for draining stdin.
+  const dispatch = msg.method === "stop-session" && threadId && hasSession(threadId)
+    ? Promise.all([previous, handleMessage(msg)]).then(() => {})
+    : previous.then(() => handleMessage(msg));
+  const next = dispatch.finally(() => {
+    if (pending.get(threadId) === next) pending.delete(threadId);
+  });
+  pending.set(threadId, next);
+}
 
+async function handleMessage(msg: JsonRpcIncoming): Promise<void> {
   if (isRequest(msg)) {
     const handler = methods[msg.method];
     if (!handler) {
@@ -171,13 +194,14 @@ async function runStdinLoop(): Promise<void> {
     // An over-long line throws; main() logs it and exits so the host
     // fails pending requests instead of waiting on a lost frame.
     for (const line of lines.push(chunk)) {
-      await handleLine(line);
+      handleLine(line);
     }
   }
   const rest = lines.finish();
   if (rest.trim() !== "") {
-    await handleLine(rest);
+    handleLine(rest);
   }
+  await Promise.all(pending.values());
 }
 
 async function main(): Promise<void> {

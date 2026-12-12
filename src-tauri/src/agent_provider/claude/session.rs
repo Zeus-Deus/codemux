@@ -1,13 +1,7 @@
 //! Per-thread Claude session state.
 //!
-//! One [`ClaudeSession`] per runtime thread. Each owns its own
-//! sidecar subprocess (via [`JsonRpcChild`]) — deliberately NOT
-//! multiplexed, because:
-//!
-//! * Memory of each session is isolated.
-//! * One session's sidecar crashing doesn't take down others.
-//! * The state model stays simple (no cross-session tracking inside
-//!   the sidecar).
+//! Each thread owns a Claude CLI and its event and callback streams.
+//! See [`helper`] for local SDK runtime sharing and its isolation rules.
 //!
 //! Background tasks consume the sidecar's notification broadcast and
 //! incoming-request mpsc, translate via [`super::translate`], and
@@ -39,6 +33,7 @@ use super::protocol::{
 use super::translate::{translate_notification_with, SubagentDemux};
 use crate::agent_provider::ImageInput;
 
+pub(super) mod helper;
 mod queue_edits;
 mod questions;
 mod steer;
@@ -55,6 +50,7 @@ const STOP_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 /// Information needed to spawn and drive a Claude session.
 #[derive(Debug, Clone)]
 pub struct ClaudeSpawnConfig {
+    pub(super) helpers: helper::Helpers,
     /// Path to the bundled claude-agent sidecar binary.
     pub sidecar_binary: PathBuf,
     /// Path to the user's local `claude` CLI, forwarded to the SDK
@@ -271,6 +267,7 @@ pub(crate) struct ClaudeSession {
     pub provider_session_id: ProviderSessionId,
     pub cwd: PathBuf,
     pub sidecar: Arc<JsonRpcChild>,
+    helper: Option<helper::Lease>,
     pub state: Mutex<ClaudeSessionState>,
     /// Broadcast sender used to emit runtime events from methods that
     /// mutate session status (e.g. `send_turn`, `interrupt`). Background
@@ -280,19 +277,17 @@ pub(crate) struct ClaudeSession {
     shutdown_tx: broadcast::Sender<()>,
     /// Handles retained so `shutdown()` can abort them.
     tasks: Mutex<Vec<JoinHandle<()>>>,
-    /// Flag telling the watchdog "closed on purpose, don't emit
+    /// Flag telling the notification task "closed on purpose, don't emit
     /// SessionStateChanged::Error on exit".
     intentionally_closed: Arc<RwLock<bool>>,
-    /// Set by the child-exit watchdog when the sidecar dies *unintentionally*
+    /// Set after processing the last notifications when the sidecar dies
     /// mid-session. [`is_dead`](ClaudeSession::is_dead) reports it so the
     /// provider's `has_session` treats the corpse as absent and the next send
     /// rebuilds a fresh session (with the resume cursor) via
     /// `ensure_live_session` instead of routing to a dead child.
     ///
-    /// Deliberately NOT keyed off `SessionStatus::Error`: only the watchdog
-    /// (a confirmed dead child) sets this. A transient error status set by a
-    /// `session-error` notification while the sidecar is still alive must stay
-    /// recoverable in place without a teardown/rebuild.
+    /// An unsolicited abort or a failed idle compaction can also retire a
+    /// session. A transient `session-error` remains recoverable in place.
     dead: Arc<AtomicBool>,
     /// Optional MCP runtime registry — populated when the provider was
     /// constructed with `mcp_registry: Some(...)`, and always `None` for a
@@ -423,6 +418,14 @@ impl ClaudeSession {
         let sidecar_binary = spawn.sidecar_binary;
         let env = input.env.clone().unwrap_or_default();
         let compaction_env = env.clone();
+        let scope = if managed.is_none() && spawn.host_mcp_server.is_none() {
+            helper::Scope::local(&input)
+        } else {
+            None
+        };
+        let mut connection = scope
+            .as_ref()
+            .and_then(|(key, _)| spawn.helpers.join(key, &thread_id.0));
         let sidecar = match input.remote.as_ref() {
             // On a device the runtime installed there runs over `ssh -T`;
             // `input.cwd` is already a path on that device.
@@ -430,16 +433,14 @@ impl ClaudeSession {
             Some(remote) => {
                 let claude =
                     crate::ssh::sidecar::device_program(remote, &spawn.claude_binary).await?;
-                crate::ssh::sidecar::spawn_on_device_checked(
-                    crate::ssh::sidecar::claude_spawn_config(
-                        remote,
-                        &claude,
-                        &env,
-                        &input.cwd,
-                        DEFAULT_RPC_TIMEOUT,
-                    )?,
-                )
-                .await?
+                let config = crate::ssh::sidecar::claude_spawn_config(
+                    remote,
+                    &claude,
+                    &env,
+                    &input.cwd,
+                    DEFAULT_RPC_TIMEOUT,
+                )?;
+                Arc::new(crate::ssh::sidecar::spawn_on_device_checked(config).await?)
             }
             #[cfg(not(unix))]
             Some(_) => {
@@ -448,12 +449,17 @@ impl ClaudeSession {
                         .into(),
                 })
             }
-            None => {
-                spawn_local_sidecar(&sidecar_binary, env, input.cwd.clone(), managed.is_some())
-                    .await?
-            }
+            None => match connection.as_ref() {
+                Some(shared) => {
+                    crate::mcp_cleanup::before_launch(&input.cwd).await;
+                    shared.lease.child()
+                }
+                None => Arc::new(
+                    spawn_local_sidecar(&sidecar_binary, env, input.cwd.clone(), managed.is_some())
+                        .await?,
+                ),
+            },
         };
-        let sidecar = Arc::new(sidecar);
         let mut startup_guard = sidecar.managed_startup_guard();
         if let Some(context) = managed.as_ref() {
             let recorded = sidecar
@@ -473,16 +479,6 @@ impl ClaudeSession {
                 });
             }
         }
-
-        // Claim the single incoming-request receiver before any
-        // background task starts.
-        let incoming_rx =
-            sidecar
-                .incoming_requests()
-                .ok_or_else(|| ProviderError::ProcessError {
-                    message: "sidecar incoming-request channel already claimed".into(),
-                    source: None,
-                })?;
 
         // A session on a device publishes none of this computer's tools and
         // keeps no registry to run the device's tool calls through.
@@ -516,6 +512,13 @@ impl ClaudeSession {
         });
         let mut params = StartSessionParams {
             thread_id: thread_id.0.clone(),
+            pane_id: scope.as_ref().map(|(_, pane)| pane.clone()),
+            workspace_name: scope
+                .as_ref()
+                .and_then(|_| compaction_env.get("CODEMUX_WORKSPACE_NAME").cloned()),
+            agent_context: scope
+                .as_ref()
+                .and_then(|_| compaction_env.get("CODEMUX_AGENT_CONTEXT").cloned()),
             cwd: input.cwd.clone(),
             model: resolved_model,
             effort: resolved_effort,
@@ -645,6 +648,30 @@ impl ClaudeSession {
                 message: format!("malformed start-session response: {e}"),
             })?;
 
+        if let Some((key, _)) = scope {
+            if parsed.thread_id != thread_id.0 || (connection.is_some() && !parsed.routed_sessions)
+            {
+                return Err(ProviderError::RpcError {
+                    message: "Claude helper returned a mismatched session".into(),
+                });
+            }
+            if parsed.routed_sessions && connection.is_none() {
+                connection = spawn.helpers.publish(key, &thread_id.0, sidecar.clone());
+            }
+        }
+        let (helper, notifications, incoming_rx) = match connection {
+            Some(shared) => (Some(shared.lease), shared.notifications, shared.incoming),
+            None => {
+                let incoming =
+                    sidecar
+                        .incoming_requests()
+                        .ok_or_else(|| ProviderError::ProcessError {
+                            message: "sidecar incoming-request channel already claimed".into(),
+                            source: None,
+                        })?;
+                (None, sidecar.notifications(), incoming)
+            }
+        };
         let provider_session_id = ProviderSessionId(parsed.thread_id.clone());
         let (shutdown_tx, _) = broadcast::channel(4);
         if let Some(guard) = startup_guard.as_mut() { guard.set_task_shutdown(shutdown_tx.clone()); }
@@ -680,6 +707,7 @@ impl ClaudeSession {
             provider_session_id: provider_session_id.clone(),
             cwd: input.cwd,
             sidecar: Arc::clone(&sidecar),
+            helper,
             state,
             event_tx: event_tx.clone(),
             shutdown_tx: shutdown_tx.clone(),
@@ -716,19 +744,13 @@ impl ClaudeSession {
         // Background tasks.
         let notifications_task = spawn_notifications_task(
             Arc::clone(&session),
-            Arc::clone(&sidecar),
+            notifications,
             event_tx.clone(),
             shutdown_tx.subscribe(),
         );
         let requests_task = spawn_incoming_requests_task(
             Arc::clone(&session),
             incoming_rx,
-            event_tx.clone(),
-            shutdown_tx.subscribe(),
-        );
-        let watchdog_task = spawn_child_exit_watchdog(
-            Arc::clone(&session),
-            Arc::clone(&sidecar),
             event_tx.clone(),
             shutdown_tx.subscribe(),
         );
@@ -747,7 +769,6 @@ impl ClaudeSession {
             let mut guard = session.tasks.lock().await;
             guard.push(notifications_task);
             guard.push(requests_task);
-            guard.push(watchdog_task);
             guard.push(mcp_refresh_task);
         }
 
@@ -974,10 +995,13 @@ impl ClaudeSession {
         if !settled {
             self.emit_compaction_ended();
         }
-        // The claim is never released: sends still queue behind it and the
-        // filter stays on while the child drains; the watchdog cancels the
-        // queue when it exits, as for any dead sidecar.
-        let _ = self.sidecar.shutdown().await;
+        // The queue stays blocked until this session is rebuilt. Retire
+        // only its own CLI when another chat still owns the SDK helper.
+        self.native_authority.revoke();
+        if self.helper.is_some() {
+            self.stop_query().await;
+        }
+        let _ = self.release_helper().await;
         if let Some(run) = self.state.lock().await.idle_compaction.as_mut() {
             if run.id == id {
                 run.draining = false;
@@ -1109,10 +1133,12 @@ impl ClaudeSession {
         }
     }
 
-    pub(crate) fn managed_startup_guard(&self) -> Option<crate::json_rpc_child::ManagedStartupGuard> {
-        let mut guard = self.sidecar.managed_startup_guard()?;
-        guard.set_task_shutdown(self.shutdown_tx.clone());
-        Some(guard)
+    /// Cancel the tasks holding this unregistered session alive. Dropping
+    /// its lease stops only its own query in a shared helper.
+    pub(super) fn cancel_registration(&self) {
+        self.native_authority.revoke();
+        let _ = self.shutdown_tx.send(());
+        self.sidecar.request_managed_shutdown();
     }
 
     /// Send a user turn, or **queue** it behind the active turn.
@@ -1135,6 +1161,11 @@ impl ClaudeSession {
         // the callback is answered.
         let was_held = {
             let mut state = self.state.lock().await;
+            if self.is_dead() {
+                return Err(ProviderError::SessionClosed {
+                    thread_id: self.thread_id.clone(),
+                });
+            }
             // A reserved dispatch is about to start a turn; go behind it.
             // An idle compaction holds the SDK the same way a turn does.
             if state.sdk_busy() || state.dispatching {
@@ -1531,10 +1562,13 @@ impl ClaudeSession {
         let turn_id = TurnId(format!("claude-turn-{prompt_id}"));
         {
             let mut state = self.state.lock().await;
-            if !self.native_authority.bind(generation, &turn_id.0) {
-                // Completion/Stop already settled this generation. The RPC
-                // receipt is still successful, but cannot recreate busy state.
-                return Ok(turn_id);
+            if self.is_dead() || !self.native_authority.bind(generation, &turn_id.0) {
+                // This check precedes the RPC. A concurrent teardown must
+                // never acknowledge a message that wasn't sent.
+                self.native_authority.finish_pending(generation);
+                return Err(ProviderError::SessionClosed {
+                    thread_id: self.thread_id.clone(),
+                });
             }
             state.active_turn = Some(turn_id.clone());
             state.status = SessionStatus::Running {
@@ -1602,8 +1636,7 @@ impl ClaudeSession {
         }
     }
 
-    /// Whether the child-exit watchdog has declared this session's sidecar
-    /// dead (unintentional exit). A dead session is treated as absent by the
+    /// Whether the session must be rebuilt. A dead session is treated as absent by the
     /// provider so the next send auto-resumes instead of routing to a corpse.
     pub fn is_dead(&self) -> bool {
         self.dead.load(Ordering::Relaxed)
@@ -1810,20 +1843,7 @@ impl ClaudeSession {
         }
     }
 
-    /// Close the session: send `stop-session` (with tight timeout),
-    /// signal background tasks to exit, shut the sidecar down,
-    /// flip local state.
-    pub async fn shutdown(&self) -> Result<(), ProviderError> {
-        self.native_authority.revoke();
-        {
-            let mut flag = self.intentionally_closed.write().await;
-            *flag = true;
-        }
-
-        // Cancel any queued follow-ups so the UI clears its greyed items
-        // — they will never dispatch now.
-        self.cancel_all_queued().await;
-
+    async fn stop_query(&self) {
         // Best-effort stop-session RPC — ignore errors, we're
         // tearing down anyway.
         let params = StopSessionParams {
@@ -1838,6 +1858,32 @@ impl ClaudeSession {
             ),
         )
         .await;
+    }
+
+    async fn release_helper(&self) -> Result<(), crate::json_rpc_child::RpcChildError> {
+        if let Some(lease) = &self.helper {
+            if lease.detach() != Some(true) {
+                return Ok(());
+            }
+        }
+        self.sidecar.shutdown().await
+    }
+
+    /// Close the session: send `stop-session` (with tight timeout),
+    /// signal background tasks to exit, shut the sidecar down,
+    /// flip local state.
+    pub async fn shutdown(&self) -> Result<(), ProviderError> {
+        self.native_authority.revoke();
+        {
+            let mut flag = self.intentionally_closed.write().await;
+            *flag = true;
+        }
+
+        // Cancel any queued follow-ups so the UI clears its greyed items
+        // — they will never dispatch now.
+        self.cancel_all_queued().await;
+
+        self.stop_query().await;
 
         // Signal tasks to break out of their loops.
         let _ = self.shutdown_tx.send(());
@@ -1852,8 +1898,7 @@ impl ClaudeSession {
             let _ = t.await;
         }
 
-        // Close the sidecar's JSON-RPC child (EOF → 2s grace → kill).
-        let stopped = self.sidecar.shutdown().await;
+        let stopped = self.release_helper().await;
 
         // Flip local status.
         {
@@ -2012,21 +2057,36 @@ fn managed_catalog_diagnostic(params: &Value) -> Option<Value> {
 
 fn spawn_notifications_task(
     session: Arc<ClaudeSession>,
-    sidecar: Arc<JsonRpcChild>,
+    mut notifications: broadcast::Receiver<crate::json_rpc_child::Notification>,
     event_tx: broadcast::Sender<ProviderRuntimeEvent>,
     mut shutdown_rx: broadcast::Receiver<()>,
 ) -> JoinHandle<()> {
-    // Subscribe synchronously before the caller can start a native turn.
-    let mut notifications = sidecar.notifications();
     tokio::spawn(async move {
         // Per-session subagent demux state. Owned by this single
         // notification task and passed by `&mut` into the translator so
         // subagent launch → inner routing → progress → completion spans
         // multiple messages. Task-local: no lock, no cross-task sharing.
         let mut demux = SubagentDemux::default();
+        let mut done = match &session.helper {
+            Some(lease) => lease.disconnect_signal(),
+            None => session.sidecar.disconnect_signal(),
+        };
+        let mut disconnected = false;
         loop {
+            // Handle EOF on this same consumer. Once the reader (or shared
+            // router) is done, no new notifications can arrive. An already
+            // buffered result must settle its turn before the exit event.
+            if disconnected && notifications.is_empty() {
+                settle_child_exit(&session).await;
+                break;
+            }
             tokio::select! {
+                biased;
                 _ = shutdown_rx.recv() => break,
+                _ = done.changed(), if !disconnected => {
+                    session.native_authority.revoke();
+                    disconnected = true;
+                }
                 maybe_note = notifications.recv() => {
                     match maybe_note {
                         Ok(note) => {
@@ -2103,11 +2163,8 @@ fn spawn_notifications_task(
                                 stamp_turn_id(&mut e, active_turn.as_ref());
                                 let _ = event_tx.send(e);
                             }
-                            // The crash watchdog may have drained (and
-                            // expired) pending requests before this one was
-                            // published. It marks the session dead before
-                            // taking the state lock, so checking under that
-                            // lock catches every request it missed.
+                            // A compaction timeout may already have retired
+                            // the session while this request was in flight.
                             if let Some(request_id) = opened_request {
                                 let mut state = session.state.lock().await;
                                 if session.dead.load(Ordering::Relaxed) {
@@ -2117,6 +2174,9 @@ fn spawn_notifications_task(
                                         request_id,
                                     ));
                                 }
+                            }
+                            if disconnected || !session.sidecar.is_alive() {
+                                continue;
                             }
                             session.announce_steer_continuation().await;
                             // Follow-up queue: a notification may have
@@ -2148,7 +2208,13 @@ fn spawn_notifications_task(
                             });
                             continue;
                         }
-                        Err(broadcast::error::RecvError::Closed) => break,
+                        Err(broadcast::error::RecvError::Closed) => {
+                            // A failed compaction detaches just this route.
+                            // The shared process may keep serving other chats
+                            // indefinitely, so its EOF cannot settle this one.
+                            session.native_authority.revoke();
+                            disconnected = true;
+                        }
                     }
                 }
             }
@@ -2552,69 +2618,46 @@ async fn run_mcp_tool_call(
     }
 }
 
-fn spawn_child_exit_watchdog(
-    session: Arc<ClaudeSession>,
-    sidecar: Arc<JsonRpcChild>,
-    event_tx: broadcast::Sender<ProviderRuntimeEvent>,
-    mut shutdown_rx: broadcast::Receiver<()>,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = shutdown_rx.recv() => break,
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    if !sidecar.is_alive() {
-                        // If the caller asked for shutdown, the status
-                        // transition to Closed is handled by
-                        // ClaudeSession::shutdown.
-                        let intentional = *session.intentionally_closed.read().await;
-                        if !intentional {
-                            // Mark the session dead so the provider's
-                            // `has_session` reports it absent and the next send
-                            // rebuilds via `ensure_live_session` with the resume
-                            // cursor rather than routing to the dead child.
-                            session.dead.store(true, Ordering::Relaxed);
-                            let msg = "claude-agent sidecar exited unexpectedly".to_string();
-                            // Recover the in-flight turn id (populated during
-                            // both Running and WaitingApproval) BEFORE clearing
-                            // it, so the watchdog can settle it with a synthetic
-                            // terminal `TurnCompleted`.
-                            let (active_turn, orphaned) = {
-                                let mut state = session.state.lock().await;
-                                let active_turn = state.active_turn.take();
-                                state.status = SessionStatus::Error {
-                                    message: msg.clone(),
-                                };
-                                // Background subagents can hold approvals
-                                // after the parent turn ended; expire them all.
-                                let orphaned: Vec<RequestId> =
-                                    state.pending_approvals.drain().map(|(id, _)| id).collect();
-                                (active_turn, orphaned)
-                            };
-                            for request_id in orphaned {
-                                let _ = event_tx.send(crate::agent_provider::expired_request_event(
-                                    session.thread_id.clone(),
-                                    request_id,
-                                ));
-                            }
-                            // TurnCompleted(child_exited) first, then the Error
-                            // state — see `child_exit_events` for why the order
-                            // matters.
-                            for event in crate::agent_provider::child_exit_events(
-                                session.thread_id.clone(),
-                                active_turn,
-                                msg,
-                            ) {
-                                let _ = event_tx.send(event);
-                            }
-                            session.cancel_all_queued().await;
-                        }
-                        break;
-                    }
-                }
-            }
+async fn settle_child_exit(session: &ClaudeSession) {
+    if *session.intentionally_closed.read().await {
+        return;
+    }
+    // A turn that did not publish its own result still needs a durable
+    // completion before the session error. Include any background approvals.
+    let (msg, active_turn, orphaned) = {
+        let mut state = session.state.lock().await;
+        let msg = if state.idle_compaction.is_some_and(|run| run.abandoning) {
+            "Claude did not confirm stopping compaction. The next message will resume the chat."
+        } else {
+            "claude-agent sidecar exited unexpectedly"
         }
-    })
+        .to_string();
+        // A subscriber receiving the error can immediately ask to resume.
+        session.dead.store(true, Ordering::Relaxed);
+        let active_turn = state.active_turn.take();
+        state.status = SessionStatus::Error {
+            message: msg.clone(),
+        };
+        let orphaned: Vec<_> = state.pending_approvals.drain().map(|(id, _)| id).collect();
+        (msg, active_turn, orphaned)
+    };
+    for request_id in orphaned {
+        let _ = session
+            .event_tx
+            .send(crate::agent_provider::expired_request_event(
+                session.thread_id.clone(),
+                request_id,
+            ));
+    }
+    for event in
+        crate::agent_provider::child_exit_events(session.thread_id.clone(), active_turn, msg)
+    {
+        let _ = session.event_tx.send(event);
+    }
+    session.cancel_all_queued().await;
+    // Stop listening for tool/catalog changes on a dead helper. The next
+    // user turn will open a fresh query from the last resume cursor.
+    let _ = session.shutdown_tx.send(());
 }
 
 /// Mutate session state based on specific notification variants
@@ -2692,6 +2735,9 @@ async fn mutate_state_from_notification(
                 session.native_authority.finish(&turn.0);
             }
             if reason != "iteration-complete" {
+                // Revocation is permanent. Rebuild through the provider on
+                // the next user send instead of reusing this closed session.
+                session.dead.store(true, Ordering::Relaxed);
                 session.native_authority.revoke();
             }
             state.steer.drop_pending();
@@ -2770,7 +2816,20 @@ mod tests {
             let thread = ThreadId(format!("review600-mode-{mode}"));
             let (tx, _) = broadcast::channel(128);
             let input = serde_json::from_value(json!({"thread_id":thread,"cwd":std::env::temp_dir(),"permission_mode":"default","additional_directories":[]})).unwrap();
-            let session = ClaudeSession::spawn_and_initialize(thread.clone(), input, ClaudeSpawnConfig {sidecar_binary:binary.clone(),claude_binary:"claude".into(),mcp_registry:None,host_mcp_server:None}, tx).await.unwrap();
+            let session = ClaudeSession::spawn_and_initialize(
+                thread.clone(),
+                input,
+                ClaudeSpawnConfig {
+                    helpers: Default::default(),
+                    sidecar_binary: binary.clone(),
+                    claude_binary: "claude".into(),
+                    mcp_registry: None,
+                    host_mcp_server: None,
+                },
+                tx,
+            )
+            .await
+            .unwrap();
             let generation = session.native_authority.begin(9);
             assert!(session.native_authority.bind(generation, "active-turn"));
             let old = session.native_authority.capture();
