@@ -46,6 +46,14 @@ pub const METHOD_PROBE_AUTHENTICATED: &str = "probe-authenticated";
 #[serde(rename_all = "camelCase")]
 pub struct StartSessionParams {
     pub thread_id: String,
+    /// Only local, workspace-bound queries can join a shared SDK helper.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    /// Workspace display metadata can change after the first turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_context: Option<String>,
     pub cwd: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -291,6 +299,9 @@ pub struct StopSessionParams {
 pub struct StartSessionResponse {
     pub thread_id: String,
     pub path_to_claude_code_executable: PathBuf,
+    /// Older helpers lack thread-scoped MCP callbacks and stay private.
+    #[serde(default)]
+    pub routed_sessions: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -574,6 +585,9 @@ mod tests {
     fn start_session_serializes_camel_case_and_skips_none() {
         let p = StartSessionParams {
             thread_id: "t1".into(),
+            pane_id: None,
+            workspace_name: None,
+            agent_context: None,
             cwd: "/tmp".into(),
             model: Some("claude-opus-4-7".into()),
             effort: None,
@@ -595,6 +609,7 @@ mod tests {
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["threadId"], "t1");
+        assert!(v.get("paneId").is_none());
         assert_eq!(v["pathToClaudeCodeExecutable"], "/usr/bin/claude");
         assert_eq!(v["model"], "claude-opus-4-7");
         assert!(v.get("effort").is_none());

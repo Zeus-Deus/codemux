@@ -564,6 +564,118 @@ describe("read-only Ask turns", () => {
   });
 });
 
+describe("Claude artifacts at local chat startup", () => {
+  const start = () => new ClaudeSession(minimalInput({ paneId: "local" }), recordingEmitter().emit);
+
+  test("accepts turns immediately and releases them in order as soon as artifacts connect", async () => {
+    const session = start();
+    expect(fake.capturedOptions?.env?.MCP_CONNECTION_NONBLOCKING).toBeUndefined();
+    let checks = 0;
+    let connected = false;
+    fake.mcpServerStatus = async () => {
+      checks++;
+      return [
+        { name: "unrelated", status: "pending" },
+        { name: "claude-artifacts", status: connected ? "connected" : "pending" },
+      ];
+    };
+    try {
+      await session.sendTurn({ text: "first" });
+      await session.steerTurn({ text: "guidance", uuid: "guidance-1" });
+      await Bun.sleep(10);
+      expect(checks).toBeGreaterThan(0);
+      expect(fake.capturedPrompts).toHaveLength(0);
+      await session.setPermissionMode("plan");
+      expect(fake.setPermissionModeCalls).toEqual(["plan"]);
+      connected = true;
+      await Bun.sleep(150);
+      const count = checks;
+      expect(fake.capturedPrompts.map(p => p.message.content)).toEqual(["first", "guidance"]);
+      await session.sendTurn({ text: "second" });
+      await Bun.sleep(0);
+      expect(fake.capturedPrompts[2]?.message.content).toBe("second");
+      expect(checks).toBe(count);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("leaves startup alone for missing, failed, disabled or unsupported artifacts", async () => {
+    for (const mode of ["missing", "failed", "needs-auth", "disabled", "unsupported"] as const) {
+      const session = start();
+      fake.mcpServerStatus = async () => {
+        if (mode === "unsupported") throw new Error("old CLI");
+        if (mode === "missing") return [{ name: "unrelated", status: "pending" }];
+        return [{ name: "claude-artifacts", status: mode }];
+      };
+      await session.sendTurn({ text: mode });
+      await Bun.sleep(0);
+      expect(fake.capturedPrompts[0]?.message.content).toBe(mode);
+      await session.close();
+    }
+  });
+
+  test("never sends a buffered prompt after Stop or to a rebuilt CLI", async () => {
+    const session = start();
+    const first = fake;
+    const pending = Promise.withResolvers<Awaited<ReturnType<FakeQuery["mcpServerStatus"]>>>();
+    first.mcpServerStatus = () => pending.promise;
+    try {
+      await session.sendTurn({ text: "cancel this" });
+      await session.interrupt();
+      expect(first.closed).toBe(true);
+      await session.sendTurn({ text: "replacement" });
+      pending.resolve([{ name: "claude-artifacts", status: "connected" }]);
+      await Bun.sleep(0);
+      expect(first.capturedPrompts).toHaveLength(0);
+      expect(fake.capturedPrompts.map(p => p.message.content)).toEqual(["replacement"]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a stalled status RPC falls back and never releases the first prompt twice", async () => {
+    const session = start();
+    const pending = Promise.withResolvers<Awaited<ReturnType<FakeQuery["mcpServerStatus"]>>>();
+    let checks = 0;
+    fake.mcpServerStatus = () => { checks++; return pending.promise; };
+    try {
+      await session.sendTurn({ text: "still answer" });
+      await Bun.sleep(10);
+      expect(fake.capturedPrompts).toHaveLength(0);
+      await Bun.sleep(1300);
+      expect(fake.capturedPrompts[0]?.message.content).toBe("still answer");
+      pending.resolve([{ name: "claude-artifacts", status: "pending" }]);
+      await Bun.sleep(90);
+      expect(checks).toBe(1);
+      expect(fake.capturedPrompts).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("honors explicit connection settings without sending a status RPC", async () => {
+    for (const key of ["MCP_CONNECTION_NONBLOCKING", "CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "MCP_CONNECT_TIMEOUT_MS"]) {
+      const original = process.env[key];
+      process.env[key] = "1";
+      try {
+        const session = start();
+        let checks = 0;
+        fake.mcpServerStatus = async () => { checks++; return []; };
+        await session.sendTurn({ text: key });
+        await Bun.sleep(0);
+        expect(fake.capturedOptions?.env?.[key]).toBe("1");
+        expect(fake.capturedPrompts[0]?.message.content).toBe(key);
+        expect(checks).toBe(0);
+        await session.close();
+      } finally {
+        if (original === undefined) delete process.env[key];
+        else process.env[key] = original;
+      }
+    }
+  });
+});
+
 test("unchanged first-turn model does not block on the uninitialized SDK control channel", async () => {
   const { emit } = recordingEmitter();
   const session = new ClaudeSession(minimalInput({ model: "configured-model" }), emit);
@@ -794,6 +906,57 @@ test("session-error notification fires when query throws non-abort", async () =>
   await session.close();
 });
 
+for (const exit of ["error", "eof"] as const) {
+  test(`the next send resumes a lost CLI after ${exit} without retrying its last turn`, async () => {
+    const ended = Promise.withResolvers<void>();
+    const session = new ClaudeSession(minimalInput({ permissionMode: "default" }), {
+      notification(method) {
+        if (method === "session-ended" || method === "session-error") ended.resolve();
+      },
+    });
+    const first = fake;
+    try {
+      await session.sendTurn({ text: "original" });
+      first.emit(mkAssistant("saved-id"));
+      if (exit === "error") first.errorStream(new Error("CLI exited"));
+      else first.endStream();
+      await ended.promise;
+      expect(fake).toBe(first);
+      await session.sendTurn({ text: "continue" });
+      expect(fake).not.toBe(first);
+      expect(fake.capturedOptions?.resume).toBe("saved-id");
+      expect(fake.capturedOptions?.permissionMode).toBe("default");
+      await Bun.sleep(0);
+      expect(fake.capturedPrompts.map((msg) => msg.message.content)).toEqual(["continue"]);
+      expect(first.capturedPrompts.map((msg) => msg.message.content)).toEqual(["original"]);
+    } finally {
+      await session.close();
+    }
+  });
+}
+
+test("a lost CLI expires its own unanswered tool approval", async () => {
+  const opened = Promise.withResolvers<void>();
+  const ended = Promise.withResolvers<void>();
+  const session = new ClaudeSession(minimalInput({ permissionMode: "default" }), {
+    notification(method) {
+      if (method === "request-opened") opened.resolve();
+      if (method === "session-error") ended.resolve();
+    },
+  });
+  try {
+    const ask = fake.capturedOptions?.canUseTool;
+    if (!ask) throw new Error("expected permission callback");
+    const result = ask("Read", { file_path: "file.txt" }, canUseToolOptions());
+    await opened.promise;
+    fake.errorStream(new Error("CLI exited"));
+    await ended.promise;
+    expect(await result).toMatchObject({ behavior: "deny" });
+  } finally {
+    await session.close();
+  }
+});
+
 test("session-ended with reason=interrupted when query throws AbortError-like", async () => {
   const { emit, events } = recordingEmitter();
   const session = new ClaudeSession(minimalInput(), emit);
@@ -898,6 +1061,112 @@ test("interrupt with a soft (non-exiting) iterator resolves without turn-interru
   await new Promise((r) => setTimeout(r, 10));
   expect(fake.capturedPrompts.length).toBe(1);
   await session.close();
+});
+
+test("shared helper keeps pane environment and concurrent MCP callbacks scoped to each query", async () => {
+  const { emit } = recordingEmitter();
+  const methods = buildMethods(emit);
+  const tool = {
+    name: "echo", prefixedName: "fixture__echo", serverId: "fixture", description: "echo",
+    inputSchema: { type: "object", properties: { threadId: { type: "string" } } },
+  };
+  const requests: { threadId: string; arguments: { threadId: string } }[] = [];
+  setMcpBridgeWriter((line) => {
+    const { id, params } = JSON.parse(line);
+    requests.push(params);
+    dispatchResponse({
+      jsonrpc: "2.0", id,
+      result: { content: [{ type: "text", text: params.threadId }] },
+    });
+  });
+  const start = async (threadId: string) => {
+    const result = await methods["start-session"]!(minimalInput({
+      threadId, paneId: `pane-${threadId}`, mcpTools: [tool],
+      workspaceName: `name-${threadId}`, agentContext: `context-${threadId}`,
+    }));
+    expect(result).toMatchObject({ threadId, routedSessions: true });
+    const options = fake.capturedOptions;
+    expect(options?.env?.CODEMUX_PANE_ID).toBe(`pane-${threadId}`);
+    expect(options?.env?.CODEMUX_WORKSPACE_NAME).toBe(`name-${threadId}`);
+    expect(options?.env?.CODEMUX_AGENT_CONTEXT).toBe(`context-${threadId}`);
+    const server = options?.mcpServers?.codemux;
+    if (!server || !("instance" in server)) throw new Error("expected SDK MCP server");
+    return server;
+  };
+  try {
+    const first = await start("first");
+    const second = await start("second");
+    const replies = await Promise.all([
+      callSdk(first, tool.prefixedName, { threadId: "second" }),
+      callSdk(second, tool.prefixedName, { threadId: "first" }),
+    ]);
+    expect(replies).toMatchObject([
+      { result: { content: [{ text: "first" }] } },
+      { result: { content: [{ text: "second" }] } },
+    ]);
+    expect(requests).toHaveLength(2);
+    for (const request of requests) expect(request.threadId).not.toBe(request.arguments.threadId);
+  } finally {
+    await methods["stop-session"]!({ threadId: "first" });
+    await methods["stop-session"]!({ threadId: "second" });
+    _resetUpstreamRpcForTests();
+    _resetSessionsForTests();
+  }
+});
+
+test("a shared helper cannot approve or close another chat's pending request", async () => {
+  let opened = Promise.withResolvers<unknown>();
+  const methods = buildMethods({
+    notification(method, params) {
+      if (method === "request-opened") opened.resolve(params);
+    },
+  });
+  const ask = async (threadId: string) => {
+    await methods["start-session"]!(minimalInput({
+      threadId, paneId: `pane-${threadId}`, permissionMode: "default",
+    }));
+    const canUseTool = fake.capturedOptions?.canUseTool;
+    if (!canUseTool) throw new Error("expected permission callback");
+    opened = Promise.withResolvers<unknown>();
+    const result = canUseTool("Read", { file_path: "file.txt" }, canUseToolOptions());
+    const params = await opened.promise;
+    if (!params || typeof params !== "object" || !("requestId" in params) || typeof params.requestId !== "string") {
+      throw new Error("expected approval request");
+    }
+    expect(params).toMatchObject({ threadId });
+    return { result, requestId: params.requestId };
+  };
+  const allow = (threadId: string, requestId: string) =>
+    methods["respond-to-request"]!({
+      threadId, requestId, decision: { behavior: "allow", updatedInput: { file_path: "file.txt" } },
+    });
+  try {
+    const a = await ask("one");
+    const b = await ask("two");
+    await expect(allow("one", b.requestId)).rejects.toThrow("not found or already resolved");
+    await methods["stop-session"]!({ threadId: "one" });
+    expect(await a.result).toMatchObject({ behavior: "deny", message: "session closed" });
+    await allow("two", b.requestId);
+    expect(await b.result).toMatchObject({ behavior: "allow" });
+  } finally {
+    await methods["stop-session"]!({ threadId: "one" });
+    await methods["stop-session"]!({ threadId: "two" });
+  }
+});
+
+test("closing during a model override rejects the pending turn", async () => {
+  const session = new ClaudeSession(minimalInput(), recordingEmitter().emit);
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  let started!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  fake.setModel = () => { started(); return wait; };
+  const turn = session.sendTurn({ text: "not delivered", modelOverride: "opus" });
+  await ready;
+  await session.close();
+  release();
+  await expect(turn).rejects.toThrow("session is closed");
+  expect(fake.capturedPrompts).toHaveLength(0);
 });
 
 test("closing one session does not affect another session", async () => {

@@ -131,7 +131,7 @@ fn fire_script_entries_for(method: &str, script: &[ScriptEntry]) {
     if matches.is_empty() {
         return;
     }
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         for entry in matches {
             if let Some(path) = &entry.wait_for {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -175,6 +175,10 @@ fn fire_script_entries_for(method: &str, script: &[ScriptEntry]) {
             }
         }
     });
+    // Let a scripted final result reach stdout before an immediate exit.
+    if std::env::var("FAKE_CLAUDE_SIDECAR_EXIT_AFTER").as_deref() == Ok(method) {
+        worker.join().unwrap();
+    }
 }
 
 fn main() {
@@ -262,13 +266,19 @@ fn main() {
                     .unwrap_or_else(|| json!("/usr/bin/claude"));
                 sessions.lock().unwrap().insert(thread_id.clone(), ());
                 if let Some(id) = id {
+                    let mut result = json!({
+                        "threadId": thread_id,
+                        "pathToClaudeCodeExecutable": path,
+                    });
+                    if std::env::var_os("FAKE_CLAUDE_ROUTED_SESSIONS").is_some()
+                        && msg.params.get("paneId").is_some()
+                    {
+                        result["routedSessions"] = json!(true);
+                    }
                     write_line(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": {
-                            "threadId": thread_id,
-                            "pathToClaudeCodeExecutable": path,
-                        },
+                        "result": result,
                     }));
                 }
                 fire_script_entries_for(method, &script);

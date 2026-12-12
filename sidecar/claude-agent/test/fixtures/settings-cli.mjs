@@ -3,6 +3,8 @@ import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   if (message.type !== "control_request") continue;
+  // Simulate one stalled CLI in the shared-helper shutdown test.
+  if (message.request.subtype === "set_model" && message.request.model === "never-ack") continue;
   const settings = message.request.subtype === "get_settings";
   const response = settings
     ? {
