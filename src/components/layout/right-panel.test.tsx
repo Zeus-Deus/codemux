@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
+import { EditorView } from "@codemirror/view";
+import * as clipboard from "@/lib/clipboard";
+import * as commands from "@/tauri/commands";
 
 import { openSubagent } from "@/components/chat/subagent-navigation";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -422,6 +425,63 @@ describe("RightPanel titlebar band", () => {
     expect(screen.getByTestId("right-panel-drag-gap")).not.toHaveAttribute(
       "data-tauri-drag-region",
     );
+  });
+});
+
+describe("RightPanel file copy", () => {
+  function openDocument(path: string) {
+    const pane = docPaneId(path);
+    useUIStore.setState({
+      rightPanelPanes: { "ws-1": [...DEFAULT_RIGHT_PANEL_PANES, pane] },
+      rightPanelTabs: { "ws-1": pane },
+    });
+    return renderDeck({ activeTab: pane });
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("copies unsaved text from the active desktop editor", async () => {
+    const read = vi.spyOn(commands, "readFile").mockResolvedValue("original");
+    const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
+    openDocument("/p/notes.txt");
+    const view = EditorView.findFromDOM(await screen.findByText("original"));
+    if (!view) throw new Error("Expected a mounted editor");
+    act(() => view.dispatch({ changes: { from: 0, insert: "unsaved " } }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy file" }));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeVisible();
+    expect(copy).toHaveBeenCalledWith("unsaved original");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("only asks to wait while the file read is pending", async () => {
+    let resolve!: (value: string) => void;
+    const promise = new Promise<string>((done) => { resolve = done; });
+    vi.spyOn(commands, "readFile").mockReturnValue(promise);
+    const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
+    const error = vi.spyOn(toast, "error").mockReturnValue("copy-feedback");
+    openDocument("/p/loading.txt");
+    const button = screen.getByRole("button", { name: "Copy file" });
+    fireEvent.click(button);
+    expect(error).toHaveBeenCalledWith("Wait for the file to load before copying.");
+    expect(copy).not.toHaveBeenCalled();
+    await act(async () => resolve(""));
+    await act(async () => fireEvent.click(button));
+    expect(copy).toHaveBeenCalledWith("");
+  });
+
+  it.each([
+    ["/p/archive.zip", "Binary file — cannot edit"],
+    ["/p/missing.txt", "File missing"],
+  ])("does not suggest waiting when %s cannot be loaded as text", async (path, message) => {
+    vi.spyOn(commands, "readFile").mockRejectedValue(message);
+    const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
+    const error = vi.spyOn(toast, "error").mockReturnValue("copy-feedback");
+    openDocument(path);
+    await screen.findByText(message);
+    fireEvent.click(screen.getByRole("button", { name: "Copy file" }));
+    expect(error).toHaveBeenCalledWith("This file can’t be copied as text.");
+    expect(copy).not.toHaveBeenCalled();
   });
 });
 

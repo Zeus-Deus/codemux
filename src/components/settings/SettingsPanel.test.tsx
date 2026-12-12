@@ -963,6 +963,23 @@ describe("Settings → Projects", () => {
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveTextContent("other");
   });
 
+  it("shows paired project scripts without requesting a desktop review or offering Save", async () => {
+    vi.stubGlobal("__CODEMUX_REMOTE__", true);
+    vi.mocked(commands.getProjectScripts).mockResolvedValueOnce({
+      setup: ["npm ci"],
+      teardown: [],
+      run: null,
+      worktree_includes: [],
+    });
+    render(<SettingsView />);
+    const setup = await screen.findByDisplayValue("npm ci");
+    expect(setup).toHaveAttribute("readonly");
+    expect(commands.getProjectScriptsForReview).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Save reviewed scripts" })).toBeNull();
+    fireEvent.blur(setup);
+    expect(commands.setProjectScripts).not.toHaveBeenCalled();
+  });
+
   it("saves on blur only when something changed, then says so", async () => {
     vi.mocked(commands.getProjectScriptsForReview).mockResolvedValueOnce({
       setup: [],

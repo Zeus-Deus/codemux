@@ -84,10 +84,10 @@ export function RightPanelBrowserPane({
   if (!session) {
     if (error) {
       return (
-        <div role="alert" className="flex h-full flex-col items-center gap-3 overflow-auto px-6 py-4 text-center text-body-sm">
+        <div data-browser-pane role="alert" className="flex h-full flex-col items-center gap-3 overflow-auto px-6 py-4 text-center text-body-sm">
           <strong className="mt-auto">Couldn't open the browser</strong>
           <p className="wrap-anywhere text-muted-foreground">{error}</p>
-          <Button className="mb-auto min-h-11 shrink-0" variant="outline" onClick={onRetry}>Retry</Button>
+          <Button className="mb-auto" variant="outline" onClick={onRetry}>Retry</Button>
         </div>
       );
     }

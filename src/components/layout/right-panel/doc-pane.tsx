@@ -73,13 +73,18 @@ export function DocPane({
   return (
     <div className="relative flex h-full min-h-0">
       <div className="min-w-0 flex-1">
-        <EditorPane
-          ref={ref}
-          tabId={tabId}
-          embedded
-          viewMode={raw ? "raw" : "rendered"}
-          wrap={wrap}
-        />
+        {/* A restored tab can precede its editor state. Mount CodeMirror
+            once its container exists, with a fresh error state per file. */}
+        {storedPath === filePath && (
+          <EditorPane
+            key={tabId}
+            ref={ref}
+            tabId={tabId}
+            embedded
+            viewMode={raw ? "raw" : "rendered"}
+            wrap={wrap}
+          />
+        )}
       </div>
       {treeOpen && (
         <div

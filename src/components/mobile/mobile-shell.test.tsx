@@ -24,7 +24,6 @@ vi.mock("./mobile-session-sheet", () => ({
   MobileSessionSheet: ({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) =>
     open ? <section role="dialog" aria-label="Sessions"><button onClick={() => onOpenChange(false)}>Close sessions</button></section> : null,
 }));
-vi.mock("./mobile-workspace-actions", () => ({ MobileWorkspaceActions: () => null }));
 vi.mock("./mobile-install", () => ({ MobileInstall: () => null }));
 vi.mock("@/components/browser/BrowserPeekOverlay", () => ({ BrowserPeekOverlay: () => null }));
 vi.mock("@/components/chat/WorkspaceStatusCluster", () => ({ WorkspaceStatusCluster: () => null }));
@@ -56,7 +55,7 @@ beforeEach(() => {
     pendingActiveWorkspaceId: null,
     remoteActiveWorkspaceId: null,
   });
-  useUIStore.setState({ rightPanelTabs: {}, rightPanelPanes: {}, showNewWorkspaceDialog: false });
+  useUIStore.setState({ rightPanelTabs: {}, rightPanelPanes: {}, renameWorkspaceId: null, showNewWorkspaceDialog: false });
   useChatDraftStore.setState({ activeDraftId: null, activeHomeDraftId: null, projectDraftIdByPath: {}, draftsById: {} });
   useMobileNavigationStore.setState({ home: false, sheet: null, filter: "all", search: "", scrollTop: 0 });
   useSettingsStore.setState({ settings: {}, loaded: true });
@@ -70,6 +69,15 @@ afterEach(() => {
 });
 
 describe("MobileShell conversation navigation", () => {
+  it("closes workspace tools and requests Rename for the active workspace", () => {
+    render(<MobileShell overlays={null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Workspace tools" }));
+    fireEvent.click(screen.getByText("Workspace and app actions"));
+    fireEvent.click(screen.getByRole("button", { name: "Rename workspace" }));
+    expect(useMobileNavigationStore.getState().sheet).toBeNull();
+    expect(useUIStore.getState().renameWorkspaceId).toBe(workspace.workspace_id);
+  });
+
   it("can go straight to All tools after a previous tool was collapsed", () => {
     useUIStore.getState().setRightPanelTab(workspace.workspace_id, "changes");
     useUIStore.getState().collapseRightPanel(workspace.workspace_id);

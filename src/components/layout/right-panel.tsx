@@ -808,9 +808,12 @@ export const RightPanel = memo(function RightPanel({
 
   const activeEditor = useRef<EditorPaneHandle>(null);
   const handleCopyDoc = useCallback(async () => {
-    const text = activeEditor.current?.readText();
+    const editor = activeEditor.current;
+    const text = editor?.readText();
     if (text == null) {
-      toast.error("Wait for the file to load before copying.");
+      toast.error(editor?.hasLoadError
+        ? "This file can’t be copied as text."
+        : "Wait for the file to load before copying.");
       return;
     }
     if (!(await copyToClipboard(text))) {

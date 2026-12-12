@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export interface EditorPaneHandle {
+  readonly hasLoadError: boolean;
   /** Read the live buffer only when requested, without mirroring edits in the deck. */
   readText: () => string | null;
 }
@@ -125,6 +126,7 @@ export function EditorPane({
   const [content, setContent] = useState("");
   const [loadedFilePath, setLoadedFilePath] = useState<string | null>(null);
   useImperativeHandle(ref, () => ({
+    hasLoadError: errorMsg !== null,
     readText: () => {
       if (!filePath || loadedFilePath !== filePath || errorMsg) return null;
       return isDirty ? viewRef.current?.state.doc.toString() ?? null : baselineContent;

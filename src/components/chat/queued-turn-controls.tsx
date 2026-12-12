@@ -480,7 +480,7 @@ export function QueuedTurnsList({
             <button
               type="button"
               disabled={!!editingId}
-              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm active:bg-sel"
+              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-body-sm active:bg-sel"
             >
               <Clock size={16} aria-hidden className="shrink-0 text-muted-foreground" />
               {editingId ? "Editing queued message" : (
@@ -517,7 +517,7 @@ export function QueuedTurnsList({
                 const images = item.images?.length ?? 0;
                 return (
                   <li key={queuedId} data-testid="queued-turn-row">
-                    <div className="flex items-center text-sm text-muted-foreground">
+                    <div className="flex items-center text-body-sm text-muted-foreground">
                       <span className="mr-auto">{saved ? "Saved" : "Queued"} · {index + 1} of {ids.length}</span>
                       {images > 0 && <span>{images} image{images > 1 ? "s" : ""}</span>}
                       {ids.length > 1 && (
@@ -541,7 +541,7 @@ export function QueuedTurnsList({
                         </>
                       )}
                     </div>
-                    {attributionText(item) && <div className="text-sm text-muted-foreground">{attributionText(item)}</div>}
+                    {attributionText(item) && <div className="text-body-sm text-muted-foreground">{attributionText(item)}</div>}
                     <p className="my-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
                     <div className="flex flex-wrap items-center">{actionsFor(item)}</div>
                   </li>

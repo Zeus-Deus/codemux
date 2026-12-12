@@ -123,13 +123,13 @@ export function useVisibleSidebarDraftCount(
   frozenActive: FrozenActiveDraftRow,
 ): number {
   const activeDraftId = frozenActive.draftId;
-  const textDraftCount = useChatDraftStore((state) => {
+  const contentDraftCount = useChatDraftStore((state) => {
     let count = 0;
     for (const draft of Object.values(state.draftsById)) {
       if (draft.draftId === activeDraftId) continue;
       if (!isDraftLifecycleVisible(draft)) continue;
       if (!draftMatchesFilter(draft, catalog, filterPath)) continue;
-      if (draft.inputDraft.trim().length > 0) count += 1;
+      if (chatDraftHasUserContent(draft)) count += 1;
     }
     return count;
   });
@@ -140,7 +140,7 @@ export function useVisibleSidebarDraftCount(
           draft.draftId !== activeDraftId &&
           isDraftLifecycleVisible(draft) &&
           draftMatchesFilter(draft, catalog, filterPath) &&
-          draft.inputDraft.trim().length === 0,
+          !chatDraftHasUserContent(draft),
       )
       .map((draft) => draft.threadId)
       .sort()
@@ -162,7 +162,7 @@ export function useVisibleSidebarDraftCount(
     }
     return count;
   });
-  return textDraftCount + attachmentOnlyDraftCount + (frozenActive.row ? 1 : 0);
+  return contentDraftCount + attachmentOnlyDraftCount + (frozenActive.row ? 1 : 0);
 }
 
 export interface SidebarDraftRowData {

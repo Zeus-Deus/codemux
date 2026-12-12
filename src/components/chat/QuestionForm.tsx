@@ -617,7 +617,7 @@ function OptionChoice({
     return (
       <div>
         {choice}
-        <details className="text-sm text-muted-foreground">
+        <details className="text-body-sm text-muted-foreground">
           <summary className="flex min-h-11 items-center px-3 font-medium">Preview {label}</summary>
           <pre className="whitespace-pre-wrap px-3 pb-2 font-mono">{preview}</pre>
         </details>
