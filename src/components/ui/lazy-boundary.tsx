@@ -1,6 +1,9 @@
 import {
   Component,
   Suspense,
+  useLayoutEffect,
+  useState,
+  type ComponentType,
   type ErrorInfo,
   type ReactNode,
 } from "react";
@@ -81,16 +84,13 @@ class ChunkErrorBoundary extends Component<
   }
 }
 
-/** Shared loading/error contract for route, overlay, and pane chunks. */
-export function LazyBoundary({
-  children,
+function Loading({
   label,
   className,
   presentation = "surface",
-  open,
-}: LazyBoundaryProps) {
+}: Omit<LazyBoundaryProps, "children" | "open">) {
   const overlay = presentation === "overlay";
-  const loading = (
+  return (
     <div
       role="status"
       aria-label={`Loading ${label}`}
@@ -117,7 +117,16 @@ export function LazyBoundary({
       </span>
     </div>
   );
+}
 
+/** Shared loading/error contract for route, overlay, and pane chunks. */
+export function LazyBoundary({
+  children,
+  label,
+  className,
+  presentation,
+  open,
+}: LazyBoundaryProps) {
   return (
     <ChunkErrorBoundary
       key={label}
@@ -126,7 +135,60 @@ export function LazyBoundary({
       presentation={presentation}
       open={open}
     >
-      <Suspense fallback={open === false ? null : loading}>{children}</Suspense>
+      <Suspense fallback={open === false ? null : (
+        <Loading label={label} className={className} presentation={presentation} />
+      )}>
+        {children}
+      </Suspense>
     </ChunkErrorBoundary>
   );
+}
+
+/** Suspense can hold a resolved chunk behind its fallback for ~300 ms.
+ * The first pane owns keyboard input. Share the import across mounts and
+ * allow the owner to commit as soon as its code is available. */
+export function createPaneLoader<T>(load: () => Promise<T>) {
+  type Result = { value: T } | { error: unknown };
+  let ready: Result | undefined;
+  let request: Promise<Result> | undefined;
+
+  return function usePaneModule(enabled = true) {
+    const [result, setResult] = useState(ready);
+    useLayoutEffect(() => {
+      if (!enabled || result) return;
+      let active = true;
+      request ??= load().then(
+        (value) => (ready = { value }),
+        (error: unknown) => (ready = { error }),
+      );
+      void request.then((loaded) => {
+        if (active) setResult(loaded);
+      });
+      return () => {
+        active = false;
+      };
+    }, [enabled, result]);
+    if (result && "error" in result) throw result.error;
+    return result?.value;
+  };
+}
+
+export function lazyPane<P extends object>(
+  label: string,
+  load: () => Promise<ComponentType<P>>,
+) {
+  const usePane = createPaneLoader(load);
+
+  function Content(props: P) {
+    const Pane = usePane();
+    return Pane ? <Pane {...props} /> : <Loading label={label} className="h-full" />;
+  }
+
+  return function LazyPane(props: P) {
+    return (
+      <LazyBoundary label={label} className="h-full">
+        <Content {...props} />
+      </LazyBoundary>
+    );
+  };
 }

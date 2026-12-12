@@ -635,34 +635,34 @@ export function Composer({
     textareaRef.current?.focus({ preventScroll: true });
   }, [focusOnMount]);
 
-  // Auto-grow textarea from the resting min up to ~10 rows.
+  // Native field sizing grows and shrinks during normal layout. Older
+  // WebKit needs a scrollHeight measurement, including when a hidden
+  // composer becomes visible or the phone rotates.
+  const nativeSizing = typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content");
+  const resizeTextarea = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el || nativeSizing) return;
+    el.style.height = "auto";
+    const height = el.scrollHeight;
+    if (height) el.style.height = `${Math.min(height, MAX_ROWS_APPROX_PX)}px`;
+    if (mirrorRef.current) mirrorRef.current.scrollTop = el.scrollTop;
+  }, [nativeSizing]);
+  useLayoutEffect(resizeTextarea, [draft, resizeTextarea]);
   useEffect(() => {
     const el = textareaRef.current;
-    if (!el) return;
-    const resize = () => {
-      if (!el.getBoundingClientRect().width) return;
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, MAX_ROWS_APPROX_PX)}px`;
-      const mirror = mirrorRef.current;
-      if (mirror) mirror.scrollTop = el.scrollTop;
-    };
-    resize();
-    // A phone keeps chat mounted behind the workspace list. Re-measure when
-    // it becomes visible or rotates, without reacting to our height writes.
-    let previousWidth = el.getBoundingClientRect().width;
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-      const width = el.getBoundingClientRect().width;
-      if (width !== previousWidth) { previousWidth = width; resize(); }
+    if (!el || nativeSizing || typeof ResizeObserver === "undefined") return;
+    let previousWidth = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (width === previousWidth) return;
+      previousWidth = width;
+      if (width) resizeTextarea();
     });
-    observer?.observe(el);
-    return () => observer?.disconnect();
-  }, [draft]);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [nativeSizing, resizeTextarea]);
 
-  // Forward the textarea's scroll position to the mirror layer. We can't
-  // attach `onScroll` declaratively in JSX inside the existing handlers
-  // because the textarea is the scrolling element; the React event still
-  // fires but we keep this in a stable callback so the JSX edit stays
-  // small.
+  // Keep the optional highlight layer aligned when the textarea scrolls.
   const handleTextareaScroll = useCallback(() => {
     const ta = textareaRef.current;
     const mirror = mirrorRef.current;
@@ -1148,6 +1148,13 @@ export function Composer({
       }),
     [draft, caretAtEnd, providerCommandItems, hasActiveGoal],
   );
+
+  // Let the textarea paint plain text directly. Only special tokens
+  // and argument hints need a second, synchronized layer of glyphs.
+  const showHighlights = argumentGhost !== null || highlightSegments.some((seg) => seg.kind !== "plain");
+  useLayoutEffect(() => {
+    if (showHighlights) handleTextareaScroll();
+  }, [showHighlights, handleTextareaScroll]);
 
   // Keep highlighted item valid: if the current highlight no longer
   // matches the filter, jump to the first visible item. This also
@@ -3529,7 +3536,7 @@ export function Composer({
                   identical padding/font/line-height so cursor and mirror
                   stay glued together at every position.
                 */}
-                <div
+                {showHighlights && <div
                   ref={mirrorRef}
                   aria-hidden
                   data-testid="composer-highlight-mirror"
@@ -3690,7 +3697,7 @@ export function Composer({
                       {argumentGhost}
                     </span>
                   )}
-                </div>
+                </div>}
                 <textarea
                   ref={textareaRef}
                   data-composer-input
@@ -3741,9 +3748,8 @@ export function Composer({
                     // otherwise made this box a few px too tall.
                     "relative block w-full resize-none bg-transparent",
                     COMPOSER_TEXT_LAYOUT,
-                    // Transparent text — the colored mirror behind shows
-                    // through. Caret stays visible via `caret-foreground`.
-                    "text-transparent caret-foreground",
+                    "[field-sizing:content] caret-foreground",
+                    showHighlights ? "text-transparent" : "text-foreground",
                     "placeholder:text-subtle-foreground",
                     "outline-none",
                   )}

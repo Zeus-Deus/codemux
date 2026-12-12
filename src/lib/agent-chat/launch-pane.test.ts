@@ -6,11 +6,13 @@ vi.mock("@/tauri/commands", () => ({
 
 import { agentChatCreatePane } from "@/tauri/commands";
 import { useProviderRuntimeIntent } from "@/stores/provider-runtime-intent-store";
+import { useSettingsStore } from "@/stores/settings-store";
 import { launchAgentChatPane } from "./launch-pane";
 
 describe("launchAgentChatPane", () => {
   beforeEach(() => {
     useProviderRuntimeIntent.getState().reset();
+    useSettingsStore.setState({ settings: {} });
     vi.mocked(agentChatCreatePane).mockClear();
   });
 
@@ -47,10 +49,19 @@ describe("launchAgentChatPane", () => {
     );
   });
 
-  it("treats a null provider as the pane's Claude default", async () => {
+  it("uses the automatic Claude fallback when nothing else is configured", async () => {
     await launchAgentChatPane("ws-1", null, "/repo");
     expect(useProviderRuntimeIntent.getState().providers.claude).toBe(true);
     expect(useProviderRuntimeIntent.getState().providers.codex).toBeUndefined();
-    expect(agentChatCreatePane).toHaveBeenCalledWith("ws-1", null, "/repo");
+    expect(agentChatCreatePane).toHaveBeenCalledWith("ws-1", "claude", "/repo");
+  });
+
+  it("records intent only for the chosen default and leaves explicit providers alone", async () => {
+    useSettingsStore.setState({ settings: { "chat.default_provider": "codex" } });
+    await launchAgentChatPane("ws-1", null, "/repo");
+    expect(useProviderRuntimeIntent.getState().providers).toEqual({ codex: true });
+    expect(agentChatCreatePane).toHaveBeenLastCalledWith("ws-1", "codex", "/repo");
+    await launchAgentChatPane("ws-1", "claude", "/repo", null, "existing");
+    expect(agentChatCreatePane).toHaveBeenLastCalledWith("ws-1", "claude", "/repo", null, "existing");
   });
 });

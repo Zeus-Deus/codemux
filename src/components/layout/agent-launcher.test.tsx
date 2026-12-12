@@ -398,6 +398,17 @@ describe("AgentLauncher", () => {
     expect(mocks.applyPreset).not.toHaveBeenCalled();
   });
 
+  it("leaves focus available to the chat when Enter selects it", async () => {
+    const user = userEvent.setup();
+    render(<AgentLauncher workspace={makeWorkspace()} />);
+    const trigger = screen.getByRole("button", { name: "Launch an agent" });
+    await user.click(trigger);
+    await user.type(screen.getByRole("combobox"), "chat agent{Enter}");
+    await waitFor(() => expect(mocks.agentChatCreatePane).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(trigger).not.toHaveFocus();
+  });
+
   it("applies a CLI preset in a new tab when chosen", () => {
     render(<AgentLauncher workspace={makeWorkspace()} />);
     openLauncher();

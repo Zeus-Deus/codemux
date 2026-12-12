@@ -15,7 +15,7 @@ vi.mock("@/tauri/commands", async (importOriginal) => ({
   }),
 }));
 
-import type { ProviderAccount } from "@/tauri/commands";
+import { listChatProviderCapabilities, type ProviderAccount } from "@/tauri/commands";
 import type { ChatModelInfo, ProviderChatCapabilities } from "@/tauri/types";
 import { resetProviderCapabilities, useProviderCapabilities } from "@/stores/provider-capabilities-store";
 import { useProviderAccounts } from "@/stores/provider-accounts-store";
@@ -56,11 +56,28 @@ const account = (id: string, label: string | null): ProviderAccount => ({
 });
 
 beforeEach(() => {
+  vi.mocked(listChatProviderCapabilities).mockClear();
   lookupFails.current = false;
   resetProviderCapabilities();
   useProviderAccounts.setState({ accounts: [account("default", null), account("codex-work", "Work")], picks: {} });
 });
 afterEach(cleanup);
+
+it("keeps a restored extra account isolated until the user interacts", async () => {
+  useProviderCapabilities.setState({ codex: CAPS });
+  const { result, rerender } = renderHook(
+    (intent: boolean) => useNativeCapabilities("codex", "t1", intent),
+    { initialProps: false },
+  );
+  await waitFor(() => expect(result.current.accountId).toBe("codex-work"));
+  expect(result.current.caps).toBeNull();
+  expect(listChatProviderCapabilities).not.toHaveBeenCalled();
+  rerender(true);
+  await waitFor(() => expect(result.current.caps?.models[0].id).toBe("gpt-work"));
+  expect(listChatProviderCapabilities).toHaveBeenCalledTimes(1);
+  rerender(false);
+  expect(result.current.caps?.models[0].id).toBe("gpt-work");
+});
 
 it("a chat on an extra account sees that account's catalog, not the CLI sign-in's error", async () => {
   // The CLI sign-in is signed out.

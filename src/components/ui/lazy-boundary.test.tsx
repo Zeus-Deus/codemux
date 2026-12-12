@@ -1,7 +1,7 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { LazyBoundary } from "./lazy-boundary";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { createPaneLoader, LazyBoundary, lazyPane } from "./lazy-boundary";
 
 afterEach(() => {
   cleanup();
@@ -12,6 +12,54 @@ const pending = new Promise<never>(() => {});
 function SuspendedChild(): never {
   throw pending;
 }
+
+describe("lazyPane", () => {
+  it("defers conversation code until needed and reuses a completed load after cancellation", async () => {
+    let finish!: (value: string) => void;
+    const load = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const useView = createPaneLoader(load);
+    function Chat({ needed }: { needed: boolean }) {
+      const view = useView(needed);
+      return <div>{view ?? "Draft"}</div>;
+    }
+    const view = render(<Chat needed={false} />);
+    expect(load).not.toHaveBeenCalled();
+    view.rerender(<Chat needed />);
+    view.rerender(<Chat needed={false} />);
+    await act(async () => { finish("Ready"); });
+    expect(screen.getByText("Draft")).toBeVisible();
+    view.rerender(<Chat needed />);
+    expect(await screen.findByText("Ready")).toBeVisible();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("shares the import and mounts only the current pane as soon as it resolves", async () => {
+    function Input({ id }: { id: string }) {
+      return <input aria-label={id} />;
+    }
+    let finish!: (value: typeof Input) => void;
+    const load = vi.fn(() => new Promise<typeof Input>((resolve) => { finish = resolve; }));
+    const Pane = lazyPane("agent chat", load);
+    expect(load).not.toHaveBeenCalled();
+    const view = render(<Pane key="first" id="first" />);
+    expect(screen.getByRole("status", { name: "Loading agent chat" })).toBeVisible();
+    view.rerender(<Pane key="second" id="second" />);
+    await act(async () => { finish(Input); });
+    expect(screen.getByRole("textbox", { name: "second" })).toBeVisible();
+    expect(screen.queryByLabelText("first")).not.toBeInTheDocument();
+    view.rerender(<Pane key="third" id="third" />);
+    expect(screen.getByRole("textbox", { name: "third" })).toBeVisible();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("offers the same recovery when a pane import fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const Pane = lazyPane("terminal", async () => { throw new Error("offline"); });
+    render(<Pane />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load terminal.");
+    expect(screen.getByRole("button", { name: "Reload Codemux" })).toBeEnabled();
+  });
+});
 
 describe("LazyBoundary", () => {
   it("shows an accessible loading fallback while a child suspends", () => {

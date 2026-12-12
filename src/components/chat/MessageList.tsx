@@ -1176,6 +1176,13 @@ export const MessageList = memo(function MessageList({
     slots,
   ]);
 
+  // LegendList hides its rows until the initial scroll finishes. A new
+  // first prompt already starts at the top and the send anchor positions
+  // it. Keep the end scroll for history and already-positioned remounts.
+  const [initialScrollAtEnd] = useState(
+    () => anchoredEndSpace?.anchorIndex !== 0 || positionedRef.current === sendNonce,
+  );
+
   // Whether the glide currently stands in for LegendList's own end pin.
   const glideReplacesPinRef = useRef(false);
   glideReplacesPinRef.current =
@@ -1801,7 +1808,7 @@ export const MessageList = memo(function MessageList({
         alwaysRender={
           alwaysRenderKeys.length > 0 ? { keys: alwaysRenderKeys } : undefined
         }
-        initialScrollAtEnd
+        initialScrollAtEnd={initialScrollAtEnd}
         anchoredEndSpace={anchoredEndSpace}
         // Follow-the-tail and anchor-the-new-turn are two different targets
         // for the same viewport, so they must not both be live. While an
