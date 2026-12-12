@@ -3447,6 +3447,7 @@ pub(crate) mod tests {
             .create_async()
             .await;
         let handle = OpenCodeServerHandle {
+            _lease: Default::default(),
             base_url: server.url(),
             server_password: "pw".into(),
             api: super::super::api::OpenCodeApi::V2,
@@ -3473,6 +3474,7 @@ pub(crate) mod tests {
             .create_async()
             .await;
         let handle = OpenCodeServerHandle {
+            _lease: Default::default(),
             base_url: server.url(),
             server_password: "pw".into(),
             api: super::super::api::OpenCodeApi::V2,
@@ -3628,6 +3630,7 @@ pub(crate) mod tests {
             .create_async()
             .await;
         let handle = OpenCodeServerHandle {
+            _lease: Default::default(),
             base_url: backend.url(),
             server_password: "pw".into(),
             api: super::super::api::OpenCodeApi::V2,
@@ -3883,6 +3886,7 @@ pub(crate) mod tests {
         let (tx, rx) = broadcast::channel(64);
         let (ready_sender, ready) = tokio::sync::watch::channel(true);
         let handle = OpenCodeServerHandle {
+            _lease: Default::default(),
             base_url,
             server_password: password,
             api,
@@ -4018,6 +4022,7 @@ pub(crate) mod tests {
             .create_async()
             .await;
         let server = OpenCodeServerHandle {
+            _lease: Default::default(),
             base_url: server.url(),
             server_password: "fixture".into(),
             api: super::super::api::OpenCodeApi::V2,
@@ -7028,6 +7033,7 @@ mod all_provider_gateway_readiness_tests {
             .create_async()
             .await;
         let handle = OpenCodeServerHandle {
+            _lease: Default::default(),
             base_url: server.url(),
             server_password: "test-password".into(),
             api: super::super::api::OpenCodeApi::V2,
