@@ -36,55 +36,47 @@ describe.each(["dark", "light"] as const)("%s Omarchy palette", (scheme) => {
   });
 });
 
-it("layers the shell with Omarchy's own shades and derives them when absent", () => {
-  const colors = { ...fallbackTheme, background: "#1a1b26", foreground: "#a9b1d6", accent: "#7aa2f7" };
-  const surfaces = { dark_background: "#13141c", selection: "#292e42", muted: "#414868" };
-  const { roles } = omarchyToTheme({ name: "Tokyo Night", scheme: "dark", colors, surfaces });
-  expect(roles.sidebar).toBe(surfaces.dark_background);
-  expect(roles.sidebarAccent).toBe(surfaces.selection);
-  expect(roles.input).toBe(surfaces.muted);
-  // Hairlines stay a quiet step off the canvas, well below Omarchy's muted text shade.
-  expect(contrastRatio(roles.border, roles.background)).toBeLessThan(contrastRatio(surfaces.muted, roles.background));
-  expect(contrastRatio(roles.sidebarBorder, roles.sidebar)).toBeLessThan(contrastRatio(surfaces.muted, roles.sidebar));
+it("layers the shell on Omarchy's shell control ladder", () => {
+  // Starship, with the values Omarchy's themed templates render for it.
+  const colors = { ...fallbackTheme, background: "#1c1c1e", foreground: "#f5f5f7", accent: "#ff9f0a" };
+  const { roles } = omarchyToTheme({ name: "Starship", scheme: "dark", colors });
+  expect(roles.popover).toBe("#1c1c1e"); // surfaceOverlay
+  expect(roles.sidebar).toBe("#1c1c1e"); // sidebar
+  expect(roles.card).toBe("#252527"); // surfaceRaised
+  expect(roles.secondary).toBe("#2d2d2f"); // secondary, row hover
+  expect(roles.border).toBe("#363638"); // border
+  expect(roles.sidebarBorder).toBe("#363638"); // sidebarBorder
+  expect(roles.accent).toBe("#434345"); // highlighted and selected rows
+  expect(roles.sidebarAccent).toBe("#434345"); // sidebarRowSelected
+  expect(roles.input).toBe("#737375"); // input
   for (const surface of [roles.background, roles.sidebar]) {
     expect(contrastRatio(roles.mutedForeground, surface)).toBeGreaterThanOrEqual(4.5);
   }
+  expect(contrastRatio(roles.accentForeground, roles.accent)).toBeGreaterThanOrEqual(4.5);
   expect(contrastRatio(roles.sidebarAccentForeground, roles.sidebarAccent)).toBeGreaterThanOrEqual(4.5);
-  // Raised surfaces climb T3 Code's ramp off the canvas: card < muted < secondary < accent.
-  const lift = (color: string) => contrastRatio(color, roles.background);
-  expect(lift(roles.card)).toBeLessThan(lift(roles.muted));
-  expect(lift(roles.muted)).toBeLessThan(lift(roles.secondary));
-  expect(lift(roles.secondary)).toBeLessThan(lift(roles.accent));
-  // Menus sit just off the canvas, darker than every raised surface, so the highlight reads on them.
-  expect(lift(roles.popover)).toBeGreaterThan(1);
-  expect(lift(roles.popover)).toBeLessThan(lift(roles.card));
-
-  const derived = omarchyToTheme({ name: "Bare", scheme: "dark", colors }).roles;
-  expect(derived.sidebar).not.toBe(derived.background);
-  expect(contrastRatio(derived.sidebar, "#000000")).toBeLessThan(contrastRatio(derived.background, "#000000"));
 });
 
-it("tints raised surfaces with the accent's hue, as T3 Code does, but keeps menus dark", () => {
-  // Retro 82: a warm orange accent on a navy canvas gives warm cards, not navy ones.
-  const colors = { ...fallbackTheme, background: "#05182e", foreground: "#f6dcac", accent: "#faa968" };
-  const { roles } = omarchyToTheme({ name: "Retro 82", scheme: "dark", colors });
-  const accentHue = hexToOklch(colors.accent).h;
-  for (const surface of [roles.card, roles.secondary, roles.accent]) {
-    expect(Math.abs(hexToOklch(surface).h - accentHue)).toBeLessThan(8);
-  }
-  // Starship: an orange accent must not brown the command palette and menus;
-  // they stay in the canvas's family and the orange moves to the highlight.
+it("keeps surfaces and highlights neutral and the accent off them, as Omarchy's shell does", () => {
+  // Starship: an amber accent on a graphite canvas. Menus, their highlighted
+  // rows and the hover/selected fill stay graphite; amber is only the primary.
   const starship = { ...fallbackTheme, background: "#1c1c1e", foreground: "#f5f5f7", accent: "#ff9f0a" };
-  const menus = omarchyToTheme({ name: "Starship", scheme: "dark", colors: starship }).roles;
-  expect(hexToOklch(menus.popover).C).toBeLessThan(0.01);
-  expect(contrastRatio(menus.popover, starship.background)).toBeLessThan(1.25);
-  expect(Math.abs(hexToOklch(menus.accent).h - hexToOklch(starship.accent).h)).toBeLessThan(8);
-  expect(roles.background).toBe(colors.background);
-  expect(roles.foreground).toBe(colors.foreground);
+  const { roles } = omarchyToTheme({ name: "Starship", scheme: "dark", colors: starship });
+  for (const surface of [roles.popover, roles.card, roles.muted, roles.secondary, roles.accent, roles.sidebarAccent]) {
+    expect(hexToOklch(surface).C).toBeLessThan(0.01);
+  }
+  expect(contrastRatio(roles.popover, starship.background)).toBeLessThan(1.25);
+  expect(roles.primary).toBe(starship.accent);
+  expect(roles.ring).toBe(starship.accent);
 
-  // A neutral accent has no hue to carry, so surfaces stay in the canvas's family.
-  const neutral = omarchyToTheme({ name: "Mono", scheme: "dark", colors: { ...colors, accent: "#8d8d8d" } }).roles;
-  expect(Math.abs(hexToOklch(neutral.card).h - hexToOklch(colors.background).h)).toBeLessThan(8);
+  // Retro 82: a warm accent on a navy canvas keeps navy surfaces, not orange ones.
+  const retro = { ...fallbackTheme, background: "#05182e", foreground: "#f6dcac", accent: "#faa968" };
+  const navy = omarchyToTheme({ name: "Retro 82", scheme: "dark", colors: retro }).roles;
+  const accentHue = hexToOklch(retro.accent).h;
+  for (const surface of [navy.card, navy.secondary, navy.accent]) {
+    expect(Math.abs(hexToOklch(surface).h - accentHue)).toBeGreaterThan(30);
+  }
+  expect(navy.background).toBe(retro.background);
+  expect(navy.foreground).toBe(retro.foreground);
 });
 
 it("keeps Omarchy's own terminal cursor and selection", () => {
@@ -102,13 +94,4 @@ it("keeps Omarchy's own terminal cursor and selection", () => {
   // A partial pair falls back to derived colors rather than mixing the two.
   const partial = parseCustomTheme({ ...JSON.parse(serializeTheme(theme)), terminal: { cursor: "#ffffff" } });
   expect(partial?.terminal).toBeUndefined();
-});
-
-it("caps a loud Omarchy muted shade on control outlines", () => {
-  // Vantablack's muted is #7a7a7a on pure black: fine for text, glaring as an outline.
-  const colors = { ...fallbackTheme, background: "#000000", foreground: "#ffffff", accent: "#8d8d8d" };
-  const surfaces = { dark_background: "#090909", selection: "#1a1a1a", muted: "#7a7a7a" };
-  const { roles } = omarchyToTheme({ name: "Vantablack", scheme: "dark", colors, surfaces });
-  expect(contrastRatio(roles.input, roles.background)).toBeLessThanOrEqual(2.5);
-  expect(contrastRatio(roles.input, roles.background)).toBeGreaterThan(contrastRatio(roles.border, roles.background));
 });

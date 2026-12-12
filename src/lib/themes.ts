@@ -1,6 +1,7 @@
 import type { ThemeColors } from "@/tauri/types";
 import { syncWindowBackground } from "@/lib/window-background";
 import { isRecord } from "@/lib/is-record";
+import { syncBrowserChrome } from "@/lib/browser-chrome";
 
 export const THEME_FILE_VERSION = 1 as const;
 export const THEME_BOOT_STORAGE_KEY = "codemux:appearance-theme:v1";
@@ -1357,11 +1358,14 @@ export function applyTheme(theme: ThemeDefinition, options: { animate?: boolean;
     void root.offsetHeight;
     requestAnimationFrame(() => root.classList.remove("no-transitions"));
   }
+  const background = normalizeColor(theme.roles.background);
+  // Browser chrome follows whatever is on screen, previews included, so the
+  // status bar never frames the page in a different colour.
+  if (background) syncBrowserChrome(background);
   if (options.persist !== false) {
     persistBootTheme(theme);
     // Previews (`persist: false`) deliberately don't repaint the OS window:
     // the palette they show is not the one the next launch will boot into.
-    const background = normalizeColor(theme.roles.background);
     if (background) syncWindowBackground(background);
   }
   notifyActiveTheme(theme);

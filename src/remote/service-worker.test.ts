@@ -17,7 +17,10 @@ beforeEach(() => {
       handlers[name] = callback;
     },
     skipWaiting: vi.fn(),
-    registration: { showNotification: vi.fn().mockResolvedValue(undefined) },
+    registration: {
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      getNotifications: vi.fn().mockResolvedValue([{}, {}]),
+    },
     clients: {
       claim: vi.fn(),
       matchAll: vi.fn().mockResolvedValue([]),
@@ -66,10 +69,75 @@ it("does not navigate a notification to another origin", async () => {
     "https://app.codemux.org/",
   );
 });
-it("focuses an exact matching destination without creating another window", async () => {
-  const focus = vi.fn();
+it("shows a badged, re-alerting notification and mirrors the count on the app icon", async () => {
+  worker.navigator = {
+    setAppBadge: vi.fn().mockResolvedValue(undefined),
+    clearAppBadge: vi.fn().mockResolvedValue(undefined),
+  };
+  let done: Promise<unknown> | undefined;
+  handlers.push({
+    data: { json: () => ({ title: "Ready", tag: "pane-1" }) },
+    waitUntil: (promise: Promise<unknown>) => {
+      done = promise;
+    },
+  });
+  await done;
+  expect(worker.registration.showNotification).toHaveBeenCalledWith(
+    "Ready",
+    expect.objectContaining({
+      badge: "/icons/badge-96.png",
+      tag: "pane-1",
+      renotify: true,
+    }),
+  );
+  expect(worker.navigator.setAppBadge).toHaveBeenCalledWith(2);
+});
+it("still shows the notification where the Badging API is missing", async () => {
+  let done: Promise<unknown> | undefined;
+  handlers.push({
+    data: { json: () => ({}) },
+    waitUntil: (promise: Promise<unknown>) => {
+      done = promise;
+    },
+  });
+  await expect(done).resolves.toBeUndefined();
+  expect(worker.registration.showNotification).toHaveBeenCalledOnce();
+});
+it("routes a tap into the open app window instead of opening a duplicate", async () => {
+  const other = { url: "https://app.codemux.org/", focused: false, focus: vi.fn(), postMessage: vi.fn() };
+  const visible = {
+    url: "https://app.codemux.org/?device=a",
+    focused: false,
+    visibilityState: "visible",
+    focus: vi.fn().mockResolvedValue(undefined),
+    postMessage: vi.fn(),
+  };
+  worker.clients.matchAll.mockResolvedValue([other, visible]);
+  let done: Promise<unknown> | undefined;
+  handlers.notificationclick({
+    notification: {
+      close: vi.fn(),
+      data: { url: "https://app.codemux.org/?device=a&workspace=b&pane=c" },
+    },
+    waitUntil: (promise: Promise<unknown>) => {
+      done = promise;
+    },
+  });
+  await done;
+  expect(visible.focus).toHaveBeenCalledOnce();
+  expect(visible.postMessage).toHaveBeenCalledWith({
+    type: "codemux:notification-click",
+    url: "https://app.codemux.org/?device=a&workspace=b&pane=c",
+  });
+  expect(other.postMessage).not.toHaveBeenCalled();
+  expect(worker.clients.openWindow).not.toHaveBeenCalled();
+});
+it("prefers an exact matching destination and routes even when focus is refused", async () => {
+  const focus = vi.fn().mockRejectedValue(new Error("not allowed"));
+  const postMessage = vi.fn();
   worker.clients.matchAll.mockResolvedValue([
-    { url: "https://app.codemux.org/?device=a&workspace=b", focus },
+    { url: "https://app.codemux.org/", focused: true, focus: vi.fn(), postMessage: vi.fn() },
+    { url: "https://app.codemux.org/?device=a&workspace=b", focus, postMessage },
   ]);
   let done: Promise<unknown> | undefined;
   handlers.notificationclick({
@@ -83,6 +151,7 @@ it("focuses an exact matching destination without creating another window", asyn
   });
   await done;
   expect(focus).toHaveBeenCalledOnce();
+  expect(postMessage).toHaveBeenCalledOnce();
   expect(worker.clients.openWindow).not.toHaveBeenCalled();
 });
 it("shows an offline screen without caching workspace data and leaves API requests alone", async () => {
@@ -97,7 +166,11 @@ it("shows an offline screen without caching workspace data and leaves API reques
   const result = await response!;
   expect(result.status).toBe(503);
   expect(result.headers.get("Cache-Control")).toBe("no-store");
-  expect(await result.text()).toContain("You’re offline");
+  const html = await result.text();
+  expect(html).toContain("You’re offline");
+  // Themed from the app's stored palette and clear of the notch.
+  expect(html).toContain("codemux:appearance-theme:v1");
+  expect(html).toContain("env(safe-area-inset-top)");
   const respondWith = vi.fn();
   handlers.fetch({ request: { mode: "cors" }, respondWith });
   expect(respondWith).not.toHaveBeenCalled();

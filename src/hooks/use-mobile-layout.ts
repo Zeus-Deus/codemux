@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { softwareKeyboard } from "./use-software-keyboard";
 
 // Only browser clients adapt: resizing a native desktop window preserves its UI.
 export function mobileLayoutAvailable(): boolean {
@@ -38,27 +39,44 @@ export function useMobileViewport() {
     const root = document.documentElement;
     root.dataset.mobile = "true";
     const viewport = window.visualViewport;
-    const update = () => {
+    let frame: number | null = null;
+    const write = () => {
+      frame = null;
       // Pinch zoom must remain native; don't resize/reflow the application while zooming.
       if (viewport && Math.abs(viewport.scale - 1) > 0.01) return;
-      const height = viewport?.height ?? window.innerHeight;
-      root.style.setProperty("--mobile-height", `${height}px`);
-      root.style.setProperty("--mobile-top", `${viewport?.offsetTop ?? 0}px`);
-      root.dataset.keyboard =
-        window.innerHeight - height > 120 ? "true" : "false";
+      // iOS scrolls the visual viewport (offsetTop) while the keyboard
+      // animates in; the fixed shell follows both values. Writes are skipped
+      // when unchanged so a burst of identical events never restyles.
+      const height = `${viewport?.height ?? window.innerHeight}px`;
+      const top = `${Math.max(0, viewport?.offsetTop ?? 0)}px`;
+      if (root.style.getPropertyValue("--mobile-height") !== height) {
+        root.style.setProperty("--mobile-height", height);
+      }
+      if (root.style.getPropertyValue("--mobile-top") !== top) {
+        root.style.setProperty("--mobile-top", top);
+      }
+      const keyboard = softwareKeyboard.getSnapshot() ? "true" : "false";
+      if (root.dataset.keyboard !== keyboard) root.dataset.keyboard = keyboard;
     };
-    update();
-    viewport?.addEventListener("resize", update);
-    viewport?.addEventListener("scroll", update);
-    window.addEventListener("resize", update);
+    // A resize and a scroll usually land together; apply them in one frame.
+    const schedule = () => {
+      if (frame === null) frame = requestAnimationFrame(write);
+    };
+    const unsubscribe = softwareKeyboard.subscribe(schedule);
+    write();
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      unsubscribe();
       delete root.dataset.mobile;
       delete root.dataset.keyboard;
       root.style.removeProperty("--mobile-height");
       root.style.removeProperty("--mobile-top");
-      viewport?.removeEventListener("resize", update);
-      viewport?.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
     };
   }, [mobile]);
 }

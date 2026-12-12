@@ -2863,8 +2863,8 @@ export function SettingsView() {
               <SettingsCard className="mb-6">
                 <p className="text-body-sm text-muted-foreground leading-relaxed">
                   A <code className="font-mono text-label text-foreground">.codemux/config.json</code> file was found.
-                  Automatic setup and teardown use the commands saved below. The file supplies
-                  worktree include patterns and commands for Re-run setup and Run.
+                  Setup, teardown, Re-run setup and Run use only the commands saved below. The file
+                  supplies worktree include patterns.
                 </p>
               </SettingsCard>
             )}
@@ -3165,14 +3165,14 @@ export function SettingsView() {
       {mobile && (
         <>
           <WindowChrome />
-          <div className="flex shrink-0 items-center gap-2 px-3 pt-7 pb-2">
+          <div data-mobile-page-header className="flex shrink-0 items-center gap-2 px-3 pt-7 pb-2">
             {closeButton}
             <span className="text-body font-semibold text-foreground">Settings</span>
             <SettingsSyncIndicator />
           </div>
           <select
             aria-label="Settings page"
-            className="mobile-pane-picker"
+            className="mobile-pane-picker self-start"
             value={activePage}
             onChange={(e) => setActivePage(e.target.value)}
           >

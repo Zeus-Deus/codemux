@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use crate::json_rpc_child::{JsonRpcChild, RpcChildError, SpawnConfig};
 
 use super::http_client::{HttpMcpClient, HttpRequestAdmission};
-use super::{McpServerConfig, McpTransport};
+use super::{McpConfigSource, McpServerConfig, McpTransport};
 
 /// The revision this client offers in `initialize`. A server answers with it
 /// or with another revision it supports; Codemux's own `codemux mcp` accepts
@@ -238,7 +238,18 @@ pub(crate) async fn start_mcp_server_cancellable<G: Send>(
     // Release the guards before the potentially long MCP handshake.
     drop(spawn_guards);
     let child = match spawned {
-        Ok(c) => Arc::new(c),
+        Ok(c) => {
+            // The built-in server (the Codemux source marks it, see
+            // `codemux_self_config`) relays in-app chats' Codemux tools to the
+            // control socket only after the registry applied the chat's
+            // ceiling, so the socket may give it Machine-class commands.
+            if config.sources.contains(&McpConfigSource::Codemux) {
+                if let Some(pid) = c.pid() {
+                    crate::control_identity::register_relay_process(pid);
+                }
+            }
+            Arc::new(c)
+        }
         Err(err) => {
             return McpServerHandle {
                 stderr_tail: stderr_tail_from(&err),
@@ -639,7 +650,6 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::McpConfigSource;
 
     fn make_config(id: &str, name: &str, transport: McpTransport) -> McpServerConfig {
         McpServerConfig {

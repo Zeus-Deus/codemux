@@ -334,7 +334,7 @@ fn dirty_files(cwd: &Path, include_untracked: bool) -> Result<Vec<String>, Strin
 /// `(additions, deletions, commits)` on `HEAD` since `base`.
 fn branch_stats(worktree: &Path, base: &str) -> Result<(u32, u32, u32), String> {
     let range = format!("{base}..HEAD");
-    let numstat = git(worktree, &["diff", "--numstat", &format!("{base}...HEAD")])?;
+    let numstat = git(worktree, &["diff", "--no-ext-diff", "--no-textconv", "--numstat", &format!("{base}...HEAD")])?;
     let (mut additions, mut deletions) = (0u32, 0u32);
     for line in numstat.lines() {
         let mut parts = line.split_whitespace();

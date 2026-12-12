@@ -191,9 +191,50 @@ pub(crate) fn register_agent_process(pid: u32) {
     let _ = pid;
 }
 
+/// Records this app's own `codemux-self` MCP child, which relays in-app
+/// chats' Codemux tools to the socket after the registry applied each chat's
+/// ceiling (`native_relay_allowed`). Only that exact process is a relay; its
+/// descendants stay ordinary agent processes. Call it for nothing else: a
+/// relay may run Machine-class commands at its own access.
+pub(crate) fn register_relay_process(pid: u32) {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    relay::register(pid);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = pid;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod relay {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
+
+    /// Registered relays: pid to start time, so a reused pid is not one.
+    static RELAYS: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn register(pid: u32) {
+        let Some(start) = super::ancestry::start(pid) else { return };
+        let mut relays = RELAYS.lock().unwrap_or_else(PoisonError::into_inner);
+        // A relay is restarted, not multiplied: drop the ones that exited.
+        relays.retain(|pid, start| super::ancestry::start(*pid) == Some(*start));
+        relays.insert(pid, start);
+    }
+
+    pub(super) fn is(pid: u32) -> bool {
+        let registered = RELAYS.lock().unwrap_or_else(PoisonError::into_inner).get(&pid).copied();
+        registered.is_some_and(|start| super::ancestry::start(pid) == Some(start))
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert(pid: u32, start: u64) {
+        RELAYS.lock().unwrap_or_else(PoisonError::into_inner).insert(pid, start);
+    }
+}
+
 /// What a socket peer's live process ancestry says about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerAncestry {
+    /// This app's registered `codemux-self` relay process itself.
+    Relay,
     /// A registered agent process or one of its descendants.
     Agent,
     /// A live Git, gh or glab ancestor carries the agent marker (or hides its
@@ -225,8 +266,9 @@ pub(crate) fn is_agent_descendant(pid: u32) -> bool {
 /// Classifies a socket peer by its live ancestry (blocking: reads the OS
 /// process table).
 pub(crate) fn peer_ancestry(pid: u32) -> PeerAncestry {
+    // A relay is also a registered agent root, so it is checked first.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    { ancestry::status(pid) }
+    { if relay::is(pid) { PeerAncestry::Relay } else { ancestry::status(pid) } }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     { let _ = pid; PeerAncestry::Unattested }
 }
@@ -267,6 +309,11 @@ mod ancestry {
         // starttime (22).
         let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
         Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+    }
+
+    /// A live process's start time.
+    pub(super) fn start(pid: u32) -> Option<u64> {
+        stat(pid).map(|(_, start)| start)
     }
 
     pub(super) fn register(pid: u32) {
@@ -376,6 +423,14 @@ mod ancestry {
         let mut system = System::new();
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
         system
+    }
+
+    /// A live process's start time.
+    pub(super) fn start(pid: u32) -> Option<u64> {
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
+        process_start(&system, pid)
     }
 
     pub(super) fn register(pid: u32) {
@@ -617,7 +672,18 @@ pub(crate) enum SocketCaller {
     /// An agent process: registered ancestry or, with the lock off, the
     /// agent marker. Never `CallerKind::Agent`: the socket cannot know the
     /// chat's ceiling, so it rank-compares the process's own `access`.
-    Agent { kind: String, access: ControlAccess },
+    Agent {
+        kind: String,
+        access: ControlAccess,
+        /// Whether Machine-class commands are open to it at its own access:
+        /// only this app's `codemux-self` relay, which applied the chat's
+        /// ceiling before relaying, and a peer outside every registered
+        /// agent tree that only declares the marker (Claude Code in a
+        /// person's terminal). A process in a registered agent's tree
+        /// belongs to a chat or run whose ceiling the socket does not know,
+        /// so it never gets Machine, whatever access it asks for.
+        machine: bool,
+    },
 }
 
 impl SocketCaller {
@@ -651,8 +717,16 @@ impl SocketCaller {
                 ErrorCode::AccessDenied,
                 "This process runs under a marked Git, gh or glab command or claims to be an agent, so it can only read.",
             )),
-            // Machine-class legacy commands stay open to agents at their own
-            // access: full-access chats reach them through codemux-self.
+            Self::Agent { machine: false, .. } if required == Access::Machine => Err(ControlError::new(
+                ErrorCode::AccessDenied,
+                format!(
+                    "`{command}` changes workspaces on this machine outside any chat's sandbox. \
+                     Agent processes cannot run it directly; a full-access chat can use its own Codemux tools, \
+                     or ask the person."
+                ),
+            )),
+            // Machine-class legacy commands reach full-access chats through
+            // the codemux-self relay, which checked the chat's ceiling.
             Self::Agent { access, .. } => narrowed(command, required, *access),
             Self::OwnerLocked | Self::Unverified => narrowed(command, required, ControlAccess::ReadOnly),
         }
@@ -717,7 +791,8 @@ pub(crate) fn resolve_socket_caller(client: Option<ControlClient>, peer_pid: Opt
     classify(client, peer_pid, ancestry, owner)
 }
 
-/// Registered agent ancestry wins over any claim, then a marked Git ancestor.
+/// The registered relay and registered agent ancestry win over any claim,
+/// then a marked Git ancestor.
 /// This app process is the owner. Any other peer is the owner only with the
 /// lock off, or with the lock on and a valid proof; then an agent marker or
 /// a name can still only narrow it.
@@ -727,8 +802,11 @@ fn classify(client: Option<ControlClient>, peer_pid: Option<u32>, ancestry: Peer
     // The kind is only logged; bound what an arbitrary client may send.
     let marker = client.agent.map(|agent| AgentProcess::from_marker(&agent.kind).kind);
     match ancestry {
+        PeerAncestry::Relay => {
+            return SocketCaller::Agent { kind: marker.unwrap_or_else(|| "codemux-self".to_owned()), access, machine: true };
+        }
         PeerAncestry::Agent => {
-            return SocketCaller::Agent { kind: marker.unwrap_or_else(|| "process-tree".to_owned()), access };
+            return SocketCaller::Agent { kind: marker.unwrap_or_else(|| "process-tree".to_owned()), access, machine: false };
         }
         // A marked hook can outlive Git and lose its live ancestry; while the
         // ancestor lives, it is never the owner and the marker cannot grant
@@ -742,7 +820,7 @@ fn classify(client: Option<ControlClient>, peer_pid: Option<u32>, ancestry: Peer
         return if marker.is_some() { SocketCaller::Unverified } else { SocketCaller::OwnerLocked };
     }
     if let Some(kind) = marker {
-        return SocketCaller::Agent { kind, access };
+        return SocketCaller::Agent { kind, access, machine: true };
     }
     let name = client.name.as_deref().and_then(ClientName::parse);
     SocketCaller::Local(ControlCaller::local(name.as_ref(), access))
@@ -982,18 +1060,22 @@ mod tests {
         let owner = SocketCaller::owner();
         let supervised = SocketCaller::Local(ControlCaller::local(Some(&named), Supervised));
         let read_only = SocketCaller::Local(ControlCaller::local(Some(&named), ReadOnly));
-        let agent = SocketCaller::Agent { kind: "1".into(), access: FullAccess };
-        let supervised_agent = SocketCaller::Agent { kind: "1".into(), access: Supervised };
-        let read_only_agent = SocketCaller::Agent { kind: "1".into(), access: ReadOnly };
+        let agent = SocketCaller::Agent { kind: "1".into(), access: FullAccess, machine: false };
+        let relay = SocketCaller::Agent { kind: "1".into(), access: FullAccess, machine: true };
+        let supervised_agent = SocketCaller::Agent { kind: "1".into(), access: Supervised, machine: false };
+        let supervised_relay = SocketCaller::Agent { kind: "1".into(), access: Supervised, machine: true };
+        let read_only_agent = SocketCaller::Agent { kind: "1".into(), access: ReadOnly, machine: true };
         let unverified = SocketCaller::Unverified;
         let locked = SocketCaller::OwnerLocked;
         // (caller, the classes it may run: Read, Write, StartsThreads, Machine, Admin)
-        let table: [(&SocketCaller, [bool; 5]); 8] = [
+        let table: [(&SocketCaller, [bool; 5]); 10] = [
             (&owner, [true, true, true, true, true]),
             (&supervised, [true, true, true, false, false]),
             (&read_only, [true, false, false, false, false]),
-            (&agent, [true, true, true, true, false]),
+            (&agent, [true, true, true, false, false]),
+            (&relay, [true, true, true, true, false]),
             (&supervised_agent, [true, true, true, false, false]),
+            (&supervised_relay, [true, true, true, false, false]),
             (&read_only_agent, [true, false, false, false, false]),
             (&unverified, [true, false, false, false, false]),
             (&locked, [true, false, false, false, false]),
@@ -1021,6 +1103,8 @@ mod tests {
         assert_eq!(refused.to_string(), "access_denied: This connection is supervised; `create_workspace` needs full access");
         let refused = agent.permits("agent_connector_approve", Access::Admin).unwrap_err();
         assert!(refused.to_string().starts_with("admin_refused: `agent_connector_approve` changes who can reach"), "{refused}");
+        let refused = agent.permits("rerun_setup", Access::Machine).unwrap_err();
+        assert!(refused.to_string().starts_with("access_denied: `rerun_setup` changes workspaces on this machine"), "{refused}");
         let refused = locked.permits("web_remote_pair", Access::Admin).unwrap_err();
         assert!(refused.message.contains("owner passphrase") && refused.message.contains("interactive"), "{refused}");
     }
@@ -1097,6 +1181,31 @@ mod tests {
     }
 
     #[test]
+    fn agent_trees_never_get_machine_whatever_access_they_ask_for() {
+        let machine = ["create_workspace", "create_worktree_workspace", "unarchive_workspace", "rerun_setup", "close_workspace", "archive_workspace"];
+        for owner in [Unlocked, Unproven, Proven] {
+            for asked in [None, Some(FullAccess), Some(Supervised)] {
+                for marker in [None, Some("1")] {
+                    let caller = classify(client(None, asked, marker), Some(u32::MAX), PeerAncestry::Agent, owner);
+                    assert!(matches!(&caller, SocketCaller::Agent { machine: false, .. }), "{caller:?}");
+                    for command in machine {
+                        assert_eq!(command_access(command, &json!({})), Access::Machine, "{command}");
+                        assert_eq!(caller.permits(command, Access::Machine).unwrap_err().code, ErrorCode::AccessDenied, "{command}");
+                    }
+                    // The relay keeps them at its own access.
+                    let relay = classify(client(None, asked, marker), Some(u32::MAX), PeerAncestry::Relay, owner);
+                    assert!(matches!(&relay, SocketCaller::Agent { machine: true, .. }), "{relay:?}");
+                    assert_eq!(relay.permits("rerun_setup", Access::Machine).is_ok(), asked != Some(Supervised), "{relay:?}");
+                    assert_eq!(relay.permits("owner_lock_set", Access::Admin).unwrap_err().code, ErrorCode::AdminRefused);
+                }
+            }
+        }
+        let relay = classify(None, Some(u32::MAX), PeerAncestry::Relay, Unproven);
+        assert!(matches!(&relay, SocketCaller::Agent { kind, .. } if kind == "codemux-self"), "{relay:?}");
+        assert!(!PeerAncestry::Relay.may_prove(), "the relay is never offered owner proof");
+    }
+
+    #[test]
     fn owner_lock_commands_are_admin_and_status_is_a_read() {
         assert_eq!(command_access("owner_lock_set", &json!({})), Access::Admin);
         assert_eq!(command_access("owner_lock_clear", &json!({})), Access::Admin);
@@ -1121,7 +1230,7 @@ mod tests {
         let own_pid = Some(std::process::id());
         for lock in [Unlocked, Unproven] {
             let marked = resolve_socket_caller(client(Some("hermes"), Some(Supervised), Some("opencode")), own_pid, lock);
-            assert!(matches!(&marked, SocketCaller::Agent { kind, access: Supervised } if kind == "opencode"), "{marked:?}");
+            assert!(matches!(&marked, SocketCaller::Agent { kind, access: Supervised, machine: true } if kind == "opencode"), "{marked:?}");
             let default_access = resolve_socket_caller(client(None, None, Some("1")), own_pid, lock);
             assert!(matches!(default_access, SocketCaller::Agent { access: FullAccess, .. }));
         }
@@ -1222,13 +1331,44 @@ mod tests {
             assert!(is_agent_descendant(sleep_pid), "its child");
             for owner in [OwnerCheck::Unlocked, OwnerCheck::Unproven, OwnerCheck::Proven] {
                 let unmarked = resolve_socket_caller(None, Some(sleep_pid), owner);
-                assert!(matches!(&unmarked, SocketCaller::Agent { kind, access: ControlAccess::FullAccess } if kind == "process-tree"));
+                assert!(matches!(&unmarked, SocketCaller::Agent { kind, access: ControlAccess::FullAccess, machine: false } if kind == "process-tree"));
                 assert_eq!(unmarked.permits("web_remote_pair", Access::Admin).unwrap_err().code, ErrorCode::AdminRefused);
+                assert_eq!(unmarked.permits("rerun_setup", Access::Machine).unwrap_err().code, ErrorCode::AccessDenied);
             }
             assert!(!is_agent_descendant(std::process::id()), "the app is never its own agent");
             assert!(!is_agent_descendant(1));
             // The grandchild was started by this test; stop it by pid.
             unsafe { libc::kill(sleep_pid as i32, libc::SIGTERM) };
+        }
+
+        #[test]
+        fn only_the_registered_relay_process_itself_is_a_relay() {
+            let mut shell = Started(
+                Command::new("sh")
+                    .args(["-c", "sleep 30 & echo $!; wait"])
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut line = String::new();
+            std::io::BufReader::new(shell.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            let child_pid: u32 = line.trim().parse().unwrap();
+            // As the registry's spawn does: every child is an agent root, the
+            // built-in server is also a relay.
+            register_agent_process(shell.0.id());
+            register_relay_process(shell.0.id());
+            assert_eq!(peer_ancestry(shell.0.id()), PeerAncestry::Relay);
+            assert_eq!(peer_ancestry(child_pid), PeerAncestry::Agent, "a relay's descendants are agent processes");
+            let relay = resolve_socket_caller(None, Some(shell.0.id()), OwnerCheck::Unproven);
+            assert!(relay.permits("rerun_setup", Access::Machine).is_ok(), "{relay:?}");
+            let child = resolve_socket_caller(None, Some(child_pid), OwnerCheck::Unlocked);
+            assert_eq!(child.permits("rerun_setup", Access::Machine).unwrap_err().code, ErrorCode::AccessDenied);
+            // A reused pid is not the relay that was registered.
+            let other = sleeper();
+            relay::insert(other.0.id(), ancestry::start(other.0.id()).unwrap() + 1);
+            assert_ne!(peer_ancestry(other.0.id()), PeerAncestry::Relay);
+            assert_eq!(peer_ancestry(sleeper().0.id()), PeerAncestry::NotAgent, "nothing else is a relay");
+            unsafe { libc::kill(child_pid as i32, libc::SIGTERM) };
         }
 
         #[test]
@@ -1293,7 +1433,7 @@ mod tests {
         register_agent_process(child.id());
         for owner in [Unlocked, Unproven, Proven] {
             let caller = resolve_socket_caller(client(Some("owner"), Some(FullAccess), None), Some(child.id()), owner);
-            assert!(matches!(caller, SocketCaller::Agent { kind, access: FullAccess } if kind == "process-tree"));
+            assert!(matches!(caller, SocketCaller::Agent { kind, access: FullAccess, machine: false } if kind == "process-tree"));
         }
         let _ = child.kill();
         let _ = child.wait();

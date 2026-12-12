@@ -62,7 +62,11 @@ export const overlayStyle: React.CSSProperties = {
   top: "var(--mobile-top, 0px)",
   justifyContent: "center",
   overflowY: "auto",
-  padding: 24,
+  // Clear the notch and home indicator (viewport-fit=cover), keeping 24px
+  // where the device has no inset.
+  padding:
+    "max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) " +
+    "max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left))",
   background: BOOT_BG,
   color: BOOT_FG,
   fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",

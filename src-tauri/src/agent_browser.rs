@@ -5292,9 +5292,27 @@ fn format_dpr(dpr: f64) -> String {
     }
 }
 
+/// Read an action operand that agent-browser takes as a bare argument. The
+/// CLI scans its whole command line for options, so an operand may never look
+/// like one. Selectors, element refs, and URLs never start with `-`.
+fn browser_operand(
+    params: &serde_json::Value,
+    key: &str,
+    default: &str,
+) -> Result<String, String> {
+    let value = params.get(key).and_then(|v| v.as_str()).unwrap_or(default);
+    if value.starts_with('-') {
+        return Err(format!("Browser {key} cannot start with '-'"));
+    }
+    Ok(value.to_string())
+}
+
 /// Build browser actions as arguments so session names, page content, and
 /// executable paths never pass through a shell. Direct execution also lets
 /// Unix distinguish an exec failure from a launcher that actually ran.
+///
+/// Free text (a value to fill, text to type, a script) is data, never an
+/// option: it goes after the `--` marker where the command accepts one.
 fn build_agent_browser_argv_groups(
     session: &str,
     action: &str,
@@ -5305,11 +5323,7 @@ fn build_agent_browser_argv_groups(
     let groups: Vec<Vec<String>> = match action {
         "close" => vec![vec!["close".into(), "--json".into(), "--session".into(), s]],
         "open_url" | "open" => {
-            let url = params
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("about:blank")
-                .to_string();
+            let url = browser_operand(params, "url", "about:blank")?;
             // `--executable-path` is a TOP-LEVEL agent-browser flag, so it
             // must precede the subcommand (`open`). Putting it after
             // `open` makes clap reject the argv as an unknown flag for
@@ -5333,25 +5347,24 @@ fn build_agent_browser_argv_groups(
             s,
         ]],
         "click" => {
-            let selector = params
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .unwrap_or("body")
-                .to_string();
+            let selector = browser_operand(params, "selector", "body")?;
             vec![vec!["click".into(), selector, "--session".into(), s]]
         }
         "fill" => {
-            let selector = params
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .unwrap_or("body")
-                .to_string();
+            let selector = browser_operand(params, "selector", "body")?;
             let value = params
                 .get("value")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            vec![vec!["fill".into(), selector, value, "--session".into(), s]]
+            vec![vec![
+                "fill".into(),
+                "--session".into(),
+                s,
+                selector,
+                "--".into(),
+                value,
+            ]]
         }
         "type_text" => {
             let text = params
@@ -5361,19 +5374,26 @@ fn build_agent_browser_argv_groups(
                 .to_string();
             vec![vec![
                 "type".into(),
-                "body".into(),
-                text,
                 "--session".into(),
                 s,
+                "body".into(),
+                "--".into(),
+                text,
             ]]
         }
         "console_logs" | "console" => vec![vec!["console".into(), "--session".into(), s]],
         "evaluate" | "eval" => {
-            let script = params
+            let mut script = params
                 .get("script")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            // `eval` has no `--` marker. Leading whitespace keeps a script
+            // that starts with `-` from matching an option; it is the same
+            // script to JavaScript.
+            if script.starts_with('-') {
+                script.insert(0, ' ');
+            }
             vec![vec!["eval".into(), script, "--session".into(), s]]
         }
         "back" => vec![vec!["back".into(), "--session".into(), s]],
@@ -5400,11 +5420,7 @@ fn build_agent_browser_argv_groups(
             vec![argv]
         }
         "get_styles" => {
-            let selector = params
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .unwrap_or("body")
-                .to_string();
+            let selector = browser_operand(params, "selector", "body")?;
             vec![vec![
                 "get".into(),
                 "styles".into(),
@@ -5415,12 +5431,11 @@ fn build_agent_browser_argv_groups(
             ]]
         }
         "wait" => {
-            let selector = params
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let text = params.get("text").and_then(|v| v.as_str()).map(String::from);
+            let selector = browser_operand(params, "selector", "")?;
+            let text = match params.get("text").and_then(|v| v.as_str()) {
+                Some(_) => Some(browser_operand(params, "text", "")?),
+                None => None,
+            };
             if let Some(text) = text {
                 vec![vec![
                     "wait".into(),
@@ -5434,11 +5449,7 @@ fn build_agent_browser_argv_groups(
             }
         }
         "get_text" => {
-            let selector = params
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .unwrap_or("body")
-                .to_string();
+            let selector = browser_operand(params, "selector", "body")?;
             vec![vec![
                 "get".into(),
                 "text".into(),
@@ -5448,11 +5459,7 @@ fn build_agent_browser_argv_groups(
             ]]
         }
         "get_box" => {
-            let selector = params
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .unwrap_or("body")
-                .to_string();
+            let selector = browser_operand(params, "selector", "body")?;
             vec![vec![
                 "get".into(),
                 "box".into(),
@@ -13147,6 +13154,36 @@ mod tests {
         assert!(cmd.contains("https://example.com"));
         assert!(!cmd.contains("wait --load"), "open already waits for load: {}", cmd);
         assert!(!cmd.contains("stream disable"), "Should NOT restart stream: {}", cmd);
+    }
+
+    #[test]
+    fn browser_action_operands_are_never_options() {
+        let argv = |action: &str, params: serde_json::Value| {
+            build_agent_browser_argv_groups("s", action, &params).map(|mut groups| groups.remove(0))
+        };
+        for (action, key) in [
+            ("click", "selector"),
+            ("fill", "selector"),
+            ("get_text", "selector"),
+            ("get_box", "selector"),
+            ("get_styles", "selector"),
+            ("wait", "selector"),
+            ("wait", "text"),
+            ("open", "url"),
+        ] {
+            let result = argv(action, serde_json::json!({ key: "--headed" }));
+            assert!(result.is_err(), "{action} {key}");
+        }
+
+        // Free text keeps its exact value and sits where the CLI reads data.
+        let fill = argv("fill", serde_json::json!({"selector": "#q", "value": "--json"})).unwrap();
+        assert_eq!(fill, ["fill", "--session", "s", "#q", "--", "--json"]);
+        let typed = argv("type_text", serde_json::json!({"text": "-v"})).unwrap();
+        assert_eq!(typed, ["type", "--session", "s", "body", "--", "-v"]);
+        let eval = argv("eval", serde_json::json!({"script": "--debug"})).unwrap();
+        assert_eq!(eval, ["eval", " --debug", "--session", "s"]);
+        let eval = argv("eval", serde_json::json!({"script": "1 + 1"})).unwrap();
+        assert_eq!(eval, ["eval", "1 + 1", "--session", "s"]);
     }
 
     #[cfg(not(target_os = "windows"))]

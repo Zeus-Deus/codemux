@@ -18,14 +18,34 @@ self.addEventListener("push", (event) => {
   if (typeof payload.pane_id === "string")
     url.searchParams.set("pane", payload.pane_id);
   event.waitUntil(
-    self.registration.showNotification(payload.title || "Codemux", {
-      body: payload.body || "Your desktop has an update.",
-      icon: "/icons/icon-256.png",
-      tag: payload.tag || "codemux-update",
-      data: { url: url.href },
-    }),
+    self.registration
+      .showNotification(payload.title || "Codemux", {
+        body: payload.body || "Your desktop has an update.",
+        icon: "/icons/icon-256.png",
+        // Android draws the status-bar badge from this image's alpha only.
+        badge: "/icons/badge-96.png",
+        tag: payload.tag || "codemux-update",
+        // A newer event for the same tag replaces the old one; still alert.
+        renotify: true,
+        data: { url: url.href },
+      })
+      .then(updateAppBadge),
   );
 });
+/** Mirror the number of unread notifications on the app icon, where supported. */
+async function updateAppBadge() {
+  const nav = self.navigator;
+  if (!nav || typeof nav.setAppBadge !== "function") return;
+  try {
+    const shown =
+      typeof self.registration.getNotifications === "function"
+        ? (await self.registration.getNotifications()).length
+        : 1;
+    await (shown > 0 ? nav.setAppBadge(shown) : nav.clearAppBadge?.());
+  } catch {
+    /* the badge is decoration */
+  }
+}
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   let url = new URL("/", self.location.origin);
@@ -41,29 +61,71 @@ self.addEventListener("notificationclick", (event) => {
         type: "window",
         includeUncontrolled: true,
       });
-      // Navigation always goes through authentication and device selection. Never
-      // activate the same workspace ID on a different connected host.
-      const target = windows.find((client) => client.url === url.href);
-      if (target) return target.focus();
-      return self.clients.openWindow(url.href);
+      await updateAppBadge();
+      // Reuse an open Codemux window rather than stacking a second app window:
+      // focus it and let the page route the link. The page re-checks the
+      // device, so a workspace ID never opens on a different connected host.
+      const target =
+        windows.find((client) => client.url === url.href) ??
+        windows.find((client) => client.focused) ??
+        windows.find((client) => client.visibilityState === "visible") ??
+        windows[0];
+      if (!target) return self.clients.openWindow(url.href);
+      try {
+        await target.focus();
+      } catch {
+        /* some browsers refuse focus; the message still routes the link */
+      }
+      target.postMessage({ type: "codemux:notification-click", url: url.href });
     })(),
   );
 });
+// Same origin as the app, so the inline script can read the palette the app
+// stored for its own boot and paint this page (and the status bar) in it.
+const OFFLINE_PAGE = `<!doctype html>
+<html lang="en">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c0a09">
+<title>Codemux · Offline</title>
+<style>
+:root{--bg:#0c0a09;--fg:#fafaf9;color-scheme:dark;background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100dvh;box-sizing:border-box;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+main{max-width:28rem;padding:24px}
+p{opacity:.72}
+a{display:inline-block;margin-top:8px;padding:14px 20px;color:var(--bg);background:var(--fg);border-radius:12px;text-decoration:none;font-weight:600}
+</style>
+<script>
+try {
+  const t = JSON.parse(localStorage.getItem("codemux:appearance-theme:v1") || "null");
+  const ok = (v) => typeof v === "string" && CSS.supports("color", v);
+  if (t && t.roles && ok(t.roles.background) && ok(t.roles.foreground)) {
+    const root = document.documentElement;
+    root.style.setProperty("--bg", t.roles.background);
+    root.style.setProperty("--fg", t.roles.foreground);
+    if (t.scheme === "light") root.style.colorScheme = "light";
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.fillStyle = t.roles.background;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    document.querySelector('meta[name="theme-color"]').content =
+      "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+  }
+} catch {}
+</script>
+<body><main><h1>You’re offline</h1><p>Reconnect to open Codemux. Your agents keep working on your desktop while it remains online.</p><a href="">Try again</a></main></body>
+</html>`;
 self.addEventListener("fetch", (event) => {
   if (event.request.mode !== "navigate") return;
   event.respondWith(
     fetch(event.request).catch(
       () =>
-        new Response(
-          '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#1c1917"><title>Codemux · Offline</title><body style="margin:0;background:#1c1917;color:#fafaf9;font:16px system-ui;display:grid;place-items:center;min-height:100dvh"><main style="max-width:28rem;padding:24px"><h1>You’re offline</h1><p>Reconnect to open Codemux. Your agents keep working on your desktop while it remains online.</p><a href="" style="display:inline-block;padding:14px 20px;color:#1c1917;background:#fafaf9;border-radius:12px;text-decoration:none">Try again</a></main></body></html>',
-          {
-            status: 503,
-            headers: {
-              "Content-Type": "text/html; charset=utf-8",
-              "Cache-Control": "no-store",
-            },
+        new Response(OFFLINE_PAGE, {
+          status: 503,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
           },
-        ),
+        }),
     ),
   );
 });

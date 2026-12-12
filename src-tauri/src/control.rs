@@ -3106,8 +3106,14 @@ mod tests {
         SocketCaller::Local(crate::agent_control::ControlCaller::local(name.as_ref(), access))
     }
 
+    /// A process in a registered agent's tree.
     fn agent(access: crate::agent_control::ControlAccess) -> SocketCaller {
-        SocketCaller::Agent { kind: "test".into(), access }
+        SocketCaller::Agent { kind: "test".into(), access, machine: false }
+    }
+
+    /// This app's `codemux-self` relay.
+    fn relay(access: crate::agent_control::ControlAccess) -> SocketCaller {
+        SocketCaller::Agent { kind: "codemux-self".into(), access, machine: true }
     }
 
     fn refused_with(response: &ControlResponse, code: &str) -> bool {
@@ -3327,15 +3333,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_socket_callers_keep_machine_class_legacy_commands() {
+    async fn machine_class_commands_need_the_relay_not_an_agent_tree() {
         let app = tauri::test::mock_app();
         app.manage(AppStateStore::default());
         app.manage(crate::database::DatabaseStore::new_in_memory());
-        let full = agent(crate::agent_control::ControlAccess::FullAccess);
-        // The gate lets it through; the handler then fails on the unknown
-        // workspace without side effects.
+        let full = relay(crate::agent_control::ControlAccess::FullAccess);
+        let tree = agent(crate::agent_control::ControlAccess::FullAccess);
+        // The gate lets the relay through; the handler then fails on the
+        // unknown workspace without side effects.
         let rerun = dispatch_request_as(app.handle(), &full, request("rerun_setup", serde_json::json!({"workspace_id":"missing"}))).await;
         assert_eq!(rerun.error.as_deref(), Some("No workspace found for missing"));
+        // An agent tree is refused before the handler, whatever access it asked for.
+        let rerun = dispatch_request_as(app.handle(), &tree, request("rerun_setup", serde_json::json!({"workspace_id":"missing"}))).await;
+        assert!(refused_with(&rerun, "access_denied"), "{:?}", rerun.error);
         for (command, params) in [
             ("create_workspace", serde_json::json!({"path":"/tmp/project"})),
             ("create_worktree_workspace", serde_json::json!({"repo_path":"/r","branch":"b"})),
@@ -3349,10 +3359,11 @@ mod tests {
             let required = crate::control_identity::command_access(command, &params);
             assert_eq!(required, crate::agent_control::Access::Machine, "{command}");
             assert!(full.permits(command, required).is_ok(), "{command}");
+            assert_eq!(tree.permits(command, required).unwrap_err().code, crate::agent_control::ErrorCode::AccessDenied, "{command}");
         }
         let automation = dispatch_request_as(app.handle(), &full, request("automation_create", serde_json::json!({}))).await;
         assert!(refused_with(&automation, "admin_refused"), "{:?}", automation.error);
-        let supervised = agent(crate::agent_control::ControlAccess::Supervised);
+        let supervised = relay(crate::agent_control::ControlAccess::Supervised);
         let create = dispatch_request_as(app.handle(), &supervised, request("create_workspace", serde_json::json!({"path":"relative/dir"}))).await;
         assert!(refused_with(&create, "access_denied"), "{:?}", create.error);
     }
@@ -3369,7 +3380,7 @@ mod tests {
         let workspace = state.create_empty_workspace_at_path(root.path().to_path_buf()).0;
         app.manage(state);
         app.manage(crate::database::DatabaseStore::new_in_memory());
-        for caller in [local(Some("hermes"), Supervised), agent(Supervised)] {
+        for caller in [local(Some("hermes"), Supervised), agent(Supervised), relay(Supervised)] {
             for command in ["close_workspace", "archive_workspace"] {
                 let params = serde_json::json!({"workspace_id": workspace});
                 let response = dispatch_request_as(app.handle(), &caller, request(command, params)).await;

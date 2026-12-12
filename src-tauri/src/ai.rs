@@ -171,7 +171,7 @@ pub async fn generate_commit_message(
 ) -> Result<String, String> {
     let diff = {
         let output = crate::git::git_command_tokio()
-            .args(["diff", "--cached"])
+            .args(["diff", "--no-ext-diff", "--no-textconv", "--cached"])
             .current_dir(repo_path)
             .stdin(Stdio::null())
             .output()
