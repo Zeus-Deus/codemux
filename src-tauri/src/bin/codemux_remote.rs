@@ -75,6 +75,9 @@ enum Command {
         /// Absolute path of the Unix socket to bind.
         #[arg(long)]
         socket: PathBuf,
+        /// Local launch by the matching desktop bundle. Check before bind.
+        #[arg(long, hide = true)]
+        desktop_build: Option<String>,
     },
     /// Run the automation scheduler: poll the account for this host's
     /// automations, fire those that are due, and run the agent.
@@ -333,7 +336,18 @@ fn main() -> ExitCode {
             println!("{}", payload);
             ExitCode::SUCCESS
         }
-        Some(Command::PtyDaemon { socket }) => run_pty_daemon(socket),
+        Some(Command::PtyDaemon {
+            socket,
+            desktop_build,
+        }) => {
+            if let Some(build) = &desktop_build {
+                if build != &codemux_lib::pty_daemon::desktop_build_id() {
+                    eprintln!("[codemux-remote] incompatible desktop build");
+                    return ExitCode::from(2);
+                }
+            }
+            run_pty_daemon(socket, desktop_build.is_some())
+        }
         Some(Command::Scheduler) => run_scheduler(),
         Some(Command::Serve(args)) => {
             // Subcommand short-circuits: `serve status`, `serve stop`.
@@ -437,25 +451,30 @@ fn run_providers(command: ProvidersSubcommand) -> ExitCode {
 }
 
 #[cfg(unix)]
-fn run_pty_daemon(socket: PathBuf) -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+fn run_pty_daemon(socket: PathBuf, desktop: bool) -> ExitCode {
+    let mut builder = if desktop {
+        tokio::runtime::Builder::new_multi_thread()
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+    };
+    let runtime = match builder.enable_all().build() {
         Ok(rt) => rt,
         Err(error) => {
             eprintln!("[codemux-remote] tokio runtime: {error}");
             return ExitCode::from(2);
         }
     };
-    // Claude Code typed in a shell this daemon starts gets this host's
-    // tools through its own plugin, never through a config file other
-    // agents on the host would read.
-    let running = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("codemux-remote"));
-    let codemux_remote = codemux_lib::mcp_server::install_path(&running);
-    match codemux_lib::claude_plugin::ensure_remote_host_plugin(codemux_remote) {
-        Ok(dir) => codemux_lib::pty_daemon::server::set_host_claude_plugin(dir),
-        Err(error) => eprintln!("[codemux-remote] shells start without the Claude Code plugin: {error}"),
+    // The desktop passes its own plugin with each shell. Only SSH hosts
+    // need the headless plugin pointing at this binary.
+    if !desktop {
+        let running = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("codemux-remote"));
+        let codemux_remote = codemux_lib::mcp_server::install_path(&running);
+        match codemux_lib::claude_plugin::ensure_remote_host_plugin(codemux_remote) {
+            Ok(dir) => codemux_lib::pty_daemon::server::set_host_claude_plugin(dir),
+            Err(error) => {
+                eprintln!("[codemux-remote] shells start without the Claude Code plugin: {error}")
+            }
+        }
     }
     let result = runtime.block_on(codemux_lib::pty_daemon::server::run(socket));
     match result {

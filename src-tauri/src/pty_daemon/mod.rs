@@ -24,3 +24,13 @@ pub mod supervisor;
 pub use client::{PtyDaemonClient, PtyDaemonError};
 pub use protocol::{DaemonSessionInfo, PROTOCOL_VERSION};
 pub use supervisor::ensure_daemon;
+
+/// A desktop daemon must write its manifest into the same profile (debug
+/// or release) and speak the same protocol as the app that launched it.
+pub fn desktop_build_id() -> String {
+    format!(
+        "{}-{}-{PROTOCOL_VERSION}",
+        crate::APP_DIR_NAME,
+        env!("CARGO_PKG_VERSION")
+    )
+}

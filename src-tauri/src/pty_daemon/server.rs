@@ -176,6 +176,45 @@ struct Subscription {
     /// Frames owed to this connection alone, delivered before anything on
     /// `rx`: the replay snapshot, plus `Exited` for an already-ended session.
     backlog: VecDeque<SessionFrame>,
+    /// First live frame (or lag signal) that woke the connection.
+    ready: Option<Result<SessionFrame, broadcast::error::TryRecvError>>,
+}
+
+#[cfg(unix)]
+impl Subscription {
+    fn try_next(&mut self) -> Result<SessionFrame, broadcast::error::TryRecvError> {
+        self.backlog
+            .pop_front()
+            .map(Ok)
+            .or_else(|| self.ready.take())
+            .unwrap_or_else(|| self.rx.try_recv())
+    }
+
+    async fn wait_ready(&mut self) {
+        use broadcast::error::{RecvError, TryRecvError};
+        // recv is cancellation safe. Once ready, stash the result before
+        // yielding so the existing replay/lag handling sees it exactly once.
+        self.ready = Some(self.rx.recv().await.map_err(|error| match error {
+            RecvError::Closed => TryRecvError::Closed,
+            RecvError::Lagged(n) => TryRecvError::Lagged(n),
+        }));
+    }
+}
+
+#[cfg(unix)]
+async fn wait_for_output(attached: &mut HashMap<String, Subscription>) {
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    // The app normally has a connection per shell. Avoid allocating on
+    // that path. Other clients can subscribe to several shells at once.
+    if attached.len() == 1 {
+        attached.values_mut().next().unwrap().wait_ready().await;
+    } else {
+        let mut waits: FuturesUnordered<_> = attached
+            .values_mut()
+            .map(Subscription::wait_ready)
+            .collect();
+        waits.next().await;
+    }
 }
 
 fn append_replay(replay: &mut VecDeque<u8>, chunk: &[u8]) {
@@ -183,6 +222,21 @@ fn append_replay(replay: &mut VecDeque<u8>, chunk: &[u8]) {
     let excess = (replay.len() + chunk.len()).saturating_sub(REPLAY_BUFFER_BYTES);
     replay.drain(..excess);
     replay.extend(chunk);
+}
+
+/// Match a standalone xterm mode report (DECRPM) to the non-printing
+/// query (DECRQM) that caused it. Replaying a query that already got its
+/// answer can inject a second reply into the user's next shell command.
+fn answered_mode_query(report: &[u8]) -> Option<Vec<u8>> {
+    let params = report.strip_prefix(b"\x1b[")?.strip_suffix(b"$y")?;
+    let [mode @ .., b';', b'0'..=b'4'] = params else {
+        return None;
+    };
+    let digits = mode.strip_prefix(b"?").unwrap_or(mode);
+    if !(1..=5).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some([b"\x1b[".as_slice(), mode, b"$p"].concat())
 }
 
 /// Subscribe to live output and capture the replay snapshot as one step.
@@ -215,6 +269,7 @@ async fn subscribe(session: &Arc<DaemonSession>, prefix: &[u8]) -> Subscription 
         tagged: false,
         rx,
         backlog,
+        ready: None,
     }
 }
 
@@ -410,50 +465,35 @@ async fn handle_connection(
     // socket. Detach removes the entry.
     let mut attached: HashMap<String, Subscription> = HashMap::new();
 
-    // Persistent accumulation buffer for the request line currently being
-    // read. It MUST survive across loop iterations: the read below times out
-    // periodically to go drain output, and any bytes already pulled off the
-    // socket stay buffered here until the terminating newline arrives.
+    // A terminal can wake the connection halfway through a paste. Keep
+    // the partial request across output drains until the newline arrives.
     let mut pending: Vec<u8> = Vec::new();
     loop {
-        // Multiplex: either read a new request line OR forward any pending
-        // output from attached sessions. tokio::select! across the attach
-        // receivers requires they all be polled — we sequentially poll each
-        // attached session's recv (non-blocking) then yield to a read.
-        //
-        // For MVP simplicity we use a serial drain instead of select!:
-        // - try_recv each attached channel until empty,
-        // - then wait for next request line with a short timeout to keep
-        //   the drain loop snappy.
-        let mut drained_any = false;
         let mut to_detach: Vec<String> = Vec::new();
         for (sid, sub) in attached.iter_mut() {
             loop {
-                let frame = match sub.backlog.pop_front() {
-                    Some(frame) => frame,
-                    None => match sub.rx.try_recv() {
-                        Ok(frame) => frame,
-                        Err(broadcast::error::TryRecvError::Empty) => break,
-                        Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
-                            // Frames were dropped, so the client's terminal is
-                            // now missing bytes. Resync it from the replay
-                            // buffer rather than carrying on corrupted.
-                            eprintln!(
-                                "[codemux::pty_daemon] client lagged {skipped} frames on \
-                                 session {sid}, resyncing from replay"
-                            );
-                            let mut replay = subscribe(&sub.session, RESYNC_PREFIX).await;
-                            replay.request_id = sub.request_id;
-                            replay.tagged = sub.tagged;
-                            *sub = replay;
-                            continue;
-                        }
-                        Err(broadcast::error::TryRecvError::Closed) => {
-                            // Publication ended; detach.
-                            to_detach.push(sid.clone());
-                            break;
-                        }
-                    },
+                let frame = match sub.try_next() {
+                    Ok(frame) => frame,
+                    Err(broadcast::error::TryRecvError::Empty) => break,
+                    Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                        // Frames were dropped, so the client's terminal is
+                        // now missing bytes. Resync it from the replay
+                        // buffer rather than carrying on corrupted.
+                        eprintln!(
+                            "[codemux::pty_daemon] client lagged {skipped} frames on \
+                             session {sid}, resyncing from replay"
+                        );
+                        let mut replay = subscribe(&sub.session, RESYNC_PREFIX).await;
+                        replay.request_id = sub.request_id;
+                        replay.tagged = sub.tagged;
+                        *sub = replay;
+                        continue;
+                    }
+                    Err(broadcast::error::TryRecvError::Closed) => {
+                        // Publication ended; detach.
+                        to_detach.push(sid.clone());
+                        break;
+                    }
                 };
                 match frame {
                     SessionFrame::Output(data) => {
@@ -463,7 +503,6 @@ async fn handle_connection(
                             data_b64: base64::engine::general_purpose::STANDARD.encode(&data),
                         });
                         write_frame(&mut write_half, &frame).await?;
-                        drained_any = true;
                     }
                     SessionFrame::Exited(code) => {
                         let frame = Frame::Event(ServerEvent::Exited {
@@ -472,7 +511,6 @@ async fn handle_connection(
                             exit_code: code,
                         });
                         write_frame(&mut write_half, &frame).await?;
-                        drained_any = true;
                         // The session will be removed by the waiter
                         // thread; we just detach our local receiver.
                         to_detach.push(sid.clone());
@@ -485,23 +523,11 @@ async fn handle_connection(
             attached.remove(&sid);
         }
 
-        let read_timeout = if drained_any {
-            std::time::Duration::from_millis(1)
-        } else {
-            std::time::Duration::from_millis(10)
-        };
-        // Accumulate bytes until a full newline-terminated line is available.
-        // `fill_buf` + `consume` is cancellation-safe — both the BufReader's
-        // internal buffer and `pending` persist if the timeout cancels this
-        // future — so a request that straddles the poll timeout is preserved.
-        // (`read_line` is NOT cancellation-safe: on timeout it drops the
-        // partial bytes it had already consumed, corrupting large or chunked
-        // requests such as a big paste forwarded as one `Write`.)
-        let fill = tokio::time::timeout(read_timeout, reader.fill_buf()).await;
-        let chunk = match fill {
-            Ok(Ok(buf)) => buf,
-            Ok(Err(error)) => return Err(format!("read: {error}")),
-            Err(_elapsed) => continue, // timeout — go back to draining
+        // Both reads are cancellation safe. Idle connections sleep until
+        // real socket or PTY traffic, including an exit from a quiet shell.
+        let chunk = tokio::select! {
+            read = reader.fill_buf() => read.map_err(|error| format!("read: {error}"))?,
+            _ = wait_for_output(&mut attached), if !attached.is_empty() => continue,
         };
         if chunk.is_empty() {
             return Ok(()); // EOF — client closed
@@ -680,7 +706,17 @@ async fn handle_request(
                 writer
                     .write_all(&bytes)
                     .map_err(|error| format!("pty write: {error}"))?;
-                writer.flush().map_err(|error| format!("pty flush: {error}"))
+                writer.flush().map_err(|error| format!("pty flush: {error}"))?;
+                // Only change history after successful delivery. Leave live
+                // bytes alone and keep any later, unanswered mode requests.
+                if let Some(query) = answered_mode_query(&bytes) {
+                    let mut replay = session.replay.blocking_lock();
+                    let history = replay.make_contiguous();
+                    if let Some(at) = history.windows(query.len()).position(|w| w == query) {
+                        replay.drain(at..at + query.len());
+                    }
+                }
+                Ok(())
             })
             .await
             {
@@ -981,9 +1017,8 @@ async fn spawn_reserved_pty(
     cmd.cwd(&resolved_cwd);
 
     // Undo AppRun's loader/toolkit rewrites before the caller's env is layered
-    // on. The daemon is the Codemux binary re-executed, so it still needs the
-    // AppDir libraries itself and cannot be sanitized at launch — the strip has
-    // to happen here, on the leaf child. No-op outside an AppImage.
+    // on. Both the headless helper and the desktop fallback may need AppDir
+    // libraries, so only sanitize the leaf child. No-op outside an AppImage.
     //
     // Ordering: this runs BEFORE the loop below so an explicit PATH from the
     // app process (already sanitized, plus the CLI shim dir) takes precedence
@@ -1388,6 +1423,66 @@ mod tests {
         expected.extend_from_slice(b"bcde");
         assert_eq!(snapshot, expected);
         assert!(subscription.backlog.is_empty());
+    }
+
+    #[tokio::test]
+    async fn either_attached_shell_wakes_the_connection_without_losing_the_other() {
+        use super::*;
+        use tokio::sync::broadcast::error::TryRecvError;
+
+        let (_, one) = output_test_session(4).await;
+        let (_, two) = output_test_session(4).await;
+        let mut attached = HashMap::from([
+            ("one".into(), subscribe(&one, &[]).await),
+            ("two".into(), subscribe(&two, &[]).await),
+        ]);
+        for (id, session) in [("two", &two), ("one", &one)] {
+            let wake = async {
+                tokio::task::yield_now().await;
+                publish_test_output(session, id.as_bytes()).await;
+            };
+            let wait = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                wait_for_output(&mut attached),
+            );
+            let (result, ()) = tokio::join!(wait, wake);
+            result.unwrap();
+            let frame = attached.get_mut(id).unwrap().try_next().unwrap();
+            assert!(matches!(frame, SessionFrame::Output(bytes) if bytes == id.as_bytes()));
+            for sub in attached.values_mut() {
+                assert!(matches!(sub.try_next(), Err(TryRecvError::Empty)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reattach_does_not_repeat_an_answered_terminal_mode_query() {
+        let (state, session) = output_test_session(8).await;
+        let (client, task) = output_test_client(state.clone());
+        let id = session.session_id.clone();
+        let mut live = client.attach(id.clone()).await.unwrap();
+
+        // A live DECRQM must still reach xterm, even split across PTY reads.
+        for bytes in [b"before\x1b[?20".as_slice(), b"04$pafter"] {
+            publish_test_output(&session, bytes).await;
+            assert_eq!(live.recv().await.unwrap(), bytes);
+        }
+        client.write(id.clone(), b"\x1b[?2004;2$y").await.unwrap();
+        // A later unanswered query and a real mode change must both survive.
+        let tail = b"\x1b[?2004h\x1b[?2004$p";
+        publish_test_output(&session, tail).await;
+        assert_eq!(live.recv().await.unwrap(), tail);
+        client.write(id.clone(), b"text\x1b[?2004;1$y").await.unwrap();
+        client.write(id.clone(), b"\x1b[?25;1$y").await.unwrap();
+
+        let (other, other_task) = output_test_client(state);
+        let mut replay = other.attach(id).await.unwrap();
+        assert_eq!(
+            replay.recv().await.unwrap(),
+            b"beforeafter\x1b[?2004h\x1b[?2004$p"
+        );
+        task.abort();
+        other_task.abort();
     }
 
     #[tokio::test]
@@ -1857,38 +1952,51 @@ mod tests {
         );
     }
 
-    // A request whose bytes arrive split across the server's read timeout must
-    // still be parsed (not silently corrupted). Reproduces the read_line
-    // cancellation-safety bug: the first half is consumed off the socket, the
-    // ~10ms timeout fires, and the old code dropped those bytes.
     #[cfg(unix)]
     #[tokio::test]
-    async fn request_split_across_read_timeout_is_not_lost() {
-        use super::{handle_connection, DaemonState};
-        use std::sync::Arc;
+    async fn request_split_across_output_is_not_lost() {
+        use super::handle_connection;
         use std::time::Duration;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio::sync::Mutex;
 
-        let state = Arc::new(Mutex::new(DaemonState::default()));
+        let (state, session) = output_test_session(4).await;
         let (client, server) = tokio::net::UnixStream::pair().unwrap();
         let handle = tokio::spawn(handle_connection(server, state));
 
         let (client_read, mut client_write) = client.into_split();
 
-        // Send a valid `Hello` request in two halves, with a gap well past the
-        // server's ~10ms read timeout so the read times out mid-line.
+        let mut reader = BufReader::new(client_read);
+        let mut response = String::new();
+        client_write
+            .write_all(b"{\"type\":\"attach\",\"request_id\":6,\"session_id\":\"output-test\"}\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.contains("attached"), "{response}");
+        response.clear();
+        // Force a PTY wakeup between two parts of one request.
         client_write
             .write_all(b"{\"type\":\"hello\",\"requ")
             .await
             .unwrap();
         client_write.flush().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::task::yield_now().await;
+        publish_test_output(&session, b"wake").await;
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            response.contains("output") && response.contains("d2FrZQ=="),
+            "{response}"
+        );
+        response.clear();
         client_write.write_all(b"est_id\":7}\n").await.unwrap();
         client_write.flush().await.unwrap();
 
-        let mut reader = BufReader::new(client_read);
-        let mut response = String::new();
         tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut response))
             .await
             .expect("server did not respond in time")
@@ -1900,7 +2008,7 @@ mod tests {
         );
         assert!(
             !response.contains("invalid request"),
-            "request was corrupted by the read timeout: {response}"
+            "request was corrupted by the output wakeup: {response}"
         );
 
         handle.abort();
