@@ -656,21 +656,6 @@ export interface MergeState {
   conflicted_files: ConflictFile[];
 }
 
-export interface ConflictCheckResult {
-  has_conflicts: boolean;
-  conflicting_files: ConflictFile[];
-  target_branch: string;
-}
-
-export interface MergeIntoBaseResult {
-  status: string;  // "merged", "conflicts", "already_up_to_date"
-  temp_branch: string | null;
-  source_branch: string;
-  conflicted_files: ConflictFile[];
-  /** A relative recovery path starts at the directory printed by `git rev-parse --git-common-dir`. */
-  recovery_dir: string | null;
-}
-
 export interface BaseBranchDiff {
   files: GitFileStatus[];
   merge_base_commit: string;
@@ -1360,13 +1345,6 @@ export interface CodemuxConfigSnapshot {
   ai_resolver_cli: string | null;
   ai_resolver_model: string | null;
   ai_resolver_strategy: string;
-}
-
-export interface ResolverBranchInfo {
-  temp_branch: string;
-  original_branch: string;
-  target_branch: string;
-  conflicting_files: ConflictFile[];
 }
 
 export interface PortInfoSnapshot {
