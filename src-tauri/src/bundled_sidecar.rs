@@ -152,6 +152,11 @@ pub fn set_resource_dir(dir: PathBuf) {
 /// Never search a workspace or PATH for an automatically launched daemon.
 #[cfg(unix)]
 pub(crate) fn desktop_pty_binary() -> Option<PathBuf> {
+    // The dev staging script can reuse a helper from before a PTY edit.
+    // Re-exec the current desktop so respawning picks up the latest code.
+    if cfg!(debug_assertions) {
+        return None;
+    }
     let path = RESOURCE_DIR
         .get()?
         .join("binaries")
