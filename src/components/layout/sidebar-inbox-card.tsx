@@ -12,6 +12,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useCoarseClock } from "@/lib/use-coarse-clock";
 import { ProjectTag } from "@/components/ui/project-tag";
 import { Kbd } from "@/components/ui/kbd";
 import {
@@ -129,8 +130,6 @@ interface Props {
   /** Settings → Appearance → Sidebar → Show git stats. Off hides the lines
    *  added and removed. */
   showGitStats: boolean;
-  /** Coarse (~30s) clock from the parent — one interval for the whole list. */
-  now: number;
   /** True while the settle animation is collapsing this card (~200ms before
    *  it re-renders as a settled row). */
   leaving: boolean;
@@ -184,6 +183,38 @@ interface Props {
    *  Lifecycle actions stay off until they can be routed to the owning
    *  machine. */
   machine?: { name: string; live: boolean } | null;
+}
+
+// Only labels with a timestamp need the shared 30s clock. Passing the time
+// through every card also re-ran all of their menus and drag hooks.
+export function InboxElapsed({ since }: { since: number }) {
+  return formatElapsed(useCoarseClock(true) - since);
+}
+
+function RowTime({ id, status, actionsPinned, remote }: {
+  id: string;
+  status: ActivePaneStatus | null;
+  actionsPinned: boolean;
+  remote: boolean;
+}) {
+  const since = useSidebarDensityStore((s) => {
+    if (status === null) return s.settledAt[id];
+    const mark = s.statusSince[id];
+    return status !== "review" && mark?.status === status ? mark.at : undefined;
+  });
+  if (since == null) return null;
+  return (
+    <span
+      data-row-time
+      aria-hidden={status === "working" || undefined}
+      className={cn(
+        "shrink-0 text-caption tabular-nums text-subtle-foreground",
+        !remote && (actionsPinned ? "hidden" : "group-hover/card:hidden group-focus-within/card:hidden"),
+      )}
+    >
+      <InboxElapsed since={since} />
+    </span>
+  );
 }
 
 /** "from <parent>" on a follow-up child's card. The card itself stays an
@@ -357,7 +388,6 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
   isActive,
   status,
   showGitStats,
-  now,
   leaving,
   justUnsettled,
   arrival = null,
@@ -407,12 +437,6 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
   useEffect(() => {
     if (machine?.live !== false) observeStatus(workspace.workspace_id, status);
   }, [observeStatus, workspace.workspace_id, status, machine?.live]);
-  const settledAt = useSidebarDensityStore(
-    (s) => s.settledAt[workspace.workspace_id],
-  );
-  const statusMark = useSidebarDensityStore(
-    (s) => s.statusSince[workspace.workspace_id],
-  );
 
   // Radix portals the open Snooze menu out of this card, so once it opens the
   // pointer is no longer over the card and focus no longer sits inside it —
@@ -475,7 +499,6 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
   const deviceName = machine?.name ?? workspaceDeviceName(workspace.host_id, hosts);
   const deviceLabel = machineLabel ?? deviceName;
 
-  const isWorking = status === "working";
   const isNeeds = status === "permission";
   const blockerText = isNeeds ? permissionBlockerText(workspace) : null;
   const isDone = status === "review";
@@ -527,17 +550,6 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
     isDone &&
     showGitStats &&
     (workspace.git_additions > 0 || workspace.git_deletions > 0);
-
-  // How long the row has been in its state: since the agent started working,
-  // asked, or began monitoring; since the work ended for an idle row. A Done
-  // row says Done and nothing else.
-  const statusTime =
-    status !== null && status !== "review" && statusMark?.status === status
-      ? formatElapsed(now - statusMark.at)
-      : null;
-  const idleTime =
-    status === null && settledAt != null ? formatElapsed(now - settledAt) : null;
-  const rowTime = statusTime ?? idleTime;
 
   // The official logo of each agent provider chatting in this workspace.
   const providers = getWorkspaceProviders(workspace.surfaces);
@@ -710,21 +722,12 @@ export const SidebarInboxCard = memo(function SidebarInboxCard({
                   />
                 )}
                 <span className="flex-1" />
-                {rowTime && (
-                  <span
-                    data-row-time
-                    aria-hidden={isWorking || undefined}
-                    className={cn(
-                      "shrink-0 text-caption tabular-nums text-subtle-foreground",
-                      !machine &&
-                        (actionsPinned
-                          ? "hidden"
-                          : "group-hover/card:hidden group-focus-within/card:hidden"),
-                    )}
-                  >
-                    {rowTime}
-                  </span>
-                )}
+                <RowTime
+                  id={workspace.workspace_id}
+                  status={status}
+                  actionsPinned={actionsPinned}
+                  remote={!!machine}
+                />
                 {/* Hover/focus-revealed actions. Pin is unconditional — it
                     is the one action with no guardrail. Snooze and Settle ride
                     the settle guardrail together, so a live or blocked agent

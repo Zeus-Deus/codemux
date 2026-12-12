@@ -132,7 +132,6 @@ function renderCard(overrides: Partial<CardProps> = {}) {
     isActive: false,
     status: null,
     showGitStats: true,
-    now: 0,
     leaving: false,
     justUnsettled: false,
     onSettle: vi.fn(),
@@ -172,7 +171,10 @@ beforeEach(() => {
     workHistory: {},
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("SidebarInboxCard — two lines", () => {
   it.each([null, "working", "permission", "review"] as const)(
@@ -227,10 +229,10 @@ describe("SidebarInboxCard — active card in view", () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest", behavior: "auto" });
 
-    const draw = (isActive: boolean, now = 0) =>
+    const draw = (isActive: boolean, unread = false) =>
       rerender(
         <TooltipProvider>
-          <SidebarInboxCard {...props} isActive={isActive} now={now} />
+          <SidebarInboxCard {...props} isActive={isActive} unread={unread} />
         </TooltipProvider>,
       );
     draw(false);
@@ -239,7 +241,7 @@ describe("SidebarInboxCard — active card in view", () => {
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest", behavior: "smooth" });
 
     // A re-render that leaves the card active never scrolls again.
-    draw(true, 5_000);
+    draw(true, true);
     expect(scrollIntoView).toHaveBeenCalledTimes(2);
   });
 
@@ -562,7 +564,8 @@ describe("SidebarInboxCard — bright and dim", () => {
 
   it("dims an idle row and its time together", () => {
     useSidebarDensityStore.setState({ settledAt: { "ws-1": 0 } });
-    const { card } = renderCard({ status: null, now: 26 * 60_000 });
+    vi.useFakeTimers({ now: 26 * 60_000 });
+    const { card } = renderCard({ status: null });
 
     expect(card).toHaveAttribute("data-receded", "true");
     expect(screen.getByText("26m")).toHaveClass("text-subtle-foreground");
@@ -761,7 +764,8 @@ describe("SidebarInboxCard — pin affordance", () => {
     useSidebarDensityStore.setState({
       statusSince: { "ws-1": { status: "working", at: 0 } },
     });
-    const { container } = renderCard({ status: "working", now: 5 * 60_000 });
+    vi.useFakeTimers({ now: 5 * 60_000 });
+    const { container } = renderCard({ status: "working" });
     const readout = container.querySelector('[data-row-status="working"]')!;
     expect(readout.className).not.toContain("group-hover/card:hidden");
     const time = container.querySelector("[data-row-time]")!;
@@ -943,7 +947,8 @@ describe("SidebarInboxCard — working duration", () => {
       statusSince: { "ws-1": { status: "working", at: 0 } },
     });
 
-    renderCard({ status: "working", now: 12 * 60_000 });
+    vi.useFakeTimers({ now: 12 * 60_000 });
+    renderCard({ status: "working" });
 
     expect(screen.getByRole("status")).toHaveTextContent("Working");
     expect(screen.getByText("12m")).toHaveAttribute("aria-hidden", "true");
@@ -954,7 +959,8 @@ describe("SidebarInboxCard — working duration", () => {
       statusSince: { "ws-1": { status: "permission", at: 0 } },
     });
 
-    renderCard({ status: "working", now: 12 * 60_000 });
+    vi.useFakeTimers({ now: 12 * 60_000 });
+    renderCard({ status: "working" });
 
     expect(screen.queryByText("12m")).not.toBeInTheDocument();
   });
