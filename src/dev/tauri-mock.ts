@@ -1,4 +1,5 @@
 import type {
+  AgentChatSendTurnInput,
   AgentChatSessionRecord,
   HostStatusView,
   HostView,
@@ -6278,13 +6279,7 @@ const handlers: Record<string, Handler> = {
     return threadId;
   },
   agent_chat_send_turn: (a) => {
-    const input = a.input as {
-      thread_id: string;
-      text: string;
-      delivery?: "queue" | "steer" | "interrupt";
-      display_text?: string;
-      client_nonce?: string | null;
-    };
+    const input = a.input as AgentChatSendTurnInput;
     const threadId = input.thread_id;
     if (
       sessionImportFixture && mockImportedRecords.has(threadId) &&
@@ -6292,8 +6287,10 @@ const handlers: Record<string, Handler> = {
     ) {
       throw new Error("local_import_resume_failed: The original transcript could not be found on this computer.");
     }
-    if (input.delivery === "steer" && chatActiveTurns.has(threadId)) {
-      if (a.provider !== "claude" && a.provider !== "codex" && a.provider !== "opencode") throw new Error("Safe steering is unavailable for this provider.");
+    const canSteer = a.provider === "claude" || a.provider === "codex" || a.provider === "opencode";
+    const autoSteer = input.delivery === "auto" && canSteer && a.provider !== "opencode";
+    if (chatActiveTurns.has(threadId) && (input.delivery === "steer" || autoSteer)) {
+      if (!canSteer) throw new Error("Safe steering is unavailable for this provider.");
       const turnId = chatActiveTurns.get(threadId)!;
       emitChatEvent(threadId, { type: "user_message", thread_id: threadId, text: input.display_text ?? input.text, client_nonce: input.client_nonce ?? undefined, steered_turn_id: turnId, input_intent:"steer",message_id:input.client_nonce ?? undefined,created_by:"user",creation_source:"desktop" });
       return { turn_id: turnId, queued_id: null, steered: true };

@@ -34,13 +34,15 @@ import { MultiProviderModelPicker } from "./pickers/MultiProviderModelPicker";
 import { PermissionModePicker } from "./pickers/PermissionModePicker";
 import type { ReasoningControls } from "./pickers/reasoning-strip";
 
-const DELIVERY_SEND_LABEL: Record<MessageDelivery, string> = {
+type SendAction = Exclude<MessageDelivery, "auto">;
+
+const DELIVERY_SEND_LABEL: Record<SendAction, string> = {
   queue: "Queue message",
   steer: "Steer",
   interrupt: "Interrupt and send",
 };
 
-const DELIVERY_SEND_TITLE: Record<MessageDelivery, string> = {
+const DELIVERY_SEND_TITLE: Record<SendAction, string> = {
   queue: "Send after this turn finishes",
   steer: "Guide the current task without stopping tools",
   interrupt: "Stop current work and send",
@@ -86,6 +88,7 @@ interface Props {
    *  both. Defaults to `canSubmit`. */
   hasDraft?: boolean;
   delivery?: MessageDelivery;
+  sendAction?: SendAction;
   supportsSteering?: boolean;
   onDeliveryChange?: (value: MessageDelivery) => void;
   showProviderPicker: boolean;
@@ -169,8 +172,9 @@ export function ComposerFooter({
   streaming,
   canSubmit,
   hasDraft = canSubmit,
-  delivery = "queue",
+  delivery = "auto",
   supportsSteering = false,
+  sendAction = delivery === "auto" ? (supportsSteering ? "steer" : "queue") : delivery,
   onDeliveryChange,
   showProviderPicker,
   showStopButton = true,
@@ -284,15 +288,15 @@ export function ComposerFooter({
         {streaming && onDeliveryChange && hasDraft ? (
           // One action slot: with a draft, the slot sends it (queue /
           // steer / interrupt); otherwise it's Stop.
-          <FooterTooltip label={DELIVERY_SEND_TITLE[delivery]}>
+          <FooterTooltip label={DELIVERY_SEND_TITLE[sendAction]}>
           <button
             type="button"
             onClick={onSubmit}
             disabled={!canSubmit}
-            aria-label={DELIVERY_SEND_LABEL[delivery]}
+            aria-label={DELIVERY_SEND_LABEL[sendAction]}
             className={cn(COMPOSER_ROUND_CONTROL, COMPOSER_SEND)}
           >
-            {delivery === "queue" ? <ListEnd className="size-3.5" /> : delivery === "steer" ? <CornerDownRight className="size-3.5" /> : <ArrowUp className="size-3.5" />}
+            {sendAction === "queue" ? <ListEnd className="size-3.5" /> : sendAction === "steer" ? <CornerDownRight className="size-3.5" /> : <ArrowUp className="size-3.5" />}
           </button>
           </FooterTooltip>
         ) : streaming && showStopButton ? (

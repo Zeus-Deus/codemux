@@ -181,9 +181,9 @@ describe("Composer box", () => {
     expect(getByRole("button", { name: "Stop" })).toBeInTheDocument();
   });
 
-  it("offers queue / steer once there is a draft to send mid-turn", () => {
+  it("offers Auto once there is a draft to send mid-turn", () => {
     const { getByRole } = renderComposer({ draft: "next", streaming: true });
-    expect(getByRole("button", { name: "Message delivery: Queue" })).toBeInTheDocument();
+    expect(getByRole("button", { name: "Message delivery: Auto" })).toBeInTheDocument();
   });
 
   it("keeps model and access in the toolbar whether or not there is text", () => {

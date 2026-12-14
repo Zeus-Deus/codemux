@@ -5,7 +5,7 @@ import { resolveServiceTier } from "@/lib/agent-chat/model-resolution";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { isTouchScreen } from "@/lib/focus-return";
 import { isAutomaticNewChatProvider, resolveNewChatModelDefaults } from "@/lib/agent-chat/new-chat-defaults";
-import { parseMessageDelivery, STEERING_UNAVAILABLE } from "@/lib/agent-chat/message-delivery";
+import { deliveryForTurn, parseMessageDelivery, STEERING_UNAVAILABLE } from "@/lib/agent-chat/message-delivery";
 import { AsyncQuestionPanel } from "./AsyncQuestionPanel";
 import { useNativeCapabilities } from "./use-native-capabilities";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -2030,7 +2030,7 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       const imageRefs = buildImageRefs(freshAttachments);
       const input = {
         thread_id: threadId,
-        delivery: delivery.delivery,
+        delivery: deliveryForTurn(delivery, mode),
         text: sdkText,
         display_text: rawText,
         skill_ids: skillSelection.skillIds,
@@ -2047,11 +2047,8 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         client_nonce: clientNonce,
       };
       try {
-        // Backend is authoritative: if a turn was already in flight the
-        // send is QUEUED (result.queued_id set) rather than rejected. In
-        // that case the `turn_queued` event greys the optimistic bubble;
-        // we do nothing extra here. An immediate start keeps the bubble
-        // as a normal user message.
+        // The backend checks the live turn when it dispatches Auto. Its
+        // events reconcile the optimistic bubble with the actual delivery.
         setImportResumeFailure(null);
         const result = await agentChatSendTurn(provider, input);
         if (!isContinue) {
@@ -2069,7 +2066,11 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           // A queued turn waits in the queue list, not the transcript.
           clearSendAnchor(clientNonce);
         }
-        if (result.steered) toast.success("Guidance accepted", { description: "The agent will use it at its next safe opportunity." });
+        // The transcript already marks steered messages. A toast for every
+        // automatic follow-up can cover the delivery picker during a burst.
+        if (result.steered && delivery.delivery === "steer") {
+          toast.success("Guidance accepted", { description: "The agent will use it at its next safe opportunity." });
+        }
         // The turn was accepted, so the provider runtime is alive and
         // authenticated — retire a stale failure banner instead of
         // leaving it up until the next failed send.
@@ -4445,11 +4446,10 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       effortLabelMap={effortLabelMap}
       permissionModes={permissionModes}
       ultrathinkInBodyText={ultrathinkInBodyText}
-      // Real streaming only — a follow-up sent while this is true gets
-      // QUEUED, not blocked. `sending` blocks re-submit during the send
-      // RPC ack-lag without blocking queueing.
+      // A running turn accepts follow-ups. Only a pending send blocks resubmission.
       streaming={streaming}
       supportsSteering={capabilities?.supports_steering ?? false}
+      autoQueue={compacting || !!pendingApprovalOccupant}
       sending={isSending}
       // Dead-run recovery (issue #154): a Continue chip in the composer
       // strip when the last run died and nothing is in flight.

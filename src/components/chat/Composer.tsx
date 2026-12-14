@@ -3,7 +3,7 @@ import { COMPOSER_CARD } from "./composer-surface";
 import { useWorkflowSettings } from "@/lib/workflows/workflow-settings";
 import { usePopupArrowNavigation } from "./use-popup-arrow-navigation";
 import { useRemoteConnectionStore } from "@/remote/remote-connection-store";
-import { MESSAGE_DELIVERY_OPTIONS, parseMessageDelivery, STEERING_UNAVAILABLE, withMessageDelivery } from "@/lib/agent-chat/message-delivery";
+import { deliveryForTurn, MESSAGE_DELIVERY_OPTIONS, parseMessageDelivery, STEERING_UNAVAILABLE, withMessageDelivery } from "@/lib/agent-chat/message-delivery";
 import { usePluginComposerActions, usePluginComposerBinding } from "@/contrib/react/composer-plugins";
 import { Slot } from "@/contrib/react/slot";
 import { COMPOSER_ACCESSORY_AREA, COMPOSER_FOOTER_AREA } from "@/sdk/areas";
@@ -202,9 +202,9 @@ interface Props {
   ultrathinkInBodyText: boolean;
   streaming: boolean;
   supportsSteering?: boolean;
-  /** True while THIS composer's send RPC is in flight (before the
-   *  backend acks). Blocks submit to avoid a double-send, but — unlike
-   *  `streaming` — does not block queueing a follow-up. Defaults false. */
+  /** A known temporary blocker for automatic steering, e.g. a pending approval. */
+  autoQueue?: boolean;
+  /** Blocks duplicate submits until the backend acknowledges this send. */
   sending?: boolean;
   /** True when the thread's last run died without cleanly settling
    *  (issue #154). When set (and nothing is in flight) the composer
@@ -515,6 +515,7 @@ export function Composer({
   ultrathinkInBodyText,
   streaming,
   supportsSteering = false,
+  autoQueue = false,
   sending = false,
   interrupted = false,
   onContinueRun,
@@ -896,7 +897,7 @@ export function Composer({
       "help", "skills", "settings", "usage",
       "workflow",
       "btw",
-      "queue", "steer", "interrupt",
+      ...MESSAGE_DELIVERY_OPTIONS.map((option) => option.value),
     ]);
     if (provider === "codex") names.add("hooks");
     return names;
@@ -2870,24 +2871,25 @@ export function Composer({
     else onSubmit();
   }, [onSubmit, onBackgroundSubmit, remoteDisconnected, draft, onDraftChange, allSlashItems, provider, threadId, acp.ready, acp.busy, customAgentsAllowed, unsupportedAcpImages, softwareKeyboardOpen]);
 
-  // Follow-up queueing: submit is allowed WHILE a turn streams (the send
-  // is queued, not rejected). It is still blocked while this composer's
-  // own send RPC is in flight (`sending`) to avoid a double-send. The
-  // Stop button stays visible whenever a turn is active or a send is
-  // mid-flight (`busy`).
+  // Follow-ups are allowed while streaming. Only this composer's
+  // outstanding send blocks another submit.
   const busy = streaming || sending;
   const delivery = parseMessageDelivery(draft);
   const steeringUnavailable = streaming && delivery.delivery === "steer" && !supportsSteering;
   const discoveringCommands = draftLeadsWithSlash && providerCommandsEntry.loading && !providerCommandsEntry.loaded;
   const canSubmit = !remoteDisconnected && (provider !== "acp" || (acp.ready && !acp.busy && customAgentsAllowed && !unsupportedAcpImages)) && sessionReady && !sending && !discoveringCommands && (delivery.text.length > 0 || submitWhenEmpty) && !steeringUnavailable;
-  // Subtle affordance so the user knows Enter will queue rather than
-  // interrupt, shown only while a turn streams and there's text to send.
-  const showQueueHint = streaming && draft.trim().length > 0;
-  const queueHint = steeringUnavailable
+  // Preview the likely action. The backend rechecks live state on send.
+  const requested = deliveryForTurn(delivery, mode);
+  // OpenCode allows explicit steering but reports Ready, not Running,
+  // to the backend's Auto check. Keep its prediction conservative.
+  const canAutoSteer = supportsSteering && !autoQueue && provider !== "opencode";
+  const sendAction = requested === "auto" ? (canAutoSteer ? "steer" : "queue") : requested;
+  const showDeliveryHint = streaming && draft.trim().length > 0;
+  const deliveryHint = steeringUnavailable
     ? "Steer unavailable"
     : softwareKeyboardOpen
       ? null
-      : `Enter to ${delivery.delivery}`;
+      : `Enter to ${sendAction}`;
 
   // Anything that changes the controls' natural widths. A change re-fits
   // from step 0, so a shorter label can win its text back.
@@ -2901,6 +2903,7 @@ export function Composer({
     permissionMode,
     busy,
     delivery.delivery,
+    sendAction,
     streaming && draft.trim().length > 0,
     // The context readout appearing or changing adds width inside the gap
     // without resizing it, so no observer would notice.
@@ -3768,9 +3771,9 @@ export function Composer({
             {...footerExtras}
             streaming={busy}
             delivery={delivery.delivery}
+            sendAction={sendAction}
             supportsSteering={supportsSteering}
-            // Queue / steer / interrupt only matters once there is
-            // something to send, so the resting toolbar stays quiet.
+            // Keep the resting toolbar quiet until there is a follow-up.
             onDeliveryChange={streaming && draft.trim().length > 0 ? (value) => {
               onDraftChange(withMessageDelivery(draft, value));
               requestAnimationFrame(() => textareaRef.current?.focus());
@@ -3791,9 +3794,9 @@ export function Composer({
                 <span className="truncate text-label leading-none text-subtle-foreground">
                   {submitHint}
                 </span>
-              ) : showQueueHint && queueHint ? (
+              ) : showDeliveryHint && deliveryHint ? (
                 <span className="truncate text-label leading-none text-subtle-foreground">
-                  {queueHint}
+                  {deliveryHint}
                 </span>
               ) : null
             }
