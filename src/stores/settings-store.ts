@@ -52,6 +52,7 @@ export const SETTINGS_DEFAULTS: Record<string, string> = {
   // state first. Read by the backend at launch; off leaves the manual
   // Continue.
   "agents.auto_resume_after_restart": "true",
+  "agents.background_compaction": "automatic",
   "agents.continue_when_context_full": "true",
   // Whether Full-access Claude and Codex chats get the `delegate_task`
   // tool, which hands a task to another installed agent in a tab beside the

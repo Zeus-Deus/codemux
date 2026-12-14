@@ -3,16 +3,32 @@ use crate::database::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::State;
+use crate::agent_provider::opencode::OpenCodeServerManager;
+
+const BACKGROUND_COMPACTION: &str = "agents.background_compaction";
+
+pub(crate) fn background_compaction(db: &DatabaseStore) -> Option<bool> {
+    match db.get_setting(BACKGROUND_COMPACTION).as_deref() {
+        Some("enabled") => Some(true),
+        Some("disabled") => Some(false),
+        _ => None,
+    }
+}
 
 #[tauri::command]
 pub fn db_set_setting(
     db: State<'_, DatabaseStore>,
     mcp: State<'_, crate::mcp::registry::McpRegistry>,
+    opencode: State<'_, Arc<OpenCodeServerManager>>,
     key: String,
     value: String,
 ) -> Result<(), String> {
     db.set_setting(&key, &value)?;
+    if key == BACKGROUND_COMPACTION {
+        opencode.set_background_compaction(background_compaction(&db));
+    }
     // Live Claude chats re-list their tools, so the delegation toggle
     // reaches them without a restart.
     if key == crate::commands::delegation::DELEGATION_SETTING_KEY {
@@ -22,8 +38,16 @@ pub fn db_set_setting(
 }
 
 #[tauri::command]
-pub fn db_delete_setting(db: State<'_, DatabaseStore>, key: String) -> Result<(), String> {
-    db.delete_setting(&key)
+pub fn db_delete_setting(
+    db: State<'_, DatabaseStore>,
+    opencode: State<'_, Arc<OpenCodeServerManager>>,
+    key: String,
+) -> Result<(), String> {
+    db.delete_setting(&key)?;
+    if key == BACKGROUND_COMPACTION {
+        opencode.set_background_compaction(None);
+    }
+    Ok(())
 }
 
 #[tauri::command]

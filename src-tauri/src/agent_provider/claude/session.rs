@@ -377,6 +377,37 @@ async fn spawn_local_sidecar(
     })
 }
 
+/// Keep the SDK's settings cascade intact unless this device explicitly
+/// overrides preparation. Claude still owns auto-compact and eligibility.
+fn session_settings(extra: &Value, local_chat: bool) -> Option<Value> {
+    let mut settings = extra.get("settings").cloned();
+    if local_chat {
+        if let Some(enabled) = extra.get("backgroundCompaction").and_then(Value::as_bool) {
+            let flags = settings.get_or_insert_with(|| serde_json::json!({}));
+            if flags.is_object() || flags.is_null() {
+                flags["precomputeCompactionEnabled"] = Value::Bool(enabled);
+            }
+        }
+    }
+    settings
+}
+
+#[cfg(test)]
+#[test]
+fn background_compaction_preserves_claude_settings_and_scope() {
+    let flags = serde_json::json!({"autoCompactEnabled": false, "env": {"KEEP": "1"}});
+    let mut extra = serde_json::json!({"settings": flags});
+    assert_eq!(session_settings(&extra, true), Some(flags.clone()));
+    assert_eq!(session_settings(&Value::Null, true), None);
+    for enabled in [true, false] {
+        extra["backgroundCompaction"] = Value::Bool(enabled);
+        assert_eq!(session_settings(&extra, false), Some(flags.clone()));
+        let mut expected = flags.clone();
+        expected["precomputeCompactionEnabled"] = Value::Bool(enabled);
+        assert_eq!(session_settings(&extra, true), Some(expected));
+    }
+}
+
 impl ClaudeSession {
     /// Spawn a sidecar subprocess, send `start-session`, hook up the
     /// notification and server-request streams, and return the
@@ -510,6 +541,8 @@ impl ClaudeSession {
                 .and_then(|v| v.as_str())
                 .map(String::from)
         });
+        let local_chat = managed.is_none() && input.remote.is_none();
+        let settings = session_settings(&input.extra, local_chat);
         let mut params = StartSessionParams {
             thread_id: thread_id.0.clone(),
             pane_id: scope.as_ref().map(|(_, pane)| pane.clone()),
@@ -538,7 +571,7 @@ impl ClaudeSession {
             } else {
                 Some(input.additional_directories.clone())
             },
-            settings: input.extra.get("settings").cloned(),
+            settings: settings.clone(),
             local_import: input.resume_cursor.as_ref()
                 .and_then(|cursor| cursor.get("localImport"))
                 .and_then(Value::as_bool) == Some(true),
@@ -696,8 +729,8 @@ impl ClaudeSession {
             answered_questions: VecDeque::new(),
         });
         let compaction = CompactionSupport {
-            eligible: managed.is_none() && input.remote.is_none(),
-            flag_settings: input.extra.get("settings").cloned(),
+            eligible: local_chat,
+            flag_settings: settings,
             env: compaction_env,
             next_id: Default::default(),
             timeout_ms: (super::idle_compaction::IN_FLIGHT_TIMEOUT.as_millis() as u64).into(),

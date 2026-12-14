@@ -1498,6 +1498,11 @@ export function SettingsView() {
         SETTINGS_DEFAULTS["sidebar.auto_settle_days"]!) as AutoSettleDays,
   );
   const autoResumeUsageLimit = useSettingsStore(selectAutoResumeUsageLimit);
+  const backgroundCompaction = useSettingsStore((s) => {
+    const mode = s.settings["agents.background_compaction"];
+    return mode === "enabled" || mode === "disabled" ? mode : "automatic";
+  });
+  const [showCompactionSupport, setShowCompactionSupport] = useState(false);
   const continueWhenContextFull = useSettingsStore(selectContinueWhenContextFull);
   const autoResumeAfterRestart = useSettingsStore(selectAutoResumeAfterRestart);
   const crossProviderDelegation = useSettingsStore(selectCrossProviderDelegation);
@@ -2621,6 +2626,45 @@ export function SettingsView() {
                             checked ? "true" : "false",
                           )
                         }
+                      />
+                    </SettingRow>
+                    <SettingRow
+                      label="Background compaction"
+                      description={
+                        <>
+                          Prepare summaries early to shorten pauses in long chats. This can use extra tokens.
+                          <span className="mt-1 block">
+                            Automatic follows each provider’s settings. Enabled and Disabled turn background
+                            summaries on or off only where supported.
+                          </span>
+                          <button
+                            type="button"
+                            className="mt-1 text-foreground underline decoration-line-strong underline-offset-2 hover:decoration-foreground"
+                            aria-expanded={showCompactionSupport}
+                            onClick={() => setShowCompactionSupport((open) => !open)}
+                          >
+                            Which providers are supported?
+                          </button>
+                          {showCompactionSupport && (
+                            <span className="mt-1 block">
+                              Codex (experimental) and eligible Claude Code sessions use this choice when
+                              a local session starts or resumes. OpenCode 2.3.1+ applies it on the next
+                              server start. Hermes follows its profile. Other providers keep their own settings.
+                            </span>
+                          )}
+                        </>
+                      }
+                      scope="device"
+                    >
+                      <SegmentedControl<"automatic" | "enabled" | "disabled">
+                        ariaLabel="Background compaction"
+                        value={backgroundCompaction}
+                        onChange={(value) => storeSet("agents.background_compaction", value)}
+                        options={[
+                          { value: "automatic", label: "Automatic", title: "Use each provider’s settings" },
+                          { value: "enabled", label: "Enabled", title: "Turn on background summaries where supported" },
+                          { value: "disabled", label: "Disabled", title: "Turn off background summaries where supported" },
+                        ]}
                       />
                     </SettingRow>
                     <SettingRow

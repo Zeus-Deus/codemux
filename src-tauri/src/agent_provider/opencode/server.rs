@@ -333,7 +333,28 @@ tokio::task_local! {
     pub(crate) static SHUTDOWN_GATE: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
 }
 
+fn config_content(version: &semver::Version, preference: Option<bool>) -> String {
+    // Older versions reject unknown config keys. Only override background
+    // preparation, preserving auto-compaction policy and our tool permissions.
+    if let Some(enabled) = preference.filter(|_| *version >= semver::Version::new(2, 3, 1)) {
+        let mut config: serde_json::Value = serde_json::from_str(CONFIG_CONTENT)
+            .expect("valid built-in OpenCode configuration");
+        config["compaction"]["background"] = serde_json::Value::Bool(enabled);
+        return config.to_string();
+    }
+    CONFIG_CONTENT.to_owned()
+}
+
 impl OpenCodeServer {
+    pub(super) async fn spawn_configured(
+        binary_path: &Path,
+        version: &semver::Version,
+        preference: Option<bool>,
+    ) -> Result<Self, String> {
+        Self::spawn_inner(binary_path, READY_TIMEOUT, &config_content(version, preference)).await
+    }
+
+
     /// Spawn `opencode serve` with a fresh random password and
     /// resolve once the server prints its ready banner.
     ///
@@ -352,6 +373,14 @@ impl OpenCodeServer {
     pub async fn spawn_with_timeout(
         binary_path: &Path,
         ready_budget: Duration,
+    ) -> Result<Self, String> {
+        Self::spawn_inner(binary_path, ready_budget, CONFIG_CONTENT).await
+    }
+
+    async fn spawn_inner(
+        binary_path: &Path,
+        ready_budget: Duration,
+        config: &str,
     ) -> Result<Self, String> {
         let server_password =
             Alphanumeric.sample_string(&mut rand::thread_rng(), SERVER_PASSWORD_LEN);
@@ -373,7 +402,7 @@ impl OpenCodeServer {
         cmd.env("OPENCODE_PASSWORD", &server_password);
         // Add Codemux's default permission to OpenCode's config. This is an
         // overlay; it does not erase the user's global configuration.
-        cmd.env("OPENCODE_CONFIG_CONTENT", CONFIG_CONTENT);
+        cmd.env("OPENCODE_CONFIG_CONTENT", config);
         // The inline content is an overlay: OpenCode would still load a
         // workspace's opencode.json and .opencode config and start its MCP
         // servers before Codemux can ask for approval. Project MCP tools are
@@ -969,6 +998,20 @@ pub fn parse_ready_url(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_compaction_only_overrides_supported_opencode_servers() {
+        let supported = semver::Version::new(2, 3, 1);
+        assert_eq!(config_content(&supported, None), CONFIG_CONTENT);
+        for enabled in [true, false] {
+            assert_eq!(config_content(&semver::Version::new(2, 3, 0), Some(enabled)), CONFIG_CONTENT);
+            let mut config: serde_json::Value =
+                serde_json::from_str(&config_content(&supported, Some(enabled))).unwrap();
+            assert_eq!(config["compaction"], serde_json::json!({"background": enabled}));
+            config.as_object_mut().unwrap().remove("compaction");
+            assert_eq!(config, serde_json::from_str::<serde_json::Value>(CONFIG_CONTENT).unwrap());
+        }
+    }
 
     #[test]
     fn parse_ready_url_accepts_only_listening_banners() {

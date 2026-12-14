@@ -138,6 +138,9 @@ pub struct OpenCodeServerManager {
     /// a second `ensure_running()` racing with the first observes
     /// the server already populated and returns the cached handle.
     server: Arc<Mutex<Option<OpenCodeServer>>>,
+    // Also used for discovery before a chat exists. A preference change
+    // must not interrupt chats sharing the current server.
+    background_compaction: std::sync::Mutex<Option<bool>>,
     idle_grace: Duration,
     /// Terminal admission fence, published before waiting for the lifecycle
     /// lock. Unlike restartable Stop, app shutdown must never admit a spawn.
@@ -155,11 +158,16 @@ impl OpenCodeServerManager {
     pub fn new() -> Self {
         Self {
             server: Arc::new(Mutex::new(None)),
+            background_compaction: Default::default(),
             idle_grace: Duration::from_secs(30),
             closing: AtomicBool::new(false),
             shutdown_lock_timeout: SHUTDOWN_LOCK_TIMEOUT,
             catalog: Default::default(),
         }
+    }
+
+    pub(crate) fn set_background_compaction(&self, value: Option<bool>) {
+        *self.background_compaction.lock().unwrap() = value;
     }
 
     pub(crate) fn remember_catalog(
@@ -220,9 +228,10 @@ impl OpenCodeServerManager {
 
         let binary_path = resolve_binary().await?;
         self.check_open()?;
-        require_project_config_isolation(&binary_path).await?;
+        let version = require_project_config_isolation(&binary_path).await?;
         self.check_open()?;
-        let server = OpenCodeServer::spawn(&binary_path).await?;
+        let preference = *self.background_compaction.lock().unwrap();
+        let server = OpenCodeServer::spawn_configured(&binary_path, &version, preference).await?;
         if let Err(error) = self.check_open() {
             // Shutdown may have begun while the ready banner was pending.
             // Retain the ready child's owner before awaiting cleanup: a
@@ -399,7 +408,7 @@ async fn resolve_binary() -> Result<PathBuf, String> {
     prepared_binary().await
 }
 
-async fn require_project_config_isolation(binary_path: &Path) -> Result<(), String> {
+async fn require_project_config_isolation(binary_path: &Path) -> Result<semver::Version, String> {
     // OpenCode 1.14.19 reads OPENCODE_DISABLE_PROJECT_CONFIG before scanning
     // workspace config. Older or unknown versions could launch a repository's
     // MCP command before Codemux's approval gate sees it.
@@ -411,7 +420,7 @@ async fn require_project_config_isolation(binary_path: &Path) -> Result<(), Stri
             semver::Version::parse(version.strip_prefix('v').unwrap_or(&version)).ok()
         });
     match version {
-        Some(version) if version >= minimum => Ok(()),
+        Some(version) if version >= minimum => Ok(version),
         Some(version) => Err(format!(
             "OpenCode {version} cannot safely disable project MCP loading; upgrade to {MINIMUM_OPENCODE_VERSION} or newer"
         )),

@@ -686,6 +686,10 @@ fn core_startup_plugin<R: tauri::Runtime>(
                 eprintln!("[codemux] WARNING: Database init failed: {error}. Using in-memory fallback.");
                 database::DatabaseStore::new_in_memory()
             }));
+            app.state::<std::sync::Arc<agent_provider::opencode::OpenCodeServerManager>>()
+                .set_background_compaction(commands::database::background_compaction(
+                    &app.state::<database::DatabaseStore>(),
+                ));
             app.manage(commands::workflows::WorkflowState::open_default());
             app.manage(observability::load_observability_store());
             app.manage(session_adapters::AdapterState::new());
