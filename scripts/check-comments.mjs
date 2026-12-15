@@ -68,7 +68,7 @@ export function inspect(file, source) {
     const raw = text.slice(from, to);
     const length = raw.split("\n").length;
     for (let i = 0; i < length; i++) lines.add(line + i);
-    if (!allowed(file, raw, line)) review.push({ line, raw });
+    if (!allowed(file, raw, line)) review.push({ file, line, raw: raw.replace(/^[ \t]+/gm, "") });
   }
   return { lines: lines.size, review };
 }
@@ -93,15 +93,14 @@ function paths(...args) {
 }
 
 function changes(base) {
-  const names = paths("diff", "--name-status", "-z", "--find-renames", "--diff-filter=AMRT", base, "--");
+  const names = paths("diff", "--name-status", "-z", "--no-renames", "--diff-filter=AMDT", base, "--");
   const files = new Map();
-  for (let i = 0; i < names.length;) {
-    const status = names[i++];
-    const old = names[i++];
-    const file = status.startsWith("R") ? names[i++] : old;
-    files.set(file, status === "A" || !sources.test(old) ? null : old);
+  for (let i = 0; i < names.length; i += 2) {
+    files.set(names[i + 1], names[i] !== "A");
   }
-  for (const file of paths("ls-files", "-z", "--others", "--exclude-standard")) files.set(file, null);
+  for (const file of paths("ls-files", "-z", "--others", "--exclude-standard")) {
+    if (!files.has(file)) files.set(file, false);
+  }
   return files;
 }
 
@@ -109,28 +108,34 @@ function main(arg) {
   const inventory = arg === "--inventory";
   const base = inventory ? null : resolveBase(arg);
   const files = inventory
-    ? paths("ls-files", "-z", "--cached", "--others", "--exclude-standard").map(file => [file, null])
+    ? paths("ls-files", "-z", "--cached", "--others", "--exclude-standard").map(file => [file, false])
     : changes(base);
   let count = 0;
   let lines = 0;
-  let failures = 0;
-  for (const [file, old] of files) {
-    if (!sources.test(file) || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-    const after = inspect(file, readFileSync(file, "utf8"));
+  const removed = { review: [] };
+  const added = { review: [] };
+  for (const [file, existed] of files) {
+    if (!sources.test(file)) continue;
+    const present = lstatSync(file, { throwIfNoEntry: false })?.isFile();
+    if (!present && inventory) continue;
+    const after = present ? inspect(file, readFileSync(file, "utf8")) : { review: [], lines: 0 };
     count++;
     lines += after.lines;
     if (inventory) {
       if (after.lines) console.log(file, after.lines);
       continue;
     }
-    const before = old ? inspect(old, git("show", base + ":" + old)) : { review: [] };
-    for (const { line, raw } of addedComments(before, after)) {
-      if (++failures <= 30) console.error(file + ":" + line, raw.split("\n")[0].slice(0, 100));
-    }
+    const before = existed ? inspect(file, git("show", base + ":" + file)) : { review: [] };
+    removed.review.push(...addedComments(after, before));
+    added.review.push(...addedComments(before, after));
   }
+  const failures = addedComments(removed, added);
   if (inventory) console.log(count, "files,", lines, "lines containing comments");
-  else if (failures) {
-    console.error(failures, "new comments. Express intent in names, types or tests. See Code clarity in AGENTS.md for exceptions.");
+  else if (failures.length) {
+    for (const { file, line, raw } of failures.slice(0, 30)) {
+      console.error(file + ":" + line, raw.split("\n")[0].slice(0, 100));
+    }
+    console.error(failures.length, "new comments. Express intent in names, types or tests. See Code clarity in AGENTS.md for exceptions.");
     process.exitCode = 1;
   } else console.log("Checked", count, "changed source files.");
 }

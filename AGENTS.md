@@ -9,7 +9,8 @@ Make Codemux performant, reliable, and easy to use. Do not preserve complexity j
 ## Code clarity
 
 - Default to no comments. Verify claims against the implementation and tests. Put recurring corrections in types, APIs or executable checks.
-- Keep public contracts, CLI help, legal notices, tooling directives and Rust safety reasoning. Use `External:` only for a verified constraint imposed by a platform, dependency or protocol.
+- Keep public contracts, CLI help, legal notices, existing tooling directives and Rust safety reasoning. Use `External:` only for a verified constraint imposed by a platform, dependency or protocol.
+- New directives are limited to interpreter lines, type references, Vitest environments, Vite import hints, pure annotations and Prettier ignores. Fix new lint and type errors at their source.
 - Skip implementation diaries and unsolicited documentation. Run `npm run check:comments` before submitting code.
 
 ## Verification
