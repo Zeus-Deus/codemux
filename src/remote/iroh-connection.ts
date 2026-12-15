@@ -37,29 +37,16 @@ import { DeviceRegistry, DeviceRegistryError, type DeviceGrant } from "./device-
 import { IrohWebSocket, type IrohDialer } from "./iroh-transport";
 
 export interface IrohConnectionOptions {
-  /** Anything that can mint a grant — the real {@link DeviceRegistry} in prod. */
   registry: Pick<DeviceRegistry, "connectDevice">;
-  /** Server row id of the selected device (the `:id` in `/connect`). */
   deviceId: string;
   dialer: IrohDialer;
-  /** The desktop reported the session is pending approval (poll continues). */
   onPending?(browserLabel?: string): void;
-  /** The desktop refused this browser or requires a newer client. */
   onBrowserRejected?(reason: "session_revoked" | "client_update_required"): void;
-  /** A grant mint failed; advisory for UI ("device offline, retrying…"). The
-   *  transport still retries on its own backoff. */
   onMintError?(err: DeviceRegistryError): void;
-  /** Dial/stream failure; advisory while the transport retries. */
   onTransportError?(err: unknown): void;
-  /** Override the random `browserNonce` generator (tests). */
   nonceFactory?(): string;
 }
 
-/**
- * Build the `{fetchImpl, wsFactory}` pair to hand to `installShim({deps})` /
- * `new RemoteTransport({deps})`. The returned deps close over a single grant
- * cache shared between the ticket mint and the socket dial.
- */
 export function createIrohConnection(
   opts: IrohConnectionOptions,
 ): Required<Pick<TransportDeps, "fetchImpl" | "wsFactory">> {
@@ -75,11 +62,9 @@ export function createIrohConnection(
   ): Promise<Response> => {
     const url = String(input instanceof Request ? input.url : input);
     if (!url.includes("/api/ws-ticket")) {
-      // The transport never calls anything else through this fetch, but be safe.
       return new Response(null, { status: 404 });
     }
     if (fatal) {
-      // A prior handshake fatally rejected — stop trying to reconnect.
       return new Response(null, { status: 401 });
     }
     const signal = init?.signal ?? undefined;
@@ -93,12 +78,9 @@ export function createIrohConnection(
       currentNonce = nonce;
       return new Response(JSON.stringify({ ticket: "iroh" }), { status: 200 });
     } catch (err) {
-      // Nobody is waiting on an abandoned mint; don't report its failure.
       if (superseded()) throw abandoned();
       if (err instanceof DeviceRegistryError) {
         opts.onMintError?.(err);
-        // Auth failures / removed device → give up (re-auth). Everything else is
-        // transient (offline, network, 5xx) → let the transport back off + retry.
         const giveUp = err.kind === "unauthorized" || err.kind === "not_found";
         return new Response(null, { status: giveUp ? 401 : 503 });
       }
@@ -107,8 +89,6 @@ export function createIrohConnection(
   }) as typeof fetch;
 
   const wsFactory = (_url: string): WebSocketLike => {
-    // The grant this socket was created for; a later mint must not swap it
-    // out between the dial and the handshake.
     const grant = current;
     const nonce = currentNonce;
     return new IrohWebSocket({
@@ -142,8 +122,6 @@ export function createIrohConnection(
 
 const memoryBrowserKeys = new Map<string, string>();
 
-/** Store an independent credential per host so a host only sees the key
- *  used to pair with it. If storage is denied, retain it for this page. */
 function browserKeyForNode(nodeId: string): string {
   const storageKey = `codemux.iroh.browser-key.v1.${nodeId}`;
   try {
@@ -160,7 +138,6 @@ function browserKeyForNode(nodeId: string): string {
   try {
     window.localStorage.setItem(storageKey, key);
   } catch {
-    // Approval lasts for this page when storage is unavailable.
     memoryBrowserKeys.set(nodeId, key);
   }
   return key;
@@ -170,7 +147,6 @@ function abandoned(): DOMException {
   return new DOMException("iroh: grant request abandoned", "AbortError");
 }
 
-/** A URL-safe random nonce (16 bytes, base64url, no padding). */
 function randomNonce(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);

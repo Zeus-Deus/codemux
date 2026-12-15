@@ -88,8 +88,6 @@ describe("hosted connection startup", () => {
   });
 
   it("closes a stream whose desktop handshake never responds", async () => {
-    // The transport abandons and redials a socket that doesn't open in time,
-    // so startup may dial more than once before its own deadline.
     const streams: ScriptedStream[] = [];
     vi.mocked(loadIrohDialer).mockResolvedValue({
       dial: async () => {
@@ -196,8 +194,6 @@ describe("hosted connection startup", () => {
     const dial = vi.fn(async () => {
       let firstRead = true;
       let finishRead: ((value: Uint8Array | null) => void) | null = null;
-      // Replies waiting for the next read. A live desktop answers every
-      // invoke, including the transport's idle liveness probe.
       const replies: Uint8Array[] = [];
       const reply = (frame: Uint8Array) => {
         const waiting = finishRead;
@@ -253,7 +249,6 @@ describe("hosted connection startup", () => {
     expect(options.onStatus.mock.calls.map(([status]) => status)).toEqual([
       "connected", "reconnecting", "connected",
     ]);
-    // Stop the fixture's last reader; production connections stay alive.
     for (const stream of streams) stream.close();
   });
 
@@ -290,8 +285,6 @@ describe("hosted connection startup", () => {
     await pending;
     const dialsAtTimeout = dial.mock.calls.length;
 
-    // Every stalled dial (the transport may have redialed one that never
-    // opened) lands late and must be closed without a handshake.
     const late = finishDials.map((finish) => {
       const stream = { read: vi.fn(), write: vi.fn(), close: vi.fn() };
       finish(stream);

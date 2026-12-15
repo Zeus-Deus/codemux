@@ -72,7 +72,6 @@ describe("dev mock cursor reads", () => {
     ] as { row_id: number; bytes: number; preview: string; line_count: number };
     expect(stub.row_id).toBe(stubbed[0].id);
     expect(stub.bytes).toBeGreaterThan(32 * 1024);
-    // The shipped row is a small fraction of the body it stands in for.
     expect(stubbed[0].payload.length).toBeLessThan(stub.bytes / 4);
 
     const full = (await invoke("agent_chat_get_tool_result", {
@@ -85,8 +84,6 @@ describe("dev mock cursor reads", () => {
   });
 
   it("replays a stubbed transcript without losing any rows", async () => {
-    // The stub travels through the reducer as ordinary content, so a
-    // shaped transcript rebuilds the same item count as an unshaped one.
     const rows = (await invoke("agent_chat_list_messages_after", {
       threadId: THREAD,
       afterId: null,
@@ -139,23 +136,18 @@ describe("dev mock stub preview parity with the Rust shaper", () => {
     );
     const stub = stubOf(shaped);
     expect(stub).toBeDefined();
-    // `stringify_tool_content` joins entries with "\n" and takes their
-    // `text` verbatim — a JSON dump would start with "[" and escape.
     expect(stub!.preview.startsWith(line)).toBe(true);
     expect(stub!.line_count).toBe(`${body}\ntail`.split("\n").length);
   });
 
   it("truncates the preview on a UTF-8 byte boundary", async () => {
     const { mockShapePayload } = await import("./tauri-mock");
-    // Multi-byte throughout: a UTF-16 slice would cut in a different
-    // place than Rust's byte-bounded truncation, and could split a char.
     const shaped = mockShapePayload(6, toolResult("é".repeat(40_000)));
     const stub = stubOf(shaped);
     expect(stub).toBeDefined();
     expect(stub!.preview).not.toContain("�");
     const previewBytes = new TextEncoder().encode(stub!.preview).length;
     expect(previewBytes).toBeLessThanOrEqual(2 * 1024);
-    // Right up against the cap, not arbitrarily short.
     expect(previewBytes).toBeGreaterThan(2 * 1024 - 4);
   });
 
@@ -209,7 +201,6 @@ describe("dev mock stub preview parity with the Rust shaper", () => {
     });
     await expect(invoke("agent_chat_get_tool_result_image", { rowId: 7, pointer: "/0/text" })).rejects.toThrow("invalid image pointer");
 
-    // …but a base64 PDF is not an image, and must be stubbed.
     const pdf = toolResult([
       {
         type: "image",

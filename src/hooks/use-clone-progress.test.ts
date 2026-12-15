@@ -34,8 +34,6 @@ describe("matchesCloneTarget", () => {
   });
 
   it("does not confuse sibling dirs sharing a name suffix", () => {
-    // `/projects/repo` must not match `.../my-repo` — endsWith on the
-    // slash-prefixed suffix keeps the path-segment boundary.
     expect(
       matchesCloneTarget("/home/zeus/projects/my-repo", "~/projects/repo"),
     ).toBe(false);

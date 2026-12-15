@@ -16,8 +16,6 @@ describe("remote client view persistence", () => {
   });
 
   it("tolerates unavailable storage and keeps a stable client id for reconnects", () => {
-    // jsdom Storage treats instance assignments as stored keys; replace the
-    // global so this also works with the Node 26 fallback used by test setup.
     const getItem = vi.fn(() => { throw new Error("blocked"); });
     const setItem = vi.fn(() => { throw new Error("blocked"); });
     vi.stubGlobal("localStorage", { getItem, setItem });

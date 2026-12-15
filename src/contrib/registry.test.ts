@@ -23,7 +23,6 @@ describe("contribution registry", () => {
     expect(registry.getArea("test.a")[0].title).toBe("new");
     expect(touched).toHaveBeenCalledTimes(3);
     expect(other).not.toHaveBeenCalled();
-    // The replaced registration's disposer must not remove its replacement.
     d1();
     expect(registry.getArea("test.a").map((c) => c.id)).toEqual(["p:one", "p:two"]);
     d2();

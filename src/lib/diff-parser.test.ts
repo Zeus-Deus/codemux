@@ -28,7 +28,6 @@ describe("parseDiff", () => {
       "+y",
     ].join("\n");
     const lines = parseDiff(diff);
-    // The two file-header lines must not appear as content.
     expect(lines.filter((l) => l.type === "del")).toHaveLength(1);
     expect(lines.filter((l) => l.type === "add")).toHaveLength(1);
     expect(lines.find((l) => l.type === "del")?.content).toBe("x");
@@ -36,15 +35,12 @@ describe("parseDiff", () => {
   });
 
   it("keeps a deleted `-- comment` line and preserves line numbers", () => {
-    // Deleting a SQL/Lua `-- comment` line renders as `--- comment` in the
-    // unified diff — it must be parsed as a deletion, not a file header.
     const diff = ["@@ -1,2 +1,1 @@", "--- comment: drop index", " keep this line"].join("\n");
     const lines = parseDiff(diff);
     const del = lines.find((l) => l.type === "del");
     expect(del).toBeDefined();
     expect(del?.content).toBe("-- comment: drop index");
     expect(del?.oldLine).toBe(1);
-    // The surviving context line is original line 2, not 1.
     const ctx = lines.find((l) => l.type === "context");
     expect(ctx?.oldLine).toBe(2);
   });
@@ -80,9 +76,6 @@ describe("parseDiff", () => {
       "+bar",
     ].join("\n");
     const lines = parseDiff(diff);
-    // First file: a deleted `-- a comment`, an added `-- a comment changed`.
-    // Second file: a deleted `foo`, an added `bar`. The four `--- a/...` /
-    // `+++ b/...` headers must not leak in as content.
     const dels = lines.filter((l) => l.type === "del").map((l) => l.content);
     const adds = lines.filter((l) => l.type === "add").map((l) => l.content);
     expect(dels).toEqual(["-- a comment", "foo"]);

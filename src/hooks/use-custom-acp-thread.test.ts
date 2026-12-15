@@ -587,7 +587,6 @@ it.each(["closed", "error"] as const)("does not let a late live read reopen a se
   expect(useCustomAcp.getState().live.bound).toBe(false);
   expect(result.current.ready).toBe(false);
   expect(result.current.error).toMatch(/launch configuration changed/);
-  // Closed/error is newer status, not a replacement model/config catalog.
   expect(result.current.catalog).toEqual(currentCatalog);
   expect(useAgentChatStore.getState().threads.bound.model).toBe(currentCatalog.current_model);
 });
@@ -638,8 +637,6 @@ it("reads live catalog before changed-revision launch checks, survives remount, 
   let nativeLive = false;
   let revision = agent.revision;
   let liveCatalog = catalog;
-  // Transport contract: a matching live instance owns catalog reads; only
-  // a cold read/start consults the current saved definition's revision.
   invoke.mockImplementation(async (cmd: string, args?: Record<string, any>) => {
     switch (cmd) {
       case "acp_agents": return [{ ...agent, revision }];

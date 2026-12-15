@@ -1,14 +1,8 @@
-/**
- * Pure utility functions for keyboard shortcut normalization and matching.
- * No React or store dependencies.
- */
-
 const MODIFIER_KEYS = new Set([
   "Control", "Shift", "Alt", "Meta",
   "CapsLock", "NumLock", "ScrollLock",
 ]);
 
-/** Canonical modifier order: Alt → Ctrl → Shift */
 export function normalizeKeyCombo(event: KeyboardEvent): string {
   if (MODIFIER_KEYS.has(event.key)) return "";
 
@@ -21,18 +15,12 @@ export function normalizeKeyCombo(event: KeyboardEvent): string {
   return parts.join("+");
 }
 
-/** Normalize a raw event.key value to canonical display form */
 export function normalizeKeyName(key: string): string {
-  // Space is event.key " " (length 1) but should display as "Space"
   if (key === " ") return "Space";
-  // Single alphabetic character → uppercase
   if (key.length === 1 && /[a-zA-Z]/.test(key)) return key.toUpperCase();
-  // Single digit
   if (key.length === 1 && /[0-9]/.test(key)) return key;
-  // Punctuation (brackets, etc.) — keep as-is
   if (key.length === 1) return key;
 
-  // Named keys — normalize casing
   const named: Record<string, string> = {
     Escape: "Escape",
     Enter: "Enter",
@@ -52,7 +40,6 @@ export function normalizeKeyName(key: string): string {
     Insert: "Insert",
   };
 
-  // Add F-keys
   for (let i = 1; i <= 12; i++) named[`F${i}`] = `F${i}`;
 
   return named[key] ?? key;
@@ -65,12 +52,7 @@ export interface ParsedKeyCombo {
   key: string;
 }
 
-/** Parse a canonical combo string like "Ctrl+Shift+D" into its parts */
 export function parseKeyCombo(combo: string): ParsedKeyCombo {
-  // Strip the leading run of modifier prefixes (canonical order Alt, Ctrl,
-  // Shift). The remainder is the literal key — which may itself be "+", so we
-  // must NOT split on "+" (that dropped a "+" binding, e.g. "Ctrl++" parsed to
-  // an empty key and could never match).
   let rest = combo;
   let alt = false;
   let ctrl = false;
@@ -92,7 +74,6 @@ export function parseKeyCombo(combo: string): ParsedKeyCombo {
   return { alt, ctrl, shift, key: rest };
 }
 
-/** Check if a keyboard event matches a canonical combo string */
 export function matchesKeyCombo(event: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
   const parsed = parseKeyCombo(combo);
@@ -102,7 +83,6 @@ export function matchesKeyCombo(event: KeyboardEvent, combo: string): boolean {
   return normalizeKeyName(event.key) === parsed.key;
 }
 
-/** Returns true if the event is only a modifier key press (no action key) */
 export function isModifierOnly(event: KeyboardEvent): boolean {
   return MODIFIER_KEYS.has(event.key);
 }

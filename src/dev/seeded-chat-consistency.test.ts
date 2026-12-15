@@ -9,9 +9,6 @@ import { MOCK_SECOND_CHAT_THREAD_ID } from "./mock-fixtures";
  * `npm run dev` does not show states the app cannot reach.
  */
 
-/** Bound threads the mock deliberately persists no session record for. Any
- *  other bound pane without a record fails, so a forgotten record cannot
- *  quietly exempt its pane from the provider check. */
 const RECORDLESS_THREADS = new Set([MOCK_SECOND_CHAT_THREAD_ID]);
 
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -31,9 +28,6 @@ beforeAll(async () => {
   await import("./tauri-mock");
   invoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__.invoke;
   state = (await invoke("get_app_state")) as AppStateSnapshot;
-  // Unbound panes are out of scope: liveness needs a thread id, and the one
-  // seeded `working` unbound pane (`ws-codemux-chat-live`) is the fresh-pane
-  // streaming demo, which has no thread to disagree with.
   seededChats = state.workspaces
     .flatMap((w) => w.surfaces.flatMap((s) => chatPanes(s.root)))
     .filter((p) => p.thread_id !== null);

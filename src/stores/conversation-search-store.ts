@@ -23,9 +23,6 @@ interface ConversationSearchState {
 
 let nextNavigationNonce = 0;
 
-/** One-shot bridge from a global search result to the chat virtualizer. The
- * target is installed before the backend activates/creates the pane, so a
- * freshly-mounted transcript cannot miss the navigation intent. */
 export const useConversationSearchStore = create<ConversationSearchState>(
   (set) => ({
     target: null,

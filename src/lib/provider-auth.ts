@@ -19,11 +19,6 @@
 import { checkProviderAuth } from "@/tauri/commands";
 import type { ProviderAuthStatus, ProviderOperations } from "@/tauri/types";
 
-/** Nothing declared — what an unverified or unreachable host gets.
- *
- *  Also the right answer for a probe that failed: we do not know what
- *  this host can do, and the backend refuses undeclared operations, so
- *  drawing controls on a guess would draw controls that fail. */
 export const NO_OPERATIONS: ProviderOperations = {
   list_read: false,
   comment: false,
@@ -38,11 +33,6 @@ export const NO_OPERATIONS: ProviderOperations = {
   thread_resolve: false,
 };
 
-/** Everything declared — what the GitHub adapter returns.
- *
- *  Exists for the dev mock and for tests, which stand in for the backend
- *  and therefore have to *be* the declaration. Product code must never
- *  reach for this: the declaration has one home, and it is the adapter. */
 export const ALL_OPERATIONS: ProviderOperations = {
   list_read: true,
   comment: true,
@@ -66,15 +56,10 @@ interface CacheEntry {
 
 const cache = new Map<string, CacheEntry>();
 
-/** Keyed by path *and* expected product: a workspace that is re-detected
- *  as a different product must not be served the previous one's answer. */
 function cacheKey(path: string, kind: string | null | undefined): string {
   return `${path}|${kind ?? ""}`;
 }
 
-/** What a failed probe looks like. Every caller renders this the same way
- *  it renders a genuinely unsupported checkout, so there is no error
- *  state to design. */
 export function unusableProviderAuth(): ProviderAuthStatus {
   return {
     kind: "unknown",
@@ -99,7 +84,6 @@ export function getCachedProviderAuth(
   return entry.value;
 }
 
-/** Stores only a fully usable verdict — see the module docs. */
 export function setCachedProviderAuth(
   path: string,
   value: ProviderAuthStatus,
@@ -109,13 +93,6 @@ export function setCachedProviderAuth(
   cache.set(cacheKey(path, kind), { value, ts: Date.now() });
 }
 
-/**
- * Cached host-scoped probe. `kind` is the product the caller already
- * believes serves this checkout (from the workspace snapshot); omit it
- * where nothing is known yet.
- *
- * Never rejects.
- */
 export async function fetchProviderAuth(
   path: string,
   kind?: string | null,
@@ -131,7 +108,6 @@ export async function fetchProviderAuth(
   }
 }
 
-/** Reset the cache — for tests, and for the review panel's own reset. */
 export function _resetProviderAuthCache(): void {
   cache.clear();
 }

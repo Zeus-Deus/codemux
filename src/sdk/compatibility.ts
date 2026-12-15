@@ -39,8 +39,6 @@ export function rendererPluginCompatibility(requirements: RendererPluginRequirem
     RENDERER_PLUGIN_CAPABILITIES.some((known) => known === name);
   const required = requirements.capabilities ?? [];
   const optional = requirements.optionalCapabilities ?? [];
-  // Legacy JavaScript has no schema decoder. Reject malformed requirements instead
-  // of accidentally activating code whose host expectations we did not understand.
   if (!Array.isArray(required) || !Array.isArray(optional) ||
       [...required, ...optional].some((name) => typeof name !== "string")) {
     return { available: false, error: "Plugin capabilities must be arrays of strings.", capabilities: [] };

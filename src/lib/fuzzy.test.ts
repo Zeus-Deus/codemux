@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { fuzzyFilter, fuzzyMatch, fuzzyScore } from "./fuzzy";
 
-/** The real project list from the "Run in" picker. */
 const PROJECTS = [
   "vexis-agent",
   "codemux",

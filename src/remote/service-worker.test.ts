@@ -168,7 +168,6 @@ it("shows an offline screen without caching workspace data and leaves API reques
   expect(result.headers.get("Cache-Control")).toBe("no-store");
   const html = await result.text();
   expect(html).toContain("You’re offline");
-  // Themed from the app's stored palette and clear of the notch.
   expect(html).toContain("codemux:appearance-theme:v1");
   expect(html).toContain("env(safe-area-inset-top)");
   expect(html).toContain('addEventListener("online"');

@@ -55,12 +55,9 @@ describe("grouping", () => {
     expect(groupForRow(requested, VIEWER)).toBe("review");
     expect(groupForRow(mine, VIEWER)).toBe("yours");
     expect(groupForRow(theirs, VIEWER)).toBe("watching");
-    // The login matches case-insensitively.
     expect(groupForRow(row({ number: 4, author: "Mock-Dev" }), VIEWER)).toBe("yours");
-    // A review request on your own PR still needs your review.
     const both = row({ number: 5, author: VIEWER, review_requested_from: [VIEWER] });
     expect(groupForRow(both, VIEWER)).toBe("review");
-    // Nothing is attributed without a viewer.
     expect(groupForRow(row({ number: 6, author: VIEWER }), null)).toBe("watching");
   });
 
@@ -74,16 +71,13 @@ describe("grouping", () => {
     const groups = groupRows(rows, viewers);
     expect(groups.map((g) => g.id)).toEqual(["review", "yours", "watching"]);
     expect(groups[0].rows.map((r) => r.number)).toEqual([10]);
-    // #20 is newer than #30 (the fixture ages by number).
     expect(groups[1].rows.map((r) => r.number)).toEqual([20, 30]);
     expect(groups[2].rows.map((r) => r.number)).toEqual([40]);
   });
 
   it("resolves the viewer per repository root", () => {
     const rows = [
-      // Authored by the GitLab account, in the GitLab root: yours.
       row({ number: 7, projectRoot: OTHER_ROOT, author: "mock-glab" }),
-      // Same author, GitHub root, different account: not yours.
       row({ number: 8, author: "mock-glab" }),
     ];
     const groups = groupRows(rows, viewers);
@@ -138,9 +132,7 @@ describe("badge", () => {
     row({ number: 1, review_requested_from: [VIEWER] }),
     row({ number: 2, review_requested_from: [VIEWER] }),
     row({ number: 3, author: VIEWER, checks: "failing" }),
-    // Yours and green: not a badge.
     row({ number: 4, author: VIEWER, checks: "passing" }),
-    // Someone else's red PR: not yours to fix.
     row({ number: 5, checks: "failing" }),
   ];
 
@@ -245,8 +237,6 @@ describe("rule 03 — the ordering freeze", () => {
     const frozen = freezePlan(next, snapshot);
 
     expect(frozen.moved.size).toBe(0);
-    // A linear work budget catches rescanning the snapshot per held row
-    // without depending on machine speed or a wall-clock threshold.
     expect(keyReads).toBeLessThanOrEqual(8 * size);
   });
 
@@ -278,8 +268,6 @@ describe("rule 03 — the ordering freeze", () => {
           .filter(() => randomInt(3) !== 0),
         ...Array.from({ length: randomInt(8) }, (_, i) => generatedEntry(count + i)),
       ]);
-      // The reference uses searches to express the contract independently
-      // of freezePlan's lookup map and held-entry loop.
       const survivors = snapshot?.filter((before) => next.some((after) => after.key === before.key)) ?? [];
       const polledSurvivors = next.filter((after) => survivors.some((before) => before.key === after.key));
       const arrivals = snapshot === null ? next : next.filter((after) => !snapshot.some((before) => before.key === after.key));
@@ -304,9 +292,7 @@ describe("rule 03 — the ordering freeze", () => {
 
   it("handles a missing or empty snapshot and an empty next plan", () => {
     const after = plan("c", "a");
-    // No snapshot: nothing to hold, nothing moved.
     expect(freezePlan(after, null)).toEqual({ entries: after, moved: new Set() });
-    // Empty snapshot: every row is an arrival.
     expect(freezePlan(after, [])).toEqual({ entries: after, moved: new Set(["c", "a"]) });
     expect(freezePlan([], plan("a", "b"))).toEqual({ entries: [], moved: new Set() });
   });

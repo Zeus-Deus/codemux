@@ -8,7 +8,6 @@ import {
   type OAuthReturnStore,
 } from "./hosted-oauth";
 
-/** In-memory store standing in for sessionStorage. */
 function memStore(seed: Record<string, string> = {}): OAuthReturnStore & {
   data: Record<string, string>;
 } {
@@ -67,7 +66,6 @@ describe("readOAuthReturn — CSRF state machine", () => {
   it("returns none when there are no callback params", () => {
     const store = memStore({ [OAUTH_STATE_KEY]: "s1" });
     expect(readOAuthReturn("", store)).toEqual({ kind: "none" });
-    // A no-op read must NOT spend the pending state.
     expect(store.data[OAUTH_STATE_KEY]).toBe("s1");
   });
 
@@ -75,7 +73,6 @@ describe("readOAuthReturn — CSRF state machine", () => {
     const store = memStore({ [OAUTH_STATE_KEY]: "s1" });
     const ret = readOAuthReturn("?authcode=abc&state=s1", store);
     expect(ret).toEqual({ kind: "code", code: "abc" });
-    // State is consumed (one-shot).
     expect(store.get(OAUTH_STATE_KEY)).toBeNull();
   });
 

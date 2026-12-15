@@ -1,14 +1,3 @@
-/**
- * Diagnostics-only observation of a virtual transcript. Hydration completion
- * and DOM text presence are not visual readiness: LegendList hides its rows
- * until measurement and initial scrolling finish. Require a nonempty row in
- * the viewport, visible ancestors, and another animation frame with the same
- * conditions. This bounds a paint opportunity, not compositor presentation;
- * use screenshots/video as the independent visual check.
- *
- * No store writes, scrolling or observers survive completion/unmount. Callers
- * gate this on tracing so normal navigation pays no DOM polling cost.
- */
 export function observeTranscriptReady(
   root: HTMLElement,
   onReady: () => void,

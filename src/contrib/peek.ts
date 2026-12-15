@@ -8,7 +8,6 @@ import type { Owner } from "./lifetime";
 export type { PeekSize, PeekStatusKind, PluginPeekSnapshot };
 export interface PeekData {
   icon?: ComponentType<{ className?: string }>;
-  /** Full id of a right-panel contribution owned by the same plugin. */
   dockPaneId?: string;
 }
 export interface PeekRenderProps {
@@ -19,8 +18,6 @@ export interface PeekRenderProps {
 }
 export type PeekBody = (props: PeekRenderProps) => ReactNode;
 
-// Contributions own their views: unloading must dismiss even while Settings
-// has unmounted the overlay. A same-id replacement remains available.
 registry.subscribeArea(PEEK_AREA, () => {
   const state = useBrowserPeekStore.getState();
   if (state.pluginPeek && !registry.getArea(PEEK_AREA).some((c) => c.id === state.pluginPeek?.id && c.render)) {
@@ -55,7 +52,6 @@ export function createPeekHost(
       return open(id, options);
     },
     isOpen,
-    /** Plugin peek state; opening the browser reports null. */
     subscribe: (fn: (peek: PluginPeekSnapshot | null) => void) => subscription(fn, (run) =>
       useBrowserPeekStore.subscribe((state, before) => {
         const next = state.pluginPeek;

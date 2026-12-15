@@ -42,13 +42,10 @@ export function useWorktreeIncludeToast() {
         return;
       }
 
-      // Only show hint for defaults — if user configured a file or setting, they already know
       if (payload.source !== "defaults" || payload.copied.length === 0) {
         return;
       }
 
-      // Find the workspace to get its project root. Read via getState
-      // at event time so we don't subscribe to appState above.
       const appState = useAppStore.getState().appState;
       const ws = appState?.workspaces.find(
         (w) => w.workspace_id === payload.workspace_id,

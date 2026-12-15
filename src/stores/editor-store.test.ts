@@ -169,7 +169,6 @@ describe("editor store reveal requests", () => {
     requestReveal(TAB, 42);
     clearReveal(TAB, 1);
     expect(tab()?.revealRequest).toBeUndefined();
-    // The rest of the tab survives the consumption.
     expect(tab()).toMatchObject({ filePath: null, isDirty: false });
   });
 

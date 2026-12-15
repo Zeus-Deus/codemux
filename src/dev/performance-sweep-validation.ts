@@ -99,11 +99,6 @@ function tracePaneKindCode(trace: CompletedTrace): number | null {
   return typeof paneKind === "number" ? paneKind : null;
 }
 
-/**
- * A long-task start offset may legitimately be negative when the task began
- * just before the click. Its duration, like every other measured duration,
- * must remain nonnegative.
- */
 export function traceHasNonnegativeTimings(trace: CompletedTrace): boolean {
   return (
     isNonnegativeFinite(trace.totalMs) &&
@@ -114,11 +109,6 @@ export function traceHasNonnegativeTimings(trace: CompletedTrace): boolean {
   );
 }
 
-/**
- * Extract exact sensitive values from a snapshot without retaining their
- * field names in the acceptance result. The validator only reports how many
- * leaked; it never repeats a path, title, or identifier into the visible UI.
- */
 export function collectSensitiveSnapshotValues(snapshot: unknown): string[] {
   const values = new Set<string>();
   const visited = new WeakSet<object>();

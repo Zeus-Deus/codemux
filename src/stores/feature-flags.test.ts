@@ -18,7 +18,6 @@ function resetStore() {
   });
 }
 
-/** Simulate a user who opted back out to the classic CLI interface. */
 function setOptedOut() {
   useFeatureFlags.setState({
     enableAgentChat: false,
@@ -65,8 +64,6 @@ describe("useFeatureFlags", () => {
     expect(s.loaded).toBe(true);
   });
 
-  // A persisted opt-out must survive a refresh — the on-default only
-  // applies until the backend reports otherwise.
   it("refresh() mirrors a persisted opt-out over the on-default", async () => {
     invokeMock.mockResolvedValueOnce({
       enable_agent_chat: false,
@@ -121,9 +118,6 @@ describe("useFeatureFlags", () => {
       useFeatureFlags.getState().setAgentChatEnabled(true),
     ).rejects.toThrow("disk full");
 
-    // State unchanged on failure — the user sees the error toast and
-    // the toggle springs back. If we updated state optimistically the
-    // UI would lie about the persisted value.
     const s = useFeatureFlags.getState();
     expect(s.enableAgentChat).toBe(false);
     expect(s.enableLazyWorkspaceCreation).toBe(false);

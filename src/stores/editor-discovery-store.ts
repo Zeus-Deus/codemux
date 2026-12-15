@@ -18,8 +18,6 @@ export const useEditorDiscoveryStore = create<EditorDiscoveryState>(() => ({
   error: null,
 }));
 
-/** One process-wide detection request. All title bars, settings views and
- * context menus share both the resolved value and an in-flight promise. */
 export function ensureEditorsDetected(options?: {
   force?: boolean;
 }): Promise<EditorInfo[]> {
@@ -37,11 +35,6 @@ export function ensureEditorsDetected(options?: {
     })
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      // Keep a previously successful list on a forced-refresh failure. On the
-      // initial attempt leave the cache unresolved (`null`): all consumers of
-      // this in-flight promise still receive one shared empty result, while a
-      // later-mounted surface can make one fresh attempt instead of treating a
-      // transient startup IPC failure as authoritative for renderer lifetime.
       useEditorDiscoveryStore.setState({
         editors: previousEditors,
         loading: false,
@@ -56,8 +49,6 @@ export function ensureEditorsDetected(options?: {
   return request;
 }
 
-/** React view over the shared cache. `load=false` is useful to observe a
- * previously detected list without creating intent on mount. */
 export function useDetectedEditors(load = true): EditorInfo[] {
   const editors = useEditorDiscoveryStore((state) => state.editors);
   useEffect(() => {
@@ -66,7 +57,6 @@ export function useDetectedEditors(load = true): EditorInfo[] {
   return editors ?? EMPTY_EDITORS;
 }
 
-/** Test-only reset for modules whose process-wide cache spans many cases. */
 export function _resetEditorDiscoveryForTests(): void {
   discoveryInFlight = null;
   useEditorDiscoveryStore.setState({

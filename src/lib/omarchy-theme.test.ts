@@ -24,7 +24,6 @@ describe.each(["dark", "light"] as const)("%s Omarchy palette", (scheme) => {
     expect(theme.ansi.red).toBe(colors.color1);
     expect(contrastRatio(theme.roles.mutedForeground, theme.roles.background)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(theme.roles.primaryForeground, theme.roles.primary)).toBeGreaterThanOrEqual(4.5);
-    // Hairlines stay visible on the surface they sit on, whichever way the sidebar recesses.
     expect(contrastRatio(theme.roles.border, theme.roles.background)).toBeGreaterThan(1.1);
     expect(contrastRatio(theme.roles.sidebarBorder, theme.roles.sidebar)).toBeGreaterThan(1.1);
     applyTheme(theme, { animate: false });
@@ -37,18 +36,17 @@ describe.each(["dark", "light"] as const)("%s Omarchy palette", (scheme) => {
 });
 
 it("layers the shell on Omarchy's shell control ladder", () => {
-  // Starship, with the values Omarchy's themed templates render for it.
   const colors = { ...fallbackTheme, background: "#1c1c1e", foreground: "#f5f5f7", accent: "#ff9f0a" };
   const { roles } = omarchyToTheme({ name: "Starship", scheme: "dark", colors });
-  expect(roles.popover).toBe("#1c1c1e"); // surfaceOverlay
-  expect(roles.sidebar).toBe("#1c1c1e"); // sidebar
-  expect(roles.card).toBe("#252527"); // surfaceRaised
-  expect(roles.secondary).toBe("#2d2d2f"); // secondary, row hover
-  expect(roles.border).toBe("#363638"); // border
-  expect(roles.sidebarBorder).toBe("#363638"); // sidebarBorder
-  expect(roles.accent).toBe("#434345"); // highlighted and selected rows
-  expect(roles.sidebarAccent).toBe("#434345"); // sidebarRowSelected
-  expect(roles.input).toBe("#737375"); // input
+  expect(roles.popover).toBe("#1c1c1e");
+  expect(roles.sidebar).toBe("#1c1c1e");
+  expect(roles.card).toBe("#252527");
+  expect(roles.secondary).toBe("#2d2d2f");
+  expect(roles.border).toBe("#363638");
+  expect(roles.sidebarBorder).toBe("#363638");
+  expect(roles.accent).toBe("#434345");
+  expect(roles.sidebarAccent).toBe("#434345");
+  expect(roles.input).toBe("#737375");
   for (const surface of [roles.background, roles.sidebar]) {
     expect(contrastRatio(roles.mutedForeground, surface)).toBeGreaterThanOrEqual(4.5);
   }
@@ -57,8 +55,6 @@ it("layers the shell on Omarchy's shell control ladder", () => {
 });
 
 it("keeps surfaces and highlights neutral and the accent off them, as Omarchy's shell does", () => {
-  // Starship: an amber accent on a graphite canvas. Menus, their highlighted
-  // rows and the hover/selected fill stay graphite; amber is only the primary.
   const starship = { ...fallbackTheme, background: "#1c1c1e", foreground: "#f5f5f7", accent: "#ff9f0a" };
   const { roles } = omarchyToTheme({ name: "Starship", scheme: "dark", colors: starship });
   for (const surface of [roles.popover, roles.card, roles.muted, roles.secondary, roles.accent, roles.sidebarAccent]) {
@@ -68,7 +64,6 @@ it("keeps surfaces and highlights neutral and the accent off them, as Omarchy's 
   expect(roles.primary).toBe(starship.accent);
   expect(roles.ring).toBe(starship.accent);
 
-  // Retro 82: a warm accent on a navy canvas keeps navy surfaces, not orange ones.
   const retro = { ...fallbackTheme, background: "#05182e", foreground: "#f6dcac", accent: "#faa968" };
   const navy = omarchyToTheme({ name: "Retro 82", scheme: "dark", colors: retro }).roles;
   const accentHue = hexToOklch(retro.accent).h;
@@ -86,12 +81,10 @@ it("keeps Omarchy's own terminal cursor and selection", () => {
   expect(terminal.selection_foreground).toBe(colors.selection_foreground);
   expect(terminal.selection_background).toBe(colors.selection_background);
 
-  // An exported copy carries the pair through import.
   const theme = omarchyToTheme({ name: "Retro 82", scheme: "dark", colors });
   const imported = parseCustomTheme(JSON.parse(serializeTheme({ ...theme, id: "custom-retro-copy" })));
   expect(imported?.terminal).toEqual(theme.terminal);
 
-  // A partial pair falls back to derived colors rather than mixing the two.
   const partial = parseCustomTheme({ ...JSON.parse(serializeTheme(theme)), terminal: { cursor: "#ffffff" } });
   expect(partial?.terminal).toBeUndefined();
 });

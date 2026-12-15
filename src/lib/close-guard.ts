@@ -18,13 +18,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/tauri/types";
 
-/**
- * Every user-facing tab and pane close goes through here. Closing kills the
- * terminals and stops the agents inside, so a close that would interrupt
- * something live asks first, and a closed agent chat can be brought back
- * (its transcript is persisted; only the in-flight turn is lost).
- */
-
 export interface CloseGuardPrompt {
   title: string;
   reason: string;
@@ -48,10 +41,8 @@ interface ClosedChat {
 
 interface ClosedEntry {
   workspaceId: string;
-  /** Tab position to restore, when the close removed a whole tab. */
   tabIndex: number | null;
   chats: ClosedChat[];
-  /** The Undo toast, dismissed once the entry is reopened another way. */
   toastId?: string | number;
 }
 
@@ -68,8 +59,6 @@ function findLeaf(node: PaneNodeSnapshot, paneId: string): Leaf | null {
   return leaves(node).find((leaf) => leaf.pane_id === paneId) ?? null;
 }
 
-/** Why closing these panes would interrupt something, or null when nothing
- *  live would be lost. A failed process probe never blocks a close. */
 async function closeRisk(
   appState: AppStateSnapshot,
   panes: Leaf[],
@@ -91,8 +80,6 @@ async function closeRisk(
   return describeJobs([...new Set(Object.values(jobs))]);
 }
 
-/** "node is still running", "node and cargo are still running", or
- *  "node and 2 others are still running" for a tab of busy terminals. */
 function describeJobs(jobs: string[]): string | null {
   const [first, second] = jobs;
   if (!first) return null;
@@ -123,7 +110,6 @@ function rememberChats(
   });
 }
 
-/** Resolves once `paneId` shows up in a tab of the workspace. */
 function waitForPaneTab(workspaceId: string, paneId: string): Promise<string | null> {
   const find = (appState: AppStateSnapshot | null) => {
     const ws = appState?.workspaces.find((w) => w.workspace_id === workspaceId);
@@ -148,8 +134,6 @@ function waitForPaneTab(workspaceId: string, paneId: string): Promise<string | n
 }
 
 async function reopen(entry: ClosedEntry): Promise<void> {
-  // The Undo toast and Ctrl+Shift+T can both reach the same entry; only the
-  // first one reopens it.
   if (!closedStack.includes(entry)) return;
   closedStack = closedStack.filter((e) => e !== entry);
   if (entry.toastId !== undefined) toast.dismiss(entry.toastId);
@@ -175,7 +159,6 @@ async function reopen(entry: ClosedEntry): Promise<void> {
   await reorderTabs(entry.workspaceId, order);
 }
 
-/** Reopen the most recently closed agent chat. False when there is none. */
 export function reopenClosedTab(): boolean {
   const entry = closedStack[closedStack.length - 1];
   if (!entry) return false;
@@ -187,9 +170,6 @@ export function reopenClosedTab(): boolean {
   return true;
 }
 
-/** Closes at once when nothing live would be lost; otherwise asks. Resolves
- *  once the close has landed (or was cancelled), so a bulk close asks and
- *  closes tab by tab. */
 async function guardedClose(
   title: string,
   panes: Leaf[],
@@ -204,7 +184,6 @@ async function guardedClose(
   const reason = appState && panes.length > 0 ? await closeRisk(appState, panes) : null;
   if (!reason) return run();
   const store = useCloseGuardStore.getState();
-  // A newer request replaces an unanswered one; the older close is dropped.
   store.prompt?.cancel();
   return new Promise((resolve) => {
     let settled = false;
@@ -264,7 +243,6 @@ export function requestClosePane(paneId: string): Promise<void> {
   return guardedClose("pane", [], () => closePane(paneId), () => {});
 }
 
-/** Test seam: forget every remembered close. */
 export function resetClosedTabsForTest(): void {
   closedStack = [];
 }

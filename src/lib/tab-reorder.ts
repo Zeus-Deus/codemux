@@ -24,9 +24,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type React from "react";
 
-/** Movement (px) before a pointerdown on a pill turns into a reorder drag
- *  instead of resolving as a plain click. Small enough to feel immediate,
- *  large enough that a normal click/tap never misfires as a drag. */
 export const DRAG_THRESHOLD = 5;
 
 export interface PillReorderHandlers {
@@ -36,17 +33,9 @@ export interface PillReorderHandlers {
 }
 
 export interface TabReorder<T extends HTMLElement> {
-  /** Place on the scrolling strip element — the drop index is measured
-   *  against its `[data-tab-id]` descendants. */
   containerRef: React.MutableRefObject<T | null>;
-  /** Id of the tab being dragged, once the threshold is crossed. */
   dragTabId: string | null;
-  /** Drop-indicator x in the strip's *content* coordinate space (already
-   *  offset by `scrollLeft`), or null while nothing is being dragged. */
   dropIndicatorLeft: number | null;
-  /** Spread onto each tab's outer element. Controls inside a tab that must
-   *  keep a plain click (close buttons, chevrons) opt out with
-   *  `data-no-drag`. */
   getPillProps: (tabId: string) => PillReorderHandlers;
 }
 
@@ -64,9 +53,6 @@ export function useTabReorder<T extends HTMLElement = HTMLDivElement>(
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dropIndex, setDropIndexState] = useState<number | null>(null);
 
-  // Refs mirror state the pointer listeners need to read/write without
-  // forcing a hook re-subscription or a render on every write that
-  // doesn't need one.
   const dropIndexRef = useRef<number | null>(null);
   const idsRef = useRef(ids);
   idsRef.current = ids;
@@ -145,10 +131,6 @@ export function useTabReorder<T extends HTMLElement = HTMLDivElement>(
 
   const handlePointerDown = useCallback(
     (tabId: string) => (e: React.PointerEvent<HTMLElement>) => {
-      // Only the primary button/contact starts a reorder session, never one
-      // already in flight, and never from a close/chevron control
-      // explicitly opted out via `data-no-drag` — those need their plain
-      // click behavior preserved untouched.
       if (e.button !== 0) return;
       if ((e.target as HTMLElement).closest("[data-no-drag]")) return;
       if (pendingTabIdRef.current != null) return;
@@ -194,8 +176,6 @@ export function useTabReorder<T extends HTMLElement = HTMLDivElement>(
     [computeDropIndex, endSession],
   );
 
-  // Belt-and-suspenders: drop any live document listeners if the strip
-  // unmounts mid-drag (e.g. workspace switch).
   useEffect(() => () => cleanupRef.current?.(), []);
 
   const getPillProps = useCallback(
@@ -203,9 +183,6 @@ export function useTabReorder<T extends HTMLElement = HTMLDivElement>(
       "data-tab-id": tabId,
       onPointerDown: handlePointerDown(tabId),
       onClickCapture: (e: React.MouseEvent<HTMLElement>) => {
-        // Swallow the click synthesized after a real drag so it doesn't
-        // activate the tab (or, for the active chat tab, pop the history
-        // dropdown) as a side effect of the reorder gesture.
         if (suppressClickRef.current) {
           e.preventDefault();
           e.stopPropagation();
@@ -216,8 +193,6 @@ export function useTabReorder<T extends HTMLElement = HTMLDivElement>(
     [handlePointerDown],
   );
 
-  // Drop-indicator position, converted into the strip's scrolled content
-  // coordinate space (`+ scrollLeft`) since the strip scrolls horizontally.
   let dropIndicatorLeft: number | null = null;
   if (dragTabId && dropIndex !== null && containerRef.current) {
     const el = containerRef.current;

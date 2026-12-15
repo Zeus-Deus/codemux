@@ -14,8 +14,6 @@ describe("keybind-registry", () => {
   });
 
   it("has no duplicate default key combos within one scope", () => {
-    // A composer-scoped binding only fires inside a focused chat composer, so
-    // it may reuse a window combo (Escape) without shadowing it.
     const windowCombos = KEYBIND_REGISTRY.filter((e) => e.when !== "composer").map((e) => e.defaultKeys);
     expect(new Set(windowCombos).size).toBe(windowCombos.length);
     const composerCombos = KEYBIND_REGISTRY.filter((e) => e.when === "composer").map((e) => e.defaultKeys);
@@ -25,7 +23,6 @@ describe("keybind-registry", () => {
   it("binds Escape to stop the agent, scoped to the composer", () => {
     const entry = getRegistryEntry("interruptAgent");
     expect(entry).toMatchObject({ defaultKeys: "Escape", category: "chat", when: "composer" });
-    // Escape still closes overlays everywhere else.
     expect(getRegistryEntry("closeOverlay")!.defaultKeys).toBe("Escape");
   });
 
@@ -78,7 +75,6 @@ describe("keybind-registry", () => {
       expect(entry!.label).toBe(`Jump to workspace ${n}`);
       expect(entry!.category).toBe("workspaces");
     }
-    // The digit jumps must not collide with the terminal tab switches.
     for (let n = 1; n <= 9; n++) {
       expect(getRegistryEntry(`switchTab${n}`)!.defaultKeys).toBe(`Ctrl+${n}`);
     }
@@ -88,16 +84,12 @@ describe("keybind-registry", () => {
     const entry = getRegistryEntry("renameWorkspace");
     expect(entry).toBeDefined();
     expect(entry!.defaultKeys).toBe("F2");
-    // F2 is a live key in curses apps, so a focused pty must keep it. Anything
-    // other than "non-terminal" either steals it from the shell ("always") or
-    // stops the window handler from renaming at all ("terminal").
     expect(entry!.when).toBe("non-terminal");
   });
 
   it("keeps Ctrl+W out of the terminal's way", () => {
     const entry = getRegistryEntry("closeTab");
     expect(entry!.defaultKeys).toBe("Ctrl+W");
-    // Ctrl+W is delete-word in every shell.
     expect(entry!.when).toBe("non-terminal");
   });
 

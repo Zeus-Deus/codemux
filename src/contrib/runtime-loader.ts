@@ -1,14 +1,3 @@
-/**
- * Disk plugins: `<data>/codemux[-dev]/plugins/<id>/plugin.js`, plain ESM,
- * hot-reloaded (port of Hermes Desktop's runtime loader).
- *
- * SECURITY: this is not a sandbox. A loaded plugin runs in the renderer with
- * full app authority. Isolation here is error isolation only (boundaries,
- * try/catch around listeners). The import allowlist is the one runtime
- * tripwire: a plugin cannot pull a second stage from a URL.
- *
- * Off means off: a disabled disk plugin's file is never read or evaluated.
- */
 import { getVersion } from "@tauri-apps/api/app";
 import {
   activatePlugin,
@@ -35,9 +24,7 @@ import {
 
 const SHADOW_SUFFIX = ":disk-shadowed";
 
-/** Known disk folders → their last listing entry. */
 const known = new Map<string, DiskPluginEntry>();
-/** Per-folder serialization so a burst of saves loads in order. */
 const queues = new Map<string, Promise<void>>();
 
 let appVersion: string | null = null;
@@ -56,7 +43,6 @@ function tierOf(entry: DiskPluginEntry): PluginTier {
   return entry.marker.tier === "official" ? "official" : "unverified";
 }
 
-/** Installed plugins (with a marker) start off; a Local folder starts on. */
 function defaultEnabledOf(entry: DiskPluginEntry): boolean {
   return entry.marker == null;
 }
@@ -85,16 +71,11 @@ function isBundled(id: string): boolean {
   return usePluginsStore.getState().records[id]?.kind === "bundled";
 }
 
-/** Read, evaluate and register one disk plugin. Leaves an error row and
- *  unloads any previous incarnation on failure: a broken save never keeps
- *  stale code live under a "loaded" row. */
 async function activateDisk(entry: DiskPluginEntry): Promise<void> {
   const record = baseRecord(entry);
   markLoading(entry.id);
   try {
     const source = await pluginsReadSource(entry.id);
-    // The evaluator (and the SDK runtime shims it installs) is its own chunk:
-    // nothing of it loads until an enabled disk plugin needs it.
     const { evaluatePluginSource } = await import("./evaluate");
     const plugin = await evaluatePluginSource(source, entry.id);
     if (plugin.id !== entry.id) {
@@ -104,7 +85,6 @@ async function activateDisk(entry: DiskPluginEntry): Promise<void> {
     if (!satisfiesMinVersion(version, plugin.minCodemux)) {
       throw new Error(`needs Codemux ${plugin.minCodemux} or newer (this is ${version})`);
     }
-    // The user may have switched it off while the source was loading.
     if (!pluginActive(entry.id, defaultEnabledOf(entry)) || usePluginsStore.getState().paused) {
       publishPlugin({ ...record, name: plugin.name ?? record.name, status: "disabled" });
       return;
@@ -135,7 +115,6 @@ function enqueue(id: string, job: () => Promise<void>): Promise<void> {
   return next;
 }
 
-/** Publish (or refresh) one folder's row and load it when enabled. */
 function adoptDisk(entry: DiskPluginEntry, reload: boolean): Promise<void> {
   return enqueue(entry.id, async () => {
     known.set(entry.id, entry);
@@ -158,8 +137,6 @@ function adoptDisk(entry: DiskPluginEntry, reload: boolean): Promise<void> {
     const record = baseRecord(entry);
     const existing = usePluginsStore.getState().records[entry.id];
     publishPlugin(
-      // Keep a live row's name/status while it reloads; the activation
-      // republishes it.
       existing && existing.status !== "error"
         ? { ...existing, ...record, name: existing.name, status: existing.status }
         : { ...record, status: "disabled" },
@@ -178,7 +155,6 @@ function adoptDisk(entry: DiskPluginEntry, reload: boolean): Promise<void> {
   });
 }
 
-/** Forget a folder that is gone: unload, drop rows. */
 function retire(id: string): void {
   void enqueue(id, async () => {
     known.delete(id);
@@ -189,12 +165,9 @@ function retire(id: string): void {
 }
 
 let scanning: Promise<void> | null = null;
-/** The one follow-up pass queued behind the scan in flight. */
 let rescan: Promise<void> | null = null;
 let rescanReload = false;
 
-/** Native decisions are the truth after an install or remove; read them
- *  before acting on a folder change. A failed read keeps what we have. */
 async function syncDecisions(): Promise<void> {
   if (!usePluginsStore.getState().decisionsLoaded) return;
   try {
@@ -204,18 +177,10 @@ async function syncDecisions(): Promise<void> {
   }
 }
 
-/**
- * Reconcile the root with the inventory. `reloadKnown` (Reload plugins)
- * re-reads every enabled plugin too: an installer's atomic folder swap can
- * leave a watcher on the old inode.
- */
 export function scanDiskPlugins(
   reloadKnown = false,
   { decisionsFresh = false }: { decisionsFresh?: boolean } = {},
 ): Promise<void> {
-  // A request during a scan is a NEW invalidation (a file changed, a block
-  // landed): the scan in flight may have read the old inventory, so run a
-  // fresh pass after it. Requests arriving meanwhile share that one pass.
   if (scanning) {
     rescanReload ||= reloadKnown;
     rescan ??= scanning.then(() => {
@@ -250,7 +215,6 @@ export function scanDiskPlugins(
   return scanning;
 }
 
-/** One folder changed on disk (from the native watcher). */
 export async function onDiskChange(id: string | null): Promise<void> {
   if (id === null) {
     await scanDiskPlugins();
@@ -268,12 +232,9 @@ export async function onDiskChange(id: string | null): Promise<void> {
     if (known.has(id)) retire(id);
     return;
   }
-  // A save is a reload for an enabled plugin; a disabled one only refreshes
-  // its row (its file is still never evaluated).
   await adoptDisk(entry, true);
 }
 
-/** Test-only. */
 export function resetRuntimeLoaderForTests(): void {
   known.clear();
   queues.clear();

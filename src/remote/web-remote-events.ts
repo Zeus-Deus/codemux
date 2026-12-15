@@ -18,7 +18,6 @@ import type { WebRemoteStatus } from "@/tauri/types";
  *  `src-tauri/src/web_remote/mod.rs`. */
 export const WEB_REMOTE_STATE_CHANGED_EVENT = "web-remote-state-changed";
 
-/** Subscribe to server/device state changes. Resolves to an unlisten fn. */
 export const onWebRemoteStateChanged = (
   cb: (status: WebRemoteStatus) => void,
 ): Promise<UnlistenFn> =>

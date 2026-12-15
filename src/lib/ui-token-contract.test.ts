@@ -30,26 +30,18 @@ function stringLiterals(contents: string): string[] {
   return contents.match(/"[^"\n]*"|'[^'\n]*'|`[^`]*`/g) ?? [];
 }
 
-/** Opening `<Button …>` tags, including multi-line ones. */
 function buttonTags(contents: string): string[] {
   return contents.match(/<Button\b[\s\S]*?>/g) ?? [];
 }
 
-/** Source with block comments and whole-line `//` comments removed, so a
- *  backtick-quoted class name in prose is not read as a template literal. */
 function withoutComments(contents: string): string {
   return contents.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
-/** Template literals in code: class lists that interpolate a condition. */
 function templateLiterals(contents: string): string[] {
   return withoutComments(contents).match(/`[^`]*`/g) ?? [];
 }
 
-/** Each `<Button …>` or raw `<button …>` element as its opening tag and
- *  children. The tag is read brace- and quote-aware so an `onClick={() => …}`
- *  does not end it early; comments are dropped first so an apostrophe in one
- *  cannot open a phantom quote. */
 function buttonElements(contents: string): { tag: string; children: string }[] {
   const source = withoutComments(contents);
   const elements: { tag: string; children: string }[] = [];
@@ -75,12 +67,6 @@ function buttonElements(contents: string): { tag: string; children: string }[] {
   return elements;
 }
 
-/** Icon-only buttons with nothing a screen reader can announce: no
- *  aria-label, no title, no spread props or `asChild` child that could carry
- *  one, no sr-only text, and no text at all once child elements are stripped
- *  (an `{expression}` child may render text, so it counts as a name). Any
- *  size qualifies — an icon-only `size="sm"` is just as unnamed. A tooltip is
- *  not a name — it only describes once open. */
 function unnamedIconButtons(contents: string): string[] {
   return buttonElements(contents)
     .filter(
@@ -93,17 +79,11 @@ function unnamedIconButtons(contents: string): string[] {
 }
 
 interface Category {
-  /** What the pattern is looking for, in the failure message. */
   label: string;
-  /** Matches counted inside string literals, unless `scan` says otherwise. */
   pattern: RegExp;
-  /** Known, justified occurrences. Never raise this to make a diff pass. */
   budget: number;
-  /** Why the budget is not zero. Empty when it is. */
   why?: string;
-  /** Narrow the text each file contributes (default: its string literals). */
   scan?: (contents: string) => string[];
-  /** Only count files whose repo-relative path matches. */
   path?: RegExp;
 }
 
@@ -130,8 +110,6 @@ const CATEGORIES: Category[] = [
   },
   {
     label: "improvised surface alphas (use bg-surface-1/2/3)",
-    // Only the surface range. A `bg-foreground/90` is ink — an inverted
-    // button, a status dot, a meter bar — and the ladder tops out at 9.5%.
     pattern: /bg-foreground\/(?:\[0\.(?:0\d+|1[0-5]\d*)\]|[0-9]|1[0-5])(?![\d.])/g,
     budget: 0,
   },
@@ -189,7 +167,6 @@ const CATEGORIES: Category[] = [
     label: "settings page titles styled by hand (use SectionHeader)",
     pattern: /<h2\b[^>]*className=/g,
     scan: (contents) => [contents],
-    // SectionHeader itself is the one place that styles the title.
     path: /^src\/components\/settings\/(?!settings-primitives\.tsx)/,
     budget: 1,
     why: "the Usage page (usage-section.tsx, owned by an open PR)",
@@ -259,7 +236,6 @@ describe("UI token contract", () => {
         }
       }
     }
-    // The message, not just the number: a failure has to point at the file.
     expect(
       offenders.length,
       offenders.length > category.budget
@@ -271,9 +247,6 @@ describe("UI token contract", () => {
   });
 
   it("keeps one real focus ring in the base layer", () => {
-    // The rule this replaced set only a colour (`outline-ring/50` on `*`),
-    // so it painted nothing and the app shipped 49 controls that were
-    // unreachable by keyboard. A colour with no width is the bug.
     const css = readFileSync(resolve(root, "src/globals.css"), "utf8");
     const rule = css.match(/:focus-visible\s*\{[^}]*\}/)?.[0] ?? "";
     expect(rule).toMatch(/outline:\s*\d/);
@@ -282,8 +255,6 @@ describe("UI token contract", () => {
   });
 
   it("reduces motion app-wide, from the OS and from the in-app setting", () => {
-    // Per-class gates left the status ping, every spinner and every Radix
-    // overlay animating; one global rule is what makes the setting mean it.
     const css = readFileSync(resolve(root, "src/globals.css"), "utf8");
     const media = css.match(
       /@media \(prefers-reduced-motion: reduce\) \{\s*\*,[\s\S]*?\n\}/,

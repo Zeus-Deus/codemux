@@ -1,9 +1,3 @@
-/**
- * Plugin keybinds. Contributions in the `keybinds` area become extra
- * `KeybindEntry` rows (id `plugin:<pluginId>:<localId>`), so Settings →
- * Shortcuts lists and rebinds them like core actions, and the global keydown
- * handler falls through to `runPluginKeybind` for ids it doesn't own.
- */
 import { registry } from "./registry";
 import { reportPluginError } from "./activation";
 import { pluginIdOf, pluginLabel } from "./attribution";
@@ -18,14 +12,9 @@ export function pluginKeybindId(contributionId: string): string {
   return `${PREFIX}${contributionId}`;
 }
 
-/**
- * Canonical combo form (modifiers in Alt, Ctrl, Shift order, key normalised),
- * which is what keydown produces. Plugins may write "Ctrl+Alt+E" or "ctrl+alt+e".
- */
 export function canonicalCombo(keys: string): string {
   if (!keys) return "";
   const parts = keys.split("+");
-  // "Ctrl++" ends in an empty part pair: the key itself is "+".
   const key = keys.endsWith("++") ? "+" : (parts.pop() ?? "");
   const mods = new Set(parts.filter(Boolean).map((m) => m.toLowerCase()));
   const out: string[] = [];
@@ -39,7 +28,6 @@ export function canonicalCombo(keys: string): string {
 let cachedFor: readonly unknown[] | null = null;
 let cachedEntries: readonly KeybindEntry[] = [];
 
-/** Current plugin keybind entries. Same array until the area changes. */
 export function pluginKeybindEntries(): readonly KeybindEntry[] {
   const items = registry.getArea(KEYBINDS_AREA);
   if (items === cachedFor) return cachedEntries;
@@ -64,7 +52,6 @@ export function subscribePluginKeybinds(fn: () => void): () => void {
   return registry.subscribeArea(KEYBINDS_AREA, fn);
 }
 
-/** Run a plugin keybind. Returns false for ids that aren't plugin keybinds. */
 export function runPluginKeybind(actionId: string, event?: KeyboardEvent): boolean {
   if (!actionId.startsWith(PREFIX)) return false;
   const id = actionId.slice(PREFIX.length);
@@ -79,7 +66,4 @@ export function runPluginKeybind(actionId: string, event?: KeyboardEvent): boole
   }
 }
 
-// Plugin entries join the keybind registry. This module is imported by the
-// keyboard hook at startup; with no plugin keybinds the provider returns one
-// stable empty array, so the registry stays `KEYBIND_REGISTRY` itself.
 setExtraKeybindProvider(pluginKeybindEntries);

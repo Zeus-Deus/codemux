@@ -18,7 +18,6 @@ const H = 480;
 const COLS = Math.ceil(W / CELL_W);
 const ROWS = Math.ceil(H / CELL_H);
 
-/** A plate that is solid ink in the middle and blank around it. */
 function solidPlate() {
   const alpha = new Uint8Array(COLS * ROWS);
   for (let r = 0; r < ROWS; r++) {
@@ -77,8 +76,6 @@ describe("thread backdrop field", () => {
     const mid = { x: W / 2, y: H / 2 };
     const ringed = frame(field, Infinity, [{ ...mid, age: 0.1 }]);
     expect(changed(rest, ringed)).toBeGreaterThan(0);
-    // At 0.1s the ring is ~95px out with a 70px half-width: every changed
-    // cell lies in that band, so the cells inside and outside it stay put.
     const radius = 0.1 * 950;
     for (const i of field.active) {
       if (ringed[i] === rest[i]) continue;
@@ -110,7 +107,6 @@ describe("thread backdrop field", () => {
     const after = frame(field, Infinity);
     const centre = Math.floor(H / 2 / CELL_H) * field.cols + Math.floor(W / 2 / CELL_W);
     expect(decodeCell(after[centre]).alpha).toBeLessThan(decodeCell(before[centre]).alpha);
-    // Far outside the zone nothing changes.
     const corner = field.active[0];
     expect(after[corner]).toBe(before[corner]);
     setCalmZone(field, null);

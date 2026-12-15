@@ -18,12 +18,6 @@ import {
   summarizeTraces,
 } from "./interaction-trace";
 
-/**
- * Faking `performance` alongside the timers makes `performance.now()` advance
- * with `vi.advanceTimersByTime`, so phase durations are exact instead of
- * whatever the host machine happened to do. Faked rAF fires on a 16 ms timer,
- * which is exactly the double-rAF the module arms for the paint mark.
- */
 function useFakeClock(): void {
   vi.useFakeTimers({
     toFake: [
@@ -37,11 +31,8 @@ function useFakeClock(): void {
   });
 }
 
-/** Two frames, so the double-rAF resolves. */
 const TWO_FRAMES_MS = 40;
 
-/** The post-paint grace a painted trace waits out when its closing phase
- *  (`state-committed`) never arrives. */
 const POST_PAINT_GRACE_MS = 3_000;
 
 interface SwitchTimings {
@@ -51,7 +42,6 @@ interface SwitchTimings {
   mount?: number;
 }
 
-/** Drive one complete workspace-switch trace through every phase. */
 function runSwitch(target: string, timings: SwitchTimings = {}): void {
   const { invoke = 3, delivery = 20, commit = 9, mount = 50 } = timings;
   const id = beginInteraction("workspace-switch", { target });
@@ -98,7 +88,6 @@ describe("interaction trace — lifecycle", () => {
       commit: 9,
       mount: 82,
     });
-    // Paint lands on the second rAF, i.e. two 16 ms frames after the mount.
     expect(trace.spans.paint).toBeGreaterThan(0);
     expect(trace.totalMs).toBeGreaterThanOrEqual(82);
   });
@@ -107,9 +96,6 @@ describe("interaction trace — lifecycle", () => {
     const id = beginInteraction("workspace-switch", { target: "ws-1" });
     mark(id, "click");
     vi.advanceTimersByTime(5);
-    // A repeat of an already-stamped phase must not move the mark: under
-    // backend churn the same phase is reached many times and the first
-    // arrival is the one that bounds latency.
     mark(id, "click");
     mark(id, "invoke-start");
     vi.advanceTimersByTime(1);
@@ -140,7 +126,6 @@ describe("interaction trace — lifecycle", () => {
     const id = beginInteraction("workspace-switch", { target: "ws-1" });
     mark(id, "click");
     vi.advanceTimersByTime(4);
-    // No invoke marks at all — a switch driven entirely by the backend.
     markOpenInteraction("snapshot-received", { target: "ws-1" });
     markOpenInteraction("state-committed", { target: "ws-1" });
     markOpenInteraction("pane-mounted", { target: "ws-1" });
@@ -158,7 +143,6 @@ describe("interaction trace — lifecycle", () => {
     const id = beginInteraction("workspace-switch", { target: "ws-1" });
     mark(id, "click");
     mark(id, "invoke-start");
-    // Pane never mounts (the target rendered a diff/editor tab instead).
     vi.advanceTimersByTime(10_000);
 
     const traces = getTraces();
@@ -174,15 +158,11 @@ describe("interaction trace — lifecycle", () => {
 
     expect(getTraces()).toHaveLength(1);
     expect(getTraces()[0].abandoned).toBe(true);
-    // Late marks for the closed id are ignored, and the abandon timeout must
-    // have been cleared, not left to fire twice.
     expect(() => mark(id, "pane-mounted")).not.toThrow();
     vi.advanceTimersByTime(20_000);
     expect(getTraces()).toHaveLength(1);
   });
 
-  // The real order once selection paints optimistically: the pane mounts in the
-  // click's own task, so the paint lands long before the backend answers.
   it("keeps a painted trace open for the backend marks that follow it", () => {
     const id = beginInteraction("workspace-switch", { target: "ws-2" });
     mark(id, "click");
@@ -192,7 +172,6 @@ describe("interaction trace — lifecycle", () => {
     markOpenInteraction("pane-interactive", { target: "ws-2" });
     vi.advanceTimersByTime(TWO_FRAMES_MS);
 
-    // Painted, but the round-trip is still out — nothing may be closed yet.
     expect(getTraces()).toHaveLength(0);
 
     vi.advanceTimersByTime(30);
@@ -205,7 +184,6 @@ describe("interaction trace — lifecycle", () => {
     const traces = getTraces();
     expect(traces).toHaveLength(1);
     expect(traces[0].abandoned).toBe(false);
-    // The decomposition the exit gate needs survived the early paint.
     expect(traces[0].marks.map((m) => m.phase)).toEqual([
       "click",
       "invoke-start",
@@ -233,12 +211,10 @@ describe("interaction trace — lifecycle", () => {
     vi.advanceTimersByTime(POST_PAINT_GRACE_MS);
     const traces = getTraces();
     expect(traces).toHaveLength(1);
-    // It painted, so it is a real measurement — not an abandoned one.
     expect(traces[0].abandoned).toBe(false);
     expect(traces[0].complete).toBe(false);
     expect(traces[0].marks.map((m) => m.phase)).toContain("painted");
 
-    // The grace must not leave the 10 s abandon timeout behind it.
     vi.advanceTimersByTime(20_000);
     expect(getTraces()).toHaveLength(1);
   });
@@ -250,7 +226,6 @@ describe("interaction trace — open-trace targeting", () => {
     mark(id, "click");
     mark(id, "invoke-start");
     vi.advanceTimersByTime(5);
-    // A streaming emit for the workspace the user is leaving.
     markOpenInteraction("snapshot-received", { target: "ws-other" });
     vi.advanceTimersByTime(30);
     markOpenInteraction("snapshot-received", { target: "ws-target" });
@@ -272,7 +247,6 @@ describe("interaction trace — open-trace targeting", () => {
     const second = beginInteraction("workspace-switch", { target: "ws-2" });
     mark(second, "click");
     vi.advanceTimersByTime(7);
-    // No target given: the most recent interaction is the live one.
     markOpenInteraction("pane-mounted");
     vi.advanceTimersByTime(TWO_FRAMES_MS + POST_PAINT_GRACE_MS);
 
@@ -347,9 +321,7 @@ describe("interaction trace — aggregation", () => {
     expect(nearestRankPercentile(values, 50)).toBe(50);
     expect(nearestRankPercentile(values, 95)).toBe(100);
     expect(nearestRankPercentile(values, 100)).toBe(100);
-    // Order must not matter.
     expect(nearestRankPercentile([3, 1, 2], 50)).toBe(2);
-    // Single sample: every percentile is that sample.
     expect(nearestRankPercentile([42], 95)).toBe(42);
     expect(nearestRankPercentile([], 95)).toBe(0);
   });
@@ -384,8 +356,6 @@ describe("interaction trace — aggregation", () => {
     expect(summary.abandoned).toBe(1);
     expect(summary.incomplete).toBe(1);
     expect(summary.failureRate).toBe(0.5);
-    // Incomplete/abandoned samples are visible as counts but cannot skew the
-    // release-gate percentiles.
     expect(summary.total.count).toBe(1);
   });
 
@@ -415,8 +385,6 @@ describe("interaction trace — aggregation", () => {
     mark(id, "click");
     mark(id, "invoke-start");
     mark(id, "invoke-returned");
-    // Deliberately impossible causal ordering: committing before receipt must
-    // make the evidence incomplete even though every named phase arrives.
     markOpenInteraction("state-committed", { target: "ws-reversed" });
     vi.advanceTimersByTime(5);
     markOpenInteraction("snapshot-received", { target: "ws-reversed" });
@@ -441,11 +409,9 @@ describe("interaction trace — aggregation", () => {
       runSwitch(`ws-${index}`, { mount: index % 7 });
     }
 
-    // The buffer keeps only the most recent 100 traces, in order...
     const traces = getTraces();
     expect(traces).toHaveLength(100);
     expect(traces[99].id - traces[0].id).toBe(99);
-    // ...while the summary keeps evidence for every switch.
     expect(summarizeTraces()[0]).toMatchObject({ count: 500, incomplete: 0 });
     expect(exportDiagnostics().traceCount).toBe(500);
   });
@@ -552,8 +518,6 @@ describe("renderer diagnostics", () => {
   });
 
   it("reports the terminal probe as unrun rather than running it", () => {
-    // Read-only by design: asking for diagnostics must not create a throwaway
-    // GL context on a machine that has not opened a terminal.
     expect(rendererDiagnostics().terminalWebgl).toBeNull();
   });
 

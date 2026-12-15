@@ -1,6 +1,5 @@
 import type { DelegationHostInfo, Grant, LocalTask, TaskSnapshot } from './delegation';
 
-/** Synthetic transport fixtures only; never loaded by product code. */
 export function taskFixture(overrides: Partial<LocalTask> = {}): LocalTask {
   return {
     id: 'task-1', parent_thread_id: 'thread-1', parent_provider: 'codex', parent_workspace_id: 'parent-project', parent_event_id: 10,

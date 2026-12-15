@@ -1,8 +1,6 @@
 import { setRemoteViewHost, remoteViewHost } from "@/remote/client-view";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// ── Mock Tauri commands ──
-
 const mockDbGetAllSettings = vi.fn();
 const mockDbSetSetting = vi.fn();
 
@@ -10,8 +8,6 @@ vi.mock("@/tauri/commands", () => ({
   dbGetAllSettings: (...args: unknown[]) => mockDbGetAllSettings(...args),
   dbSetSetting: (...args: unknown[]) => mockDbSetSetting(...args),
 }));
-
-// ── Mock synced-settings-store (needed for redirected per-user getters) ──
 
 const mockSyncedState = {
   settings: {
@@ -62,7 +58,6 @@ describe("settings-store", () => {
     vi.clearAllMocks();
     mockDbSetSetting.mockResolvedValue(undefined);
 
-    // Default: synced store returns default settings
     mockSyncedGetState.mockReturnValue(mockSyncedState);
   });
 
@@ -90,8 +85,6 @@ describe("settings-store", () => {
     }
   });
 
-  // ── Machine-local defaults ──
-
   describe("machine-local defaults", () => {
     it("get() falls back to the default, or empty string for an unknown key", () => {
       expect(getTerminalColorTheme()).toBe("app");
@@ -99,8 +92,6 @@ describe("settings-store", () => {
       expect(useSettingsStore.getState().get("nonexistent.key")).toBe("");
     });
 
-    // The legacy machine-local terminal family is an override, not a default:
-    // an install that never persisted one resolves from synced typography.
     it("selectLegacyTerminalFontFamily is undefined until a build persisted one", () => {
       expect(selectLegacyTerminalFontFamily(stateWith({}))).toBeUndefined();
       expect(
@@ -109,22 +100,17 @@ describe("settings-store", () => {
     });
 
     it("SETTINGS_DEFAULTS contains only machine-local keys", () => {
-      // Machine-local keys present
       expect(SETTINGS_DEFAULTS["terminal.color_theme"]).toBe("app");
       expect(SETTINGS_DEFAULTS["terminal.font_family"]).toBeDefined();
       expect(SETTINGS_DEFAULTS["ai_commit_message_enabled"]).toBe("true");
-      // Sidebar keys present
       expect(SETTINGS_DEFAULTS["sidebar.show_git_stats"]).toBe("true");
       expect(SETTINGS_DEFAULTS["sidebar.auto_settle_days"]).toBe("3");
-      // Codemux no longer writes .mcp.json into workspaces, so its toggle is gone.
       expect(SETTINGS_DEFAULTS["auto_mcp_config"]).toBeUndefined();
-      // Retired activity-indicator keys are gone, not migrated.
       expect(SETTINGS_DEFAULTS["agents.orb_match_activity"]).toBeUndefined();
       expect(SETTINGS_DEFAULTS["sidebar.working_indicator"]).toBeUndefined();
       expect(
         SETTINGS_DEFAULTS["sidebar.working_indicator_color"],
       ).toBeUndefined();
-      // Per-user keys NOT present
       expect(SETTINGS_DEFAULTS["terminal.font_size"]).toBeUndefined();
       expect(SETTINGS_DEFAULTS["terminal.cursor_style"]).toBeUndefined();
       expect(SETTINGS_DEFAULTS["editor.default"]).toBeUndefined();
@@ -132,8 +118,6 @@ describe("settings-store", () => {
       expect(SETTINGS_DEFAULTS["notification_sound_enabled"]).toBeUndefined();
     });
   });
-
-  // ── Sidebar / working-indicator selectors ──
 
   describe("sidebar selectors", () => {
     it("read stored values and fall back to their defaults", () => {
@@ -150,9 +134,6 @@ describe("settings-store", () => {
       ).toBe(14);
     });
 
-    // Migration contract: an old settings row is dropped on read, not
-    // mapped onto anything. Loading an older settings blob must neither
-    // throw nor change how anything renders.
     it("ignores retired activity-indicator keys left in stored settings", () => {
       const legacy = stateWith({
         "sidebar.working_indicator": "sweep",
@@ -162,8 +143,6 @@ describe("settings-store", () => {
       expect(selectSidebarShowGitStats(legacy)).toBe(true);
     });
   });
-
-  // ── Redirected per-user getters (read from synced store) ──
 
   describe("per-user getters redirect to synced store", () => {
     it("return synced defaults when the synced store is default", () => {
@@ -187,8 +166,6 @@ describe("settings-store", () => {
       expect(getDefaultBaseBranch()).toBe("develop");
     });
   });
-
-  // ── Loading from database ──
 
   describe("load()", () => {
     it("applies saved values from the database, even over already-loaded state", async () => {
@@ -219,8 +196,6 @@ describe("settings-store", () => {
       expect(useSettingsStore.getState().loaded).toBe(true);
     });
   });
-
-  // ── Setting values ──
 
   it("set() updates the store immediately and persists each key independently", () => {
     useSettingsStore.getState().set("terminal.color_theme", "system");

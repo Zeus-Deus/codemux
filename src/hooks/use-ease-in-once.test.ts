@@ -12,7 +12,6 @@ describe("useEaseInOnce", () => {
   it("forgets the oldest ids once the cap is reached", () => {
     markEased("ease-oldest");
     markEased("ease-recent");
-    // One past the cap pushes out exactly the oldest id.
     for (let i = 0; i < EASED_ID_LIMIT - 1; i++) markEased(`ease-filler-${i}`);
 
     expect(renderHook(() => useEaseInOnce("ease-recent")).result.current).toBe(false);

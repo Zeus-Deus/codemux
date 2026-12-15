@@ -56,8 +56,6 @@ interface PairResult {
   approved: boolean;
 }
 
-// ── HTTP helpers ────────────────────────────────────────────────────
-
 async function pairDevice(baseUrl: string, token: string): Promise<PairResult> {
   const res = await fetch(`${baseUrl}/api/pair`, {
     method: "POST",
@@ -66,11 +64,6 @@ async function pairDevice(baseUrl: string, token: string): Promise<PairResult> {
     body: JSON.stringify({ token, device_name: deriveDeviceName() }),
   });
   if (!res.ok) {
-    // The server answers with machine codes (`invalid_or_expired_token`,
-    // `rate_limited`, `origin_mismatch`), not user-facing copy, so map the
-    // known statuses to a clear message. A server-provided string is only
-    // surfaced when it reads as prose (contains whitespace) — e.g. a 500's
-    // underlying error — so a raw code never clobbers the friendly message.
     let message: string;
     if (res.status === 429) {
       message = "Too many attempts. Wait a minute and try again.";
@@ -104,17 +97,9 @@ async function pairDevice(baseUrl: string, token: string): Promise<PairResult> {
     sessionToken: body.session_token,
   };
   storeSession(session);
-  // Missing/undefined `approved` means approval mode is off → treat as
-  // approved; only an explicit `false` is a pending approval.
   return { session, approved: body.approved !== false };
 }
 
-/**
- * Withdraw this browser's request for approval, so the desktop stops asking
- * about a browser that cancelled or gave up. Resolves `true` when the desktop
- * approved it in the meantime (the next ticket poll connects), `false` once
- * it is withdrawn or when the desktop can't be reached.
- */
 async function withdrawPairing(baseUrl: string, token: string): Promise<boolean> {
   try {
     const res = await fetch(`${baseUrl}/api/withdraw`, {
@@ -129,8 +114,6 @@ async function withdrawPairing(baseUrl: string, token: string): Promise<boolean>
     return false;
   }
 }
-
-// ── URL / token parsing ─────────────────────────────────────────────
 
 function readPairToken(): string | null {
   const hash = window.location.hash || "";
@@ -151,7 +134,6 @@ function safeDecode(value: string): string {
   }
 }
 
-/** Accept either a bare code or a full pairing link (…#pair=<token>). */
 function extractToken(raw: string): string {
   const s = raw.trim();
   const idx = s.indexOf("pair=");
@@ -253,7 +235,6 @@ function AccountForm(props: {
   );
 }
 
-/** The pairing-code (paste-a-link) form — the offline / no-account path. */
 function CodeForm(props: {
   baseUrl: string;
   notice: string | null;
@@ -340,10 +321,6 @@ function CodeForm(props: {
   );
 }
 
-/** Chooses between account sign-in and pairing-code entry. Opens on account
- *  sign-in when the server advertises account mode, and always keeps the code
- *  path reachable (the offline / no-account fallback). `notice` says why the
- *  screen is back after a connection attempt ended (declined, timed out). */
 export function ConnectScreen(props: {
   baseUrl: string;
   host: string;
@@ -390,13 +367,8 @@ export function ConnectScreen(props: {
   );
 }
 
-/** How long a browser waits for the desktop to approve it before giving up.
- *  Matches the hosted relay's approval deadline. */
 export const APPROVAL_TIMEOUT_MS = 5 * 60_000;
 
-/** How long a reconnect with a stored session may take before the page offers
- *  a way out. A stored session can still be waiting for approval (the tab was
- *  reloaded or discarded mid-wait), and the transport keeps polling quietly. */
 export const CONNECT_GRACE_MS = 3_000;
 
 export function ConnectingView(props: {
@@ -445,8 +417,6 @@ export function ConnectingView(props: {
 
 type ConnectOutcome = "connected" | "unauthorized" | "cancelled" | "timed-out";
 
-/** What the pairing screen says when a connection attempt ends without
- *  connecting. Cancelling needs no explanation. */
 export function pairingNotice(
   outcome: Exclude<ConnectOutcome, "connected">,
   wasWaiting: boolean,
@@ -460,13 +430,7 @@ export function pairingNotice(
     : "This browser is no longer paired. Pair again to continue.";
 }
 
-// ── Orchestration ───────────────────────────────────────────────────
-
 export async function bootstrapRemote(): Promise<void> {
-  // Hosted relay origin (app.codemux.org / `?hosted` / build flag): there is no
-  // same-origin desktop to pair with. Sign into the account, pick a registered
-  // desktop, and connect the app to it over iroh. The rest of the client runs
-  // over that iroh pipe unchanged.
   if (isHostedOrigin()) {
     await bootstrapHosted();
     return;
@@ -476,8 +440,6 @@ export async function bootstrapRemote(): Promise<void> {
   const host = window.location.host;
   const overlay = new BootstrapOverlay();
   const connection = useRemoteConnectionStore.getState();
-  // Probe the server: its version + whether account mode is on, which decides
-  // whether to offer "Sign in with your Codemux account" alongside the code box.
   const serverInfo = await fetchServerInfo(baseUrl);
   const appVersion = serverInfo.version;
   const authMethods = resolveAuthMethods(serverInfo);
@@ -487,8 +449,6 @@ export async function bootstrapRemote(): Promise<void> {
   let phase: "connecting" | "live" = "connecting";
 
   function handleStatus(status: ConnectionStatus): void {
-    // Connected → a quiet chip in the title bar's right cluster; a drop
-    // degrades to the loud, centered "Reconnecting…" banner in its place.
     if (status === "reconnecting") connection.setReconnecting(host);
     else if (status === "connected") connection.setConnected(host);
   }
@@ -498,10 +458,8 @@ export async function bootstrapRemote(): Promise<void> {
       connection.setOffline("Remote access revoked");
       window.setTimeout(() => window.location.reload(), 1600);
     }
-    // While still connecting, the loop below re-prompts for pairing.
   }
 
-  // 1. Deep-link pairing.
   let waiting = false;
   const fragToken = readPairToken();
   if (fragToken) {
@@ -514,7 +472,6 @@ export async function bootstrapRemote(): Promise<void> {
     }
   }
 
-  // 2. Connect, prompting for pairing whenever no valid session exists.
   let notice: string | null = null;
   for (;;) {
     let cameFromPairing = false;
@@ -542,9 +499,6 @@ export async function bootstrapRemote(): Promise<void> {
       getToken: () => loadSession()?.sessionToken ?? null,
       onStatusChange: handleStatus,
       onUnauthorized: handleUnauthorized,
-      // Prefetch the bulk state snapshot in parallel with the WS handshake so
-      // the app's first `get_app_state` resolves without a socket round-trip
-      // (and re-sync on every reconnect). Failures fall back to the WS path.
       fetchSnapshot: () =>
         fetchSnapshot(baseUrl, () => loadSession()?.sessionToken ?? null),
     });
@@ -561,13 +515,9 @@ export async function bootstrapRemote(): Promise<void> {
           />,
         );
       if (waiting || cameFromPairing) showConnecting();
-      // A stored session usually reconnects at once behind the splash; only
-      // offer Cancel when it doesn't.
       else graceTimer = window.setTimeout(showConnecting, CONNECT_GRACE_MS);
       if (waiting) {
         approvalTimer = window.setTimeout(() => {
-          // Withdraw the request so the desktop stops asking. One approved
-          // just before the deadline is kept: the next ticket poll connects.
           const token = loadSession()?.sessionToken;
           void (token ? withdrawPairing(baseUrl, token) : Promise.resolve(false)).then(
             (approved) => {
@@ -585,9 +535,6 @@ export async function bootstrapRemote(): Promise<void> {
     window.clearTimeout(graceTimer);
     if (outcome === "connected") break;
 
-    // Declined, revoked, timed out or cancelled: drop the session and
-    // re-prompt from the top, saying why. A cancelled request is withdrawn
-    // too (a timed-out one already was); an approved session is left alone.
     notice = pairingNotice(outcome, waiting);
     const cancelledToken =
       outcome === "cancelled" ? loadSession()?.sessionToken : undefined;

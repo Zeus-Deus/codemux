@@ -15,12 +15,8 @@ export const TYPOGRAPHY_DEFAULTS = {
 } as const;
 
 export const TYPOGRAPHY_RANGES = {
-  // Every UI size is rem-based, so this one value scales the whole app. The
-  // ceiling leaves room for large, low-density displays.
   interface: { min: 12, max: 22 },
   conversation: { min: 12, max: 20 },
-  // Code shares the terminal ceiling: a pre-migration blob adopts its terminal
-  // size as the code size, and that must not shrink a 20–22px choice.
   code: { min: 10, max: 22 },
   terminal: { min: 10, max: 22 },
 } as const;
@@ -29,7 +25,6 @@ export const DEFAULT_INTERFACE_FONT_STACK =
   "'Geist Variable', 'Geist', ui-sans-serif, system-ui, sans-serif";
 export const DEFAULT_CODE_FONT_STACK =
   "'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-/** What the typography settings call the default faces above. */
 export const DEFAULT_INTERFACE_FONT_NAME = "Geist";
 export const DEFAULT_CODE_FONT_NAME = "Geist Mono";
 
@@ -73,11 +68,6 @@ export function clampTypographySize(
   return Math.min(range.max, Math.max(range.min, Math.round(finiteNumber(value, fallback))));
 }
 
-/**
- * Preferences store one family, never executable CSS. Synced values,
- * hand-edited settings, and the picker share this bounded path before any of
- * them reaches a style.
- */
 export function normalizeFontFamily(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const normalized = value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120);
@@ -101,8 +91,6 @@ export function resolveTypographySettings(
 
   const interfacePreference = normalizeFontFamily(appearance?.interface_font_family);
   const storedConversationPreference = normalizeFontFamily(appearance?.conversation_font_family);
-  // `shell_font` was the original terminal-family preference. It stands in as
-  // the shared developer face until a write in the richer UI clears it.
   const codePreference = normalizeFontFamily(
     appearance?.code_font_family ?? appearance?.shell_font,
   );
@@ -128,16 +116,9 @@ export function resolveTypographySettings(
   const codeSize = clampTypographySize(
     appearance?.code_font_size,
     TYPOGRAPHY_RANGES.code,
-    // Older settings only had terminal_font_size, and Rust preserves a missing
-    // code size as null. The settings UI materializes it before Advanced mode
-    // presents the two sizes as independent.
     storedTerminalSize,
   );
 
-  // Simple mode has two decisions: interface and developer. Conversation
-  // follows the interface family at a quieter -2px rhythm; terminal follows
-  // the developer font exactly. Advanced mode reveals the stored per-surface
-  // overrides without destroying them when users switch.
   const conversationPreference =
     mode === "advanced" ? storedConversationPreference ?? interfacePreference : interfacePreference;
   const terminalPreference =
@@ -176,11 +157,6 @@ export function resolveTypographySettings(
   };
 }
 
-/**
- * The machine-local `terminal.font_family` override predates synced
- * typography. It only wins while the synced blob carries no terminal family of
- * its own, so any choice in the settings UI retires it.
- */
 export function resolveTerminalFontFamily(
   typography: ResolvedTypography,
   legacyLocalFamily: string | null | undefined,
@@ -191,11 +167,6 @@ export function resolveTerminalFontFamily(
 
 export type InterfaceZoomStep = "in" | "out" | "reset";
 
-/**
- * The interface size one zoom shortcut step lands on. `current` is the raw
- * stored value; it is clamped first so a hand-edited out-of-range size still
- * steps predictably.
- */
 export function stepInterfaceSize(current: unknown, step: InterfaceZoomStep): number {
   if (step === "reset") return TYPOGRAPHY_DEFAULTS.interfaceSize;
   const size = clampTypographySize(
@@ -210,10 +181,7 @@ export function stepInterfaceSize(current: unknown, step: InterfaceZoomStep): nu
   );
 }
 
-/** Apply the resolved contract once; every text renderer consumes these tokens. */
 export function applyTypography(root: HTMLElement, typography: ResolvedTypography): void {
-  // At the default size the root stays untouched so browser-level font scaling
-  // keeps working; only an explicit interface size pins it to pixels.
   if (typography.interfaceSize === TYPOGRAPHY_DEFAULTS.interfaceSize) {
     root.style.removeProperty("font-size");
   } else {

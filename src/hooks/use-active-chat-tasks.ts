@@ -5,17 +5,11 @@ import type { TasksSnapshot } from "@/tauri/events";
 import type { AgentChatProviderKind, WorkspaceSnapshot } from "@/tauri/types";
 import { findPane } from "@/lib/pane-navigation";
 
-/** Resolve task state for the focused leaf in the workspace's active surface. */
 export function useActiveChatTasks(workspace: WorkspaceSnapshot | null): {
   threadId: string | null;
   provider: AgentChatProviderKind | null;
   tasks: TasksSnapshot | null;
-  /** When the snapshot was last applied (ms), for the panel caption. */
   updatedAt?: number | null;
-  /** Whether that thread is mid-run. The task snapshot is durable state
-   *  that outlives the turn, so any *live* affordance driven by it (the
-   *  blinking tab dot, the composer chip's spinner) must be gated on this
-   *  rather than on an `in_progress` row alone. */
   streaming?: boolean;
 } {
   const chat = useMemo(() => {

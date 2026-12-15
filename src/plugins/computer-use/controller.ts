@@ -25,14 +25,11 @@ export interface Workspace {
 export const DRIVER_TOOL = "cua-driver";
 export const DRIVER_VERSION = "0.21.0";
 
-/** Whether the driver can be used, separate from the plugin being on. */
 export type DriverStatus = "unchecked" | "missing" | "incompatible" | "needs-setup" | "ready" | "error";
 
 export interface DriverState {
   status: DriverStatus;
-  /** Plain explanation for anything but `ready`. */
   message: string | null;
-  /** Where the checked executable came from. */
   source: "custom" | "managed" | "system" | null;
 }
 
@@ -42,7 +39,6 @@ export interface ComputerUseState {
   workspace: Workspace | null;
   optedIn: boolean;
   driver: DriverState;
-  /** Codemux-managed install support on this computer, once known. */
   managed: Pick<PluginToolStatus, "supported" | "unsupportedReason"> | null;
   install: InstallStage | null;
   installError: string | null;
@@ -72,8 +68,6 @@ const DRIVER_ENV = { CUA_DRIVER_EMBEDDED: "1", CUA_DRIVER_RS_TELEMETRY_ENABLED: 
 type Candidate = { path: string; source: NonNullable<DriverState["source"]> };
 
 const driverFile = /^cua-(?:discovery|view|control)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:yaml|json)$/;
-// Incarnations can overlap during reload. Keep pending writes and registrations
-// protected until their disposer confirms exit; a new page revokes old owners.
 const liveFiles = new Set<string>();
 
 export class ComputerUseController {
@@ -149,8 +143,6 @@ export class ComputerUseController {
   setWorkspace(workspace: Workspace | null, optedIn: boolean): Promise<void> {
     if (this.state.workspace?.id === workspace?.id && this.state.workspace?.local === workspace?.local && this.state.optedIn === optedIn) return Promise.resolve();
     this.update({ workspace, optedIn, windows: [], frame: null });
-    // Checking or installing the driver is machine-wide; a workspace switch
-    // must not cancel it.
     if (this.resources.size === 0 && (this.state.phase === "detecting" || this.state.phase === "installing")) {
       return Promise.resolve();
     }
@@ -161,8 +153,6 @@ export class ComputerUseController {
     return this.stop();
   }
 
-  /** Executables to try in order: PATH, then the official installers'
-   *  standard locations, then Codemux's managed copy. */
   private async *candidates(signal: AbortSignal): AsyncGenerator<Candidate> {
     const onPath = await this.services.process.which("cua-driver");
     this.check(signal);
@@ -202,7 +192,6 @@ export class ComputerUseController {
     return status;
   }
 
-  /** The executable's version, or why it can't be used. */
   private async readVersion(executable: string, signal: AbortSignal): Promise<{ version: string | null; problem: string | null }> {
     let result: Awaited<ReturnType<ComputerUseServices["process"]["run"]>>;
     try {
@@ -210,8 +199,6 @@ export class ComputerUseController {
         command: executable, args: ["--version"], timeoutMs: 5_000, maxOutputBytes: 16_384, env: DRIVER_ENV,
       });
     } catch (error) {
-      // A candidate that can't be launched is unusable, not fatal: detection
-      // moves on to the next location. Cancellation still ends it.
       this.check(signal);
       return { version: null, problem: `Couldn’t run ${executable}: ${error instanceof Error ? error.message : String(error)}` };
     }
@@ -226,7 +213,6 @@ export class ComputerUseController {
     return { version, problem: null };
   }
 
-  /** Detection failures belong to the driver state, not the control error. */
   private async runDetection(command: string | undefined, signal: AbortSignal): Promise<void> {
     try {
       await this.detectDriver(command, signal);
@@ -300,7 +286,6 @@ export class ComputerUseController {
     return this.resources.size === 0 && ["idle", "expired", "error"].includes(this.state.phase);
   }
 
-  /** Check the driver. Pass the saved custom path, if any. */
   detect(command?: string): Promise<void> {
     return this.schedule(async (signal) => {
       await this.releaseAll();
@@ -309,9 +294,6 @@ export class ComputerUseController {
     });
   }
 
-  /** Re-check on opening setup. Runs only from a plain idle state, so it
-   *  never disturbs control, a check under way, or an expiry/error notice.
-   *  With `onlyOnce`, skip a driver already checked. */
   refresh(command?: string, onlyOnce = false): Promise<void> {
     if (this.resources.size > 0 || this.state.phase !== "idle" || (onlyOnce && this.state.driver.status !== "unchecked")) {
       return Promise.resolve();
@@ -320,8 +302,6 @@ export class ComputerUseController {
     return this.detect(command);
   }
 
-  /** Install the pinned driver into Codemux's data folder, then check it.
-   *  This never opts a workspace in, chooses a window or starts control. */
   install(): Promise<void> {
     if (!this.canCheck()) return Promise.resolve();
     this.update({ phase: "installing", install: { stage: "downloading", received: 0, total: 0 }, installError: null, error: null });
@@ -371,7 +351,6 @@ export class ComputerUseController {
       this.check(signal);
       const manifest = await this.services.fs.writeDataFile(names[1], files.manifest);
       this.check(signal);
-      // Probe the exact files without agent visibility before registering input.
       for (const probe of kind === "control" ? [true, false] : [false]) {
         this.check(signal);
         const localId = probe ? `${id}-probe` : id;
@@ -470,7 +449,6 @@ export class ComputerUseController {
       const expiresAt = Date.now() + CONTROL_LIFETIME_MS;
       this.expiryTimer = setTimeout(() => { void this.stop(true); }, CONTROL_LIFETIME_MS);
       this.update({ phase: "starting", target, expiresAt, frame: null, error: null });
-      // Polling in a separate read-only runtime leaves the agent's element tokens intact.
       const view = await this.open("view", viewFiles(target), signal, target);
       const args = { pid: target.pid, window_id: target.windowId, include_screenshot: true };
       const snapshot = await this.services.mcp.callTool(view.id, "get_window_state", args);
@@ -535,7 +513,6 @@ export class ComputerUseController {
   stop(expired = false): Promise<void> {
     this.update({ phase: "stopping" });
     const immediate = this.releaseAll();
-    // Observe a failure now, then surface it through the serialized operation.
     void immediate.catch(() => {});
     return this.schedule(async () => {
       await immediate;

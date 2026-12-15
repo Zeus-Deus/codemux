@@ -309,7 +309,6 @@ describe("computer-use lifecycle", () => {
       expect(controller.getState().expiresAt).toBe(now + CONTROL_LIFETIME_MS);
       await vi.advanceTimersByTimeAsync(CONTROL_LIFETIME_MS);
       expect(controller.getState().phase).toBe("expired");
-      // Opening setup again must not hide the expiry notice.
       await controller.refresh();
       expect(controller.getState()).toMatchObject({ phase: "expired", error: expect.stringContaining("expired after 10 minutes") });
       expect(controller.getState().target).toBeNull();
@@ -634,7 +633,6 @@ describe("computer-use driver setup", () => {
     const controller = new ComputerUseController(fake.services);
     const statuses: string[] = [];
     controller.subscribe(() => statuses.push(controller.getState().driver.status));
-    // A custom path has no later location whose check would catch the cancellation.
     const stale = controller.detect("/opt/cua-driver");
     await vi.waitFor(() => expect(fake.services.process.run).toHaveBeenCalledOnce());
     const current = controller.detect();
@@ -671,7 +669,6 @@ describe("computer-use driver setup", () => {
     expect(stages).toEqual(["downloading", "verifying", "validating", "checking"]);
     expect(controller.getState()).toMatchObject({ phase: "idle", install: null, installError: null, executable: managedPath,
       driver: { status: "ready", source: "managed" } });
-    // Installing grants nothing: no opt-in, no window, no driver child.
     expect(controller.getState()).toMatchObject({ optedIn: false, target: null, windows: [] });
     expect(fake.registrations).toHaveLength(0);
     await controller.dispose();

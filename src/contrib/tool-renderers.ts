@@ -1,9 +1,3 @@
-/**
- * `transcript.toolRenderer`: a plugin can draw a tool call itself. The first
- * enabled contribution whose `data.tool` matches wins; otherwise the core
- * card renders. Read imperatively from the row renderer: with no plugin
- * renderer registered this is one Map lookup against an empty area.
- */
 import { useSyncExternalStore, type ReactNode } from "react";
 import { registry } from "./registry";
 import { TOOL_RENDERER_AREA } from "@/sdk/areas";
@@ -35,7 +29,6 @@ export function findPluginToolRenderer(tool: string): PluginToolRenderer | null 
 const subscribeRenderers = (fn: () => void) => registry.subscribeArea(TOOL_RENDERER_AREA, fn);
 const snapshotRenderers = () => registry.getArea(TOOL_RENDERER_AREA);
 
-/** Reactive lookup for one tool: re-renders when a renderer plugin turns on or off. */
 export function usePluginToolRenderer(tool: string): PluginToolRenderer | null {
   useSyncExternalStore(subscribeRenderers, snapshotRenderers, snapshotRenderers);
   return findPluginToolRenderer(tool);

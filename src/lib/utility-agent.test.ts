@@ -150,11 +150,6 @@ describe("Utility agent selection", () => {
   });
 
   it("rejects a Cursor custom selection the utility backend cannot run", () => {
-    // `utility_ai.rs::build_invocation` only knows codex/claude/opencode;
-    // a stored Cursor pick would fail every commit message, handoff
-    // summary, and session-context pass with
-    // `utility_provider_unsupported`. Reporting "no utility model" is the
-    // same answer any other unrunnable custom pick gets.
     setProvider("claude", capabilities([model("claude-haiku-4-5")]));
     useSettingsStore.setState({
       settings: {
@@ -177,8 +172,6 @@ describe("Utility agent selection", () => {
       default_effort: "medium",
     });
     expect(utilityEffortFor("codex", sol.id, sol)).toBe("medium");
-    // A Luna variant without a low tier keeps whatever the provider defaults
-    // to rather than sending an effort the CLI would reject.
     const lunaNoLow = model("gpt-5.6-luna-x", {
       effort_levels: ["medium"],
       default_effort: "medium",

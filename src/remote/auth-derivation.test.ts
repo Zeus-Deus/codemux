@@ -14,8 +14,6 @@ vi.setConfig({ testTimeout: 30_000 });
 // browser derivation to the shared `codemux-api-*` protocol byte-for-byte.
 describe("deriveAuthSecret — cross-implementation golden pins", () => {
   const CASES: Array<[password: string, email: string, expected: string]> = [
-    // The canonical golden value, matching Rust's
-    // `auth_secret_matches_vexis_for_known_input`.
     [
       "golden-test-password",
       "golden-test@example.com",
@@ -32,19 +30,16 @@ describe("deriveAuthSecret — cross-implementation golden pins", () => {
       "empty-password@example.com",
       "bdAIS62ZaOzVMViPKdr9vxoD0Y4UrYuyTAmx5T3/EsQ",
     ],
-    // Unicode password.
     [
       "password-with-spaces and café ☕",
       "unicode-test@example.com",
       "h3jjvVHu+73yfCpRP+WxO/x9ECYjxL0QKlYWndRK7us",
     ],
-    // Email normalization: mixed case + surrounding whitespace must collapse.
     [
       "password",
       "  Mixed@Case.COM  ",
       "RPEpsBQM4Y+q6CXLL34UF/R6Ul+8cM4+nwGznP1lDK0",
     ],
-    // Minimal-length inputs.
     ["p", "a@b.co", "XqzDeX5p6BZ8Ws8ykB67QRUFEppODc7fsl/ddjEMruU"],
   ];
 

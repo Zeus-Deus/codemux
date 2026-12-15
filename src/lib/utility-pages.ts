@@ -1,8 +1,3 @@
-/**
- * Pages that open in the main area while the sidebar stays put —
- * Automations, Devices, Pull requests and Usage. The sidebar footer swaps to a
- * Back button while one is open. At most one is open at a time.
- */
 export type UtilityPage = "automations" | "devices" | "pull-requests" | "usage" | `plugin:${string}`;
 
 interface UtilityPageFlags {

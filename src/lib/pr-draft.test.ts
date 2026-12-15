@@ -73,8 +73,6 @@ describe("draftTitle", () => {
       [commit("wip"), commit("more wip"), commit("fix the thing")],
       "chore/port-detection",
     );
-    // The field is still filled in — but from the branch, and the note
-    // that says otherwise must not render.
     expect(result).toEqual({ value: "Port detection", source: "branch" });
   });
 

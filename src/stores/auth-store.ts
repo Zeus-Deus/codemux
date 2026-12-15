@@ -21,16 +21,6 @@ import { toast } from "@/lib/toast";
 
 export type AuthMethod = "email" | "github" | null;
 
-/** Provider intent is scoped to one authenticated shell, not to the renderer.
- *  A sign-out/sign-in cycle remounts persisted chat panes in the same webview;
- *  retaining the previous account's intent would let an untouched empty pane
- *  launch its provider as soon as the new account's shell appears.
- *
- *  Sign-out (user → null) additionally drops the persisted provider capability
- *  catalog. Catalogs are public model metadata, so this is hygiene — a
- *  signed-out shell shouldn't keep replaying the previous session's picker
- *  cache. Launch bootstrap (null → cached user) deliberately does NOT clear,
- *  so pickers keep painting from the persisted catalog. */
 function resetProviderScopedStateOnIdentityChange(
   currentUser: AuthUser | null,
   nextUser: AuthUser | null,
@@ -43,20 +33,8 @@ function resetProviderScopedStateOnIdentityChange(
   }
 }
 
-/** Singleflight for remote verification. Email sign-in awaits refreshSession
- *  while the backend's auth-state-changed event fires a second one through
- *  the event handler; without coalescing, two concurrent verifies (and
- *  settings GETs) race and the later-arriving response overwrites the
- *  earlier one. Concurrent callers share the same in-flight promise. */
 let refreshSessionInFlight: Promise<void> | null = null;
 
-/** Monotonic identity-transition counter. A verification flight belongs to
- *  the identity it started under: every transition (sign-out, email sign-in,
- *  auth-event user swap) bumps the epoch and drops the in-flight promise so
- *  the next caller starts a fresh verify for the new identity instead of
- *  joining a stale one. A stale flight that settles later compares its
- *  captured epoch and discards its result instead of clobbering the new
- *  identity's state. */
 let sessionEpoch = 0;
 
 function invalidateInFlightSessionRefresh(): void {
@@ -64,14 +42,8 @@ function invalidateInFlightSessionRefresh(): void {
   refreshSessionInFlight = null;
 }
 
-/** Matches the backend callback server's 5-minute deadline: past it no
- *  browser callback can land, so waiting longer would strand the login
- *  screen on a flow that can no longer finish. */
 export const OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 export const OAUTH_TIMEOUT_ERROR = "GitHub sign-in timed out. Try again.";
-/** How long past `OAUTH_TIMEOUT_MS` a callback can still land. The backend
- *  only checks its deadline between 5s accept polls and verifies the token
- *  after accepting, so its event can trail the UI timeout. */
 export const OAUTH_CALLBACK_GRACE_MS = 60 * 1000;
 
 let oauthTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -92,20 +64,11 @@ interface AuthStore {
   isAuthenticated: boolean;
   isLoading: boolean;
   isSigningIn: boolean;
-  /** The login screen is waiting on a browser GitHub sign-in. */
   oauthPending: boolean;
-  /** A launched GitHub sign-in can still call back. Unlike `oauthPending`,
-   *  Cancel and the UI timeout leave this set, so a callback the user
-   *  finishes anyway is still bootstrapped into the session. */
   oauthCallbackExpected: boolean;
   error: string | null;
   sessionStatus: AuthSessionStatus;
 
-  // Skills sync. Stored server-side (no client-held key), so
-  // `syncAvailable` is simply "the user is signed in." `authMethod`
-  // is kept so the UI can tailor copy.
-  //   - syncAvailable=true  → Settings → Sync shows the dashboard
-  //   - syncAvailable=false → "sign in to sync" hint
   syncAvailable: boolean;
   authMethod: AuthMethod;
 
@@ -113,10 +76,7 @@ interface AuthStore {
   bootstrapSession: () => Promise<void>;
   refreshSession: () => Promise<void>;
   startOAuthFlow: () => Promise<void>;
-  /** Stop waiting for the browser. A callback that still arrives later
-   *  signs in normally. */
   cancelOAuthFlow: () => void;
-  /** The callback's auth-state-changed event arrived; stop tracking it. */
   finishOAuthFlow: () => void;
   signInEmail: (email: string, password: string) => Promise<void>;
   signUpEmail: (
@@ -182,8 +142,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         .remoteReconcileToken();
       try {
         const session = await refreshSessionCmd();
-        // The identity changed while this flight was in the air; its result
-        // describes the abandoned session, not the current one.
         if (flightEpoch !== sessionEpoch) return;
         resetProviderScopedStateOnIdentityChange(get().user, session.user);
         if ((session.user?.id ?? null) !== startingUserId) {
@@ -205,13 +163,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         });
       } catch (error) {
         if (flightEpoch !== sessionEpoch) return;
-        // A rejection here is an invocation/transport failure, never a
-        // verdict on the token: the backend resolves authoritative outcomes
-        // (expired or rejected token) as a signed-out session instead of
-        // rejecting. Keep the painted local session and surface its state.
-        // A pending verification in particular must stay pending so the
-        // post-paint retry path can re-verify instead of flashing a login
-        // screen over a still-valid token.
         set((state) => ({
           isLoading: false,
           sessionStatus:
@@ -223,8 +174,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
           error: error instanceof Error ? error.message : String(error),
         }));
       } finally {
-        // Safe for a discarded flight too: the identity transition already
-        // replaced the settings session, which invalidated this token.
         useSyncedSettingsStore
           .getState()
           .finishRemoteReconcile(settingsToken);
@@ -246,8 +195,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     set({ oauthPending: true, oauthCallbackExpected: true, error: null });
     try {
       await startOauthFlowCmd();
-      // Stay pending: the callback's auth-state-changed event ends the flow.
-      // Both windows start here, once the backend's callback server is up.
       clearOAuthTimeout();
       clearOAuthCallbackTimeout();
       oauthCallbackTimeout = setTimeout(() => {
@@ -289,8 +236,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     set({ isSigningIn: true, error: null });
     try {
       const resp = await signinEmailCmd(email, password);
-      // The signed-in account must not join, or be clobbered by, a verify
-      // started under the previous identity/token.
       invalidateInFlightSessionRefresh();
       resetProviderScopedStateOnIdentityChange(get().user, resp.user);
       if (get().user?.id !== resp.user.id) {
@@ -330,8 +275,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     try {
       await signOutCmd();
     } catch {
-      // The native token may still be stored. Keep the signed-in shell until
-      // the backend confirms it was removed, and make the failure visible.
       const message = "Your session is still active. Try signing out again.";
       set({ error: message });
       toast.error("Couldn't sign out", { description: message });
@@ -386,7 +329,6 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         authMethod: status.authMethod,
       });
     } catch {
-      // Tauri unavailable — leave whatever we had before.
       void get();
     }
   },

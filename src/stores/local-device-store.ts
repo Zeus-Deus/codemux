@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
 import { getLocalDeviceName } from "@/tauri/commands";
 
-// The hostname never changes while the app runs, so one IPC call serves
-// every consumer.
 let cached: string | null = null;
 let inFlight: Promise<string | null> | null = null;
 
@@ -16,7 +14,6 @@ function loadLocalDeviceName(): Promise<string | null> {
   return inFlight;
 }
 
-/** This machine's hostname, or null until it loads (or if it can't). */
 export function useLocalDeviceName(): string | null {
   const [name, setName] = useState<string | null>(cached);
   useEffect(() => {

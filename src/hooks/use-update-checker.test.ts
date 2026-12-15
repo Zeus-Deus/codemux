@@ -40,7 +40,6 @@ import {
   __resetUpdateStatusStoreForTests,
 } from "@/stores/update-status-store";
 
-/** Build a full `WebRemoteStatus` for the defer/availability decision tests. */
 function status(overrides: Partial<WebRemoteStatus>): WebRemoteStatus {
   return {
     enabled: true,
@@ -75,9 +74,6 @@ describe("canAutoUpdateFormat", () => {
 });
 
 describe("isVersionDismissed", () => {
-  // The dismissed version is held in an in-memory ref that starts as null on
-  // every launch, so a fresh launch always shows the toast again; a newer
-  // version published while running must reappear too.
   it("hides only the version dismissed this session", () => {
     expect(isVersionDismissed(null, "0.5.1")).toBe(false);
     expect(isVersionDismissed("0.5.1", "0.5.1")).toBe(true);
@@ -88,11 +84,9 @@ describe("isVersionDismissed", () => {
 describe("remoteClientsAttached (desktop defer decision)", () => {
   it("is true only while the server is enabled and a device is connected", () => {
     expect(remoteClientsAttached(null)).toBe(false);
-    // Nothing to defer for when nobody is connected.
     expect(remoteClientsAttached(status({ connected_sessions: 0 }))).toBe(false);
     expect(remoteClientsAttached(status({ connected_sessions: 1 }))).toBe(true);
     expect(remoteClientsAttached(status({ connected_sessions: 3 }))).toBe(true);
-    // A stale count while the server is disabled must never trip the hint.
     expect(
       remoteClientsAttached(status({ enabled: false, connected_sessions: 2 })),
     ).toBe(false);
@@ -109,7 +103,6 @@ describe("desktopUpdateFromStatus (web client availability)", () => {
     expect(
       desktopUpdateFromStatus(status({ update_available: true, update_version: "1.4.0" })),
     ).toEqual({ available: true, version: "1.4.0" });
-    // Availability can be true before the version string is filled in.
     expect(
       desktopUpdateFromStatus(status({ update_available: true, update_version: null })),
     ).toEqual({ available: true, version: null });
@@ -119,15 +112,11 @@ describe("desktopUpdateFromStatus (web client availability)", () => {
 describe("updateAdvanceAction (desktop handling of a web request)", () => {
   it("restarts when an update is already downloaded and ready", () => {
     expect(updateAdvanceAction("ready", true)).toBe("restart");
-    // Ready state means the install already happened — restart even if the
-    // in-memory Update handle was cleared.
     expect(updateAdvanceAction("ready", false)).toBe("restart");
   });
 
   it("downloads only a real, in-hand update on a replaceable install", () => {
     expect(updateAdvanceAction("update-available", true)).toBe("download");
-    // A pacman/deb/rpm install cannot be replaced in place, so a browser's
-    // "update & restart desktop" request must not start a doomed download.
     expect(updateAdvanceAction("update-available", true, false)).toBe("none");
     expect(updateAdvanceAction("update-available", false)).toBe("none");
     expect(updateAdvanceAction("idle", true)).toBe("none");
@@ -168,9 +157,6 @@ describe("useUpdateChecker → update status store mirror", () => {
   });
 
   it("publishes the remote branch so a reader can act on a web client", async () => {
-    // Without `isRemote` + `requestDesktopUpdate` in the mirror, the app-menu
-    // footer would call `startDownload`, which is a no-op in a browser (there
-    // is no updater plugin) — a dead "Update available" button.
     (window as { __CODEMUX_REMOTE__?: boolean }).__CODEMUX_REMOTE__ = true;
     renderHook(() => useUpdateChecker());
 
@@ -204,8 +190,6 @@ describe("useUpdateChecker → desktop download failures", () => {
   beforeEach(() => {
     __resetUpdateStatusStoreForTests();
     vi.useFakeTimers();
-    // Vitest runs with DEV set, where the native check is off unless the
-    // browser mock opts in; the same switch drives it here.
     (window as Win).__CODEMUX_MOCK_UPDATER__ = true;
     vi.mocked(check).mockResolvedValue({
       version: "2.0.0",
@@ -271,7 +255,6 @@ describe("useUpdateChecker → desktop download failures", () => {
     });
     expect(useUpdateStatusStore.getState().errorMessage).toBe("spawn failed");
 
-    // Installed updates still need only a restart after the next poll.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1000);
     });

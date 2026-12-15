@@ -59,7 +59,6 @@ describe("parsePrUrl", () => {
       slug: "example/codemux",
       number: 285,
     });
-    // A sub-page and a fragment are tolerated.
     expect(parsePrUrl("https://github.com/example/codemux/pull/285/files#r12")?.number).toBe(
       285,
     );
@@ -73,7 +72,6 @@ describe("parsePrUrl", () => {
     ).toEqual({
       kind: "gitlab",
       host: "git.acme.internal",
-      // Subgroups are real; the last two segments identify the project.
       slug: "group/vexis",
       number: 88,
     });
@@ -183,7 +181,6 @@ describe("openExternalUrl", () => {
   });
 
   it("routes by repository when the last poll hasn't seen that pull request", async () => {
-    // #353 was opened after the watcher's last poll; #285 proves the repo is open.
     publishPrLinkIndex([row()]);
 
     const url = "https://github.com/example/codemux/pull/353";

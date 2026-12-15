@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// ── Mock Tauri commands ──
-
 const mockGetSyncedSettings = vi.fn();
 const mockUpdateSyncedSettings = vi.fn();
 const mockUpdateSetting = vi.fn();
@@ -172,7 +170,6 @@ describe("synced-settings-store", () => {
         expect(useSyncedSettingsStore.getState().settings.git.default_base_branch).toBe("dev");
         expect(useSyncedSettingsStore.getState().syncIssue).toBe(issue);
 
-        // Empty-map PATCHes deep-merge instead of deleting the old shortcuts.
         mockUpdateSetting.mockResolvedValueOnce(remote);
         mockUpdateSyncedSettings.mockImplementation(async (settings: UserSettings) => settings);
         await useSyncedSettingsStore.getState().updateSetting("keyboard", "shortcuts", {});
@@ -307,7 +304,6 @@ describe("synced-settings-store", () => {
       expect(useSyncedSettingsStore.getState().syncIssue).toBe("failed");
       expect(useSyncedSettingsStore.getState().isSyncing).toBe(false);
 
-      // Even a newer unrelated PATCH cannot confirm the failed cursor edit.
       mockUpdateSetting.mockResolvedValue({ ...DEFAULT_SETTINGS, git: { default_base_branch: "other" } });
       await useSyncedSettingsStore.getState().updateSetting("git", "default_base_branch", "other");
       expect(useSyncedSettingsStore.getState().syncIssue).toBe("failed");
@@ -357,7 +353,6 @@ describe("synced-settings-store", () => {
 
       await useSyncedSettingsStore.getState().updateSetting("terminal", "cursor_style", "block");
 
-      // The full write carries the edit the user made, not the old value.
       expect(mockUpdateSyncedSettings).toHaveBeenCalledTimes(1);
       expect(mockUpdateSyncedSettings.mock.calls[0][0].terminal.cursor_style).toBe("block");
       const state = useSyncedSettingsStore.getState();
@@ -384,7 +379,6 @@ describe("synced-settings-store", () => {
 
   describe("resetSettings", () => {
     it("resets to defaults", async () => {
-      // Start with non-default settings
       useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
       mockResetSyncedSettings.mockResolvedValue(DEFAULT_SETTINGS);
 
@@ -503,8 +497,6 @@ describe("synced-settings-store", () => {
         .getState()
         .updateSetting("appearance", "theme", "user-a-pending");
 
-      // User A signs out and User B signs in while A's backend request is
-      // still pending. B's refresh begins after the session replacement.
       useSyncedSettingsStore
         .getState()
         .replaceSessionSettings(DEFAULT_SETTINGS);
@@ -531,8 +523,6 @@ describe("synced-settings-store", () => {
         "user-b",
       );
 
-      // A's late response must neither replace B's settings nor disturb B's
-      // session-scoped reconciliation bookkeeping.
       resolveOldWrite(DARK_SETTINGS);
       await oldWrite;
       expect(useSyncedSettingsStore.getState().settings.appearance.theme).toBe(
@@ -543,10 +533,8 @@ describe("synced-settings-store", () => {
 
   describe("user isolation", () => {
     it("loadSettings after auth replaces previous user's data entirely", async () => {
-      // User A's settings in the store
       useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
 
-      // User B logs in — loadSettings fetches User B's settings from server
       const userBSettings: UserSettings = {
         ...DEFAULT_SETTINGS,
         appearance: { theme: "light", shell_font: null, terminal_font_size: 14, show_resource_monitor: true },
@@ -557,20 +545,16 @@ describe("synced-settings-store", () => {
       await useSyncedSettingsStore.getState().loadSettings();
 
       const state = useSyncedSettingsStore.getState();
-      // User B's settings should fully replace User A's
       expect(state.settings.appearance.theme).toBe("light");
       expect(state.settings.appearance.terminal_font_size).toBe(14);
       expect(state.settings.git.default_base_branch).toBe("develop");
-      // User A's custom values should NOT be present
-      expect(state.settings.editor.default_ide).toBeNull(); // B's default, not A's "cursor"
-      expect(state.settings.notifications.sound_enabled).toBe(true); // B's default, not A's false
+      expect(state.settings.editor.default_ide).toBeNull();
+      expect(state.settings.notifications.sound_enabled).toBe(true);
     });
 
     it("applySettingsFromEvent fully replaces, never merges", () => {
-      // User A in store
       useSyncedSettingsStore.setState({ settings: DARK_SETTINGS });
 
-      // Event arrives with User B's settings (only appearance changed, rest is defaults)
       const userBSettings: UserSettings = {
         ...DEFAULT_SETTINGS,
         appearance: { theme: "light", shell_font: null, terminal_font_size: 12, show_resource_monitor: true },
@@ -578,10 +562,9 @@ describe("synced-settings-store", () => {
       useSyncedSettingsStore.getState().applySettingsFromEvent(userBSettings);
 
       const state = useSyncedSettingsStore.getState();
-      // Should be User B's full settings, not a merge
       expect(state.settings.appearance.theme).toBe("light");
-      expect(state.settings.editor.default_ide).toBeNull(); // default, not A's "cursor"
-      expect(state.settings.keyboard.shortcuts).toEqual({}); // default, not A's shortcuts
+      expect(state.settings.editor.default_ide).toBeNull();
+      expect(state.settings.keyboard.shortcuts).toEqual({});
     });
   });
 

@@ -84,7 +84,6 @@ function row(over: Partial<PrRow> & { number: number }): PrRow {
   };
 }
 
-/** A promise whose settlement the test decides. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -92,8 +91,6 @@ function deferred<T>() {
     resolve = res;
     reject = rej;
   });
-  // An unhandled rejection here would fail the run before the query
-  // layer has had a chance to catch it.
   promise.catch(() => {});
   return { promise, resolve, reject };
 }
@@ -121,7 +118,6 @@ function setRoots(...paths: string[]) {
   }
 }
 
-/** Seed a carried snapshot for `roots`. */
 function seedSnapshot(
   roots: string[],
   rows: PrRow[],
@@ -136,7 +132,6 @@ function seedSnapshot(
 
 const RATE_LIMITED = "GraphQL: API rate limit already exceeded for user ID 1.";
 
-/** `gh api rate_limit` reporting the GraphQL budget spent until `resetSec`. */
 function spendBudget(resetSec: number) {
   mockGithubRateLimit.mockResolvedValue({
     graphql_remaining: 0,
@@ -162,8 +157,6 @@ afterEach(() => {
   cleanup();
 });
 
-// ── The merge, as a function ─────────────────────────────────────────
-
 describe("mergeStats", () => {
   it("fills a blank", () => {
     const merged = mergeStats(row({ number: 1, checks: null, additions: null }), new Map([
@@ -175,7 +168,6 @@ describe("mergeStats", () => {
 
   it("leaves a row alone when the stats say nothing about it", () => {
     const original = row({ number: 1, checks: "passing" });
-    // Identity, not just equality: an untouched row must not re-render.
     expect(mergeStats(original, new Map())).toBe(original);
     expect(mergeStats(original, null)).toBe(original);
   });
@@ -190,8 +182,6 @@ describe("mergeStats", () => {
   });
 });
 
-// ── The two-phase paint ──────────────────────────────────────────────
-
 describe("usePrOverview — fast then stats", () => {
   it("paints rows before the checks land, and merges them in after", async () => {
     mockListPrsOverview.mockResolvedValue({
@@ -203,12 +193,10 @@ describe("usePrOverview — fast then stats", () => {
 
     const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
 
-    // Phase one: everything but the colour.
     await waitFor(() => expect(result.current.rows).toHaveLength(2));
     expect(result.current.rows.map((r) => r.checks)).toEqual([null, null]);
     expect(result.current.rows[0].title).toBe("pull request 1");
 
-    // Phase two: the colour, and not one row fewer.
     stats.resolve([
       { number: 1, checks: "failing", additions: 12, deletions: 3 },
       { number: 2, checks: "passing", additions: 1, deletions: 1 },
@@ -231,17 +219,12 @@ describe("usePrOverview — fast then stats", () => {
     await waitFor(() => expect(result.current.rows).toHaveLength(1));
     await waitFor(() => expect(mockListPrsOverviewStats).toHaveBeenCalled());
 
-    // Still one row, still no invented colour, and the listing itself is
-    // not reported as a failure — the slow half failing is not the list
-    // failing.
     expect(result.current.rows).toHaveLength(1);
     expect(result.current.rows[0].checks).toBeNull();
     expect(result.current.failures).toHaveLength(0);
   });
 
   it("does not ask for stats when the host already answered", async () => {
-    // The GitLab shape: the list call carries the pipeline, so there is
-    // nothing to go back for.
     mockListPrsOverview.mockResolvedValue({
       viewer: "mock-glab",
       items: [item({ number: 1, checks: "passing" })],
@@ -255,8 +238,6 @@ describe("usePrOverview — fast then stats", () => {
   });
 });
 
-// ── The carried paint ────────────────────────────────────────────────
-
 describe("usePrOverview — carried rows", () => {
   const seedRoot = () =>
     seedSnapshot([ROOT], [row({ number: 1 }), row({ number: 2 })], { [ROOT]: "mock-dev" });
@@ -267,7 +248,6 @@ describe("usePrOverview — carried rows", () => {
 
     const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
 
-    // The first render, synchronously — no await anywhere.
     expect(result.current.rows).toHaveLength(2);
     expect(result.current.rows[0].title).toBe("carried 1");
     expect(result.current.carried).toBe(true);
@@ -287,8 +267,6 @@ describe("usePrOverview — carried rows", () => {
     fast.resolve({ viewer: "mock-dev", items: [item({ number: 9 })] });
 
     await waitFor(() => expect(result.current.carried).toBe(false));
-    // Not merged with the carried set: #1 and #2 are gone because the
-    // host says they are.
     expect(result.current.rows.map((r) => r.number)).toEqual([9]);
     expect(result.current.carriedAt).toBeNull();
   });
@@ -313,19 +291,11 @@ describe("usePrOverview — carried rows", () => {
     await waitFor(() =>
       expect(result.current.rows.map((r) => r.number).sort()).toEqual([5, 7]),
     );
-    // One root fresh, one still carried — and the page says so.
     expect(result.current.carried).toBe(true);
-    // ...and the old timestamp stands until everything on screen came from
-    // the host: a carried row is never written back as if it were fresh.
     expect(readPrOverviewSnapshot([ROOT, OTHER])?.savedAt).toBe(1000);
   });
 
   it("stops carrying a root once it has failed", async () => {
-    // The bug this pins: `carried` means "some root has not answered
-    // yet". A root that answers with an error *has* answered, and if it
-    // keeps counting as carried it stays carried for the whole session —
-    // which silently switches off snapshot writes and every pull-request
-    // toast, for every root, until the app is restarted.
     setRoots(ROOT, OTHER);
     seedSnapshot(
       [ROOT, OTHER],
@@ -343,14 +313,9 @@ describe("usePrOverview — carried rows", () => {
 
     await waitFor(() => expect(result.current.failures).toHaveLength(1));
     await waitFor(() => expect(result.current.carried).toBe(false));
-    // The dead root's stale rows go with it: it is a footer line now,
-    // not a repository we are waiting on.
     expect(result.current.rows.map((r) => r.number)).toEqual([5]);
     expect(result.current.carriedAt).toBeNull();
 
-    // A failed root used to pin `carried` true forever, which froze the
-    // snapshot at the moment the root died. Writes must go on, without the
-    // dead root in them.
     await waitFor(() =>
       expect(readPrOverviewSnapshot([ROOT, OTHER])?.savedAt).not.toBe(1000),
     );
@@ -360,9 +325,6 @@ describe("usePrOverview — carried rows", () => {
   });
 
   it("keeps carrying a root that is merely slow, not failed", async () => {
-    // The other half of the same rule — a root still in flight is
-    // exactly what the carried paint is for, and must not be dropped
-    // just because its neighbour failed.
     setRoots(ROOT, OTHER);
     seedSnapshot([ROOT, OTHER], [row({ number: 7, projectRoot: OTHER })], {
       [OTHER]: "mock-dev",
@@ -391,8 +353,6 @@ describe("usePrOverview — carried rows", () => {
   });
 });
 
-// ── Writing the snapshot ─────────────────────────────────────────────
-
 describe("usePrOverview — recording a clean refresh", () => {
   it("writes the merged rows once every root has answered", async () => {
     mockListPrsOverview.mockResolvedValue({
@@ -408,7 +368,6 @@ describe("usePrOverview — recording a clean refresh", () => {
 
     await waitFor(() => expect(readPrOverviewSnapshot([ROOT])).not.toBeNull());
     const snapshot = readPrOverviewSnapshot([ROOT])!;
-    // The merged row, not the half of it that arrived first.
     expect(snapshot.rows[0].checks).toBe("failing");
     expect(snapshot.rows[0].additions).toBe(12);
   });
@@ -436,8 +395,6 @@ describe("usePrOverview — recording a clean refresh", () => {
   });
 });
 
-// ── Failure reporting ────────────────────────────────────────────────
-
 describe("usePrOverview — failure shape", () => {
   it("reports an unreachable root without failing, gating or forgetting the rest", async () => {
     setRoots(ROOT, OTHER);
@@ -455,13 +412,9 @@ describe("usePrOverview — failure shape", () => {
     await waitFor(() => expect(result.current.failures).toHaveLength(1));
     expect(result.current.allRootsFailed).toBe(false);
     expect(result.current.rows).toHaveLength(1);
-    // The narrowness of the rate-limit match is what keeps one dead remote
-    // from pausing every other repository along with it.
     expect(result.current.rateLimitedUntil).toBe(0);
     expect(mockGithubRateLimit).not.toHaveBeenCalled();
 
-    // One permanently unreachable repository must not cost the user the
-    // carried paint for every repository that works.
     await waitFor(() => expect(readPrOverviewSnapshot([ROOT, OTHER])).not.toBeNull());
     const snapshot = readPrOverviewSnapshot([ROOT, OTHER])!;
     expect(snapshot.rows.map((r) => r.number)).toEqual([1]);
@@ -484,26 +437,14 @@ describe("usePrOverview — failure shape", () => {
     await waitFor(() => expect(result.current.failures).toHaveLength(1));
     await waitFor(() => expect(result.current.localOnly).toHaveLength(1));
     expect(result.current.localOnly[0].path).toBe(OTHER);
-    // The only repository that could be asked failed, so everything did.
     expect(result.current.allRootsFailed).toBe(true);
     expect(result.current.refreshFailed).toBe(true);
 
-    // Nothing to list there, so the history list is not asked either.
     rerender({ filter: "all" });
     await waitFor(() => expect(mockListPullRequests).toHaveBeenCalledWith(ROOT, "all"));
     expect(mockListPullRequests).not.toHaveBeenCalledWith(OTHER, expect.anything());
   });
 });
-
-// ── Cadence ──────────────────────────────────────────────────────────
-//
-// The fan-out is one `gh` call per repository root, so what it costs is
-// the root count times the rate — and the watcher that feeds the sidebar
-// badge runs for the whole session whether or not anyone is looking. At
-// the page's own cadence that came to more requests per hour than the
-// host grants in an hour, and the page then found the budget already
-// spent. These two tests are the split that fixed it; they assert the
-// interval each mode actually registers rather than waiting for timers.
 
 function clientWrapper() {
   const client = new QueryClient({
@@ -530,9 +471,6 @@ describe("usePrOverview — cadence", () => {
     await waitFor(() => expect(result.current.rows).toHaveLength(1));
 
     expect(intervalOf(client, prOverviewKey(ROOT))).toBe(60_000);
-    // The expensive half is slower even on the page: it is a second call
-    // per root, and a check rollup ticking over on a row nobody has
-    // opened yet is not what the page is for.
     await waitFor(() =>
       expect(intervalOf(client, prOverviewStatsKey(ROOT))).toBe(120_000),
     );
@@ -543,8 +481,6 @@ describe("usePrOverview — cadence", () => {
     mockListPrsOverviewStats.mockResolvedValue([]);
 
     const { client, wrapper } = clientWrapper();
-    // No third argument: the badge, the toasts and the palette all take
-    // the default, and the default is the cheap one.
     const { result } = renderHook(() => usePrOverview(true), { wrapper });
     await waitFor(() => expect(result.current.rows).toHaveLength(1));
 
@@ -590,14 +526,9 @@ describe("usePrOverview — manual refresh", () => {
   });
 });
 
-// ── The budget gate ──────────────────────────────────────────────────
-
 describe("usePrOverview — the budget gate", () => {
   const RESET_SEC = Math.floor(Date.now() / 1000) + 900;
 
-  // The budget belongs to the account, not to the repository whose call
-  // happened to carry the refusal — so both roots are gated and only one of
-  // them paid for the lookup.
   it.each(["overview", "stats", "history"] as const)("pauses all roots when %s is refused first", async (read) => {
     setRoots(ROOT, OTHER);
     mockListPrsOverview.mockResolvedValue({ viewer: "mock-dev", items: [item({ number: 1 })] });
@@ -617,10 +548,6 @@ describe("usePrOverview — the budget gate", () => {
   });
 
   it("does not pause a repository metered by a different host", async () => {
-    // The gate holds GitHub's hourly budget. A GitLab root draws on an
-    // entirely separate one and has nothing to wait for — freezing its
-    // badge, its toasts and its rows on GitHub's word would be a new
-    // silent outage traded for the old one.
     mockWorkspaces.length = 0;
     mockWorkspaces.push({
       workspace_id: "ws-gh",
@@ -681,7 +608,6 @@ describe("usePrOverview — the budget gate", () => {
     const { result } = renderHook(() => usePrOverview(true), { wrapper: wrapper() });
     await waitFor(() => expect(result.current.rateLimitedUntil).toBeGreaterThan(0));
 
-    // Refreshing one surface cannot reopen the account for every root.
     mockListPrsOverview.mockResolvedValue({
       viewer: "mock-dev",
       items: [item({ number: 9 })],
@@ -736,9 +662,6 @@ describe("usePrOverview — the gate can be raised more than once", () => {
     });
     await waitFor(() => expect(result.current.rateLimitedUntil).toBeGreaterThan(0));
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);
-    // The gate stops fetching, never rendering: the row survived the
-    // refusal, which is also the state that makes the second refusal
-    // indistinguishable from the first by path alone.
     expect(result.current.rows.map((r) => r.number)).toEqual([3]);
 
     act(() => clearRateLimitPause());
@@ -748,14 +671,6 @@ describe("usePrOverview — the gate can be raised more than once", () => {
   });
 
   it("does not raise the gate again on a refusal from before the pause", async () => {
-    // Two roots with rows are both refused, and the newer refusal is
-    // the one that raised the gate. When the pause lifts both refetch,
-    // and a root with rows keeps its error — and its old timestamp —
-    // while its refetch is in flight. If the *other* root answers
-    // first, the newest refusal on the page is suddenly the older one,
-    // the effect sees a change, and a refusal that the pause already
-    // answered for would put the gate straight back up. The gate has
-    // to remember what it has already acted on.
     const RESET_SEC = Math.floor(Date.now() / 1000) + 900;
     setRoots(ROOT, OTHER);
     const calls = new Map<string, number>();
@@ -785,8 +700,6 @@ describe("usePrOverview — the gate can be raised more than once", () => {
 
     act(() => clearRateLimitPause());
 
-    // The second root has answered; the first is still asking, and
-    // still wearing the refusal from before the pause.
     await waitFor(() => expect(result.current.rows.map((r) => r.number)).toContain(7));
     expect(result.current.failures.map((f) => f.root.path)).toEqual([ROOT]);
     expect(mockGithubRateLimit).toHaveBeenCalledTimes(1);

@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-// Mock the Tauri commands before importing the store
 vi.mock("@/tauri/commands", () => ({
   bootstrapSession: vi.fn(),
   refreshSession: vi.fn(),
@@ -9,7 +8,6 @@ vi.mock("@/tauri/commands", () => ({
   signupEmail: vi.fn(),
   signOut: vi.fn(),
   getSyncStatus: vi.fn(),
-  // Pulled in transitively through the provider capability/health stores.
   listChatProviderCapabilities: vi.fn(),
   agentChatProviderHealth: vi.fn(),
 }));
@@ -81,7 +79,6 @@ beforeEach(() => {
   useProviderRuntimeIntent.getState().reset();
   mockBootstrapSession.mockResolvedValue(session("local"));
   mockRefreshSession.mockResolvedValue(session("verified"));
-  // Reset store to initial state
   useAuthStore.setState({
     user: null,
     isAuthenticated: false,
@@ -250,8 +247,6 @@ describe("auth store", () => {
     expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, user: null });
   });
 
-  // ── Skills sync (Stage 2) ──
-
   it("setSyncStatus updates sync state from a backend payload", () => {
     useAuthStore.getState().setSyncStatus({
       syncAvailable: true,
@@ -329,17 +324,12 @@ describe("auth store", () => {
     await Promise.all([first, second]);
     expect(useAuthStore.getState().sessionStatus).toBe("verified");
 
-    // Once settled, a later call issues a fresh verification.
     mockRefreshSession.mockResolvedValue(session("verified"));
     await useAuthStore.getState().refreshSession();
     expect(mockRefreshSession).toHaveBeenCalledTimes(2);
   });
 
   it("transient verification failure keeps a pending session pending", async () => {
-    // A valid cached token with no verified user paints the login frame in
-    // `pending-verification`. An invoke-level failure is not an authoritative
-    // rejection, so the session must stay pending for the post-paint retry
-    // path instead of downgrading to signed-out.
     useAuthStore.setState({
       isLoading: false,
       sessionStatus: "pending-verification",
@@ -355,10 +345,6 @@ describe("auth store", () => {
   });
 
   it("resolved unreachable-verify without a cached identity keeps the session pending", async () => {
-    // The backend RESOLVES a timed-out/5xx verify over a valid token with no
-    // cached user as still `pending-verification` (not `offline`), so the
-    // post-paint retry schedule keeps re-verifying instead of stranding a
-    // valid token on the login screen.
     useAuthStore.setState({
       isLoading: false,
       sessionStatus: "pending-verification",
@@ -417,8 +403,6 @@ describe("auth store", () => {
     const stale = useAuthStore.getState().refreshSession();
     await useAuthStore.getState().signOut();
 
-    // The identity transition dropped the in-flight promise: the next caller
-    // issues a new invoke instead of joining the previous account's verify.
     const fresh = useAuthStore.getState().refreshSession();
     expect(mockRefreshSession).toHaveBeenCalledTimes(2);
 
@@ -426,8 +410,6 @@ describe("auth store", () => {
     await fresh;
     expect(useAuthStore.getState().sessionStatus).toBe("signed-out");
 
-    // The abandoned flight settles late with the previous account's result —
-    // it must be discarded, not applied over the new identity's state.
     resolveStale(session("verified"));
     await stale;
     const state = useAuthStore.getState();
@@ -437,8 +419,6 @@ describe("auth store", () => {
   });
 
   it("authoritative rejection resolves a pending session to signed-out", async () => {
-    // The backend resolves an invalid/expired token as a signed-out session
-    // (it does not reject), so that verdict must still land as signed-out.
     useAuthStore.setState({
       isLoading: false,
       sessionStatus: "pending-verification",
@@ -499,13 +479,11 @@ describe("GitHub OAuth flow", () => {
 
     await useAuthStore.getState().startOAuthFlow();
     expect(useAuthStore.getState().oauthPending).toBe(true);
-    // A pending browser flow does not lock out email sign-in.
     expect(useAuthStore.getState().isSigningIn).toBe(false);
 
     useAuthStore.getState().cancelOAuthFlow();
     expect(useAuthStore.getState().oauthPending).toBe(false);
 
-    // A cancelled flow's timer must not resurface an error later.
     vi.advanceTimersByTime(OAUTH_TIMEOUT_MS);
     expect(useAuthStore.getState().error).toBeNull();
   });

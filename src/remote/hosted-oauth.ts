@@ -20,34 +20,28 @@
  * so this module unit-tests with fakes and never touches the real network.
  */
 
-/** sessionStorage key holding the pending OAuth `state` between redirect legs. */
 export const OAUTH_STATE_KEY = "codemux.hosted.oauth.state";
 
 const RETURN_ERROR =
   "We couldn't verify that GitHub sign-in. Please try again.";
 
-/** Minimal storage seam (sessionStorage in the browser; a fake in tests). */
 export interface OAuthReturnStore {
   get(key: string): string | null;
   set(key: string, value: string): void;
   remove(key: string): void;
 }
 
-/** The account bearer + identity returned by a successful code exchange. */
 export interface ExchangedSession {
   token: string;
   expiresAt: string;
   user: { id: string; name: string; email: string; image: string | null };
 }
 
-/** Outcome of inspecting the return URL. */
 export type OAuthReturn =
   | { kind: "none" }
   | { kind: "code"; code: string }
   | { kind: "error"; message: string };
 
-/** A browser-backed {@link OAuthReturnStore}. Degrades to a no-op if
- *  sessionStorage is unavailable (private mode, sandboxed iframe). */
 export function sessionOAuthStore(): OAuthReturnStore {
   return {
     get(key) {
@@ -61,20 +55,19 @@ export function sessionOAuthStore(): OAuthReturnStore {
       try {
         window.sessionStorage.setItem(key, value);
       } catch {
-        /* ignore */
+        // External: Browsers can block sessionStorage. The callback rejects a missing state.
       }
     },
     remove(key) {
       try {
         window.sessionStorage.removeItem(key);
       } catch {
-        /* ignore */
+        // External: A browser can deny storage access even during callback cleanup.
       }
     },
   };
 }
 
-/** Opaque `state` matching the API's `^[A-Za-z0-9_-]{1,128}$` contract. */
 function defaultRandomState(): string {
   const bytes = new Uint8Array(16);
   (globalThis.crypto ?? window.crypto).getRandomValues(bytes);
@@ -87,14 +80,8 @@ function trimBase(apiBase: string): string {
   return apiBase.replace(/\/+$/, "");
 }
 
-/**
- * Mint + persist a `state` and build the connect URL. The caller navigates the
- * browser to `url` (a full-page redirect); the persisted state is consumed by
- * {@link readOAuthReturn} on the way back.
- */
 export function prepareGithubOAuth(opts: {
   apiBase: string;
-  /** Where the API should return to — must be the hosted origin. */
   returnTo: string;
   store: OAuthReturnStore;
   randomState?: () => string;
@@ -123,7 +110,6 @@ export function readOAuthReturn(
   const state = params.get("state");
   if (code === null && state === null) return { kind: "none" };
 
-  // One-shot: whatever the outcome, the pending state is spent.
   const expected = store.get(OAUTH_STATE_KEY);
   store.remove(OAUTH_STATE_KEY);
 
@@ -136,10 +122,6 @@ export function readOAuthReturn(
   return { kind: "code", code };
 }
 
-/**
- * Trade a single-use `authcode` for the account bearer. Never leaks a raw
- * network error — failures surface as friendly, retryable copy.
- */
 export async function exchangeAuthCode(opts: {
   apiBase: string;
   code: string;
@@ -181,10 +163,6 @@ export async function exchangeAuthCode(opts: {
   };
 }
 
-/**
- * Strip `authcode` + `state` from the current URL (keeping any other query, the
- * path, and the hash) so the single-use code never survives in history.
- */
 export function clearOAuthParams(
   loc: { href: string; pathname: string; hash: string },
   hist: { replaceState(data: unknown, unused: string, url: string): void },

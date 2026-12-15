@@ -17,12 +17,10 @@ import type { ThemeColors } from "@/tauri/types";
  * the two in sync when either changes.
  */
 
-/** FNV-1a (32-bit), matching the hashing style used elsewhere for cache keys. */
 function fnv1a32(input: string): number {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i += 1) {
     hash ^= input.charCodeAt(i);
-    // 32-bit FNV prime multiply via shifts, kept in uint32 range.
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return hash >>> 0;

@@ -1,21 +1,7 @@
 import type { WorkspaceSyncView } from "@/tauri/commands";
 
-/**
- * Git-HEAD divergence across the account's synced workspace rows.
- *
- * Two rows that share the same (project_remote, git_branch) but carry
- * different `git_head_sha` values are diverged: the same branch has
- * different commits on different devices. Rows without a sha are ignored —
- * divergence needs a sha on both sides to mean anything.
- *
- * Shared by the Devices page (per-row "diverged" chip) and the sidebar
- * footer's device indicator (amber "needs attention" dot), so both agree on
- * exactly which rows are diverged. Keyed by `WorkspaceSyncView.id`.
- */
 export interface DivergenceInfo {
-  /** Distinct HEAD shas seen for this branch across the account. */
   forks: number;
-  /** Host server ids (null = a local/unknown device) of the OTHER rows. */
   otherHostServerIds: (string | null)[];
 }
 

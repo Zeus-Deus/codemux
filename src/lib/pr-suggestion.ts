@@ -12,13 +12,6 @@ export type CommentSegment =
 
 const SUGGESTION_OPEN = /^ {0,3}(`{3,}|~{3,})\s*suggestion\s*$/;
 
-/**
- * Split a comment body into prose and suggestion blocks, in order.
- *
- * An unclosed fence runs to the end of the comment, the way GitHub
- * renders it. A suggestion with no lines in it is a real suggestion: it
- * proposes deleting the anchored lines.
- */
 export function splitSuggestions(body: string): CommentSegment[] {
   const lines = body.replace(/\r\n/g, "\n").split("\n");
   const out: CommentSegment[] = [];
@@ -57,11 +50,6 @@ export function hasSuggestion(body: string): boolean {
   return splitSuggestions(body).some((s) => s.kind === "suggestion");
 }
 
-/**
- * The lines `start..end` on one side of one file, read off the diff, or
- * null when any of them is not in it. A suggestion can only be shown as a
- * change, or applied, against lines we actually have.
- */
 export function originalLines(
   index: AnchorIndex,
   path: string,
@@ -80,15 +68,6 @@ export function originalLines(
   return out;
 }
 
-/**
- * Replace lines `start..end` (1-based, inclusive) of `text` with
- * `replacement`, but only if they still read `original`.
- *
- * The check is the whole point: a suggestion was written against the
- * pull request's head, and a checkout with local edits on those lines
- * would otherwise have someone else's change spliced into the middle of
- * its own. The file's line ending is kept.
- */
 export function applySuggestion(
   text: string,
   start: number,

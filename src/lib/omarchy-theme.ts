@@ -10,9 +10,6 @@ export const OMARCHY_THEME_ID = "omarchy";
 export const THEME_SOURCE_KEY = "appearance.theme_source";
 export type ThemeSource = "manual" | "omarchy";
 
-/** Omarchy's own shell shades; any may be absent from a palette. The shell
- *  surfaces no longer read them: `omarchyToTheme` derives every surface from
- *  the canvas and text, as Omarchy's shell controls do. */
 export interface OmarchySurfaces {
   dark_background?: string | null;
   selection?: string | null;
@@ -53,7 +50,6 @@ function readable(background: string, preferred: string): string {
   return contrastRatio(background, "#ffffff") > contrastRatio(background, "#000000") ? "#ffffff" : "#000000";
 }
 
-/** First candidate stepping from `preferred` toward `ink` that reads on every surface. */
 function readableOn(surfaces: string[], preferred: string, ink: string): string {
   for (let step = 0; step <= 10; step++) {
     const candidate = mix(preferred, ink, step / 10);
@@ -62,23 +58,6 @@ function readableOn(surfaces: string[], preferred: string, ink: string): string 
   return readable(surfaces[0], ink);
 }
 
-/**
- * Layer the shell the way Omarchy themes its own apps: the desktop's canvas
- * and text, and every other surface a neutral mix of the canvas toward the
- * text, on the ladder Omarchy's shell controls use (`mix background
- * foreground N%` in its themed templates):
- *
- *    0%  canvas, sidebar and menus
- *    4%  raised surface (card)
- *    8%  secondary fill
- *   12%  dividers
- *   18%  highlighted, active and selected rows
- *   40%  control outlines
- *
- * The accent stays where Omarchy puts it, on focus and the primary action,
- * never on a surface: tinting surfaces with it turned every highlighted menu
- * row, active tab and picker trigger brown under a warm accent.
- */
 export function omarchyToTheme({ name, scheme, colors: c }: OmarchyTheme): ThemeDefinition {
   const background = c.background;
   const foreground = readable(background, c.foreground);
@@ -88,7 +67,6 @@ export function omarchyToTheme({ name, scheme, colors: c }: OmarchyTheme): Theme
   const muted = tone(0.06);
   const secondary = tone(0.08);
   const border = tone(0.12);
-  // The highlighted menu row, the active tab and every selected row.
   const accent = tone(0.18);
   const input = tone(0.4);
   const sidebar = background;
@@ -103,8 +81,6 @@ export function omarchyToTheme({ name, scheme, colors: c }: OmarchyTheme): Theme
     label: `Omarchy · ${name}`,
     scheme,
     ansi,
-    // Omarchy's own terminal pair (`cursor`/`bright_foreground`, `selection`),
-    // as its themed templates publish them.
     terminal: { cursor: c.cursor, selectionForeground: c.selection_foreground, selectionBackground: c.selection_background },
     roles: {
       background, foreground,

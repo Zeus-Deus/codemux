@@ -65,7 +65,6 @@ describe("loadIrohDialer graceful missing-wasm", () => {
     const good: WasmImporter = vi.fn(async () => ({ default: init, connect }));
     const dialer = await loadIrohDialer(good);
     expect(dialer).toBeTruthy();
-    // Init ran with the wasm URL (0.2.126 options-object form).
     expect(init).toHaveBeenCalledWith({
       module_or_path: "/iroh-wasm/iroh_wasm_bg.wasm",
     });
@@ -85,7 +84,6 @@ describe("loadIrohDialer graceful missing-wasm", () => {
     const dialer = await loadIrohDialer(importer);
     const bytes = await dialer.dial({ nodeId: "node-9", relayUrl: "https://r" });
     expect(connect).toHaveBeenCalledWith("node-9", "https://r");
-    // read() normalizes the wasm's null/undefined EOF to null.
     expect(await bytes.read()).toBeNull();
   });
 

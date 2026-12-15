@@ -220,7 +220,6 @@ describe("reopening a closed chat", () => {
     await vi.waitFor(() => expect(mocks.undoable).toHaveBeenCalled());
     expect(mocks.undoable.mock.calls[0][0].message).toBe("Closed Agent Chat");
 
-    // The backend has dropped tab b; the reopened chat lands at the end.
     mocks.launchAgentChatPane.mockImplementation(async () => {
       const state = useAppStore.getState().appState!;
       const ws = state.workspaces[0];
@@ -261,7 +260,6 @@ describe("reopening a closed chat", () => {
       "thread-1",
     );
     expect(mocks.reorderTabs).toHaveBeenCalledWith("ws-1", ["a", "new", "c"]);
-    // Each close reopens once.
     expect(reopenClosedTab()).toBe(false);
   });
 

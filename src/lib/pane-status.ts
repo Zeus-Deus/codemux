@@ -7,12 +7,6 @@ import type {
 } from "@/tauri/types";
 import { leafPaneIds } from "@/lib/pane-navigation";
 
-/** The one priority ladder, shared verbatim with `state_impl.rs::PaneStatus`.
- *
- *  `monitoring` sits between `review` and `working`: a workspace with a live
- *  watch loop is still doing something (so it outranks a finished-and-waiting
- *  review), but nobody has to look at it (so it never outranks real work or a
- *  blocked prompt). */
 const STATUS_PRIORITY: Record<PaneStatus, number> = {
   idle: 0,
   review: 1,
@@ -21,17 +15,10 @@ const STATUS_PRIORITY: Record<PaneStatus, number> = {
   permission: 4,
 };
 
-/** How much a status outranks the others when sorting workspaces "most
- *  demanding first". Same ordering as {@link STATUS_PRIORITY}, exposed so
- *  list surfaces (command palette, needs-you strip) can sort without
- *  re-deriving the ladder. Idle/unknown sorts last as `0`. */
 export function statusRank(status: ActivePaneStatus | null | undefined): number {
   return status ? STATUS_PRIORITY[status] : 0;
 }
 
-/** The one human label per agent status. Shared so the hover card, the
- *  command palette, and any future list surface can never drift into
- *  describing the same state two different ways. */
 export const STATUS_LABEL: Record<ActivePaneStatus, string> = {
   working: "Working",
   permission: "Needs you",
@@ -39,8 +26,6 @@ export const STATUS_LABEL: Record<ActivePaneStatus, string> = {
   review: "Done · review",
 };
 
-/** Design-token text colour per status; status tones are identical across
- *  every palette variant. */
 export const STATUS_TEXT_CLASS: Record<ActivePaneStatus, string> = {
   working: "text-status-working",
   permission: "text-status-attention",
@@ -48,12 +33,6 @@ export const STATUS_TEXT_CLASS: Record<ActivePaneStatus, string> = {
   review: "text-status-open",
 };
 
-/** Matching dot colour, with the attention pulse the inbox and rail use.
- *
- *  The monitoring dot is deliberately steady — no `motion-safe:animate-pulse`. A watch
- *  loop is background presence, not progress, and a pulsing dot is the app's
- *  vocabulary for "look at me". A workspace babysitting CI overnight should be
- *  something the eye can rest on. */
 export const STATUS_DOT_CLASS: Record<ActivePaneStatus, string> = {
   working: "bg-status-working",
   permission: "bg-status-attention motion-safe:animate-pulse",
@@ -76,13 +55,12 @@ export function getHighestPriorityStatus(
   let best: PaneStatus = "idle";
   for (const s of statuses) {
     if (!s || s === "idle") continue;
-    if (s === "permission") return "permission"; // early exit — highest possible
+    if (s === "permission") return "permission";
     best = pickHigherStatus(best, s);
   }
   return best === "idle" ? null : (best as ActivePaneStatus);
 }
 
-/** Get the highest priority status across all panes in surfaces. */
 export function getWorkspaceStatus(
   surfaces: SurfaceSnapshot[],
   paneStatuses: Record<string, PaneStatus>,
@@ -106,12 +84,6 @@ function collectProviders(
   }
 }
 
-/**
- * The distinct agent-chat providers active in a workspace, in first-seen
- * order. Drives the provider logos on the sidebar inbox card — a workspace
- * chatting with Claude shows the Claude mark, etc. Terminal-only agent
- * panes carry no provider metadata, so they contribute nothing.
- */
 export function getWorkspaceProviders(
   surfaces: SurfaceSnapshot[],
 ): AgentChatProviderKind[] {

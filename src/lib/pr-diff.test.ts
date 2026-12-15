@@ -138,7 +138,6 @@ describe("ignoreWhitespace", () => {
         "\n",
       ),
     );
-    // Two deletions against one addition is not a pure reindent.
     const types = ignoreWhitespace(lines)
       .filter((l) => l.type !== "hunk-header")
       .map((l) => l.type);

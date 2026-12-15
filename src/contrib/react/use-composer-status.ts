@@ -16,8 +16,6 @@ function shows(contribution: Contribution, props: ComposerStatusProps): boolean 
   if (!contribution.render) return false;
   const data = statusData(contribution);
   if (!data) return true;
-  // A throwing predicate counts as shown: the slot's error boundary then
-  // reports the plugin instead of the section silently disappearing.
   try {
     return data.isVisible(props);
   } catch {
@@ -25,11 +23,6 @@ function shows(contribution: Contribution, props: ComposerStatusProps): boolean 
   }
 }
 
-/**
- * Whether any `COMPOSER_STATUS_AREA` chip currently draws something for this
- * workspace and thread. Follows each chip's `ComposerStatusData`, so a
- * section can drop its heading while every chip is idle.
- */
 export function useHasComposerStatus(props: ComposerStatusProps): boolean {
   const items = useContributions(COMPOSER_STATUS_AREA);
   const subscribe = useCallback(

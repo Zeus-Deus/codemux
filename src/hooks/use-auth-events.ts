@@ -11,22 +11,14 @@ import { useAuthStore } from "@/stores/auth-store";
 import { useSyncedSettingsStore, DEFAULT_SETTINGS } from "@/stores/synced-settings-store";
 import type { AuthStatePayload, SettingsPersistence } from "@/tauri/types";
 
-/**
- * Listens to "auth-state-changed" Tauri events (from OAuth callback, token expiry, etc.)
- * and updates the auth store. Also re-verifies the token on window focus
- * (debounced to once per 5 minutes).
- */
 export function useAuthEvents() {
   const setUser = useAuthStore((s) => s.setUser);
   const refreshSession = useAuthStore((s) => s.refreshSession);
   const applySettings = useSyncedSettingsStore((s) => s.applySettingsFromEvent);
   const lastCheckRef = useRef(0);
 
-  // Handle auth-state-changed events from the Rust backend
   const handleAuthEvent = useCallback(
     (payload: AuthStatePayload) => {
-      // Not `oauthPending`: a callback the user finished after Cancel or the
-      // UI timeout must still be bootstrapped.
       const oauthCallbackExpected =
         useAuthStore.getState().oauthCallbackExpected;
       if (payload.authenticated && payload.user) {
@@ -54,7 +46,6 @@ export function useAuthEvents() {
           void useAuthStore.getState().bootstrapSession();
         }
       }
-      // The flow completed either way, so stop waiting on it.
       useAuthStore.getState().finishOAuthFlow();
     },
     [setUser],
@@ -70,7 +61,6 @@ export function useAuthEvents() {
 
   useTauriEvent(onAuthStorageErrorCleared, handleAuthStorageErrorCleared, [handleAuthStorageErrorCleared]);
 
-  // Handle settings-synced events from the Rust backend
   const handleSettingsSynced = useCallback(
     (result: SettingsPersistence) => {
       applySettings(result.settings, result.synced);
@@ -80,7 +70,6 @@ export function useAuthEvents() {
 
   useTauriEvent(onSettingsSynced, handleSettingsSynced, [handleSettingsSynced]);
 
-  // Handle Stage 2 sync state changes (signin, signout, sync setup, sync repair).
   const handleSyncEvent = useCallback((payload: SyncStateChangedPayload) => {
     useAuthStore.getState().setSyncStatus(payload);
   }, []);
@@ -89,7 +78,7 @@ export function useAuthEvents() {
 
   // Re-verify token on window focus (at most once per 5 minutes)
   useEffect(() => {
-    const RECHECK_INTERVAL = 5 * 60 * 1000; // 5 minutes
+    const RECHECK_INTERVAL = 5 * 60 * 1000;
 
     const handleVisibility = () => {
       if (document.visibilityState !== "visible") return;

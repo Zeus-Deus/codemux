@@ -34,7 +34,6 @@ describe("detectDivergedRows", () => {
     const result = detectDivergedRows([
       syncRow({ id: 1, ...branch, git_head_sha: "aaa", host_server_id: "srv-zeus" }),
       syncRow({ id: 2, ...branch, git_head_sha: "bbb", host_server_id: null }),
-      // A different branch at its own sha is unrelated.
       syncRow({ id: 3, ...branch, git_branch: "other", git_head_sha: "ccc" }),
     ]);
     expect(result.size).toBe(2);

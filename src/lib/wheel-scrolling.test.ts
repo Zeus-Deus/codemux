@@ -201,8 +201,6 @@ describe("responsive wheel animation", () => {
     const before = h.position;
     h.animation.scrollBy(25.4);
     h.advance(5);
-    // Retargeting should continue the current speed rather than reseeding a
-    // slow start or jumping to the speed of a fresh accumulated destination.
     const ratio = (h.position - before) / (before - previous);
     expect(ratio).toBeGreaterThan(0.8);
     expect(ratio).toBeLessThan(1.2);

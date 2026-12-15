@@ -3,7 +3,6 @@ import { canJumpToNextNeedsYou } from "@/lib/needs-you";
 import { selectActiveWorkspaceId, useAppStore } from "@/stores/app-store";
 import { useUIStore } from "@/stores/ui-store";
 
-/** Check conditional actions without dispatching them, before a pane yields its input. */
 export function isAppShortcutApplicable(actionId: string): boolean {
   if (actionId === "closeOverlay") {
     const ui = useUIStore.getState();
@@ -11,8 +10,6 @@ export function isAppShortcutApplicable(actionId: string): boolean {
       ui.showSettings || ui.showFileSearch || ui.showContentSearch || ui.showCommandPalette);
   }
 
-  // The details card's host is mounted only while the card can show; when
-  // it is not, the key must reach a focused terminal instead of vanishing.
   if (actionId === "toggleWorkspaceDetails") {
     return useUIStore.getState().workspaceDetailsHosted;
   }

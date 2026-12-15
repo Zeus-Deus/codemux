@@ -1,7 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { softwareKeyboard } from "./use-software-keyboard";
 
-// Only browser clients adapt: resizing a native desktop window preserves its UI.
 export function mobileLayoutAvailable(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -47,7 +46,6 @@ export function useMobileLayout(): boolean {
   return useSyncExternalStore(subscribe, isMobileLayout, () => false);
 }
 
-/** Follow the keyboard's visible viewport without disabling accessibility zoom. */
 export function useMobileViewport() {
   const mobile = useMobileLayout();
   useEffect(() => {
@@ -98,7 +96,6 @@ export function useMobileViewport() {
     };
     const write = () => {
       frame = null;
-      // Pinch zoom must remain native; don't resize/reflow the application while zooming.
       if (viewport && Math.abs(viewport.scale - 1) > 0.01) return;
       if (viewport && viewport.height <= 0) return;
       // iOS scrolls the visual viewport (offsetTop) while the keyboard
@@ -121,7 +118,6 @@ export function useMobileViewport() {
       if (root.dataset.keyboard !== keyboard) root.dataset.keyboard = keyboard;
       if (resized) revealField();
     };
-    // A resize and a scroll usually land together; apply them in one frame.
     const schedule = () => {
       if (frame === null) frame = requestAnimationFrame(write);
     };

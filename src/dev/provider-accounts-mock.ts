@@ -1,10 +1,3 @@
-/**
- * Dev-mock backend for several accounts per provider: Claude has the CLI's
- * own sign-in plus a "Work" account; Codex has its own sign-in, a "Work"
- * account and a signed-out "Side project" account. Chats start on the app default and
- * can be switched; usage and limits carry a per-account split.
- */
-
 type Args = Record<string, unknown>;
 
 interface MockAccount {
@@ -60,7 +53,6 @@ let accounts: MockAccount[] = [
     login_command: `CODEX_HOME='${ROOT}/codex/codex-side-project-8b2e40' codex login`,
   },
 ];
-// `?fixture=codex-cli-signed-out`: the CLI's own Codex sign-in is signed out.
 if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fixture") === "codex-cli-signed-out") {
   accounts = accounts.map((a) =>
     a.provider === "codex" && a.id === "default"
@@ -69,8 +61,6 @@ if (typeof window !== "undefined" && new URLSearchParams(window.location.search)
   );
 }
 const defaults: Record<string, string> = { claude: "claude-work-3f9a1c", codex: "codex-work-5c1d22" };
-// `?agents=none|opencode-only`: a fresh machine has no extra accounts, and
-// the CLIs' own sign-ins follow the health fixture (signed out).
 const freshMachine =
   typeof window !== "undefined" &&
   ["none", "opencode-only"].includes(new URLSearchParams(window.location.search).get("agents") ?? "");
@@ -92,8 +82,6 @@ function slug(label: string) {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24);
 }
 
-/** Extra limits for the extra accounts, keyed like the backend's
- *  `provider@account`. */
 export function mockAccountQuota(now: number): Record<string, unknown> {
   const resetIn = (mins: number) => now + mins * 60_000;
   return {
@@ -109,7 +97,6 @@ export function mockAccountQuota(now: number): Record<string, unknown> {
   };
 }
 
-/** Per-account split of the usage fixture's Claude and Codex lanes. */
 export function withAccountUsage(summary: unknown): unknown {
   const s = summary as {
     providers: { provider: string; tokens: number; cost_usd: number; session_count: number }[];
@@ -180,7 +167,6 @@ export function createProviderAccountsMock() {
     },
     provider_account_open_sign_in: (a) => {
       const account = find(String(a.accountId));
-      // Pretend the sign-in finished in the terminal.
       if (account) account.identity = { signed_in: true, email: "dev@side.example", organization: null, plan: "ChatGPT Plus" };
       return undefined;
     },

@@ -9,15 +9,9 @@ export type PluginMcpScope = "all" | "plugin" | { workspaceIds: string[] };
 export type PluginMcpServer = {
   id: string;
   name: string;
-  /** 1–32 ASCII letters, digits, underscores or dashes; defaults to plugin id.
-   * May repeat across registrations with disjoint workspace scopes. */
   toolPrefix?: string;
-  /** Applied to raw tool names for every provider and the live catalog.
-   * 128 entries, 2000 UTF-8 bytes per text, 16 KiB total. */
   toolDescriptions?: Record<string, { append?: string; replace?: string }>;
   scope: PluginMcpScope;
-  /** Immediate skips EOF grace: Linux and macOS kill the owned process group;
-   * Windows terminates the owned child. Default: graceful. */
   shutdown?: "graceful" | "immediate";
 } & (
   | { transport: "stdio"; command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
@@ -70,8 +64,6 @@ export function pluginPageEpoch(): Promise<number> {
 }
 export async function registerMcpServer(owner: Owner, server: PluginMcpServer): Promise<() => Promise<void>> {
   if (owner.ended) throw new Error("Plugin has been disposed");
-  // The persisted switch is stable across incarnations, including registrations
-  // that arrive before Settings or the first chat has mounted.
   await useMcpStore.getState().syncToBackend();
   if (owner.ended) throw new Error("Plugin has been disposed");
   const token = randomUUID();

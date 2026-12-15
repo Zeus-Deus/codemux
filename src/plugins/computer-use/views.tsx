@@ -46,7 +46,6 @@ const SOURCE_LABEL: Record<NonNullable<DriverState["source"]>, string> = {
   custom: "Custom path",
 };
 
-/** One-line setup state for the plugin's Extensions row. */
 export function setupStatus(state: Pick<ComputerUseState, "driver" | "phase">): PluginSetupStatus {
   if (state.phase === "installing") return { label: "Installing driver…", tone: "neutral" };
   switch (state.driver.status) {
@@ -110,7 +109,6 @@ export function ComputerSettings({ controller, peek, showWorkspace, initialComma
   const [command, setCommand] = useState(initialCommand);
   const [saved, setSaved] = useState(initialCommand);
   const [selected, setSelected] = useState("");
-  // Check the driver whenever setup opens; refresh() leaves active control alone.
   useEffect(() => { void controller.refresh(initialCommand); }, [controller, initialCommand]);
   const busy = ["detecting", "installing", "discovering", "starting", "stopping"].includes(state.phase);
   const controlling = state.phase === "active" || state.phase === "starting" || state.phase === "stopping";
@@ -121,8 +119,6 @@ export function ComputerSettings({ controller, peek, showWorkspace, initialComma
   const checking = state.phase === "detecting" || (driver.status === "unchecked" && state.phase === "idle");
   const canInstall = (driver.status === "missing" || driver.status === "incompatible") && managed?.supported === true;
   const unsupported = (driver.status === "missing" || driver.status === "incompatible") && managed?.supported === false;
-  // Any problem the doctor reports stays in view, even on a ready driver;
-  // only an all-clear report folds away under Advanced.
   const doctorNeedsAttention = !!state.doctor && (driver.status === "needs-setup" || !state.doctor.ok
     || state.doctor.probes.some((probe) => probe.status !== "ok"));
   const applyCommand = (next: string) => {
@@ -133,7 +129,6 @@ export function ComputerSettings({ controller, peek, showWorkspace, initialComma
     void controller.detect(value);
   };
   const install = () => {
-    // A managed install replaces a custom path; the user's own binary stays.
     if (saved) { setCommand(""); setSaved(""); onCommand(""); }
     void controller.install();
   };
@@ -286,8 +281,6 @@ export function ComputerIndicator({ controller, peek, showWorkspace }: { control
   </div>;
 }
 
-/** Whether the chat chip draws anything for this workspace: only while a
- *  window is chosen there. Shared with the status area's visibility data. */
 export function computerChipVisible(state: ComputerUseState, workspaceId: string | null): boolean {
   return !!state.target && state.workspace?.id === workspaceId;
 }

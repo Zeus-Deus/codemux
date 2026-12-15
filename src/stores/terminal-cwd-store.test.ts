@@ -86,22 +86,16 @@ describe("parseOsc7", () => {
   it.each([
     ["file://myhost/home/zeus/proj", "/home/zeus/proj"],
     ["file:///home/zeus/proj", "/home/zeus/proj"],
-    // Percent-decodes spaces and unicode.
     ["file:///home/zeus/my%20docs", "/home/zeus/my docs"],
     ["file:///tmp/caf%C3%A9", "/tmp/café"],
-    // A bare absolute path (off-spec shells).
     ["/home/zeus", "/home/zeus"],
     // The URI-artifact slash is stripped from a windows drive path, with or
     // without a hostname and for a bare drive root…
     ["file:///C:/Users/z/proj", "C:/Users/z/proj"],
     ["file://laptop/C:/Users/z/proj", "C:/Users/z/proj"],
     ["file:///C:", "C:"],
-    // …but a drive-letter-shaped segment without a colon is untouched.
     ["file:///C3/users", "/C3/users"],
-    // A UNC path with an empty authority keeps its // prefix.
     ["file:////server/share/proj", "//server/share/proj"],
-    // No path, a non-file scheme, relative junk, and malformed
-    // percent-encoding (rather than mojibake) all yield null.
     ["file://myhost", null],
     ["http://example.com/x", null],
     ["not-a-path", null],

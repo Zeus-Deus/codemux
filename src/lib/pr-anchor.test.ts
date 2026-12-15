@@ -9,17 +9,6 @@ import {
   type DraftAnchor,
 } from "./pr-anchor";
 
-/**
- * The captured artefacts of a real force-push on a real repository.
- *
- * `anchors.json` are the four draft anchors written against
- * `diff-before.patch`; `diff-after.patch` is the diff GitHub served
- * after the branch was rewritten. The verdicts asserted below are the
- * ones the live experiment produced — GitHub's own re-anchoring agreed
- * with all four. If this test ever goes red, the matcher has stopped
- * matching the host, and notes will be submitted against lines their
- * authors never read.
- */
 const fixture = (name: string) =>
   readFileSync(resolve(process.cwd(), "src/lib/__fixtures__", name), "utf8");
 
@@ -81,12 +70,6 @@ describe("a diff that arrives with CRLF", () => {
   });
 
   it("still reads a blank context line as blank context, under LF and CRLF", () => {
-    // Under CRLF, the mechanism that broke: a blank context line is `""`
-    // under LF and `"\r"` under CRLF, which fell through to "anything else
-    // ends the hunk" — so the hunk body stopped early and every row below it
-    // went unindexed. Under LF, the trailing-newline fix pops exactly one
-    // empty string; an interior blank is a real row, and dropping it would
-    // renumber everything below it.
     const diff = [
       "diff --git a/a.txt b/a.txt",
       "--- a/a.txt",
@@ -116,34 +99,23 @@ describe("indexDiffRows", () => {
     const right = rowsFor(index, "app.py", "RIGHT");
     const left = rowsFor(index, "app.py", "LEFT");
 
-    // The first hunk starts at old 2 / new 2 with three context lines.
     expect(right[0]).toMatchObject({ line: 2, text: "def func_02(): return 'value_02'  # region A" });
     expect(left[0]).toMatchObject({ line: 2, text: "def func_02(): return 'value_02'  # region A" });
 
-    // The added region-A rewrite lands on the RIGHT at its new numbers.
     expect(right.find((r) => r.line === 5)?.text).toBe(
       "def func_05(): return compute('value_05')  # region A modified",
     );
-    // …and the line it replaced stays addressable on the LEFT.
     expect(left.find((r) => r.line === 5)?.text).toBe(
       "def func_05(): return 'value_05'  # region A",
     );
   });
 
   it("ignores preamble text before the first file header", () => {
-    // The captured patches begin with a `mise` tool banner.
     expect(before.split("\n")[0]).toContain("mise");
     expect(rowsFor(indexDiffRows(before), "app.py", "RIGHT").length).toBeGreaterThan(0);
   });
 
   it("does not invent a row past the end of a hunk", () => {
-    // A diff that ends in a newline splits into a trailing `""`, and the
-    // blank-context rule used to index that empty string as a real row —
-    // one past the last line of the hunk, on both sides at once. The
-    // damage was two-fold: re-anchoring could land a note on a line the
-    // file does not have (the host answers 422), and the true last row
-    // reported `contextAfter: ""` instead of `null`, which disqualified
-    // the correct candidate whenever `reanchor` had to break a tie.
     const diff = [
       "diff --git a/a.txt b/a.txt",
       "--- a/a.txt",
@@ -162,7 +134,6 @@ describe("indexDiffRows", () => {
     expect(right.map((r) => r.line)).toEqual([1, 2]);
     expect(left.map((r) => r.line)).toEqual([1, 2]);
     expect(anchorContext(index, "a.txt", "RIGHT", 3)).toBeNull();
-    // The last real row is last: nothing follows it.
     expect(anchorContext(index, "a.txt", "RIGHT", 2)?.contextAfter).toBeNull();
   });
 
@@ -192,9 +163,6 @@ describe("reanchor against the captured force-push", () => {
   });
 
   it("loses the note on the line that was rewritten", () => {
-    // `compute(…)` became `compute_v2(…, retries=3)`. The text is gone,
-    // so the note is kept and labelled rather than guessed onto a
-    // neighbour.
     expect(reanchor(byLineAndSide(5, "RIGHT"), index)).toEqual({
       status: "lost",
       reason: "line text absent from new diff",
@@ -202,7 +170,6 @@ describe("reanchor against the captured force-push", () => {
   });
 
   it("moves a two-line selection from 21–22 to 24–25", () => {
-    // A range anchors on both ends; both must survive for the range to.
     expect(reanchor(byLineAndSide(21, "RIGHT"), index)).toMatchObject({
       status: "reanchored",
       line: 24,
@@ -248,8 +215,6 @@ describe("reanchor safety rules", () => {
 
   it("reports a distance tie as lost rather than guessing", () => {
     const index = indexDiffRows(diff);
-    // Both `return null;` rows sit at new lines 2 and 4; an anchor
-    // remembered at 3 is exactly one away from each.
     const tie: DraftAnchor = {
       path: "dup.ts",
       side: "RIGHT",

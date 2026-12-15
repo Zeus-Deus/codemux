@@ -53,8 +53,6 @@ export function openEnvironmentConnection(
   const update = (patch: Partial<Omit<EnvironmentView, "device">>) => {
     if (!closed) opts.onUpdate(patch);
   };
-  // Each machine has its own revision stream; never apply its deltas to the
-  // desktop's app store. Reuse the local stream's domain and buffer reducer.
   let appState: AppStateSnapshot | null = null;
   let revision = 0;
   let instance: string | undefined;
@@ -86,13 +84,11 @@ export function openEnvironmentConnection(
       const drained = drainDeltaBuffer(appState, revision, buffer);
       revision = drained.lastSeenRevision;
       buffer = drained.buffer;
-      // Even a no-op delta advances the stream's revision floor.
       appState = drained.appState.snapshot_revision === revision
         ? drained.appState
         : { ...drained.appState, snapshot_revision: revision };
       if (awaitingSnapshot && receivedSnapshot && buffer.size === 0 && revision >= requiredRevision) {
         awaitingSnapshot = false;
-        // Make the state and its confirmation visible in the same update.
         update({ appState, awaitingSnapshot: false });
       } else {
         update({ appState });
@@ -109,7 +105,6 @@ export function openEnvironmentConnection(
       requiredRevision = 0;
       buffer = new Map();
       clearGap();
-      // A fetch started against the old process cannot restore its baseline.
       fetchEpoch += 1;
       fetching = false;
     }
@@ -118,8 +113,6 @@ export function openEnvironmentConnection(
   const acceptSnapshot = (snapshot: AppStateSnapshot, fetched = false) => {
     observeInstance(snapshot.snapshot_instance);
     const incoming = snapshot.snapshot_revision ?? 0;
-    // A fetch can include changes that have not yet been emitted and given
-    // a new revision. A repeated event at the same revision is a duplicate.
     if (appState && incoming > 0 && (incoming < revision || (!fetched && incoming === revision))) {
       return;
     }
@@ -149,7 +142,6 @@ export function openEnvironmentConnection(
         if (closed || epoch !== fetchEpoch) return;
         fetching = false;
         drain();
-        // A heartbeat or buffer overflow may have overtaken this baseline.
         if (succeeded && requiredRevision > revision) resync();
       });
   };
@@ -225,8 +217,6 @@ export function openEnvironmentConnection(
   transport.subscribe(APP_STATE_EVENT);
   transport.subscribe(APP_STATE_DELTA_EVENT);
   transport.subscribe(APP_STATE_REVISION_EVENT);
-  // Transient failures retry inside the transport; only an unauthorized first
-  // attempt rejects, which `onUnauthorized` already reports.
   void transport.connect().catch(() => {});
 
   return {

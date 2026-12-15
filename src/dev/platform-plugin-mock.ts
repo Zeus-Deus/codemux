@@ -1,4 +1,3 @@
-/** Synthetic platform plugins for UI verification; this module only loads in the dev mock. */
 import type { PluginInstallation, PluginSource } from "@/components/plugins/contract";
 
 type Args = Record<string, unknown>;
@@ -22,7 +21,6 @@ const demo: PluginInstallation = {
   settings: { followUps: false }, updatedAt: "2026-10-24T12:00:00Z",
 };
 
-/** A realistic collection with duplicate names and states that need intervention. */
 function pluginCollection(): PluginInstallation[] {
   const make = (
     id: string,
@@ -119,7 +117,6 @@ function pluginCollection(): PluginInstallation[] {
   ];
 }
 
-// Match Rust's nullable optional fields so visual checks exercise the wire decoder.
 const wireInstallation = (installation: PluginInstallation) => ({
   ...structuredClone(installation),
   pendingUpdate: installation.pendingUpdate ?? null,

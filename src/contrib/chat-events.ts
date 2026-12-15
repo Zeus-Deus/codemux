@@ -1,9 +1,3 @@
-/**
- * The plugin chat tap: every thread's provider events, for `host.chat.onEvent`.
- * The native side emits `plugin_agent_event` only while the tap flag is on;
- * the first subscriber turns it on and the last one leaving turns it off, so
- * with no listener the app does no extra work at all.
- */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ProviderRuntimeEvent } from "@/tauri/events";
@@ -11,9 +5,7 @@ import type { ProviderRuntimeEvent } from "@/tauri/events";
 export interface PluginChatEvent {
   threadId: string;
   event: ProviderRuntimeEvent;
-  /** For `usage_recorded`: the cache tier of this increment's writes. */
   cacheWriteTtl?: "1h" | "5m";
-  /** For `usage_recorded`: whether a subagent did the work. */
   subagent?: boolean;
 }
 

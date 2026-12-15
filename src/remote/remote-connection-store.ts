@@ -23,24 +23,12 @@ export type RemoteConnectionStatus = "connected" | "reconnecting" | "offline";
 
 interface RemoteConnectionState {
   status: RemoteConnectionStatus | null;
-  /** Endpoint host the client paired to, e.g. `127.0.0.1:4379`. */
   host: string;
-  /** Prominent copy for the `offline` state (revoked / session gone). */
   offlineMessage: string | null;
-  /** Only true after the active socket confirms that it can carry secrets. */
   canSubmitSecrets: boolean;
-  /**
-   * Bumped each time a dropped connection comes back. The host drops a
-   * socket's channel routes with it, so anything streaming over a `Channel`
-   * (terminal output, agent chat) keys an effect on this to attach again and
-   * catch up. Stays 0 on desktop and across the first connect.
-   */
   reconnectEpoch: number;
-  /** Steady connected state → quiet title-bar chip. */
   setConnected: (host: string) => void;
-  /** Backoff/reconnect → loud amber banner. */
   setReconnecting: (host: string) => void;
-  /** Session revoked / gone → loud red banner (bootstrap reloads after). */
   setOffline: (message?: string) => void;
 }
 
@@ -66,6 +54,5 @@ export const useRemoteConnectionStore = create<RemoteConnectionState>((set) => (
     }),
 }));
 
-/** The current {@link RemoteConnectionState.reconnectEpoch}, for effect deps. */
 export const useRemoteReconnectEpoch = (): number =>
   useRemoteConnectionStore((s) => s.reconnectEpoch);

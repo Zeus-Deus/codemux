@@ -1,17 +1,5 @@
-/**
- * Motion vocabulary. The CSS side (`ease-drawer`, `--motion-quick/base/slow`)
- * lives in `globals.css`; this is the same set for class strings shared by
- * several primitives and for `motion/react`, which never sees CSS tokens.
- *
- * Reduced motion needs nothing here: CSS durations collapse globally in
- * `globals.css`, and `ReducedMotionProvider` hands `motion/react` the same
- * answer through `MotionConfig`.
- */
-
-/** The decelerating curve for surfaces that open, slide or pop. */
 export const EASE_DRAWER = [0.32, 0.72, 0, 1] as const;
 
-/** The 100 / 150 / 250ms ladder, in seconds for `motion/react`. */
 export const DURATION = {
   quick: 0.1,
   base: 0.15,

@@ -1,9 +1,3 @@
-/**
- * A synthetic `html_render` page for `?visual=1` in `npm run dev`: the kind
- * of dashboard an agent publishes into a thread. Every number is made up,
- * and every color comes from the injected theme variables, so switching the
- * app theme repaints it live.
- */
 export const HTML_RENDER_FIXTURE_TITLE = "Agent activity insights";
 
 export const HTML_RENDER_FIXTURE_HTML = `<!doctype html>

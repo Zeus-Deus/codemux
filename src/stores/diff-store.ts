@@ -25,8 +25,6 @@ const DEFAULT_TAB: DiffTabState = {
   baseBranch: null,
 };
 
-/** A new diff tab opens in the Settings → Git → Diffs layout; a tab that
- *  already has state keeps its own. */
 function newTabState(): DiffTabState {
   return { ...DEFAULT_TAB, layout: getDiffLayoutPreference() };
 }
@@ -73,8 +71,6 @@ export const useDiffStore = create<DiffStore>()(
         })),
 
       setLayout: (tabId, layout) => {
-        // The toolbar toggle is also the remembered default, matching the
-        // pull request Code tab.
         useSettingsStore.getState().set("diff.layout", layout);
         set((s) => ({
           tabs: {

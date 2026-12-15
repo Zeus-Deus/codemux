@@ -1,30 +1,5 @@
-/**
- * Drafting a pull request out of the commits that are already on the
- * branch.
- *
- * The premise of the create form: an agent (or you) just wrote these
- * commits in this workspace, so a title and a description already exist
- * in prose — they are only spread across N commit messages. The form's
- * job is to assemble them, not to ask for them again.
- *
- * Two rules run through everything here:
- *
- * - **The note is a claim, not decoration.** "drafted from your commits"
- *   is rendered only when commit text actually produced the field. When
- *   the commits had nothing usable and the branch name is all there is,
- *   the field is still filled in — but nothing claims the commits wrote
- *   it.
- * - **Nothing is invented.** No Verification line unless a commit body
- *   carried one. A description that would have to be guessed at is left
- *   for the user to write.
- *
- * Pure functions over plain data, so every heuristic here is testable
- * without mounting the form.
- */
-
 import type { CommitSummary } from "@/tauri/types";
 
-/** Where a drafted field's words came from. Only `commits` earns the note. */
 export type DraftSource = "commits" | "branch" | "none";
 
 export interface DraftedField {
@@ -32,16 +7,6 @@ export interface DraftedField {
   source: DraftSource;
 }
 
-// ── Branch names ──────────────────────────────────────────────────────
-
-/**
- * `feat/drop-ports-agent-guidance` → `Drop ports agent guidance`.
- *
- * Leading type segments are dropped rather than title-cased: a title
- * reading "Feat drop ports…" is worse than one that never mentions the
- * prefix, and the conventional-commit type is re-attached separately
- * when the commits agree on one.
- */
 export function humanizeBranch(branch: string | null): string {
   if (!branch) return "";
   const withoutOwner = branch.replace(/^[^/]+\/(?=.*\/)/, "");
@@ -57,14 +22,9 @@ export function humanizeBranch(branch: string | null): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-// ── Conventional commits ──────────────────────────────────────────────
-
 interface Conventional {
-  /** `feat`, `fix`, … lowercased. */
   type: string;
-  /** Scope inside the parentheses, or null when there wasn't one. */
   scope: string | null;
-  /** Everything after the colon. */
   rest: string;
 }
 
@@ -80,13 +40,6 @@ export function parseConventional(subject: string): Conventional | null {
   };
 }
 
-/**
- * The `type(scope)` every one of these subjects agrees on, if any.
- *
- * All-or-nothing on purpose. A branch where three commits say `feat` and
- * one says `fix` has no single classification, and picking the majority
- * would put a word in the title that a quarter of the work contradicts.
- */
 function commonPrefix(parsed: Conventional[]): string | null {
   if (parsed.length === 0) return null;
   const type = parsed[0].type;
@@ -96,7 +49,6 @@ function commonPrefix(parsed: Conventional[]): string | null {
   return sameScope && scope ? `${type}(${scope})` : type;
 }
 
-/** The words every remainder starts with — `[]` when they diverge at once. */
 function commonWordPrefix(texts: string[]): string[] {
   if (texts.length === 0) return [];
   const split = texts.map((t) => t.split(/\s+/).filter(Boolean));
@@ -109,19 +61,6 @@ function commonWordPrefix(texts: string[]): string[] {
   return shared;
 }
 
-// ── Title ─────────────────────────────────────────────────────────────
-
-/**
- * A title for these commits.
- *
- * - One commit: its subject, verbatim. It already is the title.
- * - Several with a shared `type(scope)`: that classification, plus
- *   whatever leading words the subjects share — and when they share
- *   fewer than two, the branch name as the summary. The prefix came
- *   from the commits either way, so the note stands.
- * - Several that agree on nothing: the branch name, with no note. Three
- *   unrelated subjects cannot be summarised without inventing a summary.
- */
 export function draftTitle(
   commits: CommitSummary[],
   branch: string | null,
@@ -137,7 +76,6 @@ export function draftTitle(
     return { value: branchTitle, source: branchTitle ? "branch" : "none" };
   }
 
-  // Oldest first: a shared prefix reads in the order the work happened.
   const subjects = [...commits].reverse().map((c) => c.subject.trim()).filter(Boolean);
   const parsed = subjects.map(parseConventional);
   if (parsed.every((p): p is Conventional => p !== null)) {
@@ -153,13 +91,9 @@ export function draftTitle(
   return { value: branchTitle, source: branchTitle ? "branch" : "none" };
 }
 
-// ── Description ───────────────────────────────────────────────────────
-
-/** Trailers are metadata for the commit, not prose for the description. */
 const TRAILER =
   /^(co-authored-by|signed-off-by|reviewed-by|refs|closes|fixes|resolves|change-id|see-also)\s*:/i;
 
-/** Verification evidence a commit body already stated, in its own words. */
 const VERIFICATION_LINE = /^(verification|verified|tested|test plan|testing)\s*[:·-]\s*(.+)$/i;
 
 function withoutTrailers(body: string): string {
@@ -170,13 +104,6 @@ function withoutTrailers(body: string): string {
     .trim();
 }
 
-/**
- * A verification line, only if one of the commits already made the claim.
- *
- * Never assembled from what the tooling could have run. A description
- * that says the tests pass when nobody checked is worse than one that
- * says nothing — the reviewer would have believed it.
- */
 export function verificationFrom(commits: CommitSummary[]): string | null {
   for (const commit of commits) {
     for (const line of commit.body.split("\n")) {
@@ -187,19 +114,6 @@ export function verificationFrom(commits: CommitSummary[]): string | null {
   return null;
 }
 
-/**
- * A description for these commits.
- *
- * - One commit with a body: that body, minus its trailers. The author
- *   already wrote the description; it is sitting in the commit.
- * - One commit with no body: nothing. Repeating the title as the
- *   description is noise.
- * - Several: their subjects as a list, oldest first — the shape of the
- *   branch, which is what a reviewer opens the description for.
- *
- * A `Verification · …` line is appended only when a commit body stated
- * one (see {@link verificationFrom}).
- */
 export function draftBody(commits: CommitSummary[]): DraftedField {
   if (commits.length === 0) return { value: "", source: "none" };
 
@@ -208,7 +122,6 @@ export function draftBody(commits: CommitSummary[]): DraftedField {
 
   if (commits.length === 1) {
     const body = withoutTrailers(commits[0].body);
-    // The verification line is already inside the body it came from.
     if (body) return { value: body, source: "commits" };
     return verification
       ? { value: suffix.trim(), source: "commits" }
@@ -224,15 +137,6 @@ export function draftBody(commits: CommitSummary[]): DraftedField {
   return { value: `${bullets.join("\n")}${suffix}`, source: "commits" };
 }
 
-// ── Repository templates ──────────────────────────────────────────────
-
-/**
- * Where each host keeps its pull-request template.
- *
- * GitHub's is a known filename in one of a few known places. GitLab's is
- * any `.md` inside a directory, so that one is listed rather than
- * guessed — see `loadRepoTemplate` in the form.
- */
 export const GITHUB_TEMPLATE_PATHS = [
   ".github/PULL_REQUEST_TEMPLATE.md",
   ".github/pull_request_template.md",
@@ -244,7 +148,6 @@ export const GITHUB_TEMPLATE_PATHS = [
 
 export const GITLAB_TEMPLATE_DIR = ".gitlab/merge_request_templates";
 
-/** `a/b` joined to a root without caring which slash the platform uses. */
 export function joinPath(root: string, relative: string): string {
   const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
   const trimmed = root.replace(/[/\\]+$/, "");

@@ -9,59 +9,33 @@ import type {
   ProviderHealthReport,
 } from "@/tauri/types";
 
-/** Server-side TTL on the Rust Cursor harvest cache, mirrored here so the
- *  intent freshness window below can be stated relative to it. Keep in lockstep with
- *  `CAPABILITY_CACHE_TTL` in `agent_provider/cursor/capabilities.rs`. */
 export const CURSOR_CAPABILITY_TTL_MS = 5 * 60 * 1000;
 
-/** How often the app re-harvests Cursor's catalog. Deliberately LONGER
- *  than the Rust TTL: polling exactly at the TTL means each tick has a
- *  coin-flip chance of landing inside the still-valid cache window, so
- *  every other poll is a no-op and the effective refresh period silently
- *  doubles. A margin past the TTL makes every tick a real refresh. */
 export const CURSOR_CAPABILITY_REFRESH_MS =
   CURSOR_CAPABILITY_TTL_MS + 60 * 1000;
 
-/** Grok's model and reasoning catalogue is owned by the installed CLI and
- *  can change independently of Codemux. Re-discover it on the same bounded
- *  cadence as Cursor's live ACP catalogue. */
 export const GROK_CAPABILITY_REFRESH_MS = CURSOR_CAPABILITY_REFRESH_MS;
 
-/** Antigravity lists the models a Google account may use only inside a
- *  signed-in session, so the same bounded cadence applies. */
 export const ANTIGRAVITY_CAPABILITY_REFRESH_MS = CURSOR_CAPABILITY_REFRESH_MS;
 
-/** Whether a repeat Cursor re-harvest is worth issuing.
- *
- *  A machine without the CLI has no catalog to refresh, and the probe
- *  would try to spawn a missing binary on every attempt forever. Only a
- *  definite "not installed" suppresses it — an unknown health slot (never
- *  probed) still refreshes, because the harvest is how the picker learns
- *  Cursor exists at all. */
 export function shouldRefreshCursorCapabilities(
   health: ProviderHealthReport | null,
 ): boolean {
   return health?.installed !== false;
 }
 
-/** Same installed-binary guard for Grok's live discovery. */
 export function shouldRefreshGrokCapabilities(
   health: ProviderHealthReport | null,
 ): boolean {
   return health?.installed !== false;
 }
 
-/** Antigravity's discovery also needs a Google sign-in, so a definite
- *  "signed out" skips the spawn too until the user signs in. */
 export function shouldRefreshAntigravityCapabilities(
   health: ProviderHealthReport | null,
 ): boolean {
   return health?.installed !== false && !health?.login_command;
 }
 
-/** Applies the installed-binary guard for the CLI-owned catalogs when a
- *  picker reopens past its re-harvest window. Providers whose catalogs are
- *  release-bundled have nothing to spawn, so they are always allowed. */
 function shouldReharvestCapabilities(
   provider: AgentChatProviderKind,
 ): boolean {
@@ -80,10 +54,6 @@ interface ProviderCapabilitiesStore {
   cursor: ProviderChatCapabilities | null;
   grok: ProviderChatCapabilities | null;
   antigravity: ProviderChatCapabilities | null;
-  /** Step 12 Stage 3 — slot for OpenCode's live model harvest. Stays
-   *  `null` until `refresh("opencode")` resolves. Failure surfaces in
-   *  `opencodeError`; the slot itself stays `null` so the picker can
-   *  render an empty state rather than a stale list. */
   opencode: ProviderChatCapabilities | null;
   claudeError: string | null;
   codexError: string | null;
@@ -91,15 +61,9 @@ interface ProviderCapabilitiesStore {
   grokError: string | null;
   antigravityError: string | null;
   opencodeError: string | null;
-  /** Per-provider request lifecycle. `true` means the latest refresh settled,
-   *  whether it returned models, an empty catalog, or an error. */
   loadedProviders: Partial<Record<AgentChatProviderKind, boolean>>;
   refresh: (provider: AgentChatProviderKind) => Promise<void>;
-  /** Extra accounts' catalogs by `accountCatalogKey`. Each extra Codex
-   *  account signs in on its own, so it offers its own models and its own
-   *  sign-in errors. Absent until its first refresh settles. */
   accountCatalogs: Record<string, AccountCatalog>;
-  /** `force` asks the account's login again instead of the cached answer. */
   refreshAccount: (provider: "codex", accountId: string, force?: boolean) => Promise<void>;
 }
 
@@ -110,27 +74,14 @@ export interface AccountCatalog {
 
 export const accountCatalogKey = (provider: string, accountId: string) => `${provider}:${accountId}`;
 
-// Settings can render more than one model picker, and a provider harvest may
-// launch a CLI. Dedupe at the store boundary so concurrent explicit intents
-// never fan out into duplicate child processes.
 const providerRefreshInFlight = new Map<
   AgentChatProviderKind,
   Promise<void>
 >();
 const providerIntentRefreshedAt = new Map<AgentChatProviderKind, number>();
 const accountRefreshInFlight = new Map<string, Promise<void>>();
-// Sign-out generation counter. A harvest can spend seconds in a CLI while the
-// user signs out; `resetProviderCapabilities` bumps this, and every refresh
-// compares the epoch it captured at flight start before writing results. A
-// stale flight that loses the race is discarded instead of resurrecting the
-// just-cleared catalog in memory (and, via the persist middleware, back into
-// localStorage after `clearStorage()`).
 let providerResetEpoch = 0;
 let codexResetEpoch = 0;
-// Providers whose catalogue lives in an installed CLI and can change without
-// a Codemux release. A later intent past this window re-harvests; every other
-// provider stays a once-per-renderer intent because its catalogue ships with
-// the release or has no matching server-side cache TTL.
 const INTENT_REHARVEST_INTERVAL_MS: Partial<
   Record<AgentChatProviderKind, number>
 > = {
@@ -195,8 +146,6 @@ export const useProviderCapabilities = create<ProviderCapabilitiesStore>()(
           (provider !== "codex" || codexResetEpoch === startedCodexEpoch);
         const request = (async () => {
           try {
-            // A refresh must re-check Codex entitlements rather than returning
-            // the native process's memoized catalog.
             const caps = await (provider === "codex"
               ? listChatProviderCapabilities(provider, true)
               : listChatProviderCapabilities(provider));
@@ -212,9 +161,6 @@ export const useProviderCapabilities = create<ProviderCapabilitiesStore>()(
             set((state) => storeErr(state, provider, message));
           }
         })().finally(() => {
-          // A flight that straddled a reset must not touch state: writing
-          // `loadedProviders` here would mark a wiped slot as settled (or
-          // clobber the lifecycle of a fresher post-reset flight).
           if (isCurrent()) {
             set((state) => ({
               loadedProviders: {
@@ -223,9 +169,6 @@ export const useProviderCapabilities = create<ProviderCapabilitiesStore>()(
               },
             }));
           }
-          // Only clear our own dedupe entry. After a reset the map is
-          // cleared and may already hold a newer flight for this provider;
-          // deleting that one would let concurrent intents fan out again.
           if (providerRefreshInFlight.get(provider) === request) {
             providerRefreshInFlight.delete(provider);
           }
@@ -237,9 +180,6 @@ export const useProviderCapabilities = create<ProviderCapabilitiesStore>()(
     {
       name: PROVIDER_CAPABILITIES_STORAGE_KEY,
       storage: createJSONStorage(() => localStorage),
-      // Capability catalogs contain public model metadata only. Errors and
-      // lifecycle flags are deliberately session-local, so a missing CLI or
-      // transient failure is never replayed as current state on next launch.
       partialize: (state) => ({
         claude: state.claude,
         codex: state.codex,
@@ -252,39 +192,18 @@ export const useProviderCapabilities = create<ProviderCapabilitiesStore>()(
   ),
 );
 
-/**
- * Opening a model picker is the intent boundary for provider discovery.
- * Mounting the app shell never calls this. A persisted catalog paints the
- * picker immediately, then the first intent in this renderer refreshes it in
- * the background. Re-renders and multiple picker surfaces share that attempt;
- * a later Cursor intent refreshes again once its CLI catalog can be stale.
- */
 export function refreshProviderCapabilitiesForIntent(
   provider: AgentChatProviderKind,
 ): Promise<void> {
-  // Health probes can launch provider runtimes too, so they share the exact
-  // same explicit-intent boundary. The health store's TTL handles later
-  // picker openings without another process spawn.
-  if (provider === "acp") return Promise.resolve(); // Explicit per-instance probe only.
+  if (provider === "acp") return Promise.resolve();
   const healthRefresh = useProviderHealth.getState().refresh(provider).then(() => {});
   const lastRefresh = providerIntentRefreshedAt.get(provider);
-  // The Cursor, Grok and Antigravity catalogs are owned by their installed CLIs and used
-  // to refresh on an app-level timer. Capability startup is now intent-driven,
-  // so reopening a picker after that cadence becomes the bounded reharvest
-  // trigger. Other providers retain their original once-per-renderer intent
-  // behavior; their catalogs are release-bundled or harvested without the
-  // matching server-side cache TTL.
   const reharvestAfterMs = INTENT_REHARVEST_INTERVAL_MS[provider];
   const refreshStillFresh =
     lastRefresh !== undefined &&
     (reharvestAfterMs === undefined ||
       Date.now() - lastRefresh < reharvestAfterMs);
   if (refreshStillFresh) return healthRefresh;
-  // A re-harvest (as opposed to the first intent) always follows an earlier
-  // probe, so the health slot is already populated and can gate the spawn
-  // synchronously — no extra await on the picker's critical path. A definite
-  // "not installed" has no CLI-owned catalog to harvest; an unknown slot
-  // still harvests, since that is how the picker learns the provider exists.
   if (lastRefresh !== undefined && !shouldReharvestCapabilities(provider)) {
     return healthRefresh;
   }
@@ -292,10 +211,6 @@ export function refreshProviderCapabilitiesForIntent(
     healthRefresh,
     useProviderCapabilities.getState().refresh(provider),
   ]).then(() => {
-    // `refresh` deliberately absorbs IPC/provider failures so picker
-    // surfaces can render their per-provider error state. Only remember a
-    // completed intent after that state proves the live harvest succeeded;
-    // otherwise reopening the picker is the user's natural retry action.
     const state = useProviderCapabilities.getState();
     if (selectCapabilities(state, provider) && !selectError(state, provider)) {
       providerIntentRefreshedAt.set(provider, Date.now());
@@ -305,20 +220,11 @@ export function refreshProviderCapabilitiesForIntent(
   });
 }
 
-/** Reset process-wide intent bookkeeping between isolated store tests. */
 export function _resetProviderCapabilityIntentForTests(): void {
   providerIntentRefreshedAt.clear();
 }
 
-/** Sign-out hygiene, called by the auth store when the user transitions to
- *  null: drop the persisted catalog and reset in-memory capability state so
- *  a signed-out shell doesn't keep replaying the previous session's picker
- *  cache. Catalogs are public model metadata, so this is tidiness rather
- *  than secrecy — deliberately kept simple. */
 export function resetProviderCapabilities(): void {
-  // Invalidate every in-flight harvest and forget its dedupe entry: a
-  // doomed flight must neither write its result when it settles nor absorb
-  // the next post-sign-in refresh into itself.
   providerResetEpoch += 1;
   providerRefreshInFlight.clear();
   providerIntentRefreshedAt.clear();
@@ -342,7 +248,6 @@ export function resetProviderCapabilities(): void {
   useProviderCapabilities.persist.clearStorage();
 }
 
-/** Account changes invalidate only Codex, including harvests already in flight. */
 export function invalidateCodexCapabilities(): void {
   codexResetEpoch += 1;
   providerRefreshInFlight.delete("codex");
@@ -354,10 +259,6 @@ export function invalidateCodexCapabilities(): void {
   }));
 }
 
-/** Convenience selector: capabilities for the given provider, or null.
- *  Exhaustive switch over [`AgentChatProviderKind`] — adding a fourth
- *  provider downstream now produces a TypeScript error here rather
- *  than a silent `null` fall-through. */
 export function selectCapabilities(
   state: ProviderCapabilitiesStore,
   provider: AgentChatProviderKind,
@@ -371,7 +272,7 @@ export function selectCapabilities(
       return state.cursor;
     case "acp":
     case "hermes":
-      return null; // Hermes catalogs are profile-scoped, never a singleton.
+      return null;
     case "grok":
       return state.grok;
     case "antigravity":
@@ -381,7 +282,6 @@ export function selectCapabilities(
   }
 }
 
-/** Convenience selector: error string for a given provider, or null. */
 export function selectError(
   state: ProviderCapabilitiesStore,
   provider: AgentChatProviderKind,
@@ -405,9 +305,6 @@ export function selectError(
   }
 }
 
-/** Whether this provider's latest refresh attempt has settled. A failed or
- *  empty harvest is still loaded: consumers should show their empty/error
- *  state instead of an indefinite loading indicator. */
 export function selectProviderCapabilitiesLoaded(
   state: ProviderCapabilitiesStore,
   provider: AgentChatProviderKind,
@@ -438,11 +335,6 @@ export function selectModel(
   return found;
 }
 
-// ── Internal: per-provider state-update helpers ─────────────────────
-//
-// Pulled out of the inline `set()` callbacks so adding a fourth
-// provider doesn't require ternary surgery in two places.
-
 function storeOk(
   state: ProviderCapabilitiesStore,
   provider: AgentChatProviderKind,
@@ -462,8 +354,6 @@ function storeOk(
     case "opencode":
       return { opencode: caps, opencodeError: null };
   }
-  // Exhaustive switch above; the void return is unreachable but keeps
-  // TS happy when AgentChatProviderKind grows.
   return state;
 }
 

@@ -45,8 +45,6 @@ describe("prSnapshotKey", () => {
   });
 
   it("changes when the set of roots changes", () => {
-    // The rule this enforces: close a project and yesterday's rows for
-    // it cannot hydrate today's list.
     expect(prSnapshotKey([ROOT])).not.toBe(prSnapshotKey([ROOT, OTHER]));
   });
 
@@ -68,13 +66,10 @@ describe("write → read", () => {
     expect(read?.rows.map((r) => r.number)).toEqual([1, 2]);
     expect(read?.viewerByRoot).toEqual({ [ROOT]: "mock-dev" });
     expect(read?.rows[0].carried).toBe(true);
-    // A null checks value stays null rather than inventing a colour.
     expect(read?.rows[1].checks).toBeNull();
   });
 
   it("never stores the carried flag, so an age can't be laundered", () => {
-    // A carried row written back would keep claiming the freshness of
-    // whatever wrote it; the flag is set on read and stripped on write.
     writePrOverviewSnapshot([ROOT], [row({ number: 1, carried: true })], viewers, 1000);
     const raw = localStorage.getItem(prSnapshotKey([ROOT]))!;
     expect(JSON.parse(raw).rows[0]).not.toHaveProperty("carried");
@@ -110,7 +105,6 @@ describe("validation", () => {
   });
 
   type Snapshot = Record<string, unknown> & { rows: Record<string, unknown>[] };
-  // Reject rather than guess: a half-read snapshot would paint wrong rows.
   it.each<[string, (bad: Snapshot) => void]>([
     ["an older schema version", (bad) => { bad.version = PR_SNAPSHOT_VERSION - 1; }],
     ["a newer schema version", (bad) => { bad.version = PR_SNAPSHOT_VERSION + 1; }],
@@ -121,7 +115,6 @@ describe("validation", () => {
       bad.rows = [row({ number: 1 }), { number: 2 }, row({ number: 3 })] as unknown as Snapshot["rows"];
     }],
     ["a bad viewer map", (bad) => { bad.viewerByRoot = { [ROOT]: 42 }; }],
-    // The age label depends on savedAt.
     ["a missing savedAt", (bad) => { bad.savedAt = null; }],
   ])("rejects %s", (_name, corrupt) => {
     const bad = valid() as unknown as Snapshot;

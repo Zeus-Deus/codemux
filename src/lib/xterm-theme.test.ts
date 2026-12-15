@@ -15,10 +15,6 @@ const xtermFor = (id: string) =>
   themeColorsToXtermTheme(themeToSyntaxColors(themeFor(id)));
 
 describe("terminal selection", () => {
-  // The named ANSI slots keep their literal meaning on both canvases —
-  // `black` is dark and `white` is light even on a white terminal — so the
-  // dark scheme's pairing (`white` on `brightBlack`) is only ~3:1 once the
-  // palette flips. Each scheme has to take its own pair.
   it.each(["default", "graphite-light"])("stays legible on %s", (id) => {
     const theme = xtermFor(id);
     expect(
@@ -28,7 +24,6 @@ describe("terminal selection", () => {
 
   it.each(["default", "graphite-light"])("stays visible against the canvas on %s", (id) => {
     const theme = xtermFor(id);
-    // A selection the user can't find is as broken as one they can't read.
     expect(
       contrastRatio(theme.selectionBackground!, theme.background!),
     ).toBeGreaterThan(1.15);

@@ -124,7 +124,6 @@ export function controlInstructions(target: WindowTarget): string {
 
 export function controlFiles(target: WindowTarget): { policy: string; manifest: string } {
   validateTarget(target);
-  // The policy filters tools/list; the manifest separately limits resources.
   const policy = {
     allow: {
       tools: OBSERVATION_TOOLS,

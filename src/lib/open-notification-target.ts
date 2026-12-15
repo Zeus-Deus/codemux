@@ -20,19 +20,11 @@ export function canFollowNotification({ switchDesktop = false } = {}): boolean {
     : "Discard your unsaved edits and open the agent?");
 }
 
-/** Where an agent notification leads. Snake_case to match the backend
- *  payloads in `src-tauri/src/notifications.rs`. */
 export interface NotificationTargetIds {
   workspace_id: string;
   pane_id: string;
 }
 
-/**
- * Open the workspace and pane an agent notification is about, the same way a
- * sidebar click would. Shared by the native notification click (desktop), the
- * toast / Web Notification on a remote client, and web-push deep links.
- * Failures are reported as toasts; resolves to whether the agent was opened.
- */
 export async function openNotificationTarget({
   workspace_id,
   pane_id,

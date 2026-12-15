@@ -37,9 +37,6 @@ const DEFAULT_SETTINGS: UserSettings = {
   browser: { default_viewport: null },
 };
 
-/** Outstanding writes that did not reach your account:
- *  `saved-locally` is on this machine and syncs on the next refresh;
- *  `failed` was not saved anywhere. `null` once all edits have synced. */
 export type SyncIssue = "saved-locally" | "failed";
 
 export interface SyncedSettingsState {
@@ -55,8 +52,6 @@ interface SyncedSettingsActions {
   updateSetting: (section: string, key: string, value: unknown) => Promise<void>;
   resetSettings: () => Promise<void>;
   applySettingsFromEvent: (settings: UserSettings, synced?: boolean) => void;
-  /** Capture before a remote account refresh; its result only applies while
-   * no newer local write or session replacement has happened. */
   remoteReconcileToken: () => SettingsOperationToken;
   finishRemoteReconcile: (token: SettingsOperationToken) => void;
   reconcileRemoteSettings: (
@@ -71,13 +66,7 @@ type SyncedSettingsStore = SyncedSettingsState & SyncedSettingsActions;
 
 export { DEFAULT_SETTINGS };
 
-// Each optimistic write increments this. Async responses only apply if
-// the generation matches, preventing stale backend responses from
-// reverting a newer optimistic update.
 let _settingsGen = 0;
-// Account/session replacements advance this independently of local writes.
-// In-flight counts are keyed by it so a slow request from the account that
-// just signed out cannot suppress the next account's settings response.
 let _sessionGen = 0;
 
 interface SettingsOperationToken {
@@ -95,8 +84,6 @@ interface FieldIntent {
   issue: SyncIssue | null;
 }
 
-// Keep requested values until a matching acknowledgement confirms them.
-// Server PATCH snapshots can omit other pending, queued, or failed edits.
 const _fieldIntents = new Map<string, FieldIntent>();
 const FULL_WRITE = "*";
 
@@ -159,11 +146,8 @@ function writeOutcome(
       if (issue === null) _fieldIntents.delete(field);
       else intent.issue = issue;
     } else if (settings && scope === FULL_WRITE) {
-      // A returned full snapshot replaced the cache, so a missing intent
-      // cannot still be described as saved locally.
       intent.issue = "failed";
     } else if (issue === "failed") {
-      // A failed retry cannot erase an earlier confirmed local save.
       if (intent.issue !== "saved-locally") intent.issue = "failed";
     }
   }
@@ -255,8 +239,6 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
       writeOutcome(token, FULL_WRITE, result.synced ? null : "saved-locally", set, result.settings);
       if (isCurrent(token)) set({ settings: settingsWithIntents(result.settings) });
     } catch {
-      // Keep the optimistic value. A full write already saves locally when
-      // the server is unreachable, so an error here was not saved at all.
       writeOutcome(token, FULL_WRITE, "failed", set);
     } finally {
       finishWrite(token, set);
@@ -270,7 +252,6 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
       generation: token.settingsGeneration, section, key,
       value: structuredClone(value), issue: null,
     });
-    // Optimistic update — apply locally first
     set((s) => ({ settings: settingsWithIntents(s.settings), isSyncing: true, syncIssue: syncIssue() }));
     try {
       const result = await updateSettingCmd(section, key, value);
@@ -279,8 +260,6 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
       if (isCurrent(token)) {
         set({ settings: settingsWithIntents(saved) });
       }
-      // Empty-map PATCHes deep-merge instead of clearing the map. Correct
-      // them even when another field was edited while this PATCH was pending.
       const intent = _fieldIntents.get(scope);
       if (sameSession(token) && intent?.generation === token.settingsGeneration && !matchesIntent(saved, intent)) {
         const correctionToken = { ...token, settingsGeneration: _settingsGen };
@@ -289,10 +268,6 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
         writeOutcome(correctionToken, FULL_WRITE, correctedResult.synced ? null : "saved-locally", set, correctedResult.settings);
       }
     } catch {
-      // A single-field write has no offline path in the backend: it fails
-      // without touching the local cache, so the edit would vanish on the
-      // next refresh. A full write does save locally and syncs later, so
-      // fall back to it with everything the user currently sees.
       if (!sameSession(token)) return;
       const intent = _fieldIntents.get(scope);
       if (!intent || intent.generation !== token.settingsGeneration) return;
@@ -310,14 +285,10 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
 
   resetSettings: async () => {
     const token = beginWrite();
-    // Keep existing settings and outstanding edits until the reset is saved.
-    // A rejected verified-account reset must remain visible to the caller.
     set({ isSyncing: true });
     try {
       const result = await resetSyncedSettings();
       if (sameSession(token)) {
-        // The persisted reset supersedes earlier edits, while edits made
-        // during the request keep their own intent and acknowledgement.
         for (const [field, intent] of _fieldIntents) {
           if (intent.generation <= token.settingsGeneration) _fieldIntents.delete(field);
         }
@@ -331,9 +302,6 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
   },
 
   applySettingsFromEvent: (settings, synced) => {
-    // Skip events while local writes are in flight — the async response
-    // path handles those with gen-checks. Only apply events from
-    // external sources (other devices, server push).
     if (
       currentInflight(_inflightWrites) > 0 ||
       currentInflight(_inflightRemoteReconciles) > 0
@@ -378,8 +346,6 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
   },
 
   replaceSessionSettings: (settings) => {
-    // Invalidate responses belonging to the previous account even when its
-    // writes happened to finish before the replacement arrived.
     _sessionGen += 1;
     _settingsGen += 1;
     _inflightWrites.clear();
@@ -388,8 +354,6 @@ export const useSyncedSettingsStore = create<SyncedSettingsStore>()((set, get) =
     set({ settings, isLoading: false, isSyncing: false, syncIssue: null });
   },
 }));
-
-// ── React hook selectors (trigger re-renders on specific value change) ──
 
 export const selectTerminalCursorStyle = (s: SyncedSettingsState): string =>
   s.settings.terminal.cursor_style;
@@ -406,8 +370,6 @@ export const selectNotificationSoundEnabled = (s: SyncedSettingsState): boolean 
 export const selectDesktopNotificationsEnabled = (s: SyncedSettingsState): boolean =>
   s.settings.notifications.desktop_enabled;
 
-/** True when host pull-request links should keep going to the browser
- *  instead of opening the Pull Requests page. */
 export const selectOpenPrLinksInBrowser = (s: SyncedSettingsState): boolean =>
   s.settings.source_control?.open_pr_links_in_browser ?? false;
 
@@ -420,8 +382,6 @@ export const selectShowHiddenFiles = (s: SyncedSettingsState): boolean =>
 export const selectShowResourceMonitor = (s: SyncedSettingsState): boolean =>
   s.settings.appearance.show_resource_monitor;
 
-/** The backdrop to draw; anything unrecognised (a newer client's choice)
- *  falls back to the default rather than to nothing. */
 export const selectBackdrop = (s: SyncedSettingsState): AppBackdropChoice =>
   s.settings.appearance.backdrop === "none" ? "none" : "titan";
 
@@ -434,11 +394,6 @@ export const selectBackgroundBrowserDesktopViewport = (s: SyncedSettingsState): 
 export const selectBrowserDefaultViewport = (s: SyncedSettingsState): string | null =>
   s.settings.browser?.default_viewport ?? null;
 
-/** Parse a `"WxH"` viewport string into dimensions. Returns null for
- *  anything else (unset, preset names, garbage from another device) so
- *  callers fall back to their own baseline — mirrors the lenient
- *  degrade-to-default behavior of `browser_viewport::resolve_default`
- *  on the Rust side. */
 export function parseViewportString(raw: string | null): { width: number; height: number } | null {
   if (!raw) return null;
   const m = /^(\d{2,4})x(\d{2,4})$/.exec(raw.trim().toLowerCase());

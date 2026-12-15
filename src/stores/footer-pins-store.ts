@@ -45,7 +45,6 @@ interface FooterPinsState {
   pins: FooterPin[];
   togglePin: (id: FooterActionId) => void;
   movePin: (id: FooterActionId, offset: -1 | 1) => void;
-  /** Move `id` into the slot currently held by `overId` (drag-and-drop). */
   reorderPin: (id: FooterActionId, overId: FooterActionId) => void;
   setIcon: (id: FooterActionId, iconId?: FooterIconId) => void;
   reset: () => void;

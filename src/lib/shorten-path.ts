@@ -10,12 +10,10 @@
  */
 export function shortenPath(path: string, homeDir: string | null): string {
   if (!homeDir) return path;
-  // A reported home dir may carry a trailing separator ("/home/u/"); strip it
-  // so the boundary check below sees the bare prefix.
   const home = homeDir.replace(/[/\\]+$/, "");
   if (home.length === 0 || !path.startsWith(home)) return path;
   const next = path[home.length];
-  if (next === undefined) return "~"; // the path IS the home dir
-  if (next !== "/" && next !== "\\") return path; // sibling prefix, not home
+  if (next === undefined) return "~";
+  if (next !== "/" && next !== "\\") return path;
   return `~${path.slice(home.length)}`;
 }

@@ -13,11 +13,6 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 
 const REMOTE_OR_DATA = /^(https?:|data:|blob:|asset:|tauri:)/i;
 
-/**
- * Returns true if `src` is a non-filesystem reference that should be
- * passed through unchanged (HTTP, data URI, blob URL, or an asset URL
- * that's already been converted).
- */
 export function isRemoteOrDataUrl(src: string): boolean {
   return REMOTE_OR_DATA.test(src);
 }
@@ -60,18 +55,6 @@ export function joinPath(dir: string, rel: string): string {
   return `${dir}${sep}${cleaned}`;
 }
 
-/**
- * Resolve an image `src` from a markdown document into a URL the
- * webview can load.
- *
- * - Remote / data / asset URLs pass through unchanged.
- * - Absolute filesystem paths go through `convertFileSrc()`.
- * - Relative paths are joined against the markdown file's directory
- *   (when known) and then converted.
- * - If the path is relative and we have no markdown file context,
- *   the original `src` is returned so the browser's own resolution
- *   can take a shot at it (e.g. `data:` URLs in synthetic content).
- */
 export function resolveAssetSrc(
   src: string | undefined,
   baseFilePath: string | null | undefined,

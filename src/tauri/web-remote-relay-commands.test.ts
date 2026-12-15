@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// The command wrappers are thin `invoke` calls; mock the Tauri core so we can
-// observe the exact command name + args each wrapper sends over the IPC/WS.
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
   Channel: class {},
