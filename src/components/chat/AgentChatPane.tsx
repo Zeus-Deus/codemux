@@ -2047,8 +2047,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
         client_nonce: clientNonce,
       };
       try {
-        // The backend checks the live turn when it dispatches Auto. Its
-        // events reconcile the optimistic bubble with the actual delivery.
         setImportResumeFailure(null);
         const result = await agentChatSendTurn(provider, input);
         if (!isContinue) {
@@ -2066,9 +2064,8 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
           // A queued turn waits in the queue list, not the transcript.
           clearSendAnchor(clientNonce);
         }
-        // The transcript already marks steered messages. A toast for every
-        // automatic follow-up can cover the delivery picker during a burst.
-        if (result.steered && delivery.delivery === "steer") {
+        const explicitlySteered = result.steered && delivery.delivery === "steer";
+        if (explicitlySteered) {
           toast.success("Guidance accepted", { description: "The agent will use it at its next safe opportunity." });
         }
         // The turn was accepted, so the provider runtime is alive and
@@ -4447,7 +4444,6 @@ export function AgentChatPane({ pane, active = false }: { pane: AgentChatPaneNod
       effortLabelMap={effortLabelMap}
       permissionModes={permissionModes}
       ultrathinkInBodyText={ultrathinkInBodyText}
-      // A running turn accepts follow-ups. Only a pending send blocks resubmission.
       streaming={streaming}
       supportsSteering={capabilities?.supports_steering ?? false}
       autoQueue={compacting || !!pendingApprovalOccupant}

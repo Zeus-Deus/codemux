@@ -216,9 +216,10 @@ interface Props {
   ultrathinkInBodyText: boolean;
   streaming: boolean;
   supportsSteering?: boolean;
-  /** A known temporary blocker for automatic steering, e.g. a pending approval. */
   autoQueue?: boolean;
-  /** Blocks duplicate submits until the backend acknowledges this send. */
+  /** True while THIS composer's send RPC is in flight (before the
+   *  backend acks). Blocks submit to avoid a double-send, but — unlike
+   *  `streaming` — does not block queueing a follow-up. Defaults false. */
   sending?: boolean;
   /** True when the thread's last run died without cleanly settling
    *  (issue #154). When set (and nothing is in flight) the composer
@@ -2896,18 +2897,14 @@ export function Composer({
     else onSubmit();
   }, [onSubmit, onBackgroundSubmit, remoteDisconnected, draft, onDraftChange, allSlashItems, provider, threadId, acp.ready, acp.busy, customAgentsAllowed, unsupportedAcpImages, softwareKeyboardOpen]);
 
-  // Follow-ups are allowed while streaming. Only this composer's
-  // outstanding send blocks another submit.
   const busy = streaming || sending;
   const delivery = parseMessageDelivery(draft);
   const steeringUnavailable = streaming && delivery.delivery === "steer" && !supportsSteering;
   const discoveringCommands = draftLeadsWithSlash && providerCommandsEntry.loading && !providerCommandsEntry.loaded;
   const canSubmit = !remoteDisconnected && !imageUnavailable && (provider !== "acp" || (acp.ready && !acp.busy && customAgentsAllowed && !unsupportedAcpImages)) && sessionReady && !sending && !discoveringCommands && (delivery.text.length > 0 || submitWhenEmpty) && !steeringUnavailable;
-  // Preview the likely action. The backend rechecks live state on send.
   const requested = deliveryForTurn(delivery, mode);
-  // OpenCode allows explicit steering but reports Ready, not Running,
-  // to the backend's Auto check. Keep its prediction conservative.
-  const canAutoSteer = supportsSteering && !autoQueue && provider !== "opencode";
+  const reportsRunningTurns = provider !== "opencode";
+  const canAutoSteer = supportsSteering && !autoQueue && reportsRunningTurns;
   const sendAction = requested === "auto" ? (canAutoSteer ? "steer" : "queue") : requested;
   const showDeliveryHint = streaming && draft.trim().length > 0;
   const deliveryHint = steeringUnavailable
@@ -3821,7 +3818,8 @@ export function Composer({
               delivery={delivery.delivery}
               sendAction={sendAction}
               supportsSteering={supportsSteering}
-              // Keep the resting toolbar quiet until there is a follow-up.
+              // Queue / steer / interrupt only matters once there is
+              // something to send, so the resting toolbar stays quiet.
               onDeliveryChange={streaming && draft.trim().length > 0 ? (value) => {
                 onDraftChange(withMessageDelivery(draft, value));
                 requestAnimationFrame(() => textareaRef.current?.focus());

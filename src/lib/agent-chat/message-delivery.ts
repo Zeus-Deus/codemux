@@ -47,18 +47,18 @@ export function parseMessageDelivery(draft: string): {
 
 export function withMessageDelivery(draft: string, delivery: MessageDelivery): string {
   const { text } = parseMessageDelivery(draft);
-  // Keep the prefix if removing it would turn literal text into a control.
-  if (delivery === "auto" && !parseMessageDelivery(text).explicit) return text;
+  const textLooksLikeDeliveryControl = parseMessageDelivery(text).explicit;
+  if (delivery === "auto" && !textLooksLikeDeliveryControl) return text;
   return `/${delivery} ${text}`;
 }
 
-/** Mode changes and native commands need their own turn. The backend
- * decides whether an ordinary follow-up can steer at dispatch time. */
+const NATIVE_COMMAND = /^\/[\w.:-]+(?:\s|$)/;
+
 export function deliveryForTurn(
   { delivery, text }: ReturnType<typeof parseMessageDelivery>,
   mode: ChatMode,
 ): MessageDelivery {
-  if (delivery === "auto" && (mode !== "default" || /^\/[\w.:-]+(?:\s|$)/.test(text))) {
+  if (delivery === "auto" && (mode !== "default" || NATIVE_COMMAND.test(text))) {
     return "queue";
   }
   return delivery;
