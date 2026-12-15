@@ -11,10 +11,6 @@ const { invokeMock, listDevices, opened } = vi.hoisted(() => ({
   opened: [] as Array<{ deviceId: string; closed: boolean }>,
 }));
 
-vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
-  invoke: invokeMock,
-}));
 vi.mock("@/remote/device-registry", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/remote/device-registry")>(),
   DeviceRegistry: class {
@@ -23,6 +19,7 @@ vi.mock("@/remote/device-registry", async (importOriginal) => ({
   },
 }));
 vi.mock("./native", () => ({
+  getEnvironmentInfo: invokeMock,
   NativeIrohDialer: class {},
   nativeAccountFetch: vi.fn(),
 }));

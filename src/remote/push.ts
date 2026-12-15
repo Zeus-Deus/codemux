@@ -7,6 +7,9 @@ export type PushCategories = {
   complete: boolean;
   failure: boolean;
 };
+export const getPushStatus = () => invoke<{ categories?: PushCategories }>("web_push_status");
+export const testPushNotification = () => invoke<void>("web_push_test");
+
 export const defaultCategories: PushCategories = {
   attention: true,
   complete: true,
@@ -34,7 +37,6 @@ export function pushUnavailableReason(): string | null {
     !("PushManager" in window) ||
     !("Notification" in window)
   )
-    // Installed on iOS and still no Push API: the system predates 16.4.
     return isAppleMobile()
       ? "Background notifications need iOS 16.4 or later. Update iOS, then open Codemux from its Home Screen icon."
       : "This browser does not support background notifications. Try an up-to-date Safari or Chrome.";
@@ -47,8 +49,6 @@ export function pushUnavailableReason(): string | null {
   return null;
 }
 function scope(): string {
-  // Service-worker scopes reject encoded slashes. LAN host identities are
-  // origins (https://…), so use a URL-safe base64 path segment instead.
   const bytes = new TextEncoder().encode(remoteViewHost());
   const key = btoa(
     Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""),
@@ -143,7 +143,6 @@ export async function enablePush(categories: PushCategories): Promise<void> {
 }
 export async function disablePush(): Promise<void> {
   const subscription = await currentSubscription();
-  // Revoke at the host first. Failure must not claim that delivery was disabled.
   await invoke("web_push_unsubscribe");
   await subscription?.unsubscribe();
 }

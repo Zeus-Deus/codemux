@@ -26,7 +26,6 @@ describe("HermesSetting", () => {
   afterEach(cleanup);
 
   const openMenu = async () => {
-    // Radix opens its menu on pointerdown, not click.
     fireEvent.pointerDown(screen.getByRole("button", { name: "coding actions" }), { button: 0, ctrlKey: false });
     return screen.findByRole("menu");
   };
@@ -59,7 +58,6 @@ describe("HermesSetting", () => {
       cmd === "hermes_profiles" ? new Promise((r) => { finish = r; }) : Promise.resolve(null),
     );
     render(<HermesSetting />);
-    // The executable and root live under Advanced.
     fireEvent.click(screen.getByRole("button", { name: "Executable and Hermes root" }));
     const save = screen.getByRole("button", { name: "Save and refresh" });
     fireEvent.click(save);
